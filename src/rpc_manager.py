@@ -273,6 +273,18 @@ def _effective_bin_dir(machine):
     return _global_bin()
 
 
+def _same_binary_path(a, b):
+    """True when two binary paths resolve to the same file after ~ expansion
+    and normalization. Used to decide whether a per-model llama_bin is a real
+    override vs. just another spelling of the machine/global default (e.g.
+    ``~/llama.cpp/build/bin/llama-server`` vs ``/home/x/llama.cpp/build/bin/llama-server``)."""
+    import os
+    try:
+        return os.path.abspath(os.path.expanduser(a)) == os.path.abspath(os.path.expanduser(b))
+    except Exception:
+        return a == b
+
+
 def _win_exe_expr(machine, server="ggml-rpc-server"):
     """PowerShell expression for a Windows .exe honoring machine llama_bin.
 
@@ -1505,24 +1517,22 @@ def build_llama_command(model_cfg, servers, master_name=None):
     # `~/GGUF_models/...` caused "No such file or directory").
     if model_path.startswith("~/") and target_os != "windows":
         model_path = "$HOME/" + model_path[2:]
-    # binary: machine override wins, else global settings default (see _effective_bin_dir),
-    # else per-model bin. This keeps heterogeneous clusters (linux + windows) correct:
-    # set Settings as default, override per-machine when its path differs.
+    # binary precedence: an explicit PER-MODEL llama_bin wins when it differs
+    # from the machine/global default, so a single model can pin its own
+    # llama.cpp build (e.g. a fork) without changing every model on the host.
+    # Otherwise the machine override (see _effective_bin_dir) / global settings
+    # default is used, keeping heterogeneous clusters (linux + windows) correct.
     effective = _effective_bin_dir(master)
-    # if effective came from global and model has explicit bin, prefer model when effective is just DEFAULT
-    use_effective = bool((master.get("llama_bin") or "").strip() or effective != DEFAULT_BIN or not model_cfg.get("llama_bin"))
-    if use_effective:
-        bin_dir = effective.rstrip("/\\")
-        # windows: exe + backslashes; linux + macos: bare binary + forward slashes
-        if target_os == "windows":
-            server_bin = f"{bin_dir}\\llama-server.exe"
-        else:
-            server_bin = f"{bin_dir}/llama-server"
+    bin_dir = effective.rstrip("/\\")
+    machine_bin = (f"{bin_dir}\\llama-server.exe" if target_os == "windows"
+                   else f"{bin_dir}/llama-server")
+    model_bin = (model_cfg.get("llama_bin") or "").strip()
+    if model_bin and not _same_binary_path(model_bin, machine_bin):
+        server_bin = model_bin
+        if server_bin.startswith("~/") and target_os != "windows":
+            server_bin = "$HOME/" + server_bin[2:]
     else:
-        if target_os == "windows":
-            server_bin = model_cfg.get("llama_bin") or f"{effective}\\llama-server.exe"
-        else:
-            server_bin = model_cfg.get("llama_bin") or f"{effective}/llama-server"
+        server_bin = machine_bin
     parts = [
         server_bin,
         f'-m "{model_path}"',
