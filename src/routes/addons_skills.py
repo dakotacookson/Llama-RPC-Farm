@@ -1,0 +1,119 @@
+"""Farm Addons: Skills registry + export (/api/addons/skills/*)."""
+import pydantic
+from fastapi import APIRouter, HTTPException, Request, Response
+
+import access
+from farm_addons import skills
+
+router = APIRouter()
+
+
+def _require_admin():
+    if access.is_admin(None) or access.first_run():
+        return
+    raise HTTPException(404, "not found")
+
+
+class CustomIn(pydantic.BaseModel):
+    name: str
+    description: str
+    body: str = ""
+    license: str = ""
+
+
+class InstallIn(pydantic.BaseModel):
+    url: str = ""
+    path: str = ""
+
+
+class ContentIn(pydantic.BaseModel):
+    content: str
+
+
+@router.get("/api/addons/skills")
+async def list_skills(r: Request):
+    return {"skills": skills.list_skills(),
+            "dir": skills.store_dir(),
+            "repo": skills.repo_root()}
+
+
+@router.get("/api/addons/skills/export.zip")
+async def export_skills():
+    data = skills.export_zip()
+    return Response(
+        content=data, media_type="application/zip",
+        headers={"Content-Disposition":
+                 'attachment; filename="farm-addons-skills.zip"'})
+
+
+@router.post("/api/addons/skills")
+async def create_skill(k: CustomIn):
+    _require_admin()
+    try:
+        slug = skills.create_skill(k.name, k.description, k.body, k.license)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "slug": slug}
+
+
+@router.post("/api/addons/skills/install")
+async def install_skill(k: InstallIn):
+    _require_admin()
+    try:
+        if k.path:
+            installed, errors = skills.install_path(k.path)
+        else:
+            installed, errors = await skills.install_url(k.url)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": bool(installed), "installed": installed, "errors": errors}
+
+
+@router.post("/api/addons/skills/upload")
+async def upload_skill(request: Request, filename: str = ""):
+    _require_admin()
+    data = await request.body()
+    if not data:
+        raise HTTPException(400, "empty upload")
+    try:
+        installed, errors = skills.install_zip_bytes(data)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": bool(installed), "installed": installed, "errors": errors}
+
+
+@router.get("/api/addons/skills/registry")
+async def search_registry(q: str = "", limit: int = 30):
+    if not q.strip():
+        return {"results": []}
+    try:
+        results = await skills.registry_search(q, limit)
+    except Exception as e:
+        raise HTTPException(502, f"registry unavailable: {e}")
+    return {"results": results}
+
+
+@router.get("/api/addons/skills/{slug}")
+async def get_skill(slug: str):
+    s = skills.get_skill(slug)
+    if not s:
+        raise HTTPException(404, "not found")
+    return s
+
+
+@router.put("/api/addons/skills/{slug}")
+async def save_skill(slug: str, k: ContentIn):
+    _require_admin()
+    try:
+        skills.save_skill(slug, k.content)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.delete("/api/addons/skills/{slug}")
+async def delete_skill(slug: str):
+    _require_admin()
+    if not skills.delete_skill(slug):
+        raise HTTPException(404, "not found")
+    return {"ok": True}

@@ -83,7 +83,8 @@
           <i class="fa-solid fa-chevron-up nav-chev"></i>
         </button>
         <div class="nav-sec-body">
-        <button data-tab="addons-mcp" title="Host MCP servers for the LAN"><i class="fa-solid fa-plug"></i><span>MCP</span></button></div>
+        <button data-tab="addons-mcp" title="Host MCP servers for the LAN"><i class="fa-solid fa-plug"></i><span>MCP</span></button>
+        <button data-tab="addons-skills" title="Install and export Agent Skills"><i class="fa-solid fa-book"></i><span>Skills</span></button></div>
       </div>
       <div class="nav-sec collapsible" data-nav-open="1">
         <button type="button" class="nav-collapse-btn" aria-expanded="true">
@@ -1712,6 +1713,78 @@ technical | bugs, errors, login problems</textarea></label>
           <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
             <button type="button" class="small" id="addons-clients-copy"><i class="fa-solid fa-copy"></i> Copy</button>
             <button type="button" class="small" id="addons-clients-download" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-download"></i> Download</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-addons-skills" class="tab">
+      <div class="row" style="align-items:center; justify-content:space-between; margin-bottom:8px">
+        <h2 style="margin:0"><i class="fa-solid fa-book"></i> Farm Addons · Skills</h2>
+        <span id="addons-skills-status" class="serving-ind">…</span>
+      </div>
+      <p class="hint">Skills are Agent Skills folders (<code>SKILL.md</code> + optional references/scripts/assets). Install from a URL (GitHub repo, zip, raw SKILL.md), upload a zip, import a server-side path, or create one by hand. Then download the whole pack to drop into any client's skills directory.</p>
+
+      <div class="card">
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+          <input id="addons-skills-url" placeholder="GitHub repo / .zip URL / raw SKILL.md URL" style="flex:1; min-width:260px">
+          <button class="small" id="addons-skills-install">Install from URL</button>
+          <input id="addons-skills-path" placeholder="or a local directory on the farm box" style="flex:1; min-width:200px">
+          <button class="small" id="addons-skills-import-path">Import path</button>
+          <input type="file" id="addons-skills-file" accept=".zip" hidden>
+          <button class="small" id="addons-skills-upload-btn">Upload .zip</button>
+          <button class="small" id="addons-skills-custom">Add custom</button>
+          <span style="flex:1"></span>
+          <button class="small" id="addons-skills-export" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-file-zipper"></i> Download all (.zip)</button>
+        </div>
+        <div id="addons-skills-msg" class="hint" style="margin-top:6px"></div>
+        <div id="addons-skills-store" class="hint" style="margin-top:4px"></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 8px">Skill registry</h3>
+        <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+          <input id="addons-skills-reg-q" placeholder="Search public skills (SkillMD) — e.g. pdf, react, security" style="flex:1; min-width:240px">
+          <button class="small" id="addons-skills-reg-search">Search</button>
+        </div>
+        <div id="addons-skills-reg-results" class="hint" style="margin-top:8px">Search the public registry for one-click install.</div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 8px">Installed skills</h3>
+        <div id="addons-skills-list"><span class="hint">loading…</span></div>
+      </div>
+
+      <div id="addons-skill-view-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-skill-view-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header"><h3 id="addons-skill-view-title"><i class="fa-solid fa-book"></i> Skill</h3>
+            <button class="small" id="addons-skill-view-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body"><pre class="log-box" id="addons-skill-view-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre></div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-skill-view-copy">Copy</button>
+            <button type="button" class="small" id="addons-skill-view-download">Download</button>
+            <button type="button" class="small danger" id="addons-skill-view-delete">Delete</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="addons-skill-create-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-skill-create-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:720px; width:min(96vw,720px)">
+          <div class="modal-header"><h3><i class="fa-solid fa-plus"></i> New skill</h3>
+            <button class="small" id="addons-skill-create-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body">
+            <div class="row" style="gap:10px; flex-wrap:wrap">
+              <label>Name <input id="addons-skill-name" placeholder="my-skill"></label>
+              <label>License <input id="addons-skill-license" placeholder="optional"></label>
+            </div>
+            <label class="wide" style="display:block; margin-top:6px">Description (what + when) <textarea id="addons-skill-desc" rows="2" style="width:100%"></textarea></label>
+            <label class="wide" style="display:block; margin-top:6px">Instructions (Markdown) <textarea id="addons-skill-body" rows="10" style="width:100%; font-family:monospace"></textarea></label>
+            <div id="addons-skill-create-msg" class="hint" style="margin-top:6px"></div>
+          </div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-skill-create-save" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)">Save skill</button>
           </div>
         </div>
       </div>

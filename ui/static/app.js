@@ -378,6 +378,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "chat") loadChat();
     if (btn.dataset.tab === "connect") loadConnect();
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
+    if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
     if (btn.dataset.tab === "settings") { loadSettings(); renderThemeGrid(); loadRpcSecurityStatus(); }
     if (btn.dataset.tab === "launch") loadLaunch();
     if (btn.dataset.tab === "servegroups") { loadServeGroups(); renderServeGroupMembers([]); }
@@ -13057,3 +13058,267 @@ on("#addons-clients-copy", "click", async () => {
 on("#addons-clients-download", "click", addonsDownloadClients);
 on("#addons-logs-close", "click", () => $("#addons-logs-modal").classList.add("hidden"));
 on("#addons-logs-backdrop", "click", () => $("#addons-logs-modal").classList.add("hidden"));
+
+/* ===================== Farm Addons · Skills ===================== */
+let _addonsSkillViewSlug = "";
+let _addonsSkillViewText = "";
+
+function addonsSkillsMsg(text, kind) {
+  const el = $("#addons-skills-msg");
+  if (!el) return;
+  el.textContent = text || "";
+  el.className = kind === "bad" ? "status-bad" : "hint";
+}
+
+function _fmtBytes(n) {
+  n = Number(n) || 0;
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+  return n + " B";
+}
+
+function renderAddonsSkills(list) {
+  const host = $("#addons-skills-list");
+  if (!host) return;
+  if (!list.length) {
+    host.innerHTML = '<span class="hint">No skills installed yet — install from a URL, upload a zip, or add one.</span>';
+    return;
+  }
+  host.innerHTML = list.map(s => `
+    <div class="server-chip" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px; padding:8px 10px">
+      <b>${escHtml(s.name)}</b>
+      <span class="hint">${escHtml(s.slug)} · ${s.files} files · ${_fmtBytes(s.size)}</span>
+      <span style="flex:1"></span>
+      <button class="small" data-skill-view="${escHtml(s.slug)}">View</button>
+      <button class="small danger" data-skill-del="${escHtml(s.slug)}">Delete</button>
+    </div>
+    <div class="hint" style="margin:-2px 0 8px 2px">${escHtml(s.description || "")}</div>
+  `).join("");
+  host.querySelectorAll("[data-skill-view]").forEach(b => {
+    b.onclick = () => addonsSkillView(b.dataset.skillView);
+  });
+  host.querySelectorAll("[data-skill-del]").forEach(b => {
+    b.onclick = async () => {
+      if (!confirm(`Delete skill '${b.dataset.skillDel}'?`)) return;
+      try {
+        await api("DELETE", `/api/addons/skills/${encodeURIComponent(b.dataset.skillDel)}`);
+        toast("deleted", "ok"); loadAddonsSkills();
+      } catch (e) { toast(e.message, "bad"); }
+    };
+  });
+}
+
+async function loadAddonsSkills() {
+  const statusEl = $("#addons-skills-status");
+  try {
+    const r = await api("GET", "/api/addons/skills");
+    const list = r.skills || [];
+    if (statusEl) statusEl.textContent = `${list.length} skill${list.length === 1 ? "" : "s"}`;
+    const store = $("#addons-skills-store");
+    if (store) {
+      store.textContent = r.dir
+        ? `Store: ${r.dir}${r.repo ? " · git repo: " + r.repo : ""}`
+        : "";
+    }
+    renderAddonsSkills(list);
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "error";
+    const host = $("#addons-skills-list");
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+  }
+}
+
+async function addonsSkillView(slug) {
+  try {
+    const r = await api("GET", `/api/addons/skills/${encodeURIComponent(slug)}`);
+    _addonsSkillViewSlug = slug;
+    _addonsSkillViewText = r.content || "";
+    const name = (r.meta && r.meta.name) || slug;
+    $("#addons-skill-view-title").innerHTML = `<i class="fa-solid fa-book"></i> ${escHtml(name)}`;
+    $("#addons-skill-view-out").textContent = _addonsSkillViewText;
+    $("#addons-skill-view-modal").classList.remove("hidden");
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+async function addonsInstallSkill(kind) {
+  const url = kind === "path" ? "" : ($("#addons-skills-url")?.value || "").trim();
+  const path = kind === "path" ? ($("#addons-skills-path")?.value || "").trim() : "";
+  if (!url && !path) { addonsSkillsMsg("Enter a URL or a local path.", "bad"); return; }
+  addonsSkillsMsg("installing…");
+  try {
+    const r = await api("POST", "/api/addons/skills/install", url ? { url } : { path });
+    const errs = r.errors || [];
+    addonsSkillsMsg(
+      `installed: ${(r.installed || []).join(", ") || "none"}` +
+      (errs.length ? " · errors: " + errs.join("; ") : ""),
+      errs.length ? "bad" : "");
+    loadAddonsSkills();
+  } catch (e) { addonsSkillsMsg(e.message, "bad"); }
+}
+
+async function addonsUploadSkill(file) {
+  if (!file) return;
+  addonsSkillsMsg("uploading…");
+  try {
+    const buf = await file.arrayBuffer();
+    const headers = { "Content-Type": "application/zip" };
+    if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
+    const r = await fetch(
+      `/api/addons/skills/upload?filename=${encodeURIComponent(file.name)}`,
+      { method: "POST", headers, body: buf });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || "upload failed");
+    const errs = j.errors || [];
+    addonsSkillsMsg(
+      `installed: ${(j.installed || []).join(", ") || "none"}` +
+      (errs.length ? " · errors: " + errs.join("; ") : ""),
+      errs.length ? "bad" : "");
+    loadAddonsSkills();
+  } catch (e) { addonsSkillsMsg(e.message, "bad"); }
+}
+
+async function addonsExportSkills() {
+  try {
+    const headers = {};
+    if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
+    const r = await fetch("/api/addons/skills/export.zip", { headers });
+    if (!r.ok) throw new Error((await r.text()).slice(0, 200) || r.statusText);
+    const blob = await r.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "farm-addons-skills.zip";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    toast("skills pack downloaded", "ok");
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+async function addonsCreateSkill() {
+  const name = ($("#addons-skill-name")?.value || "").trim();
+  const description = ($("#addons-skill-desc")?.value || "").trim();
+  const body = ($("#addons-skill-body")?.value || "");
+  const license = ($("#addons-skill-license")?.value || "").trim();
+  const msg = $("#addons-skill-create-msg");
+  if (!name || !description) { if (msg) msg.textContent = "name and description are required"; return; }
+  try {
+    await api("POST", "/api/addons/skills", { name, description, body, license });
+    $("#addons-skill-create-modal").classList.add("hidden");
+    for (const sel of ["#addons-skill-name", "#addons-skill-desc",
+                       "#addons-skill-body", "#addons-skill-license"]) {
+      const el = $(sel); if (el) el.value = "";
+    }
+    toast("skill created", "ok");
+    loadAddonsSkills();
+  } catch (e) { if (msg) msg.textContent = e.message; }
+}
+
+on("#addons-skills-install", "click", () => addonsInstallSkill("url"));
+on("#addons-skills-import-path", "click", () => addonsInstallSkill("path"));
+on("#addons-skills-upload-btn", "click", () => $("#addons-skills-file")?.click());
+on("#addons-skills-file", "change", (e) => {
+  const f = e.target.files && e.target.files[0];
+  addonsUploadSkill(f);
+  e.target.value = "";
+});
+on("#addons-skills-export", "click", addonsExportSkills);
+on("#addons-skills-custom", "click", () => {
+  const m = $("#addons-skill-create-msg"); if (m) m.textContent = "";
+  $("#addons-skill-create-modal")?.classList.remove("hidden");
+});
+on("#addons-skill-create-close", "click", () => $("#addons-skill-create-modal")?.classList.add("hidden"));
+on("#addons-skill-create-backdrop", "click", () => $("#addons-skill-create-modal")?.classList.add("hidden"));
+on("#addons-skill-create-save", "click", addonsCreateSkill);
+on("#addons-skill-view-close", "click", () => $("#addons-skill-view-modal")?.classList.add("hidden"));
+on("#addons-skill-view-backdrop", "click", () => $("#addons-skill-view-modal")?.classList.add("hidden"));
+on("#addons-skill-view-copy", "click", async () => {
+  try { await copyText(_addonsSkillViewText); toast("copied", "ok"); }
+  catch (_) { toast("clipboard unavailable", "bad"); }
+});
+on("#addons-skill-view-download", "click", () => {
+  if (!_addonsSkillViewText) return;
+  const blob = new Blob([_addonsSkillViewText], { type: "text/markdown" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "SKILL.md";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+});
+on("#addons-skill-view-delete", "click", async () => {
+  if (!_addonsSkillViewSlug) return;
+  if (!confirm(`Delete skill '${_addonsSkillViewSlug}'?`)) return;
+  try {
+    await api("DELETE", `/api/addons/skills/${encodeURIComponent(_addonsSkillViewSlug)}`);
+    $("#addons-skill-view-modal")?.classList.add("hidden");
+    toast("deleted", "ok");
+    loadAddonsSkills();
+  } catch (e) { toast(e.message, "bad"); }
+});
+
+/* ---- Skills registry search (SkillMD primary, skills.sh fallback) ---- */
+function renderSkillRegistry(list) {
+  const host = $("#addons-skills-reg-results");
+  if (!host) return;
+  if (!list.length) { host.innerHTML = '<span class="hint">no results</span>'; return; }
+  host.innerHTML = list.map((it, i) => {
+    const url = it.raw_url || it.repo_url || "";
+    const label = it.raw_url ? "Install" : (it.repo_url ? "Install repo" : "");
+    const badges = [
+      it.source,
+      it.verified ? "verified" : "",
+      it.category || "",
+      it.installs ? Number(it.installs).toLocaleString() + " installs" : "",
+    ].filter(Boolean).map(x => `<span class="serving-ind">${escHtml(x)}</span>`).join(" ");
+    return `<div class="server-chip" style="display:block; margin-bottom:6px; padding:8px 10px">
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+        <b>${escHtml(it.name || it.slug)}</b>
+        <span class="hint">${escHtml(it.slug || "")}</span>
+        ${badges}
+        <span style="flex:1"></span>
+        ${label ? `<button class="small" data-reg-install="${i}">${label}</button>`
+                : '<span class="hint">no install URL</span>'}
+        ${it.page_url ? `<a class="small" href="${escHtml(it.page_url)}" target="_blank" rel="noopener">open</a>` : ""}
+      </div>
+      <div class="hint" style="margin-top:4px">${escHtml(it.description || "")}</div>
+    </div>`;
+  }).join("");
+  host.querySelectorAll("[data-reg-install]").forEach(b => {
+    b.onclick = () => {
+      const it = list[Number(b.dataset.regInstall)];
+      addonsInstallRegistry(it.raw_url || it.repo_url, it.name || it.slug);
+    };
+  });
+}
+
+async function addonsSearchSkills() {
+  const q = ($("#addons-skills-reg-q")?.value || "").trim();
+  const host = $("#addons-skills-reg-results");
+  if (!q) { if (host) host.textContent = "Enter a search term."; return; }
+  if (host) host.innerHTML = '<span class="hint">searching SkillMD…</span>';
+  try {
+    const r = await api("GET", "/api/addons/skills/registry?q=" + encodeURIComponent(q));
+    renderSkillRegistry(r.results || []);
+  } catch (e) {
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+  }
+}
+
+async function addonsInstallRegistry(url, name) {
+  if (!url) return;
+  addonsSkillsMsg(`installing ${name || url}…`);
+  try {
+    const r = await api("POST", "/api/addons/skills/install", { url });
+    const errs = r.errors || [];
+    addonsSkillsMsg(
+      `installed: ${(r.installed || []).join(", ") || "none"}` +
+      (errs.length ? " · errors: " + errs.join("; ") : ""),
+      errs.length ? "bad" : "");
+    loadAddonsSkills();
+  } catch (e) { addonsSkillsMsg(e.message, "bad"); }
+}
+
+on("#addons-skills-reg-search", "click", addonsSearchSkills);
+on("#addons-skills-reg-q", "keydown", (e) => { if (e.key === "Enter") addonsSearchSkills(); });

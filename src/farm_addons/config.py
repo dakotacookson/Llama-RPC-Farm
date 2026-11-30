@@ -28,10 +28,30 @@ def config_path() -> str:
 
 
 def skills_dir() -> str:
+    """Legacy default location (kept for migration/compat)."""
     override = os.environ.get("FARM_ADDONS_SKILLS_DIR")
     if override:
-        return override
+        return os.path.expanduser(override)
     return os.path.join(config_dir(), "skills")
+
+
+def _default_skills_dir() -> str:
+    return os.path.expanduser("~/farm-addons-skills/skills")
+
+
+def skills_store_dir() -> str:
+    """Where skills actually live: a dedicated (git) repo by default.
+
+    Order: FARM_ADDONS_SKILLS_DIR env -> config skills.dir -> repo default.
+    """
+    override = os.environ.get("FARM_ADDONS_SKILLS_DIR")
+    if override:
+        return os.path.expanduser(override)
+    data = load()
+    d = str(((data.get("skills") or {}).get("dir") or "")).strip()
+    if d:
+        return os.path.expanduser(d)
+    return _default_skills_dir()
 
 
 def logs_dir() -> str:
@@ -50,7 +70,7 @@ def defaults() -> dict:
         },
         "mcp": {"servers": []},
         "skills": {
-            "dir": skills_dir(),
+            "dir": _default_skills_dir(),
             "sources": [],
             "index_collection": "farm_addons_skills",
         },
