@@ -306,3 +306,36 @@ def create_collection(name: str, size: int, distance: str = "Cosine"):
 
 def delete_collection(name: str):
     return request("DELETE", f"/collections/{name}")
+
+
+def request_raw(method: str, path: str, body=None, params=None, headers=None,
+                timeout=60):
+    """(status, headers, bytes) passthrough for ANY Qdrant API endpoint."""
+    from urllib.parse import urlencode
+    s = settings()
+    url = s["url"] + "/" + (path or "").lstrip("/")
+    if params:
+        url += ("&" if "?" in url else "?") + urlencode(
+            {k: v for k, v in params.items() if v is not None}, doseq=True)
+    data = None
+    hdrs = {"Content-Type": "application/json"}
+    if s.get("api_key"):
+        hdrs["api-key"] = s["api_key"]
+    for k, v in (headers or {}).items():
+        if k.lower() in ("content-type", "accept"):
+            hdrs[k] = v
+    if body is not None:
+        if isinstance(body, (bytes, bytearray)):
+            data = bytes(body)
+        else:
+            data = json.dumps(body).encode("utf-8")
+    req = urllib.request.Request(url, data=data,
+                                 method=(method or "GET").upper(),
+                                 headers=hdrs)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.status, dict(resp.headers), resp.read()
+    except urllib.error.HTTPError as e:
+        return e.code, dict(e.headers), e.read()
+    except Exception as e:
+        return 0, {}, str(e).encode("utf-8", "replace")

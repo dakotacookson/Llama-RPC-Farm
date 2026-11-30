@@ -5,9 +5,12 @@ which collections it can touch (None = all, set = exact names). A scoped
 key may only call collection-scoped Qdrant endpoints for its own
 collections; docker lifecycle + collection creation are admin-only.
 """
+import json
+from typing import Any
+
 import pydantic
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 
 import access
 from farm_addons import qdrant, rag, graph, viz, activity
@@ -345,15 +348,19 @@ async def delete_collection(name: str, request: Request):
 class ProxyIn(pydantic.BaseModel):
     method: str = "GET"
     path: str
-    body: dict | None = None
+    body: Any = None
+    params: dict | None = None
+    headers: dict | None = None
 
 
 @router.post("/api/addons/qdrant/proxy")
 async def proxy(p: ProxyIn, request: Request):
-    """Generic Qdrant REST passthrough ('any' API function).
+    """Full Qdrant REST passthrough — any method, path, body, query params.
 
-    Scoped keys are confined to ``/collections/<allowed>/...``; unscoped
-    (admin/legacy) keys may call any Qdrant endpoint.
+    Supports the entire Qdrant API (collections, points, search, scroll,
+    snapshots, cluster, telemetry, ...), including binary responses.
+    Scoped keys are confined to ``/collections/<allowed>/...``; admin keys
+    may call any endpoint.
     """
     allow = _allow(request)
     path = p.path or ""
@@ -365,14 +372,22 @@ async def proxy(p: ProxyIn, request: Request):
             raise HTTPException(
                 403, "this key may only use collection-scoped Qdrant calls")
         _check(allow, name)
-    st, data = qdrant.request(p.method, path, p.body)
+    st, hdrs, raw = qdrant.request_raw(p.method, path, p.body, p.params,
+                                       p.headers)
     try:
-        activity.record(_collection_from_path(path) or "",
-                        _extract_ids(data), p.method)
+        coll = _collection_from_path(path) or ""
+        try:
+            parsed = json.loads(raw) if raw else {}
+        except Exception:
+            parsed = {}
+        activity.record(coll, _extract_ids(parsed), p.method)
     except Exception:
         pass
     if not st:
-        return JSONResponse(status_code=502, content=data)
-    if isinstance(data, dict):
-        return JSONResponse(status_code=st, content=data)
-    return JSONResponse(status_code=st, content={"result": data})
+        return JSONResponse(status_code=502, content={
+            "error": raw.decode("utf-8", "replace")[:500]})
+    out = {}
+    for k, v in (hdrs or {}).items():
+        if k.lower() in ("content-type", "content-disposition"):
+            out[k] = v
+    return Response(content=raw, status_code=st, headers=out)
