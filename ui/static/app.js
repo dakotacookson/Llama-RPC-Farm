@@ -13710,10 +13710,12 @@ async function loadRagProviders() {
       const st = p.running ? "running"
         : p.installed ? "stopped"
         : p.available ? "not installed" : "docker missing";
-      return `<div class="card" style="margin:6px 0; padding:10px; border:1px solid var(--border-soft)">` +
+      return `<div class="card" data-rag-open="${p.id}" style="margin:0; padding:12px; border:1px solid var(--border-soft); cursor:pointer">` +
         `<div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">` +
-        `<b>${p.name}</b><span class="serving-ind">${st}</span>` +
-        `<button class="small" data-rag-open="${p.id}"><i class="fa-solid fa-arrow-right"></i> Open</button></div>` +
+        `<i class="fa-solid fa-database" style="color:var(--accent)"></i>` +
+        `<b style="font-size:1.02em">${p.name}</b>` +
+        `<span class="serving-ind">${st}</span>` +
+        `<i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>` +
         `<div class="hint" style="margin-top:4px">${p.description || ""}</div></div>`;
     }).join("");
     host.querySelectorAll("[data-rag-open]").forEach(b =>
