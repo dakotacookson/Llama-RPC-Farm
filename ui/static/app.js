@@ -14576,6 +14576,17 @@ function renderBrain3D(canvasId, points, opts) {
     const m = Math.hypot(v.x, v.y, v.z) || 1;
     vdir[k] = [v.x / m, v.y / m, v.z / m];
   }
+  const NB = 6, neighbors = new Array(VL);
+  for (let k = 0; k < VL; k++) {
+    const v = V[k], arr = [];
+    for (let j = 0; j < VL; j++) {
+      if (j === k) continue;
+      const dx = v.x - V[j].x, dy = v.y - V[j].y, dz = v.z - V[j].z;
+      arr.push([j, dx * dx + dy * dy + dz * dz]);
+    }
+    arr.sort((a, b) => a[1] - b[1]);
+    neighbors[k] = arr.slice(0, NB).map(a => a[0]);
+  }
   const P = new Float32Array(N * 3);
   for (let i = 0; i < N; i++) {
     let dx = points[i].x, dy = points[i].y, dz = points[i].z;
@@ -14589,19 +14600,25 @@ function renderBrain3D(canvasId, points, opts) {
       }
     }
     const v = V[best] || { x: 0, y: 0, z: 0 };
-    const vm = Math.hypot(v.x, v.y, v.z) || 1;
-    const nx = v.x / vm, ny = v.y / vm, nz = v.z / vm;
-    let ux = 0, uy = 1, uz = 0;
-    if (Math.abs(ny) > 0.9) { ux = 1; uy = 0; }
-    let t1x = uy * nz - uz * ny, t1y = uz * nx - ux * nz, t1z = ux * ny - uy * nx;
-    const tm = Math.hypot(t1x, t1y, t1z) || 1; t1x /= tm; t1y /= tm; t1z /= tm;
-    const t2x = ny * t1z - nz * t1y, t2y = nz * t1x - nx * t1z, t2z = nx * t1y - ny * t1x;
-    const ang = Math.random() * Math.PI * 2;
-    const rad = 0.22 * Math.sqrt(Math.random());
-    const ox = Math.cos(ang) * rad, oy = Math.sin(ang) * rad;
-    P[i * 3] = v.x + t1x * ox + t2x * oy + nx * 0.004;
-    P[i * 3 + 1] = v.y + t1y * ox + t2y * oy + ny * 0.004;
-    P[i * 3 + 2] = v.z + t1z * ox + t2z * oy + nz * 0.004;
+    const nb = neighbors[best] || [];
+    let px = v.x, py = v.y, pz = v.z;
+    if (nb.length >= 2) {
+      const n1 = V[nb[Math.floor(Math.random() * nb.length)]];
+      const n2 = V[nb[Math.floor(Math.random() * nb.length)]];
+      let a = Math.random(), b = Math.random();
+      if (a + b > 1) { a = 1 - a; b = 1 - b; }
+      px = v.x + a * (n1.x - v.x) + b * (n2.x - v.x);
+      py = v.y + a * (n1.y - v.y) + b * (n2.y - v.y);
+      pz = v.z + a * (n1.z - v.z) + b * (n2.z - v.z);
+    } else if (nb.length === 1) {
+      const n1 = V[nb[0]], t = Math.random();
+      px = v.x + t * (n1.x - v.x);
+      py = v.y + t * (n1.y - v.y);
+      pz = v.z + t * (n1.z - v.z);
+    }
+    P[i * 3] = px;
+    P[i * 3 + 1] = py;
+    P[i * 3 + 2] = pz;
     col[i] = points[i].color || th.accent;
     lab[i] = points[i].label || "";
   }
