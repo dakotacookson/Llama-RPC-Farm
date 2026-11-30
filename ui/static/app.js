@@ -14635,14 +14635,25 @@ function renderBrain3D(canvasId, points, opts) {
   const segs = mesh.segs, V = mesh.verts;
   const col = new Array(N), lab = new Array(N);
   const VL = Math.max(1, V.length);
-  const order = Array.from({ length: VL }, (_, k) => k);
-  for (let k = VL - 1; k > 0; k--) {
-    const r = Math.floor(Math.random() * (k + 1));
-    const t = order[k]; order[k] = order[r]; order[r] = t;
+  const vdir = new Array(VL);
+  for (let k = 0; k < VL; k++) {
+    const v = V[k];
+    const m = Math.hypot(v.x, v.y, v.z) || 1;
+    vdir[k] = [v.x / m, v.y / m, v.z / m];
   }
   const P = new Float32Array(N * 3);
   for (let i = 0; i < N; i++) {
-    const v = V[order[i % VL]] || { x: 0, y: 0, z: 0 };
+    let dx = points[i].x, dy = points[i].y, dz = points[i].z;
+    const dm = Math.hypot(dx, dy, dz);
+    let best = i % VL, bd = -2;
+    if (dm > 1e-6) {
+      dx /= dm; dy /= dm; dz /= dm;
+      for (let k = 0; k < VL; k++) {
+        const d = dx * vdir[k][0] + dy * vdir[k][1] + dz * vdir[k][2];
+        if (d > bd) { bd = d; best = k; }
+      }
+    }
+    const v = V[best] || { x: 0, y: 0, z: 0 };
     const j = 0.028;
     P[i * 3] = v.x + (Math.random() - 0.5) * j;
     P[i * 3 + 1] = v.y + (Math.random() - 0.5) * j;
