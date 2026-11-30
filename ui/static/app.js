@@ -14795,7 +14795,6 @@ function renderBrain3D(canvasId, points, opts) {
     const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
 
     const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
-    const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
     const hot = _vizActivityActive();
     // faint additive halo only
     ctx.globalCompositeOperation = "lighter";
