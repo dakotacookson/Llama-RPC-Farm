@@ -74,17 +74,24 @@ def _collection_from_path(path: str):
     return None
 
 
-def _extract_ids(data, out=None):
-    if out is None:
-        out = []
-    if isinstance(data, dict):
-        if "id" in data and ("vector" in data or "payload" in data or "score" in data):
-            out.append(data["id"])
-        for v in data.values():
-            _extract_ids(v, out)
-    elif isinstance(data, list):
-        for v in data:
-            _extract_ids(v, out)
+def _extract_ids(data):
+    """Pull point ids from scroll/search/retrieve responses regardless of
+    whether payload/vector were requested."""
+    out = []
+    if not isinstance(data, dict):
+        return out
+    r = data.get("result")
+    def add(it):
+        if isinstance(it, dict) and "id" in it:
+            out.append(it["id"])
+    if isinstance(r, list):
+        for it in r:
+            add(it)
+    elif isinstance(r, dict):
+        for it in (r.get("points") or []):
+            add(it)
+        if ("id" in r) and ("vector" in r or "payload" in r) and not r.get("points"):
+            add(r)
     return out
 
 
