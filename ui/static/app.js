@@ -14092,7 +14092,7 @@ function renderCloud3D(canvasId, points, opts) {
 
   const sxA = new Float32Array(N), syA = new Float32Array(N), dA = new Float32Array(N);
   const view = { yaw: 0.6, pitch: -0.22, zoom: 1, hover: null };
-  const scale = Math.min(w, h) * 0.42;
+  const scale = Math.min(w, h) * 0.55;
   let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
   const t0 = performance.now();
   const entrance = opts.entranceMs || 1400;
