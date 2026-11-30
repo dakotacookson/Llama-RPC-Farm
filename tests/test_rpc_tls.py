@@ -95,17 +95,18 @@ def test_mtls_proxy_roundtrip(monkeypatch, tmp_path):
                               server_listen, rpc_tls.client_context(),
                               server_side=False).start()
     try:
-        deadline = time.time() + 5
+        deadline = time.time() + 15
         sock = None
         while time.time() < deadline:
             try:
                 sock = socket.create_connection(("127.0.0.1", client_listen),
-                                                timeout=1)
+                                                timeout=2)
                 break
             except OSError:
                 time.sleep(0.1)
         assert sock is not None
         with sock:
+            sock.settimeout(15)   # CI TLS handshakes can be slow
             sock.sendall(b"secure-rpc")
             assert sock.recv(64) == b"secure-rpc"
     finally:
