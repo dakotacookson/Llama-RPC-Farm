@@ -14023,12 +14023,13 @@ async function startVizActivityPolling() {
   _vizActivityTimer = setInterval(tick, 1500);
 }
 
-function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist) {
+function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks) {
   if (!act.length) return;
   const tt = ts || 0;
   ctx.globalCompositeOperation = "lighter";
   ctx.strokeStyle = th.accent;
   ctx.fillStyle = th.accent;
+  if (drawLinks) {
   // links: each active -> its 2 nearest active neighbours
   const links = [], seen = new Set(), A = act.length;
   for (let a = 0; a < A; a++) {
@@ -14063,6 +14064,7 @@ function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist) {
       ctx.globalAlpha = 0.9 * glow * (0.4 + 0.6 * Math.sin(Math.PI * t));
       ctx.beginPath(); ctx.arc(px, py, 2.0, 0, 6.2832); ctx.fill();
     }
+  }
   }
   for (const i of act) {
     const ph = (i % 13) * 0.5;
@@ -14182,16 +14184,7 @@ function renderCloud3D(canvasId, points, opts) {
     bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
     const ep = Math.max(0, Math.min(1, (elapsed - 250) / 1200));
-    if (edges.length && ep > 0) {
-      ctx.strokeStyle = _rgba(th.text2, 0.10 * ep);
-      ctx.lineWidth = 0.6;
-      ctx.beginPath();
-      for (let e = 0; e < edges.length; e++) {
-        const a = edges[e][0], b = edges[e][1];
-        ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]);
-      }
-      ctx.stroke();
-    }
+
     const hotTarget = _vizActivityActive() ? 1 : 0;
     const fadeMs = hotTarget > glow ? 380 : 900;
     glow += (hotTarget - glow) * Math.min(1, (dt || 16) / fadeMs);
@@ -14216,7 +14209,7 @@ function renderCloud3D(canvasId, points, opts) {
     if (hot) {
       const act = [];
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) act.push(i);
-      _drawNeuronFiring(ctx, sxA, syA, act, th, glow, ts, 460);
+      _drawNeuronFiring(ctx, sxA, syA, act, th, glow, ts, 460, false);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
@@ -14912,7 +14905,7 @@ function renderBrain3D(canvasId, points, opts) {
       ctx.fill();
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = "source-over";
-      _drawNeuronFiring(ctx, sxP, syP, act, th, glow, ts, 460);
+      _drawNeuronFiring(ctx, sxP, syP, act, th, glow, ts, 460, true);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
