@@ -1622,35 +1622,46 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <div class="addons-filter-bar">
           <div class="addons-filter-chips" data-reg-group="runtime">
-            <span class="addons-filter-label">Runtime</span>
-            <button type="button" class="hw-chip active" data-reg-value="">any</button>
-            <button type="button" class="hw-chip" data-reg-value="npx">npm</button>
-            <button type="button" class="hw-chip" data-reg-value="uvx">python</button>
-            <button type="button" class="hw-chip" data-reg-value="docker">docker</button>
-            <button type="button" class="hw-chip" data-reg-value="remote">remote</button>
+            <span class="addons-filter-label"><i class="fa-solid fa-microchip"></i> Runtime</span>
+            <span class="filter-seg">
+              <button type="button" class="hw-chip active" data-reg-value="">any</button>
+              <button type="button" class="hw-chip" data-reg-value="npx">npm</button>
+              <button type="button" class="hw-chip" data-reg-value="uvx">python</button>
+              <button type="button" class="hw-chip" data-reg-value="docker">docker</button>
+              <button type="button" class="hw-chip" data-reg-value="remote">remote</button>
+            </span>
           </div>
           <div class="addons-filter-chips" data-reg-group="transport">
-            <span class="addons-filter-label">Transport</span>
-            <button type="button" class="hw-chip active" data-reg-value="">any</button>
-            <button type="button" class="hw-chip" data-reg-value="stdio">stdio</button>
-            <button type="button" class="hw-chip" data-reg-value="http">http</button>
-            <button type="button" class="hw-chip" data-reg-value="sse">sse</button>
+            <span class="addons-filter-label"><i class="fa-solid fa-network-wired"></i> Transport</span>
+            <span class="filter-seg">
+              <button type="button" class="hw-chip active" data-reg-value="">any</button>
+              <button type="button" class="hw-chip" data-reg-value="stdio">stdio</button>
+              <button type="button" class="hw-chip" data-reg-value="http">http</button>
+              <button type="button" class="hw-chip" data-reg-value="sse">sse</button>
+            </span>
           </div>
           <div class="addons-filter-chips" data-reg-group="status">
-            <span class="addons-filter-label">Status</span>
-            <button type="button" class="hw-chip active" data-reg-value="">any</button>
-            <button type="button" class="hw-chip" data-reg-value="active">active</button>
-            <button type="button" class="hw-chip" data-reg-value="deprecated">deprecated</button>
+            <span class="addons-filter-label"><i class="fa-solid fa-circle-check"></i> Status</span>
+            <span class="filter-seg">
+              <button type="button" class="hw-chip active" data-reg-value="">any</button>
+              <button type="button" class="hw-chip" data-reg-value="active">active</button>
+              <button type="button" class="hw-chip" data-reg-value="deprecated">deprecated</button>
+            </span>
           </div>
           <div class="addons-filter-chips" data-reg-group="sort">
-            <span class="addons-filter-label">Sort</span>
-            <button type="button" class="hw-chip active" data-reg-value="relevance">relevance</button>
-            <button type="button" class="hw-chip" data-reg-value="az">A–Z</button>
-            <button type="button" class="hw-chip" data-reg-value="new">newest</button>
-            <button type="button" class="hw-chip" data-reg-value="popular" title="Real popularity proxy: npm weekly + PyPI monthly downloads (remote-only servers have no package metric)">popular</button>
-            <button type="button" class="hw-chip" data-reg-value="recent" title="Recently updated/published in the registry">recent</button>
+            <span class="addons-filter-label"><i class="fa-solid fa-sort"></i> Sort</span>
+            <span class="filter-seg">
+              <button type="button" class="hw-chip active" data-reg-value="relevance">relevance</button>
+              <button type="button" class="hw-chip" data-reg-value="az">A–Z</button>
+              <button type="button" class="hw-chip" data-reg-value="new">newest</button>
+              <button type="button" class="hw-chip" data-reg-value="popular" title="Real popularity proxy: npm weekly + PyPI monthly downloads (remote-only servers have no package metric)">popular</button>
+              <button type="button" class="hw-chip" data-reg-value="recent" title="Recently updated/published in the registry">recent</button>
+            </span>
           </div>
-          <button type="button" class="hw-chip addons-filter-toggle" id="addons-reg-chip-launchable">launchable only</button>
+          <div class="addons-filter-chips" data-reg-group="extra">
+            <span class="addons-filter-label"><i class="fa-solid fa-filter"></i> Only</span>
+            <span class="filter-seg"><button type="button" class="hw-chip addons-filter-toggle" id="addons-reg-chip-launchable">launchable</button></span>
+          </div>
         </div>
         <div id="addons-reg-results" style="margin-top:8px"><span class="hint">loading catalog…</span></div>
         <div id="addons-reg-footer" class="row" style="margin-top:8px; gap:10px; align-items:center; flex-wrap:wrap; display:none">

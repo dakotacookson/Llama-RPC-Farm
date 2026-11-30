@@ -6707,3 +6707,15 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .mcp-card:hover { border-color:var(--accent); }
 .mcp-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
 .mcp-actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; padding-top:8px; border-top:1px solid var(--border-soft); }
+
+/* MCP registry filters — segmented rows */
+.addons-filter-bar { display:flex !important; flex-direction:column; gap:8px; align-items:stretch; padding:12px 14px !important; }
+.addons-filter-chips { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.addons-filter-label { width:104px; flex:0 0 104px; display:inline-flex; align-items:center; gap:7px; font-size:10.5px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin:0; }
+.addons-filter-label i { color:var(--accent); font-size:12px; }
+.filter-seg { display:inline-flex; flex-wrap:wrap; gap:2px; padding:3px; background:var(--surface); border:1px solid var(--border-soft); border-radius:999px; }
+.addons-filter-chips .filter-seg .hw-chip { padding:4px 11px; font-size:12px; border:0; background:transparent; box-shadow:none; border-radius:999px; }
+.addons-filter-chips .filter-seg .hw-chip:hover { background:var(--hover); }
+.addons-filter-chips .filter-seg .hw-chip.active { background:var(--accent-dim); color:var(--text); border:0; box-shadow:none; }
+.addons-filter-toggle { margin-left:0 !important; }
+@media (max-width:640px) { .addons-filter-label { width:100%; flex-basis:100%; } }
