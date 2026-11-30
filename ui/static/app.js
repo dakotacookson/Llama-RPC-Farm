@@ -14015,11 +14015,12 @@ async function openGraphProvider(id) {
       `<span class="serving-ind">${st.running ? "running" : (st.installed ? "stopped" : "not installed")}</span>` +
       `<span class="hint">${escHtml(st.os || "")}</span></div>` +
       `<div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap">` +
-      `<button class="small" data-graph-act="install"><i class="fa-solid fa-download"></i> Install</button>` +
-      `<button class="small" data-graph-act="start"><i class="fa-solid fa-play"></i> Start</button>` +
-      `<button class="small" data-graph-act="stop"><i class="fa-solid fa-stop"></i> Stop</button>` +
+      (!st.installed ? `<button class="small" data-graph-act="install"><i class="fa-solid fa-download"></i> Install</button>` : "") +
+      (st.installed && !st.running ? `<button class="small" data-graph-act="start"><i class="fa-solid fa-play"></i> Start</button>` : "") +
+      (st.running ? `<button class="small" data-graph-act="stop"><i class="fa-solid fa-stop"></i> Stop</button>` : "") +
       `<button class="small" data-graph-client><i class="fa-solid fa-code"></i> Client config</button>` +
-      `<button class="small danger" data-graph-act="uninstall"><i class="fa-solid fa-trash"></i> Uninstall</button></div>` +
+      (st.installed ? `<button class="small danger" data-graph-act="uninstall"><i class="fa-solid fa-trash"></i> Uninstall</button>` : "") +
+      `</div>` +
       `<div class="row" style="gap:8px; margin-top:10px; flex-wrap:wrap">` +
       `<label style="flex:1; min-width:220px">Vault dir <input id="graph-cfg-vault" value="${escHtml(st.vault_dir || "")}" style="width:100%"></label>` +
       `<label>REST port <input id="graph-cfg-port" type="number" value="${st.rest_port || 27124}" style="width:110px"></label>` +
@@ -15290,6 +15291,14 @@ async function loadAddonsRag() {
         banner.style.display = "none";
       }
     }
+    const instEl = $("#qdrant-install");
+    if (instEl) instEl.style.display = s.container.running ? "none" : "";
+    const stopEl = $("#qdrant-stop");
+    if (stopEl) stopEl.style.display = s.container.running ? "" : "none";
+    const restEl = $("#qdrant-restart");
+    if (restEl) restEl.style.display = s.container.exists ? "" : "none";
+    const unEl = $("#qdrant-uninstall");
+    if (unEl) unEl.style.display = s.container.exists ? "" : "none";
     const dash = $("#qdrant-dashboard");
     if (dash) {
       if (s.dashboard) { dash.style.display = ""; dash.href = s.dashboard; }
