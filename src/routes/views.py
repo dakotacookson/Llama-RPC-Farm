@@ -52,6 +52,8 @@ async def list_views(r: Request):
                     if e.get("skills") is not None else None),
          "qdrant": (sorted(e["qdrant"])
                     if e.get("qdrant") is not None else None),
+         "memory": {p: (None if v is None else sorted(v))
+                    for p, v in (e.get("memory") or {}).items()},
          "limits": e.get("limits") or {},
          "unrestricted": e.get("unrestricted", True)}
         for tok, e in keys.items()]}
@@ -120,7 +122,8 @@ class KeyIn(pydantic.BaseModel):
     models: list[str] = []
     mcp_servers: list[str] | None = None  # None = legacy (all servers)
     skills: list[str] | None = None       # None = legacy (all skills)
-    qdrant: list[str] | None = None       # None = legacy (all collections)
+    qdrant: list[str] | None = None       # legacy single-provider grant
+    memory: dict[str, list[str]] | None = None  # {provider: [names] | ["*"]}
     admin: bool = False
     unrestricted: bool | None = None  # None = legacy default (true)
     limits: dict | None = None        # {day,week,month} requests; 0 = unlimited
@@ -147,8 +150,17 @@ async def key_generate(k: KeyIn, r: Request):
         ent["mcp_servers"] = [s.strip() for s in k.mcp_servers if s.strip()]
     if k.skills is not None:
         ent["skills"] = [s.strip() for s in k.skills if s.strip()]
+    mem = {}
+    if isinstance(k.memory, dict):
+        for prov, vals in k.memory.items():
+            if isinstance(vals, str):
+                vals = [vals]
+            mem[str(prov).strip()] = [str(x).strip() for x in (vals or [])
+                                      if str(x).strip()]
     if k.qdrant is not None:
-        ent["qdrant"] = [s.strip() for s in k.qdrant if s.strip()]
+        mem["qdrant"] = [s.strip() for s in k.qdrant if s.strip()]
+    if mem:
+        ent["memory"] = mem
     keys[tok] = ent
     current[access.KEYS_SETTINGS_KEY] = keys
     _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
@@ -188,6 +200,14 @@ async def key_update(token_masked: str, k: KeyIn, r: Request):
             new_ent["skills"] = [s.strip() for s in k.skills if s.strip()]
         if k.qdrant is not None:
             new_ent["qdrant"] = [s.strip() for s in k.qdrant if s.strip()]
+        if k.memory is not None:
+            mem = {}
+            for prov, vals in k.memory.items():
+                if isinstance(vals, str):
+                    vals = [vals]
+                mem[str(prov).strip()] = [str(x).strip() for x in (vals or [])
+                                          if str(x).strip()]
+            new_ent["memory"] = mem
         keys[tok] = new_ent
         current[access.KEYS_SETTINGS_KEY] = keys
         _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)

@@ -845,7 +845,7 @@ async function renderAccessKeys(keys) {
     <div class="server-chip" style="display:flex; gap:8px; align-items:center; margin-bottom:6px">
       <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}</span>
       <span class="chip-sub" title="${escHtml((k.models||[]).join(", "))}">${escHtml(k.token_masked)} · ${(k.models||[]).length ? (k.models).length + " model grants" : "unscoped"} · <b>${k.unrestricted === false ? "strict" : "unrestricted"}</b> · <span title="request limits">${escHtml(limText(k.limits))}</span></span>
-      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-qdrant="${escHtml((k.qdrant||[]).join(","))}" data-k-qdrant-restrict="${k.qdrant == null ? 0 : 1}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
+      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-qdrant="${escHtml((k.qdrant||[]).join(","))}" data-k-qdrant-restrict="${k.qdrant == null ? 0 : 1}" data-k-obsidian="${(k.memory && k.memory.obsidian && (k.memory.obsidian === null || k.memory.obsidian.length)) ? 1 : 0}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
       <button class="small danger" data-k-revoke="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}">Revoke</button>
     </div>`).join("")
     : '<span class="hint">no keys yet — generate one per person/service</span>';
@@ -861,6 +861,7 @@ async function renderAccessKeys(keys) {
           ? (btn.dataset.kSkills || "").split(",").filter(Boolean) : null,
         qdrant: btn.dataset.kQdrantRestrict === "1"
           ? (btn.dataset.kQdrant || "").split(",").filter(Boolean) : null,
+        obsidian: btn.dataset.kObsidian === "1",
         unrestricted: btn.dataset.kUnrestricted !== "0",
         limits: {
           day: Number(btn.dataset.kDay || 0) || 0,
@@ -926,6 +927,8 @@ function accessLoadIntoEditor(k) {
   accessQdrantSel = new Set(qSel);
   renderAccessQdrantGrid(accessQdrant, qSel);
   syncQdrantAccessChips();
+  const obAll = $("#acc-obsidian-allow");
+  if (obAll) obAll.checked = !!k.obsidian;
   $("#acc-key-generate").textContent = accessEditingMasked ? "Save changes" : "Generate key";
   $("#acc-key-generate").hidden = false;
   toast(accessEditingMasked ? `editing key ${k.name}` : "new key: pick models, then Generate", "ok");
@@ -1079,13 +1082,16 @@ on("#acc-key-generate", "click", async () => {
   }
   const mcp_servers = $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null;
   const skills = $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null;
-  const qdrant = $("#acc-qdrant-restrict")?.value === "true" ? [...accessQdrantSel] : ["*"];
+  const memory = {
+    qdrant: $("#acc-qdrant-restrict")?.value === "true" ? [...accessQdrantSel] : ["*"],
+    obsidian: ($("#acc-obsidian-allow")?.checked ? ["*"] : []),
+  };
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, qdrant, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, memory, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, skills, qdrant, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, skills, memory, admin, unrestricted, limits });
       // the ONE time the raw token is shown — modal with copy button
       $("#acc-new-token").textContent = r.token;
       $("#acc-token-modal").classList.remove("hidden");
@@ -13980,24 +13986,37 @@ async function loadVizCollections() {
   try {
     const r = await api("GET", "/api/addons/qdrant/collections");
     const names = r.collections || [];
-    if (st) st.textContent = names.length + " collections";
-    if (!list) return;
-    if (!names.length) {
-      list.innerHTML = '<span class="hint">No collections (or none granted to this key).</span>';
-      return;
-    }
+    let obs = false;
+    try {
+      const g = await api("GET", "/api/addons/graph/providers");
+      const o = (g.providers || []).find(p => p.id === "obsidian");
+      obs = !!(o && o.running);
+    } catch (_) {}
     const palette = _vizPalette();
-    list.innerHTML = names.map((n, i) => {
+    let html = "";
+    names.forEach((n, i) => {
       const color = palette[i % palette.length];
-      return `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
+      html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
         <input type="checkbox" data-viz-coll="${escHtml(n)}" checked>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
-        <span style="flex:1; overflow-wrap:anywhere">${escHtml(n)}</span>
-      </label>`;
-    }).join("");
+        <span style="flex:1; overflow-wrap:anywhere">${escHtml(n)}</span></label>`;
+    });
+    if (obs) {
+      const color = palette[names.length % palette.length];
+      html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
+        <input type="checkbox" data-viz-obs="1" checked>
+        <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
+        <span style="flex:1">Obsidian vault</span></label>`;
+    }
+    if (st) st.textContent = names.length + " collections" + (obs ? " + Obsidian" : "");
+    if (!list) return;
+    if (!html) {
+      list.innerHTML = '<span class="hint">No memory providers installed/granted.</span>';
+      return;
+    }
+    list.innerHTML = html;
   } catch (e) { if (list) list.textContent = e.message; }
 }
-
 function _rgba(color, a) {
   color = String(color || "").trim();
   if (color[0] === "#") {
@@ -15031,9 +15050,11 @@ async function runMemoryViz() {
   const st = $("#memory-viz-status");
   const legend = $("#memory-viz-legend");
   const chosen = [...document.querySelectorAll("[data-viz-coll]:checked")].map(c => c.dataset.vizColl);
-  if (!chosen.length) { if (meta) meta.textContent = "Select at least one collection."; return; }
+  const obsOn = !!document.querySelector("[data-viz-obs]:checked");
+  if (!chosen.length && !obsOn) { if (meta) meta.textContent = "Select at least one memory layer."; return; }
+  const layers = chosen.length + (obsOn ? 1 : 0);
   const maxTotal = Number($("#memory-viz-max")?.value || 0) || 0;
-  const perColl = maxTotal > 0 ? Math.max(10, Math.floor(maxTotal / chosen.length)) : 0;
+  const perColl = maxTotal > 0 ? Math.max(10, Math.floor(maxTotal / Math.max(1, layers))) : 0;
   if (meta) meta.textContent = "projecting…";
   const palette = _vizPalette();
   const all = [];
@@ -15051,8 +15072,22 @@ async function runMemoryViz() {
       for (const p of arr) all.push({ x: p.x, y: p.y, z: p.z, label: p.label, color, id: p.id, coll: name });
       counts.push([name, arr.length]);
     }
+    if (obsOn) {
+      try {
+        const r = await api("GET", "/api/addons/graph/obsidian/notes3d");
+        const arr = (r.points || []).slice(0, perColl > 0 ? perColl : 99999);
+        for (const p of arr) {
+          all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
+                     color: palette[chosen.length % palette.length],
+                     id: p.id, coll: "obsidian" });
+        }
+        counts.push(["Obsidian vault", arr.length]);
+      } catch (e) {
+        counts.push(["Obsidian (denied/offline)", 0]);
+      }
+    }
     if (all.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
-    if (meta) meta.textContent = `${all.length} points · ${chosen.length} layer(s) · ${dim || "?"}-d · ${method}`;
+    if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
     if (st) st.textContent = chosen.length + " layers";
     if (legend) legend.innerHTML = counts.map(([n, c], i) => {
       const color = palette[i % palette.length];

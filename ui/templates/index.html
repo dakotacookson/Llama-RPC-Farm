@@ -1436,18 +1436,19 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="launch-grid" id="acc-skills-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
           </div>
           <div class="card" style="padding:10px; margin-top:6px">
-            <h3 style="font-size:0.95em; margin:0 0 6px">RAG collections this key may use</h3>
-            <p class="hint" style="margin:0 0 6px">Which vector-store collections this key can list/query through the RAG proxy. “All collections” ignores the list below. Providers are chipped; Qdrant is the only one installed today.</p>
-            <div class="chip-group" id="chips-rag-provider" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
-              <span class="addons-filter-label" style="align-self:center">Provider</span>
-              <button type="button" class="hw-chip active" data-value="qdrant" title="Qdrant (more providers later)">Qdrant</button>
-            </div>
+            <h3 style="font-size:0.95em; margin:0 0 6px">Memory collections this key may use</h3>
+            <p class="hint" style="margin:0 0 6px">Grant access per memory provider. Qdrant collections and the Obsidian vault are independent grants.</p>
+            <div style="margin:8px 0 4px"><b style="font-size:0.9em">Qdrant collections</b></div>
             <div class="chip-group" id="chips-qdrant-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
               <button type="button" class="hw-chip active" data-value="all" title="Every collection"><i class="fa-solid fa-lock-open"></i> All collections</button>
               <button type="button" class="hw-chip" data-value="selected" title="Only the collections selected below"><i class="fa-solid fa-lock"></i> Selected only</button>
             </div>
             <input type="hidden" id="acc-qdrant-restrict" value="false">
             <div class="launch-grid" id="acc-qdrant-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
+            <div style="margin:12px 0 4px"><b style="font-size:0.9em">Obsidian</b></div>
+            <label class="hw-chip" style="display:inline-flex; align-items:center; gap:6px; cursor:pointer">
+              <input type="checkbox" id="acc-obsidian-allow"><span>Allow Obsidian vault (all notes)</span>
+            </label>
           </div>
           <div class="actions">
             <button class="small" id="acc-key-generate">Generate key</button>

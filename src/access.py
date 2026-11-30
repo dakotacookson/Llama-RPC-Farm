@@ -171,19 +171,30 @@ def access_keys():
             if isinstance(skills, str):
                 skills = [skills]
             skills_set = {str(s).strip() for s in skills if str(s).strip()}
-        qdrant = ent.get("qdrant")
-        if qdrant is None:
-            qdrant_set = set()  # not granted unless explicit
-        else:
-            if isinstance(qdrant, str):
-                qdrant = [qdrant]
-            qdrant_set = {str(s).strip() for s in qdrant if str(s).strip()}
-            if "*" in qdrant_set:
-                qdrant_set = None  # explicit "all collections"
+        memory = ent.get("memory")
+        mem = {}
+        if isinstance(memory, dict):
+            for prov, val in memory.items():
+                prov = str(prov).strip()
+                if not prov:
+                    continue
+                if val is None:
+                    mem[prov] = None
+                    continue
+                vals = [val] if isinstance(val, str) else list(val or [])
+                ss = {str(x).strip() for x in vals if str(x).strip()}
+                mem[prov] = None if "*" in ss else ss
+        qd = ent.get("qdrant")
+        if "qdrant" not in mem and qd is not None:
+            vals = [qd] if isinstance(qd, str) else list(qd or [])
+            ss = {str(x).strip() for x in vals if str(x).strip()}
+            mem["qdrant"] = None if "*" in ss else ss
+        qdrant_set = mem.get("qdrant", set())
         out[tok] = {"name": str(ent.get("name") or tok),
                     "models": models,
                     "mcp_servers": mcp_set,
                     "skills": skills_set,
+                    "memory": mem,
                     "qdrant": qdrant_set,
                     "admin": bool(ent.get("admin", False)),
                     "limits": normalize_limits(ent.get("limits")),
@@ -281,7 +292,7 @@ def key_record(token: str):
         return None
     out = access_keys().get(tok) or {"name": tok, "models": set(),
                                      "mcp_servers": None, "skills": None,
-                                     "qdrant": None,
+                                     "memory": {}, "qdrant": None,
                                      "admin": False}
     # the chip writes `admin_unrestricted` (legacy name for the same
     # switch); expose BOTH spellings so every consumer sees one truth
@@ -311,11 +322,11 @@ def request_skills_allow(request):
     return rec.get("skills")  # None = all, set = allowlist
 
 
-def request_qdrant_allow(request):
-    """Qdrant collection allowlist for THIS request's key.
+def request_memory_allow(request, provider):
+    """Collection allowlist for THIS key and provider (qdrant/obsidian/...).
 
-    None = all collections (no key / console / admin / legacy). A set = the
-    exact collection names the key may touch (empty set for an invalid key).
+    None = all (no key / console / admin / explicit "*"). A set = exact names
+    (empty set = no access; missing provider = no access).
     """
     tok = (request_key(request)
            or request_token_from_scope(request.scope) or "").strip()
@@ -326,7 +337,13 @@ def request_qdrant_allow(request):
         return set()
     if rec.get("admin"):
         return None
-    return rec.get("qdrant")  # None = all, set = allowlist
+    mem = rec.get("memory") or {}
+    val = mem.get(provider, set())
+    return val
+
+
+def request_qdrant_allow(request):
+    return request_memory_allow(request, "qdrant")
 
 
 def _is_trusted_proxy(ip):
