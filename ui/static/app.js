@@ -13996,12 +13996,14 @@ function renderCloud3D(canvasId, points, opts) {
   const x0 = new Float32Array(N), y0 = new Float32Array(N), z0 = new Float32Array(N);
   const cx = new Float32Array(N), cy = new Float32Array(N), cz = new Float32Array(N);
   const col = new Array(N), lab = new Array(N);
-  const R = Math.min(BRAIN_REGIONS.length, Math.max(4, Math.ceil(N / 500) + 2));
+  const R = Math.min(BRAIN_REGIONS.length, Math.max(4, Math.ceil(N / 300)));
   const { assign, cent } = _kmeans3d(points, R, 12);
   const clusters = [...Array(R).keys()].sort((a, b) =>
     (cent[a].x - cent[b].x) || (cent[a].z - cent[b].z));
   const regionFor = new Array(R);
-  clusters.forEach((c, i) => { regionFor[c] = BRAIN_REGIONS[i % BRAIN_REGIONS.length]; });
+  clusters.forEach((c, i) => {
+    regionFor[c] = BRAIN_REGIONS[Math.floor(i * BRAIN_REGIONS.length / Math.max(1, R))];
+  });
   const st = Array.from({ length: R }, () => ({ x: 0, y: 0, z: 0, n: 0 }));
   for (let i = 0; i < N; i++) {
     const c = assign[i];
@@ -14552,16 +14554,17 @@ function _brainMesh() {
   return segs;
 }
 
-const BRAIN_REGIONS = [
-  { n: "L frontal", x: -0.55, y: 0.30, z: 0.45, rx: 0.42, ry: 0.36, rz: 0.42 },
-  { n: "R frontal", x: 0.55, y: 0.30, z: 0.45, rx: 0.42, ry: 0.36, rz: 0.42 },
-  { n: "L parietal", x: -0.55, y: 0.38, z: -0.22, rx: 0.40, ry: 0.34, rz: 0.40 },
-  { n: "R parietal", x: 0.55, y: 0.38, z: -0.22, rx: 0.40, ry: 0.34, rz: 0.40 },
-  { n: "L temporal", x: -0.64, y: -0.18, z: 0.08, rx: 0.34, ry: 0.30, rz: 0.42 },
-  { n: "R temporal", x: 0.64, y: -0.18, z: 0.08, rx: 0.34, ry: 0.30, rz: 0.42 },
-  { n: "occipital", x: 0.0, y: 0.10, z: -0.66, rx: 0.40, ry: 0.34, rz: 0.30 },
-  { n: "cerebellum", x: 0.0, y: -0.60, z: 0.55, rx: 0.46, ry: 0.26, rz: 0.34 },
-];
+const BRAIN_REGIONS = (() => {
+  const n = 10, out = [], ga = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < n; i++) {
+    const y = 1 - (i / (n - 1)) * 2;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const th = ga * i;
+    out.push({ n: "region " + (i + 1), x: Math.cos(th) * r, y: y, z: Math.sin(th) * r,
+               rx: 0.3, ry: 0.3, rz: 0.3 });
+  }
+  return out;
+})();
 
 function _kmeans3d(pts, k, iters) {
   const n = pts.length;
@@ -14623,12 +14626,14 @@ function renderBrain3D(canvasId, points, opts) {
 
   const mesh = _brainMesh();
   const col = new Array(N), lab = new Array(N);
-  const R = Math.min(BRAIN_REGIONS.length, Math.max(4, Math.ceil(N / 500) + 2));
+  const R = Math.min(BRAIN_REGIONS.length, Math.max(4, Math.ceil(N / 300)));
   const { assign, cent } = _kmeans3d(points, R, 12);
   const clusters = [...Array(R).keys()].sort((a, b) =>
     (cent[a].x - cent[b].x) || (cent[a].z - cent[b].z));
   const regionFor = new Array(R);
-  clusters.forEach((c, i) => { regionFor[c] = BRAIN_REGIONS[i % BRAIN_REGIONS.length]; });
+  clusters.forEach((c, i) => {
+    regionFor[c] = BRAIN_REGIONS[Math.floor(i * BRAIN_REGIONS.length / Math.max(1, R))];
+  });
   const st = Array.from({ length: R }, () => ({ x: 0, y: 0, z: 0, n: 0 }));
   for (let i = 0; i < N; i++) {
     const c = assign[i];
