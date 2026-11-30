@@ -17,7 +17,8 @@ the same catalog is also reachable under a key-in-path base::
 
 Point OpenCode at ``http://hub:8199/skills/k/<derived-token>`` (see
 ``/api/addons/skills`` for the scoped URL). The derived token is an HMAC of
-the access key, not the key itself; header auth (Bearer) also works.
+the access key, not the key itself; raw keys in the URL are REJECTED. Prefer
+header auth (Authorization: Bearer <key>) where the client supports it.
 """
 import hashlib
 import hmac
@@ -75,8 +76,6 @@ def _resolve_token(token: str) -> str:
     tok = (token or "").strip()
     if not tok:
         return ""
-    if access.key_record(tok):
-        return tok  # legacy raw-key path
     try:
         for k in access.access_keys():
             if hmac.compare_digest(derive(k), tok):
