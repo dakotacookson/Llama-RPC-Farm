@@ -197,9 +197,11 @@ provider install/config is admin-only.
 Skills are served at `/skills` (header auth: `Authorization: Bearer <key>`) and
 under a scoped base `/skills/k/<derived-token>`. The derived token is
 `HMAC-SHA256(settings.skills_token_secret, "skills:"+<key>)[:32]` — **not the
-API key**. Raw API keys in the URL are **rejected**. Get the scoped URL from
-`GET /api/addons/skills` (`skills_scoped_url`) or the Skills page's **Copy
-scoped URL**. Revoking the key invalidates its derived token.
+API key**. Raw API keys in the URL are **rejected**. Prefer the **header + local-sync** method: fetch `/skills/export.zip` with
+`Authorization: Bearer <key>` and unzip into the client's skills folder — no
+secret is saved. If a client needs a remote catalog URL, get the scoped URL
+from `GET /api/addons/skills` (`skills_scoped_url`) — it carries a derived
+token (not the API key); revoking the key invalidates it.
 
 MCP and Memory client configs never put keys in URLs; they use `Authorization`
 headers.
