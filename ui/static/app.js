@@ -13996,97 +13996,41 @@ function renderCloud3D(canvasId, points, opts) {
   const x0 = new Float32Array(N), y0 = new Float32Array(N), z0 = new Float32Array(N);
   const cx = new Float32Array(N), cy = new Float32Array(N), cz = new Float32Array(N);
   const col = new Array(N), lab = new Array(N);
-  const R = Math.min(BRAIN_REGIONS.length, Math.max(4, Math.ceil(N / 300)));
-  const { assign, cent } = _kmeans3d(points, R, 12);
-  const clusters = [...Array(R).keys()].sort((a, b) =>
-    (cent[a].x - cent[b].x) || (cent[a].z - cent[b].z));
-  const regionFor = new Array(R);
-  clusters.forEach((c, i) => {
-    regionFor[c] = BRAIN_REGIONS[Math.floor(i * BRAIN_REGIONS.length / Math.max(1, R))];
-  });
-  const st = Array.from({ length: R }, () => ({ x: 0, y: 0, z: 0, n: 0 }));
   for (let i = 0; i < N; i++) {
-    const c = assign[i];
-    st[c].x += points[i].x; st[c].y += points[i].y; st[c].z += points[i].z; st[c].n++;
+    const p = points[i];
+    tx[i] = p.x; ty[i] = p.y; tz[i] = p.z;
+    const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, r = 1.7 + Math.random();
+    const s = Math.sqrt(1 - u * u);
+    x0[i] = r * s * Math.cos(a); y0[i] = r * s * Math.sin(a); z0[i] = r * u;
+    cx[i] = x0[i]; cy[i] = y0[i]; cz[i] = z0[i];
+    col[i] = p.color || th.accent;
+    lab[i] = p.label || "";
   }
-  const sd = Array.from({ length: R }, () => ({ x: 0, y: 0, z: 0 }));
-  for (let i = 0; i < N; i++) {
-    const c = assign[i];
-    const mx = st[c].n ? st[c].x / st[c].n : 0;
-    const my = st[c].n ? st[c].y / st[c].n : 0;
-    const mz = st[c].n ? st[c].z / st[c].n : 0;
-    sd[c].x += (points[i].x - mx) ** 2;
-    sd[c].y += (points[i].y - my) ** 2;
-    sd[c].z += (points[i].z - mz) ** 2;
-  }
-  // surface envelope + per-region tangent basis
-  const RX = 1.50, RY = 0.86, RZ = 1.06, PATCH = 0.42;
-  const _basis = new Map();
-  function regionBasis(g) {
-    if (_basis.has(g)) return _basis.get(g);
-    let nx = g.x, ny = g.y, nz = g.z;
-    let m = Math.hypot(nx, ny, nz) || 1; nx /= m; ny /= m; nz /= m;
-    let ux = 0, uy = 1, uz = 0;
-    if (Math.abs(nx) > 0.9) { ux = 1; uy = 0; }
-    let t1x = uy * nz - uz * ny, t1y = uz * nx - ux * nz, t1z = ux * ny - uy * nx;
-    m = Math.hypot(t1x, t1y, t1z) || 1; t1x /= m; t1y /= m; t1z /= m;
-    const t2x = ny * t1z - nz * t1y, t2y = nz * t1x - nx * t1z, t2z = nx * t1y - ny * t1x;
-    const B = { n: [nx, ny, nz], t1: [t1x, t1y, t1z], t2: [t2x, t2y, t2z] };
-    _basis.set(g, B);
-    return B;
-  }
-  const P = new Float32Array(N * 3);
-  for (let i = 0; i < N; i++) {
-    const c = assign[i], g = regionFor[c], B = regionBasis(g);
-    const mx = st[c].n ? st[c].x / st[c].n : 0;
-    const my = st[c].n ? st[c].y / st[c].n : 0;
-    const mz = st[c].n ? st[c].z / st[c].n : 0;
-    const sx = Math.sqrt(sd[c].x / Math.max(1, st[c].n)) || 0.3;
-    const sy = Math.sqrt(sd[c].y / Math.max(1, st[c].n)) || 0.3;
-    const sz = Math.sqrt(sd[c].z / Math.max(1, st[c].n)) || 0.3;
-    const lx = Math.max(-1, Math.min(1, (points[i].x - mx) / (sx * 2.2)));
-    const ly = Math.max(-1, Math.min(1, (points[i].y - my) / (sy * 2.2)));
-    const lz = Math.max(-1, Math.min(1, (points[i].z - mz) / (sz * 2.2)));
-    let dx = B.n[0] + B.t1[0] * lx * PATCH + B.t2[0] * ly * PATCH;
-    let dy = B.n[1] + B.t1[1] * lx * PATCH + B.t2[1] * ly * PATCH;
-    let dz = B.n[2] + B.t1[2] * lx * PATCH + B.t2[2] * ly * PATCH;
-    const m = Math.hypot(dx, dy, dz) || 1; dx /= m; dy /= m; dz /= m;
-    const rs = 1.0 + lz * 0.02;
-    P[i * 3] = dx * RX * rs;
-    P[i * 3 + 1] = dy * RY * rs;
-    P[i * 3 + 2] = dz * RZ * rs;
-    col[i] = points[i].color || th.accent;
-    lab[i] = points[i].label || "";
-  }
-
   const groups = new Map();
   for (let i = 0; i < N; i++) {
     if (!groups.has(col[i])) groups.set(col[i], []);
     groups.get(col[i]).push(i);
   }
-
-  // edges from a 3D spatial grid on target coords (O(N))
+  // semantic kNN edges via 3D grid
   const CELL = 0.16, K = 2, grid = new Map();
   const gkey = (a, b, c) => a + "," + b + "," + c;
   for (let i = 0; i < N; i++) {
-    const k = gkey(Math.floor(tx[i] / CELL), Math.floor(ty[i] / CELL), Math.floor(tz[i] / CELL));
+    const k = gkey(Math.floor(points[i].x / CELL), Math.floor(points[i].y / CELL), Math.floor(points[i].z / CELL));
     let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
   }
   const edges = [], seen = new Set();
   for (let i = 0; i < N; i++) {
-    const ix = Math.floor(tx[i] / CELL), iy = Math.floor(ty[i] / CELL), iz = Math.floor(tz[i] / CELL);
+    const ix = Math.floor(points[i].x / CELL), iy = Math.floor(points[i].y / CELL), iz = Math.floor(points[i].z / CELL);
     const cand = [];
     for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
       const a = grid.get(gkey(ix + dx, iy + dy, iz + dz));
       if (a) for (const j of a) if (j !== i) cand.push(j);
     }
-    if (cand.length > 12) {
-      cand.sort((a, b) => {
-        const da = (tx[a] - tx[i]) ** 2 + (ty[a] - ty[i]) ** 2 + (tz[a] - tz[i]) ** 2;
-        const db = (tx[b] - tx[i]) ** 2 + (ty[b] - ty[i]) ** 2 + (tz[b] - tz[i]) ** 2;
-        return da - db;
-      });
-    }
+    if (cand.length > 12) cand.sort((a, b) => {
+      const da = (points[a].x - points[i].x) ** 2 + (points[a].y - points[i].y) ** 2 + (points[a].z - points[i].z) ** 2;
+      const db = (points[b].x - points[i].x) ** 2 + (points[b].y - points[i].y) ** 2 + (points[b].z - points[i].z) ** 2;
+      return da - db;
+    });
     for (let k = 0; k < Math.min(K, cand.length); k++) {
       const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
       if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
@@ -14108,7 +14052,6 @@ function renderCloud3D(canvasId, points, opts) {
     const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
     const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
     const dist = 3.2;
-
     for (let i = 0; i < N; i++) {
       const delay = Math.min(800, i * (800 / Math.max(1, N)));
       const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
@@ -14123,44 +14066,36 @@ function renderCloud3D(canvasId, points, opts) {
       const z2 = ay * sp + z1 * cp;
       const persp = dist / (dist + z2 * 0.6);
       sxA[i] = w / 2 + x1 * scale * view.zoom * persp;
-      syA[i] = h / 2 + y1 * scale * view.zoom * persp;
+      syA[i] = h / 2 - y1 * scale * view.zoom * persp;
       dA[i] = z2;
     }
-
     ctx.clearRect(0, 0, w, h);
     const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
     bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-
     const ep = Math.max(0, Math.min(1, (elapsed - 250) / 1200));
     if (edges.length && ep > 0) {
       ctx.strokeStyle = _rgba(th.text2, 0.10 * ep);
       ctx.lineWidth = 0.6;
       ctx.beginPath();
       for (let e = 0; e < edges.length; e++) {
-        const [a, b] = edges[e];
+        const a = edges[e][0], b = edges[e][1];
         ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]);
       }
       ctx.stroke();
     }
-
     ctx.globalCompositeOperation = "lighter";
     for (const [color, ids] of groups) {
       ctx.fillStyle = color;
       ctx.globalAlpha = 0.10 * ep;
       const gr = N > 4000 ? 2.0 : 2.8;
-      for (const i of ids) {
-        ctx.beginPath(); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); ctx.fill();
-      }
-      ctx.globalAlpha = (0.25 + 0.75 * ep) * (N > 6000 ? 0.8 : 1);
+      for (const i of ids) { ctx.beginPath(); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); ctx.fill(); }
+      ctx.globalAlpha = 0.25 + 0.75 * ep;
       const cr = N > 6000 ? 0.85 : 1.35;
-      for (const i of ids) {
-        ctx.beginPath(); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); ctx.fill();
-      }
+      for (const i of ids) { ctx.beginPath(); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); ctx.fill(); }
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
-
     if (view.hover != null && view.hover < N) {
       const i = view.hover;
       ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
@@ -14204,7 +14139,7 @@ function renderCloud3D(canvasId, points, opts) {
     e.preventDefault();
     view.zoom = Math.max(0.12, Math.min(90, view.zoom * Math.exp(-e.deltaY * 0.0012)));
   };
-  canvas.ondblclick = () => { auto = !auto; };
+  canvas.ondblclick = () => { auto = true; view.zoom = 1; view.yaw = 0.6; view.pitch = -0.22; };
   canvas.style.cursor = "grab";
   if (raf) cancelAnimationFrame(raf);
   raf = requestAnimationFrame(frame);
