@@ -6,16 +6,60 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
 import access
-from farm_addons import skills, skills_index
+from farm_addons import builtin_skills, skills, skills_index
 from routes import skills_host
 
 router = APIRouter()
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MiB per skill zip
 
 
 def _require_admin():
     if access.is_admin(None) or access.first_run():
         return
     raise HTTPException(404, "not found")
+
+
+def _actor(r: Request):
+    """Resolve the caller's key. Admin/console may manage everything; a
+    normal key may only touch skills it owns."""
+    tok = (access.request_key(r)
+           or access.request_token_from_scope(r.scope) or "")
+    rec = access.key_record(tok) if tok else None
+    if tok and not rec:
+        raise HTTPException(401, "invalid access key",
+                            headers={"WWW-Authenticate": "Bearer"})
+    admin = bool(rec and rec.get("admin")) or (
+        not tok and (access.first_run() or access.is_admin(None)))
+    return {"token": tok, "admin": admin,
+            "name": str((rec or {}).get("name") or "")}
+
+
+def _guard(actor):
+    """Reject overwriting shared skills or another user's private skill."""
+    oid = skills.owner_id(actor["token"]) if actor["token"] else ""
+
+    def check(slug):
+        if builtin_skills.is_builtin(slug):
+            return "built-in skill is read-only"
+        if actor["admin"]:
+            return None
+        if slug not in skills.installed_slugs():
+            return None
+        owner = skills.owner_of(slug)
+        if owner and owner.get("owner") == oid:
+            return None
+        if not owner:
+            return "slug already exists as a shared skill"
+        return "slug is owned by another user"
+    return check
+
+
+def _claim(actor, slugs):
+    if actor["admin"]:
+        return
+    for slug in slugs:
+        skills.set_owner(slug, actor["token"], actor["name"])
 
 
 class CustomIn(pydantic.BaseModel):
@@ -38,11 +82,12 @@ class ContentIn(pydantic.BaseModel):
 async def list_skills(r: Request):
     tok = (access.request_key(r)
            or access.request_token_from_scope(r.scope) or "")
-    allow = access.request_skills_allow(r)
+    allow = skills_host.allowed_for_request(r)
     items = skills.list_skills()
     if allow is not None:
         items = [s for s in items
                  if (s.get("slug") or s.get("name")) in allow]
+    items = builtin_skills.entries() + items
     scoped = ("/skills/k/" + skills_host.derive(tok)) if tok else None
     return {"skills": items,
             "dir": skills.store_dir(),
@@ -53,8 +98,10 @@ async def list_skills(r: Request):
 
 @router.get("/api/addons/skills/export.zip")
 async def export_skills(r: Request):
-    allow = access.request_skills_allow(r)
-    data = skills.export_zip(allow)
+    allow = skills_host.allowed_for_request(r)
+    tok = (access.request_key(r)
+           or access.request_token_from_scope(r.scope) or "")
+    data = skills.export_zip(allow, extras=builtin_skills.zip_entries(r, tok))
     return Response(
         content=data, media_type="application/zip",
         headers={"Content-Disposition":
@@ -62,13 +109,18 @@ async def export_skills(r: Request):
 
 
 @router.post("/api/addons/skills")
-async def create_skill(k: CustomIn):
-    _require_admin()
+async def create_skill(k: CustomIn, r: Request):
+    actor = _actor(r)
+    if not (actor["admin"] or actor["token"]):
+        raise HTTPException(401, "access key required")
     try:
-        slug = skills.create_skill(k.name, k.description, k.body, k.license)
+        slug = skills.create_skill(k.name, k.description, k.body, k.license,
+                                   guard=_guard(actor))
     except Exception as e:
         raise HTTPException(400, str(e))
-    return {"ok": True, "slug": slug}
+    _claim(actor, [slug])
+    return {"ok": True, "slug": slug, "owner": None if actor["admin"]
+            else (actor["name"] or "key")}
 
 
 @router.post("/api/addons/skills/install")
@@ -86,15 +138,28 @@ async def install_skill(k: InstallIn):
 
 @router.post("/api/addons/skills/upload")
 async def upload_skill(request: Request, filename: str = ""):
-    _require_admin()
+    actor = _actor(request)
+    if not (actor["admin"] or actor["token"]):
+        raise HTTPException(401, "access key required")
+    try:
+        declared = int(request.headers.get("content-length") or 0)
+    except ValueError:
+        declared = 0
+    if declared > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "skill zip is too large (max 25 MiB)")
     data = await request.body()
     if not data:
         raise HTTPException(400, "empty upload")
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "skill zip is too large (max 25 MiB)")
     try:
-        installed, errors = skills.install_zip_bytes(data)
+        installed, errors = skills.install_zip_bytes(
+            data, guard=_guard(actor))
     except Exception as e:
         raise HTTPException(400, str(e))
-    return {"ok": bool(installed), "installed": installed, "errors": errors}
+    _claim(actor, installed)
+    return {"ok": bool(installed), "installed": installed, "errors": errors,
+            "owner": None if actor["admin"] else (actor["name"] or "key")}
 
 
 @router.get("/api/addons/skills/catalog/stream")
@@ -163,7 +228,13 @@ async def search_registry(q: str = "", limit: int = 0):
 
 @router.get("/api/addons/skills/{slug}")
 async def get_skill(slug: str, r: Request):
-    allow = access.request_skills_allow(r)
+    allow = skills_host.allowed_for_request(r)
+    if builtin_skills.is_builtin(slug):
+        tok = (access.request_key(r)
+               or access.request_token_from_scope(r.scope) or "")
+        return {"slug": slug, "content": builtin_skills.render(slug, r, tok),
+                "meta": {"name": slug},
+                "files": ["SKILL.md"], "builtin": True, "readonly": True}
     if allow is not None and slug not in allow:
         raise HTTPException(404, "not found")
     s = skills.get_skill(slug)
@@ -173,8 +244,18 @@ async def get_skill(slug: str, r: Request):
 
 
 @router.put("/api/addons/skills/{slug}")
-async def save_skill(slug: str, k: ContentIn):
-    _require_admin()
+async def save_skill(slug: str, k: ContentIn, r: Request):
+    if builtin_skills.is_builtin(slug):
+        raise HTTPException(403, "built-in skill is read-only")
+    actor = _actor(r)
+    if not actor["admin"]:
+        if not actor["token"]:
+            raise HTTPException(401, "access key required")
+        owner = skills.owner_of(slug)
+        if slug not in skills.installed_slugs():
+            raise HTTPException(404, "not found")
+        if not owner or owner.get("owner") != skills.owner_id(actor["token"]):
+            raise HTTPException(403, "you can only edit your own skills")
     try:
         skills.save_skill(slug, k.content)
     except Exception as e:
@@ -183,8 +264,16 @@ async def save_skill(slug: str, k: ContentIn):
 
 
 @router.delete("/api/addons/skills/{slug}")
-async def delete_skill(slug: str):
-    _require_admin()
+async def delete_skill(slug: str, r: Request):
+    if builtin_skills.is_builtin(slug):
+        raise HTTPException(403, "built-in skill is read-only")
+    actor = _actor(r)
+    if not actor["admin"]:
+        if not actor["token"]:
+            raise HTTPException(401, "access key required")
+        owner = skills.owner_of(slug)
+        if not owner or owner.get("owner") != skills.owner_id(actor["token"]):
+            raise HTTPException(403, "you can only delete your own skills")
     if not skills.delete_skill(slug):
         raise HTTPException(404, "not found")
     return {"ok": True}

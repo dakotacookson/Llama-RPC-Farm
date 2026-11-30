@@ -12,6 +12,8 @@ def env(monkeypatch):
     monkeypatch.setattr(
         skills_host.access, "key_record",
         lambda t: table.get(t))
+    monkeypatch.setattr(skills_host.skills, "global_slugs", lambda: set())
+    monkeypatch.setattr(skills_host.skills, "owned_slugs", lambda oid: set())
     return table
 
 
@@ -33,4 +35,4 @@ def test_resolve_accepts_derived_only(env):
 def test_derived_token_scopes(env):
     tok = skills_host.derive("key1")
     real = skills_host._resolve_token(tok)
-    assert skills_host._allowed(real) == {"a"}
+    assert skills_host._allowed(real) == {"a", "farm-skills-api"}

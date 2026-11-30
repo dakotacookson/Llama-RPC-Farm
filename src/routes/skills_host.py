@@ -32,7 +32,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 import access
-from farm_addons import skills
+from farm_addons import builtin_skills, skills
 
 router = APIRouter()
 
@@ -85,23 +85,33 @@ def _resolve_token(token: str) -> str:
     return ""
 
 
-def _allowed(token: str):
-    """None = every skill; a set = only those slugs. 401 when a key is
-    required but missing/invalid."""
+def _scope(token: str):
+    """(allowed_or_None, key_record). None = every skill.
+
+    Non-admin keys see shared/global skills plus their own private uploads
+    (and any explicitly granted slugs). Other users' private skills stay
+    hidden unless an admin grants them explicitly.
+    """
     token = (token or "").strip()
     if not token:
         if access.first_run():
-            return None
+            return None, {}
         raise HTTPException(401, "access key required",
                             headers={"WWW-Authenticate": "Bearer"})
     rec = access.key_record(token)
     if not rec:
         raise HTTPException(401, "invalid access key",
                             headers={"WWW-Authenticate": "Bearer"})
-    if rec.get("admin"):
-        return None
-    allowed = rec.get("skills")
-    return allowed if allowed is not None else None
+    return skills.scope_for_record(rec, token), rec
+
+
+def _allowed(token: str):
+    return _scope(token)[0]
+
+
+def allowed_for_request(request: Request):
+    """Effective skill allowlist for this request (None = all)."""
+    return _scope(_token(request))[0]
 
 
 def build_manifest(allowed=None) -> dict:
@@ -133,6 +143,10 @@ def build_manifest(allowed=None) -> dict:
         if isinstance(metadata, dict) and metadata.get("version"):
             entry["version"] = str(metadata["version"])
         out.append(entry)
+    # Built-ins are always visible and read-only.
+    for e in builtin_skills.entries():
+        out.append({"name": e["slug"], "files": ["SKILL.md"],
+                    "version": e["version"], "builtin": True})
     return {"skills": out}
 
 
@@ -148,10 +162,13 @@ def _resolve(path: str) -> str:
     return target
 
 
-def _zip_bytes(allowed):
+def _zip_bytes(allowed, request=None, key=""):
     root = _root()
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        if request is not None:
+            for slug, text in builtin_skills.zip_entries(request, key):
+                zf.writestr(f"{slug}/SKILL.md", text)
         for slug in sorted(os.listdir(root)):
             if allowed is not None and slug not in allowed:
                 continue
@@ -167,9 +184,9 @@ def _zip_bytes(allowed):
     return buf.getvalue()
 
 
-def _zip_response(allowed):
+def _zip_response(allowed, request=None, key=""):
     try:
-        data = _zip_bytes(allowed)
+        data = _zip_bytes(allowed, request, key)
     except HTTPException:
         raise
     except Exception:
@@ -179,10 +196,18 @@ def _zip_response(allowed):
         headers={"Content-Disposition": 'attachment; filename="farm-skills.zip"'})
 
 
-def _respond(path: str, allowed):
+def _respond(path: str, allowed, request=None, key=""):
     if path in ("", "index.json"):
         return JSONResponse(build_manifest(allowed))
-    slug = path.replace("\\", "/").split("/")[0]
+    clean = path.replace("\\", "/").strip("/")
+    slug = clean.split("/")[0]
+    if builtin_skills.is_builtin(slug):
+        if clean != f"{slug}/SKILL.md":
+            raise HTTPException(404, "not found")
+        text = builtin_skills.render(slug, request, key)
+        return Response(content=text, media_type="text/markdown",
+                        headers={"Cache-Control": "no-store",
+                                 "Vary": "Authorization"})
     if allowed is not None and slug not in allowed:
         raise HTTPException(404, "not found")
     try:
@@ -222,23 +247,27 @@ async def skills_manifest_key(token: str):
 
 
 @router.get("/skills/k/{token}/export.zip")
-async def skills_zip_key(token: str):
-    return _zip_response(_allowed(_resolve_token(token)))
+async def skills_zip_key(token: str, request: Request):
+    tok = _resolve_token(token)
+    return _zip_response(_allowed(tok), request, tok)
 
 
 @router.get("/skills/k/{token}/{path:path}")
-async def skills_file_key(token: str, path: str):
-    return _respond(path, _allowed(_resolve_token(token)))
+async def skills_file_key(token: str, path: str, request: Request):
+    tok = _resolve_token(token)
+    return _respond(path, _allowed(tok), request, tok)
 
 
 @router.get("/skills/export.zip")
 async def skills_zip(request: Request):
-    return _zip_response(_allowed(_token(request)))
+    tok = _token(request)
+    return _zip_response(_allowed(tok), request, tok)
 
 
 @router.get("/skills/{path:path}")
 async def skills_file(request: Request, path: str):
-    return _respond(path, _allowed(_token(request)))
+    tok = _token(request)
+    return _respond(path, _allowed(tok), request, tok)
 
 
 @router.get("/.well-known/skills")
@@ -255,9 +284,11 @@ async def well_known_manifest(request: Request):
 
 @router.get("/.well-known/skills/export.zip")
 async def well_known_zip(request: Request):
-    return _zip_response(_allowed(_token(request)))
+    tok = _token(request)
+    return _zip_response(_allowed(tok), request, tok)
 
 
 @router.get("/.well-known/skills/{path:path}")
 async def well_known_file(request: Request, path: str):
-    return _respond(path, _allowed(_token(request)))
+    tok = _token(request)
+    return _respond(path, _allowed(tok), request, tok)
