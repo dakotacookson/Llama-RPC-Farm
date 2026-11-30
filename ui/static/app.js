@@ -13937,63 +13937,217 @@ async function loadVizCollections() {
   } catch (e) { if (list) list.textContent = e.message; }
 }
 
+function renderCloud3D(canvasId, points, opts) {
+  opts = opts || {};
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const w = rect.width || 800, h = rect.height || 500;
+  canvas.width = Math.max(1, Math.floor(w * dpr));
+  canvas.height = Math.max(1, Math.floor(h * dpr));
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const N = points.length;
+  if (!N) return;
+
+  const tx = new Float32Array(N), ty = new Float32Array(N), tz = new Float32Array(N);
+  const x0 = new Float32Array(N), y0 = new Float32Array(N), z0 = new Float32Array(N);
+  const cx = new Float32Array(N), cy = new Float32Array(N), cz = new Float32Array(N);
+  const col = new Array(N), lab = new Array(N);
+  for (let i = 0; i < N; i++) {
+    const p = points[i];
+    tx[i] = p.x; ty[i] = p.y; tz[i] = p.z;
+    const u = Math.random() * 2 - 1, th = Math.random() * Math.PI * 2, r = 1.7 + Math.random();
+    const s = Math.sqrt(1 - u * u);
+    x0[i] = r * s * Math.cos(th); y0[i] = r * s * Math.sin(th); z0[i] = r * u;
+    cx[i] = x0[i]; cy[i] = y0[i]; cz[i] = z0[i];
+    col[i] = p.color || "#38bdf8";
+    lab[i] = p.label || "";
+  }
+  const groups = new Map();
+  for (let i = 0; i < N; i++) {
+    if (!groups.has(col[i])) groups.set(col[i], []);
+    groups.get(col[i]).push(i);
+  }
+
+  // edges from a 3D spatial grid on target coords (O(N))
+  const CELL = 0.16, K = 2, grid = new Map();
+  const gkey = (a, b, c) => a + "," + b + "," + c;
+  for (let i = 0; i < N; i++) {
+    const k = gkey(Math.floor(tx[i] / CELL), Math.floor(ty[i] / CELL), Math.floor(tz[i] / CELL));
+    let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
+  }
+  const edges = [], seen = new Set();
+  for (let i = 0; i < N; i++) {
+    const ix = Math.floor(tx[i] / CELL), iy = Math.floor(ty[i] / CELL), iz = Math.floor(tz[i] / CELL);
+    const cand = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const a = grid.get(gkey(ix + dx, iy + dy, iz + dz));
+      if (a) for (const j of a) if (j !== i) cand.push(j);
+    }
+    if (cand.length > 12) {
+      cand.sort((a, b) => {
+        const da = (tx[a] - tx[i]) ** 2 + (ty[a] - ty[i]) ** 2 + (tz[a] - tz[i]) ** 2;
+        const db = (tx[b] - tx[i]) ** 2 + (ty[b] - ty[i]) ** 2 + (tz[b] - tz[i]) ** 2;
+        return da - db;
+      });
+    }
+    for (let k = 0; k < Math.min(K, cand.length); k++) {
+      const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
+      if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
+    }
+  }
+
+  const sxA = new Float32Array(N), syA = new Float32Array(N), dA = new Float32Array(N);
+  const view = { yaw: 0.6, pitch: -0.22, zoom: 1, hover: null };
+  const scale = Math.min(w, h) * 0.42;
+  let auto = true, drag = null, raf = 0, lastT = 0;
+  const t0 = performance.now();
+  const entrance = opts.entranceMs || 1400;
+
+  function frame(ts) {
+    if (!canvas.offsetParent) { raf = 0; return; }
+    const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
+    if (auto) view.yaw += dt * 0.00013;
+    const elapsed = ts - t0;
+    const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
+    const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+    const dist = 3.2;
+
+    for (let i = 0; i < N; i++) {
+      const delay = Math.min(800, i * (800 / Math.max(1, N)));
+      const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
+      const e = 1 - Math.pow(1 - tt, 3);
+      const ax = x0[i] + (tx[i] - x0[i]) * e;
+      const ay = y0[i] + (ty[i] - y0[i]) * e;
+      const az = z0[i] + (tz[i] - z0[i]) * e;
+      cx[i] = ax; cy[i] = ay; cz[i] = az;
+      const x1 = ax * cyaw - az * syaw;
+      const z1 = ax * syaw + az * cyaw;
+      const y1 = ay * cp - z1 * sp;
+      const z2 = ay * sp + z1 * cp;
+      const persp = dist / (dist + z2 * 0.6);
+      sxA[i] = w / 2 + x1 * scale * view.zoom * persp;
+      syA[i] = h / 2 + y1 * scale * view.zoom * persp;
+      dA[i] = z2;
+    }
+
+    ctx.clearRect(0, 0, w, h);
+    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
+    bg.addColorStop(0, "#0d1420"); bg.addColorStop(1, "#06090f");
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+
+    const ep = Math.max(0, Math.min(1, (elapsed - 250) / 1200));
+    if (edges.length && ep > 0) {
+      ctx.strokeStyle = "rgba(120,160,220," + (0.10 * ep).toFixed(3) + ")";
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      for (let e = 0; e < edges.length; e++) {
+        const [a, b] = edges[e];
+        ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]);
+      }
+      ctx.stroke();
+    }
+
+    ctx.globalCompositeOperation = "lighter";
+    for (const [color, ids] of groups) {
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.10 * ep;
+      const gr = N > 4000 ? 2.0 : 2.8;
+      for (const i of ids) {
+        ctx.beginPath(); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); ctx.fill();
+      }
+      ctx.globalAlpha = (0.25 + 0.75 * ep) * (N > 6000 ? 0.8 : 1);
+      const cr = N > 6000 ? 0.85 : 1.35;
+      for (const i of ids) {
+        ctx.beginPath(); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+
+    if (view.hover != null && view.hover < N) {
+      const i = view.hover;
+      ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(sxA[i], syA[i], 5.5, 0, 6.2832); ctx.stroke();
+      const txt = String(lab[i] || "").slice(0, 70);
+      ctx.font = "12px system-ui, sans-serif";
+      const tw = Math.min(430, ctx.measureText(txt).width + 18);
+      let bx = sxA[i] + 10, by = syA[i] + 10;
+      if (bx + tw > w) bx = w - tw - 8;
+      if (by > h - 30) by = h - 34;
+      ctx.fillStyle = "rgba(10,15,24,0.94)";
+      ctx.strokeStyle = "rgba(120,160,220,0.4)";
+      ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
+      ctx.fillStyle = "#dbe7f7"; ctx.textAlign = "left";
+      ctx.fillText(txt, bx + 9, by + 16);
+    }
+    raf = requestAnimationFrame(frame);
+  }
+
+  canvas.onmousedown = (e) => {
+    drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
+    auto = false; canvas.style.cursor = "grabbing";
+  };
+  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
+  canvas.onmousemove = (e) => {
+    if (drag) {
+      view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
+      view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
+      return;
+    }
+    const r = canvas.getBoundingClientRect();
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    let best = null, bd = 11 * 11;
+    for (let i = 0; i < N; i++) {
+      const dx = sxA[i] - mx, dy = syA[i] - my, d2 = dx * dx + dy * dy;
+      if (d2 < bd) { bd = d2; best = i; }
+    }
+    view.hover = best;
+  };
+  canvas.onwheel = (e) => {
+    e.preventDefault();
+    view.zoom = Math.max(0.3, Math.min(9, view.zoom * Math.exp(-e.deltaY * 0.0012)));
+  };
+  canvas.ondblclick = () => { auto = !auto; };
+  canvas.style.cursor = "grab";
+  if (raf) cancelAnimationFrame(raf);
+  raf = requestAnimationFrame(frame);
+}
+
 async function runMemoryViz() {
   const meta = $("#memory-viz-meta");
   const st = $("#memory-viz-status");
   const legend = $("#memory-viz-legend");
   const chosen = [...document.querySelectorAll("[data-viz-coll]:checked")].map(c => c.dataset.vizColl);
   if (!chosen.length) { if (meta) meta.textContent = "Select at least one collection."; return; }
-  if (meta) meta.textContent = "loading…";
-  const allNodes = [], allEdges = [];
-  let totalPts = 0, dim = 0;
+  const maxTotal = Number($("#memory-viz-max")?.value || 0) || 0;
+  const perColl = maxTotal > 0 ? Math.max(10, Math.floor(maxTotal / chosen.length)) : 0;
+  if (meta) meta.textContent = "projecting…";
+  const all = [];
+  let dim = 0, method = "";
+  const counts = [];
   try {
     for (let ci = 0; ci < chosen.length; ci++) {
       const name = chosen[ci];
       const color = MEM_VIZ_PALETTE[ci % MEM_VIZ_PALETTE.length];
-      const r = await api("GET", `/api/addons/qdrant/collections/${encodeURIComponent(name)}/sample?limit=100`);
-      const pts = r.points || [];
+      const q = perColl > 0 ? `?max=${perColl}` : "";
+      const r = await api("GET", `/api/addons/qdrant/collections/${encodeURIComponent(name)}/points3d${q}`);
       dim = dim || r.dim || 0;
-      if (pts.length < 2) continue;
-      const vecs = pts.map(p => {
-        const v = p.v; let s = 0;
-        for (let i = 0; i < v.length; i++) s += v[i] * v[i];
-        s = Math.sqrt(s) || 1;
-        const o = new Array(v.length);
-        for (let i = 0; i < v.length; i++) o[i] = v[i] / s;
-        return o;
-      });
-      const base = allNodes.length, K = 4, seen = new Set();
-      for (let i = 0; i < pts.length; i++) {
-        const a = vecs[i], sims = [];
-        for (let j = 0; j < pts.length; j++) {
-          if (i === j) continue;
-          const b = vecs[j]; let d = 0;
-          for (let t = 0; t < a.length; t++) d += a[t] * b[t];
-          sims.push([j, d]);
-        }
-        sims.sort((x, y) => y[1] - x[1]);
-        for (let k = 0; k < Math.min(K, sims.length); k++) {
-          const j = sims[k][0];
-          const key = i < j ? i + "-" + j : j + "-" + i;
-          if (seen.has(key)) continue;
-          seen.add(key); allEdges.push([base + i, base + j]);
-        }
-      }
-      for (let i = 0; i < pts.length; i++) {
-        const p = pts[i];
-        allNodes.push({ id: ci + ":" + i, label: p.label || String(p.id),
-                        kind: "point", color, group: name });
-      }
-      totalPts += pts.length;
+      method = r.method || method;
+      const arr = r.points || [];
+      for (const p of arr) all.push({ x: p.x, y: p.y, z: p.z, label: p.label, color });
+      counts.push([name, arr.length]);
     }
-    if (allNodes.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
-    if (meta) meta.textContent = `${totalPts} points · ${allEdges.length} links · ${chosen.length} layer(s) · ${dim || "?"}-d`;
+    if (all.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
+    if (meta) meta.textContent = `${all.length} points · ${chosen.length} layer(s) · ${dim || "?"}-d · ${method}`;
     if (st) st.textContent = chosen.length + " layers";
-    if (legend) legend.innerHTML = chosen.map((n, i) => {
+    if (legend) legend.innerHTML = counts.map(([n, c], i) => {
       const color = MEM_VIZ_PALETTE[i % MEM_VIZ_PALETTE.length];
-      return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span></div>`;
+      return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
     }).join("");
-    drawMemoryGraph("memory-viz-canvas", allNodes, allEdges, { iters: 200, nodeRadius: () => 3.4 });
+    renderCloud3D("memory-viz-canvas", all, { entranceMs: 1500 });
   } catch (e) { if (meta) meta.textContent = e.message; }
 }
 

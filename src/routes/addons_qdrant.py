@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 import access
-from farm_addons import qdrant, rag, graph
+from farm_addons import qdrant, rag, graph, viz
 
 router = APIRouter()
 
@@ -244,6 +244,60 @@ async def sample_points(name: str, request: Request, limit: int = 250):
         out.append({"id": p.get("id"), "v": v, "label": label[:120]})
     return {"points": out, "dim": dim, "count": len(out),
             "scanned": len(pts)}
+
+
+@router.get("/api/addons/qdrant/collections/{name}/points3d")
+async def points3d(name: str, request: Request, max: int = 20000):
+    """ALL points for a collection, PCA-projected to 3D for the visualizer."""
+    _check(_allow(request), name)
+    cap = max(1, min(int(max or 20000), 20000))
+    pts = []
+    offset = None
+    dim = None
+    while len(pts) < cap:
+        body = {"limit": min(1000, cap - len(pts)), "with_vector": True,
+                "with_payload": True}
+        if offset is not None:
+            body["offset"] = offset
+        st, data = qdrant.request(
+            "POST", f"/collections/{name}/points/scroll", body)
+        if st != 200 or not isinstance(data, dict):
+            if not pts:
+                return JSONResponse(status_code=st if st else 502,
+                                    content=data)
+            break
+        res = data.get("result") or {}
+        batch = res.get("points") or []
+        for p in batch:
+            v = p.get("vector")
+            if isinstance(v, dict):
+                v = next(iter(v.values()), []) if v else []
+            if not isinstance(v, list) or not v:
+                continue
+            dim = dim or len(v)
+            payload = p.get("payload") or {}
+            label = ""
+            for key in ("text", "title", "name", "content", "question",
+                        "chunk", "path", "source"):
+                val = payload.get(key)
+                if isinstance(val, str) and val.strip():
+                    label = val.strip()
+                    break
+            if not label:
+                label = str(p.get("id"))
+            pts.append({"id": p.get("id"), "v": v, "label": label[:120]})
+        offset = res.get("next_page_offset")
+        if not batch or offset is None:
+            break
+    if not pts:
+        return {"points": [], "count": 0, "dim": dim, "method": "none"}
+    coords, method = viz.project([p["v"] for p in pts])
+    out = []
+    for i, p in enumerate(pts):
+        c = coords[i] if i < len(coords) else [0, 0, 0]
+        out.append({"id": p["id"], "label": p["label"],
+                    "x": c[0], "y": c[1], "z": c[2]})
+    return {"points": out, "count": len(out), "dim": dim, "method": method}
 
 
 @router.delete("/api/addons/qdrant/collections/{name}")
