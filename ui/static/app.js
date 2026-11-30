@@ -13752,11 +13752,10 @@ async function loadMemoryHub() {
   const host = $("#memory-options");
   if (host) host.innerHTML = '<span class="hint">loading…</span>';
   try {
-    const [rag, cols, graphs, act] = await Promise.all([
+    const [rag, cols, graphs] = await Promise.all([
       api("GET", "/api/addons/rag/providers").catch(() => ({ providers: [] })),
       api("GET", "/api/addons/qdrant/collections").catch(() => ({ collections: [] })),
       api("GET", "/api/addons/graph/providers").catch(() => ({ providers: [] })),
-      api("GET", "/api/addons/qdrant/activity").catch(() => ({ ids: [] })),
     ]);
     const q = (rag.providers || []).find(p => p.id === "qdrant") || {};
     const o = (graphs.providers || []).find(p => p.id === "obsidian") || {};
@@ -13779,12 +13778,6 @@ async function loadMemoryHub() {
       open: "viz", icon: "circle-nodes", title: "Memory Visualize", desc: "3D Points + Brain",
       status: "ready", meta: nCols + " Qdrant" + (obsReady ? " + Obsidian" : ""),
       note: "Explore collections/notes; live activity fires regions."
-    }));
-    const nAct = (act.ids || []).length;
-    cards.push(_memHubCard({
-      icon: "bolt", title: "Live Activity", desc: "Recently used memory",
-      status: nAct ? (nAct + " active") : "idle", meta: "last 30s",
-      note: "Qdrant points (proxy) + Obsidian notes (vault watcher)."
     }));
     if (host) {
       host.innerHTML = cards.join("");
