@@ -333,47 +333,72 @@ def export_zip() -> bytes:
     return buf.getvalue()
 
 
-async def registry_search(q: str, limit: int = 30) -> list:
-    """Search public skill registries. Primary: SkillMD (returns raw_url).
-    Fallback: skills.sh (repo-level)."""
+_SEARCH_CACHE = {}
+_SEARCH_TTL = 600
+
+
+async def registry_search(q: str, limit: int = 0) -> list:
+    """Search SkillMD, paging every match for the query (the API caps at
+    ~1100), paced for rate limits. Falls back to skills.sh."""
     q = (q or "").strip()
     if not q:
         return []
+    now = time.time()
+    hit = _SEARCH_CACHE.get(q)
+    if hit and (now - hit[0]) < _SEARCH_TTL:
+        return hit[1]
+    want = limit if limit and limit > 0 else 1100
+    out, seen = [], set()
     try:
         async with httpx.AsyncClient(timeout=20,
                                      headers={"User-Agent": "llama-rpc-farm-addons"}) as c:
-            r = await c.get("https://api.skillmd.com/v1/search", params={"q": q})
-            r.raise_for_status()
-            data = r.json()
-        out = []
-        for it in (data.get("items") or [])[:limit]:
-            slug = it.get("slug") or ""
-            out.append({
-                "source": "skillmd",
-                "slug": slug,
-                "name": it.get("title") or slug,
-                "description": it.get("description") or "",
-                "verified": bool(it.get("verified")),
-                "agents": it.get("agents") or "",
-                "category": it.get("category") or "",
-                "raw_url": it.get("raw_url") or "",
-                "page_url": f"https://skillmd.com/skills/{slug}" if slug else "",
-            })
-        if out:
-            return out
+            off = 0
+            while len(out) < want:
+                data = None
+                ended = False
+                for attempt in range(3):
+                    r = await c.get("https://api.skillmd.com/v1/search",
+                                    params={"q": q, "limit": 100, "offset": off})
+                    if r.status_code == 429:
+                        await asyncio.sleep(min(3 * (attempt + 1), 15))
+                        continue
+                    if r.status_code == 400 and off > 0:
+                        ended = True
+                        break
+                    r.raise_for_status()
+                    data = r.json()
+                    break
+                if ended or data is None:
+                    break
+                items = data.get("items") or []
+                if not items:
+                    break
+                for it in items:
+                    n = _norm_item(it)
+                    if n["slug"] and n["slug"] not in seen:
+                        seen.add(n["slug"])
+                        out.append(n)
+                off += len(items)
+                if len(items) < 100 or len(out) >= want:
+                    break
+                await asyncio.sleep(0.5)
     except Exception:
         pass
+    if out:
+        out = out[:want]
+        _SEARCH_CACHE[q] = (time.time(), out)
+        return out
     try:
         async with httpx.AsyncClient(timeout=20,
                                      headers={"User-Agent": "llama-rpc-farm-addons"}) as c:
             r = await c.get("https://skills.sh/api/search", params={"q": q})
             r.raise_for_status()
             data = r.json()
-        out = []
-        for it in (data.get("skills") or [])[:limit]:
+        res = []
+        for it in (data.get("skills") or [])[:(want if want else 50)]:
             sid = it.get("id") or ""
             src = it.get("source") or ""
-            out.append({
+            res.append({
                 "source": "skills.sh",
                 "slug": sid,
                 "name": it.get("name") or it.get("skillId") or sid,
@@ -386,7 +411,8 @@ async def registry_search(q: str, limit: int = 30) -> list:
                 "installs": it.get("installs"),
                 "page_url": f"https://skills.sh/{sid}" if sid else "",
             })
-        return out
+        _SEARCH_CACHE[q] = (time.time(), res)
+        return res
     except Exception:
         return []
 

@@ -13267,6 +13267,7 @@ let _skillsPage = 1;
 let _skillsPageSize = 20;
 let _skillsLoaded = false;
 let _skillsBusy = false;
+let _skillsLiveSearches = new Set();
 
 function _skillKey(it) {
   return it.slug || ((it.name || "") + "@" + (it.category || ""));
@@ -13293,6 +13294,9 @@ function applySkillsFilters(reset = true) {
   }).sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
   if (reset) _skillsPage = 1;
   renderSkillsPage();
+  // The cached list can omit skills that only exist in SkillMD's search index
+  // (e.g. softnanolab/thermo-nuclear-code-quality-review). Query live too.
+  if (f.q.length >= 3) addonsSkillsLiveSearch(f.q);
 }
 
 function renderSkillsPage() {
@@ -13380,11 +13384,30 @@ function populateSkillsCategories() {
   if (cats.includes(cur)) sel.value = cur;
 }
 
+async function addonsSkillsLiveSearch(q) {
+  if (!q || q.length < 3 || _skillsLiveSearches.has(q)) return;
+  _skillsLiveSearches.add(q);
+  try {
+    const r = await api("GET", "/api/addons/skills/registry?q=" + encodeURIComponent(q));
+    const seen = new Set(_skillsCatalog.map(_skillKey));
+    let added = 0;
+    for (const it of (r.results || [])) {
+      const k = _skillKey(it);
+      if (!seen.has(k)) { seen.add(k); _skillsCatalog.push(it); added++; }
+    }
+    if (added) {
+      const cur = ($("#addons-skills-reg-q")?.value || "").trim().toLowerCase();
+      if (cur === q) { populateSkillsCategories(); applySkillsFilters(true); }
+    }
+  } catch (_) { /* live search is best-effort */ }
+}
+
 async function loadSkillsCatalog(force = false) {
   if (_skillsBusy) return;
   _skillsBusy = true;
   _skillsLoaded = false;
   _skillsCatalog = [];
+  _skillsLiveSearches.clear();
   const host = $("#addons-skills-reg-results");
   const count = $("#addons-skills-reg-count");
   if (host) host.innerHTML = '<span class="hint">loading the full skills catalog…</span>';

@@ -117,7 +117,7 @@ async def catalog(refresh: bool = False):
 
 
 @router.get("/api/addons/skills/registry")
-async def search_registry(q: str = "", limit: int = 30):
+async def search_registry(q: str = "", limit: int = 0):
     if not q.strip():
         return {"results": []}
     try:
