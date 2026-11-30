@@ -14141,10 +14141,10 @@ function renderCloud3D(canvasId, points, opts) {
     glow += (hotTarget - glow) * 0.16;
     const hot = glow > 0.02;
     // faint additive halo only
-    const idleCol = _desat(th.accent, 0.62);
+    const idleCol = _desat(th.accent, 0.72);
     ctx.globalCompositeOperation = "lighter";
     ctx.fillStyle = idleCol;
-    ctx.globalAlpha = 0.07 * ep * (1 - 0.3 * glow);
+    ctx.globalAlpha = 0.045 * ep * (1 - 0.3 * glow);
     const gr = N > 4000 ? 2.4 : 3.2;
     ctx.beginPath();
     for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + gr, syA[i]); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); }
@@ -14152,7 +14152,7 @@ function renderCloud3D(canvasId, points, opts) {
     // solid cores: normal blending keeps the accent hue (no white blowout)
     ctx.globalCompositeOperation = "source-over";
     ctx.fillStyle = idleCol;
-    ctx.globalAlpha = (0.35 + 0.55 * ep) * (1 - 0.6 * glow);
+    ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.55 * glow);
     const cr = N > 6000 ? 0.9 : 1.4;
     ctx.beginPath();
     for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + cr, syA[i]); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); }
@@ -14827,7 +14827,7 @@ function renderBrain3D(canvasId, points, opts) {
     glow += (hotTarget - glow) * 0.16;
     const hot = glow > 0.02;
     // faint additive halo only
-    const idleCol = _desat(th.accent, 0.62);
+    const idleCol = _desat(th.accent, 0.72);
     ctx.globalCompositeOperation = "lighter";
     ctx.fillStyle = idleCol;
     ctx.globalAlpha = (hot ? 0.04 : 0.065) * ep * pulse;
@@ -14841,7 +14841,7 @@ function renderBrain3D(canvasId, points, opts) {
     // solid cores: normal blending keeps the accent hue
     ctx.globalCompositeOperation = "source-over";
     ctx.fillStyle = th.accent;
-    ctx.globalAlpha = (0.35 + 0.55 * ep) * (1 - 0.55 * glow);
+    ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.5 * glow);
     ctx.beginPath();
     for (let i = 0; i < N; i++) {
       const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
