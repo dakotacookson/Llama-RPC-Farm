@@ -69,6 +69,11 @@ async function api(method, url, body) {
   if (body !== undefined) opts.body = JSON.stringify(body);
   const res = await fetch(url, opts);
   if (!res.ok) {
+    // Session expired / not signed in: surface the login modal instead of a
+    // wall of failing calls. (Don't loop on the login call's own 401.)
+    if (res.status === 401 && url !== "/api/auth/login") {
+      try { if (typeof showLogin === "function") showLogin(true, false); } catch (_) {}
+    }
     const detail = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(detail.detail || res.statusText);
   }
@@ -5660,7 +5665,7 @@ window.addEventListener("DOMContentLoaded", async () => {
       // flag). This must win over the bare-key login prompt so testing and
       // first-run storage setup are not hidden behind a sign-in box.
       showSetupWizard(2);
-    } else if (me && me.has_logins && !me.user && me.trust_via !== "loopback") {
+    } else if (me && me.has_logins && !me.user) {
       showLogin(true, false);
     }
     window.__me = me || null;
@@ -5766,7 +5771,7 @@ async function doLogin() {
     // verify the cookie actually landed BEFORE reloading — Firefox
     // HTTPS-only upgrades / cookie denials would otherwise loop
     const me = await api("GET", "/api/auth/me");
-    if (me.logged_in || me.trust_via === "loopback") {
+    if (me.logged_in) {
       $("#login-modal")?.classList.add("hidden");
       window.location.reload();
     } else {
