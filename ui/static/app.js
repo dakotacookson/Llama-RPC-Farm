@@ -13726,21 +13726,76 @@ on("#qdrant-clients-btn", "click", async () => {
 on("#addons-skills-reg-refresh", "click", () => loadSkillsIndexPage(_skillsPage));
 
 // ---------- Farm Addons: Memory (hub) ----------
-function loadMemoryHub() {
+function _memHubCard(o) {
+  const open = o.open ? ` data-memory-open="${o.open}"` : "";
+  const cursor = o.open ? "pointer" : "default";
+  return `<div class="card"${open} style="margin:0; padding:16px; border:1px solid var(--border-soft); cursor:${cursor}; display:flex; flex-direction:column; gap:10px">` +
+    `<div style="display:flex; align-items:center; gap:10px">` +
+    `<span style="display:flex; width:36px; height:36px; align-items:center; justify-content:center; border-radius:10px; background:var(--accent-dim); color:var(--accent)"><i class="fa-solid ${o.icon}"></i></span>` +
+    `<div style="flex:1; min-width:0"><div style="font-weight:600">${escHtml(o.title)}</div><div class="hint">${escHtml(o.desc || "")}</div></div>` +
+    (o.open ? `<i class="fa-solid fa-chevron-right" style="opacity:.5"></i>` : "") +
+    `</div>` +
+    `<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap"><span class="serving-ind">${escHtml(o.status || "")}</span>${o.meta ? `<span class="hint">${escHtml(o.meta)}</span>` : ""}</div>` +
+    (o.note ? `<div class="hint" style="margin-top:auto">${escHtml(o.note)}</div>` : "") +
+    `</div>`;
+}
+
+async function loadMemoryHub() {
   const hub = $("#memory-hub");
   if (hub) hub.style.display = "";
   document.querySelectorAll("[id^='memory-panel-']").forEach(el => { el.style.display = "none"; });
-  document.querySelectorAll("[data-memory-open]").forEach(c => {
-    if (c._memBound) return;
-    c._memBound = true;
-    c.addEventListener("click", () => openMemoryPanel(c.dataset.memoryOpen));
-  });
   document.querySelectorAll("[data-memory-back]").forEach(b => {
     if (b._memBound) return;
     b._memBound = true;
     b.addEventListener("click", loadMemoryHub);
   });
+  const host = $("#memory-options");
+  if (host) host.innerHTML = '<span class="hint">loading…</span>';
+  try {
+    const [rag, cols, graphs, act] = await Promise.all([
+      api("GET", "/api/addons/rag/providers").catch(() => ({ providers: [] })),
+      api("GET", "/api/addons/qdrant/collections").catch(() => ({ collections: [] })),
+      api("GET", "/api/addons/graph/providers").catch(() => ({ providers: [] })),
+      api("GET", "/api/addons/qdrant/activity").catch(() => ({ ids: [] })),
+    ]);
+    const q = (rag.providers || []).find(p => p.id === "qdrant") || {};
+    const o = (graphs.providers || []).find(p => p.id === "obsidian") || {};
+    const nCols = (cols.collections || []).length;
+    const obsAllowed = o.allowed !== false && !!o.id;
+    const obsReady = obsAllowed && !!o.running;
+    const cards = [];
+    cards.push(_memHubCard({
+      open: "rag", icon: "database", title: "RAG", desc: "Qdrant vector store",
+      status: q.running ? "running" : (q.installed ? "stopped" : "not installed"),
+      meta: nCols + " collection(s)", note: "Install / manage Qdrant and collections."
+    }));
+    if (obsAllowed) cards.push(_memHubCard({
+      open: "graph", icon: "diagram-project", title: "Graph", desc: "Obsidian vault",
+      status: o.running ? "running" : (o.installed ? "stopped" : "not installed"),
+      meta: o.running ? "vault linked" : "start/install Obsidian",
+      note: "Obsidian provider + client config."
+    }));
+    if (nCols > 0 || obsReady) cards.push(_memHubCard({
+      open: "viz", icon: "circle-nodes", title: "Memory Visualize", desc: "3D Points + Brain",
+      status: "ready", meta: nCols + " Qdrant" + (obsReady ? " + Obsidian" : ""),
+      note: "Explore collections/notes; live activity fires regions."
+    }));
+    const nAct = (act.ids || []).length;
+    cards.push(_memHubCard({
+      icon: "bolt", title: "Live Activity", desc: "Recently used memory",
+      status: nAct ? (nAct + " active") : "idle", meta: "last 30s",
+      note: "Qdrant points (proxy) + Obsidian notes (vault watcher)."
+    }));
+    if (host) {
+      host.innerHTML = cards.join("");
+      host.querySelectorAll("[data-memory-open]").forEach(c => {
+        c.addEventListener("click", () => openMemoryPanel(c.dataset.memoryOpen));
+      });
+    }
+  } catch (e) { if (host) host.textContent = e.message; }
 }
+
+on("#memory-hub-refresh", "click", () => loadMemoryHub());
 
 function openMemoryPanel(id) {
   const hub = $("#memory-hub");

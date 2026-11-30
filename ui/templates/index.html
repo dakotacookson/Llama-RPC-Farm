@@ -1871,21 +1871,13 @@ technical | bugs, errors, login problems</textarea></label>
 
     <section id="tab-addons-rag" class="tab">
       <div class="card" id="memory-hub">
-        <h2 style="margin:0"><i class="fa-solid fa-brain"></i> Memory</h2>
-        <div class="hint" style="margin-top:6px">Vector RAG backends, a memory graph, and a vector visualizer.</div>
-        <div id="memory-options" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:10px; margin-top:12px">
-          <div class="card" data-memory-open="rag" style="margin:0; padding:14px; border:1px solid var(--border-soft); cursor:pointer">
-            <div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-database" style="color:var(--accent)"></i><b>RAG</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>
-            <div class="hint" style="margin-top:6px">Vector store backends (Qdrant) and collections.</div>
-          </div>
-          <div class="card" data-memory-open="graph" style="margin:0; padding:14px; border:1px solid var(--border-soft); cursor:pointer">
-            <div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-diagram-project" style="color:var(--accent)"></i><b>Graph</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>
-            <div class="hint" style="margin-top:6px">Overview graph of providers and collections.</div>
-          </div>
-          <div class="card" data-memory-open="viz" style="margin:0; padding:14px; border:1px solid var(--border-soft); cursor:pointer">
-            <div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-circle-nodes" style="color:var(--accent)"></i><b>Memory Visualize</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>
-            <div class="hint" style="margin-top:6px">Force graph of a collection's vectors (kNN links).</div>
-          </div>
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+          <h2 style="margin:0"><i class="fa-solid fa-brain"></i> Memory</h2>
+          <button class="small" id="memory-hub-refresh" style="margin-left:auto"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        </div>
+        <div class="hint" style="margin-top:6px">Live overview of your memory backends, graph and visualizer.</div>
+        <div id="memory-options" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:12px; margin-top:14px">
+          <span class="hint">loading…</span>
         </div>
       </div>
 
