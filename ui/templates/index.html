@@ -1333,7 +1333,13 @@ technical | bugs, errors, login problems</textarea></label>
               <small class="hint" id="set-hf-token-hint">Not set — gated downloads will 401.</small>
             </label>
           </div>
-          <p class="hint" style="margin:-8px 0 10px">Saved to <code>config/settings.yaml</code> as <code>hf_token</code> (or set <code>HF_TOKEN</code> env). Needed only after you've clicked “Agree and access repository” on the gated HF page.</p>        <div data-engine="llama_cpp">
+          <p class="hint" style="margin:-8px 0 10px">Saved to <code>config/settings.yaml</code> as <code>hf_token</code> (or set <code>HF_TOKEN</code> env). Needed only after you've clicked “Agree and access repository” on the gated HF page.</p>          <div class="row" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px">
+            <label class="wide">Skills storage directory
+              <input id="set-skills-dir" placeholder=".skills (default in the app directory)">
+              <small class="hint">Farm Addons installs skills here. Leave blank for the default <code>.skills</code> in the app directory. Windows: <code>\\10.0.0.75\Skills</code> · Linux: mount the SMB/CIFS share (e.g. <code>/mnt/skills</code>) · macOS: <code>/Volumes/Skills</code>.</small>
+            </label>
+          </div>
+          <p class="hint" id="set-skills-dir-effective" style="margin:-8px 0 10px"></p>        <div data-engine="llama_cpp">
         </div>
         <div id="install-all-status" style="margin-top:8px" hidden></div>
         <div class="row" style="margin-top:12px">

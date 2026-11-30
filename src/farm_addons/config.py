@@ -7,6 +7,8 @@ mode 0600). Secrets (server env values) are Fernet-encrypted via
 import os
 import threading
 
+import yaml
+
 import settings_persister
 import secrets_vault
 from runtime_paths import data_dir
@@ -35,22 +37,48 @@ def skills_dir() -> str:
     return os.path.join(config_dir(), "skills")
 
 
+def app_root() -> str:
+    return os.path.realpath(data_dir())
+
+
 def _default_skills_dir() -> str:
-    return os.path.expanduser("~/farm-addons-skills/skills")
+    """Default central skills store: ``.skills`` in the app directory."""
+    return os.path.join(data_dir(), ".skills")
+
+
+def _settings_path() -> str:
+    return os.environ.get("FARM_SETTINGS_FILE") or os.path.join(
+        data_dir(), "config", "settings.yaml")
+
+
+def settings_skills_dir() -> str:
+    try:
+        with open(_settings_path(), "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        return str(data.get("skills_dir") or "").strip()
+    except Exception:
+        return ""
+
+
+def _normalize_path(p: str) -> str:
+    p = os.path.expanduser(str(p or "").strip())
+    if not p:
+        return ""
+    # Windows UNC (\server\share) on POSIX: normalize to //server/share;
+    # the share still has to be mounted by the OS for this to resolve.
+    if os.name != "nt" and p.startswith("\\"):
+        p = "//" + p.lstrip("\\").replace("\\", "/")
+    return p
 
 
 def skills_store_dir() -> str:
-    """Where skills actually live: a dedicated (git) repo by default.
-
-    Order: FARM_ADDONS_SKILLS_DIR env -> config skills.dir -> repo default.
-    """
+    """Where skills live: env -> Settings ``skills_dir`` -> ``.skills``."""
     override = os.environ.get("FARM_ADDONS_SKILLS_DIR")
     if override:
-        return os.path.expanduser(override)
-    data = load()
-    d = str(((data.get("skills") or {}).get("dir") or "")).strip()
-    if d:
-        return os.path.expanduser(d)
+        return _normalize_path(override)
+    configured = settings_skills_dir()
+    if configured:
+        return _normalize_path(configured)
     return _default_skills_dir()
 
 

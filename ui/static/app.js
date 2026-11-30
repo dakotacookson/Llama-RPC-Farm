@@ -8290,6 +8290,10 @@ async function loadSettings() {
     }
     const msDir = $("#set-model-sync-dir");
     if (msDir) msDir.value = ms.default_dir || "";
+    const skDir = $("#set-skills-dir");
+    if (skDir) skDir.value = s.skills_dir || "";
+    const skEff = $("#set-skills-dir-effective");
+    if (skEff) skEff.textContent = "Effective: " + (s.skills_dir_effective || "");
     syncStorageModeUi();
     loadModelSyncStatus();
     const tok = $("#set-hf-token");
@@ -8317,6 +8321,7 @@ on("#set-save", "click", async (e) => {
       storage_mode: ($("#set-storage-mode")?.value || "shared"),
       model_sync_enabled: ($("#set-storage-mode")?.value === "sync"),
       model_sync_default_dir: ($("#set-model-sync-dir")?.value || "").trim(),
+      skills_dir: ($("#set-skills-dir")?.value || "").trim(),
       theme_family: currentTheme(),
       theme_mode: currentMode(),
       ribbon_mode: currentRibbonMode(),
@@ -8337,6 +8342,8 @@ on("#set-save", "click", async (e) => {
     // no tab keeps the retired engine's rows on screen.
     const prevEngine = (appSettings || {}).engine;
     appSettings = await api("GET", "/api/settings");
+    const skEff2 = $("#set-skills-dir-effective");
+    if (skEff2) skEff2.textContent = "Effective: " + (appSettings.skills_dir_effective || "");
     loadModelSyncStatus();
     applyEngineHints(appSettings);
     if ((appSettings.engine || "llama_cpp") !== (prevEngine || "llama_cpp")) {

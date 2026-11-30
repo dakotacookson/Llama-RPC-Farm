@@ -38,10 +38,16 @@ def store_dir() -> str:
 
 
 def repo_root():
-    """The git repo that contains the skills store, if any."""
+    """The git repo that contains the skills store, if any.
+
+    Never auto-commit into the app repo (the default ``.skills`` lives there);
+    only a dedicated skills repo elsewhere (or a NAS repo) is used.
+    """
+    from runtime_paths import data_dir
+    app_root = os.path.realpath(data_dir())
     p = os.path.realpath(_dir())
     while p and p != "/":
-        if os.path.isdir(os.path.join(p, ".git")):
+        if os.path.isdir(os.path.join(p, ".git")) and p != app_root:
             return p
         p = os.path.dirname(p)
     return None
