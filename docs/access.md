@@ -107,10 +107,14 @@ minutes between streamed chunks (prefill, RPC backends, memory pressure).
 
 Rules:
 
-- No keys configured at all ⇒ everything is open (pre-Access farm state).
-- Loopback / the operator console stays trusted for the farm's own calls.
-- Unknown or missing key once keys exist ⇒ restricted: generate paths answer
-  `401`, model lists are empty, and scoped models 404 like they do not exist.
+- No keys configured at all ⇒ the bootstrap window is open (pre-Access farm
+  state) so the first admin / quickstart can run.
+- Once any key exists the control plane is **default-deny**: every `/api` and
+  `/ws` request needs an access key or a web-login session cookie, **including
+  from loopback**. Unauthenticated requests get `401`.
+- Unknown or invalid key once keys exist ⇒ `401` at the gate; a valid but
+  scoped key sees only its grants, and out-of-grant models 404 like they do
+  not exist.
 - A key with no `models:` list sees everything (unless it is an
   `admin_unrestricted: false` strict admin? — strict only affects admins).
 - `private: true` on a model hides it from every key-scoped request
@@ -158,7 +162,8 @@ flags.
 A fresh install has no default credentials. The UI opens **Create admin
 account** (or `POST /api/auth/bootstrap`) and creates the first web login
 plus its admin access key. Once any login or key exists, bootstrap is
-admin/console-only. Later logins and keys are managed from the app.
+restricted to an authenticated admin (unauthenticated callers get `401`).
+Later logins and keys are managed from the app.
 
 ## LAN, VPN, or public API
 
@@ -167,7 +172,8 @@ admin/console-only. Later logins and keys are managed from the app.
 - **Public clients:** expose only HTTPS 443 through nginx to
   `127.0.0.1:8090`; see [public-api.md](public-api.md). Never forward raw
   `8090`, `8199`, `8198`, or RPC ports.
-- **Do not** run the UI/gateway on a shared multi-user host and assume
-  loopback is private: local users/processes are trusted by design.
+- The UI/API is login-gated even on loopback, but still keep it on a trusted
+  network and bind/expose only what you need — never forward raw `8090`,
+  `8199`, `8198`, or RPC ports.
 
 API reference: [api.md](api.md). Setup walkthrough: [setup.md](setup.md).

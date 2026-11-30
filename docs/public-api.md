@@ -61,6 +61,10 @@ FARM_REQUIRE_AUTH=1
 FARM_GATEWAY_REQUIRE_KEYS=1
 ```
 
+`FARM_REQUIRE_AUTH` is legacy: the UI/API on `:8199` is default-deny (401
+without a key/session) as soon as any access key exists. `FARM_GATEWAY_REQUIRE_KEYS`
+is the meaningful control for the public `:8090` gateway.
+
 - Source checkout: `config/runtime.env`
 - Packaged Linux: `~/.config/llama-rpc-farm/config/runtime.env`
 - Packaged macOS: `~/Library/Application Support/LlamaRPCFarm/config/runtime.env`

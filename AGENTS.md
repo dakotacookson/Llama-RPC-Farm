@@ -143,10 +143,16 @@ install.bat           # Windows equivalent (cmd.exe)
   binds loopback on restart.
 - Tests: `tests/test_rpc_tls.py`, `tests/test_peer_agent_tls.py`,
   `tests/test_rpc_security_routes.py`, `tests/test_agent_client_tls.py`.
+- Control plane is default-deny: `IpGateMiddleware` returns 401 (close 1008
+  for WS) on every /api + /ws route (and root routes like /img-proxy) without
+  a valid key or session cookie — loopback included; only the public allowlist
+  (/, /static/*, /api/auth/{me,login,logout,bootstrap}, /api/version,
+  /api/app-version) and the pre-key bootstrap window are open. `/docs` and
+  `/openapi.json` are disabled. `farmctl`/local scripts must pass a key.
 - Reverse proxies: forwarded headers are trusted ONLY from loopback or
-  `FARM_TRUSTED_PROXIES`; `FARM_REQUIRE_AUTH=1` and
-  `FARM_GATEWAY_REQUIRE_KEYS=1` close the pre-key window. Never trust
-  X-Forwarded-For from the actual client peer. See docs/reverse-proxy.md.
+  `FARM_TRUSTED_PROXIES`; `FARM_GATEWAY_REQUIRE_KEYS=1` gates :8090 and
+  `FARM_REQUIRE_AUTH` is legacy. Never trust X-Forwarded-For from the actual
+  client peer. See docs/access.md, docs/reverse-proxy.md.
 - `config/runtime.env` is loaded by BOTH source scripts and `app.py`
   (`runtime_paths.load_runtime_env`) before access/gateway constants are
   imported, so compiled installs get the same env without editing their
