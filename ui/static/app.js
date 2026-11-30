@@ -14113,26 +14113,33 @@ function renderCloud3D(canvasId, points, opts) {
       ctx.stroke();
     }
     const hot = _vizActivityActive();
+    // faint additive halo only
     ctx.globalCompositeOperation = "lighter";
-    const baseCol = th.accent;
-    for (const [color, ids] of groups) {
-      ctx.fillStyle = baseCol;
-      ctx.globalAlpha = (hot ? 0.05 : 0.10) * ep;
-      const gr = N > 4000 ? 2.0 : 2.8;
-      for (const i of ids) { ctx.beginPath(); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); ctx.fill(); }
-      ctx.globalAlpha = hot ? 0.20 : (0.25 + 0.75 * ep);
-      const cr = N > 6000 ? 0.85 : 1.35;
-      for (const i of ids) { ctx.beginPath(); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); ctx.fill(); }
-    }
+    ctx.fillStyle = th.accent;
+    ctx.globalAlpha = (hot ? 0.045 : 0.07) * ep;
+    const gr = N > 4000 ? 2.4 : 3.2;
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + gr, syA[i]); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); }
+    ctx.fill();
+    // solid cores: normal blending keeps the accent hue (no white blowout)
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = th.accent;
+    ctx.globalAlpha = hot ? 0.26 : (0.35 + 0.55 * ep);
+    const cr = N > 6000 ? 0.9 : 1.4;
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + cr, syA[i]); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); }
+    ctx.fill();
     if (hot) {
+      ctx.globalCompositeOperation = "lighter";
+      ctx.globalAlpha = 0.16;
       ctx.fillStyle = th.accent;
-      ctx.globalAlpha = 0.20;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
         ctx.moveTo(sxA[i] + 8, syA[i]); ctx.arc(sxA[i], syA[i], 8, 0, 6.2832);
       }
       ctx.fill();
-      ctx.globalAlpha = 1.0;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
         ctx.moveTo(sxA[i] + 3, syA[i]); ctx.arc(sxA[i], syA[i], 3, 0, 6.2832);
@@ -14788,32 +14795,41 @@ function renderBrain3D(canvasId, points, opts) {
     const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
 
     const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
+    const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
     const hot = _vizActivityActive();
+    // faint additive halo only
     ctx.globalCompositeOperation = "lighter";
-    const baseCol = th.accent;
-    for (const [color, ids] of groups) {
-      ctx.fillStyle = baseCol;
-      ctx.globalAlpha = (hot ? 0.05 : 0.09) * ep * pulse;
-      for (const i of ids) {
-        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
-        const gr = 2.0 + 2.6 * (1 - dep);
-        ctx.beginPath(); ctx.arc(sxP[i], syP[i], gr, 0, 6.2832); ctx.fill();
-      }
-      ctx.globalAlpha = hot ? 0.22 : (0.35 + 0.65 * ep);
-      for (const i of ids) {
-        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
-        ctx.beginPath(); ctx.arc(sxP[i], syP[i], 0.8 + 1.1 * (1 - dep), 0, 6.2832); ctx.fill();
-      }
+    ctx.fillStyle = th.accent;
+    ctx.globalAlpha = (hot ? 0.04 : 0.065) * ep * pulse;
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) {
+      const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+      const gr = 2.0 + 2.4 * (1 - dep);
+      ctx.moveTo(sxP[i] + gr, syP[i]); ctx.arc(sxP[i], syP[i], gr, 0, 6.2832);
     }
+    ctx.fill();
+    // solid cores: normal blending keeps the accent hue
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = th.accent;
+    ctx.globalAlpha = hot ? 0.30 : (0.35 + 0.55 * ep);
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) {
+      const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+      const cr = 0.8 + 1.1 * (1 - dep);
+      ctx.moveTo(sxP[i] + cr, syP[i]); ctx.arc(sxP[i], syP[i], cr, 0, 6.2832);
+    }
+    ctx.fill();
     if (hot) {
+      ctx.globalCompositeOperation = "lighter";
+      ctx.globalAlpha = 0.16;
       ctx.fillStyle = th.accent;
-      ctx.globalAlpha = 0.20;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
         ctx.moveTo(sxP[i] + 8, syP[i]); ctx.arc(sxP[i], syP[i], 8, 0, 6.2832);
       }
       ctx.fill();
-      ctx.globalAlpha = 1.0;
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
         ctx.moveTo(sxP[i] + 3, syP[i]); ctx.arc(sxP[i], syP[i], 3, 0, 6.2832);
