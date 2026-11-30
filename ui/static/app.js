@@ -379,7 +379,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "connect") loadConnect();
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
-    if (btn.dataset.tab === "addons-rag") loadRagProviders();
+    if (btn.dataset.tab === "addons-rag") loadMemoryHub();
     if (btn.dataset.tab === "settings") { loadSettings(); renderThemeGrid(); loadRpcSecurityStatus(); }
     if (btn.dataset.tab === "launch") loadLaunch();
     if (btn.dataset.tab === "servegroups") { loadServeGroups(); renderServeGroupMembers([]); }
@@ -13694,6 +13694,265 @@ on("#addons-skills-pagesize", "change", () => {
   loadSkillsIndexPage(1);
 });
 on("#addons-skills-reg-refresh", "click", () => loadSkillsIndexPage(_skillsPage));
+
+// ---------- Farm Addons: Memory (hub) ----------
+function loadMemoryHub() {
+  const hub = $("#memory-hub");
+  if (hub) hub.style.display = "";
+  document.querySelectorAll("[id^='memory-panel-']").forEach(el => { el.style.display = "none"; });
+  document.querySelectorAll("[data-memory-open]").forEach(c => {
+    if (c._memBound) return;
+    c._memBound = true;
+    c.addEventListener("click", () => openMemoryPanel(c.dataset.memoryOpen));
+  });
+  document.querySelectorAll("[data-memory-back]").forEach(b => {
+    if (b._memBound) return;
+    b._memBound = true;
+    b.addEventListener("click", loadMemoryHub);
+  });
+}
+
+function openMemoryPanel(id) {
+  const hub = $("#memory-hub");
+  if (hub) hub.style.display = "none";
+  document.querySelectorAll("[id^='memory-panel-']").forEach(el => { el.style.display = "none"; });
+  const panel = $(`#memory-panel-${id}`);
+  if (panel) panel.style.display = "";
+  if (id === "rag") loadRagProviders();
+  if (id === "graph") loadMemoryGraph();
+  if (id === "viz") loadVizCollections();
+}
+
+function _memCanvas(canvas) {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+  canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w: rect.width || 800, h: rect.height || 500 };
+}
+
+function _forceLayout(nodes, edges, iters) {
+  const n = nodes.length;
+  const R = 260;
+  for (let i = 0; i < n; i++) {
+    const a = (i / Math.max(1, n)) * Math.PI * 2;
+    nodes[i].x = Math.cos(a) * R + (Math.random() - 0.5) * 60;
+    nodes[i].y = Math.sin(a) * R + (Math.random() - 0.5) * 60;
+    nodes[i].vx = 0; nodes[i].vy = 0;
+  }
+  const rep = 5200, spring = 0.012, springLen = 60, center = 0.0016, damp = 0.85;
+  for (let it = 0; it < iters; it++) {
+    for (let i = 0; i < n; i++) {
+      const a = nodes[i];
+      for (let j = i + 1; j < n; j++) {
+        const b = nodes[j];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const d2 = dx * dx + dy * dy + 0.01;
+        const f = rep / d2;
+        a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
+      }
+    }
+    for (const e of edges) {
+      const a = nodes[e[0]], b = nodes[e[1]];
+      if (!a || !b) continue;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = Math.sqrt(dx * dx + dy * dy) + 0.01;
+      const f = (d - springLen) * spring;
+      const fx = dx / d * f, fy = dy / d * f;
+      a.vx += fx; a.vy += fy; b.vx -= fx; b.vy -= fy;
+    }
+    for (const p of nodes) {
+      p.vx -= p.x * center; p.vy -= p.y * center;
+      p.x += p.vx * 0.9; p.y += p.vy * 0.9;
+      p.vx *= damp; p.vy *= damp;
+    }
+  }
+}
+
+function drawMemoryGraph(canvasId, rawNodes, rawEdges, opts) {
+  opts = opts || {};
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  const { ctx, w, h } = _memCanvas(canvas);
+  const nodes = rawNodes.map(n => Object.assign({}, n, { x: 0, y: 0, vx: 0, vy: 0 }));
+  const idx = new Map(nodes.map((n, i) => [n.id, i]));
+  const edges = (rawEdges || []).map(e =>
+    typeof e[0] === "number" ? [e[0], e[1]] : [idx.get(e[0]), idx.get(e[1])])
+    .filter(e => e[0] != null && e[1] != null && e[0] !== e[1]);
+  _forceLayout(nodes, edges, opts.iters || 240);
+  let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+  for (const p of nodes) {
+    minx = Math.min(minx, p.x); maxx = Math.max(maxx, p.x);
+    miny = Math.min(miny, p.y); maxy = Math.max(maxy, p.y);
+  }
+  const spanX = (maxx - minx) || 1, spanY = (maxy - miny) || 1;
+  const pad = 50;
+  const fit = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanY);
+  const cx = (minx + maxx) / 2, cy = (miny + maxy) / 2;
+  const palette = ["#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24", "#fb7185", "#60a5fa"];
+  nodes.forEach((p, i) => {
+    p.sx = w / 2 + (p.x - cx) * fit;
+    p.sy = h / 2 + (p.y - cy) * fit;
+    p.r = opts.nodeRadius ? opts.nodeRadius(p) : 4;
+    p.color = p.kind === "provider" ? "#fbbf24" : palette[i % palette.length];
+  });
+
+  const view = { k: 1, tx: 0, ty: 0, hover: null };
+  function render(t) {
+    if (!canvas.offsetParent) { canvas._memRaf = null; return; }
+    ctx.clearRect(0, 0, w, h);
+    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.2);
+    bg.addColorStop(0, "#0e1524"); bg.addColorStop(1, "#070a10");
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+    ctx.save();
+    ctx.translate(w / 2 + view.tx, h / 2 + view.ty);
+    ctx.scale(view.k, view.k);
+    ctx.translate(-w / 2, -h / 2);
+    ctx.lineWidth = 1;
+    for (const e of edges) {
+      const a = nodes[e[0]], b = nodes[e[1]];
+      ctx.strokeStyle = "rgba(120,150,200,0.13)";
+      ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+    }
+    for (const p of nodes) {
+      const hov = view.hover === p;
+      const r = p.r * (hov ? 1.7 : 1);
+      const glow = ctx.createRadialGradient(p.sx, p.sy, 0, p.sx, p.sy, Math.max(6, r * 3));
+      glow.addColorStop(0, p.color + "cc");
+      glow.addColorStop(0.4, p.color + "44");
+      glow.addColorStop(1, p.color + "00");
+      ctx.fillStyle = glow;
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, Math.max(6, r * 3), 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2); ctx.fill();
+      if (hov || p.kind === "provider" || (opts.labelLarge && p.r > 9)) {
+        ctx.fillStyle = "#e6edf7";
+        ctx.font = "12px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(String(p.label || "").slice(0, 40), p.sx, p.sy - r - 8);
+      }
+    }
+    ctx.restore();
+    if (view.hover) {
+      const p = view.hover;
+      const txt = String(p.label || "").slice(0, 60);
+      ctx.font = "12px system-ui, sans-serif";
+      const tw = Math.min(380, ctx.measureText(txt).width + 18);
+      let bx = p.sx + 14, by = p.sy + 14;
+      if (bx + tw > w) bx = w - tw - 8;
+      if (by > h - 30) by = h - 34;
+      ctx.fillStyle = "rgba(10,15,24,0.94)";
+      ctx.strokeStyle = "rgba(120,150,200,0.35)";
+      ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
+      ctx.fillStyle = "#dbe7f7"; ctx.textAlign = "left";
+      ctx.fillText(txt, bx + 9, by + 16);
+    }
+    canvas._memRaf = requestAnimationFrame(render);
+  }
+
+  canvas.onwheel = (e) => {
+    e.preventDefault();
+    view.k = Math.min(6, Math.max(0.3, view.k * Math.exp(-e.deltaY * 0.0015)));
+  };
+  let drag = null;
+  canvas.onmousedown = (e) => {
+    drag = { x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty };
+    canvas.style.cursor = "grabbing";
+  };
+  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
+  canvas.onmousemove = (e) => {
+    if (drag) {
+      view.tx = drag.tx + (e.clientX - drag.x);
+      view.ty = drag.ty + (e.clientY - drag.y);
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const wx = (mx - (w / 2 + view.tx)) / view.k + w / 2;
+    const wy = (my - (h / 2 + view.ty)) / view.k + h / 2;
+    let best = null, bd = 15 * 15;
+    for (const p of nodes) {
+      const dx = p.sx - wx, dy = p.sy - wy, d2 = dx * dx + dy * dy;
+      if (d2 < bd) { bd = d2; best = p; }
+    }
+    view.hover = best;
+  };
+  canvas.style.cursor = "grab";
+  if (canvas._memRaf) cancelAnimationFrame(canvas._memRaf);
+  canvas._memRaf = requestAnimationFrame(render);
+}
+
+async function loadMemoryGraph() {
+  const st = $("#memory-graph-status");
+  try {
+    const r = await api("GET", "/api/addons/qdrant/graph");
+    const nodes = r.nodes || [], edges = r.edges || [];
+    if (st) st.textContent = nodes.length + " nodes";
+    drawMemoryGraph("memory-graph-canvas", nodes, edges, {
+      labelLarge: true,
+      nodeRadius: (p) => p.kind === "provider" ? 15 : 7 + Math.min(18, Math.sqrt(p.points || 0) * 0.9),
+    });
+  } catch (e) { if (st) st.textContent = e.message; }
+}
+
+async function loadVizCollections() {
+  const sel = $("#memory-viz-collection");
+  const st = $("#memory-viz-status");
+  try {
+    const r = await api("GET", "/api/addons/qdrant/collections");
+    const names = r.collections || [];
+    if (sel) sel.innerHTML = names.length
+      ? names.map(n => `<option>${n}</option>`).join("") : "<option>(none)</option>";
+    if (st) st.textContent = names.length + " collections";
+  } catch (e) { if (st) st.textContent = e.message; }
+}
+
+async function runMemoryViz() {
+  const name = $("#memory-viz-collection")?.value;
+  const meta = $("#memory-viz-meta");
+  const st = $("#memory-viz-status");
+  if (!name) return;
+  if (meta) meta.textContent = "loading…";
+  try {
+    const r = await api("GET", `/api/addons/qdrant/collections/${encodeURIComponent(name)}/sample?limit=250`);
+    const pts = r.points || [];
+    if (pts.length < 2) { if (meta) meta.textContent = "not enough points"; return; }
+    const vecs = pts.map(p => {
+      const v = p.v; let s = 0;
+      for (let i = 0; i < v.length; i++) s += v[i] * v[i];
+      s = Math.sqrt(s) || 1;
+      const o = new Array(v.length);
+      for (let i = 0; i < v.length; i++) o[i] = v[i] / s;
+      return o;
+    });
+    const K = 4, seen = new Set(), edges = [];
+    for (let i = 0; i < pts.length; i++) {
+      const a = vecs[i], sims = [];
+      for (let j = 0; j < pts.length; j++) {
+        if (i === j) continue;
+        const b = vecs[j]; let d = 0;
+        for (let t = 0; t < a.length; t++) d += a[t] * b[t];
+        sims.push([j, d]);
+      }
+      sims.sort((x, y) => y[1] - x[1]);
+      for (let k = 0; k < Math.min(K, sims.length); k++) {
+        const j = sims[k][0];
+        const key = i < j ? i + "-" + j : j + "-" + i;
+        if (seen.has(key)) continue;
+        seen.add(key); edges.push([i, j]);
+      }
+    }
+    const nodes = pts.map((p, i) => ({ id: String(i), label: p.label || String(p.id), kind: "point" }));
+    if (meta) meta.textContent = `${pts.length} points · ${edges.length} links · ${r.dim || "?"}-d`;
+    if (st) st.textContent = name;
+    drawMemoryGraph("memory-viz-canvas", nodes, edges, { iters: 220, nodeRadius: () => 3.4 });
+  } catch (e) { if (meta) meta.textContent = e.message; }
+}
+
+on("#memory-graph-refresh", "click", () => loadMemoryGraph());
+on("#memory-viz-run", "click", () => runMemoryViz());
 
 // ---------- Farm Addons: RAG (Qdrant) ----------
 async function loadRagProviders() {

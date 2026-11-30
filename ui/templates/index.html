@@ -85,7 +85,7 @@
         <div class="nav-sec-body">
         <button data-tab="addons-mcp" title="Host MCP servers for the LAN"><i class="fa-solid fa-plug"></i><span>MCP</span></button>
         <button data-tab="addons-skills" title="Install and export Agent Skills"><i class="fa-solid fa-book"></i><span>Skills</span></button>
-        <button data-tab="addons-rag" title="Docker-managed Qdrant vector store"><i class="fa-solid fa-database"></i><span>RAG</span></button></div>
+        <button data-tab="addons-rag" title="Memory: RAG backends, graph and vector visualizer"><i class="fa-solid fa-brain"></i><span>Memory</span></button></div>
       </div>
       <div class="nav-sec collapsible" data-nav-open="1">
         <button type="button" class="nav-collapse-btn" aria-expanded="true">
@@ -1854,6 +1854,27 @@ technical | bugs, errors, login problems</textarea></label>
     </section>
 
     <section id="tab-addons-rag" class="tab">
+      <div class="card" id="memory-hub">
+        <h2 style="margin:0"><i class="fa-solid fa-brain"></i> Memory</h2>
+        <div class="hint" style="margin-top:6px">Vector RAG backends, a memory graph, and a vector visualizer.</div>
+        <div id="memory-options" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:10px; margin-top:12px">
+          <div class="card" data-memory-open="rag" style="margin:0; padding:14px; border:1px solid var(--border-soft); cursor:pointer">
+            <div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-database" style="color:var(--accent)"></i><b>RAG</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>
+            <div class="hint" style="margin-top:6px">Vector store backends (Qdrant) and collections.</div>
+          </div>
+          <div class="card" data-memory-open="graph" style="margin:0; padding:14px; border:1px solid var(--border-soft); cursor:pointer">
+            <div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-diagram-project" style="color:var(--accent)"></i><b>Graph</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>
+            <div class="hint" style="margin-top:6px">Overview graph of providers and collections.</div>
+          </div>
+          <div class="card" data-memory-open="viz" style="margin:0; padding:14px; border:1px solid var(--border-soft); cursor:pointer">
+            <div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-circle-nodes" style="color:var(--accent)"></i><b>Memory Visualize</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>
+            <div class="hint" style="margin-top:6px">Force graph of a collection's vectors (kNN links).</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="memory-panel-rag" style="display:none">
+      <button class="small" data-memory-back style="margin-bottom:10px"><i class="fa-solid fa-arrow-left"></i> Memory</button>
       <div class="card" id="rag-providers-card">
         <h2 style="margin:0"><i class="fa-solid fa-database"></i> Farm Addons · RAG</h2>
         <div class="hint" style="margin-top:6px">Choose a vector store provider. More providers can be added over time.</div>
@@ -1921,6 +1942,41 @@ technical | bugs, errors, login problems</textarea></label>
         <div id="qdrant-collections" style="margin-top:10px; display:flex; flex-direction:column; gap:6px"></div>
       </div>
 
+      </div><!-- /rag-panel-qdrant -->
+      </div><!-- /memory-panel-rag -->
+
+      <div id="memory-panel-graph" style="display:none">
+        <button class="small" data-memory-back style="margin-bottom:10px"><i class="fa-solid fa-arrow-left"></i> Memory</button>
+        <div class="card">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+            <h2 style="margin:0"><i class="fa-solid fa-diagram-project"></i> Memory Graph</h2>
+            <span id="memory-graph-status" class="serving-ind">…</span>
+            <button class="small" id="memory-graph-refresh" style="margin-left:auto"><i class="fa-solid fa-rotate"></i> Refresh</button>
+          </div>
+          <div class="hint" style="margin-top:6px">Providers and their collections. Node size scales with point count.</div>
+          <div style="position:relative; margin-top:10px; height:62vh; background:#0b0f17; border-radius:10px; overflow:hidden">
+            <canvas id="memory-graph-canvas" style="width:100%; height:100%; display:block"></canvas>
+          </div>
+        </div>
+      </div>
+
+      <div id="memory-panel-viz" style="display:none">
+        <button class="small" data-memory-back style="margin-bottom:10px"><i class="fa-solid fa-arrow-left"></i> Memory</button>
+        <div class="card">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+            <h2 style="margin:0"><i class="fa-solid fa-circle-nodes"></i> Memory Visualize</h2>
+            <span id="memory-viz-status" class="serving-ind">…</span>
+          </div>
+          <div class="row" style="gap:8px; margin-top:10px; flex-wrap:wrap; align-items:center">
+            <select id="memory-viz-collection" style="min-width:220px"></select>
+            <button class="small" id="memory-viz-run" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-play"></i> Visualize</button>
+            <span id="memory-viz-meta" class="hint"></span>
+          </div>
+          <div style="position:relative; margin-top:10px; height:64vh; background:#0b0f17; border-radius:10px; overflow:hidden">
+            <canvas id="memory-viz-canvas" style="width:100%; height:100%; display:block"></canvas>
+          </div>
+          <div class="hint" style="margin-top:6px">Nodes are sampled points; links connect each point to its nearest neighbours in vector space.</div>
+        </div>
       </div>
     </section>
 

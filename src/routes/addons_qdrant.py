@@ -21,6 +21,32 @@ async def rag_providers(request: Request):
     return rag.providers()
 
 
+@router.get("/api/addons/qdrant/graph")
+async def rag_graph(request: Request):
+    """Provider→collection graph data (node size = point count)."""
+    allow = _allow(request)
+    names = qdrant.collections()
+    if allow is not None:
+        names = [n for n in names if n in allow]
+    nodes = [{"id": "provider:qdrant", "label": "Qdrant", "kind": "provider"}]
+    edges = []
+    for n in names:
+        pts = 0
+        dim = 0
+        st, info = qdrant.collection_info(n)
+        if st == 200 and isinstance(info, dict):
+            r = info.get("result") or {}
+            pts = r.get("points_count") or r.get("vectors_count") or 0
+            vec = (((r.get("config") or {}).get("params") or {})
+                   .get("vectors") or {})
+            if isinstance(vec, dict):
+                dim = vec.get("size") or 0
+        nodes.append({"id": "coll:" + n, "label": n, "kind": "collection",
+                      "points": pts, "dim": dim})
+        edges.append(["provider:qdrant", "coll:" + n])
+    return {"nodes": nodes, "edges": edges}
+
+
 def _require_admin():
     if access.is_admin(None) or access.first_run():
         return
@@ -177,6 +203,41 @@ async def collection_info(name: str, request: Request):
     _check(_allow(request), name)
     st, data = qdrant.collection_info(name)
     return JSONResponse(status_code=st if st else 502, content=data)
+
+
+@router.get("/api/addons/qdrant/collections/{name}/sample")
+async def sample_points(name: str, request: Request, limit: int = 250):
+    """Sample points WITH vectors for the in-app vector graph."""
+    _check(_allow(request), name)
+    limit = max(10, min(int(limit or 250), 500))
+    st, data = qdrant.request(
+        "POST", f"/collections/{name}/points/scroll",
+        {"limit": limit, "with_vector": True, "with_payload": True})
+    if st != 200 or not isinstance(data, dict):
+        return JSONResponse(status_code=st if st else 502, content=data)
+    pts = ((data.get("result") or {}).get("points") or [])
+    out = []
+    dim = None
+    for p in pts:
+        v = p.get("vector")
+        if isinstance(v, dict):
+            v = next(iter(v.values()), []) if v else []
+        if not isinstance(v, list) or not v:
+            continue
+        dim = dim or len(v)
+        payload = p.get("payload") or {}
+        label = ""
+        for key in ("text", "title", "name", "content", "question", "chunk",
+                    "path", "source"):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                label = val.strip()
+                break
+        if not label:
+            label = str(p.get("id"))
+        out.append({"id": p.get("id"), "v": v, "label": label[:120]})
+    return {"points": out, "dim": dim, "count": len(out),
+            "scanned": len(pts)}
 
 
 @router.delete("/api/addons/qdrant/collections/{name}")
