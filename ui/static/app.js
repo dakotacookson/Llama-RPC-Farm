@@ -14002,7 +14002,6 @@ function _vizActivityActive() {
     (_vizActivity.ids.size > 0 || _vizActivity.colls.size > 0);
 }
 function _isActive(id, coll) {
-  if (!_vizActivityActive()) return false;
   return _vizActivity.ids.has(String(id));
 }
 async function startVizActivityPolling() {
@@ -14010,12 +14009,12 @@ async function startVizActivityPolling() {
   const tick = async () => {
     try {
       const r = await api("GET", "/api/addons/qdrant/activity");
-      _vizActivity.ids = new Set((r.ids || []).map(String));
-      _vizActivity.colls = new Set(r.collections || []);
-      if ((_vizActivity.ids.size || _vizActivity.colls.size) && r.last) {
+      if ((r.ids || []).length) _vizActivity.ids = new Set(r.ids.map(String));
+      if ((r.collections || []).length) _vizActivity.colls = new Set(r.collections);
+      if ((r.ids || []).length || (r.collections || []).length) {
         const age = Math.max(0, (r.now || Date.now()) - r.last);
         _vizActivity.freshUntil = Date.now() + Math.max(0, 2500 - age);
-      } else if (!_vizActivity.ids.size && !_vizActivity.colls.size) {
+      } else {
         _vizActivity.freshUntil = 0;
       }
     } catch (e) { /* ignore */ }
@@ -14138,7 +14137,7 @@ function renderCloud3D(canvasId, points, opts) {
       ctx.stroke();
     }
     const hotTarget = _vizActivityActive() ? 1 : 0;
-    glow += (hotTarget - glow) * 0.16;
+    glow += (hotTarget - glow) * Math.min(1, (dt || 16) / 420);
     const hot = glow > 0.02;
     // faint additive halo only
     const idleCol = _desat(th.accent, 0.72);
@@ -14831,7 +14830,7 @@ function renderBrain3D(canvasId, points, opts) {
 
     const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
     const hotTarget = _vizActivityActive() ? 1 : 0;
-    glow += (hotTarget - glow) * 0.16;
+    glow += (hotTarget - glow) * Math.min(1, (dt || 16) / 420);
     const hot = glow > 0.02;
     // faint additive halo only
     const idleCol = _desat(th.accent, 0.72);
