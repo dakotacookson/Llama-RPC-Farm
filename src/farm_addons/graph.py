@@ -6,12 +6,41 @@ to ``_PROVIDERS`` is all a new backend needs.
 """
 
 
-_PROVIDERS = []
+from farm_addons import obsidian
+
+
+def _obsidian_status():
+    try:
+        st = obsidian.status()
+        return {"installed": st["installed"], "running": st["running"],
+                "detail": "running" if st["running"] else
+                          ("installed" if st["installed"] else "not installed")}
+    except Exception as e:
+        return {"installed": False, "running": False, "detail": str(e)}
+
+
+_PROVIDERS = [{
+    "id": "obsidian",
+    "name": "Obsidian",
+    "kind": "graph",
+    "description": "Obsidian vault via its Local REST API (headless desktop app).",
+    "module": "farm_addons.obsidian",
+    "status": _obsidian_status,
+}]
 
 
 def providers() -> dict:
-    return {"providers": [
-        {"id": p["id"], "name": p["name"], "kind": p.get("kind", "graph"),
-         "description": p.get("description", "")}
-        for p in _PROVIDERS
-    ]}
+    out = []
+    for p in _PROVIDERS:
+        st = p["status"]()
+        out.append({"id": p["id"], "name": p["name"],
+                    "kind": p.get("kind", "graph"),
+                    "description": p.get("description", ""), **st})
+    return {"providers": out}
+
+
+def get_provider(pid: str):
+    for p in _PROVIDERS:
+        if p["id"] == pid:
+            return p
+    return None
