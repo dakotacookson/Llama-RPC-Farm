@@ -14080,7 +14080,8 @@ function _vizActivityActive() {
     (_vizActivity.ids.size > 0 || _vizActivity.colls.size > 0);
 }
 function _isActive(id, coll) {
-  return _vizActivity.ids.has(String(id));
+  if (_vizActivity.ids.has(String(id))) return true;
+  return !!coll && _vizActivity.colls.has(coll);
 }
 async function startVizActivityPolling() {
   if (_vizActivityTimer) clearInterval(_vizActivityTimer);
