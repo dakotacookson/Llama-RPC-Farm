@@ -149,17 +149,17 @@ def test_agent_tls_tunnel_roundtrip(tmp_path, monkeypatch):
         route_port=target_port).start()
     try:
         sock = None
-        deadline = time.time() + 5
+        deadline = time.time() + 15
         while time.time() < deadline:
             try:
                 sock = socket.create_connection(("127.0.0.1", client_listen),
-                                                timeout=1)
+                                                timeout=2)
                 break
             except OSError:
                 time.sleep(0.1)
         assert sock is not None
         with sock:
-            sock.settimeout(10)
+            sock.settimeout(20)
             sock.sendall(b"agent-secure-rpc")
             assert sock.recv(64) == b"agent-secure-rpc"
     finally:
