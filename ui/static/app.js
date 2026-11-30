@@ -13487,7 +13487,6 @@ function addonsSkillsClientsText(base, served) {
       })
     : ["_(this key's catalog currently serves no skills)_"];
   const plain = base.replace(/\/skills\/k\/[^/]+$/, "/skills");
-  const plain = base.replace(/\/skills\/k\/[^/]+$/, "/skills");
   const zip = "/export.zip";
   return [
     "# Farm Addons — Skills client setup", "",
