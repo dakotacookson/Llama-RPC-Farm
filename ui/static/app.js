@@ -13996,6 +13996,28 @@ function renderCloud3D(canvasId, points, opts) {
   const x0 = new Float32Array(N), y0 = new Float32Array(N), z0 = new Float32Array(N);
   const cx = new Float32Array(N), cy = new Float32Array(N), cz = new Float32Array(N);
   const col = new Array(N), lab = new Array(N);
+  let clusterInfo = null;
+  if (opts.cluster) {
+    const K = Math.max(6, Math.min(12, Math.round(Math.sqrt(N) / 7)));
+    const res = _kmeans3d(points.map(p => ({ x: p.x, y: p.y, z: p.z })), K, 12);
+    const colorsK = _vizPalette();
+    const cen = Array.from({ length: K }, () => ({ x: 0, y: 0, z: 0, n: 0 }));
+    for (let i = 0; i < N; i++) {
+      const c = res.assign[i];
+      cen[c].x += points[i].x; cen[c].y += points[i].y; cen[c].z += points[i].z; cen[c].n++;
+    }
+    for (let c = 0; c < K; c++) {
+      if (cen[c].n) { cen[c].x /= cen[c].n; cen[c].y /= cen[c].n; cen[c].z /= cen[c].n; }
+    }
+    const rad = new Array(K).fill(0);
+    for (let i = 0; i < N; i++) {
+      const c = res.assign[i];
+      const dx = points[i].x - cen[c].x, dy = points[i].y - cen[c].y, dz = points[i].z - cen[c].z;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d > rad[c]) rad[c] = d;
+    }
+    clusterInfo = { assign: res.assign, cen, rad, colors: colorsK };
+  }
   for (let i = 0; i < N; i++) {
     const p = points[i];
     tx[i] = p.x; ty[i] = p.y; tz[i] = p.z;
@@ -14003,7 +14025,9 @@ function renderCloud3D(canvasId, points, opts) {
     const s = Math.sqrt(1 - u * u);
     x0[i] = r * s * Math.cos(a); y0[i] = r * s * Math.sin(a); z0[i] = r * u;
     cx[i] = x0[i]; cy[i] = y0[i]; cz[i] = z0[i];
-    col[i] = p.color || th.accent;
+    col[i] = clusterInfo
+      ? clusterInfo.colors[clusterInfo.assign[i] % clusterInfo.colors.length]
+      : (p.color || th.accent);
     lab[i] = p.label || "";
   }
   const groups = new Map();
@@ -14074,6 +14098,28 @@ function renderCloud3D(canvasId, points, opts) {
     bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
     const ep = Math.max(0, Math.min(1, (elapsed - 250) / 1200));
+    if (clusterInfo) {
+      ctx.globalCompositeOperation = "lighter";
+      for (let k = 0; k < clusterInfo.cen.length; k++) {
+        const c = clusterInfo.cen[k];
+        if (!c.n) continue;
+        const x1 = c.x * cyaw - c.z * syaw;
+        const z1 = c.x * syaw + c.z * cyaw;
+        const y1 = c.y * cp - z1 * sp;
+        const z2 = c.y * sp + z1 * cp;
+        const persp = dist / (dist + z2 * 0.6);
+        const sx = w / 2 + x1 * scale * view.zoom * persp;
+        const sy = h / 2 - y1 * scale * view.zoom * persp;
+        const rr = Math.max(26, clusterInfo.rad[k] * scale * view.zoom * 1.15);
+        const cc = clusterInfo.colors[k % clusterInfo.colors.length];
+        const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, rr);
+        g.addColorStop(0, _rgba(cc, 0.10 * ep));
+        g.addColorStop(1, _rgba(cc, 0));
+        ctx.fillStyle = g;
+        ctx.beginPath(); ctx.arc(sx, sy, rr, 0, 6.2832); ctx.fill();
+      }
+      ctx.globalCompositeOperation = "source-over";
+    }
     if (edges.length && ep > 0) {
       ctx.strokeStyle = _rgba(th.text2, 0.10 * ep);
       ctx.lineWidth = 0.6;
@@ -14848,7 +14894,10 @@ async function runMemoryViz() {
     }).join("");
     const mode = document.querySelector("#chips-viz-mode .hw-chip.active")?.dataset.vizMode || "points";
     if (mode === "brain") renderBrain3D("memory-viz-canvas", all, { entranceMs: 1600 });
-    else renderCloud3D("memory-viz-canvas", all, { entranceMs: 1500 });
+    else renderCloud3D("memory-viz-canvas", all, {
+      entranceMs: 1500,
+      cluster: $("#memory-viz-clusters")?.checked !== false,
+    });
   } catch (e) { if (meta) meta.textContent = e.message; }
 }
 
