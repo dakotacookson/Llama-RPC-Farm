@@ -522,7 +522,12 @@ def client_configs(base_url="http://127.0.0.1:8090", model="your-model",
                         "chunkTimeout": 600000}}},
     }
     if app_base:
-        _oc_cfg["skills"] = [f"{app_base.rstrip('/')}/skills/k/{key}"]
+        try:
+            from routes.skills_host import derive as _derive_skill_token
+            _stok = _derive_skill_token(key)
+        except Exception:
+            _stok = key
+        _oc_cfg["skills"] = [f"{app_base.rstrip('/')}/skills/k/{_stok}"]
     chat_clients = _mark([
         {"id": "openai-curl", "name": "OpenAI / curl", "kind": "http",
          "description": "Any OpenAI-compatible client.",

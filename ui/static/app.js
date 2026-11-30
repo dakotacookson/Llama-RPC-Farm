@@ -12268,6 +12268,7 @@ document.getElementById("perf-machines")?.addEventListener("mouseout", (e) => {
 let _addonsAce = null;
 let _addonsEditingId = null;
 let _addonsServers = [];
+let _skillsScopedUrl = null;
 let _addonsRegResults = [];      // full fetched catalog (accumulated)
 let _addonsRegFiltered = [];     // after search + filters
 let _addonsRegPage = 1;
@@ -13336,10 +13337,11 @@ async function loadAddonsSkills() {
         : "";
     }
     const serveUrl = location.origin + (r.skills_url || "/skills");
+    _skillsScopedUrl = r.skills_scoped_url ? (location.origin + r.skills_scoped_url) : null;
     const serveInput = $("#addons-skills-serve-url");
     if (serveInput) serveInput.value = serveUrl;
     const snippetEl = $("#addons-skills-snippet");
-    if (snippetEl) snippetEl.textContent = JSON.stringify({ skills: [serveUrl] }, null, 2);
+    if (snippetEl) snippetEl.textContent = JSON.stringify({ skills: [_skillsScopedUrl || serveUrl] }, null, 2);
     renderAddonsSkills(list);
     loadSkillsIndex();
   } catch (e) {
@@ -13470,11 +13472,12 @@ function _skillsClientsDetail(served) {
 function addonsSkillsClientsText(base, served) {
   base = (base || ($("#addons-skills-serve-url")?.value
     || (location.origin + "/skills"))).replace(/\/+$/, "");
-  // The catalog only authenticates on the key-scoped path /skills/k/<key>;
-  // a bare /skills returns 401. If the serve URL isn't key-scoped, show the
-  // required shape with a placeholder so the user pastes their access key.
+  // The catalog authenticates via a DERIVED skills token (HMAC of the key),
+  // never the raw API key. If no scoped URL is available, show the shape with
+  // a placeholder.
+  if (_skillsScopedUrl) base = _skillsScopedUrl;
   if (!/\/skills\/k\/[^/]+$/.test(base)) {
-    base = base.replace(/\/skills\/?$/, "") + "/skills/k/<your-access-key>";
+    base = base.replace(/\/skills\/?$/, "") + "/skills/k/<skills-token>";
   }
   const details = _skillsClientsDetail(served);
   const detailLines = details.length
@@ -13488,7 +13491,7 @@ function addonsSkillsClientsText(base, served) {
     `Endpoint: \`${base}\``, "",
     "## OpenCode (V2) - global opencode.jsonc", "",
     "Add the block below to `~/.config/opencode/opencode.jsonc`. The URL is the",
-    "key-scoped catalog: opencode reads `<url>/index.json` for the skill list,",
+    "scoped catalog: opencode reads `<url>/index.json` for the skill list,",
     "then fetches each skill's `SKILL.md` and reference files on demand — nothing",
     "needs to be copied locally, and the skills listed below are exactly what",
     "this key is granted (a skill not in the catalog is never loaded).", "",
@@ -13507,15 +13510,16 @@ function addonsSkillsClientsText(base, served) {
     "Examples: ~/.claude/skills (Claude Code), ~/.codex/skills (Codex),",
     "~/.gemini/skills (Gemini CLI), ~/.hermes/skills (Hermes),",
     "~/.openclaw/skills (OpenClaw), or .cursor/skills in a project (Cursor).", "",
-    "> The URL is key-scoped: only the skills that key may load are served.",
-    "> Treat the URL as a secret; keep the hub on your LAN/VPN.",
+    "> The URL carries a derived skills token (HMAC of the key), not the API key.",
+    "> Only that key's granted skills are served. Revoke the key to invalidate it.",
   ].join("\n");
 }
 async function addonsShowSkillsClients() {
   let base = ($("#addons-skills-serve-url")?.value
     || (location.origin + "/skills")).replace(/\/+$/, "");
+  if (_skillsScopedUrl) base = _skillsScopedUrl;
   if (!/\/skills\/k\/[^/]+$/.test(base)) {
-    base = base.replace(/\/skills\/?$/, "") + "/skills/k/<your-access-key>";
+    base = base.replace(/\/skills\/?$/, "") + "/skills/k/<skills-token>";
   }
   let served = [];
   if (base.indexOf("<your-access-key>") === -1) {

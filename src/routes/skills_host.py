@@ -15,12 +15,16 @@ the same catalog is also reachable under a key-in-path base::
     /skills/k/<key>/index.json
     /skills/k/<key>/<slug>/SKILL.md
 
-Point OpenCode at ``http://hub:8199/skills/k/<key>``. Keep the hub on a
-LAN/VPN: the key rides in the URL and is not sent as a header.
+Point OpenCode at ``http://hub:8199/skills/k/<derived-token>`` (see
+``/api/addons/skills`` for the scoped URL). The derived token is an HMAC of
+the access key, not the key itself; header auth (Bearer) also works.
 """
+import hashlib
+import hmac
 import io
 import mimetypes
 import os
+import secrets
 import zipfile
 
 from fastapi import APIRouter, HTTPException, Request
@@ -41,6 +45,45 @@ def _root() -> str:
 def _token(request: Request) -> str:
     return (access.request_key(request)
             or access.request_token_from_scope(request.scope) or "")
+
+
+def _secret() -> str:
+    try:
+        import settings_store
+        st = settings_store._load_settings_yaml_preserving(
+            settings_store.SETTINGS_FILE)
+        sec = st.get("skills_token_secret")
+        if not sec:
+            sec = secrets.token_hex(32)
+            st["skills_token_secret"] = sec
+            settings_store._dump_settings_yaml_preserving(
+                st, settings_store.SETTINGS_FILE)
+        return str(sec)
+    except Exception:
+        return os.environ.get("FARM_SECRET_KEY") or "farm-skills-fallback"
+
+
+def derive(key: str) -> str:
+    """Stable, non-reversible token for a key (safe to put in a URL)."""
+    sec = _secret().encode("utf-8")
+    return hmac.new(sec, ("skills:" + (key or "")).encode("utf-8"),
+                    hashlib.sha256).hexdigest()[:32]
+
+
+def _resolve_token(token: str) -> str:
+    """Map a URL token (derived) or a raw key to an access-key token."""
+    tok = (token or "").strip()
+    if not tok:
+        return ""
+    if access.key_record(tok):
+        return tok  # legacy raw-key path
+    try:
+        for k in access.access_keys():
+            if hmac.compare_digest(derive(k), tok):
+                return k
+    except Exception:
+        pass
+    return ""
 
 
 def _allowed(token: str):
@@ -171,7 +214,7 @@ async def skills_manifest(request: Request):
 @router.get("/skills/k/{token}/index.json")
 async def skills_manifest_key(token: str):
     try:
-        return JSONResponse(build_manifest(_allowed(token)))
+        return JSONResponse(build_manifest(_allowed(_resolve_token(token))))
     except HTTPException:
         raise
     except Exception as exc:
@@ -181,12 +224,12 @@ async def skills_manifest_key(token: str):
 
 @router.get("/skills/k/{token}/export.zip")
 async def skills_zip_key(token: str):
-    return _zip_response(_allowed(token))
+    return _zip_response(_allowed(_resolve_token(token)))
 
 
 @router.get("/skills/k/{token}/{path:path}")
 async def skills_file_key(token: str, path: str):
-    return _respond(path, _allowed(token))
+    return _respond(path, _allowed(_resolve_token(token)))
 
 
 @router.get("/skills/export.zip")

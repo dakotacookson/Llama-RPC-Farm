@@ -7,6 +7,7 @@ from fastapi.responses import StreamingResponse
 
 import access
 from farm_addons import skills, skills_index
+from routes import skills_host
 
 router = APIRouter()
 
@@ -42,10 +43,12 @@ async def list_skills(r: Request):
     if allow is not None:
         items = [s for s in items
                  if (s.get("slug") or s.get("name")) in allow]
+    scoped = ("/skills/k/" + skills_host.derive(tok)) if tok else None
     return {"skills": items,
             "dir": skills.store_dir(),
             "repo": skills.repo_root(),
-            "skills_url": ("/skills/k/" + tok) if tok else "/skills"}
+            "skills_url": "/skills",
+            "skills_scoped_url": scoped}
 
 
 @router.get("/api/addons/skills/export.zip")
