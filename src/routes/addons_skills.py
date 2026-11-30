@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
 import access
-from farm_addons import skills
+from farm_addons import skills, skills_index
 
 router = APIRouter()
 
@@ -114,6 +114,28 @@ async def catalog(refresh: bool = False):
     except Exception as e:
         raise HTTPException(502, f"catalog unavailable: {e}")
     return {"skills": items, "count": len(items)}
+
+
+@router.get("/api/addons/skills/index/status")
+async def index_status():
+    return skills_index.status()
+
+
+@router.post("/api/addons/skills/index/build")
+async def index_build(force: bool = False):
+    _require_admin()
+    return skills_index.build(force=force)
+
+
+@router.get("/api/addons/skills/index/categories")
+async def index_categories():
+    return {"categories": skills_index.categories()}
+
+
+@router.get("/api/addons/skills/index")
+async def index_query(q: str = "", page: int = 1, per_page: int = 20,
+                      verified: bool = False, category: str = ""):
+    return skills_index.query(q, page, per_page, verified, category)
 
 
 @router.get("/api/addons/skills/registry")
