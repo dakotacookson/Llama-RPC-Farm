@@ -57,7 +57,20 @@ def settings() -> dict:
         "bind_mode": str(q.get("bind_mode") or ""),
         "extra_args": [str(x) for x in extra],
         "env": {str(k): str(v) for k, v in env.items()},
+        "api_key": str(q.get("api_key") or ""),
+        "bind_host": str(q.get("bind_host") or "127.0.0.1"),
     }
+
+
+def ensure_api_key() -> str:
+    """Generate and persist a Qdrant service API key if none is set."""
+    s = settings()
+    if s.get("api_key"):
+        return s["api_key"]
+    import secrets
+    key = secrets.token_urlsafe(32)
+    save_settings({"api_key": key})
+    return key
 
 
 def save_settings(patch: dict) -> dict:
@@ -67,7 +80,8 @@ def save_settings(patch: dict) -> dict:
     rag = data.get("rag") if isinstance(data.get("rag"), dict) else {}
     q = rag.get("qdrant") if isinstance(rag.get("qdrant"), dict) else {}
     for k in ("container", "image", "http_port", "grpc_port", "storage_dir",
-              "restart", "bind_mode", "extra_args", "env", "url"):
+              "restart", "bind_mode", "extra_args", "env", "url",
+              "api_key", "bind_host"):
         if k not in patch or patch[k] is None:
             continue
         if k in ("http_port", "grpc_port"):
@@ -166,6 +180,8 @@ def status() -> dict:
                       "grpc_port": s["grpc_port"], **cs},
         "url": s["url"],
         "storage": storage_dir(),
+        "bind_host": s.get("bind_host") or "127.0.0.1",
+        "api_key_set": bool(s.get("api_key")),
         "dashboard": s["url"] + "/dashboard",
     }
 
@@ -177,6 +193,8 @@ def install() -> dict:
                 "install": install_hint()}
     s = settings()
     os.makedirs(s["storage_dir"], exist_ok=True)
+    api_key = s.get("api_key") or ensure_api_key()
+    s = settings()
     cs = container_state()
     if cs.get("exists"):
         if cs.get("running"):
@@ -190,12 +208,17 @@ def install() -> dict:
     bind = f"{s['storage_dir']}:/qdrant/storage"
     if s.get("bind_mode"):
         bind += ":" + s["bind_mode"]
+    host = s.get("bind_host") or "127.0.0.1"
+    prefix = "" if host in ("", "0.0.0.0") else host + ":"
+    env = dict(s.get("env") or {})
+    if api_key and "QDRANT__SERVICE__API_KEY" not in env:
+        env["QDRANT__SERVICE__API_KEY"] = api_key
     args = ["run", "-d", "--name", s["container"],
             "--restart", s.get("restart") or "unless-stopped",
-            "-p", f"{s['http_port']}:6333",
-            "-p", f"{s['grpc_port']}:6334",
+            "-p", f"{prefix}{s['http_port']}:6333",
+            "-p", f"{prefix}{s['grpc_port']}:6334",
             "-v", bind]
-    for k, v in (s.get("env") or {}).items():
+    for k, v in env.items():
         args += ["-e", f"{k}={v}"]
     args += list(s.get("extra_args") or [])
     args.append(s["image"])
@@ -232,9 +255,12 @@ def request(method: str, path: str, body=None, timeout=20):
     data = None
     if body is not None:
         data = json.dumps(body).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if s.get("api_key"):
+        headers["api-key"] = s["api_key"]
     req = urllib.request.Request(
         url, data=data, method=(method or "GET").upper(),
-        headers={"Content-Type": "application/json"})
+        headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()

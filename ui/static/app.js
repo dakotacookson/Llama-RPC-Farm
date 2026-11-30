@@ -379,7 +379,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "connect") loadConnect();
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
-    if (btn.dataset.tab === "addons-rag") loadAddonsRag();
+    if (btn.dataset.tab === "addons-rag") loadRagProviders();
     if (btn.dataset.tab === "settings") { loadSettings(); renderThemeGrid(); loadRpcSecurityStatus(); }
     if (btn.dataset.tab === "launch") loadLaunch();
     if (btn.dataset.tab === "servegroups") { loadServeGroups(); renderServeGroupMembers([]); }
@@ -815,6 +815,8 @@ async function loadAccess() {
     .catch(() => ({ servers: [] }))).servers || [];
   accessSkills = (await api("GET", "/api/addons/skills")
     .catch(() => ({ skills: [] }))).skills || [];
+  accessQdrant = (await api("GET", "/api/addons/qdrant/collections")
+    .catch(() => ({ collections: [] }))).collections || [];
   await renderAccessKeys(kr.keys || []);
   loadMyKey();
   accessLoaded = true;
@@ -825,6 +827,8 @@ let accessMcpServers = [];
 let accessMcpSel = new Set();
 let accessSkills = [];
 let accessSkillsSel = new Set();
+let accessQdrant = [];
+let accessQdrantSel = new Set();
 
 async function renderAccessKeys(keys) {
   const host = $("#acc-views");
@@ -841,7 +845,7 @@ async function renderAccessKeys(keys) {
     <div class="server-chip" style="display:flex; gap:8px; align-items:center; margin-bottom:6px">
       <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}</span>
       <span class="chip-sub" title="${escHtml((k.models||[]).join(", "))}">${escHtml(k.token_masked)} · ${(k.models||[]).length ? (k.models).length + " model grants" : "unscoped"} · <b>${k.unrestricted === false ? "strict" : "unrestricted"}</b> · <span title="request limits">${escHtml(limText(k.limits))}</span></span>
-      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
+      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-qdrant="${escHtml((k.qdrant||[]).join(","))}" data-k-qdrant-restrict="${k.qdrant == null ? 0 : 1}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
       <button class="small danger" data-k-revoke="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}">Revoke</button>
     </div>`).join("")
     : '<span class="hint">no keys yet — generate one per person/service</span>';
@@ -855,6 +859,8 @@ async function renderAccessKeys(keys) {
           ? (btn.dataset.kMcp || "").split(",").filter(Boolean) : null,
         skills: btn.dataset.kSkillsRestrict === "1"
           ? (btn.dataset.kSkills || "").split(",").filter(Boolean) : null,
+        qdrant: btn.dataset.kQdrantRestrict === "1"
+          ? (btn.dataset.kQdrant || "").split(",").filter(Boolean) : null,
         unrestricted: btn.dataset.kUnrestricted !== "0",
         limits: {
           day: Number(btn.dataset.kDay || 0) || 0,
@@ -913,6 +919,11 @@ function accessLoadIntoEditor(k) {
   accessSkillsSel = new Set(k.skills || []);
   renderAccessSkillsGrid(accessSkills, k.skills || []);
   syncSkillsAccessChips();
+  const qrestrict = $("#acc-qdrant-restrict");
+  if (qrestrict) qrestrict.value = k.qdrant != null ? "true" : "false";
+  accessQdrantSel = new Set(k.qdrant || []);
+  renderAccessQdrantGrid(accessQdrant, k.qdrant || []);
+  syncQdrantAccessChips();
   $("#acc-key-generate").textContent = accessEditingMasked ? "Save changes" : "Generate key";
   $("#acc-key-generate").hidden = false;
   toast(accessEditingMasked ? `editing key ${k.name}` : "new key: pick models, then Generate", "ok");
@@ -958,6 +969,18 @@ function syncSkillsAccessChips() {
   }
 }
 
+function syncQdrantAccessChips() {
+  const restricted = $("#acc-qdrant-restrict")?.value === "true";
+  document.querySelectorAll("#chips-qdrant-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-qdrant-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
 function wireKeyEditorChips() {
   document.querySelectorAll("#chips-key-admin .hw-chip").forEach(b => {
     b.addEventListener("click", () => {
@@ -985,6 +1008,13 @@ function wireKeyEditorChips() {
       const el = $("#acc-skills-restrict");
       if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
       syncSkillsAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-qdrant-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-qdrant-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncQdrantAccessChips();
     });
   });
 }
@@ -1047,12 +1077,13 @@ on("#acc-key-generate", "click", async () => {
   }
   const mcp_servers = $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null;
   const skills = $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null;
+  const qdrant = $("#acc-qdrant-restrict")?.value === "true" ? [...accessQdrantSel] : null;
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, qdrant, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, skills, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, skills, qdrant, admin, unrestricted, limits });
       // the ONE time the raw token is shown — modal with copy button
       $("#acc-new-token").textContent = r.token;
       $("#acc-token-modal").classList.remove("hidden");
@@ -13056,6 +13087,29 @@ function renderAccessSkillsGrid(items, selected) {
   });
 }
 
+function renderAccessQdrantGrid(items, selected) {
+  const grid = $("#acc-qdrant-grid");
+  if (!grid) return;
+  accessQdrantSel = new Set(selected || []);
+  grid.innerHTML = (items || []).map(n => {
+    const name = String(n);
+    const on = accessQdrantSel.has(name);
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-qdrant="${escHtml(name)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-database chip-icon"></i>
+      <span class="chip-name">${escHtml(name)}</span>
+    </div>`;
+  }).join("") || '<span class="hint">No collections yet — create one on Farm Addons → RAG</span>';
+  grid.querySelectorAll("[data-acc-qdrant]").forEach(card => {
+    card.onclick = () => {
+      const name = card.dataset.accQdrant;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessQdrantSel.delete(name); cb.checked = false; card.classList.remove("sel"); }
+      else { accessQdrantSel.add(name); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
 const _addonsRegApplyDebounced = (() => {
   let t = null;
   return () => { clearTimeout(t); t = setTimeout(() => applyAddonsRegistryFilters(true), 180); };
@@ -13642,6 +13696,44 @@ on("#addons-skills-pagesize", "change", () => {
 on("#addons-skills-reg-refresh", "click", () => loadSkillsIndexPage(_skillsPage));
 
 // ---------- Farm Addons: RAG (Qdrant) ----------
+async function loadRagProviders() {
+  const card = $("#rag-providers-card");
+  if (card) card.style.display = "";
+  document.querySelectorAll("[id^='rag-panel-']").forEach(el => { el.style.display = "none"; });
+  const host = $("#rag-providers");
+  if (!host) return;
+  try {
+    const r = await api("GET", "/api/addons/rag/providers");
+    const ps = r.providers || [];
+    if (!ps.length) { host.textContent = "No RAG providers available."; return; }
+    host.innerHTML = ps.map(p => {
+      const st = p.running ? "running"
+        : p.installed ? "stopped"
+        : p.available ? "not installed" : "docker missing";
+      return `<div class="card" style="margin:6px 0; padding:10px; border:1px solid var(--border-soft)">` +
+        `<div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">` +
+        `<b>${p.name}</b><span class="serving-ind">${st}</span>` +
+        `<button class="small" data-rag-open="${p.id}"><i class="fa-solid fa-arrow-right"></i> Open</button></div>` +
+        `<div class="hint" style="margin-top:4px">${p.description || ""}</div></div>`;
+    }).join("");
+    host.querySelectorAll("[data-rag-open]").forEach(b =>
+      b.addEventListener("click", () => openRagProvider(b.dataset.ragOpen)));
+  } catch (e) { host.textContent = e.message; }
+}
+
+function openRagProvider(id) {
+  const card = $("#rag-providers-card");
+  if (card) card.style.display = "none";
+  document.querySelectorAll("[id^='rag-panel-']").forEach(el => { el.style.display = "none"; });
+  const panel = $(`#rag-panel-${id}`);
+  if (panel) panel.style.display = "";
+  if (id === "qdrant") loadAddonsRag();
+}
+
+function ragBackToProviders() { loadRagProviders(); }
+
+on("#rag-back", "click", ragBackToProviders);
+
 async function loadAddonsRag() {
   try {
     const s = await api("GET", "/api/addons/qdrant/status");
@@ -13665,7 +13757,10 @@ async function loadAddonsRag() {
       }
     }
     const dash = $("#qdrant-dashboard");
-    if (dash) dash.href = s.dashboard || "#";
+    if (dash) {
+      if (s.dashboard) { dash.style.display = ""; dash.href = s.dashboard; }
+      else { dash.style.display = "none"; dash.href = "#"; }
+    }
     await loadQdrantCollections();
     await loadQdrantConfig();
   } catch (e) { toast(e.message, "bad"); }
@@ -13677,14 +13772,17 @@ async function loadQdrantCollections() {
   try {
     const r = await api("GET", "/api/addons/qdrant/collections");
     const names = r.collections || [];
+    const cnt = $("#qdrant-collections-count");
+    if (cnt) cnt.textContent = names.length + (names.length === 1 ? " collection" : " collections");
     if (!names.length) {
-      host.textContent = "No collections (or none granted to this key).";
+      host.innerHTML = '<span class="hint">No collections (or none granted to this key).</span>';
       return;
     }
     host.innerHTML = names.map(n =>
-      `<div style="display:flex; gap:10px; align-items:center; margin:3px 0">` +
-      `<code>${n}</code>` +
-      `<button class="small" data-qdrant-del="${n}"><i class="fa-solid fa-trash"></i> Delete</button></div>`
+      `<div class="server-chip" style="display:flex; align-items:center; gap:10px; padding:8px 10px">` +
+      `<i class="fa-solid fa-layer-group" style="color:var(--accent)"></i>` +
+      `<b style="flex:1; overflow-wrap:anywhere">${n}</b>` +
+      `<button class="small danger" data-qdrant-del="${n}"><i class="fa-solid fa-trash"></i> Delete</button></div>`
     ).join("");
     host.querySelectorAll("[data-qdrant-del]").forEach(b => {
       b.addEventListener("click", async () => {
@@ -13716,6 +13814,9 @@ async function loadQdrantConfig() {
     set("#qdrant-cfg-storage", c.storage_dir);
     set("#qdrant-cfg-bindmode", c.bind_mode);
     set("#qdrant-cfg-extra", (c.extra_args || []).join(" "));
+    set("#qdrant-cfg-bindhost", c.bind_host || "127.0.0.1");
+    const ak = $("#qdrant-cfg-apikey");
+    if (ak) { ak.value = ""; ak.placeholder = c.api_key_set ? "(set — leave blank to keep)" : "(auto-generated on install)"; }
   } catch (e) { /* config endpoint is admin-only */ }
 }
 
@@ -13729,6 +13830,8 @@ on("#qdrant-cfg-save", "click", async () => {
     storage_dir: $("#qdrant-cfg-storage")?.value,
     bind_mode: $("#qdrant-cfg-bindmode")?.value,
     extra_args: ($("#qdrant-cfg-extra")?.value || "").trim(),
+    bind_host: $("#qdrant-cfg-bindhost")?.value,
+    api_key: $("#qdrant-cfg-apikey")?.value,
   };
   Object.keys(body).forEach(k => { if (body[k] === "" || body[k] === undefined) delete body[k]; });
   try {
@@ -13770,16 +13873,4 @@ on("#qdrant-logs-btn", "click", async () => {
     pre.style.display = "";
     pre.textContent = (r.out || "") + (r.err ? "\n" + r.err : "");
   } catch (e) { toast(e.message, "bad"); }
-});
-on("#qdrant-req-send", "click", async () => {
-  const method = $("#qdrant-req-method")?.value || "GET";
-  const path = ($("#qdrant-req-path")?.value || "/collections").trim();
-  const raw = ($("#qdrant-req-body")?.value || "").trim();
-  let body = null;
-  if (raw) { try { body = JSON.parse(raw); } catch (e) { toast("Invalid JSON body", "bad"); return; } }
-  const out = $("#qdrant-req-out");
-  try {
-    const r = await api("POST", "/api/addons/qdrant/proxy", { method, path, body });
-    if (out) out.textContent = JSON.stringify(r, null, 2);
-  } catch (e) { if (out) out.textContent = String(e.message || e); }
 });

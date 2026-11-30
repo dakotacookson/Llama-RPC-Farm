@@ -10,9 +10,15 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 import access
-from farm_addons import qdrant
+from farm_addons import qdrant, rag
 
 router = APIRouter()
+
+
+@router.get("/api/addons/rag/providers")
+async def rag_providers(request: Request):
+    """Available vector-store providers (Qdrant today)."""
+    return rag.providers()
 
 
 def _require_admin():
@@ -46,14 +52,21 @@ def _check(allow, name):
 @router.get("/api/addons/qdrant/status")
 async def status(request: Request):
     st = qdrant.status()
-    # Dashboard must be reachable by the caller, not only via loopback.
+    host = None
     try:
         host = request.url.hostname
-        if host:
-            port = st["container"]["http_port"]
-            st["dashboard"] = f"http://{host}:{port}/dashboard"
     except Exception:
         pass
+    # Only advertise a browser-reachable dashboard when Qdrant is not
+    # locked to loopback. Loopback-bound Qdrant is reached via the farm
+    # proxy only (that is where per-key collection gating lives).
+    if host and st.get("bind_host") not in ("127.0.0.1", "::1", "localhost"):
+        try:
+            st["dashboard"] = f"http://{host}:{st['container']['http_port']}/dashboard"
+        except Exception:
+            pass
+    else:
+        st["dashboard"] = None
     return st
 
 
@@ -74,12 +87,15 @@ class ConfigIn(pydantic.BaseModel):
     extra_args: list[str] | str | None = None
     env: dict[str, str] | None = None
     url: str | None = None
+    api_key: str | None = None
+    bind_host: str | None = None
 
 
 @router.get("/api/addons/qdrant/config")
 async def get_config(request: Request):
     _require_admin()
     s = dict(qdrant.settings())
+    s["api_key_set"] = bool(s.pop("api_key", "") or "")
     s["env_keys"] = sorted((s.pop("env", {}) or {}).keys())
     return s
 
