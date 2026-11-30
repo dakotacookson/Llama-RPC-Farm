@@ -14754,16 +14754,6 @@ function renderBrain3D(canvasId, points, opts) {
     }
 
     const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
-    if (edgesS.length && ep > 0) {
-      ctx.strokeStyle = _rgba(th.text2, 0.10 * ep);
-      ctx.lineWidth = 0.6;
-      ctx.beginPath();
-      for (let e = 0; e < edgesS.length; e += 2) {
-        const a = edgesS[e], b = edgesS[e + 1];
-        ctx.moveTo(sxP[a], syP[a]); ctx.lineTo(sxP[b], syP[b]);
-      }
-      ctx.stroke();
-    }
 
     const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
     ctx.globalCompositeOperation = "lighter";
