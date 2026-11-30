@@ -14137,7 +14137,8 @@ function renderCloud3D(canvasId, points, opts) {
       ctx.stroke();
     }
     const hotTarget = _vizActivityActive() ? 1 : 0;
-    glow += (hotTarget - glow) * Math.min(1, (dt || 16) / 420);
+    const fadeMs = hotTarget > glow ? 380 : 900;
+    glow += (hotTarget - glow) * Math.min(1, (dt || 16) / fadeMs);
     const hot = glow > 0.02;
     // faint additive halo only
     const idleCol = _desat(th.accent, 0.72);
@@ -14830,7 +14831,8 @@ function renderBrain3D(canvasId, points, opts) {
 
     const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
     const hotTarget = _vizActivityActive() ? 1 : 0;
-    glow += (hotTarget - glow) * Math.min(1, (dt || 16) / 420);
+    const fadeMs = hotTarget > glow ? 380 : 900;
+    glow += (hotTarget - glow) * Math.min(1, (dt || 16) / fadeMs);
     const hot = glow > 0.02;
     // faint additive halo only
     const idleCol = _desat(th.accent, 0.72);
