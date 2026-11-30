@@ -1,0 +1,239 @@
+"""Farm Addons: overview, endpoint config, generated SKILL.md + client snippets."""
+import pydantic
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import PlainTextResponse
+
+import access
+from farm_addons import config, deps, runtimes, updates
+from farm_addons.manager import manager
+
+router = APIRouter()
+
+
+def _require_admin():
+    # Admin = the presented KEY's admin flag (or first-run before any key).
+    # Do NOT use gate_open(): it means "visibility unrestricted", so a
+    # non-admin key with no model scope would otherwise pass.
+    if access.is_admin(None) or access.first_run():
+        return
+    raise HTTPException(404, "not found")
+
+
+def _endpoint_url(request: Request) -> str:
+    base = str(request.base_url).rstrip("/")
+    return f"{base}/mcp"
+
+
+@router.get("/api/addons/status")
+async def status(request: Request):
+    cfg = config.load()
+    conns = manager.connections()
+    return {
+        "endpoint": _endpoint_url(request),
+        "runtimes": runtimes.detect(),
+        "servers": manager.status_list(),
+        "connected": sum(1 for c in conns),
+        "tools": sum(len(c.tools) for c in conns),
+        "pending_updates": updates.cached(),
+        "allowed_hosts": (cfg.get("endpoint") or {}).get("allowed_hosts") or [],
+    }
+
+
+class EndpointIn(pydantic.BaseModel):
+    allowed_hosts: list[str] | None = None
+    allowed_origins: list[str] | None = None
+
+
+@router.get("/api/addons/endpoint")
+async def get_endpoint(request: Request):
+    cfg = config.load()
+    return {"url": _endpoint_url(request),
+            **(cfg.get("endpoint") or {})}
+
+
+@router.patch("/api/addons/endpoint")
+async def set_endpoint(k: EndpointIn):
+    _require_admin()
+    cfg = config.load()
+    ep = cfg.get("endpoint") or {}
+    if k.allowed_hosts is not None:
+        ep["allowed_hosts"] = [h.strip() for h in k.allowed_hosts if h.strip()]
+    if k.allowed_origins is not None:
+        ep["allowed_origins"] = [o.strip() for o in k.allowed_origins if o.strip()]
+    cfg["endpoint"] = ep
+    config.save(cfg)
+    return ep
+
+
+def _build_skill_md(request: Request) -> str:
+    conns = manager.connections_allowed()
+    url = _endpoint_url(request)
+    try:
+        import access as _access
+        scope = _access.mcp_allow()
+    except Exception:
+        scope = None
+    scope_line = ("all enabled servers" if scope is None
+                  else (", ".join(sorted(scope)) or "none"))
+    try:
+        import datetime
+        generated = datetime.datetime.now(datetime.timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ")
+    except Exception:
+        generated = ""
+
+    total_tools = sum(len(c.tools) for c in conns)
+    lines = [
+        "---",
+        "name: farm-addons",
+        "description: >",
+        "  Use Farm Addons when you need the MCP servers hosted by the",
+        "  Llama-RPC-Farm box. One authenticated Streamable-HTTP endpoint",
+        "  aggregates every installed MCP server; tools are namespaced as",
+        "  <server>__<tool>.",
+        'compatibility: "Requires network access to the Farm box and a valid farm access key."',
+        "metadata:",
+        '  version: "0.1"',
+        f'  endpoint: "{url}"',
+        f'  scope: "{scope_line}"',
+        f'  generated: "{generated}"',
+        "---",
+        "",
+        "# Farm Addons",
+        "",
+        f"**Endpoint:** `{url}`  ",
+        "**Transport:** Streamable HTTP (JSON-RPC 2.0).  ",
+        "**Auth:** send `Authorization: Bearer <farm access key>` on every request.",
+        "",
+        "## What this key can use",
+        f"This document was generated for a key scoped to: **{scope_line}**.",
+        f"Currently **{len(conns)}** server(s): **{total_tools}** upstream tools (+ 3 discovery meta-tools = {total_tools + 3} total).",
+        "If a server is missing here, it is not enabled or not allowed for this key.",
+        "",
+        "## Discovery tools (always available)",
+        "- `addons_list_servers` — servers you may use (namespace, status, tool count).",
+        "- `addons_list_tools` — every tool you may call.",
+        "- `addons_search_tools {query}` — substring search over tool names/descriptions.",
+        "",
+        "## Servers and tools",
+    ]
+    if not conns:
+        lines.append("_No MCP servers are currently connected for this key._")
+    for c in conns:
+        srv = c.server
+        meta = []
+        if srv.get("transport"):
+            meta.append(str(srv["transport"]))
+        if srv.get("runtime"):
+            meta.append(str(srv["runtime"]))
+        if srv.get("version"):
+            meta.append("v" + str(srv["version"]))
+        meta.append(str(c.status))
+        meta.append(f"{len(c.tools)} tools")
+        lines.append(f"### {c.namespace}")
+        lines.append(f"_{srv.get('display_name') or c.namespace} — "
+                     f"{' · '.join(meta)}_")
+        if not c.tools:
+            lines.append("- (no tools reported)")
+        for t in c.tools:
+            desc = (t.description or "").strip().replace("\n", " ")
+            if len(desc) > 300:
+                desc = desc[:299].rstrip() + "…"
+            lines.append(f"- `{c.namespace}__{t.name}` — {desc}")
+        lines.append("")
+
+    dep_section = []
+    for c in conns:
+        keys = sorted((c.server.get("env_enc") or {}).keys())
+        miss = deps.needs_env(c.server)
+        if keys or miss:
+            note = f"env: {', '.join(keys) or '—'}"
+            if miss:
+                note += f" · needs {', '.join(miss)} (hub provisions a managed service)"
+            st = c.server.get("dep_state") or {}
+            for did, info in st.items():
+                if isinstance(info, dict) and info.get("url"):
+                    note += f" · {did} provisioned at {info['url']}"
+            dep_section.append(f"- `{c.namespace}` — {note}")
+    if not dep_section:
+        dep_section = ["_No external service dependencies detected._"]
+    lines += ["## Dependencies", *dep_section, ""]
+
+    lines += [
+        "## Calling a tool (example)",
+        "```bash",
+        f"curl -s -X POST '{url}' \\",
+        "  -H 'Authorization: Bearer <farm access key>' \\",
+        "  -H 'Content-Type: application/json' \\",
+        "  -H 'Accept: application/json, text/event-stream' \\",
+        "  -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\","
+        "\"params\":{\"name\":\"<server>__<tool>\",\"arguments\":{}}}'",
+        "```",
+        "Responses are Server-Sent Events: an `event: message` line followed "
+        "by a `data: {json}` line.",
+        "",
+        "## Client configuration",
+        "OpenCode V2 (`opencode.jsonc`) — note `mcp.servers`:",
+        "```jsonc",
+        "{",
+        '  "mcp": {',
+        '    "servers": {',
+        '      "farm-addons": {',
+        '        "type": "remote",',
+        f'        "url": "{url}",',
+        '        "headers": { "Authorization": "Bearer <farm access key>" },',
+        '        "oauth": false',
+        '      }',
+        '    }',
+        '  }',
+        "}",
+        "```",
+        "Older opencode (flat `mcp.<name>`, no `servers` wrapper) uses the same object without that wrapper.",
+        "Cursor (`mcp.json`):",
+        "```json",
+        '{"mcpServers":{"farm-addons":{'
+        f'"url":"{url}",'
+        '"headers":{"Authorization":"Bearer <farm access key>"}}}}',
+        "```",
+        "Claude Code:",
+        "```bash",
+        f"claude mcp add --transport http farm-addons {url} \\",
+        '  --header "Authorization: Bearer <farm access key>"',
+        "```",
+        "",
+        "## Notes",
+        "- Skills and knowledge/RAG tools will appear here in later phases.",
+        "- A 401 means the key is wrong/revoked; a 421 means the Host header "
+        "is not allowlisted (add it in Farm Addons endpoint settings).",
+    ]
+    return "\n".join(lines)
+
+
+
+@router.get("/api/addons/skill-md")
+async def skill_md(request: Request):
+    return PlainTextResponse(_build_skill_md(request), media_type="text/markdown")
+
+
+@router.get("/api/addons/clients")
+async def clients(request: Request):
+    url = _endpoint_url(request)
+    opencode = ('{\n  "mcp": {\n    "servers": {\n'
+                '      "farm-addons": {\n'
+                '        "type": "remote",\n'
+                f'        "url": "{url}",\n'
+                '        "headers": { "Authorization": "Bearer <your-farm-key>" },\n'
+                '        "oauth": false\n'
+                '      }\n    }\n  }\n}')
+    cursor = ('{\n  "mcpServers": {\n    "farm-addons": {\n'
+              f'      "url": "{url}",\n'
+              '      "headers": { "Authorization": "Bearer <your-farm-key>" }\n'
+              '    }\n  }\n}')
+    claude = f"claude mcp add --transport http farm-addons {url} \\\n  --header \"Authorization: Bearer <your-farm-key>\""
+    return {"url": url,
+            "note": "Older opencode uses a flat mcp.<name> object (no \"servers\" wrapper).",
+            "clients": [
+        {"name": "OpenCode", "language": "jsonc", "snippet": opencode},
+        {"name": "Cursor", "language": "json", "snippet": cursor},
+        {"name": "Claude Code", "language": "bash", "snippet": claude},
+    ]}

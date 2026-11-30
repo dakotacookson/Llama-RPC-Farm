@@ -92,3 +92,7 @@ generated/agent-wheel/
 # generated per-build component commits (scripts/stamp_build_info.py)
 src/build_info.py
 peer_agent/llama_peer_agent/build_info.py
+
+# Farm Addons runtime state (MCP servers, encrypted env, skills, logs)
+config/farm_addons/
+generated/farm_addons/

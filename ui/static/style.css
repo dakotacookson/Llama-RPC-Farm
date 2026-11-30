@@ -6619,3 +6619,74 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 }
 #setup-recipes .card { min-height: 100%; }
 #setup-recipes .serving-ind { white-space: nowrap; }
+
+/* Farm Addons registry filter chips */
+.addons-filter-bar {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+  align-items: center;
+  margin-top: 10px;
+  padding: 8px 10px;
+  background: var(--inset);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+}
+.addons-filter-chips { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.addons-filter-label {
+  font-size: 10.5px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin-right: 2px;
+}
+.addons-filter-chips .hw-chip,
+.addons-filter-toggle { padding: 4px 10px; font-size: 12px; line-height: 1.2; }
+.addons-filter-chips .hw-chip.active,
+.addons-filter-toggle.active {
+  background: var(--accent-dim);
+  border-color: rgba(130, 170, 255, .45);
+  box-shadow: 0 0 0 1px rgba(130, 170, 255, .25);
+  color: var(--text);
+}
+.addons-filter-toggle { margin-left: auto; }
+
+/* Farm Addons registry loading panel */
+.addons-loading {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  padding: 14px;
+  border: 1px dashed var(--border);
+  border-radius: 10px;
+  background: var(--inset);
+}
+.addons-spinner {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  border-top-color: var(--accent);
+  animation: addons-spin .8s linear infinite;
+  flex: 0 0 auto;
+}
+@keyframes addons-spin { to { transform: rotate(360deg); } }
+
+/* Farm Addons missing-backend banner */
+.addons-banner {
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  margin-bottom: 10px;
+  font-size: 0.9em;
+}
+.addons-banner.warn {
+  background: rgba(224, 175, 104, .08);
+  border-color: rgba(224, 175, 104, .45);
+}
+.addons-banner code {
+  background: var(--bg-dim, #0002);
+  padding: 1px 6px;
+  border-radius: 5px;
+  font-size: 0.95em;
+}
