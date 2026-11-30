@@ -817,6 +817,17 @@ async function loadAccess() {
     .catch(() => ({ skills: [] }))).skills || [];
   accessQdrant = (await api("GET", "/api/addons/qdrant/collections")
     .catch(() => ({ collections: [] }))).collections || [];
+  accessMemoryPools = (accessQdrant || []).map(n => ({
+    id: "qdrant:" + n, label: "Qdrant · " + n, kind: "qdrant" }));
+  try {
+    const obs = await api("GET", "/api/addons/graph/obsidian/status");
+    const v = String((obs && obs.vault_dir) || "");
+    if (v) {
+      const base = v.split(/[\\/]/).filter(Boolean).pop() || "vault";
+      accessMemoryPools.push({ id: "obsidian:" + base,
+        label: "Obsidian · " + base, kind: "obsidian" });
+    }
+  } catch (_) {}
   await renderAccessKeys(kr.keys || []);
   loadMyKey();
   accessLoaded = true;
@@ -829,6 +840,8 @@ let accessSkills = [];
 let accessSkillsSel = new Set();
 let accessQdrant = [];
 let accessQdrantSel = new Set();
+let accessMemoryPools = [];
+let accessMemorySel = new Set();
 
 async function renderAccessKeys(keys) {
   const host = $("#acc-views");
@@ -845,7 +858,7 @@ async function renderAccessKeys(keys) {
     <div class="server-chip" style="display:flex; gap:8px; align-items:center; margin-bottom:6px">
       <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}</span>
       <span class="chip-sub" title="${escHtml((k.models||[]).join(", "))}">${escHtml(k.token_masked)} · ${(k.models||[]).length ? (k.models).length + " model grants" : "unscoped"} · <b>${k.unrestricted === false ? "strict" : "unrestricted"}</b> · <span title="request limits">${escHtml(limText(k.limits))}</span></span>
-      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-qdrant="${escHtml((k.qdrant||[]).join(","))}" data-k-qdrant-restrict="${k.qdrant == null ? 0 : 1}" data-k-obsidian="${(k.memory && k.memory.obsidian && (k.memory.obsidian === null || k.memory.obsidian.length)) ? 1 : 0}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
+      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-qdrant="${escHtml((k.qdrant||[]).join(","))}" data-k-qdrant-restrict="${k.qdrant == null ? 0 : 1}" data-k-obsidian="" data-k-pools="${escHtml((k.memory_pools||[]).join(","))}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
       <button class="small danger" data-k-revoke="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}">Revoke</button>
     </div>`).join("")
     : '<span class="hint">no keys yet — generate one per person/service</span>';
@@ -862,6 +875,7 @@ async function renderAccessKeys(keys) {
         qdrant: btn.dataset.kQdrantRestrict === "1"
           ? (btn.dataset.kQdrant || "").split(",").filter(Boolean) : null,
         obsidian: btn.dataset.kObsidian === "1",
+        pools: (btn.dataset.kPools || "").split(",").filter(Boolean),
         unrestricted: btn.dataset.kUnrestricted !== "0",
         limits: {
           day: Number(btn.dataset.kDay || 0) || 0,
@@ -921,14 +935,13 @@ function accessLoadIntoEditor(k) {
   renderAccessSkillsGrid(accessSkills, k.skills || []);
   syncSkillsAccessChips();
   const qAll = !k.qdrant || k.qdrant.includes("*");
-  const qrestrict = $("#acc-qdrant-restrict");
-  if (qrestrict) qrestrict.value = qAll ? "false" : "true";
-  const qSel = qAll ? [] : (k.qdrant || []);
-  accessQdrantSel = new Set(qSel);
-  renderAccessQdrantGrid(accessQdrant, qSel);
-  syncQdrantAccessChips();
-  const obAll = $("#acc-obsidian-allow");
-  if (obAll) obAll.checked = !!k.obsidian;
+  const poolsAll = !k.pools || k.pools.includes("*");
+  const memRestrict = $("#acc-memory-restrict");
+  if (memRestrict) memRestrict.value = poolsAll ? "false" : "true";
+  const psel = poolsAll ? [] : (k.pools || []);
+  accessMemorySel = new Set(psel);
+  renderAccessMemoryGrid(accessMemoryPools, psel);
+  syncMemoryAccessChips();
   $("#acc-key-generate").textContent = accessEditingMasked ? "Save changes" : "Generate key";
   $("#acc-key-generate").hidden = false;
   toast(accessEditingMasked ? `editing key ${k.name}` : "new key: pick models, then Generate", "ok");
@@ -1015,6 +1028,13 @@ function wireKeyEditorChips() {
       syncSkillsAccessChips();
     });
   });
+  document.querySelectorAll("#chips-memory-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-memory-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncMemoryAccessChips();
+    });
+  });
   document.querySelectorAll("#chips-qdrant-access .hw-chip").forEach(b => {
     b.addEventListener("click", () => {
       const el = $("#acc-qdrant-restrict");
@@ -1082,16 +1102,13 @@ on("#acc-key-generate", "click", async () => {
   }
   const mcp_servers = $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null;
   const skills = $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null;
-  const memory = {
-    qdrant: $("#acc-qdrant-restrict")?.value === "true" ? [...accessQdrantSel] : ["*"],
-    obsidian: ($("#acc-obsidian-allow")?.checked ? ["*"] : []),
-  };
+  const memory_pools = $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"];
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, memory, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, memory_pools, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, skills, memory, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, skills, memory_pools, admin, unrestricted, limits });
       // the ONE time the raw token is shown — modal with copy button
       $("#acc-new-token").textContent = r.token;
       $("#acc-token-modal").classList.remove("hidden");
@@ -13130,6 +13147,40 @@ function renderAccessQdrantGrid(items, selected) {
       const cb = card.querySelector("input");
       if (cb.checked) { accessQdrantSel.delete(name); cb.checked = false; card.classList.remove("sel"); }
       else { accessQdrantSel.add(name); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
+function syncMemoryAccessChips() {
+  const restricted = $("#acc-memory-restrict")?.value === "true";
+  document.querySelectorAll("#chips-memory-access .hw-chip").forEach(b =>
+    b.classList.toggle("active", b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-memory-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
+function renderAccessMemoryGrid(pools, selected) {
+  const grid = $("#acc-memory-grid");
+  if (!grid) return;
+  accessMemorySel = new Set(selected || []);
+  grid.innerHTML = (pools || []).map(p => {
+    const on = accessMemorySel.has(p.id);
+    const icon = p.kind === "obsidian" ? "fa-brain" : "fa-database";
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-pool="${escHtml(p.id)}" title="${escHtml(p.id)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid ${icon} chip-icon"></i>
+      <span class="chip-name">${escHtml(p.label || p.id)}</span>
+    </div>`;
+  }).join("") || '<span class="hint">No memory pools yet — install Qdrant or Obsidian.</span>';
+  grid.querySelectorAll("[data-acc-pool]").forEach(card => {
+    card.onclick = () => {
+      const id = card.dataset.accPool;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessMemorySel.delete(id); cb.checked = false; card.classList.remove("sel"); }
+      else { accessMemorySel.add(id); cb.checked = true; card.classList.add("sel"); }
     };
   });
 }

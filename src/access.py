@@ -171,30 +171,58 @@ def access_keys():
             if isinstance(skills, str):
                 skills = [skills]
             skills_set = {str(s).strip() for s in skills if str(s).strip()}
-        memory = ent.get("memory")
+        memory_pools = ent.get("memory_pools")
         mem = {}
-        if isinstance(memory, dict):
-            for prov, val in memory.items():
-                prov = str(prov).strip()
-                if not prov:
+        mem_all = False
+        if memory_pools is not None:
+            vals = ([memory_pools] if isinstance(memory_pools, str)
+                    else list(memory_pools or []))
+            toks = {str(x).strip() for x in vals if str(x).strip()}
+            if "*" in toks:
+                mem_all = True
+            for tok in toks:
+                if tok == "*":
                     continue
-                if val is None:
-                    mem[prov] = None
+                prov, _, name = tok.partition(":")
+                if not name:
                     continue
-                vals = [val] if isinstance(val, str) else list(val or [])
+                if prov == "obsidian":
+                    mem["obsidian"] = set(mem.get("obsidian") or []) | {name}
+                else:
+                    mem.setdefault(prov, set()).add(name)
+        else:
+            memory = ent.get("memory")
+            if isinstance(memory, dict):
+                for prov, val in memory.items():
+                    prov = str(prov).strip()
+                    if not prov:
+                        continue
+                    if val is None:
+                        mem[prov] = None
+                        continue
+                    vals = [val] if isinstance(val, str) else list(val or [])
+                    ss = {str(x).strip() for x in vals if str(x).strip()}
+                    mem[prov] = None if "*" in ss else ss
+            qd = ent.get("qdrant")
+            if "qdrant" not in mem and qd is not None:
+                vals = [qd] if isinstance(qd, str) else list(qd or [])
                 ss = {str(x).strip() for x in vals if str(x).strip()}
-                mem[prov] = None if "*" in ss else ss
-        qd = ent.get("qdrant")
-        if "qdrant" not in mem and qd is not None:
-            vals = [qd] if isinstance(qd, str) else list(qd or [])
-            ss = {str(x).strip() for x in vals if str(x).strip()}
-            mem["qdrant"] = None if "*" in ss else ss
+                mem["qdrant"] = None if "*" in ss else ss
+        if mem_all or any(v is None for v in mem.values()):
+            mem_all = True
+            pools_out = ["*"]
+        else:
+            pools_out = sorted(f"{prov}:{name}"
+                               for prov, vals in mem.items()
+                               for name in (vals or []))
         qdrant_set = mem.get("qdrant", set())
         out[tok] = {"name": str(ent.get("name") or tok),
                     "models": models,
                     "mcp_servers": mcp_set,
                     "skills": skills_set,
                     "memory": mem,
+                    "memory_pools": pools_out,
+                    "memory_all": mem_all,
                     "qdrant": qdrant_set,
                     "admin": bool(ent.get("admin", False)),
                     "limits": normalize_limits(ent.get("limits")),
@@ -292,7 +320,8 @@ def key_record(token: str):
         return None
     out = access_keys().get(tok) or {"name": tok, "models": set(),
                                      "mcp_servers": None, "skills": None,
-                                     "memory": {}, "qdrant": None,
+                                     "memory": {}, "memory_pools": [],
+                                     "memory_all": False, "qdrant": None,
                                      "admin": False}
     # the chip writes `admin_unrestricted` (legacy name for the same
     # switch); expose BOTH spellings so every consumer sees one truth
@@ -336,6 +365,8 @@ def request_memory_allow(request, provider):
     if not rec:
         return set()
     if rec.get("admin"):
+        return None
+    if rec.get("memory_all"):
         return None
     mem = rec.get("memory") or {}
     val = mem.get(provider, set())
