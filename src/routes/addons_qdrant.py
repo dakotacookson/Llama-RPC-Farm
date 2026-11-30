@@ -39,6 +39,21 @@ async def graph_providers(request: Request):
     return data
 
 
+@router.get("/api/addons/memory/access")
+async def memory_access(request: Request):
+    """Whether THIS identity may see the Memory tab and which providers."""
+    q = access.request_memory_allow(request, "qdrant")
+    o = access.request_memory_allow(request, "obsidian")
+    try:
+        admin = bool(access.is_admin(None) or access.first_run())
+    except Exception:
+        admin = False
+    q_ok = admin or q is None or bool(q)
+    o_ok = admin or o is None or bool(o)
+    return {"admin": admin, "qdrant": bool(q_ok), "obsidian": bool(o_ok),
+            "show": bool(q_ok or o_ok)}
+
+
 @router.get("/api/addons/qdrant/graph")
 async def rag_graph(request: Request):
     """Provider→collection graph data (node size = point count)."""
