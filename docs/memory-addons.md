@@ -13,7 +13,7 @@ Everything is gated by the caller's farm access key (see *Memory pools*).
 
 | Provider | Requirement |
 |---|---|
-| Qdrant | Docker (daemon reachable). The farm pulls/runs `qdrant/qdrant`; it never installs Docker for you — the UI shows per-OS install links when missing. |
+| Qdrant | Docker (daemon reachable). The farm pulls/runs `qdrant/qdrant`; it never installs Docker for you — the UI shows per-OS install links when missing. If you run the **farm itself in Docker**, mount the host Docker socket (`/var/run/docker.sock`) and include the Docker CLI in that image, or run the farm directly on the host. |
 | Obsidian | The desktop app. On **Linux**, the farm downloads the official AppImage and runs it headless under **Xvfb** (install `xvfb`). On **macOS/Windows**, install the official `.dmg`/`.exe` on the farm host and point the provider at its binary. The vault needs the **Local REST API** community plugin (the farm enables it). |
 
 ## RAG — Qdrant
