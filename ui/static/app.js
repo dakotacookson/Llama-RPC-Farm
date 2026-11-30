@@ -13956,6 +13956,26 @@ function _rgba(color, a) {
   return `rgba(128,128,128,${a})`;
 }
 
+function _desat(color, amount) {
+  color = String(color || "").trim();
+  let r, g, b;
+  if (color[0] === "#") {
+    let h = color.slice(1);
+    if (h.length === 3) h = h.split("").map(c => c + c).join("");
+    const n = parseInt(h, 16);
+    if (h.length !== 6 || isNaN(n)) return color;
+    r = (n >> 16) & 255; g = (n >> 8) & 255; b = n & 255;
+  } else {
+    const m = color.match(/rgba?\(([^)]+)\)/i);
+    if (!m) return color;
+    const p = m[1].split(",").map(x => parseFloat(x));
+    r = p[0]; g = p[1]; b = p[2];
+  }
+  const L = 0.299 * r + 0.587 * g + 0.114 * b;
+  const mix = (c) => Math.round(c + (L - c) * amount);
+  return `rgb(${mix(r)},${mix(g)},${mix(b)})`;
+}
+
 function _themeVars() {
   const cs = getComputedStyle(document.documentElement);
   const v = (n, fb) => (cs.getPropertyValue(n) || "").trim() || fb;
@@ -14121,8 +14141,9 @@ function renderCloud3D(canvasId, points, opts) {
     glow += (hotTarget - glow) * 0.16;
     const hot = glow > 0.02;
     // faint additive halo only
+    const idleCol = _desat(th.accent, 0.62);
     ctx.globalCompositeOperation = "lighter";
-    ctx.fillStyle = th.accent;
+    ctx.fillStyle = idleCol;
     ctx.globalAlpha = 0.07 * ep * (1 - 0.3 * glow);
     const gr = N > 4000 ? 2.4 : 3.2;
     ctx.beginPath();
@@ -14130,7 +14151,7 @@ function renderCloud3D(canvasId, points, opts) {
     ctx.fill();
     // solid cores: normal blending keeps the accent hue (no white blowout)
     ctx.globalCompositeOperation = "source-over";
-    ctx.fillStyle = th.accent;
+    ctx.fillStyle = idleCol;
     ctx.globalAlpha = (0.35 + 0.55 * ep) * (1 - 0.6 * glow);
     const cr = N > 6000 ? 0.9 : 1.4;
     ctx.beginPath();
@@ -14806,8 +14827,9 @@ function renderBrain3D(canvasId, points, opts) {
     glow += (hotTarget - glow) * 0.16;
     const hot = glow > 0.02;
     // faint additive halo only
+    const idleCol = _desat(th.accent, 0.62);
     ctx.globalCompositeOperation = "lighter";
-    ctx.fillStyle = th.accent;
+    ctx.fillStyle = idleCol;
     ctx.globalAlpha = (hot ? 0.04 : 0.065) * ep * pulse;
     ctx.beginPath();
     for (let i = 0; i < N; i++) {
