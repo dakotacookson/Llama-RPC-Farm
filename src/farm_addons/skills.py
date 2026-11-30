@@ -1,0 +1,639 @@
+"""Skills registry: install/import Agent Skills and export them as a zip.
+
+A skill is a folder `<slug>/SKILL.md` (+ optional references/, scripts/,
+assets/) per the Agent Skills spec. Installed skills live under
+``config/farm_addons/skills/`` (git-ignored). The user can install from a URL
+(zip / GitHub repo / raw SKILL.md), upload a zip, import a local directory, or
+create one by hand — then download everything as one zip to drop into any
+client's skills directory.
+"""
+import asyncio
+import gzip
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import time
+import zipfile
+
+import httpx
+import yaml
+
+_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+
+def _dir() -> str:
+    from . import config
+    d = config.skills_store_dir()
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def store_dir() -> str:
+    return _dir()
+
+
+def repo_root():
+    """The git repo that contains the skills store, if any.
+
+    Never auto-commit into the app repo (the default ``.skills`` lives there);
+    only a dedicated skills repo elsewhere (or a NAS repo) is used.
+    """
+    from runtime_paths import data_dir
+    app_root = os.path.realpath(data_dir())
+    p = os.path.realpath(_dir())
+    while p and p != "/":
+        if os.path.isdir(os.path.join(p, ".git")) and p != app_root:
+            return p
+        p = os.path.dirname(p)
+    return None
+
+
+def git_snapshot(message: str) -> bool:
+    """Best-effort commit so the skills repo keeps a history."""
+    root = repo_root()
+    if not root:
+        return False
+    try:
+        subprocess.run(["git", "-C", root, "add", "-A"],
+                       capture_output=True, timeout=20)
+        r = subprocess.run(["git", "-C", root, "commit", "-m", message],
+                           capture_output=True, timeout=20)
+        return r.returncode == 0
+    except Exception:
+        return False
+
+
+def _slug(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (text or "").lower()).strip("-")
+    return re.sub(r"-{2,}", "-", s)[:64]
+
+
+def _frontmatter(text: str):
+    m = re.match(r"^---\n(.*?)\n---\n?", text or "", re.S)
+    if not m:
+        return {}, text or ""
+    try:
+        meta = yaml.safe_load(m.group(1)) or {}
+    except Exception:
+        meta = {}
+    return (meta if isinstance(meta, dict) else {}), (text or "")[m.end():]
+
+
+def validate(text: str):
+    """Return (meta, errors) against the Agent Skills spec."""
+    meta, _ = _frontmatter(text)
+    errors = []
+    name = str(meta.get("name") or "")
+    desc = str(meta.get("description") or "").strip()
+    if not _NAME_RE.match(name) or len(name) > 64:
+        errors.append("name must be lowercase a-z0-9 with hyphens, <=64")
+    if not (1 <= len(desc) <= 1024):
+        errors.append("description must be 1..1024 characters")
+    return meta, errors
+
+
+def list_skills() -> list:
+    d = _dir()
+    out = []
+    for slug in sorted(os.listdir(d)):
+        base = os.path.join(d, slug)
+        path = os.path.join(base, "SKILL.md")
+        if not os.path.isfile(path):
+            continue
+        try:
+            text = open(path, encoding="utf-8").read()
+        except Exception:
+            continue
+        meta, _ = _frontmatter(text)
+        files = []
+        for root, _dirs, fs in os.walk(base):
+            for f in fs:
+                files.append(os.path.relpath(os.path.join(root, f), base))
+        out.append({
+            "slug": slug,
+            "name": str(meta.get("name") or slug),
+            "description": str(meta.get("description") or ""),
+            "files": len(files),
+            "size": sum(os.path.getsize(os.path.join(base, f)) for f in files),
+            "updated": os.path.getmtime(path),
+        })
+    return out
+
+
+def get_skill(slug: str):
+    if not _SLUG_RE.match(slug or ""):
+        return None
+    base = os.path.join(_dir(), slug)
+    path = os.path.join(base, "SKILL.md")
+    if not os.path.isfile(path):
+        return None
+    text = open(path, encoding="utf-8").read()
+    meta, _ = _frontmatter(text)
+    files = []
+    for root, _dirs, fs in os.walk(base):
+        for f in fs:
+            files.append(os.path.relpath(os.path.join(root, f), base))
+    return {"slug": slug, "content": text, "meta": meta,
+            "files": sorted(files)}
+
+
+def delete_skill(slug: str) -> bool:
+    if not _SLUG_RE.match(slug or ""):
+        return False
+    base = os.path.join(_dir(), slug)
+    if not os.path.isdir(base):
+        return False
+    shutil.rmtree(base)
+    git_snapshot(f"chore: remove skill {slug}")
+    return True
+
+
+def save_skill(slug: str, content: str):
+    if not _SLUG_RE.match(slug or ""):
+        raise ValueError("invalid slug")
+    meta, errors = validate(content)
+    if errors:
+        raise ValueError("; ".join(errors))
+    base = os.path.join(_dir(), slug)
+    os.makedirs(base, exist_ok=True)
+    with open(os.path.join(base, "SKILL.md"), "w", encoding="utf-8") as f:
+        f.write(content)
+    git_snapshot(f"chore: save skill {slug}")
+    return slug
+
+
+def create_skill(name: str, description: str, body: str, license: str = ""):
+    slug = _slug(name)
+    desc = (description or "").strip()
+    if not _NAME_RE.match(slug):
+        raise ValueError("name must produce a valid slug")
+    if not (1 <= len(desc) <= 1024):
+        raise ValueError("description must be 1..1024 characters")
+    lines = ["---", f"name: {slug}",
+             "description: " + json.dumps(desc)]
+    if license:
+        lines.append("license: " + json.dumps(license))
+    lines += ["---", "", (body or "").strip(), ""]
+    return save_skill(slug, "\n".join(lines))
+
+
+def install_single(text: str, fallback: str = "") -> str:
+    meta, errors = validate(text)
+    if errors:
+        raise ValueError("; ".join(errors))
+    slug = _slug(meta.get("name") or fallback)
+    if not _NAME_RE.match(slug):
+        raise ValueError("could not derive a valid skill name")
+    base = os.path.join(_dir(), slug)
+    os.makedirs(base, exist_ok=True)
+    with open(os.path.join(base, "SKILL.md"), "w", encoding="utf-8") as f:
+        f.write(text)
+    git_snapshot(f"chore: add skill {slug}")
+    return slug
+
+
+def _safe_extract(zf: zipfile.ZipFile, dest: str):
+    base = os.path.realpath(dest)
+    for n in zf.namelist():
+        target = os.path.realpath(os.path.join(dest, n))
+        if target != base and not target.startswith(base + os.sep):
+            raise ValueError("unsafe zip path: " + n)
+    zf.extractall(dest)
+
+
+def install_zip_bytes(data: bytes, subdir: str = ""):
+    installed, errors = [], []
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                _safe_extract(zf, tmp)
+        except Exception as e:
+            return [], [f"invalid zip: {e}"]
+        roots = []
+        for root, _dirs, fs in os.walk(tmp):
+            if "SKILL.md" in fs:
+                roots.append(root)
+        if subdir:
+            sub = subdir.replace(os.sep, "/").strip("/")
+            roots = [r for r in roots
+                     if sub in os.path.relpath(r, tmp).replace(os.sep, "/")]
+        if not roots:
+            return [], ["no SKILL.md found in archive"]
+        for src in roots:
+            try:
+                text = open(os.path.join(src, "SKILL.md"),
+                            encoding="utf-8").read()
+                meta, errs = validate(text)
+                if errs:
+                    errors.append(f"{os.path.basename(src)}: " + "; ".join(errs))
+                    continue
+                slug = _slug(meta.get("name") or os.path.basename(src))
+                if not _NAME_RE.match(slug):
+                    errors.append(f"{os.path.basename(src)}: invalid name")
+                    continue
+                dest = os.path.join(_dir(), slug)
+                if os.path.exists(dest):
+                    shutil.rmtree(dest)
+                shutil.copytree(src, dest)
+                installed.append(slug)
+            except Exception as e:
+                errors.append(f"{os.path.basename(src)}: {e}")
+    if installed:
+        git_snapshot("chore: install skills " + ", ".join(installed))
+    return installed, errors
+
+
+async def _get(url: str):
+    async with httpx.AsyncClient(timeout=40, follow_redirects=True) as c:
+        r = await c.get(url)
+        r.raise_for_status()
+        return r
+
+
+async def _install_from_index(base: str, idx: dict):
+    """Install every skill listed in an opencode-compatible catalog
+    (``{skills:[{name, files:[...]}]}``). ``files`` are skill-dir-relative
+    (e.g. ``SKILL.md``); legacy root-relative lists (``<name>/SKILL.md``)
+    are accepted too. Files are fetched from ``<base>/<name>/<file>``."""
+    store = _dir()
+    installed, errors = [], []
+    for sk in idx.get("skills") or []:
+        if not isinstance(sk, dict):
+            continue
+        name = str(sk.get("name") or sk.get("slug") or "").strip()
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            errors.append(f"{name or '?'}: invalid skill name")
+            continue
+        files = [str(f) for f in (sk.get("files") or [])]
+        # normalize legacy root-relative file lists to skill-relative
+        root_rel = any(f == f"{name}/SKILL.md" for f in files)
+        if root_rel:
+            files = [f[len(name) + 1:] if f.startswith(name + "/") else f
+                     for f in files]
+        if "SKILL.md" not in files:
+            errors.append(f"{name}: missing SKILL.md")
+            continue
+        try:
+            for rel in files:
+                parts = rel.replace("\\", "/").split("/")
+                if rel.startswith("/") or ".." in parts:
+                    raise ValueError(f"unsafe path '{rel}'")
+                r = await _get(f"{base}/{name}/{rel}")
+                dst = os.path.join(store, name, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with open(dst, "wb") as fh:
+                    fh.write(r.content)
+            installed.append(name)
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+    return installed, errors
+
+
+async def install_url(url: str):
+    url = (url or "").strip()
+    if not url:
+        raise ValueError("url required")
+    gh = re.match(
+        r"https?://github\.com/([^/]+)/([^/#?]+)(?:/tree/([^/]+)/(.+))?", url)
+    if gh:
+        owner, repo, branch, sub = gh.groups()
+        repo = repo[:-4] if repo.endswith(".git") else repo
+        branches = [branch] if branch else ["main", "master"]
+        last_err = None
+        for br in branches:
+            zurl = (f"https://github.com/{owner}/{repo}/archive/refs/heads/"
+                    f"{br}.zip")
+            try:
+                r = await _get(zurl)
+                return install_zip_bytes(r.content, sub or "")
+            except Exception as e:
+                last_err = e
+        raise ValueError(f"could not download repo: {last_err}")
+    if url.lower().endswith(".zip") or "/archive/refs/" in url:
+        r = await _get(url)
+        return install_zip_bytes(r.content)
+    # Remote opencode-compatible catalog (base URL serving index.json with
+    # {skills:[{name, files:[...]}]}). Accepts the base URL or index.json.
+    _cat_base = (url[:-len("/index.json")]
+                 if url.rstrip("/").endswith("/index.json") else url.rstrip("/"))
+    try:
+        _idx = (await _get(_cat_base + "/index.json")).json()
+    except Exception:
+        _idx = None
+    if isinstance(_idx, dict) and isinstance(_idx.get("skills"), list):
+        return await _install_from_index(_cat_base, _idx)
+    r = await _get(url)
+    ctype = (r.headers.get("content-type") or "").lower()
+    body = r.content
+    if "zip" in ctype or body[:2] == b"PK":
+        return install_zip_bytes(body)
+    try:
+        text = body.decode("utf-8")
+    except Exception:
+        raise ValueError("unsupported response (not zip or text)")
+    if text.lstrip().startswith("---"):
+        base = os.path.basename(url.split("?")[0])
+        return [install_single(text, os.path.splitext(base)[0])], []
+    raise ValueError("URL is neither a skill zip nor a SKILL.md")
+
+
+def install_path(path: str):
+    path = os.path.expanduser((path or "").strip())
+    if not os.path.isdir(path):
+        raise ValueError("not a directory")
+    roots = []
+    if os.path.isfile(os.path.join(path, "SKILL.md")):
+        roots = [path]
+    else:
+        for root, _dirs, fs in os.walk(path):
+            if "SKILL.md" in fs:
+                roots.append(root)
+    installed, errors = [], []
+    for src in roots:
+        try:
+            text = open(os.path.join(src, "SKILL.md"), encoding="utf-8").read()
+            meta, errs = validate(text)
+            if errs:
+                errors.append(f"{os.path.basename(src)}: " + "; ".join(errs))
+                continue
+            slug = _slug(meta.get("name") or os.path.basename(src))
+            if not _NAME_RE.match(slug):
+                errors.append(f"{os.path.basename(src)}: invalid name")
+                continue
+            dest = os.path.join(_dir(), slug)
+            if os.path.exists(dest):
+                shutil.rmtree(dest)
+            shutil.copytree(src, dest)
+            installed.append(slug)
+        except Exception as e:
+            errors.append(f"{os.path.basename(src)}: {e}")
+    if installed:
+        git_snapshot("chore: install skills " + ", ".join(installed))
+    return installed, errors
+
+
+def export_zip(allowed=None) -> bytes:
+    """Zip the skills store. `allowed` = None for every skill, or a set of
+    slugs to include (key-scoped export)."""
+    d = _dir()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for slug in sorted(os.listdir(d)):
+            if allowed is not None and slug not in allowed:
+                continue
+            base = os.path.join(d, slug)
+            if not os.path.isdir(base) or not os.path.isfile(
+                    os.path.join(base, "SKILL.md")):
+                continue
+            for root, _dirs, files in os.walk(base):
+                for f in files:
+                    full = os.path.join(root, f)
+                    zf.write(full, os.path.relpath(full, d).replace(os.sep, "/"))
+    return buf.getvalue()
+
+
+_SEARCH_CACHE = {}
+_SEARCH_TTL = 600
+
+
+async def registry_search(q: str, limit: int = 0) -> list:
+    """Search SkillMD, paging every match for the query (the API caps at
+    ~1100), paced for rate limits. Falls back to skills.sh."""
+    q = (q or "").strip()
+    if not q:
+        return []
+    now = time.time()
+    hit = _SEARCH_CACHE.get(q)
+    if hit and (now - hit[0]) < _SEARCH_TTL:
+        return hit[1]
+    want = limit if limit and limit > 0 else 1100
+    out, seen = [], set()
+    try:
+        async with httpx.AsyncClient(timeout=20,
+                                     headers={"User-Agent": "llama-rpc-farm-addons"}) as c:
+            off = 0
+            while len(out) < want:
+                data = None
+                ended = False
+                for attempt in range(3):
+                    r = await c.get("https://api.skillmd.com/v1/search",
+                                    params={"q": q, "limit": 100, "offset": off})
+                    if r.status_code == 429:
+                        await asyncio.sleep(min(3 * (attempt + 1), 15))
+                        continue
+                    if r.status_code == 400 and off > 0:
+                        ended = True
+                        break
+                    r.raise_for_status()
+                    data = r.json()
+                    break
+                if ended or data is None:
+                    break
+                items = data.get("items") or []
+                if not items:
+                    break
+                for it in items:
+                    n = _norm_item(it)
+                    if n["slug"] and n["slug"] not in seen:
+                        seen.add(n["slug"])
+                        out.append(n)
+                off += len(items)
+                if len(items) < 100 or len(out) >= want:
+                    break
+                await asyncio.sleep(0.5)
+    except Exception:
+        pass
+    if out:
+        out = out[:want]
+        _SEARCH_CACHE[q] = (time.time(), out)
+        return out
+    try:
+        async with httpx.AsyncClient(timeout=20,
+                                     headers={"User-Agent": "llama-rpc-farm-addons"}) as c:
+            r = await c.get("https://skills.sh/api/search", params={"q": q})
+            r.raise_for_status()
+            data = r.json()
+        res = []
+        for it in (data.get("skills") or [])[:(want if want else 50)]:
+            sid = it.get("id") or ""
+            src = it.get("source") or ""
+            res.append({
+                "source": "skills.sh",
+                "slug": sid,
+                "name": it.get("name") or it.get("skillId") or sid,
+                "description": f"GitHub repo: {src}",
+                "verified": False,
+                "agents": "",
+                "category": "",
+                "raw_url": "",
+                "repo_url": f"https://github.com/{src}" if src else "",
+                "installs": it.get("installs"),
+                "page_url": f"https://skills.sh/{sid}" if sid else "",
+            })
+        _SEARCH_CACHE[q] = (time.time(), res)
+        return res
+    except Exception:
+        return []
+
+
+# ---------------- full registry catalog (cached, resumable) ----------------
+_CATALOG = {"ts": 0.0, "items": None, "offset": 0, "complete": False}
+
+
+def _catalog_ttl() -> int:
+    try:
+        return int(os.environ.get("FARM_ADDONS_SKILLS_CATALOG_TTL") or 86400)
+    except Exception:
+        return 86400
+
+
+def _catalog_path() -> str:
+    from . import config
+    return os.path.join(config.config_dir(), "skills_catalog.json.gz")
+
+
+def load_disk_catalog():
+    path = _catalog_path()
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    if isinstance(data, dict) and isinstance(data.get("items"), list):
+        return data
+    if isinstance(data, list):
+        return {"ts": 0.0, "items": data, "offset": len(data),
+                "complete": True}
+    return None
+
+
+def save_disk_catalog(items, offset, complete):
+    path = _catalog_path()
+    tmp = path + ".tmp"
+    try:
+        with gzip.open(tmp, "wt", encoding="utf-8") as f:
+            json.dump({"ts": time.time(), "items": items, "offset": offset,
+                       "complete": complete}, f, separators=(",", ":"),
+                      default=str)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return False
+
+
+def catalog_complete() -> bool:
+    return bool(_CATALOG.get("complete"))
+
+
+def _norm_item(it: dict) -> dict:
+    slug = it.get("slug") or ""
+    return {
+        "source": "skillmd",
+        "slug": slug,
+        "name": it.get("title") or slug,
+        "description": it.get("description") or "",
+        "verified": bool(it.get("verified")),
+        "agents": it.get("agents") or "",
+        "category": it.get("category") or "",
+        "type": it.get("type") or "",
+        "rating": it.get("avg_rating") or 0,
+        "rating_count": it.get("rating_count") or 0,
+        "raw_url": it.get("raw_url") or "",
+        "page_url": f"https://skillmd.com/skills/{slug}" if slug else "",
+    }
+
+
+async def iter_catalog(force: bool = False):
+    """Yield pages of the SkillMD catalog, cached in memory + on disk.
+
+    Resumable: a partial fetch is persisted after each page and continued on
+    the next call. Rate limits (HTTP 429) are retried with backoff; if they
+    persist, we return the partial catalog instead of failing.
+    """
+    now = time.time()
+    items, off, complete = [], 0, False
+    if not force:
+        if _CATALOG["items"] is not None:
+            items = list(_CATALOG["items"])
+            off = _CATALOG.get("offset") or 0
+            complete = bool(_CATALOG.get("complete"))
+        else:
+            disk = load_disk_catalog()
+            if disk is not None:
+                items = list(disk.get("items") or [])
+                off = disk.get("offset") or 0
+                complete = bool(disk.get("complete"))
+                _CATALOG.update({"ts": now, "items": items, "offset": off,
+                                 "complete": complete})
+        if complete and (now - _CATALOG["ts"]) < _catalog_ttl():
+            for i in range(0, len(items), 1000):
+                yield items[i:i + 1000]
+            return
+        # Stream whatever we already have (partial) before resuming.
+        for i in range(0, len(items), 1000):
+            yield items[i:i + 1000]
+    else:
+        items, off, complete = [], 0, False
+        _CATALOG.update({"ts": now, "items": [], "offset": 0, "complete": False})
+
+    async with httpx.AsyncClient(timeout=30,
+                                 headers={"User-Agent": "llama-rpc-farm-addons"}) as c:
+        while len(items) < 20000:
+            page = None
+            ended = False
+            for attempt in range(4):
+                r = await c.get("https://api.skillmd.com/v1/skills",
+                                params={"limit": 100, "offset": off})
+                if r.status_code == 429:
+                    ra = r.headers.get("retry-after")
+                    try:
+                        wait = float(ra) if ra else min(5 * (attempt + 1), 30)
+                    except Exception:
+                        wait = min(5 * (attempt + 1), 30)
+                    await asyncio.sleep(wait)
+                    continue
+                if r.status_code == 400 and off > 0:
+                    ended = True   # offset past the end of the catalog
+                    break
+                r.raise_for_status()
+                page = (r.json() or {}).get("items") or []
+                break
+            if ended:
+                complete = True
+                break
+            if page is None:
+                # still rate-limited: keep the partial catalog, stop here
+                break
+            if not page:
+                complete = True
+                break
+            norm = [_norm_item(x) for x in page if isinstance(x, dict)]
+            items.extend(norm)
+            off += len(page)
+            yield norm
+            _CATALOG.update({"ts": time.time(), "items": items, "offset": off,
+                             "complete": False})
+            save_disk_catalog(items, off, False)
+            if len(page) < 100:
+                complete = True
+                break
+            await asyncio.sleep(1.5)
+    _CATALOG.update({"ts": time.time(), "items": items, "offset": off,
+                     "complete": complete})
+    save_disk_catalog(items, off, complete)
+
+
+async def fetch_catalog(force: bool = False) -> list:
+    out = []
+    async for chunk in iter_catalog(force=force):
+        out.extend(chunk)
+    return out

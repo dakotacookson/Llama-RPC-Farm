@@ -378,6 +378,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "chat") loadChat();
     if (btn.dataset.tab === "connect") loadConnect();
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
+    if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
     if (btn.dataset.tab === "settings") { loadSettings(); renderThemeGrid(); loadRpcSecurityStatus(); }
     if (btn.dataset.tab === "launch") loadLaunch();
     if (btn.dataset.tab === "servegroups") { loadServeGroups(); renderServeGroupMembers([]); }
@@ -811,6 +812,8 @@ async function loadAccess() {
   accessAllModels = await api("GET", "/api/models?full=1").catch(() => []);
   accessMcpServers = (await api("GET", "/api/addons/mcp/servers")
     .catch(() => ({ servers: [] }))).servers || [];
+  accessSkills = (await api("GET", "/api/addons/skills")
+    .catch(() => ({ skills: [] }))).skills || [];
   await renderAccessKeys(kr.keys || []);
   loadMyKey();
   accessLoaded = true;
@@ -819,6 +822,8 @@ async function loadAccess() {
 let accessAllModels = [];
 let accessMcpServers = [];
 let accessMcpSel = new Set();
+let accessSkills = [];
+let accessSkillsSel = new Set();
 
 async function renderAccessKeys(keys) {
   const host = $("#acc-views");
@@ -835,7 +840,7 @@ async function renderAccessKeys(keys) {
     <div class="server-chip" style="display:flex; gap:8px; align-items:center; margin-bottom:6px">
       <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}</span>
       <span class="chip-sub" title="${escHtml((k.models||[]).join(", "))}">${escHtml(k.token_masked)} · ${(k.models||[]).length ? (k.models).length + " model grants" : "unscoped"} · <b>${k.unrestricted === false ? "strict" : "unrestricted"}</b> · <span title="request limits">${escHtml(limText(k.limits))}</span></span>
-      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
+      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
       <button class="small danger" data-k-revoke="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}">Revoke</button>
     </div>`).join("")
     : '<span class="hint">no keys yet — generate one per person/service</span>';
@@ -847,6 +852,8 @@ async function renderAccessKeys(keys) {
         models: (btn.dataset.kModels || "").split(",").filter(Boolean),
         mcp_servers: btn.dataset.kMcpRestrict === "1"
           ? (btn.dataset.kMcp || "").split(",").filter(Boolean) : null,
+        skills: btn.dataset.kSkillsRestrict === "1"
+          ? (btn.dataset.kSkills || "").split(",").filter(Boolean) : null,
         unrestricted: btn.dataset.kUnrestricted !== "0",
         limits: {
           day: Number(btn.dataset.kDay || 0) || 0,
@@ -900,6 +907,11 @@ function accessLoadIntoEditor(k) {
   accessMcpSel = new Set(k.mcp_servers || []);
   renderAccessMcpGrid(accessMcpServers, k.mcp_servers || []);
   syncMcpAccessChips();
+  const srestrict = $("#acc-skills-restrict");
+  if (srestrict) srestrict.value = k.skills != null ? "true" : "false";
+  accessSkillsSel = new Set(k.skills || []);
+  renderAccessSkillsGrid(accessSkills, k.skills || []);
+  syncSkillsAccessChips();
   $("#acc-key-generate").textContent = accessEditingMasked ? "Save changes" : "Generate key";
   $("#acc-key-generate").hidden = false;
   toast(accessEditingMasked ? `editing key ${k.name}` : "new key: pick models, then Generate", "ok");
@@ -933,6 +945,18 @@ function syncMcpAccessChips() {
   }
 }
 
+function syncSkillsAccessChips() {
+  const restricted = $("#acc-skills-restrict")?.value === "true";
+  document.querySelectorAll("#chips-skills-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-skills-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
 function wireKeyEditorChips() {
   document.querySelectorAll("#chips-key-admin .hw-chip").forEach(b => {
     b.addEventListener("click", () => {
@@ -953,6 +977,13 @@ function wireKeyEditorChips() {
       const el = $("#acc-mcp-restrict");
       if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
       syncMcpAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-skills-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-skills-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncSkillsAccessChips();
     });
   });
 }
@@ -1014,12 +1045,13 @@ on("#acc-key-generate", "click", async () => {
     if (n > 0) limits[p] = n;
   }
   const mcp_servers = $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null;
+  const skills = $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null;
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, skills, admin, unrestricted, limits });
       // the ONE time the raw token is shown — modal with copy button
       $("#acc-new-token").textContent = r.token;
       $("#acc-token-modal").classList.remove("hidden");
@@ -8289,6 +8321,10 @@ async function loadSettings() {
     }
     const msDir = $("#set-model-sync-dir");
     if (msDir) msDir.value = ms.default_dir || "";
+    const skDir = $("#set-skills-dir");
+    if (skDir) skDir.value = s.skills_dir || "";
+    const skEff = $("#set-skills-dir-effective");
+    if (skEff) skEff.textContent = "Effective: " + (s.skills_dir_effective || "");
     syncStorageModeUi();
     loadModelSyncStatus();
     const tok = $("#set-hf-token");
@@ -8316,6 +8352,7 @@ on("#set-save", "click", async (e) => {
       storage_mode: ($("#set-storage-mode")?.value || "shared"),
       model_sync_enabled: ($("#set-storage-mode")?.value === "sync"),
       model_sync_default_dir: ($("#set-model-sync-dir")?.value || "").trim(),
+      skills_dir: ($("#set-skills-dir")?.value || "").trim(),
       theme_family: currentTheme(),
       theme_mode: currentMode(),
       ribbon_mode: currentRibbonMode(),
@@ -8336,6 +8373,8 @@ on("#set-save", "click", async (e) => {
     // no tab keeps the retired engine's rows on screen.
     const prevEngine = (appSettings || {}).engine;
     appSettings = await api("GET", "/api/settings");
+    const skEff2 = $("#set-skills-dir-effective");
+    if (skEff2) skEff2.textContent = "Effective: " + (appSettings.skills_dir_effective || "");
     loadModelSyncStatus();
     applyEngineHints(appSettings);
     if ((appSettings.engine || "llama_cpp") !== (prevEngine || "llama_cpp")) {
@@ -12847,7 +12886,8 @@ async function addonsValidate() {
 async function _addonsTextFetch(url) {
   const headers = {};
   if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
-  const r = await fetch(url, { headers });
+  if (_farmSession) headers["X-Farm-Session"] = _farmSession;
+  const r = await fetch(url, { headers, credentials: "include", cache: "no-store" });
   if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
   return r.text();
 }
@@ -12991,6 +13031,30 @@ function renderAccessMcpGrid(servers, selected) {
   });
 }
 
+function renderAccessSkillsGrid(items, selected) {
+  const grid = $("#acc-skills-grid");
+  if (!grid) return;
+  accessSkillsSel = new Set(selected || []);
+  grid.innerHTML = (items || []).map(s => {
+    const slug = String(s.slug || s.name || "");
+    const on = accessSkillsSel.has(slug);
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-skill="${escHtml(slug)}" title="${escHtml(s.description || slug)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-book chip-icon"></i>
+      <span class="chip-name">${escHtml(slug)}</span>
+      <span class="chip-sub">${escHtml(s.description || "")}</span>
+    </div>`;
+  }).join("") || '<span class="hint">no skills installed yet — add one on Farm Addons → Skills</span>';
+  grid.querySelectorAll("[data-acc-skill]").forEach(card => {
+    card.onclick = () => {
+      const slug = card.dataset.accSkill;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessSkillsSel.delete(slug); cb.checked = false; card.classList.remove("sel"); }
+      else { accessSkillsSel.add(slug); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
 const _addonsRegApplyDebounced = (() => {
   let t = null;
   return () => { clearTimeout(t); t = setTimeout(() => applyAddonsRegistryFilters(true), 180); };
@@ -13057,3 +13121,521 @@ on("#addons-clients-copy", "click", async () => {
 on("#addons-clients-download", "click", addonsDownloadClients);
 on("#addons-logs-close", "click", () => $("#addons-logs-modal").classList.add("hidden"));
 on("#addons-logs-backdrop", "click", () => $("#addons-logs-modal").classList.add("hidden"));
+
+/* ===================== Farm Addons · Skills ===================== */
+let _addonsSkillViewSlug = "";
+let _addonsSkillsClientsText = "";
+let _addonsSkillViewText = "";
+let _addonsSkillsList = [];
+
+function addonsSkillsMsg(text, kind) {
+  const el = $("#addons-skills-msg");
+  if (!el) return;
+  el.textContent = text || "";
+  el.className = kind === "bad" ? "status-bad" : "hint";
+}
+
+function _fmtBytes(n) {
+  n = Number(n) || 0;
+  if (n >= 1048576) return (n / 1048576).toFixed(1) + " MB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KB";
+  return n + " B";
+}
+
+function renderAddonsSkills(list) {
+  const host = $("#addons-skills-list");
+  if (!host) return;
+  if (!list.length) {
+    host.innerHTML = '<span class="hint">No skills installed yet — install from a URL, upload a zip, or add one.</span>';
+    return;
+  }
+  host.innerHTML = list.map(s => `
+    <div class="server-chip" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px; padding:8px 10px">
+      <b>${escHtml(s.name)}</b>
+      <span class="hint">${escHtml(s.slug)} · ${s.files} files · ${_fmtBytes(s.size)}</span>
+      <span style="flex:1"></span>
+      <button class="small" data-skill-view="${escHtml(s.slug)}">View</button>
+      <button class="small danger" data-skill-del="${escHtml(s.slug)}">Delete</button>
+    </div>
+    <div class="hint" style="margin:-2px 0 8px 2px">${escHtml(s.description || "")}</div>
+  `).join("");
+  host.querySelectorAll("[data-skill-view]").forEach(b => {
+    b.onclick = () => addonsSkillView(b.dataset.skillView);
+  });
+  host.querySelectorAll("[data-skill-del]").forEach(b => {
+    b.onclick = async () => {
+      if (!confirm(`Delete skill '${b.dataset.skillDel}'?`)) return;
+      try {
+        await api("DELETE", `/api/addons/skills/${encodeURIComponent(b.dataset.skillDel)}`);
+        toast("deleted", "ok"); loadAddonsSkills();
+      } catch (e) { toast(e.message, "bad"); }
+    };
+  });
+}
+
+async function loadAddonsSkills() {
+  const statusEl = $("#addons-skills-status");
+  try {
+    const r = await api("GET", "/api/addons/skills");
+    const list = r.skills || [];
+    _addonsSkillsList = list;
+    if (statusEl) statusEl.textContent = `${list.length} skill${list.length === 1 ? "" : "s"}`;
+    const store = $("#addons-skills-store");
+    if (store) {
+      store.textContent = r.dir
+        ? `Store: ${r.dir}${r.repo ? " · git repo: " + r.repo : ""}`
+        : "";
+    }
+    const serveUrl = location.origin + (r.skills_url || "/skills");
+    const serveInput = $("#addons-skills-serve-url");
+    if (serveInput) serveInput.value = serveUrl;
+    const snippetEl = $("#addons-skills-snippet");
+    if (snippetEl) snippetEl.textContent = JSON.stringify({ skills: [serveUrl] }, null, 2);
+    renderAddonsSkills(list);
+    loadSkillsIndex();
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "error";
+    const host = $("#addons-skills-list");
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+  }
+}
+
+async function addonsSkillView(slug) {
+  try {
+    const r = await api("GET", `/api/addons/skills/${encodeURIComponent(slug)}`);
+    _addonsSkillViewSlug = slug;
+    _addonsSkillViewText = r.content || "";
+    const name = (r.meta && r.meta.name) || slug;
+    $("#addons-skill-view-title").innerHTML = `<i class="fa-solid fa-book"></i> ${escHtml(name)}`;
+    $("#addons-skill-view-out").textContent = _addonsSkillViewText;
+    $("#addons-skill-view-modal").classList.remove("hidden");
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+async function addonsInstallSkill(kind) {
+  const url = kind === "path" ? "" : ($("#addons-skills-url")?.value || "").trim();
+  const path = kind === "path" ? ($("#addons-skills-path")?.value || "").trim() : "";
+  if (!url && !path) { addonsSkillsMsg("Enter a URL or a local path.", "bad"); return; }
+  addonsSkillsMsg("installing…");
+  try {
+    const r = await api("POST", "/api/addons/skills/install", url ? { url } : { path });
+    const errs = r.errors || [];
+    addonsSkillsMsg(
+      `installed: ${(r.installed || []).join(", ") || "none"}` +
+      (errs.length ? " · errors: " + errs.join("; ") : ""),
+      errs.length ? "bad" : "");
+    loadAddonsSkills();
+  } catch (e) { addonsSkillsMsg(e.message, "bad"); }
+}
+
+async function addonsUploadSkill(file) {
+  if (!file) return;
+  addonsSkillsMsg("uploading…");
+  try {
+    const buf = await file.arrayBuffer();
+    const headers = { "Content-Type": "application/zip" };
+    if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
+    const r = await fetch(
+      `/api/addons/skills/upload?filename=${encodeURIComponent(file.name)}`,
+      { method: "POST", headers, body: buf });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(j.detail || "upload failed");
+    const errs = j.errors || [];
+    addonsSkillsMsg(
+      `installed: ${(j.installed || []).join(", ") || "none"}` +
+      (errs.length ? " · errors: " + errs.join("; ") : ""),
+      errs.length ? "bad" : "");
+    loadAddonsSkills();
+  } catch (e) { addonsSkillsMsg(e.message, "bad"); }
+}
+
+async function addonsExportSkills() {
+  try {
+    const headers = {};
+    if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
+    const r = await fetch("/api/addons/skills/export.zip", { headers });
+    if (!r.ok) throw new Error((await r.text()).slice(0, 200) || r.statusText);
+    const blob = await r.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "farm-addons-skills.zip";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    toast("skills pack downloaded", "ok");
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+async function addonsCreateSkill() {
+  const name = ($("#addons-skill-name")?.value || "").trim();
+  const description = ($("#addons-skill-desc")?.value || "").trim();
+  const body = ($("#addons-skill-body")?.value || "");
+  const license = ($("#addons-skill-license")?.value || "").trim();
+  const msg = $("#addons-skill-create-msg");
+  if (!name || !description) { if (msg) msg.textContent = "name and description are required"; return; }
+  try {
+    await api("POST", "/api/addons/skills", { name, description, body, license });
+    $("#addons-skill-create-modal").classList.add("hidden");
+    for (const sel of ["#addons-skill-name", "#addons-skill-desc",
+                       "#addons-skill-body", "#addons-skill-license"]) {
+      const el = $(sel); if (el) el.value = "";
+    }
+    toast("skill created", "ok");
+    loadAddonsSkills();
+  } catch (e) { if (msg) msg.textContent = e.message; }
+}
+
+on("#addons-skills-install", "click", () => addonsInstallSkill("url"));
+on("#addons-skills-import-path", "click", () => addonsInstallSkill("path"));
+on("#addons-skills-upload-btn", "click", () => $("#addons-skills-file")?.click());
+on("#addons-skills-file", "change", (e) => {
+  const f = e.target.files && e.target.files[0];
+  addonsUploadSkill(f);
+  e.target.value = "";
+});
+on("#addons-skills-copy-url", "click", () => {
+  copyText($("#addons-skills-serve-url")?.value || "");
+});
+on("#addons-skills-copy-snippet", "click", () => {
+  copyText($("#addons-skills-snippet")?.textContent || "");
+});
+function _skillsClientsDetail(served) {
+  // served: [{name, files:[...]}] from the catalog index.json (exact file
+  // lists). Fall back to the locally loaded list (slug/name/description/
+  // files-count) when the catalog isn't reachable (e.g. placeholder key).
+  const bySlug = {};
+  for (const s of (_addonsSkillsList || [])) bySlug[s.slug || s.name] = s;
+  const src = (served && served.length) ? served : (_addonsSkillsList || []);
+  return src.map(s => {
+    const name = s.name || s.slug || "";
+    const meta = bySlug[name] || bySlug[s.slug] || {};
+    const desc = s.description || meta.description || "";
+    let files = "";
+    if (Array.isArray(s.files)) files = s.files.join(", ");
+    else if (s.files || meta.files) files = `${s.files || meta.files} file(s)`;
+    return { name, desc, files };
+  });
+}
+
+function addonsSkillsClientsText(base, served) {
+  base = (base || ($("#addons-skills-serve-url")?.value
+    || (location.origin + "/skills"))).replace(/\/+$/, "");
+  // The catalog only authenticates on the key-scoped path /skills/k/<key>;
+  // a bare /skills returns 401. If the serve URL isn't key-scoped, show the
+  // required shape with a placeholder so the user pastes their access key.
+  if (!/\/skills\/k\/[^/]+$/.test(base)) {
+    base = base.replace(/\/skills\/?$/, "") + "/skills/k/<your-access-key>";
+  }
+  const details = _skillsClientsDetail(served);
+  const detailLines = details.length
+    ? details.flatMap(d => {
+        const head = `- **${d.name}**${d.desc ? ` — ${d.desc}` : ""}`;
+        return d.files ? [head, `  - files: \`${d.files}\``] : [head];
+      })
+    : ["_(this key's catalog currently serves no skills)_"];
+  return [
+    "# Farm Addons - Skills client setup", "",
+    `Endpoint: \`${base}\``, "",
+    "## OpenCode (V2) - global opencode.jsonc", "",
+    "Add the block below to `~/.config/opencode/opencode.jsonc`. The URL is the",
+    "key-scoped catalog: opencode reads `<url>/index.json` for the skill list,",
+    "then fetches each skill's `SKILL.md` and reference files on demand — nothing",
+    "needs to be copied locally, and the skills listed below are exactly what",
+    "this key is granted (a skill not in the catalog is never loaded).", "",
+    "```jsonc", "{", `  "skills": ["${base}"]`, "}", "```", "",
+    `### Skills this URL serves (${details.length})`, "",
+    ...detailLines, "",
+    "## Claude Code / Codex / Cursor / Gemini / Hermes / OpenClaw (local skills folder)", "",
+    "These clients read a local skills directory. Sync this endpoint into it:", "",
+    "```bash",
+    `BASE="${base}"`,
+    "DEST=\"${SKILLS_DIR:-$HOME/.claude/skills}\"   # set to your client's skills dir",
+    'mkdir -p "$DEST"',
+    'curl -fsSL "$BASE/export.zip" -o /tmp/farm-skills.zip',
+    'unzip -o /tmp/farm-skills.zip -d "$DEST"',
+    "```", "",
+    "Examples: ~/.claude/skills (Claude Code), ~/.codex/skills (Codex),",
+    "~/.gemini/skills (Gemini CLI), ~/.hermes/skills (Hermes),",
+    "~/.openclaw/skills (OpenClaw), or .cursor/skills in a project (Cursor).", "",
+    "> The URL is key-scoped: only the skills that key may load are served.",
+    "> Treat the URL as a secret; keep the hub on your LAN/VPN.",
+  ].join("\n");
+}
+async function addonsShowSkillsClients() {
+  let base = ($("#addons-skills-serve-url")?.value
+    || (location.origin + "/skills")).replace(/\/+$/, "");
+  if (!/\/skills\/k\/[^/]+$/.test(base)) {
+    base = base.replace(/\/skills\/?$/, "") + "/skills/k/<your-access-key>";
+  }
+  let served = [];
+  if (base.indexOf("<your-access-key>") === -1) {
+    try {
+      const r = await fetch(base + "/index.json",
+        { cache: "no-store", credentials: "include" });
+      if (r.ok) served = (await r.json()).skills || [];
+    } catch (_) {}
+  }
+  _addonsSkillsClientsText = addonsSkillsClientsText(base, served);
+  const out = $("#addons-skills-clients-out");
+  if (out) out.textContent = _addonsSkillsClientsText;
+  $("#addons-skills-clients-modal")?.classList.remove("hidden");
+}
+function addonsDownloadSkillsClients() {
+  if (!_addonsSkillsClientsText) return;
+  const blob = new Blob([_addonsSkillsClientsText], { type: "text/markdown" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "farm-skills-clients.md";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+on("#addons-skills-clients-btn", "click", addonsShowSkillsClients);
+on("#addons-skills-clients-close", "click", () => $("#addons-skills-clients-modal")?.classList.add("hidden"));
+on("#addons-skills-clients-backdrop", "click", () => $("#addons-skills-clients-modal")?.classList.add("hidden"));
+on("#addons-skills-clients-copy", "click", () => copyText(_addonsSkillsClientsText));
+on("#addons-skills-clients-download", "click", addonsDownloadSkillsClients);
+on("#addons-skills-export", "click", addonsExportSkills);
+on("#addons-skills-custom", "click", () => {
+  const m = $("#addons-skill-create-msg"); if (m) m.textContent = "";
+  $("#addons-skill-create-modal")?.classList.remove("hidden");
+});
+on("#addons-skill-create-close", "click", () => $("#addons-skill-create-modal")?.classList.add("hidden"));
+on("#addons-skill-create-backdrop", "click", () => $("#addons-skill-create-modal")?.classList.add("hidden"));
+on("#addons-skill-create-save", "click", addonsCreateSkill);
+on("#addons-skill-view-close", "click", () => $("#addons-skill-view-modal")?.classList.add("hidden"));
+on("#addons-skill-view-backdrop", "click", () => $("#addons-skill-view-modal")?.classList.add("hidden"));
+on("#addons-skill-view-copy", "click", async () => {
+  try { await copyText(_addonsSkillViewText); toast("copied", "ok"); }
+  catch (_) { toast("clipboard unavailable", "bad"); }
+});
+on("#addons-skill-view-download", "click", () => {
+  if (!_addonsSkillViewText) return;
+  const blob = new Blob([_addonsSkillViewText], { type: "text/markdown" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "SKILL.md";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+});
+on("#addons-skill-view-delete", "click", async () => {
+  if (!_addonsSkillViewSlug) return;
+  if (!confirm(`Delete skill '${_addonsSkillViewSlug}'?`)) return;
+  try {
+    await api("DELETE", `/api/addons/skills/${encodeURIComponent(_addonsSkillViewSlug)}`);
+    $("#addons-skill-view-modal")?.classList.add("hidden");
+    toast("deleted", "ok");
+    loadAddonsSkills();
+  } catch (e) { toast(e.message, "bad"); }
+});
+
+
+
+/* ---- Skills index: all skills via server-side pagination/search ---- */
+let _skillsPage = 1;
+let _skillsPageSize = 20;
+let _skillsTotal = 0;
+let _skillsBusy = false;
+let _skillsBuildTimer = null;
+let _skillsCategoriesLoaded = false;
+
+function _skillsFilters() {
+  return {
+    q: ($("#addons-skills-reg-q")?.value || "").trim(),
+    verified: !!$("#addons-skills-verified")?.checked,
+    category: $("#addons-skills-cat")?.value || "",
+  };
+}
+
+function _skillsPageParams(page) {
+  const f = _skillsFilters();
+  const p = new URLSearchParams({
+    q: f.q, page: String(page), per_page: String(_skillsPageSize),
+    verified: f.verified ? "true" : "false",
+  });
+  if (f.category) p.set("category", f.category);
+  return p;
+}
+
+function renderSkillsIndexStatus(st) {
+  const count = $("#addons-skills-reg-count");
+  if (!count) return;
+  if (st.building) {
+    count.textContent = `building full index… ${st.done_files}/${st.total_files} sitemaps · ${Number(st.count).toLocaleString()} skills so far`;
+  } else if (st.error) {
+    count.textContent = `index error: ${st.error}`;
+  } else if (st.count) {
+    count.textContent = `${Number(st.count).toLocaleString()} skills indexed`;
+  } else {
+    count.textContent = "skills index not built";
+  }
+}
+
+function scheduleSkillsIndexPoll() {
+  clearTimeout(_skillsBuildTimer);
+  _skillsBuildTimer = setTimeout(async () => {
+    try {
+      const st = await api("GET", "/api/addons/skills/index/status");
+      renderSkillsIndexStatus(st);
+      if (st.building) { scheduleSkillsIndexPoll(); return; }
+      if (st.error) { addonsSkillsMsg("Index build failed: " + st.error, "bad"); return; }
+      loadSkillCategories();
+      loadSkillsIndexPage(1);
+    } catch (_) {
+      scheduleSkillsIndexPoll();
+    }
+  }, 2000);
+}
+
+async function loadSkillsIndex() {
+  try {
+    const st = await api("GET", "/api/addons/skills/index/status");
+    renderSkillsIndexStatus(st);
+    if (st.count === 0 && !st.building) {
+      try {
+        await api("POST", "/api/addons/skills/index/build");
+        toast("building full skills index in the background…", "info", 8000);
+      } catch (e) {
+        addonsSkillsMsg("Index not built: " + e.message, "bad");
+        return;
+      }
+    }
+    if (st.building || st.count === 0) {
+      scheduleSkillsIndexPoll();
+    } else {
+      loadSkillCategories();
+      loadSkillsIndexPage(1);
+    }
+  } catch (e) {
+    addonsSkillsMsg(e.message, "bad");
+  }
+}
+
+async function loadSkillsIndexPage(page) {
+  if (_skillsBusy) return;
+  _skillsBusy = true;
+  const host = $("#addons-skills-reg-results");
+  if (host && page === 1) host.innerHTML = '<span class="hint">loading skills…</span>';
+  try {
+    const r = await api("GET", "/api/addons/skills/index?" +
+                        _skillsPageParams(page).toString());
+    _skillsTotal = r.total || 0;
+    _skillsPage = r.page || page;
+    renderSkillsIndexPage(r.items || []);
+  } catch (e) {
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+  } finally {
+    _skillsBusy = false;
+  }
+}
+
+function renderSkillsIndexPage(items) {
+  const host = $("#addons-skills-reg-results");
+  if (!host) return;
+  host.innerHTML = items.map(it => {
+    const badges = [it.source, it.verified ? "verified" : "", it.category || ""]
+      .filter(Boolean)
+      .map(x => `<span class="serving-ind">${escHtml(x)}</span>`).join(" ");
+    return `<div class="server-chip" style="display:block; margin-bottom:6px; padding:8px 10px">
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+        <b>${escHtml(it.name || it.slug)}</b>
+        <span class="hint">${escHtml(it.slug || "")}</span>
+        ${badges}
+        <span style="flex:1"></span>
+        ${it.raw_url ? `<button class="small" data-skill-install-url="${escHtml(it.raw_url)}" data-skill-install-name="${escHtml(it.name || it.slug)}">Install</button>` : '<span class="hint">no install URL</span>'}
+        ${it.page_url ? `<a class="small" href="${escHtml(it.page_url)}" target="_blank" rel="noopener">open</a>` : ""}
+      </div>
+      <div class="hint" style="margin-top:4px">${escHtml((it.description || "").slice(0, 300))}</div>
+    </div>`;
+  }).join("") || '<span class="hint">no matching skills</span>';
+  host.querySelectorAll("[data-skill-install-url]").forEach(b => {
+    b.onclick = () => addonsInstallRegistry(b.dataset.skillInstallUrl,
+                                           b.dataset.skillInstallName);
+  });
+  const count = $("#addons-skills-reg-count");
+  const total = _skillsTotal;
+  const size = _skillsPageSize;
+  const start = total ? (_skillsPage - 1) * size + 1 : 0;
+  const end = total ? Math.min(start + size - 1, total) : 0;
+  if (count) {
+    count.textContent = total
+      ? `${start.toLocaleString()}–${end.toLocaleString()} of ${total.toLocaleString()} skills`
+      : "0 skills";
+  }
+  renderSkillsIndexPager(Math.max(1, Math.ceil(total / size)));
+}
+
+function renderSkillsIndexPager(pages) {
+  const host = $("#addons-skills-reg-pager");
+  if (!host) return;
+  const cur = _skillsPage;
+  const nums = [];
+  const push = (n) => { if (!nums.includes(n)) nums.push(n); };
+  push(1);
+  for (let n = cur - 2; n <= cur + 2; n++) if (n >= 1 && n <= pages) push(n);
+  push(pages);
+  nums.sort((a, b) => a - b);
+  const bits = [];
+  bits.push(`<button class="small" data-sk-page="${cur - 1}" ${cur <= 1 ? "disabled" : ""}>Prev</button>`);
+  let prev = 0;
+  for (const n of nums) {
+    if (prev && n - prev > 1) bits.push('<span class="hint">…</span>');
+    bits.push(`<button class="small" data-sk-page="${n}" ${n === cur ? 'style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)"' : ""}>${n.toLocaleString()}</button>`);
+    prev = n;
+  }
+  bits.push(`<button class="small" data-sk-page="${cur + 1}" ${cur >= pages ? "disabled" : ""}>Next</button>`);
+  host.innerHTML = bits.join("");
+  host.querySelectorAll("[data-sk-page]").forEach(b => {
+    b.onclick = () => {
+      const n = Number(b.dataset.skPage);
+      if (!n || n < 1 || n > pages) return;
+      loadSkillsIndexPage(n);
+    };
+  });
+}
+
+async function loadSkillCategories() {
+  if (_skillsCategoriesLoaded) return;
+  try {
+    const r = await api("GET", "/api/addons/skills/index/categories");
+    const sel = $("#addons-skills-cat");
+    if (sel) {
+      const cur = sel.value;
+      sel.innerHTML = '<option value="">all categories</option>' +
+        (r.categories || []).map(c => `<option>${escHtml(c)}</option>`).join("");
+      if ((r.categories || []).includes(cur)) sel.value = cur;
+    }
+    _skillsCategoriesLoaded = true;
+  } catch (_) {}
+}
+
+async function addonsInstallRegistry(url, name) {
+  if (!url) return;
+  addonsSkillsMsg(`installing ${name || url}…`);
+  try {
+    const r = await api("POST", "/api/addons/skills/install", { url });
+    const errs = r.errors || [];
+    addonsSkillsMsg(
+      `installed: ${(r.installed || []).join(", ") || "none"}` +
+      (errs.length ? " · errors: " + errs.join("; ") : ""),
+      errs.length ? "bad" : "");
+    loadAddonsSkills();
+  } catch (e) {
+    addonsSkillsMsg(e.message, "bad");
+  }
+}
+
+const _skillsApplyDebounced = (() => {
+  let t = null;
+  return () => { clearTimeout(t); t = setTimeout(() => loadSkillsIndexPage(1), 200); };
+})();
+on("#addons-skills-reg-q", "input", _skillsApplyDebounced);
+on("#addons-skills-verified", "change", () => loadSkillsIndexPage(1));
+on("#addons-skills-cat", "change", () => loadSkillsIndexPage(1));
+on("#addons-skills-pagesize", "change", () => {
+  _skillsPageSize = Number($("#addons-skills-pagesize")?.value) || 20;
+  loadSkillsIndexPage(1);
+});
+on("#addons-skills-reg-refresh", "click", () => loadSkillsIndexPage(_skillsPage));

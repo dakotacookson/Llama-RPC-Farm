@@ -154,6 +154,7 @@ async def clients(request: Request, model: str = ""):
     _require_identity()
     host = request.url.hostname or "127.0.0.1"
     base = f"http://{host}:8090"
+    app_base = str(request.base_url).rstrip("/")
     models = _model_options()
     chosen = (model or "").strip()
     chat_default = next((m["id"] for m in models
@@ -164,7 +165,8 @@ async def clients(request: Request, model: str = ""):
     kinds = m.get("kinds") or [m.get("kind") or "chat"]
     return {"base_url": base, "model": chosen, "models": models,
             "kind": m.get("kind") or "chat", "kinds": kinds,
-            "clients": onboarding.client_configs(base, chosen, kinds)}
+            "clients": onboarding.client_configs(base, chosen, kinds,
+                                                 app_base=app_base)}
 
 
 class TestIn(pydantic.BaseModel):

@@ -36,6 +36,12 @@ async def get_settings():
         with open(settings_store.SETTINGS_FILE, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
         defaults.update(data)
+    defaults["skills_dir"] = str(defaults.get("skills_dir") or "").strip()
+    try:
+        from farm_addons import config as _addons_cfg
+        defaults["skills_dir_effective"] = _addons_cfg.skills_store_dir()
+    except Exception:
+        defaults["skills_dir_effective"] = ""
     if not defaults.get("storage_mode"):
         _ms = defaults.get("model_sync") or {}
         defaults["storage_mode"] = (
@@ -101,6 +107,7 @@ class AppSettingsIn(pydantic.BaseModel):
     model_sync_enabled: bool | None = None
     model_sync_default_dir: str | None = None
     storage_mode: str | None = None   # shared | sync
+    skills_dir: str | None = None     # central skills store (empty = default .skills)
 
 
 async def _restart_everything_for_engine(new_engine: str):
@@ -197,7 +204,8 @@ async def save_settings(s: AppSettingsIn, r: Request):
                                   or s.hf_token or s.clear_hf_token
                                   or s.model_sync_enabled is not None
                                   or s.model_sync_default_dir is not None
-                                  or s.storage_mode is not None):
+                                  or s.storage_mode is not None
+                                  or s.skills_dir is not None):
         raise HTTPException(404, "not found")
     # merge over the CURRENT FILE so unknown/future keys survive the write;
     # loaded via the comment-preserving persister (B9c) — a plain
@@ -211,6 +219,7 @@ async def save_settings(s: AppSettingsIn, r: Request):
     tok = (update.pop("hf_token", None) or "").strip()
     clear_tok = update.pop("clear_hf_token", False)
     engine = update.pop("engine", None)
+    skills_dir = update.pop("skills_dir", None)
     # per-key UI state: scoped identities write theme and background
     # choices into THEIR access_keys ui: block instead of the shared
     # file — farm-wide state untouched.
@@ -236,6 +245,12 @@ async def save_settings(s: AppSettingsIn, r: Request):
         if update.get(_k) is None:
             update.pop(_k, None)
     current.update(update)
+    if skills_dir is not None:
+        sd = str(skills_dir).strip()
+        if sd:
+            current["skills_dir"] = sd
+        else:
+            current.pop("skills_dir", None)
     if storage_mode is None and ms_enabled is not None:
         storage_mode = "sync" if ms_enabled else "shared"
     if storage_mode is not None:

@@ -4,8 +4,15 @@ State lives in ``<data_dir>/config/farm_addons/addons.yaml`` (git-ignored,
 mode 0600). Secrets (server env values) are Fernet-encrypted via
 ``secrets_vault`` and stored as ``enc:`` strings, never plaintext.
 """
+import glob
 import os
+import re
+import shutil
+import subprocess
 import threading
+from urllib.parse import unquote
+
+import yaml
 
 import settings_persister
 import secrets_vault
@@ -28,10 +35,123 @@ def config_path() -> str:
 
 
 def skills_dir() -> str:
+    """Legacy default location (kept for migration/compat)."""
     override = os.environ.get("FARM_ADDONS_SKILLS_DIR")
     if override:
-        return override
+        return os.path.expanduser(override)
     return os.path.join(config_dir(), "skills")
+
+
+def app_root() -> str:
+    return os.path.realpath(data_dir())
+
+
+def _default_skills_dir() -> str:
+    """Default central skills store: ``.skills`` in the app directory."""
+    return os.path.join(data_dir(), ".skills")
+
+
+def _settings_path() -> str:
+    return os.environ.get("FARM_SETTINGS_FILE") or os.path.join(
+        data_dir(), "config", "settings.yaml")
+
+
+def settings_skills_dir() -> str:
+    try:
+        with open(_settings_path(), "r", encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        return str(data.get("skills_dir") or "").strip()
+    except Exception:
+        return ""
+
+
+def _mount_table() -> dict:
+    """source -> mountpoint for CIFS/SMB (Linux /proc/mounts, macOS mount)."""
+    table = {}
+    try:
+        with open("/proc/mounts", "r", encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2:
+                    table[parts[0].rstrip("/")] = parts[1]
+    except Exception:
+        pass
+    if not table:
+        try:
+            out = subprocess.run(["mount"], capture_output=True, text=True,
+                                 timeout=5).stdout
+            for line in out.splitlines():
+                m = re.match(r"(.+?) on (.+?) \(", line)
+                if m:
+                    table[m.group(1).rstrip("/")] = m.group(2)
+        except Exception:
+            pass
+    return table
+
+
+def _resolve_network(host: str, share: str, sub: str = "") -> str:
+    """Map an SMB/UNC target to an existing mount; best-effort gio mount."""
+    host = (host or "").split("@")[-1].lower()
+    share = (share or "").strip("/")
+    if not host or not share:
+        return ""
+    key = ("//" + host + "/" + share).lower()
+    alt = (host + ":/" + share).lower()
+    for src, mp in _mount_table().items():
+        s = re.sub(r"^//[^/]+@", "//", src.rstrip("/")).lower()
+        if s == key or s == alt:
+            return os.path.join(mp, sub) if sub else mp
+    if os.name != "nt" and shutil.which("gio"):
+        try:
+            subprocess.run(["gio", "mount", "smb://" + host + "/" + share],
+                           capture_output=True, timeout=20)
+        except Exception:
+            pass
+        pattern = ("/run/user/" + str(os.getuid()) +
+                   "/gvfs/smb-share:server=" + host + ",share=" + share + "*")
+        for d in glob.glob(pattern):
+            return os.path.join(d, sub) if sub else d
+    return ""
+
+
+def _normalize_path(p: str) -> str:
+    p = os.path.expanduser(str(p or "").strip())
+    if not p:
+        return ""
+    m = re.match(r"(?:smb|cifs)://([^/]+)/([^/]+)(?:/(.*))?$", p)
+    if m:
+        host, share, sub = m.group(1), m.group(2), m.group(3) or ""
+        if os.name == "nt":
+            return "\\\\" + host + "\\" + share + (
+                "\\" + sub.replace("/", "\\") if sub else "")
+        resolved = _resolve_network(host, share, sub)
+        return resolved or p
+    if p.startswith("file://"):
+        rest = unquote(p[7:])
+        if os.name == "nt" and re.match(r"^/[A-Za-z]:", rest):
+            rest = rest[1:]
+        return rest
+    if os.name != "nt" and p.startswith("\\\\"):
+        m2 = re.match(r"\\\\([^\\]+)\\([^\\]+)(?:\\(.*))?$", p)
+        if m2:
+            host, share, sub = m2.group(1), m2.group(2), m2.group(3) or ""
+            resolved = _resolve_network(host, share, sub.replace("\\", "/"))
+            if resolved:
+                return resolved
+            return ("//" + host + "/" + share +
+                    ("/" + sub.replace("\\", "/") if sub else ""))
+    return p
+
+
+def skills_store_dir() -> str:
+    """Where skills live: env -> Settings ``skills_dir`` -> ``.skills``."""
+    override = os.environ.get("FARM_ADDONS_SKILLS_DIR")
+    if override:
+        return _normalize_path(override)
+    configured = settings_skills_dir()
+    if configured:
+        return _normalize_path(configured)
+    return _default_skills_dir()
 
 
 def logs_dir() -> str:
@@ -50,7 +170,7 @@ def defaults() -> dict:
         },
         "mcp": {"servers": []},
         "skills": {
-            "dir": skills_dir(),
+            "dir": _default_skills_dir(),
             "sources": [],
             "index_collection": "farm_addons_skills",
         },

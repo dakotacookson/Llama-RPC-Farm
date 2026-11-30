@@ -48,6 +48,8 @@ async def list_views(r: Request):
          "admin": e["admin"], "models": sorted(e["models"]),
          "mcp_servers": (sorted(e["mcp_servers"])
                          if e.get("mcp_servers") is not None else None),
+         "skills": (sorted(e["skills"])
+                    if e.get("skills") is not None else None),
          "limits": e.get("limits") or {},
          "unrestricted": e.get("unrestricted", True)}
         for tok, e in keys.items()]}
@@ -115,6 +117,7 @@ class KeyIn(pydantic.BaseModel):
     name: str = ""
     models: list[str] = []
     mcp_servers: list[str] | None = None  # None = legacy (all servers)
+    skills: list[str] | None = None       # None = legacy (all skills)
     admin: bool = False
     unrestricted: bool | None = None  # None = legacy default (true)
     limits: dict | None = None        # {day,week,month} requests; 0 = unlimited
@@ -139,6 +142,8 @@ async def key_generate(k: KeyIn, r: Request):
            "limits": access.normalize_limits(k.limits or {})}
     if k.mcp_servers is not None:
         ent["mcp_servers"] = [s.strip() for s in k.mcp_servers if s.strip()]
+    if k.skills is not None:
+        ent["skills"] = [s.strip() for s in k.skills if s.strip()]
     keys[tok] = ent
     current[access.KEYS_SETTINGS_KEY] = keys
     _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
@@ -174,6 +179,8 @@ async def key_update(token_masked: str, k: KeyIn, r: Request):
                 new_ent["mcp_servers"] = ent.get("mcp_servers")
         else:
             new_ent["mcp_servers"] = [s.strip() for s in k.mcp_servers if s.strip()]
+        if k.skills is not None:
+            new_ent["skills"] = [s.strip() for s in k.skills if s.strip()]
         keys[tok] = new_ent
         current[access.KEYS_SETTINGS_KEY] = keys
         _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)

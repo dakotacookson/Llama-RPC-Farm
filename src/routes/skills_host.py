@@ -1,0 +1,221 @@
+"""Skills catalog for remote clients — scoped per access key.
+
+Serves the local skills store (default ``.skills``) as an OpenCode-compatible
+remote catalog::
+
+    GET /skills                   -> {"skills": [{name, version?, files: [...]}]}
+    GET /skills/index.json        -> same
+    GET /skills/<path>            -> raw skill file (SKILL.md, references, ...)
+
+Auth mirrors the per-key MCP allowlist: a key record may carry a ``skills``
+list (``None`` = all skills). The key is read from ``Authorization: Bearer`` /
+``X-Api-Key`` / the web session cookie. Because OpenCode sends no auth header,
+the same catalog is also reachable under a key-in-path base::
+
+    /skills/k/<key>/index.json
+    /skills/k/<key>/<slug>/SKILL.md
+
+Point OpenCode at ``http://hub:8199/skills/k/<key>``. Keep the hub on a
+LAN/VPN: the key rides in the URL and is not sent as a header.
+"""
+import io
+import mimetypes
+import os
+import zipfile
+
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+
+import access
+from farm_addons import skills
+
+router = APIRouter()
+
+_BLOCKED = {".git", ".hg", ".svn"}
+
+
+def _root() -> str:
+    return os.path.realpath(skills.store_dir())
+
+
+def _token(request: Request) -> str:
+    return (access.request_key(request)
+            or access.request_token_from_scope(request.scope) or "")
+
+
+def _allowed(token: str):
+    """None = every skill; a set = only those slugs. 401 when a key is
+    required but missing/invalid."""
+    token = (token or "").strip()
+    if not token:
+        if access.first_run():
+            return None
+        raise HTTPException(401, "access key required",
+                            headers={"WWW-Authenticate": "Bearer"})
+    rec = access.key_record(token)
+    if not rec:
+        raise HTTPException(401, "invalid access key",
+                            headers={"WWW-Authenticate": "Bearer"})
+    if rec.get("admin"):
+        return None
+    allowed = rec.get("skills")
+    return allowed if allowed is not None else None
+
+
+def build_manifest(allowed=None) -> dict:
+    root = _root()
+    out = []
+    for slug in sorted(os.listdir(root)):
+        if allowed is not None and slug not in allowed:
+            continue
+        base = os.path.join(root, slug)
+        skill_md = os.path.join(base, "SKILL.md")
+        if not os.path.isdir(base) or not os.path.isfile(skill_md):
+            continue
+        try:
+            meta, _ = skills._frontmatter(
+                open(skill_md, encoding="utf-8").read())
+        except Exception:
+            continue
+        files = []
+        for dirpath, dirnames, fs in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d not in _BLOCKED]
+            for f in fs:
+                # opencode fetches <base>/<name>/<file> and requires the
+                # literal "SKILL.md" entry, so list paths relative to the
+                # SKILL DIR (not the store root).
+                rel = os.path.relpath(os.path.join(dirpath, f), base)
+                files.append(rel.replace(os.sep, "/"))
+        entry = {"name": slug, "files": sorted(files)}
+        metadata = meta.get("metadata")
+        if isinstance(metadata, dict) and metadata.get("version"):
+            entry["version"] = str(metadata["version"])
+        out.append(entry)
+    return {"skills": out}
+
+
+def _resolve(path: str) -> str:
+    if any(seg in _BLOCKED for seg in path.replace("\\", "/").split("/")):
+        raise HTTPException(404, "not found")
+    root = _root()
+    target = os.path.realpath(os.path.join(root, path))
+    if target != root and not target.startswith(root + os.sep):
+        raise HTTPException(404, "not found")
+    if not os.path.isfile(target):
+        raise HTTPException(404, "not found")
+    return target
+
+
+def _zip_bytes(allowed):
+    root = _root()
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for slug in sorted(os.listdir(root)):
+            if allowed is not None and slug not in allowed:
+                continue
+            base = os.path.join(root, slug)
+            if not os.path.isfile(os.path.join(base, "SKILL.md")):
+                continue
+            for dirpath, dirnames, fs in os.walk(base):
+                dirnames[:] = [d for d in dirnames if d not in _BLOCKED]
+                for f in fs:
+                    full = os.path.join(dirpath, f)
+                    rel = os.path.relpath(full, root).replace(os.sep, "/")
+                    zf.write(full, rel)
+    return buf.getvalue()
+
+
+def _zip_response(allowed):
+    try:
+        data = _zip_bytes(allowed)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "skills store unavailable")
+    return Response(
+        content=data, media_type="application/zip",
+        headers={"Content-Disposition": 'attachment; filename="farm-skills.zip"'})
+
+
+def _respond(path: str, allowed):
+    if path in ("", "index.json"):
+        return JSONResponse(build_manifest(allowed))
+    slug = path.replace("\\", "/").split("/")[0]
+    if allowed is not None and slug not in allowed:
+        raise HTTPException(404, "not found")
+    try:
+        target = _resolve(path)
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(503, "skills store unavailable")
+    ctype, _ = mimetypes.guess_type(target)
+    with open(target, "rb") as f:
+        data = f.read()
+    return Response(content=data, media_type=ctype or "application/octet-stream")
+
+
+@router.get("/skills")
+@router.get("/skills/index.json")
+async def skills_manifest(request: Request):
+    try:
+        return JSONResponse(build_manifest(_allowed(_token(request))))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return JSONResponse(
+            {"error": "skills store unavailable: " + str(exc)}, status_code=503)
+
+
+@router.get("/skills/k/{token}")
+@router.get("/skills/k/{token}/index.json")
+async def skills_manifest_key(token: str):
+    try:
+        return JSONResponse(build_manifest(_allowed(token)))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return JSONResponse(
+            {"error": "skills store unavailable: " + str(exc)}, status_code=503)
+
+
+@router.get("/skills/k/{token}/export.zip")
+async def skills_zip_key(token: str):
+    return _zip_response(_allowed(token))
+
+
+@router.get("/skills/k/{token}/{path:path}")
+async def skills_file_key(token: str, path: str):
+    return _respond(path, _allowed(token))
+
+
+@router.get("/skills/export.zip")
+async def skills_zip(request: Request):
+    return _zip_response(_allowed(_token(request)))
+
+
+@router.get("/skills/{path:path}")
+async def skills_file(request: Request, path: str):
+    return _respond(path, _allowed(_token(request)))
+
+
+@router.get("/.well-known/skills")
+@router.get("/.well-known/skills/index.json")
+async def well_known_manifest(request: Request):
+    try:
+        return JSONResponse(build_manifest(_allowed(_token(request))))
+    except HTTPException:
+        raise
+    except Exception as exc:
+        return JSONResponse(
+            {"error": "skills store unavailable: " + str(exc)}, status_code=503)
+
+
+@router.get("/.well-known/skills/export.zip")
+async def well_known_zip(request: Request):
+    return _zip_response(_allowed(_token(request)))
+
+
+@router.get("/.well-known/skills/{path:path}")
+async def well_known_file(request: Request, path: str):
+    return _respond(path, _allowed(_token(request)))
