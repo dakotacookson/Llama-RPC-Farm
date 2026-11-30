@@ -250,7 +250,10 @@ async def sample_points(name: str, request: Request, limit: int = 250):
 async def points3d(name: str, request: Request, max: int = 20000):
     """ALL points for a collection, PCA-projected to 3D for the visualizer."""
     _check(_allow(request), name)
-    cap = max(1, min(int(max or 20000), 20000))
+    cap = int(max or 20000)
+    cap = min(cap, 20000)
+    if cap < 1:
+        cap = 1
     pts = []
     offset = None
     dim = None
