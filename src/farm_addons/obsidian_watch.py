@@ -14,6 +14,14 @@ _started = False
 _lock = threading.Lock()
 
 
+def _running():
+    try:
+        from farm_addons import obsidian
+        return obsidian.is_running()
+    except Exception:
+        return False
+
+
 def _vault():
     try:
         from farm_addons import obsidian
@@ -79,6 +87,10 @@ def _loop():
         v = _vault()
         if not v or not os.path.isdir(v):
             time.sleep(5)
+            continue
+        if not _running():
+            first = True
+            time.sleep(4)
             continue
         vault_name = os.path.basename(v.rstrip("/\\")) or "vault"
         try:

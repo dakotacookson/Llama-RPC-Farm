@@ -157,14 +157,17 @@ def request_raw(method, path, body=None, params=None, headers=None,
     return 0, {}, raw
 
 
+def is_running() -> bool:
+    try:
+        st, _h, _r = request_raw("GET", "/", timeout=1.5)
+        return st == 200
+    except Exception:
+        return False
+
+
 def status() -> dict:
     s = settings()
-    running = False
-    try:
-        st, _h, _r = request_raw("GET", "/", timeout=4)
-        running = st == 200
-    except Exception:
-        running = False
+    running = is_running()
     b = _binary()
     a = _appimage()
     return {
