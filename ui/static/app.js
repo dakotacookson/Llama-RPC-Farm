@@ -919,10 +919,12 @@ function accessLoadIntoEditor(k) {
   accessSkillsSel = new Set(k.skills || []);
   renderAccessSkillsGrid(accessSkills, k.skills || []);
   syncSkillsAccessChips();
+  const qAll = !k.qdrant || k.qdrant.includes("*");
   const qrestrict = $("#acc-qdrant-restrict");
-  if (qrestrict) qrestrict.value = k.qdrant != null ? "true" : "false";
-  accessQdrantSel = new Set(k.qdrant || []);
-  renderAccessQdrantGrid(accessQdrant, k.qdrant || []);
+  if (qrestrict) qrestrict.value = qAll ? "false" : "true";
+  const qSel = qAll ? [] : (k.qdrant || []);
+  accessQdrantSel = new Set(qSel);
+  renderAccessQdrantGrid(accessQdrant, qSel);
   syncQdrantAccessChips();
   $("#acc-key-generate").textContent = accessEditingMasked ? "Save changes" : "Generate key";
   $("#acc-key-generate").hidden = false;
@@ -1077,7 +1079,7 @@ on("#acc-key-generate", "click", async () => {
   }
   const mcp_servers = $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null;
   const skills = $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null;
-  const qdrant = $("#acc-qdrant-restrict")?.value === "true" ? [...accessQdrantSel] : null;
+  const qdrant = $("#acc-qdrant-restrict")?.value === "true" ? [...accessQdrantSel] : ["*"];
   try {
     if (accessEditingMasked) {
       await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, qdrant, admin, unrestricted, limits });

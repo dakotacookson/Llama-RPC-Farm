@@ -21,7 +21,7 @@ def test_access_keys_qdrant_scope(monkeypatch, tmp_path):
     monkeypatch.setenv("FARM_SETTINGS_FILE", p)
     ks = access.access_keys()
     assert ks["sk-a"]["qdrant"] == {"c1"}
-    assert ks["sk-b"]["qdrant"] is None
+    assert ks["sk-b"]["qdrant"] == set()
 
 
 def test_collection_from_path():

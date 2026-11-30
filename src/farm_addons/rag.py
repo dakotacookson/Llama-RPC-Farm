@@ -27,6 +27,7 @@ _PROVIDERS = [
         "kind": "vector",
         "description": "Docker-managed Qdrant vector database with "
                        "collection-scoped API keys.",
+        "module": "farm_addons.qdrant",
         "status": _qdrant_status,
     },
 ]
@@ -37,5 +38,13 @@ def providers() -> dict:
     for p in _PROVIDERS:
         st = p["status"]()
         out.append({"id": p["id"], "name": p["name"], "kind": p["kind"],
-                    "description": p["description"], **st})
+                    "description": p["description"],
+                    "installed": bool(st.get("installed")), **st})
     return {"providers": out}
+
+
+def get_provider(pid: str):
+    for p in _PROVIDERS:
+        if p["id"] == pid:
+            return p
+    return None

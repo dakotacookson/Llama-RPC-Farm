@@ -13,6 +13,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 
 import access
+import importlib
+
 from farm_addons import qdrant, rag, graph, viz, activity
 
 router = APIRouter()
@@ -353,36 +355,41 @@ class ProxyIn(pydantic.BaseModel):
     headers: dict | None = None
 
 
-@router.post("/api/addons/qdrant/proxy")
-async def proxy(p: ProxyIn, request: Request):
-    """Full Qdrant REST passthrough — any method, path, body, query params.
-
-    Supports the entire Qdrant API (collections, points, search, scroll,
-    snapshots, cluster, telemetry, ...), including binary responses.
-    Scoped keys are confined to ``/collections/<allowed>/...``; admin keys
-    may call any endpoint.
-    """
+async def _do_proxy(provider: str, p: ProxyIn, request: Request):
+    """Provider-generic passthrough; only active when the provider is installed."""
+    entry = rag.get_provider(provider)
+    if entry is None:
+        raise HTTPException(404, f"unknown RAG provider '{provider}'")
+    stt = entry["status"]()
+    if not stt.get("installed"):
+        raise HTTPException(503, f"RAG provider '{provider}' is not installed")
+    if not stt.get("running"):
+        raise HTTPException(503, f"RAG provider '{provider}' is not running")
     allow = _allow(request)
     path = p.path or ""
     if not path.startswith("/"):
         path = "/" + path
-    if allow is not None:
-        name = _collection_from_path(path)
-        if name is None:
-            raise HTTPException(
-                403, "this key may only use collection-scoped Qdrant calls")
-        _check(allow, name)
-    st, hdrs, raw = qdrant.request_raw(p.method, path, p.body, p.params,
-                                       p.headers)
-    try:
-        coll = _collection_from_path(path) or ""
+    if provider == "qdrant":
+        if allow is not None:
+            name = _collection_from_path(path)
+            if name is None:
+                raise HTTPException(
+                    403, "this key may only use collection-scoped Qdrant calls")
+            _check(allow, name)
+    elif not (access.is_admin(None) or access.first_run()):
+        raise HTTPException(404, "not found")
+    mod = importlib.import_module(entry["module"])
+    st, hdrs, raw = mod.request_raw(p.method, path, p.body, p.params, p.headers)
+    if provider == "qdrant":
         try:
-            parsed = json.loads(raw) if raw else {}
+            try:
+                parsed = json.loads(raw) if raw else {}
+            except Exception:
+                parsed = {}
+            activity.record(_collection_from_path(path) or "",
+                            _extract_ids(parsed), p.method)
         except Exception:
-            parsed = {}
-        activity.record(coll, _extract_ids(parsed), p.method)
-    except Exception:
-        pass
+            pass
     if not st:
         return JSONResponse(status_code=502, content={
             "error": raw.decode("utf-8", "replace")[:500]})
@@ -391,3 +398,15 @@ async def proxy(p: ProxyIn, request: Request):
         if k.lower() in ("content-type", "content-disposition"):
             out[k] = v
     return Response(content=raw, status_code=st, headers=out)
+
+
+@router.post("/api/addons/qdrant/proxy")
+async def proxy(p: ProxyIn, request: Request):
+    """Backwards-compatible Qdrant proxy."""
+    return await _do_proxy("qdrant", p, request)
+
+
+@router.post("/api/addons/rag/{provider}/proxy")
+async def rag_proxy(provider: str, p: ProxyIn, request: Request):
+    """Provider-generic RAG passthrough (Qdrant today; more later)."""
+    return await _do_proxy(provider, p, request)

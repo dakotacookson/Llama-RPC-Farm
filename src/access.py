@@ -173,11 +173,13 @@ def access_keys():
             skills_set = {str(s).strip() for s in skills if str(s).strip()}
         qdrant = ent.get("qdrant")
         if qdrant is None:
-            qdrant_set = None  # legacy: unrestricted
+            qdrant_set = set()  # not granted unless explicit
         else:
             if isinstance(qdrant, str):
                 qdrant = [qdrant]
             qdrant_set = {str(s).strip() for s in qdrant if str(s).strip()}
+            if "*" in qdrant_set:
+                qdrant_set = None  # explicit "all collections"
         out[tok] = {"name": str(ent.get("name") or tok),
                     "models": models,
                     "mcp_servers": mcp_set,
