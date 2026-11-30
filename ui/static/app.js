@@ -13910,7 +13910,65 @@ async function loadMemoryGraph() {
   } catch (e) { if (host) host.textContent = e.message; }
 }
 
-function openGraphProvider(id) { /* graph provider panels land here later */ }
+async function openGraphProvider(id) {
+  const host = $("#memory-graph-providers");
+  if (!host) return;
+  host.innerHTML = "loading…";
+  const enc = encodeURIComponent(id);
+  try {
+    const st = await api("GET", `/api/addons/graph/${enc}/status`);
+    let cfg = {};
+    try { cfg = await api("GET", `/api/addons/graph/${enc}/config`); } catch (_) {}
+    host.innerHTML =
+      `<button class="small" id="graph-back" style="margin-bottom:8px"><i class="fa-solid fa-arrow-left"></i> Providers</button>` +
+      `<div class="card" style="margin:0; padding:12px; border:1px solid var(--border-soft)">` +
+      `<div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">` +
+      `<b>${escHtml(id)}</b>` +
+      `<span class="serving-ind">${st.running ? "running" : (st.installed ? "stopped" : "not installed")}</span>` +
+      `<span class="hint">${escHtml(st.os || "")}</span></div>` +
+      `<div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap">` +
+      `<button class="small" data-graph-act="install"><i class="fa-solid fa-download"></i> Install</button>` +
+      `<button class="small" data-graph-act="start"><i class="fa-solid fa-play"></i> Start</button>` +
+      `<button class="small" data-graph-act="stop"><i class="fa-solid fa-stop"></i> Stop</button></div>` +
+      `<div class="row" style="gap:8px; margin-top:10px; flex-wrap:wrap">` +
+      `<label style="flex:1; min-width:220px">Vault dir <input id="graph-cfg-vault" value="${escHtml(st.vault_dir || "")}" style="width:100%"></label>` +
+      `<label>REST port <input id="graph-cfg-port" type="number" value="${st.rest_port || 27124}" style="width:110px"></label>` +
+      `<label>Insecure port <input id="graph-cfg-insecure" type="number" value="${st.insecure_port || 27123}" style="width:110px"></label>` +
+      `<label>API key <input id="graph-cfg-key" type="text" placeholder="(set — blank keep)" style="width:200px"></label></div>` +
+      `<div class="row" style="gap:8px; margin-top:8px">` +
+      `<button class="small" id="graph-cfg-save"><i class="fa-solid fa-floppy-disk"></i> Save</button>` +
+      `<span id="graph-msg" class="hint"></span></div>` +
+      `<div class="hint" style="margin-top:6px">Proxy: <code>POST /api/addons/graph/${escHtml(id)}/proxy</code> (admin).</div>` +
+      `</div>`;
+    $("#graph-back").onclick = () => loadMemoryGraph();
+    host.querySelectorAll("[data-graph-act]").forEach(b => {
+      b.onclick = async () => {
+        const act = b.dataset.graphAct;
+        try {
+          const r = await api("POST", `/api/addons/graph/${enc}/${act}`);
+          toast(`${act}: ${r.ok ? "ok" : (r.error || "failed")}`, r.ok ? "ok" : "bad");
+          openGraphProvider(id);
+        } catch (e) { toast(e.message, "bad"); }
+      };
+    });
+    const save = $("#graph-cfg-save");
+    if (save) save.onclick = async () => {
+      const body = {
+        vault_dir: $("#graph-cfg-vault")?.value,
+        rest_port: Number($("#graph-cfg-port")?.value) || undefined,
+        insecure_port: Number($("#graph-cfg-insecure")?.value) || undefined,
+      };
+      const k = $("#graph-cfg-key")?.value;
+      if (k) body.api_key = k;
+      Object.keys(body).forEach(x => { if (body[x] === "" || body[x] === undefined) delete body[x]; });
+      try {
+        await api("PATCH", `/api/addons/graph/${enc}/config`, body);
+        const m = $("#graph-msg"); if (m) m.textContent = "Saved";
+        toast("Obsidian config saved", "ok");
+      } catch (e) { toast(e.message, "bad"); }
+    };
+  } catch (e) { host.textContent = e.message; }
+}
 
 const MEM_VIZ_PALETTE = ["#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24",
   "#fb7185", "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
