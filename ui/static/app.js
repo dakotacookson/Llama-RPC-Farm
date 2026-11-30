@@ -14805,7 +14805,7 @@ function renderBrain3D(canvasId, points, opts) {
     for (let bi = 0; bi < 3; bi++) {
       const arr = buckets[bi];
       if (!arr.length) continue;
-      ctx.strokeStyle = _rgba(th.accent, alphas[bi] * shellIn);
+      ctx.strokeStyle = _rgba(th.accent, alphas[bi] * shellIn * (1 - 0.35 * glow));
       ctx.lineWidth = bi === 2 ? 1.1 : 0.8;
       ctx.beginPath();
       for (let k = 0; k < arr.length; k += 4) {
@@ -14861,6 +14861,17 @@ function renderBrain3D(canvasId, points, opts) {
       const tt = ts || 0;
       ctx.globalCompositeOperation = "lighter";
       ctx.fillStyle = th.accent;
+      // wide soft region glow
+      ctx.globalAlpha = 0.06 * glow;
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
+        const ph = (i % 17) * 0.37;
+        const bob = Math.sin(tt / 360 + ph) * 3.4 * glow;
+        const rr = 18 * (1 + 0.12 * Math.sin(tt / 340 + ph));
+        ctx.moveTo(sxP[i] + rr, syP[i] - bob); ctx.arc(sxP[i], syP[i] - bob, rr, 0, 6.2832);
+      }
+      ctx.fill();
+      // tight halo
       ctx.globalAlpha = 0.16 * glow;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
