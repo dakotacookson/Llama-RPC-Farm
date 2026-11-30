@@ -1733,6 +1733,21 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
       </div>
 
+      <div id="addons-text-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-text-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header"><h3 id="addons-text-title"><i class="fa-solid fa-code"></i> Client config</h3>
+            <button class="small" id="addons-text-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body">
+            <p class="hint" style="margin:0 0 8px">Hand this to your AI. Replace <code>&lt;farm-key&gt;</code> with an access key.</p>
+            <pre class="log-box" id="addons-text-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre>
+          </div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-text-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+          </div>
+        </div>
+      </div>
+
       <div id="addons-clients-modal" class="modal hidden" aria-hidden="true">
         <div class="modal-backdrop" id="addons-clients-backdrop"></div>
         <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
@@ -1897,6 +1912,7 @@ technical | bugs, errors, login problems</textarea></label>
           <button class="small" id="qdrant-restart"><i class="fa-solid fa-rotate"></i> Restart</button>
           <button class="small" id="qdrant-logs-btn"><i class="fa-solid fa-file-lines"></i> Logs</button>
           <a class="small" id="qdrant-dashboard" target="_blank" rel="noopener"><i class="fa-solid fa-up-right-from-square"></i> Dashboard</a>
+          <button class="small" id="qdrant-clients-btn"><i class="fa-solid fa-code"></i> Client config</button>
         </div>
         <pre id="qdrant-logs" class="hint" style="display:none; max-height:220px; overflow:auto; margin-top:8px"></pre>
       </div>

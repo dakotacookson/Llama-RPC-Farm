@@ -13701,6 +13701,28 @@ on("#addons-skills-pagesize", "change", () => {
   _skillsPageSize = Number($("#addons-skills-pagesize")?.value) || 20;
   loadSkillsIndexPage(1);
 });
+function showAddonsTextModal(title, text) {
+  const t = $("#addons-text-title");
+  if (t) t.innerHTML = '<i class="fa-solid fa-code"></i> ' + escHtml(title);
+  const o = $("#addons-text-out");
+  if (o) o.textContent = text || "";
+  $("#addons-text-modal")?.classList.remove("hidden");
+}
+on("#addons-text-close", "click", () => $("#addons-text-modal")?.classList.add("hidden"));
+on("#addons-text-backdrop", "click", () => $("#addons-text-modal")?.classList.add("hidden"));
+on("#addons-text-copy", "click", async () => {
+  const o = $("#addons-text-out");
+  if (!o) return;
+  try { await copyText(o.textContent); toast("copied", "ok"); }
+  catch (_) { toast("clipboard unavailable", "bad"); }
+});
+on("#qdrant-clients-btn", "click", async () => {
+  try {
+    const r = await api("GET", "/api/addons/qdrant/client-config");
+    showAddonsTextModal("Qdrant client config (proxy only)", r.text);
+  } catch (e) { toast(e.message, "bad"); }
+});
+
 on("#addons-skills-reg-refresh", "click", () => loadSkillsIndexPage(_skillsPage));
 
 // ---------- Farm Addons: Memory (hub) ----------
@@ -13935,7 +13957,8 @@ async function openGraphProvider(id) {
       `<div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap">` +
       `<button class="small" data-graph-act="install"><i class="fa-solid fa-download"></i> Install</button>` +
       `<button class="small" data-graph-act="start"><i class="fa-solid fa-play"></i> Start</button>` +
-      `<button class="small" data-graph-act="stop"><i class="fa-solid fa-stop"></i> Stop</button></div>` +
+      `<button class="small" data-graph-act="stop"><i class="fa-solid fa-stop"></i> Stop</button>` +
+      `<button class="small" data-graph-client><i class="fa-solid fa-code"></i> Client config</button></div>` +
       `<div class="row" style="gap:8px; margin-top:10px; flex-wrap:wrap">` +
       `<label style="flex:1; min-width:220px">Vault dir <input id="graph-cfg-vault" value="${escHtml(st.vault_dir || "")}" style="width:100%"></label>` +
       `<label>REST port <input id="graph-cfg-port" type="number" value="${st.rest_port || 27124}" style="width:110px"></label>` +
@@ -13956,6 +13979,13 @@ async function openGraphProvider(id) {
         } catch (e) { toast(e.message, "bad"); }
       };
     });
+    const gclient = host.querySelector("[data-graph-client]");
+    if (gclient) gclient.onclick = async () => {
+      try {
+        const r = await api("GET", `/api/addons/graph/${enc}/client-config`);
+        showAddonsTextModal(id + " client config", r.text);
+      } catch (e) { toast(e.message, "bad"); }
+    };
     const save = $("#graph-cfg-save");
     if (save) save.onclick = async () => {
       const body = {

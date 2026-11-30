@@ -168,6 +168,58 @@ async def qdrant_activity(request: Request):
     return activity.recent(allow=allow, allow_obsidian=oallow)
 
 
+QD_CLIENT_TEMPLATE = """# Qdrant via Llama-RPC-Farm (PROXY ONLY)
+
+Use ONLY this proxy endpoint. Do NOT call Qdrant directly on :6333.
+
+Endpoint: POST <BASE>/api/addons/qdrant/proxy
+Auth:     Authorization: Bearer <farm-key>
+Body:     {"method":"<GET|POST|PUT|DELETE>","path":"<qdrant path>","body":<json|null>,"params":<json|null>,"headers":<json|null>}
+
+Examples:
+- list collections:
+  {"method":"GET","path":"/collections"}
+- search:
+  {"method":"POST","path":"/collections/<collection>/points/search","body":{"vector":[...],"limit":5,"with_payload":true}}
+- scroll:
+  {"method":"POST","path":"/collections/<collection>/points/scroll","body":{"limit":20,"with_payload":true}}
+- retrieve by ids:
+  {"method":"POST","path":"/collections/<collection>/points","body":{"ids":[<id1>,<id2>],"with_payload":true}}
+- upsert:
+  {"method":"PUT","path":"/collections/<collection>/points","body":{"points":[{"id":<id>,"vector":[...],"payload":{}}]}}
+- delete points:
+  {"method":"POST","path":"/collections/<collection>/points/delete","body":{"points":[<id1>]}}
+- create collection:
+  {"method":"PUT","path":"/collections/<collection>","body":{"vectors":{"size":<dim>,"distance":"Cosine"}}}
+- delete collection:
+  {"method":"DELETE","path":"/collections/<collection>"}
+
+Python helper:
+```python
+import requests
+FARM = "<BASE>"
+KEY = "<farm-key>"
+def qdrant(method, path, body=None, params=None):
+    r = requests.post(FARM + "/api/addons/qdrant/proxy",
+        headers={"Authorization": "Bearer " + KEY},
+        json={"method": method, "path": path, "body": body, "params": params},
+        timeout=60)
+    r.raise_for_status()
+    return r.json()
+```
+
+Notes:
+- The key only sees collections granted to it.
+- All reads/writes go through this proxy (tracked and key-scoped).
+"""
+
+
+@router.get("/api/addons/qdrant/client-config")
+async def qdrant_client_config(request: Request):
+    base = str(request.base_url).rstrip("/")
+    return {"text": QD_CLIENT_TEMPLATE.replace("<BASE>", base)}
+
+
 @router.post("/api/addons/qdrant/install")
 async def install(request: Request):
     _require_admin()

@@ -155,6 +155,50 @@ async def obsidian_notes3d(request: Request, limit: int = 1000):
             "edges": [[a, b] for (a, b) in sorted(edges)]}
 
 
+OBS_CLIENT_TEMPLATE = """# Obsidian test config (farm)
+
+Farm graph data (Authorization: Bearer <farm-key>):
+- GET <BASE>/api/addons/graph/obsidian/notes3d      # nodes + wikilink edges (for visualization)
+- GET <BASE>/api/addons/qdrant/activity             # recent activity (includes Obsidian note paths)
+
+Local REST API (loopback on the farm host only):
+- Base: https://127.0.0.1:<PORT>
+- Auth: Authorization: Bearer <OBS_KEY>
+- GET  /vault/<path>            read a note
+- PUT  /vault/<path>            create/overwrite a note (Content-Type: text/markdown)
+- POST /search/simple/?query=<q>   search notes
+- POST /open/<path>             open a note (updates workspace -> tracked activity)
+
+Vault directory: <VAULT>
+
+Notes:
+- There is NO farm proxy for Obsidian. Activity comes from the vault watcher
+  (reads from .obsidian/workspace.json, writes from .md mtime).
+- The Local REST API is not LAN-exposed; run the AI on the farm or via an SSH tunnel.
+"""
+
+
+@router.get("/api/addons/graph/{provider}/client-config")
+async def graph_client_config(provider: str, request: Request):
+    _require_admin()
+    e = _entry(provider)
+    m = _mod(e)
+    base = str(request.base_url).rstrip("/")
+    if provider == "obsidian":
+        st = m.settings()
+        try:
+            key = m.api_key() or ""
+        except Exception:
+            key = ""
+        text = (OBS_CLIENT_TEMPLATE
+                .replace("<BASE>", base)
+                .replace("<PORT>", str(st.get("rest_port") or 27124))
+                .replace("<OBS_KEY>", key or "<obsidian-rest-key>")
+                .replace("<VAULT>", str(st.get("vault_dir") or "")))
+        return {"text": text}
+    return {"text": f"# {provider}\n\nFarm graph data: GET {base}/api/addons/graph/{provider}/notes3d (if supported)\n"}
+
+
 @router.post("/api/addons/graph/{provider}/install")
 async def graph_install(provider: str, request: Request):
     _require_admin()
