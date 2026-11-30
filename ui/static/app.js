@@ -14158,19 +14158,26 @@ function renderCloud3D(canvasId, points, opts) {
     for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + cr, syA[i]); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); }
     ctx.fill();
     if (hot) {
+      const tt = ts || 0;
       ctx.globalCompositeOperation = "lighter";
-      ctx.globalAlpha = 0.16 * glow;
       ctx.fillStyle = th.accent;
+      ctx.globalAlpha = 0.16 * glow;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
-        ctx.moveTo(sxA[i] + 8, syA[i]); ctx.arc(sxA[i], syA[i], 8, 0, 6.2832);
+        const ph = (i % 17) * 0.37;
+        const bob = Math.sin(tt / 360 + ph) * 3.4 * glow;
+        const rr = 8 * (1 + 0.20 * Math.sin(tt / 300 + ph));
+        ctx.moveTo(sxA[i] + rr, syA[i] - bob); ctx.arc(sxA[i], syA[i] - bob, rr, 0, 6.2832);
       }
       ctx.fill();
       ctx.globalCompositeOperation = "source-over";
-      ctx.globalAlpha = 1.0 * glow;
+      ctx.globalAlpha = glow;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
-        ctx.moveTo(sxA[i] + 3, syA[i]); ctx.arc(sxA[i], syA[i], 3, 0, 6.2832);
+        const ph = (i % 17) * 0.37;
+        const bob = Math.sin(tt / 360 + ph) * 3.4 * glow;
+        const cr = 3 * (1 + 0.18 * Math.sin(tt / 300 + ph));
+        ctx.moveTo(sxA[i] + cr, syA[i] - bob); ctx.arc(sxA[i], syA[i] - bob, cr, 0, 6.2832);
       }
       ctx.fill();
     }
@@ -14850,19 +14857,26 @@ function renderBrain3D(canvasId, points, opts) {
     }
     ctx.fill();
     if (hot) {
+      const tt = ts || 0;
       ctx.globalCompositeOperation = "lighter";
-      ctx.globalAlpha = 0.16 * glow;
       ctx.fillStyle = th.accent;
+      ctx.globalAlpha = 0.16 * glow;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
-        ctx.moveTo(sxP[i] + 8, syP[i]); ctx.arc(sxP[i], syP[i], 8, 0, 6.2832);
+        const ph = (i % 17) * 0.37;
+        const bob = Math.sin(tt / 360 + ph) * 3.4 * glow;
+        const rr = 8 * (1 + 0.20 * Math.sin(tt / 300 + ph));
+        ctx.moveTo(sxP[i] + rr, syP[i] - bob); ctx.arc(sxP[i], syP[i] - bob, rr, 0, 6.2832);
       }
       ctx.fill();
       ctx.globalCompositeOperation = "source-over";
-      ctx.globalAlpha = 1.0 * glow;
+      ctx.globalAlpha = glow;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
-        ctx.moveTo(sxP[i] + 3, syP[i]); ctx.arc(sxP[i], syP[i], 3, 0, 6.2832);
+        const ph = (i % 17) * 0.37;
+        const bob = Math.sin(tt / 360 + ph) * 3.4 * glow;
+        const cr = 3 * (1 + 0.18 * Math.sin(tt / 300 + ph));
+        ctx.moveTo(sxP[i] + cr, syP[i] - bob); ctx.arc(sxP[i], syP[i] - bob, cr, 0, 6.2832);
       }
       ctx.fill();
     }
