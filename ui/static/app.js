@@ -13996,16 +13996,67 @@ function renderCloud3D(canvasId, points, opts) {
   const x0 = new Float32Array(N), y0 = new Float32Array(N), z0 = new Float32Array(N);
   const cx = new Float32Array(N), cy = new Float32Array(N), cz = new Float32Array(N);
   const col = new Array(N), lab = new Array(N);
+  const R = Math.min(BRAIN_REGIONS.length, Math.max(3, Math.round(Math.sqrt(N) / 26) + 2));
+  const { assign, cent } = _kmeans3d(points, R, 12);
+  const clusters = [...Array(R).keys()].sort((a, b) =>
+    (cent[a].x - cent[b].x) || (cent[a].z - cent[b].z));
+  const regionFor = new Array(R);
+  clusters.forEach((c, i) => { regionFor[c] = BRAIN_REGIONS[i % BRAIN_REGIONS.length]; });
+  const st = Array.from({ length: R }, () => ({ x: 0, y: 0, z: 0, n: 0 }));
   for (let i = 0; i < N; i++) {
-    const p = points[i];
-    tx[i] = p.x; ty[i] = p.y; tz[i] = p.z;
-    const u = Math.random() * 2 - 1, th = Math.random() * Math.PI * 2, r = 1.7 + Math.random();
-    const s = Math.sqrt(1 - u * u);
-    x0[i] = r * s * Math.cos(th); y0[i] = r * s * Math.sin(th); z0[i] = r * u;
-    cx[i] = x0[i]; cy[i] = y0[i]; cz[i] = z0[i];
-    col[i] = p.color || th.accent;
-    lab[i] = p.label || "";
+    const c = assign[i];
+    st[c].x += points[i].x; st[c].y += points[i].y; st[c].z += points[i].z; st[c].n++;
   }
+  const sd = Array.from({ length: R }, () => ({ x: 0, y: 0, z: 0 }));
+  for (let i = 0; i < N; i++) {
+    const c = assign[i];
+    const mx = st[c].n ? st[c].x / st[c].n : 0;
+    const my = st[c].n ? st[c].y / st[c].n : 0;
+    const mz = st[c].n ? st[c].z / st[c].n : 0;
+    sd[c].x += (points[i].x - mx) ** 2;
+    sd[c].y += (points[i].y - my) ** 2;
+    sd[c].z += (points[i].z - mz) ** 2;
+  }
+  // surface envelope + per-region tangent basis
+  const RX = 1.50, RY = 0.86, RZ = 1.06, PATCH = 0.42;
+  const _basis = new Map();
+  function regionBasis(g) {
+    if (_basis.has(g)) return _basis.get(g);
+    let nx = g.x, ny = g.y, nz = g.z;
+    let m = Math.hypot(nx, ny, nz) || 1; nx /= m; ny /= m; nz /= m;
+    let ux = 0, uy = 1, uz = 0;
+    if (Math.abs(nx) > 0.9) { ux = 1; uy = 0; }
+    let t1x = uy * nz - uz * ny, t1y = uz * nx - ux * nz, t1z = ux * ny - uy * nx;
+    m = Math.hypot(t1x, t1y, t1z) || 1; t1x /= m; t1y /= m; t1z /= m;
+    const t2x = ny * t1z - nz * t1y, t2y = nz * t1x - nx * t1z, t2z = nx * t1y - ny * t1x;
+    const B = { n: [nx, ny, nz], t1: [t1x, t1y, t1z], t2: [t2x, t2y, t2z] };
+    _basis.set(g, B);
+    return B;
+  }
+  const P = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const c = assign[i], g = regionFor[c], B = regionBasis(g);
+    const mx = st[c].n ? st[c].x / st[c].n : 0;
+    const my = st[c].n ? st[c].y / st[c].n : 0;
+    const mz = st[c].n ? st[c].z / st[c].n : 0;
+    const sx = Math.sqrt(sd[c].x / Math.max(1, st[c].n)) || 0.3;
+    const sy = Math.sqrt(sd[c].y / Math.max(1, st[c].n)) || 0.3;
+    const sz = Math.sqrt(sd[c].z / Math.max(1, st[c].n)) || 0.3;
+    const lx = Math.max(-1, Math.min(1, (points[i].x - mx) / (sx * 2.2)));
+    const ly = Math.max(-1, Math.min(1, (points[i].y - my) / (sy * 2.2)));
+    const lz = Math.max(-1, Math.min(1, (points[i].z - mz) / (sz * 2.2)));
+    let dx = B.n[0] + B.t1[0] * lx * PATCH + B.t2[0] * ly * PATCH;
+    let dy = B.n[1] + B.t1[1] * lx * PATCH + B.t2[1] * ly * PATCH;
+    let dz = B.n[2] + B.t1[2] * lx * PATCH + B.t2[2] * ly * PATCH;
+    const m = Math.hypot(dx, dy, dz) || 1; dx /= m; dy /= m; dz /= m;
+    const rs = 1.0 + lz * 0.02;
+    P[i * 3] = dx * RX * rs;
+    P[i * 3 + 1] = dy * RY * rs;
+    P[i * 3 + 2] = dz * RZ * rs;
+    col[i] = points[i].color || th.accent;
+    lab[i] = points[i].label || "";
+  }
+
   const groups = new Map();
   for (let i = 0; i < N; i++) {
     if (!groups.has(col[i])) groups.set(col[i], []);
@@ -14704,28 +14755,29 @@ function renderBrain3D(canvasId, points, opts) {
       ctx.stroke();
     }
 
-    // region containers (wireframe ellipsoids)
+    // region patches on the surface
     const usedRegions = new Set();
     for (let i = 0; i < N; i++) usedRegions.add(regionFor[assign[i]]);
-    ctx.strokeStyle = _rgba(th.accent, 0.16 * shellIn);
+    ctx.strokeStyle = _rgba(th.accent, 0.22 * shellIn);
     ctx.lineWidth = 1;
     for (const g of usedRegions) {
-      for (let plane = 0; plane < 3; plane++) {
-        ctx.beginPath();
-        for (let a = 0; a <= 48; a++) {
-          const t = (a / 48) * Math.PI * 2;
-          let x = g.x, y = g.y, z = g.z;
-          if (plane === 0) { x += Math.cos(t) * g.rx; y += Math.sin(t) * g.ry; }
-          else if (plane === 1) { x += Math.cos(t) * g.rx; z += Math.sin(t) * g.rz; }
-          else { y += Math.cos(t) * g.ry; z += Math.sin(t) * g.rz; }
-          const rr = rot(x, y, z, cyaw, syaw, cp, sp);
-          const per = 3.0 / (3.0 + rr[2] * 0.9);
-          const px = w / 2 + rr[0] * scale * view.zoom * per;
-          const py = h / 2 - rr[1] * scale * view.zoom * per;
-          if (a === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
-        }
-        ctx.stroke();
+      const B = regionBasis(g);
+      ctx.beginPath();
+      const RING = 0.18;
+      for (let a = 0; a <= 40; a++) {
+        const t = (a / 40) * Math.PI * 2;
+        let dx = B.n[0] + B.t1[0] * Math.cos(t) * RING + B.t2[0] * Math.sin(t) * RING;
+        let dy = B.n[1] + B.t1[1] * Math.cos(t) * RING + B.t2[1] * Math.sin(t) * RING;
+        let dz = B.n[2] + B.t1[2] * Math.cos(t) * RING + B.t2[2] * Math.sin(t) * RING;
+        const m = Math.hypot(dx, dy, dz) || 1;
+        const x = dx / m * RX, y = dy / m * RY, z = dz / m * RZ;
+        const rr = rot(x, y, z, cyaw, syaw, cp, sp);
+        const per = 3.0 / (3.0 + rr[2] * 0.9);
+        const px = w / 2 + rr[0] * scale * view.zoom * per;
+        const py = h / 2 - rr[1] * scale * view.zoom * per;
+        if (a === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
       }
+      ctx.stroke();
     }
 
     // points
