@@ -28,8 +28,30 @@ async def rag_providers(request: Request):
 
 @router.get("/api/addons/graph/providers")
 async def graph_providers(request: Request):
-    """Available graph providers (none installed yet)."""
-    return graph.providers()
+    """Graph providers, annotated with whether THIS identity may use them."""
+    data = graph.providers()
+    for p in data.get("providers", []):
+        try:
+            allow = access.request_memory_allow(request, p.get("id"))
+            p["allowed"] = (allow is None) or bool(allow)
+        except Exception:
+            p["allowed"] = False
+    return data
+
+
+@router.get("/api/addons/memory/access")
+async def memory_access(request: Request):
+    """Whether THIS identity may see the Memory tab and which providers."""
+    q = access.request_memory_allow(request, "qdrant")
+    o = access.request_memory_allow(request, "obsidian")
+    try:
+        admin = bool(access.is_admin(None) or access.first_run())
+    except Exception:
+        admin = False
+    q_ok = admin or q is None or bool(q)
+    o_ok = admin or o is None or bool(o)
+    return {"admin": admin, "qdrant": bool(q_ok), "obsidian": bool(o_ok),
+            "show": bool(q_ok or o_ok)}
 
 
 @router.get("/api/addons/qdrant/graph")
@@ -100,6 +122,28 @@ def _extract_ids(data):
     return out
 
 
+def _is_write_op(method, path):
+    m = (method or "GET").upper()
+    p = (path or "").rstrip("/")
+    if m in ("PUT", "DELETE", "PATCH"):
+        return True
+    if m == "POST" and (p.endswith("/points") or p.endswith("/points/delete")
+                        or p.endswith("/points/batch")):
+        return True
+    return False
+
+
+def _ids_from_body(body):
+    out = []
+    if isinstance(body, dict):
+        if isinstance(body.get("ids"), list):
+            out.extend(body["ids"])
+        for pt in (body.get("points") or []):
+            if isinstance(pt, dict) and "id" in pt:
+                out.append(pt["id"])
+    return [str(x) for x in out]
+
+
 def _check(allow, name):
     if allow is None:
         return
@@ -130,9 +174,65 @@ async def status(request: Request):
 
 @router.get("/api/addons/qdrant/activity")
 async def qdrant_activity(request: Request):
-    """Recently touched Qdrant collections/point ids (for live highlighting)."""
+    """Recently touched memory items (Qdrant points + Obsidian notes)."""
     allow = _allow(request)
-    return activity.recent(allow=allow)
+    try:
+        oallow = access.request_memory_allow(request, "obsidian")
+    except Exception:
+        oallow = set()
+    return activity.recent(allow=allow, allow_obsidian=oallow)
+
+
+QD_CLIENT_TEMPLATE = """# Qdrant via Llama-RPC-Farm (PROXY ONLY)
+
+Use ONLY this proxy endpoint. Do NOT call Qdrant directly on :6333.
+
+Endpoint: POST <BASE>/api/addons/qdrant/proxy
+Auth:     Authorization: Bearer <farm-key>
+Body:     {"method":"<GET|POST|PUT|DELETE>","path":"<qdrant path>","body":<json|null>,"params":<json|null>,"headers":<json|null>}
+
+Examples:
+- list collections:
+  {"method":"GET","path":"/collections"}
+- search:
+  {"method":"POST","path":"/collections/<collection>/points/search","body":{"vector":[...],"limit":5,"with_payload":true}}
+- scroll:
+  {"method":"POST","path":"/collections/<collection>/points/scroll","body":{"limit":20,"with_payload":true}}
+- retrieve by ids:
+  {"method":"POST","path":"/collections/<collection>/points","body":{"ids":[<id1>,<id2>],"with_payload":true}}
+- upsert:
+  {"method":"PUT","path":"/collections/<collection>/points","body":{"points":[{"id":<id>,"vector":[...],"payload":{}}]}}
+- delete points:
+  {"method":"POST","path":"/collections/<collection>/points/delete","body":{"points":[<id1>]}}
+- create collection:
+  {"method":"PUT","path":"/collections/<collection>","body":{"vectors":{"size":<dim>,"distance":"Cosine"}}}
+- delete collection:
+  {"method":"DELETE","path":"/collections/<collection>"}
+
+Python helper:
+```python
+import requests
+FARM = "<BASE>"
+KEY = "<farm-key>"
+def qdrant(method, path, body=None, params=None):
+    r = requests.post(FARM + "/api/addons/qdrant/proxy",
+        headers={"Authorization": "Bearer " + KEY},
+        json={"method": method, "path": path, "body": body, "params": params},
+        timeout=60)
+    r.raise_for_status()
+    return r.json()
+```
+
+Notes:
+- The key only sees collections granted to it.
+- All reads/writes go through this proxy (tracked and key-scoped).
+"""
+
+
+@router.get("/api/addons/qdrant/client-config")
+async def qdrant_client_config(request: Request):
+    base = str(request.base_url).rstrip("/")
+    return {"text": QD_CLIENT_TEMPLATE.replace("<BASE>", base)}
 
 
 @router.post("/api/addons/qdrant/install")
@@ -204,6 +304,14 @@ async def restart(request: Request):
 async def remove(request: Request):
     _require_admin()
     return qdrant.remove()
+
+
+@router.post("/api/addons/qdrant/uninstall")
+async def uninstall(request: Request):
+    _require_admin()
+    res = qdrant.remove()
+    return {"ok": res.get("ok"), "detail": res,
+            "data_preserved": qdrant.settings()["storage_dir"]}
 
 
 @router.get("/api/addons/qdrant/logs")
@@ -386,8 +494,13 @@ async def _do_proxy(provider: str, p: ProxyIn, request: Request):
                 parsed = json.loads(raw) if raw else {}
             except Exception:
                 parsed = {}
-            activity.record(_collection_from_path(path) or "",
-                            _extract_ids(parsed), p.method)
+            coll = _collection_from_path(path) or ""
+            activity.record(coll, _extract_ids(parsed), p.method)
+            if _is_write_op(p.method, path):
+                activity.bump_data()
+                wids = _ids_from_body(p.body)
+                if wids:
+                    activity.record(coll, wids, p.method)
         except Exception:
             pass
     if not st:

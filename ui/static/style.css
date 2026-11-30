@@ -6690,3 +6690,38 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
   border-radius: 5px;
   font-size: 0.95em;
 }
+
+/* Memory hub */
+.mem-card { transition: border-color .15s ease, transform .15s ease, box-shadow .15s ease; }
+.mem-card:hover { border-color: var(--accent); transform: translateY(-2px); box-shadow: 0 10px 28px rgba(0,0,0,.28); }
+.mem-stat { background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; padding: 10px 12px; display:flex; align-items:center; gap:10px; }
+.mem-stat .v { font-size: 1.25em; font-weight: 650; line-height: 1.1; }
+
+/* Addons hero / cards */
+.addon-hero-icon { width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center; font-size:21px; background:var(--accent-dim); color:var(--accent); flex:0 0 auto; }
+.addon-stats { display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; }
+.addon-chip { display:inline-flex; align-items:center; padding:2px 9px; border-radius:999px; font-size:.78em; background:var(--surface); border:1px solid var(--border-soft); color:var(--muted); }
+.skill-card { border:1px solid var(--border-soft); border-radius:10px; padding:10px 12px; margin-bottom:8px; background:var(--surface); transition:border-color .15s ease; }
+.skill-card:hover { border-color:var(--accent); }
+.mcp-card { border:1px solid var(--border-soft); border-radius:10px; padding:12px; margin-bottom:10px; background:var(--surface); transition:border-color .15s ease; }
+.mcp-card:hover { border-color:var(--accent); }
+.mcp-row { display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+.mcp-actions { display:flex; gap:6px; flex-wrap:wrap; margin-top:10px; padding-top:8px; border-top:1px solid var(--border-soft); }
+
+/* MCP registry filters — segmented rows */
+.addons-filter-bar { display:flex !important; flex-direction:column; gap:8px; align-items:stretch; padding:12px 14px !important; }
+.addons-filter-chips { display:flex; align-items:center; gap:12px; flex-wrap:wrap; }
+.addons-filter-label { width:104px; flex:0 0 104px; display:inline-flex; align-items:center; gap:7px; font-size:10.5px; letter-spacing:.06em; text-transform:uppercase; color:var(--muted); margin:0; }
+.addons-filter-label i { color:var(--accent); font-size:12px; }
+.filter-seg { display:inline-flex; flex-wrap:wrap; gap:2px; padding:3px; background:var(--surface); border:1px solid var(--border-soft); border-radius:999px; }
+.addons-filter-chips .filter-seg .hw-chip { padding:4px 11px; font-size:12px; border:0; background:transparent; box-shadow:none; border-radius:999px; }
+.addons-filter-chips .filter-seg .hw-chip:hover { background:var(--hover); }
+.addons-filter-chips .filter-seg .hw-chip.active { background:var(--accent-dim); color:var(--text); border:0; box-shadow:none; }
+.addons-filter-toggle { margin-left:0 !important; }
+@media (max-width:640px) { .addons-filter-label { width:100%; flex-basis:100%; } }
+
+/* Memory Visualize view toggle */
+.viz-mode-seg { display:flex; gap:4px; padding:3px; background:var(--surface); border:1px solid var(--border-soft); border-radius:10px; }
+.viz-mode-seg .hw-chip { flex:1; justify-content:center; border:0; background:transparent; box-shadow:none; border-radius:8px; padding:6px 10px; }
+.viz-mode-seg .hw-chip:hover { background:var(--hover); }
+.viz-mode-seg .hw-chip.active { background:var(--accent-dim); color:var(--text); box-shadow:none; border:0; }

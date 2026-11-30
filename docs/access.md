@@ -177,3 +177,31 @@ Later logins and keys are managed from the app.
   `8199`, `8198`, or RPC ports.
 
 API reference: [api.md](api.md). Setup walkthrough: [setup.md](setup.md).
+
+## Memory pools (RAG + Graph)
+
+Memory access is granted per key as a flat list of **pools**:
+
+```yaml
+memory_pools: ["*"]                                  # every pool
+memory_pools: ["qdrant:hermes_md_docs", "obsidian:Obsidian"]  # specific
+# absent/empty = no memory access (Memory tab hidden unless admin)
+```
+
+`GET /api/addons/memory/access` drives UI visibility. Legacy `memory` /
+`qdrant` key fields are still read for compatibility. Admins/console see all;
+provider install/config is admin-only.
+
+## Skills URLs and tokens
+
+Skills are served at `/skills` (header auth: `Authorization: Bearer <key>`) and
+under a scoped base `/skills/k/<derived-token>`. The derived token is
+`HMAC-SHA256(settings.skills_token_secret, "skills:"+<key>)[:32]` — **not the
+API key**. Raw API keys in the URL are **rejected**. Prefer the **header + local-sync** method: fetch `/skills/export.zip` with
+`Authorization: Bearer <key>` and unzip into the client's skills folder — no
+secret is saved. If a client needs a remote catalog URL, get the scoped URL
+from `GET /api/addons/skills` (`skills_scoped_url`) — it carries a derived
+token (not the API key); revoking the key invalidates it.
+
+MCP and Memory client configs never put keys in URLs; they use `Authorization`
+headers.

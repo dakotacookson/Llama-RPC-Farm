@@ -177,3 +177,40 @@ Generated into llama-swap's `groups:` config section on push.
 machine (`%USERPROFILE%\.config\llama-swap\` on Windows). That copy plus
 `start-*.sh` scripts and the `swap-secrets.env` sidecar live there. It is
 regenerated on every push — treat it as build output.
+## config/farm_addons/addons.yaml — addons (git-ignored)
+
+Written by the app; mode 0600. Secrets are stored inline for the provider
+service keys (the file itself is private and git-ignored).
+
+```yaml
+rag:
+  qdrant_url: http://127.0.0.1:6333
+  qdrant:
+    container: farm-qdrant
+    image: qdrant/qdrant:latest
+    http_port: 6333
+    grpc_port: 6334
+    storage_dir: /path/to/qdrant-storage   # bind-mounted
+    restart: unless-stopped
+    bind_mode: z            # SELinux, Linux only
+    extra_args: []
+    env: {}
+    api_key: <generated>    # Qdrant service key (proxy sends it)
+graph:
+  obsidian:
+    vault_dir: /path/to/vault
+    rest_port: 27124
+    insecure_port: 27123
+    api_key: ""             # empty = read from the vault's Local REST API plugin
+    install_dir: ~/obsidian
+    binary: ""
+    appimage: ""
+    manage: true
+```
+
+Related:
+- `.skills/` — central skills store (git-ignored by default; configurable via
+  Settings `skills_dir`).
+- `config/settings.yaml` — access keys (including `memory_pools`, `skills`,
+  `mcp_servers`), plus `skills_token_secret` (generated for derived skills
+  URLs; do not share).

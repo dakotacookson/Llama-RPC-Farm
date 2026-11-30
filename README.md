@@ -48,6 +48,12 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
 
   ![Cluster dashboard: live per-machine GPU/VRAM/temp status](docs/img/dashboard-2026b.png)
 
+- **Farm Addons: MCP, Skills, Memory** — host MCP servers behind one keyed
+  endpoint, serve Agent Skills to any client from a scoped catalog, and run a
+  RAG/memory stack: Docker-managed Qdrant, an Obsidian graph provider, and a
+  live Points/Brain visualizer. Access is per-key (memory pools, skills scopes,
+  MCP server grants).
+
 - **Watch the cluster think** — the Flow Visualizer shows real per-tensor
   device assignment straight from llama.cpp's scheduler: which GPU on
   which machine is handling what, live, as models run. Pulsing GPUs are

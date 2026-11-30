@@ -817,6 +817,17 @@ async function loadAccess() {
     .catch(() => ({ skills: [] }))).skills || [];
   accessQdrant = (await api("GET", "/api/addons/qdrant/collections")
     .catch(() => ({ collections: [] }))).collections || [];
+  accessMemoryPools = (accessQdrant || []).map(n => ({
+    id: "qdrant:" + n, label: "Qdrant · " + n, kind: "qdrant" }));
+  try {
+    const obs = await api("GET", "/api/addons/graph/obsidian/status");
+    const v = String((obs && obs.vault_dir) || "");
+    if (v) {
+      const base = v.split(/[\\/]/).filter(Boolean).pop() || "vault";
+      accessMemoryPools.push({ id: "obsidian:" + base,
+        label: "Obsidian · " + base, kind: "obsidian" });
+    }
+  } catch (_) {}
   await renderAccessKeys(kr.keys || []);
   loadMyKey();
   accessLoaded = true;
@@ -829,6 +840,8 @@ let accessSkills = [];
 let accessSkillsSel = new Set();
 let accessQdrant = [];
 let accessQdrantSel = new Set();
+let accessMemoryPools = [];
+let accessMemorySel = new Set();
 
 async function renderAccessKeys(keys) {
   const host = $("#acc-views");
@@ -845,7 +858,7 @@ async function renderAccessKeys(keys) {
     <div class="server-chip" style="display:flex; gap:8px; align-items:center; margin-bottom:6px">
       <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}</span>
       <span class="chip-sub" title="${escHtml((k.models||[]).join(", "))}">${escHtml(k.token_masked)} · ${(k.models||[]).length ? (k.models).length + " model grants" : "unscoped"} · <b>${k.unrestricted === false ? "strict" : "unrestricted"}</b> · <span title="request limits">${escHtml(limText(k.limits))}</span></span>
-      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-qdrant="${escHtml((k.qdrant||[]).join(","))}" data-k-qdrant-restrict="${k.qdrant == null ? 0 : 1}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
+      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-qdrant="${escHtml((k.qdrant||[]).join(","))}" data-k-qdrant-restrict="${k.qdrant == null ? 0 : 1}" data-k-obsidian="" data-k-pools="${escHtml((k.memory_pools||[]).join(","))}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
       <button class="small danger" data-k-revoke="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}">Revoke</button>
     </div>`).join("")
     : '<span class="hint">no keys yet — generate one per person/service</span>';
@@ -861,6 +874,8 @@ async function renderAccessKeys(keys) {
           ? (btn.dataset.kSkills || "").split(",").filter(Boolean) : null,
         qdrant: btn.dataset.kQdrantRestrict === "1"
           ? (btn.dataset.kQdrant || "").split(",").filter(Boolean) : null,
+        obsidian: btn.dataset.kObsidian === "1",
+        pools: (btn.dataset.kPools || "").split(",").filter(Boolean),
         unrestricted: btn.dataset.kUnrestricted !== "0",
         limits: {
           day: Number(btn.dataset.kDay || 0) || 0,
@@ -920,12 +935,13 @@ function accessLoadIntoEditor(k) {
   renderAccessSkillsGrid(accessSkills, k.skills || []);
   syncSkillsAccessChips();
   const qAll = !k.qdrant || k.qdrant.includes("*");
-  const qrestrict = $("#acc-qdrant-restrict");
-  if (qrestrict) qrestrict.value = qAll ? "false" : "true";
-  const qSel = qAll ? [] : (k.qdrant || []);
-  accessQdrantSel = new Set(qSel);
-  renderAccessQdrantGrid(accessQdrant, qSel);
-  syncQdrantAccessChips();
+  const poolsAll = !k.pools || k.pools.includes("*");
+  const memRestrict = $("#acc-memory-restrict");
+  if (memRestrict) memRestrict.value = poolsAll ? "false" : "true";
+  const psel = poolsAll ? [] : (k.pools || []);
+  accessMemorySel = new Set(psel);
+  renderAccessMemoryGrid(accessMemoryPools, psel);
+  syncMemoryAccessChips();
   $("#acc-key-generate").textContent = accessEditingMasked ? "Save changes" : "Generate key";
   $("#acc-key-generate").hidden = false;
   toast(accessEditingMasked ? `editing key ${k.name}` : "new key: pick models, then Generate", "ok");
@@ -1012,6 +1028,13 @@ function wireKeyEditorChips() {
       syncSkillsAccessChips();
     });
   });
+  document.querySelectorAll("#chips-memory-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-memory-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncMemoryAccessChips();
+    });
+  });
   document.querySelectorAll("#chips-qdrant-access .hw-chip").forEach(b => {
     b.addEventListener("click", () => {
       const el = $("#acc-qdrant-restrict");
@@ -1079,13 +1102,13 @@ on("#acc-key-generate", "click", async () => {
   }
   const mcp_servers = $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null;
   const skills = $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null;
-  const qdrant = $("#acc-qdrant-restrict")?.value === "true" ? [...accessQdrantSel] : ["*"];
+  const memory_pools = $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"];
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, qdrant, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, memory_pools, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, skills, qdrant, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, skills, memory_pools, admin, unrestricted, limits });
       // the ONE time the raw token is shown — modal with copy button
       $("#acc-new-token").textContent = r.token;
       $("#acc-token-modal").classList.remove("hidden");
@@ -12245,6 +12268,7 @@ document.getElementById("perf-machines")?.addEventListener("mouseout", (e) => {
 let _addonsAce = null;
 let _addonsEditingId = null;
 let _addonsServers = [];
+let _skillsScopedUrl = null;
 let _addonsRegResults = [];      // full fetched catalog (accumulated)
 let _addonsRegFiltered = [];     // after search + filters
 let _addonsRegPage = 1;
@@ -12310,25 +12334,31 @@ function renderAddonsServers(servers, status) {
       return `<span class="serving-ind ${info.url ? "" : "status-warn"}" title="${escHtml(d.image || "")}">${escHtml(d.id)}: ${info.url ? escHtml(info.url) : "not provisioned"}</span>`;
     }).join(" ");
     return `
-    <div class="server-chip" style="display:block; margin-bottom:8px; padding:10px 12px">
-      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
-        <b>${escHtml(s.display_name || s.namespace || s.id)}</b>
-        <span class="hint">${escHtml(s.namespace || "")} · ${escHtml(s.transport || "stdio")}${s.runtime ? " · " + escHtml(s.runtime) : ""}${s.version ? " · v" + escHtml(s.version) : ""}</span>
-        <span class="serving-ind ${running ? "" : "status-warn"}">${escHtml(state)}</span>
-        <span class="hint">${st.tools || 0} tools</span>
-        <span style="flex:1"></span>
-        ${needsSetup ? `<button class="small" data-addons-act="setup" data-id="${escHtml(s.id)}">Set up services</button>` : ""}
-        <button class="small" data-addons-act="start" data-id="${escHtml(s.id)}" ${running ? "disabled" : ""}>Start</button>
-        <button class="small" data-addons-act="stop" data-id="${escHtml(s.id)}" ${running ? "" : "disabled"}>Stop</button>
-        <button class="small" data-addons-act="restart" data-id="${escHtml(s.id)}">Restart</button>
-        <button class="small" data-addons-act="edit" data-id="${escHtml(s.id)}">Edit</button>
-        <button class="small" data-addons-act="tools" data-id="${escHtml(s.id)}">Tools</button>
-        <button class="small" data-addons-act="logs" data-id="${escHtml(s.id)}">Logs</button>
-        <button class="small danger" data-addons-act="delete" data-id="${escHtml(s.id)}">Delete</button>
+    <div class="mcp-card">
+      <div class="mcp-row">
+        <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-plug"></i></div>
+        <div style="flex:1;min-width:0">
+          <div class="mcp-row" style="gap:8px">
+            <b>${escHtml(s.display_name || s.namespace || s.id)}</b>
+            <span class="serving-ind ${running ? "" : "status-warn"}">${escHtml(state)}</span>
+            <span class="addon-chip">${st.tools || 0} tools</span>
+          </div>
+          <div class="hint" style="margin-top:2px">${escHtml(s.namespace || "")} · ${escHtml(s.transport || "stdio")}${s.runtime ? " · " + escHtml(s.runtime) : ""}${s.version ? " · v" + escHtml(s.version) : ""}</div>
+        </div>
       </div>
-      ${depBits ? `<div class="hint" style="margin-top:6px">Services: ${depBits}</div>` : ""}
-      ${s.dep_error ? `<div class="status-bad" style="margin-top:6px; font-size:0.85em">${escHtml(s.dep_error)}</div>` : ""}
-      ${err ? `<div class="status-bad" style="margin-top:6px; font-size:0.85em">${escHtml(err)}</div>` : ""}
+      ${depBits ? `<div class="hint" style="margin-top:8px">Services: ${depBits}</div>` : ""}
+      ${s.dep_error ? `<div class="status-bad" style="margin-top:6px;font-size:0.85em">${escHtml(s.dep_error)}</div>` : ""}
+      ${err ? `<div class="status-bad" style="margin-top:6px;font-size:0.85em">${escHtml(err)}</div>` : ""}
+      <div class="mcp-actions">
+        ${needsSetup ? `<button class="small" data-addons-act="setup" data-id="${escHtml(s.id)}"><i class="fa-solid fa-toolbox"></i> Set up</button>` : ""}
+        <button class="small" data-addons-act="start" data-id="${escHtml(s.id)}" ${running ? "disabled" : ""}><i class="fa-solid fa-play"></i> Start</button>
+        <button class="small" data-addons-act="stop" data-id="${escHtml(s.id)}" ${running ? "" : "disabled"}><i class="fa-solid fa-stop"></i> Stop</button>
+        <button class="small" data-addons-act="restart" data-id="${escHtml(s.id)}"><i class="fa-solid fa-rotate"></i> Restart</button>
+        <button class="small" data-addons-act="edit" data-id="${escHtml(s.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
+        <button class="small" data-addons-act="tools" data-id="${escHtml(s.id)}"><i class="fa-solid fa-wrench"></i> Tools</button>
+        <button class="small" data-addons-act="logs" data-id="${escHtml(s.id)}"><i class="fa-solid fa-file-lines"></i> Logs</button>
+        <button class="small danger" data-addons-act="delete" data-id="${escHtml(s.id)}"><i class="fa-solid fa-trash"></i> Delete</button>
+      </div>
     </div>`;
   }).join("");
   host.querySelectorAll("[data-addons-act]").forEach(btn => {
@@ -13019,7 +13049,17 @@ async function loadAddonsMcp() {
   const statusEl = $("#addons-status");
   try {
     const st = await api("GET", "/api/addons/status");
-    if (statusEl) statusEl.textContent = `${st.connected}/${(st.servers || []).length} running · ${st.tools || 0} tools`;
+    if (statusEl) statusEl.textContent = `${st.connected}/${(st.servers || []).length} running`;
+    const mstats = $("#addons-mcp-stats");
+    if (mstats) {
+      const total = (st.servers || []).length;
+      const host = String(st.endpoint || "").replace(/^https?:\/\//, "").replace(/\/mcp\/?$/, "");
+      mstats.innerHTML = [
+        _memStat("Servers connected", `${st.connected || 0}/${total}`, "fa-plug"),
+        _memStat("Tools", st.tools || 0, "fa-wrench"),
+        _memStat("Endpoint", host || "—", "fa-link"),
+      ].join("");
+    }
     const ep = $("#addons-endpoint-input");
     if (ep) ep.value = st.endpoint || "";
     renderAddonsRuntimes(st.runtimes || {});
@@ -13108,6 +13148,40 @@ function renderAccessQdrantGrid(items, selected) {
       const cb = card.querySelector("input");
       if (cb.checked) { accessQdrantSel.delete(name); cb.checked = false; card.classList.remove("sel"); }
       else { accessQdrantSel.add(name); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
+function syncMemoryAccessChips() {
+  const restricted = $("#acc-memory-restrict")?.value === "true";
+  document.querySelectorAll("#chips-memory-access .hw-chip").forEach(b =>
+    b.classList.toggle("active", b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-memory-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
+function renderAccessMemoryGrid(pools, selected) {
+  const grid = $("#acc-memory-grid");
+  if (!grid) return;
+  accessMemorySel = new Set(selected || []);
+  grid.innerHTML = (pools || []).map(p => {
+    const on = accessMemorySel.has(p.id);
+    const icon = p.kind === "obsidian" ? "fa-brain" : "fa-database";
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-pool="${escHtml(p.id)}" title="${escHtml(p.id)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid ${icon} chip-icon"></i>
+      <span class="chip-name">${escHtml(p.label || p.id)}</span>
+    </div>`;
+  }).join("") || '<span class="hint">No memory pools yet — install Qdrant or Obsidian.</span>';
+  grid.querySelectorAll("[data-acc-pool]").forEach(card => {
+    card.onclick = () => {
+      const id = card.dataset.accPool;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessMemorySel.delete(id); cb.checked = false; card.classList.remove("sel"); }
+      else { accessMemorySel.add(id); cb.checked = true; card.classList.add("sel"); }
     };
   });
 }
@@ -13207,14 +13281,24 @@ function renderAddonsSkills(list) {
     return;
   }
   host.innerHTML = list.map(s => `
-    <div class="server-chip" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px; padding:8px 10px">
-      <b>${escHtml(s.name)}</b>
-      <span class="hint">${escHtml(s.slug)} · ${s.files} files · ${_fmtBytes(s.size)}</span>
-      <span style="flex:1"></span>
-      <button class="small" data-skill-view="${escHtml(s.slug)}">View</button>
-      <button class="small danger" data-skill-del="${escHtml(s.slug)}">Delete</button>
+    <div class="skill-card">
+      <div class="mcp-row">
+        <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-book"></i></div>
+        <div style="flex:1;min-width:0">
+          <div class="mcp-row" style="gap:8px">
+            <b>${escHtml(s.name)}</b>
+            <span class="hint">${escHtml(s.slug)}</span>
+            <span class="addon-chip">${s.files} files</span>
+            <span class="addon-chip">${_fmtBytes(s.size)}</span>
+          </div>
+          <div class="hint" style="margin-top:2px">${escHtml(s.description || "")}</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="small" data-skill-view="${escHtml(s.slug)}"><i class="fa-solid fa-eye"></i> View</button>
+          <button class="small danger" data-skill-del="${escHtml(s.slug)}"><i class="fa-solid fa-trash"></i> Delete</button>
+        </div>
+      </div>
     </div>
-    <div class="hint" style="margin:-2px 0 8px 2px">${escHtml(s.description || "")}</div>
   `).join("");
   host.querySelectorAll("[data-skill-view]").forEach(b => {
     b.onclick = () => addonsSkillView(b.dataset.skillView);
@@ -13237,6 +13321,15 @@ async function loadAddonsSkills() {
     const list = r.skills || [];
     _addonsSkillsList = list;
     if (statusEl) statusEl.textContent = `${list.length} skill${list.length === 1 ? "" : "s"}`;
+    const sstats = $("#addons-skills-stats");
+    if (sstats) {
+      const totalFiles = list.reduce((a, s2) => a + (Number(s2.files) || 0), 0);
+      sstats.innerHTML = [
+        _memStat("Installed skills", list.length, "fa-book"),
+        _memStat("Files", totalFiles, "fa-file-lines"),
+        _memStat("Served at", (r.skills_url || "/skills"), "fa-link"),
+      ].join("");
+    }
     const store = $("#addons-skills-store");
     if (store) {
       store.textContent = r.dir
@@ -13244,10 +13337,11 @@ async function loadAddonsSkills() {
         : "";
     }
     const serveUrl = location.origin + (r.skills_url || "/skills");
+    _skillsScopedUrl = r.skills_scoped_url ? (location.origin + r.skills_scoped_url) : null;
     const serveInput = $("#addons-skills-serve-url");
     if (serveInput) serveInput.value = serveUrl;
     const snippetEl = $("#addons-skills-snippet");
-    if (snippetEl) snippetEl.textContent = JSON.stringify({ skills: [serveUrl] }, null, 2);
+    if (snippetEl) snippetEl.textContent = JSON.stringify({ skills: [_skillsScopedUrl || serveUrl] }, null, 2);
     renderAddonsSkills(list);
     loadSkillsIndex();
   } catch (e) {
@@ -13378,11 +13472,12 @@ function _skillsClientsDetail(served) {
 function addonsSkillsClientsText(base, served) {
   base = (base || ($("#addons-skills-serve-url")?.value
     || (location.origin + "/skills"))).replace(/\/+$/, "");
-  // The catalog only authenticates on the key-scoped path /skills/k/<key>;
-  // a bare /skills returns 401. If the serve URL isn't key-scoped, show the
-  // required shape with a placeholder so the user pastes their access key.
+  // The catalog authenticates via a DERIVED skills token (HMAC of the key),
+  // never the raw API key. If no scoped URL is available, show the shape with
+  // a placeholder.
+  if (_skillsScopedUrl) base = _skillsScopedUrl;
   if (!/\/skills\/k\/[^/]+$/.test(base)) {
-    base = base.replace(/\/skills\/?$/, "") + "/skills/k/<your-access-key>";
+    base = base.replace(/\/skills\/?$/, "") + "/skills/k/<skills-token>";
   }
   const details = _skillsClientsDetail(served);
   const detailLines = details.length
@@ -13391,42 +13486,58 @@ function addonsSkillsClientsText(base, served) {
         return d.files ? [head, `  - files: \`${d.files}\``] : [head];
       })
     : ["_(this key's catalog currently serves no skills)_"];
+  const plain = base.replace(/\/skills\/k\/[^/]+$/, "/skills");
   return [
-    "# Farm Addons - Skills client setup", "",
-    `Endpoint: \`${base}\``, "",
-    "## OpenCode (V2) - global opencode.jsonc", "",
-    "Add the block below to `~/.config/opencode/opencode.jsonc`. The URL is the",
-    "key-scoped catalog: opencode reads `<url>/index.json` for the skill list,",
-    "then fetches each skill's `SKILL.md` and reference files on demand — nothing",
-    "needs to be copied locally, and the skills listed below are exactly what",
-    "this key is granted (a skill not in the catalog is never loaded).", "",
-    "```jsonc", "{", `  "skills": ["${base}"]`, "}", "```", "",
-    `### Skills this URL serves (${details.length})`, "",
-    ...detailLines, "",
-    "## Claude Code / Codex / Cursor / Gemini / Hermes / OpenClaw (local skills folder)", "",
-    "These clients read a local skills directory. Sync this endpoint into it:", "",
+    "# Farm Addons — Skills client setup", "",
+    "## 1) Install (recommended: local folder)", "",
+    "Fetch once with your **own farm key in an Authorization header**. The key is",
+    "not written into any URL or config file; only the skill files are stored.", "",
+    "Plain endpoint: `" + plain + "`", "",
     "```bash",
-    `BASE="${base}"`,
-    "DEST=\"${SKILLS_DIR:-$HOME/.claude/skills}\"   # set to your client's skills dir",
-    'mkdir -p "$DEST"',
-    'curl -fsSL "$BASE/export.zip" -o /tmp/farm-skills.zip',
-    'unzip -o /tmp/farm-skills.zip -d "$DEST"',
+    "KEY=\"<farm-key>\"   # your own farm access key",
+    "fetch_skills() {",
+    "  dest=\"$1\"; mkdir -p \"$dest\"",
+    "  curl -fsSL \"" + plain + "/export.zip\" -H \"Authorization: Bearer $KEY\" -o /tmp/farm-skills.zip",
+    "  unzip -o /tmp/farm-skills.zip -d \"$dest\"",
+    "}",
     "```", "",
-    "Examples: ~/.claude/skills (Claude Code), ~/.codex/skills (Codex),",
-    "~/.gemini/skills (Gemini CLI), ~/.hermes/skills (Hermes),",
-    "~/.openclaw/skills (OpenClaw), or .cursor/skills in a project (Cursor).", "",
-    "> The URL is key-scoped: only the skills that key may load are served.",
-    "> Treat the URL as a secret; keep the hub on your LAN/VPN.",
+    "## 2) OpenCode (v2)", "",
+    "Global default folder is scanned automatically — no config needed:", "",
+    "```bash", "fetch_skills ~/.config/opencode/skills", "```", "",
+    "If you use a custom folder, add `\"skills\": [\"<that-folder>\"]` to",
+    "`~/.config/opencode/opencode.jsonc` (a path, no key). Restart OpenCode and",
+    "verify with `opencode debug skill`.", "",
+    "## 3) Claude Code", "", "```bash", "fetch_skills ~/.claude/skills", "```", "",
+    "## 4) Codex (OpenAI Codex CLI)", "", "```bash", "fetch_skills ~/.codex/skills", "```", "",
+    "## 5) Cursor (project-local)", "", "```bash", "fetch_skills .cursor/skills", "```", "",
+    "## 6) Gemini CLI", "", "```bash", "fetch_skills ~/.gemini/skills", "```", "",
+    "## 7) Hermes Agent", "", "```bash", "fetch_skills ~/.hermes/skills", "```", "",
+    "## 8) OpenClaw", "", "```bash", "fetch_skills ~/.openclaw/skills", "```", "",
+    "## 9) Any other client that scans a skills folder", "", "```bash",
+    "fetch_skills \"/path/to/your/skills\"", "```", "",
+    "The archive contains `<slug>/SKILL.md` plus references/scripts/assets.", "",
+    "## Optional: auto-updating remote URL", "",
+    "Some clients can read a remote catalog directly. That URL is scoped and",
+    "carries a **derived HMAC token** (not your API key):", "",
+    "Endpoint: `" + base + "`", "",
+    "It updates automatically, but the token lives in the client config — use the",
+    "local-folder method above if you prefer no token in any file.", "",
+    "### Skills this URL serves (" + details.length + ")", "",
+    ...detailLines, "",
+    "## Notes", "",
+    "- Local sync uses your key only in a request header; nothing secret is saved.",
+    "- Header auth also works directly on the plain `/skills` endpoint.",
   ].join("\n");
 }
 async function addonsShowSkillsClients() {
   let base = ($("#addons-skills-serve-url")?.value
     || (location.origin + "/skills")).replace(/\/+$/, "");
+  if (_skillsScopedUrl) base = _skillsScopedUrl;
   if (!/\/skills\/k\/[^/]+$/.test(base)) {
-    base = base.replace(/\/skills\/?$/, "") + "/skills/k/<your-access-key>";
+    base = base.replace(/\/skills\/?$/, "") + "/skills/k/<skills-token>";
   }
   let served = [];
-  if (base.indexOf("<your-access-key>") === -1) {
+  if (base.indexOf("<skills-token>") === -1) {
     try {
       const r = await fetch(base + "/index.json",
         { cache: "no-store", credentials: "include" });
@@ -13448,6 +13559,17 @@ function addonsDownloadSkillsClients() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
 }
 on("#addons-skills-clients-btn", "click", addonsShowSkillsClients);
+on("#addons-skills-copy-scoped", "click", async () => {
+  try {
+    if (!_skillsScopedUrl) {
+      const r = await api("GET", "/api/addons/skills");
+      _skillsScopedUrl = r.skills_scoped_url ? (location.origin + r.skills_scoped_url) : null;
+    }
+    if (!_skillsScopedUrl) { toast("scoped URL unavailable", "bad"); return; }
+    await copyText(_skillsScopedUrl);
+    toast("scoped skills URL copied", "ok");
+  } catch (e) { toast(e.message, "bad"); }
+});
 on("#addons-skills-clients-close", "click", () => $("#addons-skills-clients-modal")?.classList.add("hidden"));
 on("#addons-skills-clients-backdrop", "click", () => $("#addons-skills-clients-modal")?.classList.add("hidden"));
 on("#addons-skills-clients-copy", "click", () => copyText(_addonsSkillsClientsText));
@@ -13695,24 +13817,155 @@ on("#addons-skills-pagesize", "change", () => {
   _skillsPageSize = Number($("#addons-skills-pagesize")?.value) || 20;
   loadSkillsIndexPage(1);
 });
+function showAddonsTextModal(title, text) {
+  const m = $("#addons-text-modal");
+  if (m && m.parentElement !== document.body) document.body.appendChild(m);
+  const t = $("#addons-text-title");
+  if (t) t.innerHTML = '<i class="fa-solid fa-code"></i> ' + escHtml(title);
+  const o = $("#addons-text-out");
+  if (o) o.textContent = text || "";
+  if (m) m.classList.remove("hidden");
+}
+on("#addons-text-close", "click", () => $("#addons-text-modal")?.classList.add("hidden"));
+on("#addons-text-backdrop", "click", () => $("#addons-text-modal")?.classList.add("hidden"));
+on("#addons-text-copy", "click", async () => {
+  const o = $("#addons-text-out");
+  if (!o) return;
+  try { await copyText(o.textContent); toast("copied", "ok"); }
+  catch (_) { toast("clipboard unavailable", "bad"); }
+});
+on("#qdrant-clients-btn", "click", async () => {
+  try {
+    const r = await api("GET", "/api/addons/qdrant/client-config");
+    showAddonsTextModal("Qdrant client config (proxy only)", r.text);
+  } catch (e) { toast(e.message, "bad"); }
+});
+on("#qdrant-uninstall", "click", async () => {
+  if (!confirm("Uninstall Qdrant (remove container)? Data on the storage path is preserved.")) return;
+  try {
+    const r = await api("POST", "/api/addons/qdrant/uninstall");
+    toast(r.ok ? "Qdrant uninstalled (data kept)" : "Uninstall failed", r.ok ? "ok" : "bad");
+    loadAddonsRag();
+  } catch (e) { toast(e.message, "bad"); }
+});
+
 on("#addons-skills-reg-refresh", "click", () => loadSkillsIndexPage(_skillsPage));
 
 // ---------- Farm Addons: Memory (hub) ----------
-function loadMemoryHub() {
+async function refreshMemoryNavVisibility() {
+  try {
+    const a = await api("GET", "/api/addons/memory/access");
+    const btn = document.querySelector('nav button[data-tab="addons-rag"]');
+    const show = !!a.show;
+    if (btn) btn.style.display = show ? "" : "none";
+    if (!show && btn && btn.classList.contains("active")) {
+      document.querySelector('nav button[data-tab="dashboard"]')?.click();
+    }
+  } catch (_) {}
+}
+setTimeout(refreshMemoryNavVisibility, 900);
+
+function _memPill(text, tone) {
+  const rgb = tone === "ok" ? "52,211,153" : tone === "warn" ? "251,191,36" : "148,163,184";
+  return `<span style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:.78em;background:rgba(${rgb},.13);color:rgb(${rgb});border:1px solid rgba(${rgb},.35)"><span style="width:7px;height:7px;border-radius:50%;background:rgb(${rgb})"></span>${escHtml(text)}</span>`;
+}
+function _memChip(text) {
+  return `<span style="display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;font-size:.78em;background:var(--surface);border:1px solid var(--border-soft);color:var(--muted)">${escHtml(text)}</span>`;
+}
+function _memStat(label, value, icon) {
+  return `<div class="mem-stat"><i class="fa-solid ${icon}" style="color:var(--accent);font-size:16px"></i><div><div class="hint" style="line-height:1.1">${escHtml(label)}</div><div class="v">${escHtml(String(value))}</div></div></div>`;
+}
+function _memHubCard(o) {
+  const open = o.open ? ` data-memory-open="${o.open}"` : "";
+  return `<div class="card mem-card"${open} style="margin:0; padding:16px; cursor:${o.open ? "pointer" : "default"}; display:flex; flex-direction:column; gap:12px; min-height:176px">` +
+    `<div style="display:flex; align-items:flex-start; gap:12px">` +
+    `<div style="width:42px; height:42px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:18px; background:var(--accent-dim); color:var(--accent); flex:0 0 auto"><i class="fa-solid fa-${o.icon}"></i></div>` +
+    `<div style="flex:1; min-width:0"><div style="font-weight:650; font-size:1.02em">${escHtml(o.title)}</div><div class="hint" style="margin-top:2px">${escHtml(o.desc || "")}</div></div>` +
+    (o.open ? `<i class="fa-solid fa-chevron-right" style="opacity:.4; margin-top:12px"></i>` : "") +
+    `</div>` +
+    `<div style="display:flex; flex-wrap:wrap; gap:6px">${_memPill(o.status, o.tone || "ok")}${(o.chips || []).map(_memChip).join("")}</div>` +
+    `<div class="hint" style="margin-top:auto; padding-top:10px; border-top:1px solid var(--border-soft); display:flex; align-items:center; justify-content:space-between; gap:8px"><span>${escHtml(o.note || "")}</span>${o.open ? `<span style="color:var(--accent); white-space:nowrap; font-weight:600">Open →</span>` : ""}</div>` +
+    `</div>`;
+}
+
+async function loadMemoryHub() {
   const hub = $("#memory-hub");
   if (hub) hub.style.display = "";
   document.querySelectorAll("[id^='memory-panel-']").forEach(el => { el.style.display = "none"; });
-  document.querySelectorAll("[data-memory-open]").forEach(c => {
-    if (c._memBound) return;
-    c._memBound = true;
-    c.addEventListener("click", () => openMemoryPanel(c.dataset.memoryOpen));
-  });
   document.querySelectorAll("[data-memory-back]").forEach(b => {
     if (b._memBound) return;
     b._memBound = true;
     b.addEventListener("click", loadMemoryHub);
   });
+  const host = $("#memory-options");
+  const statsHost = $("#memory-hub-stats");
+  if (host) host.innerHTML = '<span class="hint">loading…</span>';
+  if (statsHost) statsHost.innerHTML = "";
+  try {
+    const [rag, cols, graphs, acc] = await Promise.all([
+      api("GET", "/api/addons/rag/providers").catch(() => ({ providers: [] })),
+      api("GET", "/api/addons/qdrant/collections").catch(() => ({ collections: [] })),
+      api("GET", "/api/addons/graph/providers").catch(() => ({ providers: [] })),
+      api("GET", "/api/addons/memory/access").catch(() => ({ qdrant: false, obsidian: false, admin: false })),
+    ]);
+    const q = (rag.providers || []).find(p => p.id === "qdrant") || {};
+    const o = (graphs.providers || []).find(p => p.id === "obsidian") || {};
+    const nCols = (cols.collections || []).length;
+    const accQ = !!acc.qdrant, accO = !!acc.obsidian;
+    const obsAllowed = accO && o.allowed !== false && !!o.id;
+    const obsReady = obsAllowed && !!o.running;
+    let nNotes = null;
+    if (obsReady) {
+      try {
+        const nn = await api("GET", "/api/addons/graph/obsidian/notes3d");
+        nNotes = (nn.points || []).length;
+      } catch (_) {}
+    }
+    if (statsHost) {
+      const running = (q.running ? 1 : 0) + (obsReady ? 1 : 0);
+      statsHost.innerHTML = [
+        _memStat("Providers running", running, "fa-server"),
+        _memStat("Qdrant collections", accQ ? nCols : "—", "fa-database"),
+        _memStat("Obsidian notes", nNotes == null ? "—" : nNotes, "fa-file-lines"),
+      ].join("");
+    }
+    const cards = [];
+    if (accQ) cards.push(_memHubCard({
+      open: "rag", icon: "database", title: "RAG", desc: "Qdrant vector store",
+      status: q.running ? "running" : (q.installed ? "stopped" : "not installed"),
+      tone: q.running ? "ok" : (q.installed ? "warn" : "bad"),
+      chips: [nCols + " collection(s)"].concat(q.running ? ["Docker"] : []),
+      note: "Install / manage Qdrant and collections."
+    }));
+    if (obsAllowed) cards.push(_memHubCard({
+      open: "graph", icon: "sitemap", title: "Graph", desc: "Obsidian vault",
+      status: o.running ? "running" : (o.installed ? "stopped" : "not installed"),
+      tone: o.running ? "ok" : (o.installed ? "warn" : "bad"),
+      chips: (o.running ? ["vault linked"] : ["not running"]).concat(nNotes != null ? [nNotes + " notes"] : []),
+      note: "Obsidian provider and client config."
+    }));
+    const hasSrc = (nCols > 0) || obsReady;
+    if (accQ || accO) cards.push(_memHubCard({
+      open: "viz", icon: "share-nodes", title: "Memory Visualize", desc: "3D Points + Brain",
+      status: hasSrc ? "ready" : "no sources",
+      tone: hasSrc ? "ok" : "warn",
+      chips: [nCols + " Qdrant"].concat(obsReady ? ["Obsidian"] : []).concat(["Points", "Brain"]),
+      note: "Explore collections/notes; live activity fires regions."
+    }));
+    if (!cards.length) {
+      if (host) host.innerHTML = '<span class="hint">No memory access for this key.</span>';
+      return;
+    }
+    if (host) {
+      host.innerHTML = cards.join("");
+      host.querySelectorAll("[data-memory-open]").forEach(c => {
+        c.addEventListener("click", () => openMemoryPanel(c.dataset.memoryOpen));
+      });
+    }
+  } catch (e) { if (host) host.textContent = e.message; }
 }
+
+on("#memory-hub-refresh", "click", () => loadMemoryHub());
 
 function openMemoryPanel(id) {
   const hub = $("#memory-hub");
@@ -13892,7 +14145,7 @@ async function loadMemoryGraph() {
   if (host) host.textContent = "loading…";
   try {
     const r = await api("GET", "/api/addons/graph/providers");
-    const ps = r.providers || [];
+    const ps = (r.providers || []).filter(p => p.allowed !== false);
     if (st) st.textContent = ps.length + (ps.length === 1 ? " provider" : " providers");
     if (!host) return;
     if (!ps.length) {
@@ -13910,7 +14163,75 @@ async function loadMemoryGraph() {
   } catch (e) { if (host) host.textContent = e.message; }
 }
 
-function openGraphProvider(id) { /* graph provider panels land here later */ }
+async function openGraphProvider(id) {
+  const host = $("#memory-graph-providers");
+  if (!host) return;
+  host.innerHTML = "loading…";
+  const enc = encodeURIComponent(id);
+  try {
+    const st = await api("GET", `/api/addons/graph/${enc}/status`);
+    let cfg = {};
+    try { cfg = await api("GET", `/api/addons/graph/${enc}/config`); } catch (_) {}
+    host.innerHTML =
+      `<button class="small" id="graph-back" style="margin-bottom:8px"><i class="fa-solid fa-arrow-left"></i> Providers</button>` +
+      `<div class="card" style="margin:0; padding:12px; border:1px solid var(--border-soft)">` +
+      `<div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">` +
+      `<b>${escHtml(id)}</b>` +
+      `<span class="serving-ind">${st.running ? "running" : (st.installed ? "stopped" : "not installed")}</span>` +
+      `<span class="hint">${escHtml(st.os || "")}</span></div>` +
+      `<div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap">` +
+      (!st.installed ? `<button class="small" data-graph-act="install"><i class="fa-solid fa-download"></i> Install</button>` : "") +
+      (st.installed && !st.running ? `<button class="small" data-graph-act="start"><i class="fa-solid fa-play"></i> Start</button>` : "") +
+      (st.running ? `<button class="small" data-graph-act="stop"><i class="fa-solid fa-stop"></i> Stop</button>` : "") +
+      `<button class="small" data-graph-client><i class="fa-solid fa-code"></i> Client config</button>` +
+      (st.installed ? `<button class="small danger" data-graph-act="uninstall"><i class="fa-solid fa-trash"></i> Uninstall</button>` : "") +
+      `</div>` +
+      `<div class="row" style="gap:8px; margin-top:10px; flex-wrap:wrap">` +
+      `<label style="flex:1; min-width:220px">Vault dir <input id="graph-cfg-vault" value="${escHtml(st.vault_dir || "")}" style="width:100%"></label>` +
+      `<label>REST port <input id="graph-cfg-port" type="number" value="${st.rest_port || 27124}" style="width:110px"></label>` +
+      `<label>Insecure port <input id="graph-cfg-insecure" type="number" value="${st.insecure_port || 27123}" style="width:110px"></label>` +
+      `<label>API key <input id="graph-cfg-key" type="text" placeholder="(set — blank keep)" style="width:200px"></label></div>` +
+      `<div class="row" style="gap:8px; margin-top:8px">` +
+      `<button class="small" id="graph-cfg-save"><i class="fa-solid fa-floppy-disk"></i> Save</button>` +
+      `<span id="graph-msg" class="hint"></span></div>` +
+      `</div>`;
+    $("#graph-back").onclick = () => loadMemoryGraph();
+    host.querySelectorAll("[data-graph-act]").forEach(b => {
+      b.onclick = async () => {
+        const act = b.dataset.graphAct;
+        if (act === "uninstall" && !confirm("Uninstall Obsidian (remove app files)? The vault is preserved.")) return;
+        try {
+          const r = await api("POST", `/api/addons/graph/${enc}/${act}`);
+          toast(`${act}: ${r.ok ? "ok" : (r.error || "failed")}`, r.ok ? "ok" : "bad");
+          openGraphProvider(id);
+        } catch (e) { toast(e.message, "bad"); }
+      };
+    });
+    const gclient = host.querySelector("[data-graph-client]");
+    if (gclient) gclient.onclick = async () => {
+      try {
+        const r = await api("GET", `/api/addons/graph/${enc}/client-config`);
+        showAddonsTextModal(id + " client config", r.text);
+      } catch (e) { toast(e.message, "bad"); }
+    };
+    const save = $("#graph-cfg-save");
+    if (save) save.onclick = async () => {
+      const body = {
+        vault_dir: $("#graph-cfg-vault")?.value,
+        rest_port: Number($("#graph-cfg-port")?.value) || undefined,
+        insecure_port: Number($("#graph-cfg-insecure")?.value) || undefined,
+      };
+      const k = $("#graph-cfg-key")?.value;
+      if (k) body.api_key = k;
+      Object.keys(body).forEach(x => { if (body[x] === "" || body[x] === undefined) delete body[x]; });
+      try {
+        await api("PATCH", `/api/addons/graph/${enc}/config`, body);
+        const m = $("#graph-msg"); if (m) m.textContent = "Saved";
+        toast("Obsidian config saved", "ok");
+      } catch (e) { toast(e.message, "bad"); }
+    };
+  } catch (e) { host.textContent = e.message; }
+}
 
 const MEM_VIZ_PALETTE = ["#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24",
   "#fb7185", "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
@@ -13922,24 +14243,37 @@ async function loadVizCollections() {
   try {
     const r = await api("GET", "/api/addons/qdrant/collections");
     const names = r.collections || [];
-    if (st) st.textContent = names.length + " collections";
-    if (!list) return;
-    if (!names.length) {
-      list.innerHTML = '<span class="hint">No collections (or none granted to this key).</span>';
-      return;
-    }
+    let obs = false;
+    try {
+      const g = await api("GET", "/api/addons/graph/providers");
+      const o = (g.providers || []).find(p => p.id === "obsidian");
+      obs = !!(o && o.running && o.allowed !== false);
+    } catch (_) {}
     const palette = _vizPalette();
-    list.innerHTML = names.map((n, i) => {
+    let html = "";
+    names.forEach((n, i) => {
       const color = palette[i % palette.length];
-      return `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
+      html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
         <input type="checkbox" data-viz-coll="${escHtml(n)}" checked>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
-        <span style="flex:1; overflow-wrap:anywhere">${escHtml(n)}</span>
-      </label>`;
-    }).join("");
+        <span style="flex:1; overflow-wrap:anywhere">${escHtml(n)}</span></label>`;
+    });
+    if (obs) {
+      const color = palette[names.length % palette.length];
+      html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
+        <input type="checkbox" data-viz-obs="1" checked>
+        <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
+        <span style="flex:1">Obsidian vault</span></label>`;
+    }
+    if (st) st.textContent = names.length + " collections" + (obs ? " + Obsidian" : "");
+    if (!list) return;
+    if (!html) {
+      list.innerHTML = '<span class="hint">No memory providers installed/granted.</span>';
+      return;
+    }
+    list.innerHTML = html;
   } catch (e) { if (list) list.textContent = e.message; }
 }
-
 function _rgba(color, a) {
   color = String(color || "").trim();
   if (color[0] === "#") {
@@ -13998,6 +14332,22 @@ function _vizPalette() {
 
 let _vizActivity = { ids: new Set(), colls: new Set(), at: 0, freshUntil: 0 };
 let _vizActivityTimer = null;
+let _vizDataRev = null;
+let _vizRerenderTimer = null;
+let _vizRerendering = false;
+function _scheduleVizRefresh() {
+  const canvas = document.getElementById("memory-viz-canvas");
+  if (!canvas || !canvas.offsetParent) return;
+  _vizActivity.freshUntil = Math.max(_vizActivity.freshUntil, Date.now() + 4000);
+  if (_vizRerenderTimer) return;
+  _vizRerenderTimer = setTimeout(async () => {
+    _vizRerenderTimer = null;
+    if (_vizRerendering) return;
+    _vizRerendering = true;
+    try { await runMemoryViz(); } catch (_) {}
+    _vizRerendering = false;
+  }, 1800);
+}
 
 function _vizActivityActive() {
   return Date.now() < _vizActivity.freshUntil &&
@@ -14018,6 +14368,11 @@ async function startVizActivityPolling() {
         _vizActivity.freshUntil = Date.now() + Math.max(0, 2500 - age);
       } else {
         _vizActivity.freshUntil = 0;
+      }
+      if (_vizDataRev === null) _vizDataRev = r.data_rev;
+      else if (r.data_rev !== undefined && r.data_rev !== _vizDataRev) {
+        _vizDataRev = r.data_rev;
+        _scheduleVizRefresh();
       }
     } catch (e) { /* ignore */ }
   };
@@ -14186,6 +14541,16 @@ function renderCloud3D(canvasId, points, opts) {
     bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
     const ep = Math.max(0, Math.min(1, (elapsed - 250) / 1200));
+    if (edges.length && ep > 0) {
+      ctx.strokeStyle = _rgba(th.text2, 0.09 * ep);
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      for (let e = 0; e < edges.length; e++) {
+        const a = edges[e][0], b = edges[e][1];
+        ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]);
+      }
+      ctx.stroke();
+    }
 
     const hotTarget = _vizActivityActive() ? 1 : 0;
     const fadeMs = hotTarget > glow ? 380 : 900;
@@ -14211,7 +14576,7 @@ function renderCloud3D(canvasId, points, opts) {
     if (hot) {
       const act = [];
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) act.push(i);
-      _drawNeuronFiring(ctx, sxA, syA, act, th, glow, ts, 460, false);
+      _drawNeuronFiring(ctx, sxA, syA, act, th, glow, ts, 460, true);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
@@ -14907,7 +15272,7 @@ function renderBrain3D(canvasId, points, opts) {
       ctx.fill();
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = "source-over";
-      _drawNeuronFiring(ctx, sxP, syP, act, th, glow, ts, 460, true);
+      _drawNeuronFiring(ctx, sxP, syP, act, th, glow, ts, 460, false);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
@@ -14973,9 +15338,11 @@ async function runMemoryViz() {
   const st = $("#memory-viz-status");
   const legend = $("#memory-viz-legend");
   const chosen = [...document.querySelectorAll("[data-viz-coll]:checked")].map(c => c.dataset.vizColl);
-  if (!chosen.length) { if (meta) meta.textContent = "Select at least one collection."; return; }
+  const obsOn = !!document.querySelector("[data-viz-obs]:checked");
+  if (!chosen.length && !obsOn) { if (meta) meta.textContent = "Select at least one memory layer."; return; }
+  const layers = chosen.length + (obsOn ? 1 : 0);
   const maxTotal = Number($("#memory-viz-max")?.value || 0) || 0;
-  const perColl = maxTotal > 0 ? Math.max(10, Math.floor(maxTotal / chosen.length)) : 0;
+  const perColl = maxTotal > 0 ? Math.max(10, Math.floor(maxTotal / Math.max(1, layers))) : 0;
   if (meta) meta.textContent = "projecting…";
   const palette = _vizPalette();
   const all = [];
@@ -14993,8 +15360,22 @@ async function runMemoryViz() {
       for (const p of arr) all.push({ x: p.x, y: p.y, z: p.z, label: p.label, color, id: p.id, coll: name });
       counts.push([name, arr.length]);
     }
+    if (obsOn) {
+      try {
+        const r = await api("GET", "/api/addons/graph/obsidian/notes3d");
+        const arr = (r.points || []).slice(0, perColl > 0 ? perColl : 99999);
+        for (const p of arr) {
+          all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
+                     color: palette[chosen.length % palette.length],
+                     id: p.id, coll: "obsidian" });
+        }
+        counts.push(["Obsidian vault", arr.length]);
+      } catch (e) {
+        counts.push(["Obsidian: " + (e.message || "unavailable"), 0]);
+      }
+    }
     if (all.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
-    if (meta) meta.textContent = `${all.length} points · ${chosen.length} layer(s) · ${dim || "?"}-d · ${method}`;
+    if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
     if (st) st.textContent = chosen.length + " layers";
     if (legend) legend.innerHTML = counts.map(([n, c], i) => {
       const color = palette[i % palette.length];
@@ -15075,6 +15456,14 @@ async function loadAddonsRag() {
         banner.style.display = "none";
       }
     }
+    const instEl = $("#qdrant-install");
+    if (instEl) instEl.style.display = s.container.running ? "none" : "";
+    const stopEl = $("#qdrant-stop");
+    if (stopEl) stopEl.style.display = s.container.running ? "" : "none";
+    const restEl = $("#qdrant-restart");
+    if (restEl) restEl.style.display = s.container.exists ? "" : "none";
+    const unEl = $("#qdrant-uninstall");
+    if (unEl) unEl.style.display = s.container.exists ? "" : "none";
     const dash = $("#qdrant-dashboard");
     if (dash) {
       if (s.dashboard) { dash.style.display = ""; dash.href = s.dashboard; }

@@ -1436,18 +1436,14 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="launch-grid" id="acc-skills-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
           </div>
           <div class="card" style="padding:10px; margin-top:6px">
-            <h3 style="font-size:0.95em; margin:0 0 6px">RAG collections this key may use</h3>
-            <p class="hint" style="margin:0 0 6px">Which vector-store collections this key can list/query through the RAG proxy. “All collections” ignores the list below. Providers are chipped; Qdrant is the only one installed today.</p>
-            <div class="chip-group" id="chips-rag-provider" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
-              <span class="addons-filter-label" style="align-self:center">Provider</span>
-              <button type="button" class="hw-chip active" data-value="qdrant" title="Qdrant (more providers later)">Qdrant</button>
+            <h3 style="font-size:0.95em; margin:0 0 6px">Memory pools this key may use</h3>
+            <p class="hint" style="margin:0 0 6px">All pools grants every memory source; Selected only lets you pick specific Qdrant collections and/or the Obsidian vault.</p>
+            <div class="chip-group" id="chips-memory-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
+              <button type="button" class="hw-chip active" data-value="all" title="Every memory pool"><i class="fa-solid fa-lock-open"></i> All pools</button>
+              <button type="button" class="hw-chip" data-value="selected" title="Only the pools selected below"><i class="fa-solid fa-lock"></i> Selected only</button>
             </div>
-            <div class="chip-group" id="chips-qdrant-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
-              <button type="button" class="hw-chip active" data-value="all" title="Every collection"><i class="fa-solid fa-lock-open"></i> All collections</button>
-              <button type="button" class="hw-chip" data-value="selected" title="Only the collections selected below"><i class="fa-solid fa-lock"></i> Selected only</button>
-            </div>
-            <input type="hidden" id="acc-qdrant-restrict" value="false">
-            <div class="launch-grid" id="acc-qdrant-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
+            <input type="hidden" id="acc-memory-restrict" value="false">
+            <div class="launch-grid" id="acc-memory-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
           </div>
           <div class="actions">
             <button class="small" id="acc-key-generate">Generate key</button>
@@ -1594,11 +1590,13 @@ technical | bugs, errors, login problems</textarea></label>
   </div>
 
     <section id="tab-addons-mcp" class="tab">
-      <div class="row" style="align-items:center; justify-content:space-between; margin-bottom:8px">
-        <h2 style="margin:0"><i class="fa-solid fa-plug"></i> Farm Addons · MCP</h2>
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
+        <div class="addon-hero-icon"><i class="fa-solid fa-plug"></i></div>
+        <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">MCP</h2><div class="hint" style="margin-top:2px">Host MCP servers behind one authenticated endpoint.</div></div>
         <span id="addons-status" class="serving-ind">…</span>
       </div>
-      <p class="hint">Host MCP servers on this farm box and expose them to the LAN behind one authenticated endpoint. Clients connect to the URL below with a farm access key; tools appear as <code>server__tool</code>. Per-key access is managed on the Access tab.</p>
+      <div id="addons-mcp-stats" class="addon-stats"></div>
+      <p class="hint" style="margin:12px 0">Host MCP servers on this farm box and expose them to the LAN behind one authenticated endpoint. Clients connect to the URL below with a farm access key; tools appear as <code>server__tool</code>. Per-key access is managed on the Access tab.</p>
 
       <div class="card">
         <div class="row" style="align-items:center; gap:10px; flex-wrap:wrap">
@@ -1624,35 +1622,46 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <div class="addons-filter-bar">
           <div class="addons-filter-chips" data-reg-group="runtime">
-            <span class="addons-filter-label">Runtime</span>
-            <button type="button" class="hw-chip active" data-reg-value="">any</button>
-            <button type="button" class="hw-chip" data-reg-value="npx">npm</button>
-            <button type="button" class="hw-chip" data-reg-value="uvx">python</button>
-            <button type="button" class="hw-chip" data-reg-value="docker">docker</button>
-            <button type="button" class="hw-chip" data-reg-value="remote">remote</button>
+            <span class="addons-filter-label"><i class="fa-solid fa-microchip"></i> Runtime</span>
+            <span class="filter-seg">
+              <button type="button" class="hw-chip active" data-reg-value="">any</button>
+              <button type="button" class="hw-chip" data-reg-value="npx">npm</button>
+              <button type="button" class="hw-chip" data-reg-value="uvx">python</button>
+              <button type="button" class="hw-chip" data-reg-value="docker">docker</button>
+              <button type="button" class="hw-chip" data-reg-value="remote">remote</button>
+            </span>
           </div>
           <div class="addons-filter-chips" data-reg-group="transport">
-            <span class="addons-filter-label">Transport</span>
-            <button type="button" class="hw-chip active" data-reg-value="">any</button>
-            <button type="button" class="hw-chip" data-reg-value="stdio">stdio</button>
-            <button type="button" class="hw-chip" data-reg-value="http">http</button>
-            <button type="button" class="hw-chip" data-reg-value="sse">sse</button>
+            <span class="addons-filter-label"><i class="fa-solid fa-network-wired"></i> Transport</span>
+            <span class="filter-seg">
+              <button type="button" class="hw-chip active" data-reg-value="">any</button>
+              <button type="button" class="hw-chip" data-reg-value="stdio">stdio</button>
+              <button type="button" class="hw-chip" data-reg-value="http">http</button>
+              <button type="button" class="hw-chip" data-reg-value="sse">sse</button>
+            </span>
           </div>
           <div class="addons-filter-chips" data-reg-group="status">
-            <span class="addons-filter-label">Status</span>
-            <button type="button" class="hw-chip active" data-reg-value="">any</button>
-            <button type="button" class="hw-chip" data-reg-value="active">active</button>
-            <button type="button" class="hw-chip" data-reg-value="deprecated">deprecated</button>
+            <span class="addons-filter-label"><i class="fa-solid fa-circle-check"></i> Status</span>
+            <span class="filter-seg">
+              <button type="button" class="hw-chip active" data-reg-value="">any</button>
+              <button type="button" class="hw-chip" data-reg-value="active">active</button>
+              <button type="button" class="hw-chip" data-reg-value="deprecated">deprecated</button>
+            </span>
           </div>
           <div class="addons-filter-chips" data-reg-group="sort">
-            <span class="addons-filter-label">Sort</span>
-            <button type="button" class="hw-chip active" data-reg-value="relevance">relevance</button>
-            <button type="button" class="hw-chip" data-reg-value="az">A–Z</button>
-            <button type="button" class="hw-chip" data-reg-value="new">newest</button>
-            <button type="button" class="hw-chip" data-reg-value="popular" title="Real popularity proxy: npm weekly + PyPI monthly downloads (remote-only servers have no package metric)">popular</button>
-            <button type="button" class="hw-chip" data-reg-value="recent" title="Recently updated/published in the registry">recent</button>
+            <span class="addons-filter-label"><i class="fa-solid fa-sort"></i> Sort</span>
+            <span class="filter-seg">
+              <button type="button" class="hw-chip active" data-reg-value="relevance">relevance</button>
+              <button type="button" class="hw-chip" data-reg-value="az">A–Z</button>
+              <button type="button" class="hw-chip" data-reg-value="new">newest</button>
+              <button type="button" class="hw-chip" data-reg-value="popular" title="Real popularity proxy: npm weekly + PyPI monthly downloads (remote-only servers have no package metric)">popular</button>
+              <button type="button" class="hw-chip" data-reg-value="recent" title="Recently updated/published in the registry">recent</button>
+            </span>
           </div>
-          <button type="button" class="hw-chip addons-filter-toggle" id="addons-reg-chip-launchable">launchable only</button>
+          <div class="addons-filter-chips" data-reg-group="extra">
+            <span class="addons-filter-label"><i class="fa-solid fa-filter"></i> Only</span>
+            <span class="filter-seg"><button type="button" class="hw-chip addons-filter-toggle" id="addons-reg-chip-launchable">launchable</button></span>
+          </div>
         </div>
         <div id="addons-reg-results" style="margin-top:8px"><span class="hint">loading catalog…</span></div>
         <div id="addons-reg-footer" class="row" style="margin-top:8px; gap:10px; align-items:center; flex-wrap:wrap; display:none">
@@ -1732,6 +1741,21 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
       </div>
 
+      <div id="addons-text-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-text-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header"><h3 id="addons-text-title"><i class="fa-solid fa-code"></i> Client config</h3>
+            <button class="small" id="addons-text-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body">
+            <p class="hint" style="margin:0 0 8px">Hand this to your AI. Replace <code>&lt;farm-key&gt;</code> with an access key.</p>
+            <pre class="log-box" id="addons-text-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre>
+          </div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-text-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+          </div>
+        </div>
+      </div>
+
       <div id="addons-clients-modal" class="modal hidden" aria-hidden="true">
         <div class="modal-backdrop" id="addons-clients-backdrop"></div>
         <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
@@ -1750,11 +1774,13 @@ technical | bugs, errors, login problems</textarea></label>
     </section>
 
     <section id="tab-addons-skills" class="tab">
-      <div class="row" style="align-items:center; justify-content:space-between; margin-bottom:8px">
-        <h2 style="margin:0"><i class="fa-solid fa-book"></i> Farm Addons · Skills</h2>
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
+        <div class="addon-hero-icon"><i class="fa-solid fa-book"></i></div>
+        <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Skills</h2><div class="hint" style="margin-top:2px">Install and serve Agent Skills to any client.</div></div>
         <span id="addons-skills-status" class="serving-ind">…</span>
       </div>
-      <p class="hint">Skills are Agent Skills folders (<code>SKILL.md</code> + optional references/scripts/assets). Install from a URL (GitHub repo, zip, raw SKILL.md), upload a zip, import a server-side path, or create one by hand. Then download the whole pack to drop into any client's skills directory.</p>
+      <div id="addons-skills-stats" class="addon-stats"></div>
+      <p class="hint" style="margin:12px 0">Skills are Agent Skills folders (<code>SKILL.md</code> + optional references/scripts/assets). Install from a URL (GitHub repo, zip, raw SKILL.md), upload a zip, import a server-side path, or create one by hand. Then download the whole pack to drop into any client's skills directory.</p>
 
       <div class="card">
         <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
@@ -1767,6 +1793,7 @@ technical | bugs, errors, login problems</textarea></label>
           <button class="small" id="addons-skills-custom">Add custom</button>
           <span style="flex:1"></span>
           <button class="small" id="addons-skills-clients-btn"><i class="fa-solid fa-code"></i> Client config</button>
+          <button class="small" id="addons-skills-copy-scoped" title="Copy the scoped skills URL (derived token, not your API key)"><i class="fa-solid fa-link"></i> Copy scoped URL</button>
           <button class="small" id="addons-skills-export" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-file-zipper"></i> Download all (.zip)</button>
         </div>
         <div id="addons-skills-msg" class="hint" style="margin-top:6px"></div>
@@ -1854,22 +1881,18 @@ technical | bugs, errors, login problems</textarea></label>
     </section>
 
     <section id="tab-addons-rag" class="tab">
-      <div class="card" id="memory-hub">
-        <h2 style="margin:0"><i class="fa-solid fa-brain"></i> Memory</h2>
-        <div class="hint" style="margin-top:6px">Vector RAG backends, a memory graph, and a vector visualizer.</div>
-        <div id="memory-options" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:10px; margin-top:12px">
-          <div class="card" data-memory-open="rag" style="margin:0; padding:14px; border:1px solid var(--border-soft); cursor:pointer">
-            <div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-database" style="color:var(--accent)"></i><b>RAG</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>
-            <div class="hint" style="margin-top:6px">Vector store backends (Qdrant) and collections.</div>
+      <div class="card" id="memory-hub" style="padding:18px">
+        <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap">
+          <div style="width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center; font-size:21px; background:var(--accent-dim); color:var(--accent); flex:0 0 auto"><i class="fa-solid fa-brain"></i></div>
+          <div style="flex:1; min-width:200px">
+            <h2 style="margin:0; font-size:1.3em">Memory</h2>
+            <div class="hint" style="margin-top:2px">Vector RAG, graph, and 3D memory visualizer.</div>
           </div>
-          <div class="card" data-memory-open="graph" style="margin:0; padding:14px; border:1px solid var(--border-soft); cursor:pointer">
-            <div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-diagram-project" style="color:var(--accent)"></i><b>Graph</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>
-            <div class="hint" style="margin-top:6px">Overview graph of providers and collections.</div>
-          </div>
-          <div class="card" data-memory-open="viz" style="margin:0; padding:14px; border:1px solid var(--border-soft); cursor:pointer">
-            <div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-circle-nodes" style="color:var(--accent)"></i><b>Memory Visualize</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>
-            <div class="hint" style="margin-top:6px">Force graph of a collection's vectors (kNN links).</div>
-          </div>
+          <button class="small" id="memory-hub-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        </div>
+        <div id="memory-hub-stats" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; margin-top:16px"></div>
+        <div id="memory-options" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:14px; margin-top:14px">
+          <span class="hint">loading…</span>
         </div>
       </div>
 
@@ -1896,6 +1919,8 @@ technical | bugs, errors, login problems</textarea></label>
           <button class="small" id="qdrant-restart"><i class="fa-solid fa-rotate"></i> Restart</button>
           <button class="small" id="qdrant-logs-btn"><i class="fa-solid fa-file-lines"></i> Logs</button>
           <a class="small" id="qdrant-dashboard" target="_blank" rel="noopener"><i class="fa-solid fa-up-right-from-square"></i> Dashboard</a>
+          <button class="small" id="qdrant-clients-btn"><i class="fa-solid fa-code"></i> Client config</button>
+          <button class="small danger" id="qdrant-uninstall"><i class="fa-solid fa-trash"></i> Uninstall</button>
         </div>
         <pre id="qdrant-logs" class="hint" style="display:none; max-height:220px; overflow:auto; margin-top:8px"></pre>
       </div>
@@ -1953,7 +1978,7 @@ technical | bugs, errors, login problems</textarea></label>
             <span id="memory-graph-status" class="serving-ind">…</span>
             <button class="small" id="memory-graph-refresh" style="margin-left:auto"><i class="fa-solid fa-rotate"></i> Refresh</button>
           </div>
-          <div class="hint" style="margin-top:6px">Choose a graph provider. None are installed yet — this is where graph backends will be listed and selectable.</div>
+          <div class="hint" style="margin-top:6px">Choose a graph provider to install or configure. Open it to manage status, settings, and its client config.</div>
           <div id="memory-graph-providers" style="margin-top:10px">…</div>
         </div>
       </div>
@@ -1973,10 +1998,12 @@ technical | bugs, errors, login problems</textarea></label>
               <div class="hint" id="memory-viz-meta" style="margin-top:6px">Select one or more collection layers, then Visualize.</div>
             </div>
             <aside id="memory-viz-sidebar" style="width:280px; flex:0 0 280px; border-left:1px solid var(--border-soft); padding-left:12px; max-height:72vh; overflow:auto">
-              <div class="chip-group" id="chips-viz-mode" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
-                <span class="addons-filter-label" style="align-self:center">View</span>
-                <button type="button" class="hw-chip active" data-viz-mode="points"><i class="fa-solid fa-circle-nodes"></i> Points</button>
-                <button type="button" class="hw-chip" data-viz-mode="brain"><i class="fa-solid fa-brain"></i> Brain</button>
+              <div style="margin-bottom:10px">
+                <div class="addons-filter-label" style="margin-bottom:6px">View</div>
+                <div class="viz-mode-seg" id="chips-viz-mode">
+                  <button type="button" class="hw-chip active" data-viz-mode="points"><i class="fa-solid fa-share-nodes"></i> Points</button>
+                  <button type="button" class="hw-chip" data-viz-mode="brain"><i class="fa-solid fa-brain"></i> Brain</button>
+                </div>
               </div>
               <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px">
                 <b>Layers</b>

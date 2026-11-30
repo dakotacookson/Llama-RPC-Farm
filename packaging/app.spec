@@ -22,6 +22,14 @@ for pkg in ("uvicorn", "fastapi", "starlette", "anyio", "pydantic"):
 # embedded :8090 gateway lives in src/swap_gateway.py; import it eagerly
 # so PyInstaller's analysis can never miss the dynamic import chain.
 hiddenimports.append("swap_gateway")
+# Farm Addons: memory providers are imported dynamically (importlib) and the
+# watchers run from package startup; collect the whole package + routes.
+for _pkg in ("farm_addons", "routes"):
+    try:
+        hiddenimports += collect_submodules(_pkg)
+    except Exception:
+        pass
+hiddenimports.append("numpy")
 # hf_xet is a native Rust extension imported dynamically by
 # huggingface_hub for Xet-backed repos (required for huge GGUF downloads).
 try:

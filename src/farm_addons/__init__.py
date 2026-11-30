@@ -9,6 +9,11 @@ async def startup():
     from . import asgi, manager
     await manager.manager.startup()
     await asgi.start()
+    try:
+        from . import obsidian_watch
+        obsidian_watch.start()
+    except Exception:
+        pass
 
 
 async def shutdown():

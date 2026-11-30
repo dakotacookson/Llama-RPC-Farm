@@ -11,6 +11,17 @@ _LOCK = threading.Lock()
 _EVENTS = []          # (ts, collection, ids tuple, op)
 _MAX = 2000
 _WINDOW = 30.0        # seconds activity stays "hot"
+_DATA_REV = 0
+
+
+def bump_data():
+    global _DATA_REV
+    with _LOCK:
+        _DATA_REV += 1
+
+
+def data_rev():
+    return _DATA_REV
 
 
 def record(collection: str, ids, op: str = ""):
@@ -25,7 +36,7 @@ def record(collection: str, ids, op: str = ""):
             del _EVENTS[:len(_EVENTS) - _MAX]
 
 
-def recent(window: float = _WINDOW, allow=None):
+def recent(window: float = _WINDOW, allow=None, allow_obsidian=None):
     now = time.time()
     ids, colls, max_ts = set(), set(), 0.0
     with _LOCK:
@@ -33,12 +44,16 @@ def recent(window: float = _WINDOW, allow=None):
     for _ts, coll, ev_ids, _op in evs:
         if _ts > max_ts:
             max_ts = _ts
-        if allow is not None and coll and coll not in allow:
-            continue
+        if coll.startswith("obsidian:"):
+            if allow_obsidian is not None and not allow_obsidian:
+                continue
+        else:
+            if allow is not None and coll and coll not in allow:
+                continue
         if coll and not ev_ids:
             colls.add(coll)
         for i in ev_ids:
             ids.add(str(i))
     return {"now": int(now * 1000), "last": int(max_ts * 1000),
             "window": window, "ids": list(ids),
-            "collections": list(colls)}
+            "collections": list(colls), "data_rev": _DATA_REV}

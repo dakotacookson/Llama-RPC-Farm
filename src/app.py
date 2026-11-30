@@ -69,6 +69,7 @@ from routes.addons_mcp import router as addons_mcp_router
 from routes.addons_status import router as addons_status_router
 from routes.addons_skills import router as addons_skills_router
 from routes.addons_qdrant import router as addons_qdrant_router
+from routes.addons_graph import router as addons_graph_router
 from routes.skills_host import router as skills_host_router
 
 for _router in (flow_router, hf_router, hardware_router, files_router,
@@ -80,7 +81,7 @@ for _router in (flow_router, hf_router, hardware_router, files_router,
                 model_sync_router, setup_router, onboarding_router,
                 rpc_security_router, addons_mcp_router,
                 addons_status_router, addons_skills_router,
-                addons_qdrant_router, skills_host_router):
+                addons_qdrant_router, addons_graph_router, skills_host_router):
     app.include_router(_router)
 
 
