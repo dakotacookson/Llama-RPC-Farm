@@ -14721,8 +14721,10 @@ function renderBrain3D(canvasId, points, opts) {
     P[i * 3] = px;
     P[i * 3 + 1] = py;
     P[i * 3 + 2] = pz;
-    col[i] = points[i].color || th.accent;
+    col[i] = th.accent;
     lab[i] = points[i].label || "";
+    idA[i] = String(points[i].id != null ? points[i].id : i);
+    collA[i] = points[i].coll || "";
   }
   const groups = new Map();
   for (let i = 0; i < N; i++) {
