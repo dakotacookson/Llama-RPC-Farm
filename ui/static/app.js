@@ -13268,6 +13268,7 @@ let _skillsPageSize = 20;
 let _skillsLoaded = false;
 let _skillsBusy = false;
 let _skillsLiveSearches = new Set();
+let _skillsLiveBusy = new Set();
 
 function _skillKey(it) {
   return it.slug || ((it.name || "") + "@" + (it.category || ""));
@@ -13329,7 +13330,20 @@ function renderSkillsPage() {
       </div>
       <div class="hint" style="margin-top:4px">${escHtml(it.description || "")}</div>
     </div>`;
-  }).join("") || '<span class="hint">no matching skills</span>';
+  }).join("");
+  if (!slice.length) {
+    const qnow = ($("#addons-skills-reg-q")?.value || "").trim();
+    const ql = qnow.toLowerCase();
+    if (qnow && _skillsLiveBusy.has(ql)) {
+      host.innerHTML = '<span class="hint">searching the live registry…</span>';
+    } else if (qnow && _skillsLiveSearches.has(ql)) {
+      host.innerHTML = `<span class="hint">no matching skills for “${escHtml(qnow)}”</span>`;
+    } else if (qnow) {
+      host.innerHTML = '<span class="hint">searching the live registry…</span>';
+    } else {
+      host.innerHTML = '<span class="hint">no matching skills</span>';
+    }
+  }
   host.querySelectorAll("[data-skill-reg-install]").forEach(b => {
     b.onclick = () => {
       const it = _skillsCatalog[Number(b.dataset.skillRegInstall)];
@@ -13337,9 +13351,15 @@ function renderSkillsPage() {
     };
   });
   if (count) {
-    count.textContent = total
-      ? `${start + 1}–${start + slice.length} of ${total} skills · ${_skillsCatalog.length} cached`
-      : `0 of ${_skillsCatalog.length} cached`;
+    if (total) {
+      count.textContent = `${start + 1}–${start + slice.length} of ${total} skills · ${_skillsCatalog.length} cached`;
+    } else {
+      const q = ($("#addons-skills-reg-q")?.value || "").trim();
+      const ql = q.toLowerCase();
+      count.textContent = q
+        ? `No cached matches for “${q}” · ${_skillsLiveBusy.has(ql) ? "searching live registry…" : (_skillsLiveSearches.has(ql) ? "live registry checked" : "searching live registry…")}`
+        : `0 of ${_skillsCatalog.length} cached`;
+    }
   }
   renderSkillsPager(pages);
 }
@@ -13387,19 +13407,39 @@ function populateSkillsCategories() {
 async function addonsSkillsLiveSearch(q) {
   if (!q || q.length < 3 || _skillsLiveSearches.has(q)) return;
   _skillsLiveSearches.add(q);
+  _skillsLiveBusy.add(q);
+  const count = $("#addons-skills-reg-count");
+  if (count) count.textContent = `searching live registry for “${q}”…`;
   try {
     const r = await api("GET", "/api/addons/skills/registry?q=" + encodeURIComponent(q));
+    const results = r.results || [];
     const seen = new Set(_skillsCatalog.map(_skillKey));
     let added = 0;
-    for (const it of (r.results || [])) {
+    for (const it of results) {
       const k = _skillKey(it);
       if (!seen.has(k)) { seen.add(k); _skillsCatalog.push(it); added++; }
     }
-    if (added) {
+    if (!results.length) {
+      // allow a retry later (e.g. after a rate limit)
+      _skillsLiveSearches.delete(q);
       const cur = ($("#addons-skills-reg-q")?.value || "").trim().toLowerCase();
-      if (cur === q) { populateSkillsCategories(); applySkillsFilters(true); }
+      if (cur === q && count) count.textContent = `No live matches for “${q}” (registry may be rate-limited) — try again.`;
+      return;
     }
-  } catch (_) { /* live search is best-effort */ }
+    const cur = ($("#addons-skills-reg-q")?.value || "").trim().toLowerCase();
+    if (cur === q) {
+      populateSkillsCategories();
+      applySkillsFilters(true);
+    }
+  } catch (e) {
+    _skillsLiveSearches.delete(q);  // retry on the next keystroke
+    const cur = ($("#addons-skills-reg-q")?.value || "").trim().toLowerCase();
+    if (cur === q && count) count.textContent = `live registry search failed: ${e.message}`;
+  } finally {
+    _skillsLiveBusy.delete(q);
+    const cur = ($("#addons-skills-reg-q")?.value || "").trim().toLowerCase();
+    if (cur === q) applySkillsFilters(false);
+  }
 }
 
 async function loadSkillsCatalog(force = false) {
@@ -13408,6 +13448,7 @@ async function loadSkillsCatalog(force = false) {
   _skillsLoaded = false;
   _skillsCatalog = [];
   _skillsLiveSearches.clear();
+  _skillsLiveBusy.clear();
   const host = $("#addons-skills-reg-results");
   const count = $("#addons-skills-reg-count");
   if (host) host.innerHTML = '<span class="hint">loading the full skills catalog…</span>';
