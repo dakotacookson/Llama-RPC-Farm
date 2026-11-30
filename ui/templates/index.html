@@ -79,6 +79,14 @@
       </div>
       <div class="nav-sec collapsible" data-nav-open="1">
         <button type="button" class="nav-collapse-btn" aria-expanded="true">
+          <span class="nav-label"><i class="fa-solid fa-puzzle-piece nav-sec-icon"></i> Farm Addons</span>
+          <i class="fa-solid fa-chevron-up nav-chev"></i>
+        </button>
+        <div class="nav-sec-body">
+        <button data-tab="addons-mcp" title="Host MCP servers for the LAN"><i class="fa-solid fa-plug"></i><span>MCP</span></button></div>
+      </div>
+      <div class="nav-sec collapsible" data-nav-open="1">
+        <button type="button" class="nav-collapse-btn" aria-expanded="true">
           <span class="nav-label"><i class="fa-solid fa-gear nav-sec-icon"></i> System</span>
           <i class="fa-solid fa-chevron-up nav-chev"></i>
         </button>
@@ -1399,6 +1407,16 @@ technical | bugs, errors, login problems</textarea></label>
             <p class="hint" style="margin:0 0 6px">Click cards to toggle. A model card grants the base model only; variant cards grant that exact variant — each is its own grant.</p>
             <div class="launch-grid" id="acc-model-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
           </div>
+          <div class="card" style="padding:10px; margin-top:6px">
+            <h3 style="font-size:0.95em; margin:0 0 6px">MCP servers this key may use</h3>
+            <p class="hint" style="margin:0 0 6px">Which MCP servers this key can call over <code>/mcp</code>. “All servers” ignores the list below.</p>
+            <div class="chip-group" id="chips-mcp-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
+              <button type="button" class="hw-chip active" data-value="all" title="Every enabled MCP server"><i class="fa-solid fa-lock-open"></i> All servers</button>
+              <button type="button" class="hw-chip" data-value="selected" title="Only the servers selected below"><i class="fa-solid fa-lock"></i> Selected only</button>
+            </div>
+            <input type="hidden" id="acc-mcp-restrict" value="false">
+            <div class="launch-grid" id="acc-mcp-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
+          </div>
           <div class="actions">
             <button class="small" id="acc-key-generate">Generate key</button>
           </div>
@@ -1543,6 +1561,162 @@ technical | bugs, errors, login problems</textarea></label>
     </div>
   </div>
 
+    <section id="tab-addons-mcp" class="tab">
+      <div class="row" style="align-items:center; justify-content:space-between; margin-bottom:8px">
+        <h2 style="margin:0"><i class="fa-solid fa-plug"></i> Farm Addons · MCP</h2>
+        <span id="addons-status" class="serving-ind">…</span>
+      </div>
+      <p class="hint">Host MCP servers on this farm box and expose them to the LAN behind one authenticated endpoint. Clients connect to the URL below with a farm access key; tools appear as <code>server__tool</code>. Per-key access is managed on the Access tab.</p>
+
+      <div class="card">
+        <div class="row" style="align-items:center; gap:10px; flex-wrap:wrap">
+          <label class="wide" style="flex:1; min-width:280px">Endpoint <input id="addons-endpoint-input" readonly style="width:100%"></label>
+          <button class="small" id="addons-copy-endpoint"><i class="fa-solid fa-copy"></i> Copy</button>
+          <button class="small" id="addons-skillmd-btn"><i class="fa-solid fa-file-lines"></i> SKILL.md</button>
+          <button class="small" id="addons-clients-btn"><i class="fa-solid fa-code"></i> Client config</button>
+        </div>
+        <div id="addons-runtimes" class="hint" style="margin-top:6px"></div>
+        <div id="addons-updates" class="hint" style="margin-top:6px"></div>
+      </div>
+
+      <div id="addons-runtime-banner" class="addons-banner warn" style="display:none"></div>
+
+      <div class="card">
+        <div class="row" style="align-items:center; justify-content:space-between">
+          <h3 style="margin:0">Install from the MCP registry</h3>
+          <button class="small" id="addons-custom-new"><i class="fa-solid fa-plus"></i> Custom server</button>
+        </div>
+        <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
+          <input id="addons-reg-q" placeholder="Search all MCP servers by name or description" style="flex:1; min-width:240px">
+          <button class="small" id="addons-reg-refresh" title="Re-fetch the catalog from the registry"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        </div>
+        <div class="addons-filter-bar">
+          <div class="addons-filter-chips" data-reg-group="runtime">
+            <span class="addons-filter-label">Runtime</span>
+            <button type="button" class="hw-chip active" data-reg-value="">any</button>
+            <button type="button" class="hw-chip" data-reg-value="npx">npm</button>
+            <button type="button" class="hw-chip" data-reg-value="uvx">python</button>
+            <button type="button" class="hw-chip" data-reg-value="docker">docker</button>
+            <button type="button" class="hw-chip" data-reg-value="remote">remote</button>
+          </div>
+          <div class="addons-filter-chips" data-reg-group="transport">
+            <span class="addons-filter-label">Transport</span>
+            <button type="button" class="hw-chip active" data-reg-value="">any</button>
+            <button type="button" class="hw-chip" data-reg-value="stdio">stdio</button>
+            <button type="button" class="hw-chip" data-reg-value="http">http</button>
+            <button type="button" class="hw-chip" data-reg-value="sse">sse</button>
+          </div>
+          <div class="addons-filter-chips" data-reg-group="status">
+            <span class="addons-filter-label">Status</span>
+            <button type="button" class="hw-chip active" data-reg-value="">any</button>
+            <button type="button" class="hw-chip" data-reg-value="active">active</button>
+            <button type="button" class="hw-chip" data-reg-value="deprecated">deprecated</button>
+          </div>
+          <div class="addons-filter-chips" data-reg-group="sort">
+            <span class="addons-filter-label">Sort</span>
+            <button type="button" class="hw-chip active" data-reg-value="relevance">relevance</button>
+            <button type="button" class="hw-chip" data-reg-value="az">A–Z</button>
+            <button type="button" class="hw-chip" data-reg-value="new">newest</button>
+            <button type="button" class="hw-chip" data-reg-value="popular" title="Real popularity proxy: npm weekly + PyPI monthly downloads (remote-only servers have no package metric)">popular</button>
+            <button type="button" class="hw-chip" data-reg-value="recent" title="Recently updated/published in the registry">recent</button>
+          </div>
+          <button type="button" class="hw-chip addons-filter-toggle" id="addons-reg-chip-launchable">launchable only</button>
+        </div>
+        <div id="addons-reg-results" style="margin-top:8px"><span class="hint">loading catalog…</span></div>
+        <div id="addons-reg-footer" class="row" style="margin-top:8px; gap:10px; align-items:center; flex-wrap:wrap; display:none">
+          <span id="addons-reg-count" class="hint"></span>
+          <span style="flex:1"></span>
+          <label class="auto-refresh">Per page <select id="addons-reg-pagesize"><option value="20">20</option><option value="50">50</option><option value="100">100</option></select></label>
+          <div id="addons-reg-pager" class="row" style="gap:4px; flex-wrap:wrap; margin:0"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 8px">Installed servers</h3>
+        <div id="addons-servers"><span class="hint">loading…</span></div>
+      </div>
+
+      <div id="addons-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-modal-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header">
+            <h3 id="addons-modal-title"><i class="fa-solid fa-plug"></i> MCP server</h3>
+            <button class="small" id="addons-modal-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          <div class="modal-body">
+            <div class="row" style="gap:10px; flex-wrap:wrap">
+              <label>Display name <input id="addons-f-name" placeholder="GitHub"></label>
+              <label>Namespace <input id="addons-f-ns" placeholder="github"></label>
+              <label>Transport <select id="addons-f-transport"><option value="stdio">stdio</option><option value="http">streamable http</option><option value="sse">sse</option></select></label>
+              <label>Runtime <select id="addons-f-runtime"><option value="npx">npx</option><option value="uvx">uvx</option><option value="pipx">pipx</option><option value="docker">docker</option><option value="dnx">dnx</option><option value="remote">remote</option><option value="custom">custom command</option></select></label>
+            </div>
+            <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
+              <label class="hw-chip" title="Start this server on hub boot and allow it to be used"><input type="checkbox" id="addons-f-enabled" checked><span class="chip-name">Enabled</span></label>
+              <label class="hw-chip" title="Check the registry for newer versions and offer to update"><input type="checkbox" id="addons-f-autoupdate"><span class="chip-name">Auto-update</span></label>
+            </div>
+            <div class="hint" style="margin:8px 0 4px">Server spec (JSON). <code>env</code> values are written to the secrets vault and never echoed back.</div>
+            <div id="addons-code" style="height:360px; border:1px solid var(--border-soft); border-radius:6px"></div>
+
+            <div class="hint" style="margin:12px 0 4px; font-weight:600"><i class="fa-solid fa-key"></i> Environment variables</div>
+            <div id="addons-env-rows"></div>
+            <button type="button" class="small" id="addons-env-add">Add variable</button>
+
+            <div class="hint" style="margin:12px 0 4px; font-weight:600"><i class="fa-solid fa-cubes"></i> Services (Docker dependencies)</div>
+            <div class="hint" style="margin:0 0 6px">The hub installs/starts these and wires the env var into the server. Leave host port blank to auto-assign.</div>
+            <div id="addons-dep-rows"></div>
+            <button type="button" class="small" id="addons-dep-add">Add service</button>
+
+            <div id="addons-modal-note" class="hint" style="margin-top:6px"></div>
+          </div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-validate">Validate</button>
+            <button type="button" class="small" id="addons-save" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)">Save</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="addons-logs-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-logs-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:900px; width:min(96vw,900px)">
+          <div class="modal-header"><h3 id="addons-logs-title"><i class="fa-solid fa-terminal"></i> Logs</h3>
+            <button class="small" id="addons-logs-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body"><pre class="log-box" id="addons-logs-out" style="max-height:60vh; overflow:auto"></pre></div>
+        </div>
+      </div>
+
+      <div id="addons-skillmd-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-skillmd-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header"><h3 id="addons-skillmd-title"><i class="fa-solid fa-file-lines"></i> Generated SKILL.md</h3>
+            <button class="small" id="addons-skillmd-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body">
+            <p class="hint" style="margin:0 0 8px">Generated from live state for your current key. Point other AIs at the endpoint described here.</p>
+            <pre class="log-box" id="addons-skillmd-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre>
+          </div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-skillmd-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+            <button type="button" class="small" id="addons-skillmd-download" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-download"></i> Download</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="addons-clients-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-clients-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header"><h3 id="addons-clients-title"><i class="fa-solid fa-code"></i> Client configuration</h3>
+            <button class="small" id="addons-clients-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body">
+            <p class="hint" style="margin:0 0 8px">Paste into your MCP client and replace <code>&lt;your-farm-key&gt;</code> with a farm access key.</p>
+            <pre class="log-box" id="addons-clients-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre>
+          </div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-clients-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+            <button type="button" class="small" id="addons-clients-download" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-download"></i> Download</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
   </main>
 
   <!-- File explorer modal (used for model_dir + llama_bin, local or per-machine remote) -->
@@ -1675,6 +1849,11 @@ technical | bugs, errors, login problems</textarea></label>
     </div>
   </div>
   <!-- HF GGUF Browser modal (amazing search) -->
+  <script src="/static/vendor/ace/ace.min.js?v={{ asset_v }}"></script>
+  <script src="/static/vendor/ace/ext-searchbox.min.js?v={{ asset_v }}"></script>
+  <script src="/static/vendor/ace/mode-json.min.js?v={{ asset_v }}"></script>
+  <script src="/static/vendor/ace/mode-yaml.min.js?v={{ asset_v }}"></script>
+  <script src="/static/vendor/ace/theme-monokai.min.js?v={{ asset_v }}"></script>
   <script src="/static/app.js?v={{ asset_v }}"></script>
   <script>
   (() => {

@@ -12,3 +12,5 @@ python-dotenv>=1.0.0
 ruamel.yaml>=0.18.0
 pytest>=8.0.0
 pyfakefs>=5.3
+
+mcp==1.30.0

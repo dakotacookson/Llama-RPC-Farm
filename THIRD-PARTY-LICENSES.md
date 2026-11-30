@@ -1,10 +1,11 @@
 # Third-Party Licenses — Llama RPC Farm
 
-Llama RPC Farm itself is your own original code (no third-party code is
-copied into this repo). It **uses** the following third-party projects at
-runtime via standard package installs / downloads / CDN links. All of them
-permit commercial use, including in a paid closed-source wrapper product,
-provided you keep the notices below.
+Llama RPC Farm itself is your own original code. With one exception — the
+Ace code editor vendored under `ui/static/vendor/ace/` for the Farm Addons
+MCP config editor (BSD-3-Clause, notice below) — it **uses** the following
+third-party projects at runtime via standard package installs / downloads /
+CDN links. All of them permit commercial use, including in a paid
+closed-source wrapper product, provided you keep the notices below.
 
 ## Runtime components (downloaded, not vendored)
 
@@ -16,10 +17,17 @@ provided you keep the notices below.
 | openai (`openai` PyPI package) | Apache License 2.0 — Copyright 2024 OpenAI | https://github.com/openai/openai-python/blob/main/LICENSE | Normal pip dependency. Only speaks to OpenAI-compatible local endpoints. |
 | huggingface_hub (`huggingface_hub` PyPI package) | Apache License 2.0 | https://github.com/huggingface/huggingface_hub | Normal pip dependency for downloads/metadata. |
 | fastapi, pydantic, pyyaml | MIT | https://github.com/tiangolo/fastapi, https://github.com/pydantic/pydantic, https://github.com/yaml/pyyaml | Normal pip dependencies. |
+| MCP Python SDK (`mcp` PyPI package) | MIT License — Copyright (c) 2024 Anthropic, PBC | https://github.com/modelcontextprotocol/python-sdk | Normal pip dependency; powers Farm Addons MCP hosting + client. |
 | uvicorn, jinja2, httpx, websockets, starlette | BSD-3-Clause (jinja2: BSD-3-Clause; others BSD/MIT-family) | respective PyPI/GitHub pages | Normal pip dependencies. |
 | uv installer (astral-sh/uv, fetched by `install.sh` if needed) | MIT / Apache-2.0 | https://github.com/astral-sh/uv | Downloaded at install time only. |
 | Google Fonts: Inter + JetBrains Mono (loaded via fonts.googleapis.com in `ui/templates/index.html`) | SIL Open Font License 1.1 | https://fonts.google.com | Remote stylesheet link only. Commercial use allowed. |
 | Font Awesome Free 6.5.2 (loaded via cdnjs in `ui/templates/index.html`) | Icons: CC BY 4.0 · Fonts: SIL OFL 1.1 · Code: MIT — Copyright FortAwesome | https://fontawesome.com/license/free | Remote CSS link only. Commercial use allowed **with attribution** (see below). |
+
+## Vendored code (copied into this repo)
+
+| Component | License | Source | What we do |
+|-----------|---------|--------|------------|
+| Ace editor 1.36.5 (`ace.min.js`, modes, theme, searchbox, worker-json) | BSD-3-Clause — Copyright (c) 2010, Ajax.org B.V. | https://github.com/ajaxorg/ace | Vendored under `ui/static/vendor/ace/` so the Farm Addons MCP config editor works offline on a LAN. Copyright + permission notice preserved. |
 
 ## No copyleft runtime dependency
 

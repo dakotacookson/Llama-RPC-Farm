@@ -86,6 +86,11 @@ TRUSTED_IPS = _TRUSTED_ANCHORS  # legacy name kept for callers only
 _view_allow: contextvars.ContextVar = contextvars.ContextVar(
     "access_view_allow", default=None)
 
+# per-request Farm Addons MCP server allowlist: None = all, set = only those
+# server ids/namespaces. Set from the key record ("mcp_servers").
+_mcp_allow: contextvars.ContextVar = contextvars.ContextVar(
+    "access_mcp_allow", default=None)
+
 _restricted: contextvars.ContextVar = contextvars.ContextVar(
     "access_restricted", default=False)
 
@@ -152,8 +157,16 @@ def access_keys():
         if isinstance(models, str):
             models = [models]
         models = {str(m).strip() for m in models if str(m).strip()}
+        mcp_servers = ent.get("mcp_servers")
+        if mcp_servers is None:
+            mcp_set = None  # legacy: unrestricted
+        else:
+            if isinstance(mcp_servers, str):
+                mcp_servers = [mcp_servers]
+            mcp_set = {str(m).strip() for m in mcp_servers if str(m).strip()}
         out[tok] = {"name": str(ent.get("name") or tok),
                     "models": models,
+                    "mcp_servers": mcp_set,
                     "admin": bool(ent.get("admin", False)),
                     "limits": normalize_limits(ent.get("limits")),
                     "unrestricted": bool(ent.get(
@@ -249,6 +262,7 @@ def key_record(token: str):
     if not isinstance(ent, dict):
         return None
     out = access_keys().get(tok) or {"name": tok, "models": set(),
+                                     "mcp_servers": None,
                                      "admin": False}
     # the chip writes `admin_unrestricted` (legacy name for the same
     # switch); expose BOTH spellings so every consumer sees one truth
@@ -394,6 +408,22 @@ def view_allow():
     return _view_allow.get()
 
 
+def set_mcp_allow(servers):
+    """Middleware hook: MCP server allowlist for THIS request.
+
+    None = unrestricted (legacy/console); a set restricts to those server
+    ids/namespaces; an empty set means none.
+    """
+    if servers is None:
+        return _mcp_allow.set(None)
+    return _mcp_allow.set(set(servers))
+
+
+def mcp_allow():
+    """MCP server allowlist for the current request, or None = all."""
+    return _mcp_allow.get()
+
+
 def set_restricted(value=True):
     return _restricted.set(bool(value))
 
@@ -509,6 +539,7 @@ def restrict_scope_from_key(scope, token: str) -> bool:
     if scope.get("type") not in ("http", "websocket"):
         return False
     keys = access_keys()
+    set_mcp_allow(None)
     # NOTE: do NOT clear the session-user contextvar here — the cookie
     # extraction (request_token_from_scope → _session_token) may have
     # just set it for THIS request; only identity-decision paths clear it
@@ -557,6 +588,7 @@ def restrict_scope_from_key(scope, token: str) -> bool:
     _raw_key_record.set(rec)
     set_key_name(rec["name"])
     set_key_admin(rec["admin"])
+    set_mcp_allow(rec.get("mcp_servers"))
     # strict-vs-unrestricted chip: sync the contextvar so
     # admin_sees_everything() reflects THE KEY's choice (the default is
     # unrestricted for legacy keys with no chip written; zazi-style

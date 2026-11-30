@@ -46,6 +46,8 @@ async def list_views(r: Request):
     return {"keys": [
         {"name": e["name"], "token_masked": _mask_token(tok),
          "admin": e["admin"], "models": sorted(e["models"]),
+         "mcp_servers": (sorted(e["mcp_servers"])
+                         if e.get("mcp_servers") is not None else None),
          "limits": e.get("limits") or {},
          "unrestricted": e.get("unrestricted", True)}
         for tok, e in keys.items()]}
@@ -112,6 +114,7 @@ async def key_reveal(r: Request):
 class KeyIn(pydantic.BaseModel):
     name: str = ""
     models: list[str] = []
+    mcp_servers: list[str] | None = None  # None = legacy (all servers)
     admin: bool = False
     unrestricted: bool | None = None  # None = legacy default (true)
     limits: dict | None = None        # {day,week,month} requests; 0 = unlimited
@@ -134,6 +137,8 @@ async def key_generate(k: KeyIn, r: Request):
            "admin_unrestricted": True if k.unrestricted is None
                                  else bool(k.unrestricted),
            "limits": access.normalize_limits(k.limits or {})}
+    if k.mcp_servers is not None:
+        ent["mcp_servers"] = [s.strip() for s in k.mcp_servers if s.strip()]
     keys[tok] = ent
     current[access.KEYS_SETTINGS_KEY] = keys
     _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
@@ -157,13 +162,19 @@ async def key_update(token_masked: str, k: KeyIn, r: Request):
             continue
         ent = keys[tok] if isinstance(keys[tok], dict) else {}
         models = [m.strip() for m in k.models if m.strip()]
-        keys[tok] = {"name": (k.name or ent.get("name") or "key").strip()
-                     or "key", "models": models, "admin": bool(k.admin),
-                     "admin_unrestricted": ent.get("admin_unrestricted", True)
-                     if k.unrestricted is None else bool(k.unrestricted),
-                     "limits": (ent.get("limits") or {})
-                     if k.limits is None
-                     else access.normalize_limits(k.limits)}
+        new_ent = {"name": (k.name or ent.get("name") or "key").strip()
+                   or "key", "models": models, "admin": bool(k.admin),
+                   "admin_unrestricted": ent.get("admin_unrestricted", True)
+                   if k.unrestricted is None else bool(k.unrestricted),
+                   "limits": (ent.get("limits") or {})
+                   if k.limits is None
+                   else access.normalize_limits(k.limits)}
+        if k.mcp_servers is None:
+            if "mcp_servers" in ent:
+                new_ent["mcp_servers"] = ent.get("mcp_servers")
+        else:
+            new_ent["mcp_servers"] = [s.strip() for s in k.mcp_servers if s.strip()]
+        keys[tok] = new_ent
         current[access.KEYS_SETTINGS_KEY] = keys
         _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
         _access_save_autopush()

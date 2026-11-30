@@ -65,6 +65,8 @@ from routes.readiness import router as readiness_router
 from swap_client import _swap_api_get
 from routes.swap import router as swap_router
 from routes.ui_state import router as ui_state_router
+from routes.addons_mcp import router as addons_mcp_router
+from routes.addons_status import router as addons_status_router
 
 for _router in (flow_router, hf_router, hardware_router, files_router,
                 readiness_router, swap_router, ui_state_router,
@@ -73,7 +75,8 @@ for _router in (flow_router, hf_router, hardware_router, files_router,
                 tools_install_router, auth_router, machines_router,
                 models_router, settings_router, launch_router,
                 model_sync_router, setup_router, onboarding_router,
-                rpc_security_router):
+                rpc_security_router, addons_mcp_router,
+                addons_status_router):
     app.include_router(_router)
 
 
@@ -481,6 +484,33 @@ class NoCacheStaticFiles(StaticFiles):
 
 app.mount("/static", NoCacheStaticFiles(directory=os.path.join(ASSET_DIR, "ui", "static")), name="static")
 
+# Farm Addons: one aggregated MCP endpoint (farm access-key auth via
+# IpGateMiddleware). Added as exact ASGI routes (not Mount) so clients can
+# use /mcp without a trailing-slash 307 redirect.
+from farm_addons.asgi import mcp_asgi as _farm_addons_mcp_asgi  # noqa: E402
+from starlette.routing import Route as _StarletteRoute  # noqa: E402
+for _mpath in ("/mcp", "/mcp/"):
+    app.router.routes.append(
+        _StarletteRoute(_mpath, endpoint=_farm_addons_mcp_asgi))
+
+
+@app.on_event("startup")
+async def _start_farm_addons():
+    try:
+        import farm_addons
+        await farm_addons.startup()
+    except Exception as e:
+        print(f"[farm-addons] startup failed: {e}")
+
+
+@app.on_event("shutdown")
+async def _stop_farm_addons():
+    try:
+        import farm_addons
+        await farm_addons.shutdown()
+    except Exception as e:
+        print(f"[farm-addons] shutdown failed: {e}")
+
 
 # ---------------- client-IP view gate ----------------
 # access.py decision, wired here: the app stays fully usable from every
@@ -526,6 +556,7 @@ class IpGateMiddleware:
             # the gate clean even when callers drive scopes manually
             # (tests, in-process probes).
             access.set_view_allow(None)
+            access.set_mcp_allow(None)
             access.set_restricted(False)
 
 app.add_middleware(IpGateMiddleware)

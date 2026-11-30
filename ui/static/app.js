@@ -377,6 +377,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "dljobs") loadDownloads();
     if (btn.dataset.tab === "chat") loadChat();
     if (btn.dataset.tab === "connect") loadConnect();
+    if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "settings") { loadSettings(); renderThemeGrid(); loadRpcSecurityStatus(); }
     if (btn.dataset.tab === "launch") loadLaunch();
     if (btn.dataset.tab === "servegroups") { loadServeGroups(); renderServeGroupMembers([]); }
@@ -808,12 +809,16 @@ async function loadAccess() {
   if (btn) btn.hidden = !(w && (w.trusted || w.admin));
   const kr = await api("GET", "/api/views").catch(() => ({ keys: [] }));
   accessAllModels = await api("GET", "/api/models?full=1").catch(() => []);
+  accessMcpServers = (await api("GET", "/api/addons/mcp/servers")
+    .catch(() => ({ servers: [] }))).servers || [];
   await renderAccessKeys(kr.keys || []);
   loadMyKey();
   accessLoaded = true;
 }
 
 let accessAllModels = [];
+let accessMcpServers = [];
+let accessMcpSel = new Set();
 
 async function renderAccessKeys(keys) {
   const host = $("#acc-views");
@@ -830,7 +835,7 @@ async function renderAccessKeys(keys) {
     <div class="server-chip" style="display:flex; gap:8px; align-items:center; margin-bottom:6px">
       <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}</span>
       <span class="chip-sub" title="${escHtml((k.models||[]).join(", "))}">${escHtml(k.token_masked)} · ${(k.models||[]).length ? (k.models).length + " model grants" : "unscoped"} · <b>${k.unrestricted === false ? "strict" : "unrestricted"}</b> · <span title="request limits">${escHtml(limText(k.limits))}</span></span>
-      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
+      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
       <button class="small danger" data-k-revoke="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}">Revoke</button>
     </div>`).join("")
     : '<span class="hint">no keys yet — generate one per person/service</span>';
@@ -840,6 +845,8 @@ async function renderAccessKeys(keys) {
         token_masked: btn.dataset.kId, name: btn.dataset.kName,
         admin: btn.dataset.kAdmin === "1",
         models: (btn.dataset.kModels || "").split(",").filter(Boolean),
+        mcp_servers: btn.dataset.kMcpRestrict === "1"
+          ? (btn.dataset.kMcp || "").split(",").filter(Boolean) : null,
         unrestricted: btn.dataset.kUnrestricted !== "0",
         limits: {
           day: Number(btn.dataset.kDay || 0) || 0,
@@ -888,6 +895,11 @@ function accessLoadIntoEditor(k) {
   }
   syncKeyEditorChips();
   renderAccessModelGrid(accessAllModels, k.models || []);
+  const mrestrict = $("#acc-mcp-restrict");
+  if (mrestrict) mrestrict.value = k.mcp_servers != null ? "true" : "false";
+  accessMcpSel = new Set(k.mcp_servers || []);
+  renderAccessMcpGrid(accessMcpServers, k.mcp_servers || []);
+  syncMcpAccessChips();
   $("#acc-key-generate").textContent = accessEditingMasked ? "Save changes" : "Generate key";
   $("#acc-key-generate").hidden = false;
   toast(accessEditingMasked ? `editing key ${k.name}` : "new key: pick models, then Generate", "ok");
@@ -909,6 +921,18 @@ function syncKeyEditorChips() {
   if (grantsCard) grantsCard.style.opacity = (unres && !admin) || (!unres) ? "" : "0.45";
 }
 
+function syncMcpAccessChips() {
+  const restricted = $("#acc-mcp-restrict")?.value === "true";
+  document.querySelectorAll("#chips-mcp-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-mcp-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
 function wireKeyEditorChips() {
   document.querySelectorAll("#chips-key-admin .hw-chip").forEach(b => {
     b.addEventListener("click", () => {
@@ -922,6 +946,13 @@ function wireKeyEditorChips() {
       const el = $("#acc-key-unrestricted");
       if (el) el.value = b.dataset.value === "unrestricted" ? "true" : "false";
       syncKeyEditorChips();
+    });
+  });
+  document.querySelectorAll("#chips-mcp-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-mcp-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncMcpAccessChips();
     });
   });
 }
@@ -982,12 +1013,13 @@ on("#acc-key-generate", "click", async () => {
     const n = Number($("#acc-limit-" + p)?.value || 0) || 0;
     if (n > 0) limits[p] = n;
   }
+  const mcp_servers = $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null;
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, models, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, admin, unrestricted, limits });
       // the ONE time the raw token is shown — modal with copy button
       $("#acc-new-token").textContent = r.token;
       $("#acc-token-modal").classList.remove("hidden");
@@ -12135,3 +12167,893 @@ document.getElementById("perf-machines")?.addEventListener("mouseout", (e) => {
   // left a plot area for something that is not a plot area: hide now
   if (e.target.classList?.contains("pf-hit") && !e.relatedTarget?.classList?.contains("pf-hit")) perfLeave();
 });
+
+/* ===================== Farm Addons · MCP ===================== */
+let _addonsAce = null;
+let _addonsEditingId = null;
+let _addonsServers = [];
+let _addonsRegResults = [];      // full fetched catalog (accumulated)
+let _addonsRegFiltered = [];     // after search + filters
+let _addonsRegPage = 1;
+let _addonsRegPageSize = 20;
+let _addonsRegBusy = false;
+let _addonsRegLoaded = false;
+let _addonsRegServerSearches = new Set();
+let _addonsRegPopularityLoaded = false;
+let _addonsRegPopularityBusy = false;
+
+function addonsAceInit() {
+  if (_addonsAce) return _addonsAce;
+  if (typeof ace === "undefined") return null;
+  try { ace.config.set("basePath", "/static/vendor/ace"); } catch (_) {}
+  const ed = ace.edit("addons-code");
+  ed.setTheme("ace/theme/monokai");
+  ed.session.setMode("ace/mode/json");
+  ed.setOptions({ fontSize: "13px", showPrintMargin: false, wrap: true,
+                  tabSize: 2, useSoftTabs: true });
+  _addonsAce = ed;
+  return ed;
+}
+
+function renderAddonsRuntimes(rt) {
+  const host = $("#addons-runtimes");
+  if (!host) return;
+  const parts = [];
+  for (const k of ["npx", "uvx", "pipx", "docker"]) {
+    const v = rt[k] || {};
+    const hint = (v.hint && v.hint.command) ? ` title="${escHtml(v.hint.command)}"` : "";
+    parts.push(`<span class="serving-ind ${v.present ? "" : "status-warn"}" style="margin-right:8px"${hint}>${k}: ${v.present ? "ready" : "missing"}${v.version ? " · " + escHtml(String(v.version).slice(0, 24)) : ""}</span>`);
+  }
+  host.innerHTML = "Runtimes — " + parts.join("");
+}
+
+function renderAddonsUpdates(pending) {
+  const host = $("#addons-updates");
+  if (!host) return;
+  if (!pending || !pending.length) { host.textContent = "Updates: up to date."; return; }
+  host.innerHTML = "Updates available: " + pending.map(u =>
+    `<span class="serving-ind">${escHtml(u.namespace || u.id)} ${escHtml(u.from_version || "?")} → ${escHtml(u.to_version || "?")}</span>`).join(" ");
+}
+
+function renderAddonsServers(servers, status) {
+  const host = $("#addons-servers");
+  if (!host) return;
+  const byId = {};
+  for (const st of (status || [])) byId[st.id] = st;
+  if (!servers.length) {
+    host.innerHTML = '<span class="hint">No servers yet — install one from the registry or add a custom server.</span>';
+    return;
+  }
+  host.innerHTML = servers.map(s => {
+    const st = byId[s.id] || {};
+    const running = st.status === "connected";
+    const state = st.status || "stopped";
+    const err = st.error || "";
+    const deps = Array.isArray(s.dependencies) ? s.dependencies : [];
+    const depState = s.dep_state || {};
+    const needsSetup = !!s.needs_setup || deps.length > 0;
+    const depBits = deps.map(d => {
+      const info = depState[d.id] || {};
+      return `<span class="serving-ind ${info.url ? "" : "status-warn"}" title="${escHtml(d.image || "")}">${escHtml(d.id)}: ${info.url ? escHtml(info.url) : "not provisioned"}</span>`;
+    }).join(" ");
+    return `
+    <div class="server-chip" style="display:block; margin-bottom:8px; padding:10px 12px">
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+        <b>${escHtml(s.display_name || s.namespace || s.id)}</b>
+        <span class="hint">${escHtml(s.namespace || "")} · ${escHtml(s.transport || "stdio")}${s.runtime ? " · " + escHtml(s.runtime) : ""}${s.version ? " · v" + escHtml(s.version) : ""}</span>
+        <span class="serving-ind ${running ? "" : "status-warn"}">${escHtml(state)}</span>
+        <span class="hint">${st.tools || 0} tools</span>
+        <span style="flex:1"></span>
+        ${needsSetup ? `<button class="small" data-addons-act="setup" data-id="${escHtml(s.id)}">Set up services</button>` : ""}
+        <button class="small" data-addons-act="start" data-id="${escHtml(s.id)}" ${running ? "disabled" : ""}>Start</button>
+        <button class="small" data-addons-act="stop" data-id="${escHtml(s.id)}" ${running ? "" : "disabled"}>Stop</button>
+        <button class="small" data-addons-act="restart" data-id="${escHtml(s.id)}">Restart</button>
+        <button class="small" data-addons-act="edit" data-id="${escHtml(s.id)}">Edit</button>
+        <button class="small" data-addons-act="tools" data-id="${escHtml(s.id)}">Tools</button>
+        <button class="small" data-addons-act="logs" data-id="${escHtml(s.id)}">Logs</button>
+        <button class="small danger" data-addons-act="delete" data-id="${escHtml(s.id)}">Delete</button>
+      </div>
+      ${depBits ? `<div class="hint" style="margin-top:6px">Services: ${depBits}</div>` : ""}
+      ${s.dep_error ? `<div class="status-bad" style="margin-top:6px; font-size:0.85em">${escHtml(s.dep_error)}</div>` : ""}
+      ${err ? `<div class="status-bad" style="margin-top:6px; font-size:0.85em">${escHtml(err)}</div>` : ""}
+    </div>`;
+  }).join("");
+  host.querySelectorAll("[data-addons-act]").forEach(btn => {
+    btn.onclick = () => addonsServerAction(btn.dataset.addonsAct, btn.dataset.id);
+  });
+}
+
+async function addonsServerAction(action, id) {
+  const s = _addonsServers.find(x => String(x.id) === String(id));
+  if (action === "edit") return openAddonsEditor(s);
+  if (action === "setup") {
+    toast("setting up services (Docker)… this can take a minute", "info", 15000);
+    try {
+      const r = await api("POST", `/api/addons/mcp/servers/${encodeURIComponent(id)}/setup`);
+      toast(r.ok ? "services ready" : (r.error || "setup failed"), r.ok ? "ok" : "bad");
+      loadAddonsMcp();
+    } catch (e) { toast(e.message, "bad"); }
+    return;
+  }
+  if (action === "delete") {
+    if (!confirm(`Delete MCP server '${s ? (s.display_name || s.namespace) : id}'? This stops it and removes its config.`)) return;
+    try { await api("DELETE", `/api/addons/mcp/servers/${encodeURIComponent(id)}`); toast("deleted", "ok"); loadAddonsMcp(); }
+    catch (e) { toast(e.message, "bad"); }
+    return;
+  }
+  if (action === "logs") {
+    try {
+      const r = await api("GET", `/api/addons/mcp/servers/${encodeURIComponent(id)}/logs?lines=400`);
+      $("#addons-logs-title").innerHTML = `<i class="fa-solid fa-terminal"></i> Logs · ${escHtml(s ? (s.display_name || s.namespace) : id)}`;
+      $("#addons-logs-out").textContent = (r.lines || []).join("\n") || "(no output yet)";
+      $("#addons-logs-modal").classList.remove("hidden");
+    } catch (e) { toast(e.message, "bad"); }
+    return;
+  }
+  if (action === "tools") {
+    try {
+      const r = await api("GET", `/api/addons/mcp/servers/${encodeURIComponent(id)}/tools`);
+      $("#addons-logs-title").innerHTML = `<i class="fa-solid fa-screwdriver-wrench"></i> Tools · ${escHtml(s ? (s.display_name || s.namespace) : id)}`;
+      $("#addons-logs-out").textContent = JSON.stringify(r.tools || [], null, 2);
+      $("#addons-logs-modal").classList.remove("hidden");
+    } catch (e) { toast(e.message, "bad"); }
+    return;
+  }
+  // start / stop / restart
+  try {
+    await api("POST", `/api/addons/mcp/servers/${encodeURIComponent(id)}/${action}`);
+    toast(`${action} ok`, "ok");
+    loadAddonsMcp();
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+/* ---- registry catalog: search + filters + numbered pagination ---- */
+function _addonsRegKey(it) { return `${it.name}@${it.version || ""}`; }
+
+const _addonsRegState = { runtime: "", transport: "", status: "", sort: "relevance", launchable: false };
+
+function _addonsRegFilters() {
+  return {
+    q: ($("#addons-reg-q")?.value || "").trim().toLowerCase(),
+    runtime: _addonsRegState.runtime,
+    transport: _addonsRegState.transport,
+    status: _addonsRegState.status,
+    launchable: _addonsRegState.launchable,
+  };
+}
+
+function setupAddonsFilters() {
+  document.querySelectorAll(".addons-filter-chips[data-reg-group]").forEach(group => {
+    const key = group.dataset.regGroup;
+    const buttons = [...group.querySelectorAll("button[data-reg-value]")];
+    buttons.forEach(btn => {
+      btn.addEventListener("click", () => {
+        _addonsRegState[key] = btn.dataset.regValue || "";
+        buttons.forEach(b => b.classList.toggle("active", b === btn));
+        applyAddonsRegistryFilters(true);
+      });
+    });
+  });
+  const toggle = document.getElementById("addons-reg-chip-launchable");
+  if (toggle) {
+    toggle.addEventListener("click", () => {
+      _addonsRegState.launchable = !_addonsRegState.launchable;
+      toggle.classList.toggle("active", _addonsRegState.launchable);
+      applyAddonsRegistryFilters(true);
+    });
+  }
+}
+
+function applyAddonsRegistryFilters(resetPage = true) {
+  const f = _addonsRegFilters();
+  _addonsRegFiltered = _addonsRegResults.filter(it => {
+    if (f.q) {
+      const hay = `${it.name || ""} ${it.description || ""}`.toLowerCase();
+      if (!hay.includes(f.q)) return false;
+    }
+    if (f.runtime && !(it.runtimes || []).includes(f.runtime)) return false;
+    if (f.transport && !(it.transports || []).includes(f.transport)) return false;
+    if (f.status && (it.status || "active") !== f.status) return false;
+    if (f.launchable && !it.has_launchable) return false;
+    return true;
+  });
+
+  const sort = _addonsRegState.sort || "relevance";
+  const byName = (a, b) => (a.name || "").localeCompare(b.name || "");
+  if (sort === "az") {
+    _addonsRegFiltered.sort(byName);
+  } else if (sort === "new") {
+    _addonsRegFiltered.sort((a, b) =>
+      (b.published_at || "").localeCompare(a.published_at || "") || byName(a, b));
+  } else if (sort === "recent") {
+    _addonsRegFiltered.sort((a, b) =>
+      (b.updated_at || "").localeCompare(a.updated_at || "") || byName(a, b));
+  } else if (sort === "popular") {
+    _addonsRegFiltered.sort((a, b) =>
+      (b.downloads ?? -1) - (a.downloads ?? -1) || byName(a, b));
+    if (!_addonsRegPopularityLoaded && !_addonsRegPopularityBusy) {
+      loadAddonsPopularity();
+    }
+  } else if (f.q) {
+    // relevance: exact/leaf name match, then name substring, then description
+    const score = (it) => {
+      const n = (it.name || "").toLowerCase();
+      const d = (it.description || "").toLowerCase();
+      const leaf = n.split("/").pop();
+      if (n === f.q || leaf === f.q) return 0;
+      if (n.includes(f.q)) return 1;
+      if (d.includes(f.q)) return 2;
+      return 3;
+    };
+    _addonsRegFiltered.sort((a, b) => score(a) - score(b) || byName(a, b));
+  }
+  // "relevance" with no query keeps the registry's catalog order.
+
+  if (resetPage) _addonsRegPage = 1;
+  renderAddonsRegistryPage();
+  // Always consult the live registry for real queries: the prefetched
+  // catalog is capped/alphabetical, so matches beyond it (e.g. many
+  // io.github.* servers) are only found server-side.
+  if (f.q.length >= 3) {
+    addonsRegistryServerSearchFallback(f.q);
+  }
+}
+
+function renderAddonsRegistryPage() {
+  const host = $("#addons-reg-results");
+  const footer = $("#addons-reg-footer");
+  const countEl = $("#addons-reg-count");
+  if (!host) return;
+  const q = ($("#addons-reg-q")?.value || "").trim();
+  const total = _addonsRegFiltered.length;
+  const size = _addonsRegPageSize;
+  const pages = Math.max(1, Math.ceil(total / size));
+  if (_addonsRegPage > pages) _addonsRegPage = pages;
+  if (_addonsRegPage < 1) _addonsRegPage = 1;
+  const start = (Math.min(_addonsRegPage, pages) - 1) * size;
+  const slice = _addonsRegFiltered.slice(start, start + size);
+
+  host.innerHTML = slice.map(it => {
+    const key = _addonsRegKey(it);
+    const opts = (it.options || []).map(o => {
+      if (o.supported === false) {
+        return `<span class="hint" title="${escHtml(o.reason || "unsupported")}">unsupported (${escHtml(o.runtime)})</span>`;
+      }
+      const miss = o.runtime_present === false
+        ? ` <span class="hint" title="${escHtml(o.reason || "")}">needs ${escHtml(o.runtime)}</span>` : "";
+      return `<button class="small" data-reg-add="${escHtml(key)}" data-reg-rt="${escHtml(o.runtime)}">Add (${escHtml(o.runtime)})</button>${miss}`;
+    }).join(" ");
+    const tags = [];
+    for (const rt of (it.runtimes || [])) tags.push(rt);
+    for (const tr of (it.transports || [])) if (!tags.includes(tr)) tags.push(tr);
+    const tagStr = tags.map(t => `<span class="serving-ind" style="margin-right:4px">${escHtml(t)}</span>`).join("");
+    return `<div class="server-chip" style="display:block; margin-bottom:6px; padding:8px 10px">
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+        <b>${escHtml(it.name)}</b>
+        <span class="hint">v${escHtml(it.version || "?")}</span>
+        ${it.status && it.status !== "active" ? `<span class="status-warn">${escHtml(it.status)}</span>` : ""}
+        ${tagStr}
+        ${it.downloads != null ? `<span class="hint" title="npm weekly / PyPI monthly downloads">${_fmtNum(it.downloads)} dl</span>` : ""}
+        <span style="flex:1"></span>${opts || '<span class="hint">no launchable package</span>'}
+      </div>
+      <div class="hint" style="margin-top:4px">${escHtml(it.description || "")}</div>
+    </div>`;
+  }).join("") || `<span class="hint">${q ? `No matches for “${escHtml(q)}” — check spelling.` : "No servers loaded yet."}</span>`;
+
+  host.querySelectorAll("[data-reg-add]").forEach(btn => {
+    btn.onclick = () => addonsDraftFromRegistryKey(btn.dataset.regAdd, btn.dataset.regRt);
+  });
+
+  if (footer) footer.style.display = "flex";
+  if (countEl) {
+    if (total) {
+      countEl.textContent = `${start + 1}–${start + slice.length} of ${total} match${total === 1 ? "" : "es"} · ${_addonsRegResults.length} fetched`;
+    } else if (q) {
+      const live = _addonsRegServerSearches.has(q.toLowerCase());
+      countEl.textContent = `No matches for “${q}” · ${live ? "live registry checked" : "searching live registry…"}`;
+    } else {
+      countEl.textContent = `0 of ${_addonsRegResults.length} fetched`;
+    }
+  }
+  renderAddonsPager(pages);
+  const ps = $("#addons-reg-pagesize");
+  if (ps) ps.value = String(_addonsRegPageSize);
+}
+
+function renderAddonsPager(pages) {
+  const host = $("#addons-reg-pager");
+  if (!host) return;
+  const cur = _addonsRegPage;
+  const nums = [];
+  const push = (n) => { if (!nums.includes(n)) nums.push(n); };
+  push(1);
+  for (let n = cur - 2; n <= cur + 2; n++) if (n >= 1 && n <= pages) push(n);
+  push(pages);
+  nums.sort((a, b) => a - b);
+  const bits = [];
+  bits.push(`<button class="small" data-page="${cur - 1}" ${cur <= 1 ? "disabled" : ""}>Prev</button>`);
+  let prev = 0;
+  for (const n of nums) {
+    if (prev && n - prev > 1) bits.push('<span class="hint">…</span>');
+    bits.push(`<button class="small" data-page="${n}" ${n === cur ? 'style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)"' : ""}>${n}</button>`);
+    prev = n;
+  }
+  bits.push(`<button class="small" data-page="${cur + 1}" ${cur >= pages ? "disabled" : ""}>Next</button>`);
+  host.innerHTML = bits.join("");
+  host.querySelectorAll("[data-page]").forEach(b => {
+    b.onclick = () => {
+      const n = Number(b.dataset.page);
+      if (!n || n < 1 || n > pages) return;
+      _addonsRegPage = n;
+      renderAddonsRegistryPage();
+    };
+  });
+}
+
+function renderRegistryLoading(fetched, pages, startedAt) {
+  const host = $("#addons-reg-results");
+  const countEl = $("#addons-reg-count");
+  const secs = startedAt ? Math.round((Date.now() - startedAt) / 1000) : 0;
+  if (host) {
+    const n = Number(fetched || 0).toLocaleString();
+    host.innerHTML = `
+      <div class="addons-loading">
+        <span class="addons-spinner"></span>
+        <div>
+          <b>Loading the full MCP registry…</b>
+          <div class="hint">${fetched ? `${n} servers · page ${pages}` : "contacting the registry"} · ${secs}s elapsed</div>
+          <div class="hint">The registry has ~80,000 servers; the first load can take up to a minute, then it is cached.</div>
+        </div>
+      </div>`;
+  }
+  if (countEl) countEl.textContent = fetched ? `loading… ${Number(fetched).toLocaleString()} servers` : "loading…";
+}
+
+async function loadAddonsRegistryCatalog(force = false) {
+  if (_addonsRegBusy) return;
+  _addonsRegBusy = true;
+  const startedAt = Date.now();
+  _addonsRegResults = [];
+  _addonsRegLoaded = false;
+  renderRegistryLoading(0, 0, startedAt);
+  const headers = {};
+  if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
+  try {
+    const qs = new URLSearchParams({ q: "", refresh: force ? "true" : "false" });
+    const resp = await fetch("/api/addons/mcp/registry/stream?" + qs.toString(), { headers });
+    if (!resp.ok) throw new Error((await resp.text()).slice(0, 300) || resp.statusText);
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    const seen = new Set();
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let ev;
+        try { ev = JSON.parse(line); } catch (_) { continue; }
+        if (ev.event === "page") {
+          for (const it of (ev.items || [])) {
+            const k = _addonsRegKey(it);
+            if (!seen.has(k)) { seen.add(k); _addonsRegResults.push(it); }
+          }
+          renderRegistryLoading(_addonsRegResults.length, ev.pages || 0, startedAt);
+        } else if (ev.event === "error") {
+          throw new Error(ev.error || "registry stream error");
+        }
+      }
+    }
+    _addonsRegLoaded = true;
+    _addonsRegPopularityLoaded = false;
+    applyAddonsRegistryFilters(false);
+    toast(`catalog loaded (${_addonsRegResults.length.toLocaleString()} servers)`, "ok");
+  } catch (e) {
+    const host = $("#addons-reg-results");
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+  } finally {
+    _addonsRegBusy = false;
+  }
+}
+
+async function addonsRegistryServerSearchFallback(q) {
+  if (!q || q.length < 3) return;
+  if (_addonsRegServerSearches.has(q)) return;
+  _addonsRegServerSearches.add(q);
+  try {
+    const params = new URLSearchParams({ q, all: "true", max_items: "200" });
+    const r = await api("GET", "/api/addons/mcp/registry/search?" + params.toString());
+    const seen = new Set(_addonsRegResults.map(_addonsRegKey));
+    let added = 0;
+    for (const it of (r.results || [])) {
+      const k = _addonsRegKey(it);
+      if (!seen.has(k)) { seen.add(k); _addonsRegResults.push(it); added++; }
+    }
+    if (added) { _addonsRegPopularityLoaded = false; applyAddonsRegistryFilters(true); }
+  } catch (_) { /* catalog search is best-effort */ }
+}
+
+function _fmtNum(n) {
+  n = Number(n) || 0;
+  if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, "") + "B";
+  if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+  if (n >= 1e3) return (n / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
+  return String(n);
+}
+
+async function loadAddonsPopularity() {
+  if (_addonsRegPopularityBusy) return;
+  _addonsRegPopularityBusy = true;
+  const countEl = $("#addons-reg-count");
+  if (countEl) countEl.textContent = "computing downloads (npm / PyPI)…";
+  try {
+    const r = await api("GET", "/api/addons/mcp/registry/popularity");
+    const scores = r.scores || {};
+    let hit = 0;
+    for (const it of _addonsRegResults) {
+      const k = _addonsRegKey(it);
+      if (Object.prototype.hasOwnProperty.call(scores, k)) {
+        it.downloads = scores[k];
+        hit++;
+      }
+    }
+    _addonsRegPopularityLoaded = true;
+    applyAddonsRegistryFilters(false);
+    toast(hit ? `downloads loaded for ${hit} servers` : "no package download data for this catalog",
+          hit ? "ok" : "info");
+  } catch (e) {
+    toast(e.message, "bad");
+  } finally {
+    _addonsRegPopularityBusy = false;
+  }
+}
+
+function addonsDraftFromRegistryKey(key, runtime) {
+  const it = _addonsRegResults.find(x => _addonsRegKey(x) === key);
+  if (!it) return;
+  const opt = (it.options || []).find(o => o.runtime === runtime) || (it.options || [])[0] || {};
+  if (opt.supported === false) { toast(opt.reason || "unsupported package", "bad"); return; }
+  if (opt.runtime_present === false) toast(`${opt.runtime} is not installed — start will fail until it is`, "bad", 9000);
+  const isRemote = opt.runtime === "remote";
+  const env = {};
+  for (const ev of (opt.env || [])) env[ev.name] = "";
+  openAddonsEditor({
+    display_name: it.name.split("/").pop(),
+    namespace: it.name.split("/").pop(),
+    transport: opt.transport || (isRemote ? "http" : "stdio"),
+    runtime: opt.runtime || runtime || "npx",
+    command: isRemote ? "" : (opt.command || "npx"),
+    args: isRemote ? [] : (opt.args || []),
+    url: opt.url || "",
+    env,
+    registry_name: it.name,
+    version: it.version || "",
+    source: "registry",
+    enabled: true,
+    auto_update: true,
+    env_schema: (opt.env || []),
+    dependencies: /searxng/i.test(it.name) ? [{
+      id: "searxng", kind: "docker", image: "searxng/searxng:latest",
+      container_port: 8080, host_port: null, env: {}, volumes: [],
+      healthcheck: { path: "/search?q=test&format=json", expect: "results" },
+      wires: [{ env: "SEARXNG_URL", value: "http://127.0.0.1:{host_port}" }],
+      auto_start: true,
+    }] : [],
+  });
+}
+
+
+/* ---- dependency / env structured editor ---- */
+function addonsEmptyEnvRow() {
+  return `<div class="row" data-env-row style="gap:6px; margin-bottom:6px; align-items:center">
+    <input data-env-key placeholder="KEY" style="width:190px">
+    <input data-env-val placeholder="value" style="flex:1; min-width:160px">
+    <span class="hint" data-env-meta></span>
+    <button type="button" class="small" data-env-del>×</button>
+  </div>`;
+}
+function addonsEmptyDepRow() {
+  return `<div class="server-chip" data-dep-row style="display:block; padding:8px; margin-bottom:6px">
+    <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center">
+      <input data-dep-id placeholder="id" value="service" style="width:110px">
+      <input data-dep-image placeholder="image (e.g. searxng/searxng:latest)" style="flex:1; min-width:220px">
+      <input data-dep-cport type="number" placeholder="container port" value="8080" style="width:120px">
+      <input data-dep-hport type="number" placeholder="host port (auto)" style="width:140px">
+      <input data-dep-health placeholder="health path" style="flex:1; min-width:180px">
+      <input data-dep-wire placeholder="wire env var" style="width:130px">
+      <button type="button" class="small" data-dep-del>×</button>
+    </div>
+  </div>`;
+}
+function renderAddonsEnvRows(schema, keys, values) {
+  const host = $("#addons-env-rows");
+  if (!host) return;
+  const rows = [];
+  const seen = new Set();
+  const add = (name, required, secret, value) => {
+    if (name && seen.has(name)) return;
+    if (name) seen.add(name);
+    rows.push(`<div class="row" data-env-row style="gap:6px; margin-bottom:6px; align-items:center">
+      <input data-env-key placeholder="KEY" value="${escHtml(name || "")}" style="width:190px">
+      <input data-env-val placeholder="${secret ? "value (blank keeps stored)" : "value"}" value="${escHtml(value || "")}" style="flex:1; min-width:160px">
+      <span class="hint" data-env-meta>${required ? "required" : ""}${secret ? " · secret" : ""}</span>
+      <button type="button" class="small" data-env-del>×</button>
+    </div>`);
+  };
+  for (const sc of (schema || [])) add(sc.name, !!sc.required, !!sc.secret, "");
+  for (const k of (keys || [])) add(k, false, false, "");
+  for (const [k, v] of Object.entries(values || {})) add(k, false, false, v);
+  host.innerHTML = rows.join("") || '<span class="hint">no variables</span>';
+  host.querySelectorAll("[data-env-del]").forEach(b =>
+    b.onclick = () => b.closest("[data-env-row]").remove());
+}
+function readAddonsEnvRows() {
+  const env = {}; const schema = [];
+  document.querySelectorAll("#addons-env-rows [data-env-row]").forEach(row => {
+    const key = row.querySelector("[data-env-key]").value.trim();
+    const val = row.querySelector("[data-env-val]").value;
+    const meta = row.querySelector("[data-env-meta]").textContent;
+    if (!key) return;
+    if (val !== "") env[key] = val;
+    schema.push({ name: key, required: meta.includes("required"),
+                  secret: meta.includes("secret") });
+  });
+  return { env, schema };
+}
+function renderAddonsDepRows(deps) {
+  const host = $("#addons-dep-rows");
+  if (!host) return;
+  host.innerHTML = (deps || []).map(d => {
+    const hc = d.healthcheck || {};
+    const wire = (d.wires && d.wires[0] && d.wires[0].env) || "";
+    return `<div class="server-chip" data-dep-row style="display:block; padding:8px; margin-bottom:6px">
+      <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center">
+        <input data-dep-id placeholder="id" value="${escHtml(d.id || "service")}" style="width:110px">
+        <input data-dep-image placeholder="image" value="${escHtml(d.image || "")}" style="flex:1; min-width:220px">
+        <input data-dep-cport type="number" placeholder="container port" value="${d.container_port || 8080}" style="width:120px">
+        <input data-dep-hport type="number" placeholder="host port (auto)" value="${d.host_port || ""}" style="width:140px">
+        <input data-dep-health placeholder="health path" value="${escHtml(hc.path || "")}" style="flex:1; min-width:180px">
+        <input data-dep-wire placeholder="wire env var" value="${escHtml(wire)}" style="width:130px">
+        <button type="button" class="small" data-dep-del>×</button>
+      </div>
+    </div>`;
+  }).join("") || '<span class="hint">no services</span>';
+  host.querySelectorAll("[data-dep-del]").forEach(b =>
+    b.onclick = () => b.closest("[data-dep-row]").remove());
+}
+function readAddonsDepRows() {
+  const out = [];
+  document.querySelectorAll("#addons-dep-rows [data-dep-row]").forEach(row => {
+    const image = row.querySelector("[data-dep-image]").value.trim();
+    if (!image) return;
+    const id = row.querySelector("[data-dep-id]").value.trim() || "service";
+    const cport = Number(row.querySelector("[data-dep-cport]").value) || 8080;
+    const hpRaw = row.querySelector("[data-dep-hport]").value.trim();
+    const health = row.querySelector("[data-dep-health]").value.trim();
+    const wire = row.querySelector("[data-dep-wire]").value.trim();
+    out.push({
+      id, kind: "docker", image, container_port: cport,
+      host_port: hpRaw ? Number(hpRaw) : null,
+      env: {}, volumes: [],
+      healthcheck: health ? { path: health, expect: "results" } : {},
+      wires: wire ? [{ env: wire, value: "http://127.0.0.1:{host_port}" }] : [],
+      auto_start: true,
+    });
+  });
+  return out;
+}
+
+function openAddonsEditor(server) {
+  _addonsEditingId = server && server.id ? server.id : null;
+  const s = server || {};
+  $("#addons-modal-title").textContent = _addonsEditingId ? "Edit MCP server" : "New MCP server";
+  $("#addons-f-name").value = s.display_name || s.namespace || "";
+  $("#addons-f-ns").value = s.namespace || "";
+  $("#addons-f-transport").value = s.transport || "stdio";
+  $("#addons-f-runtime").value = s.runtime || "npx";
+  $("#addons-f-enabled").checked = s.enabled !== false;
+  $("#addons-f-autoupdate").checked = !!s.auto_update;
+  for (const id of ["addons-f-enabled", "addons-f-autoupdate"]) {
+    const el = document.getElementById(id);
+    if (el) el.closest(".hw-chip")?.classList.toggle("active", el.checked);
+  }
+  const env = {};
+  for (const k of (s.env_keys || [])) env[k] = "";
+  if (s.env && typeof s.env === "object") Object.assign(env, s.env);
+  const spec = {
+    display_name: s.display_name || s.namespace || "",
+    namespace: s.namespace || "",
+    transport: s.transport || "stdio",
+    runtime: s.runtime || "npx",
+    command: s.command || (s.runtime === "uvx" ? "uvx" : s.runtime === "docker" ? "docker" : "npx"),
+    args: s.args || [],
+    cwd: s.cwd || "",
+    url: s.url || "",
+    env,
+    enabled: s.enabled !== false,
+    auto_update: !!s.auto_update,
+    registry_name: s.registry_name || "",
+    version: s.version || "",
+    source: s.source || "manual",
+    env_schema: Array.isArray(s.env_schema) ? s.env_schema : [],
+    dependencies: Array.isArray(s.dependencies) ? s.dependencies : [],
+  };
+  renderAddonsEnvRows(Array.isArray(s.env_schema) ? s.env_schema : [],
+                       s.env_keys || [], s.env || {});
+  renderAddonsDepRows(Array.isArray(s.dependencies) ? s.dependencies : []);
+  $("#addons-modal").classList.remove("hidden");
+  const ed = addonsAceInit();
+  if (ed) {
+    ed.setValue(JSON.stringify(spec, null, 2), -1);
+    ed.clearSelection();
+    setTimeout(() => ed.resize(true), 30);
+  }
+  $("#addons-modal-note").textContent = _addonsEditingId
+    ? "Blank env values keep the stored secret."
+    : "Blank env values are ignored.";
+}
+
+function _addonsReadSpec() {
+  const ed = addonsAceInit();
+  const raw = ed ? ed.getValue() : "{}";
+  let spec;
+  try { spec = JSON.parse(raw); } catch (e) {
+    toast("invalid JSON: " + e.message, "bad");
+    return null;
+  }
+  spec.display_name = $("#addons-f-name").value.trim() || spec.display_name;
+  spec.namespace = $("#addons-f-ns").value.trim() || spec.namespace;
+  spec.transport = $("#addons-f-transport").value || spec.transport;
+  spec.runtime = $("#addons-f-runtime").value || spec.runtime;
+  spec.enabled = $("#addons-f-enabled").checked;
+  spec.auto_update = $("#addons-f-autoupdate").checked;
+  const envData = readAddonsEnvRows();
+  spec.env = envData.env;
+  spec.env_schema = envData.schema;
+  spec.dependencies = readAddonsDepRows();
+  return spec;
+}
+
+async function addonsSaveEditor() {
+  const spec = _addonsReadSpec();
+  if (!spec) return;
+  try {
+    if (_addonsEditingId) {
+      await api("PATCH", `/api/addons/mcp/servers/${encodeURIComponent(_addonsEditingId)}`, spec);
+    } else {
+      await api("POST", "/api/addons/mcp/servers", spec);
+    }
+    toast("server saved", "ok");
+    $("#addons-modal").classList.add("hidden");
+    loadAddonsMcp();
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+async function addonsValidate() {
+  const spec = _addonsReadSpec();
+  if (!spec) return;
+  try {
+    const r = await api("POST", "/api/addons/mcp/validate", spec);
+    $("#addons-modal-note").textContent = r.ok
+      ? `OK — ${r.runtime || r.transport}${r.preview ? ": " + r.preview : ""}`
+      : `Not runnable: ${r.error || "unknown error"}`;
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+async function _addonsTextFetch(url) {
+  const headers = {};
+  if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
+  const r = await fetch(url, { headers });
+  if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
+  return r.text();
+}
+
+let _addonsSkillMdText = "";
+
+async function addonsShowSkillMd() {
+  try {
+    const txt = await _addonsTextFetch("/api/addons/skill-md");
+    _addonsSkillMdText = txt;
+    const out = $("#addons-skillmd-out");
+    if (out) out.textContent = txt;
+    $("#addons-skillmd-modal")?.classList.remove("hidden");
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+function addonsDownloadSkillMd() {
+  if (!_addonsSkillMdText) return;
+  const blob = new Blob([_addonsSkillMdText], { type: "text/markdown" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "SKILL.md";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+
+let _addonsClientsText = "";
+
+async function addonsShowClients() {
+  try {
+    const txt = await _addonsTextFetch("/api/addons/clients");
+    const data = JSON.parse(txt);
+    const parts = ["# Farm Addons — client configuration", ""];
+    if (data.url) parts.push(`Endpoint: \`${data.url}\``, "");
+    for (const c of (data.clients || [])) {
+      parts.push(`## ${c.name}`, "", "```" + (c.language || ""), c.snippet || "", "```", "");
+    }
+    if (data.note) parts.push(`> ${data.note}`);
+    _addonsClientsText = parts.join("\n");
+    const out = $("#addons-clients-out");
+    if (out) out.textContent = _addonsClientsText;
+    $("#addons-clients-modal")?.classList.remove("hidden");
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+function addonsDownloadClients() {
+  if (!_addonsClientsText) return;
+  const blob = new Blob([_addonsClientsText], { type: "text/markdown" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "farm-addons-clients.md";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+
+function renderAddonsRuntimeBanner(rt) {
+  const host = $("#addons-runtime-banner");
+  if (!host) return;
+  const required = new Set();
+  for (const s of (_addonsServers || [])) {
+    for (const k of [s.runtime, s.command]) {
+      if (!k) continue;
+      const name = String(k).split("/").pop().toLowerCase();
+      if (rt[name]) required.add(name);
+    }
+  }
+  const missing = [...required].filter(n => rt[n] && !rt[n].present);
+  if (!missing.length) { host.style.display = "none"; host.innerHTML = ""; return; }
+  host.style.display = "block";
+  host.innerHTML =
+    `<b><i class="fa-solid fa-triangle-exclamation"></i> Missing backend${missing.length > 1 ? "s" : ""}: ${missing.map(escHtml).join(", ")}</b>` +
+    missing.map(n => {
+      const h = (rt[n] && rt[n].hint) || {};
+      const cmd = h.command || "";
+      return `<div style="margin-top:4px">${escHtml(h.label || n)} — <code>${escHtml(cmd)}</code>` +
+        ` <button class="small" data-copy-cmd="${escHtml(cmd)}">Copy</button>` +
+        (h.url ? ` · <a href="${escHtml(h.url)}" target="_blank" rel="noopener">docs</a>` : "") + `</div>`;
+    }).join("") +
+    `<div style="margin-top:6px"><button class="small" id="addons-recheck-runtimes">Re-check</button></div>`;
+  host.querySelectorAll("[data-copy-cmd]").forEach(b => {
+    b.onclick = async () => {
+      try { await copyText(b.dataset.copyCmd); toast("install command copied", "ok"); }
+      catch (_) { toast("clipboard unavailable", "bad"); }
+    };
+  });
+  const rc = $("#addons-recheck-runtimes");
+  if (rc) rc.onclick = () => loadAddonsMcp();
+}
+
+async function loadAddonsMcp() {
+  const statusEl = $("#addons-status");
+  try {
+    const st = await api("GET", "/api/addons/status");
+    if (statusEl) statusEl.textContent = `${st.connected}/${(st.servers || []).length} running · ${st.tools || 0} tools`;
+    const ep = $("#addons-endpoint-input");
+    if (ep) ep.value = st.endpoint || "";
+    renderAddonsRuntimes(st.runtimes || {});
+    renderAddonsUpdates(st.pending_updates || []);
+    const r = await api("GET", "/api/addons/mcp/servers").catch(() => ({ servers: [], status: [] }));
+    _addonsServers = r.servers || [];
+    renderAddonsServers(_addonsServers, r.status || st.servers || []);
+    renderAddonsRuntimeBanner(st.runtimes || {});
+    if (!_addonsRegLoaded && !_addonsRegBusy) loadAddonsRegistryCatalog();
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "error";
+    const host = $("#addons-servers");
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+  }
+}
+
+function renderAccessMcpGrid(servers, selected) {
+  const grid = $("#acc-mcp-grid");
+  if (!grid) return;
+  accessMcpSel = new Set(selected || []);
+  grid.innerHTML = (servers || []).map(s => {
+    const tok = String(s.id);
+    const on = accessMcpSel.has(tok);
+    const name = s.display_name || s.namespace || tok;
+    const sub = [];
+    if (s.namespace && s.namespace !== name) sub.push(s.namespace);
+    sub.push(s.transport || "stdio");
+    if (s.runtime) sub.push(s.runtime);
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-mcp="${escHtml(tok)}" title="${escHtml(name)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-plug chip-icon"></i>
+      <span class="chip-name">${escHtml(name)}</span>
+      <span class="chip-sub">${escHtml(sub.join(" · "))}</span>
+    </div>`;
+  }).join("") || '<span class="hint">no MCP servers yet — add one on Farm Addons → MCP</span>';
+  grid.querySelectorAll("[data-acc-mcp]").forEach(card => {
+    card.onclick = () => {
+      const tok = card.dataset.accMcp;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessMcpSel.delete(tok); cb.checked = false; card.classList.remove("sel"); }
+      else { accessMcpSel.add(tok); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
+const _addonsRegApplyDebounced = (() => {
+  let t = null;
+  return () => { clearTimeout(t); t = setTimeout(() => applyAddonsRegistryFilters(true), 180); };
+})();
+on("#addons-reg-q", "input", _addonsRegApplyDebounced);
+on("#addons-reg-q", "keydown", (e) => {
+  if (e.key === "Enter") {
+    applyAddonsRegistryFilters(true);
+    addonsRegistryServerSearchFallback(
+      ($("#addons-reg-q")?.value || "").trim().toLowerCase());
+  }
+});
+setupAddonsFilters();
+on("#addons-reg-pagesize", "change", () => {
+  _addonsRegPageSize = Number($("#addons-reg-pagesize")?.value) || 20;
+  applyAddonsRegistryFilters(false);
+});
+on("#addons-reg-refresh", "click", () => {
+  _addonsRegResults = [];
+  _addonsRegServerSearches.clear();
+  _addonsRegLoaded = false;
+  loadAddonsRegistryCatalog(true);
+});
+on("#addons-custom-new", "click", () => openAddonsEditor(null));
+on("#addons-env-add", "click", () => {
+  const host = $("#addons-env-rows");
+  if (!host) return;
+  if (!host.querySelector("[data-env-row]")) host.innerHTML = "";
+  host.insertAdjacentHTML("beforeend", addonsEmptyEnvRow());
+  const row = host.lastElementChild;
+  row?.querySelector("[data-env-del]")?.addEventListener("click", () => row.remove());
+});
+on("#addons-dep-add", "click", () => {
+  const host = $("#addons-dep-rows");
+  if (!host) return;
+  if (!host.querySelector("[data-dep-row]")) host.innerHTML = "";
+  host.insertAdjacentHTML("beforeend", addonsEmptyDepRow());
+  const row = host.lastElementChild;
+  row?.querySelector("[data-dep-del]")?.addEventListener("click", () => row.remove());
+});
+on("#addons-modal-close", "click", () => $("#addons-modal").classList.add("hidden"));
+on("#addons-modal-backdrop", "click", () => $("#addons-modal").classList.add("hidden"));
+on("#addons-save", "click", addonsSaveEditor);
+on("#addons-validate", "click", addonsValidate);
+on("#addons-copy-endpoint", "click", async () => {
+  try { await copyText($("#addons-endpoint-input").value); toast("endpoint copied", "ok"); }
+  catch (_) { toast("clipboard unavailable", "bad"); }
+});
+on("#addons-skillmd-btn", "click", addonsShowSkillMd);
+on("#addons-skillmd-close", "click", () => $("#addons-skillmd-modal")?.classList.add("hidden"));
+on("#addons-skillmd-backdrop", "click", () => $("#addons-skillmd-modal")?.classList.add("hidden"));
+on("#addons-skillmd-copy", "click", async () => {
+  try { await copyText(_addonsSkillMdText); toast("SKILL.md copied", "ok"); }
+  catch (_) { toast("clipboard unavailable", "bad"); }
+});
+on("#addons-skillmd-download", "click", addonsDownloadSkillMd);
+on("#addons-clients-btn", "click", addonsShowClients);
+on("#addons-clients-close", "click", () => $("#addons-clients-modal")?.classList.add("hidden"));
+on("#addons-clients-backdrop", "click", () => $("#addons-clients-modal")?.classList.add("hidden"));
+on("#addons-clients-copy", "click", async () => {
+  try { await copyText(_addonsClientsText); toast("client config copied", "ok"); }
+  catch (_) { toast("clipboard unavailable", "bad"); }
+});
+on("#addons-clients-download", "click", addonsDownloadClients);
+on("#addons-logs-close", "click", () => $("#addons-logs-modal").classList.add("hidden"));
+on("#addons-logs-backdrop", "click", () => $("#addons-logs-modal").classList.add("hidden"));
