@@ -35,14 +35,23 @@ class ContentIn(pydantic.BaseModel):
 
 @router.get("/api/addons/skills")
 async def list_skills(r: Request):
-    return {"skills": skills.list_skills(),
+    tok = (access.request_key(r)
+           or access.request_token_from_scope(r.scope) or "")
+    allow = access.request_skills_allow(r)
+    items = skills.list_skills()
+    if allow is not None:
+        items = [s for s in items
+                 if (s.get("slug") or s.get("name")) in allow]
+    return {"skills": items,
             "dir": skills.store_dir(),
-            "repo": skills.repo_root()}
+            "repo": skills.repo_root(),
+            "skills_url": ("/skills/k/" + tok) if tok else "/skills"}
 
 
 @router.get("/api/addons/skills/export.zip")
-async def export_skills():
-    data = skills.export_zip()
+async def export_skills(r: Request):
+    allow = access.request_skills_allow(r)
+    data = skills.export_zip(allow)
     return Response(
         content=data, media_type="application/zip",
         headers={"Content-Disposition":
@@ -150,7 +159,10 @@ async def search_registry(q: str = "", limit: int = 0):
 
 
 @router.get("/api/addons/skills/{slug}")
-async def get_skill(slug: str):
+async def get_skill(slug: str, r: Request):
+    allow = access.request_skills_allow(r)
+    if allow is not None and slug not in allow:
+        raise HTTPException(404, "not found")
     s = skills.get_skill(slug)
     if not s:
         raise HTTPException(404, "not found")

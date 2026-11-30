@@ -26,13 +26,26 @@ def _lan_hosts():
             hosts.add(f"{host}:*")
     except Exception:
         pass
-    # Include every host IPv4 (LAN, Tailscale, VPN interfaces). `hostname -I`
-    # is POSIX-only; ignore failures on Windows.
+    # Extra host IPv4s via the host OS' own tooling (best-effort; local_node
+    # already covers the common case). Chosen by the farm app host's OS.
     try:
         import subprocess
-        out = subprocess.run(["hostname", "-I"], capture_output=True,
-                             text=True, timeout=3).stdout
-        for ip in out.split():
+        import re as _re
+        from .runtimes import host_os
+        osn = host_os()
+        if osn == "windows":
+            out = subprocess.run(["ipconfig"], capture_output=True, text=True,
+                                 timeout=4).stdout
+            ips = _re.findall(r"IPv4[^:]*:\s*([0-9.]+)", out)
+        elif osn == "macos":
+            out = subprocess.run(["ifconfig"], capture_output=True, text=True,
+                                 timeout=4).stdout
+            ips = _re.findall(r"inet\s+([0-9.]+)", out)
+        else:
+            out = subprocess.run(["hostname", "-I"], capture_output=True,
+                                 text=True, timeout=3).stdout
+            ips = out.split()
+        for ip in ips:
             ip = ip.strip()
             if ip and not ip.startswith("127."):
                 hosts.add(f"{ip}:*")

@@ -8,32 +8,61 @@ Honours the registry's ``runtimeHint`` and ``packageArguments``.
 import os
 import shutil
 import subprocess
+import sys
 
 _CACHE = {}
 
-INSTALL_HINTS = {
-    "npx": {"label": "Node.js (npm/npx)",
-            "command": "# install Node.js 18+ (nvm or nodejs.org)",
-            "url": "https://nodejs.org"},
-    "node": {"label": "Node.js",
-             "command": "# install Node.js 18+ (nvm or nodejs.org)",
-             "url": "https://nodejs.org"},
-    "uvx": {"label": "uv / uvx",
-            "command": "curl -LsSf https://astral.sh/uv/install.sh | sh",
-            "url": "https://docs.astral.sh/uv/"},
-    "pipx": {"label": "pipx",
-             "command": "python3 -m pip install --user pipx && python3 -m pipx ensurepath",
-             "url": "https://pipx.pypa.io/"},
+
+def host_os() -> str:
+    """OS of the machine running the farm app: linux | macos | windows."""
+    if os.name == "nt":
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+# label + docs URL per runtime; the install command is chosen per host OS.
+_INSTALL = {
+    "npx": {"label": "Node.js (npm/npx)", "url": "https://nodejs.org",
+            "linux": "sudo apt install nodejs npm  # or nvm",
+            "macos": "brew install node",
+            "windows": "winget install OpenJS.NodeJS"},
+    "node": {"label": "Node.js", "url": "https://nodejs.org",
+             "linux": "sudo apt install nodejs npm  # or nvm",
+             "macos": "brew install node",
+             "windows": "winget install OpenJS.NodeJS"},
+    "uvx": {"label": "uv / uvx", "url": "https://docs.astral.sh/uv/",
+            "linux": "curl -LsSf https://astral.sh/uv/install.sh | sh",
+            "macos": "brew install uv",
+            "windows": "winget install --id astral-sh.uv -e  "
+                       "# or: powershell -c \"irm https://astral.sh/uv/install.ps1 | iex\""},
+    "pipx": {"label": "pipx", "url": "https://pipx.pypa.io/",
+             "linux": "python3 -m pip install --user pipx && python3 -m pipx ensurepath",
+             "macos": "brew install pipx",
+             "windows": "py -m pip install --user pipx"},
     "docker": {"label": "Docker Engine",
-               "command": "# install Docker Engine: https://docs.docker.com/engine/install/",
-               "url": "https://docs.docker.com/engine/install/"},
+               "url": "https://docs.docker.com/engine/install/",
+               "linux": "# install Docker Engine: https://docs.docker.com/engine/install/",
+               "macos": "brew install --cask docker  # or Docker Desktop",
+               "windows": "winget install Docker.DockerDesktop  # or Docker Desktop"},
     "dnx": {"label": ".NET SDK (dnx)",
-            "command": "# install the .NET SDK: https://dotnet.microsoft.com/download",
-            "url": "https://dotnet.microsoft.com/download"},
-    "mcpb": {"label": "mcpb bundle runner",
-             "command": "# install the MCP bundle runner (mcpb) per its docs",
-             "url": ""},
+            "url": "https://dotnet.microsoft.com/download",
+            "linux": "# install the .NET SDK: https://dotnet.microsoft.com/download",
+            "macos": "brew install --cask dotnet-sdk",
+            "windows": "winget install Microsoft.DotNet.SDK.8"},
+    "mcpb": {"label": "mcpb bundle runner", "url": "",
+             "linux": "# install the MCP bundle runner (mcpb) per its docs",
+             "macos": "# install the MCP bundle runner (mcpb) per its docs",
+             "windows": "# install the MCP bundle runner (mcpb) per its docs"},
 }
+
+
+def _hint(name: str) -> dict:
+    h = _INSTALL.get(name) or {}
+    return {"label": h.get("label", ""),
+            "command": h.get(host_os(), h.get("linux", "")),
+            "url": h.get("url", "")}
 
 
 def _run_version(cmd, args):
@@ -69,7 +98,7 @@ def detect() -> dict:
         path = which(name)
         out[name] = {"present": bool(path), "path": path,
                      "version": _first_line(path, args) if path else None,
-                     "hint": INSTALL_HINTS.get(name, {})}
+                     "hint": _hint(name)}
     docker = which("docker")
     dver = None
     if docker:
@@ -81,8 +110,8 @@ def detect() -> dict:
         except Exception:
             dver = None
     out["docker"] = {"present": bool(docker), "path": docker,
-                     "version": dver, "hint": INSTALL_HINTS.get("docker", {})}
-    out["platform"] = os.uname().sysname if hasattr(os, "uname") else os.name
+                     "version": dver, "hint": _hint("docker")}
+    out["platform"] = host_os()
     return out
 
 
@@ -203,6 +232,13 @@ def resolve_launch(server: dict) -> dict:
     if not path:
         return {"ok": False, "error": f"runtime '{command}' not found on PATH",
                 "command": command, "args": args}
+    cmd_path = path
+    cmd_args = [str(a) for a in args]
+    if host_os() == "windows" and path.lower().endswith((".cmd", ".bat")):
+        # npx/npm/etc. are batch shims on Windows; CreateProcess cannot run
+        # them directly, so launch them through the command interpreter.
+        cmd_path = os.environ.get("COMSPEC", "cmd.exe")
+        cmd_args = ["/c", path, *cmd_args]
     return {"ok": True, "runtime": runtime or command, "transport": "stdio",
-            "command": path, "args": [str(a) for a in args],
+            "command": cmd_path, "args": cmd_args,
             "cwd": server.get("cwd") or None}

@@ -487,7 +487,7 @@ def pairing_commands():
 # ---------------------------------------------------------------------------
 
 def client_configs(base_url="http://127.0.0.1:8090", model="your-model",
-                   kinds="chat"):
+                   kinds="chat", app_base=""):
     """Copy-paste snippets for the model's actual endpoint families.
 
     kinds may be a string or a list: chat, vision, audio, embeddings,
@@ -508,6 +508,21 @@ def client_configs(base_url="http://127.0.0.1:8090", model="your-model",
             d["compatible"] = compatible
             out.append(d)
         return out
+    # opencode config: provider + the farm skills catalog. opencode fetches
+    # <url>/index.json and the skill files; it sends no auth header, so the
+    # access key rides in the path. The catalog is the source of truth — a
+    # skill not served by it is simply not loaded.
+    _oc_cfg = {
+        "provider": {"llamaswap": {
+            "npm": "@ai-sdk/openai-compatible",
+            "options": {"baseURL": f"{base}/v1",
+                        "apiKey": key,
+                        "timeout": 1800000,
+                        "headerTimeout": 300000,
+                        "chunkTimeout": 600000}}},
+    }
+    if app_base:
+        _oc_cfg["skills"] = [f"{app_base.rstrip('/')}/skills/k/{key}"]
     chat_clients = _mark([
         {"id": "openai-curl", "name": "OpenAI / curl", "kind": "http",
          "description": "Any OpenAI-compatible client.",
@@ -542,16 +557,10 @@ def client_configs(base_url="http://127.0.0.1:8090", model="your-model",
              f"export ANTHROPIC_AUTH_TOKEN={key}\n"
              f"export ANTHROPIC_MODEL={model}")},
         {"id": "opencode", "name": "opencode", "kind": "json",
-         "description": "OpenAI-compatible provider config.",
-         "snippet": json.dumps({
-             "provider": {"llamaswap": {
-                 "npm": "@ai-sdk/openai-compatible",
-                 "options": {"baseURL": f"{base}/v1",
-                             "apiKey": key,
-                             "timeout": 1800000,
-                             "headerTimeout": 300000,
-                             "chunkTimeout": 600000}}}},
-             indent=2)},
+         "description": "OpenAI-compatible provider config, plus the farm "
+                        "skills catalog so opencode auto-loads the skills "
+                        "your key is granted.",
+         "snippet": json.dumps(_oc_cfg, indent=2)},
         {"id": "open-webui", "name": "Open WebUI", "kind": "env",
          "description": "Add an OpenAI connection with these values.",
          "snippet": (f"Base URL: {base}/v1\n"

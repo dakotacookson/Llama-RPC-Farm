@@ -4,8 +4,13 @@ State lives in ``<data_dir>/config/farm_addons/addons.yaml`` (git-ignored,
 mode 0600). Secrets (server env values) are Fernet-encrypted via
 ``secrets_vault`` and stored as ``enc:`` strings, never plaintext.
 """
+import glob
 import os
+import re
+import shutil
+import subprocess
 import threading
+from urllib.parse import unquote
 
 import yaml
 
@@ -60,14 +65,81 @@ def settings_skills_dir() -> str:
         return ""
 
 
+def _mount_table() -> dict:
+    """source -> mountpoint for CIFS/SMB (Linux /proc/mounts, macOS mount)."""
+    table = {}
+    try:
+        with open("/proc/mounts", "r", encoding="utf-8") as f:
+            for line in f:
+                parts = line.split()
+                if len(parts) >= 2:
+                    table[parts[0].rstrip("/")] = parts[1]
+    except Exception:
+        pass
+    if not table:
+        try:
+            out = subprocess.run(["mount"], capture_output=True, text=True,
+                                 timeout=5).stdout
+            for line in out.splitlines():
+                m = re.match(r"(.+?) on (.+?) \(", line)
+                if m:
+                    table[m.group(1).rstrip("/")] = m.group(2)
+        except Exception:
+            pass
+    return table
+
+
+def _resolve_network(host: str, share: str, sub: str = "") -> str:
+    """Map an SMB/UNC target to an existing mount; best-effort gio mount."""
+    host = (host or "").split("@")[-1].lower()
+    share = (share or "").strip("/")
+    if not host or not share:
+        return ""
+    key = ("//" + host + "/" + share).lower()
+    alt = (host + ":/" + share).lower()
+    for src, mp in _mount_table().items():
+        s = re.sub(r"^//[^/]+@", "//", src.rstrip("/")).lower()
+        if s == key or s == alt:
+            return os.path.join(mp, sub) if sub else mp
+    if os.name != "nt" and shutil.which("gio"):
+        try:
+            subprocess.run(["gio", "mount", "smb://" + host + "/" + share],
+                           capture_output=True, timeout=20)
+        except Exception:
+            pass
+        pattern = ("/run/user/" + str(os.getuid()) +
+                   "/gvfs/smb-share:server=" + host + ",share=" + share + "*")
+        for d in glob.glob(pattern):
+            return os.path.join(d, sub) if sub else d
+    return ""
+
+
 def _normalize_path(p: str) -> str:
     p = os.path.expanduser(str(p or "").strip())
     if not p:
         return ""
-    # Windows UNC (\server\share) on POSIX: normalize to //server/share;
-    # the share still has to be mounted by the OS for this to resolve.
-    if os.name != "nt" and p.startswith("\\"):
-        p = "//" + p.lstrip("\\").replace("\\", "/")
+    m = re.match(r"(?:smb|cifs)://([^/]+)/([^/]+)(?:/(.*))?$", p)
+    if m:
+        host, share, sub = m.group(1), m.group(2), m.group(3) or ""
+        if os.name == "nt":
+            return "\\\\" + host + "\\" + share + (
+                "\\" + sub.replace("/", "\\") if sub else "")
+        resolved = _resolve_network(host, share, sub)
+        return resolved or p
+    if p.startswith("file://"):
+        rest = unquote(p[7:])
+        if os.name == "nt" and re.match(r"^/[A-Za-z]:", rest):
+            rest = rest[1:]
+        return rest
+    if os.name != "nt" and p.startswith("\\\\"):
+        m2 = re.match(r"\\\\([^\\]+)\\([^\\]+)(?:\\(.*))?$", p)
+        if m2:
+            host, share, sub = m2.group(1), m2.group(2), m2.group(3) or ""
+            resolved = _resolve_network(host, share, sub.replace("\\", "/"))
+            if resolved:
+                return resolved
+            return ("//" + host + "/" + share +
+                    ("/" + sub.replace("\\", "/") if sub else ""))
     return p
 
 

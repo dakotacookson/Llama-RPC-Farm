@@ -812,6 +812,8 @@ async function loadAccess() {
   accessAllModels = await api("GET", "/api/models?full=1").catch(() => []);
   accessMcpServers = (await api("GET", "/api/addons/mcp/servers")
     .catch(() => ({ servers: [] }))).servers || [];
+  accessSkills = (await api("GET", "/api/addons/skills")
+    .catch(() => ({ skills: [] }))).skills || [];
   await renderAccessKeys(kr.keys || []);
   loadMyKey();
   accessLoaded = true;
@@ -820,6 +822,8 @@ async function loadAccess() {
 let accessAllModels = [];
 let accessMcpServers = [];
 let accessMcpSel = new Set();
+let accessSkills = [];
+let accessSkillsSel = new Set();
 
 async function renderAccessKeys(keys) {
   const host = $("#acc-views");
@@ -836,7 +840,7 @@ async function renderAccessKeys(keys) {
     <div class="server-chip" style="display:flex; gap:8px; align-items:center; margin-bottom:6px">
       <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}</span>
       <span class="chip-sub" title="${escHtml((k.models||[]).join(", "))}">${escHtml(k.token_masked)} · ${(k.models||[]).length ? (k.models).length + " model grants" : "unscoped"} · <b>${k.unrestricted === false ? "strict" : "unrestricted"}</b> · <span title="request limits">${escHtml(limText(k.limits))}</span></span>
-      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
+      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
       <button class="small danger" data-k-revoke="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}">Revoke</button>
     </div>`).join("")
     : '<span class="hint">no keys yet — generate one per person/service</span>';
@@ -848,6 +852,8 @@ async function renderAccessKeys(keys) {
         models: (btn.dataset.kModels || "").split(",").filter(Boolean),
         mcp_servers: btn.dataset.kMcpRestrict === "1"
           ? (btn.dataset.kMcp || "").split(",").filter(Boolean) : null,
+        skills: btn.dataset.kSkillsRestrict === "1"
+          ? (btn.dataset.kSkills || "").split(",").filter(Boolean) : null,
         unrestricted: btn.dataset.kUnrestricted !== "0",
         limits: {
           day: Number(btn.dataset.kDay || 0) || 0,
@@ -901,6 +907,11 @@ function accessLoadIntoEditor(k) {
   accessMcpSel = new Set(k.mcp_servers || []);
   renderAccessMcpGrid(accessMcpServers, k.mcp_servers || []);
   syncMcpAccessChips();
+  const srestrict = $("#acc-skills-restrict");
+  if (srestrict) srestrict.value = k.skills != null ? "true" : "false";
+  accessSkillsSel = new Set(k.skills || []);
+  renderAccessSkillsGrid(accessSkills, k.skills || []);
+  syncSkillsAccessChips();
   $("#acc-key-generate").textContent = accessEditingMasked ? "Save changes" : "Generate key";
   $("#acc-key-generate").hidden = false;
   toast(accessEditingMasked ? `editing key ${k.name}` : "new key: pick models, then Generate", "ok");
@@ -934,6 +945,18 @@ function syncMcpAccessChips() {
   }
 }
 
+function syncSkillsAccessChips() {
+  const restricted = $("#acc-skills-restrict")?.value === "true";
+  document.querySelectorAll("#chips-skills-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-skills-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
 function wireKeyEditorChips() {
   document.querySelectorAll("#chips-key-admin .hw-chip").forEach(b => {
     b.addEventListener("click", () => {
@@ -954,6 +977,13 @@ function wireKeyEditorChips() {
       const el = $("#acc-mcp-restrict");
       if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
       syncMcpAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-skills-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-skills-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncSkillsAccessChips();
     });
   });
 }
@@ -1015,12 +1045,13 @@ on("#acc-key-generate", "click", async () => {
     if (n > 0) limits[p] = n;
   }
   const mcp_servers = $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null;
+  const skills = $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null;
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, skills, admin, unrestricted, limits });
       // the ONE time the raw token is shown — modal with copy button
       $("#acc-new-token").textContent = r.token;
       $("#acc-token-modal").classList.remove("hidden");
@@ -12855,7 +12886,8 @@ async function addonsValidate() {
 async function _addonsTextFetch(url) {
   const headers = {};
   if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
-  const r = await fetch(url, { headers });
+  if (_farmSession) headers["X-Farm-Session"] = _farmSession;
+  const r = await fetch(url, { headers, credentials: "include", cache: "no-store" });
   if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
   return r.text();
 }
@@ -12999,6 +13031,30 @@ function renderAccessMcpGrid(servers, selected) {
   });
 }
 
+function renderAccessSkillsGrid(items, selected) {
+  const grid = $("#acc-skills-grid");
+  if (!grid) return;
+  accessSkillsSel = new Set(selected || []);
+  grid.innerHTML = (items || []).map(s => {
+    const slug = String(s.slug || s.name || "");
+    const on = accessSkillsSel.has(slug);
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-skill="${escHtml(slug)}" title="${escHtml(s.description || slug)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-book chip-icon"></i>
+      <span class="chip-name">${escHtml(slug)}</span>
+      <span class="chip-sub">${escHtml(s.description || "")}</span>
+    </div>`;
+  }).join("") || '<span class="hint">no skills installed yet — add one on Farm Addons → Skills</span>';
+  grid.querySelectorAll("[data-acc-skill]").forEach(card => {
+    card.onclick = () => {
+      const slug = card.dataset.accSkill;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessSkillsSel.delete(slug); cb.checked = false; card.classList.remove("sel"); }
+      else { accessSkillsSel.add(slug); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
 const _addonsRegApplyDebounced = (() => {
   let t = null;
   return () => { clearTimeout(t); t = setTimeout(() => applyAddonsRegistryFilters(true), 180); };
@@ -13068,7 +13124,9 @@ on("#addons-logs-backdrop", "click", () => $("#addons-logs-modal").classList.add
 
 /* ===================== Farm Addons · Skills ===================== */
 let _addonsSkillViewSlug = "";
+let _addonsSkillsClientsText = "";
 let _addonsSkillViewText = "";
+let _addonsSkillsList = [];
 
 function addonsSkillsMsg(text, kind) {
   const el = $("#addons-skills-msg");
@@ -13120,6 +13178,7 @@ async function loadAddonsSkills() {
   try {
     const r = await api("GET", "/api/addons/skills");
     const list = r.skills || [];
+    _addonsSkillsList = list;
     if (statusEl) statusEl.textContent = `${list.length} skill${list.length === 1 ? "" : "s"}`;
     const store = $("#addons-skills-store");
     if (store) {
@@ -13127,6 +13186,11 @@ async function loadAddonsSkills() {
         ? `Store: ${r.dir}${r.repo ? " · git repo: " + r.repo : ""}`
         : "";
     }
+    const serveUrl = location.origin + (r.skills_url || "/skills");
+    const serveInput = $("#addons-skills-serve-url");
+    if (serveInput) serveInput.value = serveUrl;
+    const snippetEl = $("#addons-skills-snippet");
+    if (snippetEl) snippetEl.textContent = JSON.stringify({ skills: [serveUrl] }, null, 2);
     renderAddonsSkills(list);
     loadSkillsIndex();
   } catch (e) {
@@ -13230,6 +13294,107 @@ on("#addons-skills-file", "change", (e) => {
   addonsUploadSkill(f);
   e.target.value = "";
 });
+on("#addons-skills-copy-url", "click", () => {
+  copyText($("#addons-skills-serve-url")?.value || "");
+});
+on("#addons-skills-copy-snippet", "click", () => {
+  copyText($("#addons-skills-snippet")?.textContent || "");
+});
+function _skillsClientsDetail(served) {
+  // served: [{name, files:[...]}] from the catalog index.json (exact file
+  // lists). Fall back to the locally loaded list (slug/name/description/
+  // files-count) when the catalog isn't reachable (e.g. placeholder key).
+  const bySlug = {};
+  for (const s of (_addonsSkillsList || [])) bySlug[s.slug || s.name] = s;
+  const src = (served && served.length) ? served : (_addonsSkillsList || []);
+  return src.map(s => {
+    const name = s.name || s.slug || "";
+    const meta = bySlug[name] || bySlug[s.slug] || {};
+    const desc = s.description || meta.description || "";
+    let files = "";
+    if (Array.isArray(s.files)) files = s.files.join(", ");
+    else if (s.files || meta.files) files = `${s.files || meta.files} file(s)`;
+    return { name, desc, files };
+  });
+}
+
+function addonsSkillsClientsText(base, served) {
+  base = (base || ($("#addons-skills-serve-url")?.value
+    || (location.origin + "/skills"))).replace(/\/+$/, "");
+  // The catalog only authenticates on the key-scoped path /skills/k/<key>;
+  // a bare /skills returns 401. If the serve URL isn't key-scoped, show the
+  // required shape with a placeholder so the user pastes their access key.
+  if (!/\/skills\/k\/[^/]+$/.test(base)) {
+    base = base.replace(/\/skills\/?$/, "") + "/skills/k/<your-access-key>";
+  }
+  const details = _skillsClientsDetail(served);
+  const detailLines = details.length
+    ? details.flatMap(d => {
+        const head = `- **${d.name}**${d.desc ? ` — ${d.desc}` : ""}`;
+        return d.files ? [head, `  - files: \`${d.files}\``] : [head];
+      })
+    : ["_(this key's catalog currently serves no skills)_"];
+  return [
+    "# Farm Addons - Skills client setup", "",
+    `Endpoint: \`${base}\``, "",
+    "## OpenCode (V2) - global opencode.jsonc", "",
+    "Add the block below to `~/.config/opencode/opencode.jsonc`. The URL is the",
+    "key-scoped catalog: opencode reads `<url>/index.json` for the skill list,",
+    "then fetches each skill's `SKILL.md` and reference files on demand — nothing",
+    "needs to be copied locally, and the skills listed below are exactly what",
+    "this key is granted (a skill not in the catalog is never loaded).", "",
+    "```jsonc", "{", `  "skills": ["${base}"]`, "}", "```", "",
+    `### Skills this URL serves (${details.length})`, "",
+    ...detailLines, "",
+    "## Claude Code / Codex / Cursor / Gemini / Hermes / OpenClaw (local skills folder)", "",
+    "These clients read a local skills directory. Sync this endpoint into it:", "",
+    "```bash",
+    `BASE="${base}"`,
+    "DEST=\"${SKILLS_DIR:-$HOME/.claude/skills}\"   # set to your client's skills dir",
+    'mkdir -p "$DEST"',
+    'curl -fsSL "$BASE/export.zip" -o /tmp/farm-skills.zip',
+    'unzip -o /tmp/farm-skills.zip -d "$DEST"',
+    "```", "",
+    "Examples: ~/.claude/skills (Claude Code), ~/.codex/skills (Codex),",
+    "~/.gemini/skills (Gemini CLI), ~/.hermes/skills (Hermes),",
+    "~/.openclaw/skills (OpenClaw), or .cursor/skills in a project (Cursor).", "",
+    "> The URL is key-scoped: only the skills that key may load are served.",
+    "> Treat the URL as a secret; keep the hub on your LAN/VPN.",
+  ].join("\n");
+}
+async function addonsShowSkillsClients() {
+  let base = ($("#addons-skills-serve-url")?.value
+    || (location.origin + "/skills")).replace(/\/+$/, "");
+  if (!/\/skills\/k\/[^/]+$/.test(base)) {
+    base = base.replace(/\/skills\/?$/, "") + "/skills/k/<your-access-key>";
+  }
+  let served = [];
+  if (base.indexOf("<your-access-key>") === -1) {
+    try {
+      const r = await fetch(base + "/index.json",
+        { cache: "no-store", credentials: "include" });
+      if (r.ok) served = (await r.json()).skills || [];
+    } catch (_) {}
+  }
+  _addonsSkillsClientsText = addonsSkillsClientsText(base, served);
+  const out = $("#addons-skills-clients-out");
+  if (out) out.textContent = _addonsSkillsClientsText;
+  $("#addons-skills-clients-modal")?.classList.remove("hidden");
+}
+function addonsDownloadSkillsClients() {
+  if (!_addonsSkillsClientsText) return;
+  const blob = new Blob([_addonsSkillsClientsText], { type: "text/markdown" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "farm-skills-clients.md";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+on("#addons-skills-clients-btn", "click", addonsShowSkillsClients);
+on("#addons-skills-clients-close", "click", () => $("#addons-skills-clients-modal")?.classList.add("hidden"));
+on("#addons-skills-clients-backdrop", "click", () => $("#addons-skills-clients-modal")?.classList.add("hidden"));
+on("#addons-skills-clients-copy", "click", () => copyText(_addonsSkillsClientsText));
+on("#addons-skills-clients-download", "click", addonsDownloadSkillsClients);
 on("#addons-skills-export", "click", addonsExportSkills);
 on("#addons-skills-custom", "click", () => {
   const m = $("#addons-skill-create-msg"); if (m) m.textContent = "";

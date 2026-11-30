@@ -77,6 +77,7 @@ def test_skills_store_default_and_override(monkeypatch, tmp_path):
 
     settings.write_text(yaml.safe_dump({"skills_dir": r"\\10.0.0.75\Skills"}),
                         encoding="utf-8")
+    monkeypatch.setattr(config, "_mount_table", lambda: {})
     p = config.skills_store_dir()
     if os.name == "nt":
         assert p == r"\\10.0.0.75\Skills"
@@ -85,3 +86,18 @@ def test_skills_store_default_and_override(monkeypatch, tmp_path):
 
     monkeypatch.setenv("FARM_ADDONS_SKILLS_DIR", str(tmp_path / "envskills"))
     assert config.skills_store_dir() == str(tmp_path / "envskills")
+
+
+def test_network_path_resolves_to_mounted_share(monkeypatch):
+    import os
+    from farm_addons import config
+
+    monkeypatch.delenv("FARM_ADDONS_SKILLS_DIR", raising=False)
+    monkeypatch.setattr(config, "_mount_table",
+                        lambda: {"//10.0.0.75/Skills": "/mnt/nas-skills"})
+    if os.name == "nt":
+        return
+    assert config._normalize_path(
+        "smb://10.0.0.75/Skills/sub") == "/mnt/nas-skills/sub"
+    assert config._normalize_path(r"\\10.0.0.75\Skills") == "/mnt/nas-skills"
+    assert config._normalize_path("file:///mnt/nas-skills") == "/mnt/nas-skills"

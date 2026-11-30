@@ -255,6 +255,45 @@ async def _get(url: str):
         return r
 
 
+async def _install_from_index(base: str, idx: dict):
+    """Install every skill listed in an opencode-compatible catalog
+    (``{skills:[{name, files:[...]}]}``). ``files`` are skill-dir-relative
+    (e.g. ``SKILL.md``); legacy root-relative lists (``<name>/SKILL.md``)
+    are accepted too. Files are fetched from ``<base>/<name>/<file>``."""
+    store = _dir()
+    installed, errors = [], []
+    for sk in idx.get("skills") or []:
+        if not isinstance(sk, dict):
+            continue
+        name = str(sk.get("name") or sk.get("slug") or "").strip()
+        if not name or "/" in name or "\\" in name or name in (".", ".."):
+            errors.append(f"{name or '?'}: invalid skill name")
+            continue
+        files = [str(f) for f in (sk.get("files") or [])]
+        # normalize legacy root-relative file lists to skill-relative
+        root_rel = any(f == f"{name}/SKILL.md" for f in files)
+        if root_rel:
+            files = [f[len(name) + 1:] if f.startswith(name + "/") else f
+                     for f in files]
+        if "SKILL.md" not in files:
+            errors.append(f"{name}: missing SKILL.md")
+            continue
+        try:
+            for rel in files:
+                parts = rel.replace("\\", "/").split("/")
+                if rel.startswith("/") or ".." in parts:
+                    raise ValueError(f"unsafe path '{rel}'")
+                r = await _get(f"{base}/{name}/{rel}")
+                dst = os.path.join(store, name, rel)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with open(dst, "wb") as fh:
+                    fh.write(r.content)
+            installed.append(name)
+        except Exception as e:
+            errors.append(f"{name}: {e}")
+    return installed, errors
+
+
 async def install_url(url: str):
     url = (url or "").strip()
     if not url:
@@ -278,6 +317,16 @@ async def install_url(url: str):
     if url.lower().endswith(".zip") or "/archive/refs/" in url:
         r = await _get(url)
         return install_zip_bytes(r.content)
+    # Remote opencode-compatible catalog (base URL serving index.json with
+    # {skills:[{name, files:[...]}]}). Accepts the base URL or index.json.
+    _cat_base = (url[:-len("/index.json")]
+                 if url.rstrip("/").endswith("/index.json") else url.rstrip("/"))
+    try:
+        _idx = (await _get(_cat_base + "/index.json")).json()
+    except Exception:
+        _idx = None
+    if isinstance(_idx, dict) and isinstance(_idx.get("skills"), list):
+        return await _install_from_index(_cat_base, _idx)
     r = await _get(url)
     ctype = (r.headers.get("content-type") or "").lower()
     body = r.content
@@ -328,14 +377,23 @@ def install_path(path: str):
     return installed, errors
 
 
-def export_zip() -> bytes:
+def export_zip(allowed=None) -> bytes:
+    """Zip the skills store. `allowed` = None for every skill, or a set of
+    slugs to include (key-scoped export)."""
     d = _dir()
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for root, _dirs, files in os.walk(d):
-            for f in files:
-                full = os.path.join(root, f)
-                zf.write(full, os.path.relpath(full, d))
+        for slug in sorted(os.listdir(d)):
+            if allowed is not None and slug not in allowed:
+                continue
+            base = os.path.join(d, slug)
+            if not os.path.isdir(base) or not os.path.isfile(
+                    os.path.join(base, "SKILL.md")):
+                continue
+            for root, _dirs, files in os.walk(base):
+                for f in files:
+                    full = os.path.join(root, f)
+                    zf.write(full, os.path.relpath(full, d).replace(os.sep, "/"))
     return buf.getvalue()
 
 

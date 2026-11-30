@@ -164,9 +164,17 @@ def access_keys():
             if isinstance(mcp_servers, str):
                 mcp_servers = [mcp_servers]
             mcp_set = {str(m).strip() for m in mcp_servers if str(m).strip()}
+        skills = ent.get("skills")
+        if skills is None:
+            skills_set = None  # legacy: unrestricted
+        else:
+            if isinstance(skills, str):
+                skills = [skills]
+            skills_set = {str(s).strip() for s in skills if str(s).strip()}
         out[tok] = {"name": str(ent.get("name") or tok),
                     "models": models,
                     "mcp_servers": mcp_set,
+                    "skills": skills_set,
                     "admin": bool(ent.get("admin", False)),
                     "limits": normalize_limits(ent.get("limits")),
                     "unrestricted": bool(ent.get(
@@ -262,7 +270,7 @@ def key_record(token: str):
     if not isinstance(ent, dict):
         return None
     out = access_keys().get(tok) or {"name": tok, "models": set(),
-                                     "mcp_servers": None,
+                                     "mcp_servers": None, "skills": None,
                                      "admin": False}
     # the chip writes `admin_unrestricted` (legacy name for the same
     # switch); expose BOTH spellings so every consumer sees one truth
@@ -271,6 +279,25 @@ def key_record(token: str):
     out["admin_unrestricted"] = out["unrestricted"]
     out["ui"] = ent.get("ui") if isinstance(ent.get("ui"), dict) else {}
     return out
+
+
+def request_skills_allow(request):
+    """Skill-slug allowlist for THIS request's key.
+
+    None = all skills (no key / console / admin). A set = the exact slugs the
+    key may see (empty set when the key is invalid). Mirrors request_key /
+    session-cookie resolution so browser sessions and API keys agree.
+    """
+    tok = (request_key(request)
+           or request_token_from_scope(request.scope) or "").strip()
+    if not tok:
+        return None
+    rec = key_record(tok)
+    if not rec:
+        return set()
+    if rec.get("admin"):
+        return None
+    return rec.get("skills")  # None = all, set = allowlist
 
 
 def _is_trusted_proxy(ip):
@@ -498,8 +525,12 @@ def admin_sees_everything():
 # Paths reachable WITHOUT a credential. Default-deny: anything not listed
 # here (every /api and /ws route, plus root routes like /img-proxy) needs a
 # credential. The login/bootstrap UX and the static shell live here.
-_PUBLIC_PATHS = {"/", "/favicon.ico", "/index.html"}
-_PUBLIC_PREFIXES = ("/static/",)
+_PUBLIC_PATHS = {
+    "/", "/favicon.ico", "/index.html",
+    "/skills", "/skills/index.json",
+    "/.well-known/skills", "/.well-known/skills/index.json",
+}
+_PUBLIC_PREFIXES = ("/static/", "/skills/", "/.well-known/skills/")
 _PUBLIC_API_PATHS = {
     "/api/auth/login", "/api/auth/me", "/api/auth/logout",
     "/api/auth/bootstrap", "/api/version", "/api/app-version",

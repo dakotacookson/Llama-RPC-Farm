@@ -1336,7 +1336,7 @@ technical | bugs, errors, login problems</textarea></label>
           <p class="hint" style="margin:-8px 0 10px">Saved to <code>config/settings.yaml</code> as <code>hf_token</code> (or set <code>HF_TOKEN</code> env). Needed only after you've clicked “Agree and access repository” on the gated HF page.</p>          <div class="row" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px">
             <label class="wide">Skills storage directory
               <input id="set-skills-dir" placeholder=".skills (default in the app directory)">
-              <small class="hint">Farm Addons installs skills here. Leave blank for the default <code>.skills</code> in the app directory. Windows: <code>\\10.0.0.75\Skills</code> · Linux: mount the SMB/CIFS share (e.g. <code>/mnt/skills</code>) · macOS: <code>/Volumes/Skills</code>.</small>
+              <small class="hint">Farm Addons installs skills here and serves them at <code>/skills</code> for remote clients. Leave blank for the default <code>.skills</code> in the app directory. Network paths work too: <code>smb://10.0.0.75/Skills</code> or <code>\\10.0.0.75\Skills</code> (on Linux/macOS mapped to the mounted share), or <code>file:///...</code>.</small>
             </label>
           </div>
           <p class="hint" id="set-skills-dir-effective" style="margin:-8px 0 10px"></p>        <div data-engine="llama_cpp">
@@ -1423,6 +1423,16 @@ technical | bugs, errors, login problems</textarea></label>
             </div>
             <input type="hidden" id="acc-mcp-restrict" value="false">
             <div class="launch-grid" id="acc-mcp-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
+          </div>
+          <div class="card" style="padding:10px; margin-top:6px">
+            <h3 style="font-size:0.95em; margin:0 0 6px">Skills this key may load</h3>
+            <p class="hint" style="margin:0 0 6px">Which skills this key sees at <code>/skills</code> (also via the key-in-path URL). “All skills” ignores the list below.</p>
+            <div class="chip-group" id="chips-skills-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
+              <button type="button" class="hw-chip active" data-value="all" title="Every installed skill"><i class="fa-solid fa-lock-open"></i> All skills</button>
+              <button type="button" class="hw-chip" data-value="selected" title="Only the skills selected below"><i class="fa-solid fa-lock"></i> Selected only</button>
+            </div>
+            <input type="hidden" id="acc-skills-restrict" value="false">
+            <div class="launch-grid" id="acc-skills-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
           </div>
           <div class="actions">
             <button class="small" id="acc-key-generate">Generate key</button>
@@ -1741,6 +1751,7 @@ technical | bugs, errors, login problems</textarea></label>
           <button class="small" id="addons-skills-upload-btn">Upload .zip</button>
           <button class="small" id="addons-skills-custom">Add custom</button>
           <span style="flex:1"></span>
+          <button class="small" id="addons-skills-clients-btn"><i class="fa-solid fa-code"></i> Client config</button>
           <button class="small" id="addons-skills-export" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-file-zipper"></i> Download all (.zip)</button>
         </div>
         <div id="addons-skills-msg" class="hint" style="margin-top:6px"></div>
@@ -1763,8 +1774,33 @@ technical | bugs, errors, login problems</textarea></label>
       </div>
 
       <div class="card">
+        <h3 style="margin:0 0 8px">Serve skills to other machines</h3>
+        <p class="hint" style="margin:0 0 8px">Point OpenCode (or any client) at this key's endpoint — it serves <code>index.json</code> plus the skill files this key may see. OpenCode sends no auth header, so the key rides in the path.</p>
+        <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+          <input id="addons-skills-serve-url" readonly style="flex:1; min-width:260px">
+          <button class="small" id="addons-skills-copy-url">Copy URL</button>
+          <button class="small" id="addons-skills-copy-snippet">Copy OpenCode snippet</button>
+        </div>
+        <pre id="addons-skills-snippet" class="log-box" style="margin-top:8px; white-space:pre-wrap"></pre>
+        <p class="hint" style="margin:6px 0 0">Treat this URL as a secret: anyone holding it can read the skills this key is allowed to see. Keep it on your LAN/VPN.</p>
+      </div>
+
+      <div class="card">
         <h3 style="margin:0 0 8px">Installed skills</h3>
         <div id="addons-skills-list"><span class="hint">loading…</span></div>
+      </div>
+
+      <div id="addons-skills-clients-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-skills-clients-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header"><h3><i class="fa-solid fa-code"></i> Skills client setup</h3>
+            <button class="small" id="addons-skills-clients-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body"><pre class="log-box" id="addons-skills-clients-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre></div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-skills-clients-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+            <button type="button" class="small" id="addons-skills-clients-download" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-download"></i> Download</button>
+          </div>
+        </div>
       </div>
 
       <div id="addons-skill-view-modal" class="modal hidden" aria-hidden="true">
