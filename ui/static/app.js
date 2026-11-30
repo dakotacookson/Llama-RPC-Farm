@@ -14023,6 +14023,62 @@ async function startVizActivityPolling() {
   _vizActivityTimer = setInterval(tick, 1500);
 }
 
+function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist) {
+  if (!act.length) return;
+  const tt = ts || 0;
+  ctx.globalCompositeOperation = "lighter";
+  ctx.strokeStyle = th.accent;
+  ctx.fillStyle = th.accent;
+  // links: each active -> its 2 nearest active neighbours
+  const links = [], seen = new Set(), A = act.length;
+  for (let a = 0; a < A; a++) {
+    const ia = act[a];
+    let b1 = -1, d1 = Infinity, b2 = -1, d2 = Infinity;
+    for (let b = 0; b < A; b++) {
+      if (b === a) continue;
+      const ib = act[b];
+      const dx = sx[ia] - sx[ib], dy = sy[ia] - sy[ib];
+      const d = dx * dx + dy * dy;
+      if (d < d1) { d2 = d1; b2 = b1; d1 = d; b1 = b; }
+      else if (d < d2) { d2 = d; b2 = b; }
+    }
+    for (const b of [b1, b2]) {
+      if (b < 0) continue;
+      const ia2 = act[a], ib2 = act[b];
+      const key = ia2 < ib2 ? ia2 + "-" + ib2 : ib2 + "-" + ia2;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const dx = sx[ib2] - sx[ia2], dy = sy[ib2] - sy[ia2];
+      if (Math.hypot(dx, dy) <= maxDist) links.push([ia2, ib2]);
+    }
+  }
+  for (const [ia, ib] of links) {
+    const dx = sx[ib] - sx[ia], dy = sy[ib] - sy[ia];
+    ctx.globalAlpha = 0.10 * glow;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(sx[ia], sy[ia]); ctx.lineTo(sx[ib], sy[ib]); ctx.stroke();
+    for (const off of [0, 0.5]) {
+      const t = ((tt / 800 + ((ia + ib) % 11) * 0.09 + off) % 1);
+      const px = sx[ia] + dx * t, py = sy[ia] + dy * t;
+      ctx.globalAlpha = 0.9 * glow * (0.4 + 0.6 * Math.sin(Math.PI * t));
+      ctx.beginPath(); ctx.arc(px, py, 2.0, 0, 6.2832); ctx.fill();
+    }
+  }
+  for (const i of act) {
+    const ph = (i % 13) * 0.5;
+    const t = ((tt / 900 + ph) % 1);
+    const rr = 3 + t * 12;
+    ctx.globalAlpha = (1 - t) * 0.30 * glow;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(sx[i], sy[i], rr, 0, 6.2832); ctx.stroke();
+    const flash = 0.65 + 0.35 * Math.sin(tt / 110 + ph * 3);
+    ctx.globalAlpha = glow * flash;
+    ctx.beginPath(); ctx.arc(sx[i], sy[i], 2.2 + 1.2 * flash, 0, 6.2832); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+}
+
 function renderCloud3D(canvasId, points, opts) {
   opts = opts || {};
   const canvas = document.getElementById(canvasId);
@@ -14158,28 +14214,9 @@ function renderCloud3D(canvasId, points, opts) {
     for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + cr, syA[i]); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); }
     ctx.fill();
     if (hot) {
-      const tt = ts || 0;
-      ctx.globalCompositeOperation = "lighter";
-      ctx.fillStyle = th.accent;
-      ctx.globalAlpha = 0.16 * glow;
-      ctx.beginPath();
-      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
-        const ph = (i % 17) * 0.37;
-        const bob = Math.sin(tt / 360 + ph) * 3.4 * glow;
-        const rr = 8 * (1 + 0.20 * Math.sin(tt / 300 + ph));
-        ctx.moveTo(sxA[i] + rr, syA[i] - bob); ctx.arc(sxA[i], syA[i] - bob, rr, 0, 6.2832);
-      }
-      ctx.fill();
-      ctx.globalCompositeOperation = "source-over";
-      ctx.globalAlpha = glow;
-      ctx.beginPath();
-      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
-        const ph = (i % 17) * 0.37;
-        const bob = Math.sin(tt / 360 + ph) * 3.4 * glow;
-        const cr = 3 * (1 + 0.18 * Math.sin(tt / 300 + ph));
-        ctx.moveTo(sxA[i] + cr, syA[i] - bob); ctx.arc(sxA[i], syA[i] - bob, cr, 0, 6.2832);
-      }
-      ctx.fill();
+      const act = [];
+      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) act.push(i);
+      _drawNeuronFiring(ctx, sxA, syA, act, th, glow, ts, 460);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
@@ -14860,39 +14897,22 @@ function renderBrain3D(canvasId, points, opts) {
     }
     ctx.fill();
     if (hot) {
+      const act = [];
+      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) act.push(i);
       const tt = ts || 0;
       ctx.globalCompositeOperation = "lighter";
       ctx.fillStyle = th.accent;
-      // wide soft region glow
       ctx.globalAlpha = 0.06 * glow;
       ctx.beginPath();
-      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
+      for (const i of act) {
         const ph = (i % 17) * 0.37;
-        const bob = Math.sin(tt / 360 + ph) * 3.4 * glow;
         const rr = 18 * (1 + 0.12 * Math.sin(tt / 340 + ph));
-        ctx.moveTo(sxP[i] + rr, syP[i] - bob); ctx.arc(sxP[i], syP[i] - bob, rr, 0, 6.2832);
+        ctx.moveTo(sxP[i] + rr, syP[i]); ctx.arc(sxP[i], syP[i], rr, 0, 6.2832);
       }
       ctx.fill();
-      // tight halo
-      ctx.globalAlpha = 0.16 * glow;
-      ctx.beginPath();
-      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
-        const ph = (i % 17) * 0.37;
-        const bob = Math.sin(tt / 360 + ph) * 3.4 * glow;
-        const rr = 8 * (1 + 0.20 * Math.sin(tt / 300 + ph));
-        ctx.moveTo(sxP[i] + rr, syP[i] - bob); ctx.arc(sxP[i], syP[i] - bob, rr, 0, 6.2832);
-      }
-      ctx.fill();
+      ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = "source-over";
-      ctx.globalAlpha = glow;
-      ctx.beginPath();
-      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
-        const ph = (i % 17) * 0.37;
-        const bob = Math.sin(tt / 360 + ph) * 3.4 * glow;
-        const cr = 3 * (1 + 0.18 * Math.sin(tt / 300 + ph));
-        ctx.moveTo(sxP[i] + cr, syP[i] - bob); ctx.arc(sxP[i], syP[i] - bob, cr, 0, 6.2832);
-      }
-      ctx.fill();
+      _drawNeuronFiring(ctx, sxP, syP, act, th, glow, ts, 460);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
