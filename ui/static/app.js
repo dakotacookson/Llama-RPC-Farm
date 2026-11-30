@@ -14126,27 +14126,31 @@ function renderCloud3D(canvasId, points, opts) {
     bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
     const ep = Math.max(0, Math.min(1, (elapsed - 250) / 1200));
-    if (clusterInfo) {
-      ctx.globalCompositeOperation = "lighter";
-      for (let k = 0; k < clusterInfo.cen.length; k++) {
-        const c = clusterInfo.cen[k];
-        if (!c.n) continue;
-        const x1 = c.x * cyaw - c.z * syaw;
-        const z1 = c.x * syaw + c.z * cyaw;
-        const y1 = c.y * cp - z1 * sp;
-        const z2 = c.y * sp + z1 * cp;
-        const persp = dist / (dist + z2 * 0.6);
-        const sx = w / 2 + x1 * scale * view.zoom * persp;
-        const sy = h / 2 - y1 * scale * view.zoom * persp;
-        const rr = Math.max(26, clusterInfo.rad[k] * scale * view.zoom * 1.15);
-        const cc = clusterInfo.colors[k % clusterInfo.colors.length];
-        const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, rr);
-        g.addColorStop(0, _rgba(cc, 0.10 * ep));
-        g.addColorStop(1, _rgba(cc, 0));
-        ctx.fillStyle = g;
-        ctx.beginPath(); ctx.arc(sx, sy, rr, 0, 6.2832); ctx.fill();
+    if (clusterInfo && _vizActivityActive()) {
+      const actClusters = new Set();
+      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) actClusters.add(clusterInfo.assign[i]);
+      if (actClusters.size) {
+        ctx.globalCompositeOperation = "lighter";
+        const actColor = th.ribbon || th.accent;
+        for (const k of actClusters) {
+          const c = clusterInfo.cen[k];
+          if (!c || !c.n) continue;
+          const x1 = c.x * cyaw - c.z * syaw;
+          const z1 = c.x * syaw + c.z * cyaw;
+          const y1 = c.y * cp - z1 * sp;
+          const z2 = c.y * sp + z1 * cp;
+          const persp = dist / (dist + z2 * 0.6);
+          const sx = w / 2 + x1 * scale * view.zoom * persp;
+          const sy = h / 2 - y1 * scale * view.zoom * persp;
+          const rr = Math.max(30, (clusterInfo.rad[k] || 0.2) * scale * view.zoom * 1.2);
+          const g = ctx.createRadialGradient(sx, sy, 0, sx, sy, rr);
+          g.addColorStop(0, _rgba(actColor, 0.18 * ep));
+          g.addColorStop(1, _rgba(actColor, 0));
+          ctx.fillStyle = g;
+          ctx.beginPath(); ctx.arc(sx, sy, rr, 0, 6.2832); ctx.fill();
+        }
+        ctx.globalCompositeOperation = "source-over";
       }
-      ctx.globalCompositeOperation = "source-over";
     }
     if (edges.length && ep > 0) {
       ctx.strokeStyle = _rgba(th.text2, 0.10 * ep);

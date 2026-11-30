@@ -16,6 +16,29 @@ def _random_projection(x):
     return x @ r
 
 
+_numpy_checked = False
+
+
+def _ensure_numpy():
+    global np, _numpy_checked
+    if _numpy_checked:
+        return np is not None
+    _numpy_checked = True
+    try:
+        import subprocess
+        import sys
+        subprocess.run([sys.executable, "-m", "pip", "install", "--quiet", "numpy"],
+                       capture_output=True, timeout=240)
+    except Exception:
+        pass
+    try:
+        import numpy as _np
+        np = _np
+    except Exception:
+        np = None
+    return np is not None
+
+
 def _fallback(vectors):
     out = []
     for v in vectors:
@@ -26,6 +49,8 @@ def _fallback(vectors):
 
 
 def project(vectors):
+    if np is None:
+        _ensure_numpy()
     if np is None:
         return _fallback(vectors), "first3"
     x = np.asarray(vectors, dtype=np.float32)
