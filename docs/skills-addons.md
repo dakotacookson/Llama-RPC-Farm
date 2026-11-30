@@ -14,6 +14,10 @@ Farm Addons keeps one central skills store on the farm box and serves it to
 clients as a catalog, or as a single zip to sync locally. Access is scoped per
 farm access key. Manage the store in **Addons → Skills**.
 
+A built-in, read-only guide (`farm-skills-api`) teaches connected agents how to
+upload, edit, and delete their own skills. It is always present and cannot be
+deleted.
+
 ## Where skills live
 
 Resolution order:
@@ -67,13 +71,16 @@ An access key may carry a `skills` list:
 
 | Value | Meaning |
 |---|---|
-| absent / `null` | legacy: all skills |
-| `[]` | no skills |
-| `["thermo-nuclear-code-quality-review"]` | only those slugs |
+| absent / `null` | all shared/global skills + the key's own uploads |
+| `[]` | the key's own uploads only |
+| `["thermo-nuclear-code-quality-review"]` | those slugs + the key's own uploads |
 
-Admins (and first-run with no keys) see everything. A missing or invalid key
-returns `401` unless the farm is in first-run mode. The manifest, individual
-files, and `export.zip` all apply the same allowlist.
+Admin-installed skills have no owner and are shared. Skills uploaded through a
+user's key are **private to that key** until an admin grants them explicitly.
+Admins (and first-run with no keys) see everything. The built-in
+`farm-skills-api` guide is always visible. A missing or invalid key returns
+`401` unless the farm is in first-run mode. The manifest, individual files, and
+`export.zip` all apply the same scope.
 
 ## URL authentication for headerless clients
 
@@ -101,6 +108,49 @@ allowed skills.
 
 `skills_token_secret` is generated in `config/settings.yaml`; treat it as a
 secret and do not publish it.
+
+## User uploads (private skills)
+
+Any valid access key can create or upload skills. Uploads are owned by that
+key; other users do not see them unless an admin adds the slug to their
+`skills` grant. Admins can see and manage everything.
+
+```bash
+# upload a folder zipped as my-skill.zip (max 25 MiB)
+curl -fsS -X POST \
+  -H "Authorization: Bearer $FARM_KEY" \
+  --data-binary @my-skill.zip \
+  http://aibox1:8199/api/addons/skills/upload
+
+# or create one from JSON
+curl -fsS -X POST \
+  -H "Authorization: Bearer $FARM_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"my-skill","description":"What it does","body":"## When to use\n..."}' \
+  http://aibox1:8199/api/addons/skills
+```
+
+Owners can replace or delete their own skills with `PUT` / `DELETE
+/api/addons/skills/{slug}`. You cannot overwrite a shared skill or another
+user's private skill. Installing from a server-side URL or local path
+(`/api/addons/skills/install`) remains admin-only; user uploads use the zip
+endpoint.
+
+Ownership is stored in `config/farm_addons/skills_owners.yaml` (git-ignored,
+mode `0600`) as a slug -> key-fingerprint mapping. Raw keys are never stored.
+
+## Built-in guide: `farm-skills-api`
+
+The farm ships a read-only skill that documents this API. It is rendered per
+request with:
+
+- the farm's LAN URL (for example `http://10.0.0.104:8199`; override with
+  `FARM_PUBLIC_URL`),
+- the caller's own access key.
+
+Different keys therefore see the same guide with their own URL and key filled
+in. It cannot be edited or deleted (`403`), and it is included in manifests and
+exports. Treat a downloaded copy as sensitive: it contains the key.
 
 ## Connect a client
 
@@ -164,8 +214,12 @@ Header-capable clients can instead use `http://aibox1:8199/skills` with
 ## Troubleshooting
 
 - **401**: missing/invalid key, or a URL token that is not the derived token.
+- **403 on edit/delete**: the skill is built-in, shared, or owned by another
+  key. Admins can manage shared skills; owners can manage their own.
 - **Skill missing**: not installed, missing `SKILL.md`, or excluded by the
-  key's `skills` list.
+  key's `skills` list and not owned by that key.
+- **Upload rejected**: zip exceeds 25 MiB or tries to overwrite a shared or
+  another user's skill.
 - **Empty catalog**: no directories with a valid `SKILL.md` in the store; check
   `skills_dir` in Settings.
 - **Client sees stale skills**: re-run the export/sync, or restart the client.

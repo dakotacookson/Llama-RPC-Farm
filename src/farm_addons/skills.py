@@ -9,6 +9,7 @@ client's skills directory.
 """
 import asyncio
 import gzip
+import hashlib
 import io
 import json
 import os
@@ -16,11 +17,14 @@ import re
 import shutil
 import subprocess
 import tempfile
+import threading
 import time
 import zipfile
 
 import httpx
 import yaml
+
+from . import builtin_skills
 
 _NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
@@ -35,6 +39,102 @@ def _dir() -> str:
 
 def store_dir() -> str:
     return _dir()
+
+
+# ---- per-key ownership -------------------------------------------------
+# User-uploaded skills are private to the access key that uploaded them.
+# Ownership lives in config/farm_addons/skills_owners.yaml (git-ignored,
+# mode 0600) as slug -> {owner: <key fingerprint>, name: <key label>}.
+# Skills with no entry are shared/global (admin-installed or legacy).
+
+_OWNERS_LOCK = threading.RLock()
+
+
+def owners_path() -> str:
+    from . import config
+    return os.path.join(config.config_dir(), "skills_owners.yaml")
+
+
+def _owners_load() -> dict:
+    try:
+        with open(owners_path(), encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _owners_save(data: dict):
+    path = owners_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, sort_keys=True)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def owner_id(token: str) -> str:
+    """Stable, non-reversible fingerprint for an access key."""
+    return hashlib.sha256(("skills:" + (token or "")).encode("utf-8")).hexdigest()[:16]
+
+
+def owner_of(slug: str):
+    with _OWNERS_LOCK:
+        return _owners_load().get(slug) or None
+
+
+def set_owner(slug: str, token: str, name: str = ""):
+    with _OWNERS_LOCK:
+        data = _owners_load()
+        data[slug] = {"owner": owner_id(token), "name": (name or "")[:80]}
+        _owners_save(data)
+
+
+def clear_owner(slug: str):
+    with _OWNERS_LOCK:
+        data = _owners_load()
+        if slug in data:
+            data.pop(slug, None)
+            _owners_save(data)
+
+
+def installed_slugs() -> set:
+    d = _dir()
+    try:
+        names = os.listdir(d)
+    except Exception:
+        return set()
+    return {s for s in names
+            if os.path.isfile(os.path.join(d, s, "SKILL.md"))}
+
+
+def global_slugs() -> set:
+    """Skills with no owner: shared across every key with Skills access."""
+    owners = _owners_load()
+    return {s for s in installed_slugs() if s not in owners}
+
+
+def owned_slugs(oid: str) -> set:
+    owners = _owners_load()
+    return {s for s in installed_slugs()
+            if (owners.get(s) or {}).get("owner") == oid}
+
+
+def scope_for_record(rec: dict, token: str):
+    """Effective allowlist for a normalized access-key record.
+
+    None = every skill (admin/console). A set = shared/global skills plus the
+    caller's private uploads, plus any explicitly granted slugs.
+    """
+    if (rec or {}).get("admin"):
+        return None
+    owned = owned_slugs(owner_id(token))
+    builtin = {e["slug"] for e in builtin_skills.entries()}
+    granted = (rec or {}).get("skills")
+    if granted is None:
+        return global_slugs() | owned | builtin
+    return set(granted or []) | owned | builtin
 
 
 def repo_root():
@@ -149,6 +249,7 @@ def delete_skill(slug: str) -> bool:
     if not os.path.isdir(base):
         return False
     shutil.rmtree(base)
+    clear_owner(slug)
     git_snapshot(f"chore: remove skill {slug}")
     return True
 
@@ -156,6 +257,8 @@ def delete_skill(slug: str) -> bool:
 def save_skill(slug: str, content: str):
     if not _SLUG_RE.match(slug or ""):
         raise ValueError("invalid slug")
+    if builtin_skills.is_builtin(slug):
+        raise ValueError("built-in skill is read-only")
     meta, errors = validate(content)
     if errors:
         raise ValueError("; ".join(errors))
@@ -167,13 +270,20 @@ def save_skill(slug: str, content: str):
     return slug
 
 
-def create_skill(name: str, description: str, body: str, license: str = ""):
+def create_skill(name: str, description: str, body: str, license: str = "",
+                 guard=None):
     slug = _slug(name)
+    if builtin_skills.is_builtin(slug):
+        raise ValueError("built-in skill is read-only")
     desc = (description or "").strip()
     if not _NAME_RE.match(slug):
         raise ValueError("name must produce a valid slug")
     if not (1 <= len(desc) <= 1024):
         raise ValueError("description must be 1..1024 characters")
+    if guard:
+        err = guard(slug)
+        if err:
+            raise ValueError(err)
     lines = ["---", f"name: {slug}",
              "description: " + json.dumps(desc)]
     if license:
@@ -189,6 +299,8 @@ def install_single(text: str, fallback: str = "") -> str:
     slug = _slug(meta.get("name") or fallback)
     if not _NAME_RE.match(slug):
         raise ValueError("could not derive a valid skill name")
+    if builtin_skills.is_builtin(slug):
+        raise ValueError("built-in skill is read-only")
     base = os.path.join(_dir(), slug)
     os.makedirs(base, exist_ok=True)
     with open(os.path.join(base, "SKILL.md"), "w", encoding="utf-8") as f:
@@ -206,7 +318,7 @@ def _safe_extract(zf: zipfile.ZipFile, dest: str):
     zf.extractall(dest)
 
 
-def install_zip_bytes(data: bytes, subdir: str = ""):
+def install_zip_bytes(data: bytes, subdir: str = "", guard=None):
     installed, errors = [], []
     with tempfile.TemporaryDirectory() as tmp:
         try:
@@ -236,6 +348,14 @@ def install_zip_bytes(data: bytes, subdir: str = ""):
                 if not _NAME_RE.match(slug):
                     errors.append(f"{os.path.basename(src)}: invalid name")
                     continue
+                if builtin_skills.is_builtin(slug):
+                    errors.append(f"{slug}: built-in skill is read-only")
+                    continue
+                if guard:
+                    err = guard(slug)
+                    if err:
+                        errors.append(f"{slug}: {err}")
+                        continue
                 dest = os.path.join(_dir(), slug)
                 if os.path.exists(dest):
                     shutil.rmtree(dest)
@@ -268,6 +388,9 @@ async def _install_from_index(base: str, idx: dict):
         name = str(sk.get("name") or sk.get("slug") or "").strip()
         if not name or "/" in name or "\\" in name or name in (".", ".."):
             errors.append(f"{name or '?'}: invalid skill name")
+            continue
+        if builtin_skills.is_builtin(name):
+            errors.append(f"{name}: built-in skill is read-only")
             continue
         files = [str(f) for f in (sk.get("files") or [])]
         # normalize legacy root-relative file lists to skill-relative
@@ -377,12 +500,14 @@ def install_path(path: str):
     return installed, errors
 
 
-def export_zip(allowed=None) -> bytes:
+def export_zip(allowed=None, extras=None) -> bytes:
     """Zip the skills store. `allowed` = None for every skill, or a set of
-    slugs to include (key-scoped export)."""
+    slugs to include (key-scoped export). `extras` adds rendered built-ins."""
     d = _dir()
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for name, text in (extras or []):
+            zf.writestr(f"{name}/SKILL.md", text)
         for slug in sorted(os.listdir(d)):
             if allowed is not None and slug not in allowed:
                 continue

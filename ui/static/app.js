@@ -13290,12 +13290,13 @@ function renderAddonsSkills(list) {
             <span class="hint">${escHtml(s.slug)}</span>
             <span class="addon-chip">${s.files} files</span>
             <span class="addon-chip">${_fmtBytes(s.size)}</span>
+            ${s.builtin ? '<span class="addon-chip">built-in · read-only</span>' : ''}
           </div>
           <div class="hint" style="margin-top:2px">${escHtml(s.description || "")}</div>
         </div>
         <div style="display:flex;gap:6px">
           <button class="small" data-skill-view="${escHtml(s.slug)}"><i class="fa-solid fa-eye"></i> View</button>
-          <button class="small danger" data-skill-del="${escHtml(s.slug)}"><i class="fa-solid fa-trash"></i> Delete</button>
+          ${s.builtin ? '' : `<button class="small danger" data-skill-del="${escHtml(s.slug)}"><i class="fa-solid fa-trash"></i> Delete</button>`}
         </div>
       </div>
     </div>
@@ -13356,6 +13357,12 @@ async function addonsSkillView(slug) {
     const r = await api("GET", `/api/addons/skills/${encodeURIComponent(slug)}`);
     _addonsSkillViewSlug = slug;
     _addonsSkillViewText = r.content || "";
+    const del = $("#addons-skill-view-delete");
+    if (del) {
+      const ro = !!r.builtin;
+      del.classList.toggle("hidden", ro);
+      del.disabled = ro;
+    }
     const name = (r.meta && r.meta.name) || slug;
     $("#addons-skill-view-title").innerHTML = `<i class="fa-solid fa-book"></i> ${escHtml(name)}`;
     $("#addons-skill-view-out").textContent = _addonsSkillViewText;

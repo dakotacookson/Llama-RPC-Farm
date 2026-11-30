@@ -194,6 +194,9 @@ provider install/config is admin-only.
 
 ## Skills URLs and tokens
 
+A key also sees skills it uploaded itself (private by default); admins see
+everything. See [skills-addons.md](skills-addons.md).
+
 Skills are served at `/skills` (header auth: `Authorization: Bearer <key>`) and
 under a scoped base `/skills/k/<derived-token>`. The derived token is
 `HMAC-SHA256(settings.skills_token_secret, "skills:"+<key>)[:32]` — **not the

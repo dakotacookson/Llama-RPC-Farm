@@ -211,6 +211,8 @@ graph:
 Related:
 - `.skills/` — central skills store (git-ignored by default; configurable via
   Settings `skills_dir`).
+- `config/farm_addons/skills_owners.yaml` — per-key ownership for user-uploaded
+  skills (git-ignored, mode `0600`; key fingerprints only, never raw keys).
 - `config/settings.yaml` — access keys (including `memory_pools`, `skills`,
   `mcp_servers`), plus `skills_token_secret` (generated for derived skills
   URLs; do not share).

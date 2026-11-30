@@ -201,3 +201,46 @@ def test_viz_project_always_returns_three_axes():
     assert len(one) == 1 and len(one[0]) == 3
     two, _ = viz.project([[1.0, 2.0, 3.0], [2.0, 3.0, 4.0]])
     assert len(two) == 2 and all(len(p) == 3 for p in two)
+
+
+def test_skill_ownership_and_scoping(tmp_path, monkeypatch):
+    from farm_addons import skills
+    store = tmp_path / "skills"
+    store.mkdir()
+    owners = tmp_path / "skills_owners.yaml"
+    monkeypatch.setattr(skills, "_dir", lambda: str(store))
+    monkeypatch.setattr(skills, "owners_path", lambda: str(owners))
+
+    skills.create_skill("Global One", "shared skill", "")
+    skills.create_skill("Alice One", "alice skill", "")
+    skills.set_owner("alice-one", "sk-alice", "Alice")
+    skills.create_skill("Bob One", "bob skill", "")
+    skills.set_owner("bob-one", "sk-bob", "Bob")
+
+    assert skills.global_slugs() == {"global-one"}
+    assert skills.owned_slugs(skills.owner_id("sk-alice")) == {"alice-one"}
+
+    alice = skills.scope_for_record({"admin": False, "skills": None}, "sk-alice")
+    # not bob's private skill; the built-in guide is always present
+    assert alice == {"global-one", "alice-one", "farm-skills-api"}
+    bob_none = skills.scope_for_record({"admin": False, "skills": []}, "sk-bob")
+    assert bob_none == {"bob-one", "farm-skills-api"}
+    alice_granted = skills.scope_for_record(
+        {"admin": False, "skills": ["bob-one"]}, "sk-alice")
+    assert alice_granted == {"alice-one", "bob-one", "farm-skills-api"}
+    assert skills.scope_for_record({"admin": True, "skills": []}, "sk-x") is None
+
+    skills.delete_skill("alice-one")
+    assert skills.owner_of("alice-one") is None
+
+
+def test_builtin_skill_is_readonly_and_rendered_per_user():
+    from types import SimpleNamespace
+    from farm_addons import builtin_skills
+    assert builtin_skills.is_builtin("farm-skills-api")
+    req = SimpleNamespace(url=SimpleNamespace(scheme="http", port=8199,
+                                             hostname="127.0.0.1"))
+    text = builtin_skills.render("farm-skills-api", req, "sk-user-123")
+    assert "sk-user-123" in text
+    assert "{{FARM_KEY}}" not in text and "{{FARM_URL}}" not in text
+    assert ":8199" in text
