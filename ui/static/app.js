@@ -14157,6 +14157,307 @@ function renderCloud3D(canvasId, points, opts) {
   raf = requestAnimationFrame(frame);
 }
 
+function _kmeans2d(pts, k, iters) {
+  const n = pts.length;
+  k = Math.min(k, n);
+  if (!n || k < 1) return { assign: new Int32Array(0), cent: [] };
+  const cent = [], used = new Set();
+  while (cent.length < k) {
+    const i = Math.floor(Math.random() * n);
+    if (used.has(i)) continue;
+    used.add(i);
+    cent.push({ x: pts[i].x, y: pts[i].y });
+  }
+  const assign = new Int32Array(n);
+  for (let it = 0; it < iters; it++) {
+    let moved = false;
+    for (let i = 0; i < n; i++) {
+      let bi = 0, bd = Infinity;
+      for (let c = 0; c < k; c++) {
+        const dx = pts[i].x - cent[c].x, dy = pts[i].y - cent[c].y;
+        const d = dx * dx + dy * dy;
+        if (d < bd) { bd = d; bi = c; }
+      }
+      if (assign[i] !== bi) { assign[i] = bi; moved = true; }
+    }
+    const sum = Array.from({ length: k }, () => ({ x: 0, y: 0, n: 0 }));
+    for (let i = 0; i < n; i++) {
+      const c = assign[i]; sum[c].x += pts[i].x; sum[c].y += pts[i].y; sum[c].n++;
+    }
+    for (let c = 0; c < k; c++) {
+      if (sum[c].n) { cent[c].x = sum[c].x / sum[c].n; cent[c].y = sum[c].y / sum[c].n; }
+    }
+    if (!moved && it > 0) break;
+  }
+  return { assign, cent };
+}
+
+function _brainEdges(pts) {
+  const N = pts.length, CELL = 0.16, K = 2, grid = new Map();
+  const key = (a, b, c) => a + "," + b + "," + c;
+  for (let i = 0; i < N; i++) {
+    const k = key(Math.floor(pts[i].x / CELL), Math.floor(pts[i].y / CELL), Math.floor(pts[i].z / CELL));
+    let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
+  }
+  const edges = [], seen = new Set();
+  for (let i = 0; i < N; i++) {
+    const ix = Math.floor(pts[i].x / CELL), iy = Math.floor(pts[i].y / CELL), iz = Math.floor(pts[i].z / CELL);
+    const cand = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const a = grid.get(key(ix + dx, iy + dy, iz + dz));
+      if (a) for (const j of a) if (j !== i) cand.push(j);
+    }
+    if (cand.length > 12) {
+      cand.sort((a, b) => {
+        const da = (pts[a].x - pts[i].x) ** 2 + (pts[a].y - pts[i].y) ** 2 + (pts[a].z - pts[i].z) ** 2;
+        const db = (pts[b].x - pts[i].x) ** 2 + (pts[b].y - pts[i].y) ** 2 + (pts[b].z - pts[i].z) ** 2;
+        return da - db;
+      });
+    }
+    for (let k = 0; k < Math.min(K, cand.length); k++) {
+      const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
+      if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
+    }
+  }
+  return edges;
+}
+
+function drawBrainShell(ctx, rx, ry, th) {
+  ctx.beginPath();
+  const steps = 160;
+  for (let i = 0; i <= steps; i++) {
+    const a = (i / steps) * Math.PI * 2;
+    const bump = 1 + 0.045 * Math.sin(a * 9 + 0.4) + 0.03 * Math.sin(a * 15 + 1.7)
+      + 0.02 * Math.sin(a * 23);
+    const ex = Math.cos(a) * rx * bump * (1 + 0.08 * Math.cos(a * 2));
+    const ey = Math.sin(a) * ry * bump;
+    if (i === 0) ctx.moveTo(ex, ey); else ctx.lineTo(ex, ey);
+  }
+  ctx.closePath();
+  const g = ctx.createRadialGradient(0, -ry * 0.2, ry * 0.2, 0, 0, rx * 1.25);
+  g.addColorStop(0, _rgba(th.raised, 0.95));
+  g.addColorStop(1, _rgba(th.surface, 0.98));
+  ctx.fillStyle = g; ctx.fill();
+  ctx.strokeStyle = _rgba(th.accent, 0.55); ctx.lineWidth = 2; ctx.stroke();
+  // central fissure
+  ctx.beginPath();
+  ctx.moveTo(0, -ry * 0.9);
+  for (let y = -ry * 0.9; y <= ry * 0.85; y += ry * 0.1) {
+    ctx.lineTo(Math.sin(y * 0.02) * rx * 0.03, y);
+  }
+  ctx.strokeStyle = _rgba(th.border, 0.85); ctx.lineWidth = 1.5; ctx.stroke();
+  // sulci / gyri
+  ctx.strokeStyle = _rgba(th.border, 0.4); ctx.lineWidth = 1;
+  for (const s of [-1, 1]) {
+    for (let k = 0; k < 6; k++) {
+      ctx.beginPath();
+      const yy = -ry * 0.55 + k * ry * 0.26;
+      ctx.moveTo(s * rx * 0.1, yy);
+      ctx.quadraticCurveTo(s * rx * 0.42, yy - ry * 0.12, s * rx * 0.74, yy + ry * 0.05);
+      ctx.stroke();
+    }
+  }
+  // cerebellum
+  ctx.beginPath();
+  ctx.ellipse(0, ry * 0.8, rx * 0.34, ry * 0.17, 0, 0, Math.PI * 2);
+  ctx.fillStyle = _rgba(th.surface, 0.96); ctx.fill();
+  ctx.strokeStyle = _rgba(th.accent, 0.4); ctx.stroke();
+  // brainstem
+  ctx.beginPath();
+  ctx.moveTo(-rx * 0.08, ry * 0.92); ctx.lineTo(rx * 0.08, ry * 0.92);
+  ctx.lineTo(rx * 0.05, ry * 1.16); ctx.lineTo(-rx * 0.05, ry * 1.16);
+  ctx.closePath();
+  ctx.fillStyle = _rgba(th.surface, 0.96); ctx.fill();
+  ctx.strokeStyle = _rgba(th.accent, 0.35); ctx.stroke();
+}
+
+function renderBrain(canvasId, points, opts) {
+  opts = opts || {};
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const w = rect.width || 800, h = rect.height || 500;
+  canvas.width = Math.max(1, Math.floor(w * dpr));
+  canvas.height = Math.max(1, Math.floor(h * dpr));
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const N = points.length;
+  if (!N) return;
+  const th = _themeVars();
+  const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
+  mo.observe(document.documentElement,
+    { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
+
+  const rx = Math.min(w * 0.34, h * 0.62), ry = Math.min(h * 0.30, w * 0.42);
+  const R = Math.min(8, Math.max(3, Math.round(Math.sqrt(N) / 22) + 3));
+  const { assign, cent } = _kmeans2d(points, R, 12);
+  const slots = [[-1, -0.6], [1, -0.6], [-1.05, 0.15], [1.05, 0.15],
+                 [-0.35, 0.7], [0.35, 0.7], [0, -1.0], [0, 0.1], [0, 1.05]];
+  const order = Array.from({ length: R }, (_, i) => i)
+    .sort((a, b) => (cent[a] ? cent[a].x - cent[b].x : 0));
+  const slotFor = new Array(R);
+  order.forEach((c, i) => { slotFor[c] = slots[i % slots.length]; });
+
+  const st = Array.from({ length: R }, () => ({ x: 0, y: 0, n: 0 }));
+  for (let i = 0; i < N; i++) { const c = assign[i]; st[c].x += points[i].x; st[c].y += points[i].y; st[c].n++; }
+  const std = Array.from({ length: R }, () => ({ x: 0, y: 0 }));
+  for (let i = 0; i < N; i++) {
+    const c = assign[i];
+    std[c].x += (points[i].x - (st[c].n ? st[c].x / st[c].n : 0)) ** 2;
+    std[c].y += (points[i].y - (st[c].n ? st[c].y / st[c].n : 0)) ** 2;
+  }
+  const regionR = Math.min(rx, ry) * 0.24;
+  const bx = new Float32Array(N), by = new Float32Array(N);
+  const col = new Array(N), lab = new Array(N);
+  for (let i = 0; i < N; i++) {
+    const c = assign[i], s = slotFor[c] || [0, 0];
+    const mx = st[c].n ? st[c].x / st[c].n : 0, my = st[c].n ? st[c].y / st[c].n : 0;
+    const sx = Math.sqrt(std[c].x / Math.max(1, st[c].n)) || 0.3;
+    const sy = Math.sqrt(std[c].y / Math.max(1, st[c].n)) || 0.3;
+    const ox = Math.max(-1, Math.min(1, (points[i].x - mx) / (sx * 2.2))) * regionR;
+    const oy = Math.max(-1, Math.min(1, (points[i].y - my) / (sy * 2.2))) * regionR;
+    bx[i] = s[0] * rx * 0.82 + ox;
+    by[i] = s[1] * ry * 0.82 + oy;
+    col[i] = points[i].color || th.accent;
+    lab[i] = points[i].label || "";
+  }
+  const groups = new Map();
+  for (let i = 0; i < N; i++) {
+    if (!groups.has(col[i])) groups.set(col[i], []);
+    groups.get(col[i]).push(i);
+  }
+  const edges = _brainEdges(points);
+
+  const sxA = new Float32Array(N), syA = new Float32Array(N);
+  const view = { zoom: 1, px: 0, py: 0, hover: null };
+  let auto = true, drag = null, raf = 0, lastT = 0;
+  const t0 = performance.now();
+  const entrance = opts.entranceMs || 1500;
+
+  function frame(ts) {
+    if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
+    const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
+    const elapsed = ts - t0;
+    const prog = Math.max(0, Math.min(1, elapsed / entrance));
+    const ease = 1 - Math.pow(1 - prog, 3);
+
+    for (let i = 0; i < N; i++) {
+      const delay = Math.min(700, i * (700 / Math.max(1, N)));
+      const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
+      const e = 1 - Math.pow(1 - tt, 3);
+      const px = bx[i] * e, py = by[i] * e;
+      sxA[i] = w / 2 + view.px + px * view.zoom;
+      syA[i] = h / 2 + view.py + py * view.zoom;
+    }
+
+    ctx.clearRect(0, 0, w, h);
+    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
+    bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    ctx.translate(w / 2 + view.px, h / 2 + view.py);
+    ctx.scale(view.zoom * (0.6 + 0.4 * ease), view.zoom * (0.6 + 0.4 * ease));
+    ctx.globalAlpha = 0.6 + 0.4 * ease;
+    drawBrainShell(ctx, rx, ry, th);
+    // region halos
+    for (let c = 0; c < R; c++) {
+      const s = slotFor[c] || [0, 0];
+      const cxr = s[0] * rx * 0.82, cyr = s[1] * ry * 0.82;
+      const g = ctx.createRadialGradient(cxr, cyr, 0, cxr, cyr, regionR * 1.6);
+      g.addColorStop(0, _rgba(th.accent, 0.10 * ease));
+      g.addColorStop(1, _rgba(th.accent, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(cxr, cyr, regionR * 1.6, 0, 6.2832); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+
+    const ep = Math.max(0, Math.min(1, (elapsed - 300) / 1100));
+    if (edges.length && ep > 0) {
+      ctx.strokeStyle = _rgba(th.text2, 0.12 * ep);
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      for (let e = 0; e < edges.length; e++) {
+        const a = edges[e][0], b = edges[e][1];
+        ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]);
+      }
+      ctx.stroke();
+    }
+
+    const pulse = 0.75 + 0.25 * Math.sin(ts / 700);
+    ctx.globalCompositeOperation = "lighter";
+    for (const [color, ids] of groups) {
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.12 * ease * pulse;
+      for (const i of ids) {
+        ctx.beginPath(); ctx.arc(sxA[i], syA[i], 3.0, 0, 6.2832); ctx.fill();
+      }
+      ctx.globalAlpha = 0.35 + 0.65 * ease;
+      for (const i of ids) {
+        ctx.beginPath(); ctx.arc(sxA[i], syA[i], 1.5, 0, 6.2832); ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+
+    if (view.hover != null && view.hover < N) {
+      const i = view.hover;
+      ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(sxA[i], syA[i], 6, 0, 6.2832); ctx.stroke();
+      const txt = String(lab[i] || "").slice(0, 70);
+      ctx.font = "12px system-ui, sans-serif";
+      const tw = Math.min(430, ctx.measureText(txt).width + 18);
+      let bx2 = sxA[i] + 10, by2 = syA[i] + 10;
+      if (bx2 + tw > w) bx2 = w - tw - 8;
+      if (by2 > h - 30) by2 = h - 34;
+      ctx.fillStyle = _rgba(th.surface, 0.96);
+      ctx.strokeStyle = _rgba(th.accent, 0.5);
+      ctx.fillRect(bx2, by2, tw, 24); ctx.strokeRect(bx2, by2, tw, 24);
+      ctx.fillStyle = th.text; ctx.textAlign = "left";
+      ctx.fillText(txt, bx2 + 9, by2 + 16);
+    }
+    raf = requestAnimationFrame(frame);
+  }
+
+  canvas.onmousedown = (e) => {
+    drag = { x: e.clientX, y: e.clientY, px: view.px, py: view.py };
+    auto = false; canvas.style.cursor = "grabbing";
+  };
+  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
+  canvas.onmousemove = (e) => {
+    if (drag) {
+      view.px = drag.px + (e.clientX - drag.x);
+      view.py = drag.py + (e.clientY - drag.y);
+      return;
+    }
+    const r = canvas.getBoundingClientRect();
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    let best = null, bd = 11 * 11;
+    for (let i = 0; i < N; i++) {
+      const dx = sxA[i] - mx, dy = syA[i] - my, d2 = dx * dx + dy * dy;
+      if (d2 < bd) { bd = d2; best = i; }
+    }
+    view.hover = best;
+  };
+  canvas.onwheel = (e) => {
+    e.preventDefault();
+    view.zoom = Math.max(0.15, Math.min(40, view.zoom * Math.exp(-e.deltaY * 0.0012)));
+  };
+  canvas.ondblclick = () => { view.zoom = 1; view.px = 0; view.py = 0; };
+  canvas.style.cursor = "grab";
+  if (raf) cancelAnimationFrame(raf);
+  raf = requestAnimationFrame(frame);
+}
+
+document.querySelectorAll("#chips-viz-mode .hw-chip").forEach(b => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll("#chips-viz-mode .hw-chip").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+  });
+});
+
 async function runMemoryViz() {
   const meta = $("#memory-viz-meta");
   const st = $("#memory-viz-status");
@@ -14189,7 +14490,9 @@ async function runMemoryViz() {
       const color = palette[i % palette.length];
       return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
     }).join("");
-    renderCloud3D("memory-viz-canvas", all, { entranceMs: 1500 });
+    const mode = document.querySelector("#chips-viz-mode .hw-chip.active")?.dataset.vizMode || "points";
+    if (mode === "brain") renderBrain("memory-viz-canvas", all, { entranceMs: 1600 });
+    else renderCloud3D("memory-viz-canvas", all, { entranceMs: 1500 });
   } catch (e) { if (meta) meta.textContent = e.message; }
 }
 
