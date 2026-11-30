@@ -30,6 +30,8 @@ Frontend is vanilla JS; all state lives in `config/*.yaml`.
 | [visualizer.md](visualizer.md) | Flow visualizer + Live Logs: data sources, sched parsing, attribution policy, priming |
 | [tuner.md](tuner.md) | Auto-tune: math estimate, staged live search, safe defaults |
 | [memory-addons.md](memory-addons.md) | Memory tab: Qdrant RAG + Obsidian graph providers, memory-pool key grants, Points/Brain visualizer, activity, client configs |
+| [mcp-addons.md](mcp-addons.md) | MCP host: one keyed `/mcp` endpoint, registry install, runtime detection, Docker dependencies, per-key server grants, client configs |
+| [skills-addons.md](skills-addons.md) | Skills host: central catalog, install/export zip, per-key scopes, derived-token URLs, OpenCode sync |
 | [models-and-variants.md](models-and-variants.md) | Model configs, flags, device_order, variants, serve groups |
 | [model-loading.md](model-loading.md) | **Start here: how a model can load** — single, remote-local, RPC split, load-balanced replicas |
 | [development.md](development.md) | Running, testing, the string-assertion test style, common pitfalls (see also `AGENTS.md`) |

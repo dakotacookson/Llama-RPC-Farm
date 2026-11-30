@@ -52,7 +52,9 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
   endpoint, serve Agent Skills to any client from a scoped catalog, and run a
   RAG/memory stack: Docker-managed Qdrant, an Obsidian graph provider, and a
   live Points/Brain visualizer. Access is per-key (memory pools, skills scopes,
-  MCP server grants).
+  MCP server grants). See [MCP addons](docs/mcp-addons.md),
+  [Skills addons](docs/skills-addons.md), and
+  [Memory addons](docs/memory-addons.md).
 
 - **Watch the cluster think** — the Flow Visualizer shows real per-tensor
   device assignment straight from llama.cpp's scheduler: which GPU on
@@ -301,6 +303,9 @@ control over where every layer runs. More:
 | [docs/model-loading.md](docs/model-loading.md) | **How a model can load**: single machine, remote-local, RPC split, load-balanced replicas |
 | [docs/topologies.md](docs/topologies.md) | Single-box, RPC, peer-local, custom, MLX; recipes and anti-patterns |
 | [docs/access.md](docs/access.md) | Users, API keys, per-key model grants, gateway, client config |
+| [docs/mcp-addons.md](docs/mcp-addons.md) | MCP host: one keyed `/mcp` endpoint, per-key server grants, client configs |
+| [docs/skills-addons.md](docs/skills-addons.md) | Skills host: catalog, export zip, scoped tokens, OpenCode sync |
+| [docs/memory-addons.md](docs/memory-addons.md) | Memory tab: Qdrant RAG, Obsidian graph, visualizer, per-key pools |
 | [docs/benchmarks.md](docs/benchmarks.md) | Real measured runs, reproduction, submit your numbers |
 | [docs/testing.md](docs/testing.md) | Test bench (chat/vision/audio/embeddings/decision) and test suite |
 | [docs/faq.md](docs/faq.md) | RPC speed, matching GPUs, Windows, security, and common questions |
