@@ -14443,7 +14443,7 @@ let _BRAIN_MESH = null;
 function _brainMesh() {
   if (_BRAIN_MESH) return _BRAIN_MESH;
   const segs = [], verts = [];
-  function addGrid(fn, latN, lonN, lonStep, filter) {
+  function addSurface(fn, latN, lonN, lonStep, filter) {
     const P = [];
     for (let i = 0; i <= latN; i++) {
       P[i] = [];
@@ -14458,39 +14458,51 @@ function _brainMesh() {
     for (let i = 0; i <= latN; i++) {
       for (let j = 0; j <= lonN; j++) {
         if ((i === 0 || i === latN) && j > 0) continue;
-        const p = P[i][j];
-        if (!filter || filter(p)) verts.push(p);
+        const pt = P[i][j];
+        if (!filter || filter(pt)) verts.push(pt);
       }
     }
   }
-  const bump = (t, p) => 0.055 * Math.sin(6 * p + 0.5) * Math.sin(4 * t)
-    + 0.03 * Math.sin(11 * p) * Math.sin(7 * t + 1)
-    + 0.02 * Math.sin(17 * p + 2) * Math.sin(3 * t);
-  for (const s of [-1, 1]) {
-    addGrid((u, v) => {
-      const theta = u * Math.PI, phi = v * 2 * Math.PI;
-      const r = 1 + bump(theta, phi);
-      let x = Math.sin(theta) * Math.cos(phi) * 0.98 * r;
-      let y = Math.cos(theta) * 0.8 * r;
-      let z = Math.sin(theta) * Math.sin(phi) * 1.02 * r;
-      if (y < 0) x *= 1.08;
-      return { x: s * 0.52 + x, y: y, z: z };
-    }, 18, 30, 3, (p) => (s < 0 ? p.x < -0.02 : p.x > 0.02));
-  }
-  addGrid((u, v) => {
+  // Cerebrum: one continuous mass (no two-cheek split), frontal taper,
+  // temporal-lobe bulge, midline longitudinal fissure groove.
+  addSurface((u, v) => {
     const theta = u * Math.PI, phi = v * 2 * Math.PI;
-    const r = 1 + 0.03 * Math.sin(10 * phi);
+    const nx = Math.sin(theta) * Math.cos(phi);
+    const ny = Math.cos(theta);
+    const nz = Math.sin(theta) * Math.sin(phi);
+    const front = Math.max(0, nz), back = Math.max(0, -nz);
+    let ax = 0.72, ay = 0.46, az = 0.82;
+    ax *= 1 - 0.18 * front * front;
+    ay *= 1 - 0.10 * front;
+    ax *= 1 - 0.10 * back * back;
+    const temp = Math.max(0, -ny) * Math.max(0, 1 - Math.abs(nz - 0.10) / 0.55);
+    ax += 0.09 * temp;
+    const gyri = 1 + 0.03 * Math.sin(7 * phi) * Math.sin(4 * theta)
+      + 0.02 * Math.sin(13 * phi) * Math.sin(6 * theta + 1);
+    let x = nx * ax * gyri;
+    let y = ny * ay * gyri;
+    let z = nz * az * gyri;
+    const mid = Math.max(0, 1 - Math.abs(nx) / 0.16) * Math.max(0, ny);
+    y -= 0.07 * mid;
+    if (ny < -0.5) y *= 0.95;
+    return { x, y, z };
+  }, 22, 40, 3, null);
+  // Cerebellum: tucked under the back-bottom.
+  addSurface((u, v) => {
+    const theta = u * Math.PI, phi = v * 2 * Math.PI;
+    const r = 1 + 0.02 * Math.sin(12 * phi);
     return {
-      x: Math.sin(theta) * Math.cos(phi) * 0.62 * r,
-      y: -0.62 + Math.cos(theta) * 0.34 * r,
-      z: 0.55 + Math.sin(theta) * Math.sin(phi) * 0.46 * r,
+      x: Math.sin(theta) * Math.cos(phi) * 0.34 * r,
+      y: -0.36 + Math.cos(theta) * 0.20 * r,
+      z: -0.52 + Math.sin(theta) * Math.sin(phi) * 0.24 * r,
     };
   }, 10, 24, 3, null);
-  addGrid((u, v) => {
-    const y = -0.55 - u * 0.55;
-    const r = 0.16 - u * 0.05;
+  // Brainstem: below, slightly forward of the cerebellum.
+  addSurface((u, v) => {
+    const y = -0.28 - u * 0.5;
+    const r = 0.13 - u * 0.04;
     const phi = v * 2 * Math.PI;
-    return { x: Math.cos(phi) * r, y: y, z: 0.3 + Math.sin(phi) * r };
+    return { x: Math.cos(phi) * r, y, z: -0.28 + Math.sin(phi) * r * 0.8 };
   }, 6, 16, 4, null);
   _BRAIN_MESH = { segs, verts };
   return _BRAIN_MESH;
