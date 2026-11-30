@@ -438,7 +438,8 @@ async def points3d(name: str, request: Request, max: int = 20000):
     coords, method = viz.project([p["v"] for p in pts])
     out = []
     for i, p in enumerate(pts):
-        c = coords[i] if i < len(coords) else [0, 0, 0]
+        c = list(coords[i]) if i < len(coords) else []
+        c = (c + [0.0, 0.0, 0.0])[:3]  # projector may return <3 axes
         out.append({"id": p["id"], "label": p["label"],
                     "x": c[0], "y": c[1], "z": c[2]})
     return {"points": out, "count": len(out), "dim": dim, "method": method}

@@ -70,4 +70,12 @@ def project(vectors):
         method = "rp"
         y = _random_projection(x)
     m = float(np.max(np.abs(y))) or 1.0
-    return (y / m).tolist(), method
+    y = y / m
+    # Low-rank inputs (e.g. a single point or two points) produce fewer than
+    # three SVD columns. Pad to x/y/z so callers can always index 0..2.
+    if y.ndim == 1:
+        y = y.reshape(-1, 1)
+    if y.shape[1] < 3:
+        y = np.hstack([y, np.zeros((y.shape[0], 3 - y.shape[1]),
+                                   dtype=y.dtype)])
+    return y.tolist(), method
