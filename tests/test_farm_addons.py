@@ -193,3 +193,11 @@ def test_registry_browse_all_paginates(monkeypatch):
     out = asyncio.run(registry.browse_all("", max_items=10))
     assert [x["name"] for x in out["results"]] == ["a", "b", "c"]
     assert calls == [None, "c1", "c2"]
+
+
+def test_viz_project_always_returns_three_axes():
+    from farm_addons import viz
+    one, _ = viz.project([[1.0, 2.0, 3.0]])
+    assert len(one) == 1 and len(one[0]) == 3
+    two, _ = viz.project([[1.0, 2.0, 3.0], [2.0, 3.0, 4.0]])
+    assert len(two) == 2 and all(len(p) == 3 for p in two)
