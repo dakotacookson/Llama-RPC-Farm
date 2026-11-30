@@ -14830,7 +14830,7 @@ function renderBrain3D(canvasId, points, opts) {
     const idleCol = _desat(th.accent, 0.72);
     ctx.globalCompositeOperation = "lighter";
     ctx.fillStyle = idleCol;
-    ctx.globalAlpha = (hot ? 0.04 : 0.065) * ep * pulse;
+    ctx.globalAlpha = 0.045 * ep * pulse * (1 - 0.3 * glow);
     ctx.beginPath();
     for (let i = 0; i < N; i++) {
       const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
@@ -14840,7 +14840,7 @@ function renderBrain3D(canvasId, points, opts) {
     ctx.fill();
     // solid cores: normal blending keeps the accent hue
     ctx.globalCompositeOperation = "source-over";
-    ctx.fillStyle = th.accent;
+    ctx.fillStyle = idleCol;
     ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.5 * glow);
     ctx.beginPath();
     for (let i = 0; i < N; i++) {
