@@ -116,7 +116,7 @@ def docker_available() -> bool:
         return False
     try:
         r = subprocess.run([b, "info"], capture_output=True, text=True,
-                           timeout=15)
+                           encoding="utf-8", errors="replace", timeout=25)
         return r.returncode == 0
     except Exception:
         return False
@@ -146,7 +146,7 @@ def _run(args, timeout=600) -> dict:
                 "error": "Docker is not installed", "install": install_hint()}
     try:
         r = subprocess.run([b] + list(args), capture_output=True, text=True,
-                           timeout=timeout)
+                           encoding="utf-8", errors="replace", timeout=timeout)
         return {"ok": r.returncode == 0, "code": r.returncode,
                 "out": (r.stdout or "").strip(), "err": (r.stderr or "").strip()}
     except Exception as e:
@@ -192,7 +192,10 @@ def install() -> dict:
                 "error": "Docker is not installed or not running.",
                 "install": install_hint()}
     s = settings()
-    os.makedirs(s["storage_dir"], exist_ok=True)
+    try:
+        os.makedirs(s["storage_dir"], exist_ok=True)
+    except Exception as e:
+        return {"ok": False, "error": f"cannot create storage dir: {e}"}
     api_key = s.get("api_key") or ensure_api_key()
     s = settings()
     cs = container_state()
@@ -205,8 +208,12 @@ def install() -> dict:
     pull = _run(["pull", s["image"]], timeout=1800)
     if not pull.get("ok"):
         return {"ok": False, "error": "docker pull failed", "detail": pull}
-    bind = f"{s['storage_dir']}:/qdrant/storage"
-    if s.get("bind_mode"):
+    host_path = os.path.abspath(os.path.expanduser(s["storage_dir"]))
+    if os.name == "nt":
+        host_path = host_path.replace(os.sep, "/")
+    bind = f"{host_path}:/qdrant/storage"
+    # SELinux :z applies to Linux only
+    if s.get("bind_mode") and sys.platform.startswith("linux"):
         bind += ":" + s["bind_mode"]
     host = s.get("bind_host") or "127.0.0.1"
     prefix = "" if host in ("", "0.0.0.0") else host + ":"

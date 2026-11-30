@@ -3,7 +3,10 @@
 PCA via SVD for modest sizes (good structure), random projection for very
 large inputs (fast). Output is normalised to roughly [-1, 1] per axis.
 """
-import numpy as np
+try:
+    import numpy as np
+except Exception:  # numpy is optional; degrade gracefully
+    np = None
 
 
 def _random_projection(x):
@@ -13,7 +16,18 @@ def _random_projection(x):
     return x @ r
 
 
+def _fallback(vectors):
+    out = []
+    for v in vectors:
+        v = list(v) + [0.0, 0.0, 0.0]
+        out.append([float(v[0]), float(v[1]), float(v[2])])
+    m = max((abs(c) for row in out for c in row), default=0.0) or 1.0
+    return [[c / m for c in row] for row in out]
+
+
 def project(vectors):
+    if np is None:
+        return _fallback(vectors), "first3"
     x = np.asarray(vectors, dtype=np.float32)
     if x.ndim != 2 or x.shape[0] == 0 or x.shape[1] < 3:
         return [], "none"
