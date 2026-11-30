@@ -13879,7 +13879,7 @@ function _memHubCard(o) {
   const open = o.open ? ` data-memory-open="${o.open}"` : "";
   return `<div class="card mem-card"${open} style="margin:0; padding:16px; cursor:${o.open ? "pointer" : "default"}; display:flex; flex-direction:column; gap:12px; min-height:176px">` +
     `<div style="display:flex; align-items:flex-start; gap:12px">` +
-    `<div style="width:42px; height:42px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:18px; background:var(--accent-dim); color:var(--accent); flex:0 0 auto"><i class="fa-solid ${o.icon}"></i></div>` +
+    `<div style="width:42px; height:42px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:18px; background:var(--accent-dim); color:var(--accent); flex:0 0 auto"><i class="fa-solid fa-${o.icon}"></i></div>` +
     `<div style="flex:1; min-width:0"><div style="font-weight:650; font-size:1.02em">${escHtml(o.title)}</div><div class="hint" style="margin-top:2px">${escHtml(o.desc || "")}</div></div>` +
     (o.open ? `<i class="fa-solid fa-chevron-right" style="opacity:.4; margin-top:12px"></i>` : "") +
     `</div>` +
