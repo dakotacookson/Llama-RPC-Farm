@@ -107,6 +107,28 @@ def _extract_ids(data):
     return out
 
 
+def _is_write_op(method, path):
+    m = (method or "GET").upper()
+    p = (path or "").rstrip("/")
+    if m in ("PUT", "DELETE", "PATCH"):
+        return True
+    if m == "POST" and (p.endswith("/points") or p.endswith("/points/delete")
+                        or p.endswith("/points/batch")):
+        return True
+    return False
+
+
+def _ids_from_body(body):
+    out = []
+    if isinstance(body, dict):
+        if isinstance(body.get("ids"), list):
+            out.extend(body["ids"])
+        for pt in (body.get("points") or []):
+            if isinstance(pt, dict) and "id" in pt:
+                out.append(pt["id"])
+    return [str(x) for x in out]
+
+
 def _check(allow, name):
     if allow is None:
         return
@@ -397,8 +419,13 @@ async def _do_proxy(provider: str, p: ProxyIn, request: Request):
                 parsed = json.loads(raw) if raw else {}
             except Exception:
                 parsed = {}
-            activity.record(_collection_from_path(path) or "",
-                            _extract_ids(parsed), p.method)
+            coll = _collection_from_path(path) or ""
+            activity.record(coll, _extract_ids(parsed), p.method)
+            if _is_write_op(p.method, path):
+                activity.bump_data()
+                wids = _ids_from_body(p.body)
+                if wids:
+                    activity.record(coll, wids, p.method)
         except Exception:
             pass
     if not st:

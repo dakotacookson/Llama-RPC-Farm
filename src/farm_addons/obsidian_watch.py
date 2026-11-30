@@ -95,9 +95,12 @@ def _loop():
             else:
                 changed = [rel for rel, m in files.items()
                            if last_files.get(rel) != m]
+                deleted = [rel for rel in last_files if rel not in files]
                 last_files = files
                 if changed:
                     activity.record("obsidian:" + vault_name, changed[:50], "watch")
+                if changed or deleted:
+                    activity.bump_data()
             first = False
         except Exception:
             pass

@@ -14074,6 +14074,22 @@ function _vizPalette() {
 
 let _vizActivity = { ids: new Set(), colls: new Set(), at: 0, freshUntil: 0 };
 let _vizActivityTimer = null;
+let _vizDataRev = null;
+let _vizRerenderTimer = null;
+let _vizRerendering = false;
+function _scheduleVizRefresh() {
+  const canvas = document.getElementById("memory-viz-canvas");
+  if (!canvas || !canvas.offsetParent) return;
+  _vizActivity.freshUntil = Math.max(_vizActivity.freshUntil, Date.now() + 4000);
+  if (_vizRerenderTimer) return;
+  _vizRerenderTimer = setTimeout(async () => {
+    _vizRerenderTimer = null;
+    if (_vizRerendering) return;
+    _vizRerendering = true;
+    try { await runMemoryViz(); } catch (_) {}
+    _vizRerendering = false;
+  }, 1800);
+}
 
 function _vizActivityActive() {
   return Date.now() < _vizActivity.freshUntil &&
@@ -14094,6 +14110,11 @@ async function startVizActivityPolling() {
         _vizActivity.freshUntil = Date.now() + Math.max(0, 2500 - age);
       } else {
         _vizActivity.freshUntil = 0;
+      }
+      if (_vizDataRev === null) _vizDataRev = r.data_rev;
+      else if (r.data_rev !== undefined && r.data_rev !== _vizDataRev) {
+        _vizDataRev = r.data_rev;
+        _scheduleVizRefresh();
       }
     } catch (e) { /* ignore */ }
   };
