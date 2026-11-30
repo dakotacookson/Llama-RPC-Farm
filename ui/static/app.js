@@ -14114,8 +14114,9 @@ function renderCloud3D(canvasId, points, opts) {
     }
     const hot = _vizActivityActive();
     ctx.globalCompositeOperation = "lighter";
+    const baseCol = th.accent;
     for (const [color, ids] of groups) {
-      ctx.fillStyle = color;
+      ctx.fillStyle = baseCol;
       ctx.globalAlpha = (hot ? 0.05 : 0.10) * ep;
       const gr = N > 4000 ? 2.0 : 2.8;
       for (const i of ids) { ctx.beginPath(); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); ctx.fill(); }
@@ -14124,18 +14125,17 @@ function renderCloud3D(canvasId, points, opts) {
       for (const i of ids) { ctx.beginPath(); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); ctx.fill(); }
     }
     if (hot) {
-      const ac = th.ribbon || th.accent;
-      ctx.fillStyle = ac;
-      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = th.accent;
+      ctx.globalAlpha = 0.20;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
-        ctx.moveTo(sxA[i] + 7, syA[i]); ctx.arc(sxA[i], syA[i], 7, 0, 6.2832);
+        ctx.moveTo(sxA[i] + 8, syA[i]); ctx.arc(sxA[i], syA[i], 8, 0, 6.2832);
       }
       ctx.fill();
-      ctx.globalAlpha = 0.95;
+      ctx.globalAlpha = 1.0;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
-        ctx.moveTo(sxA[i] + 2.6, syA[i]); ctx.arc(sxA[i], syA[i], 2.6, 0, 6.2832);
+        ctx.moveTo(sxA[i] + 3, syA[i]); ctx.arc(sxA[i], syA[i], 3, 0, 6.2832);
       }
       ctx.fill();
     }
@@ -14790,8 +14790,9 @@ function renderBrain3D(canvasId, points, opts) {
     const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
     const hot = _vizActivityActive();
     ctx.globalCompositeOperation = "lighter";
+    const baseCol = th.accent;
     for (const [color, ids] of groups) {
-      ctx.fillStyle = color;
+      ctx.fillStyle = baseCol;
       ctx.globalAlpha = (hot ? 0.05 : 0.09) * ep * pulse;
       for (const i of ids) {
         const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
@@ -14805,18 +14806,17 @@ function renderBrain3D(canvasId, points, opts) {
       }
     }
     if (hot) {
-      const ac = th.ribbon || th.accent;
-      ctx.fillStyle = ac;
-      ctx.globalAlpha = 0.16;
+      ctx.fillStyle = th.accent;
+      ctx.globalAlpha = 0.20;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
-        ctx.moveTo(sxP[i] + 7, syP[i]); ctx.arc(sxP[i], syP[i], 7, 0, 6.2832);
+        ctx.moveTo(sxP[i] + 8, syP[i]); ctx.arc(sxP[i], syP[i], 8, 0, 6.2832);
       }
       ctx.fill();
-      ctx.globalAlpha = 0.95;
+      ctx.globalAlpha = 1.0;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
-        ctx.moveTo(sxP[i] + 2.6, syP[i]); ctx.arc(sxP[i], syP[i], 2.6, 0, 6.2832);
+        ctx.moveTo(sxP[i] + 3, syP[i]); ctx.arc(sxP[i], syP[i], 3, 0, 6.2832);
       }
       ctx.fill();
     }
