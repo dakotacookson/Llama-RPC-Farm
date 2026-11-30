@@ -14451,6 +14451,266 @@ function renderBrain(canvasId, points, opts) {
   raf = requestAnimationFrame(frame);
 }
 
+let _BRAIN_MESH = null;
+function _brainMesh() {
+  if (_BRAIN_MESH) return _BRAIN_MESH;
+  const segs = [];
+  function addGrid(fn, latN, lonN, lonStep) {
+    const P = [];
+    for (let i = 0; i <= latN; i++) {
+      P[i] = [];
+      for (let j = 0; j <= lonN; j++) P[i][j] = fn(i / latN, j / lonN);
+    }
+    for (let i = 0; i <= latN; i++) {
+      for (let j = 0; j < lonN; j++) segs.push([P[i][j], P[i][j + 1]]);
+    }
+    for (let j = 0; j <= lonN; j += lonStep) {
+      for (let i = 0; i < latN; i++) segs.push([P[i][j], P[i + 1][j]]);
+    }
+  }
+  const bump = (t, p) => 0.055 * Math.sin(6 * p + 0.5) * Math.sin(4 * t)
+    + 0.03 * Math.sin(11 * p) * Math.sin(7 * t + 1)
+    + 0.02 * Math.sin(17 * p + 2) * Math.sin(3 * t);
+  for (const s of [-1, 1]) {
+    addGrid((u, v) => {
+      const theta = u * Math.PI, phi = v * 2 * Math.PI;
+      const r = 1 + bump(theta, phi);
+      let x = Math.sin(theta) * Math.cos(phi) * 0.98 * r;
+      let y = Math.cos(theta) * 0.8 * r;
+      let z = Math.sin(theta) * Math.sin(phi) * 1.02 * r;
+      if (y < 0) x *= 1.08;
+      return { x: s * 0.52 + x, y: y, z: z };
+    }, 18, 30, 3);
+  }
+  addGrid((u, v) => {
+    const theta = u * Math.PI, phi = v * 2 * Math.PI;
+    const r = 1 + 0.03 * Math.sin(10 * phi);
+    return {
+      x: Math.sin(theta) * Math.cos(phi) * 0.62 * r,
+      y: -0.62 + Math.cos(theta) * 0.34 * r,
+      z: 0.55 + Math.sin(theta) * Math.sin(phi) * 0.46 * r,
+    };
+  }, 10, 24, 3);
+  addGrid((u, v) => {
+    const y = -0.55 - u * 0.55;
+    const r = 0.16 - u * 0.05;
+    const phi = v * 2 * Math.PI;
+    return { x: Math.cos(phi) * r, y: y, z: 0.3 + Math.sin(phi) * r };
+  }, 6, 16, 4);
+  _BRAIN_MESH = segs;
+  return segs;
+}
+
+function renderBrain3D(canvasId, points, opts) {
+  opts = opts || {};
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const w = rect.width || 800, h = rect.height || 500;
+  canvas.width = Math.max(1, Math.floor(w * dpr));
+  canvas.height = Math.max(1, Math.floor(h * dpr));
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const N = points.length;
+  if (!N) return;
+  const th = _themeVars();
+  const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
+  mo.observe(document.documentElement,
+    { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
+
+  const mesh = _brainMesh();
+  const P = new Float32Array(N * 3), col = new Array(N), lab = new Array(N);
+  for (let i = 0; i < N; i++) {
+    P[i * 3] = points[i].x * 0.78;
+    P[i * 3 + 1] = points[i].y * 0.60;
+    P[i * 3 + 2] = points[i].z * 0.92;
+    col[i] = points[i].color || th.accent;
+    lab[i] = points[i].label || "";
+  }
+  const groups = new Map();
+  for (let i = 0; i < N; i++) {
+    if (!groups.has(col[i])) groups.set(col[i], []);
+    groups.get(col[i]).push(i);
+  }
+  // semantic kNN edges (3D) via grid
+  const CELL = 0.16, K = 2, grid = new Map();
+  const gkey = (a, b, c) => a + "," + b + "," + c;
+  for (let i = 0; i < N; i++) {
+    const k = gkey(Math.floor(points[i].x / CELL), Math.floor(points[i].y / CELL), Math.floor(points[i].z / CELL));
+    let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
+  }
+  const edges = [], seen = new Set();
+  for (let i = 0; i < N; i++) {
+    const ix = Math.floor(points[i].x / CELL), iy = Math.floor(points[i].y / CELL), iz = Math.floor(points[i].z / CELL);
+    const cand = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const a = grid.get(gkey(ix + dx, iy + dy, iz + dz));
+      if (a) for (const j of a) if (j !== i) cand.push(j);
+    }
+    if (cand.length > 12) cand.sort((a, b) => {
+      const da = (points[a].x - points[i].x) ** 2 + (points[a].y - points[i].y) ** 2 + (points[a].z - points[i].z) ** 2;
+      const db = (points[b].x - points[i].x) ** 2 + (points[b].y - points[i].y) ** 2 + (points[b].z - points[i].z) ** 2;
+      return da - db;
+    });
+    for (let k = 0; k < Math.min(K, cand.length); k++) {
+      const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
+      if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
+    }
+  }
+  const edgesS = new Int32Array(edges.length * 2);
+  for (let e = 0; e < edges.length; e++) { edgesS[e * 2] = edges[e][0]; edgesS[e * 2 + 1] = edges[e][1]; }
+
+  const sxP = new Float32Array(N), syP = new Float32Array(N), dzP = new Float32Array(N);
+  const view = { yaw: 0.7, pitch: -0.18, zoom: 1, hover: null };
+  const scale = Math.min(w, h) * 0.33;
+  let auto = true, drag = null, raf = 0, lastT = 0;
+  const t0 = performance.now();
+  const entrance = opts.entranceMs || 1600;
+
+  function rot(x, y, z, cyaw, syaw, cp, sp) {
+    const x1 = x * cyaw - z * syaw;
+    const z1 = x * syaw + z * cyaw;
+    const y1 = y * cp - z1 * sp;
+    const z2 = y * sp + z1 * cp;
+    return [x1, y1, z2];
+  }
+
+  function frame(ts) {
+    if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
+    const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
+    if (auto) view.yaw += dt * 0.00012;
+    const elapsed = ts - t0;
+    const shellIn = Math.min(1, elapsed / 700);
+    const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
+    const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+
+    ctx.clearRect(0, 0, w, h);
+    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
+    bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+
+    // shell: bucket lines by depth for depth-aware alpha
+    const buckets = [[], [], []];
+    for (let s = 0; s < mesh.length; s++) {
+      const a = mesh[s][0], b = mesh[s][1];
+      const ra = rot(a.x, a.y, a.z, cyaw, syaw, cp, sp);
+      const rb = rot(b.x, b.y, b.z, cyaw, syaw, cp, sp);
+      const pa = 3.0 / (3.0 + ra[2] * 0.9), pb = 3.0 / (3.0 + rb[2] * 0.9);
+      const ax = w / 2 + ra[0] * scale * view.zoom * pa;
+      const ay = h / 2 + ra[1] * scale * view.zoom * pa;
+      const bx = w / 2 + rb[0] * scale * view.zoom * pb;
+      const by = h / 2 + rb[1] * scale * view.zoom * pb;
+      const d = (ra[2] + rb[2]) / 2;
+      const bi = d < -0.25 ? 0 : d < 0.35 ? 1 : 2;
+      buckets[bi].push(ax, ay, bx, by);
+    }
+    const alphas = [0.05, 0.12, 0.24];
+    for (let bi = 0; bi < 3; bi++) {
+      const arr = buckets[bi];
+      if (!arr.length) continue;
+      ctx.strokeStyle = _rgba(th.accent, alphas[bi] * shellIn);
+      ctx.lineWidth = bi === 2 ? 1.1 : 0.8;
+      ctx.beginPath();
+      for (let k = 0; k < arr.length; k += 4) {
+        ctx.moveTo(arr[k], arr[k + 1]);
+        ctx.lineTo(arr[k + 2], arr[k + 3]);
+      }
+      ctx.stroke();
+    }
+
+    // points
+    for (let i = 0; i < N; i++) {
+      const delay = Math.min(800, i * (800 / Math.max(1, N)));
+      const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
+      const e = 1 - Math.pow(1 - tt, 3);
+      const r = rot(P[i * 3] * e, P[i * 3 + 1] * e, P[i * 3 + 2] * e, cyaw, syaw, cp, sp);
+      const persp = 3.0 / (3.0 + r[2] * 0.9);
+      sxP[i] = w / 2 + r[0] * scale * view.zoom * persp;
+      syP[i] = h / 2 + r[1] * scale * view.zoom * persp;
+      dzP[i] = r[2];
+    }
+
+    const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
+    if (edgesS.length && ep > 0) {
+      ctx.strokeStyle = _rgba(th.text2, 0.10 * ep);
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      for (let e = 0; e < edgesS.length; e += 2) {
+        const a = edgesS[e], b = edgesS[e + 1];
+        ctx.moveTo(sxP[a], syP[a]); ctx.lineTo(sxP[b], syP[b]);
+      }
+      ctx.stroke();
+    }
+
+    const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
+    ctx.globalCompositeOperation = "lighter";
+    for (const [color, ids] of groups) {
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.09 * ep * pulse;
+      for (const i of ids) {
+        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+        const gr = 2.0 + 2.6 * (1 - dep);
+        ctx.beginPath(); ctx.arc(sxP[i], syP[i], gr, 0, 6.2832); ctx.fill();
+      }
+      ctx.globalAlpha = 0.35 + 0.65 * ep;
+      for (const i of ids) {
+        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+        ctx.beginPath(); ctx.arc(sxP[i], syP[i], 0.8 + 1.1 * (1 - dep), 0, 6.2832); ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+
+    if (view.hover != null && view.hover < N) {
+      const i = view.hover;
+      ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(sxP[i], syP[i], 6, 0, 6.2832); ctx.stroke();
+      const txt = String(lab[i] || "").slice(0, 70);
+      ctx.font = "12px system-ui, sans-serif";
+      const tw = Math.min(430, ctx.measureText(txt).width + 18);
+      let bx2 = sxP[i] + 10, by2 = syP[i] + 10;
+      if (bx2 + tw > w) bx2 = w - tw - 8;
+      if (by2 > h - 30) by2 = h - 34;
+      ctx.fillStyle = _rgba(th.surface, 0.96);
+      ctx.strokeStyle = _rgba(th.accent, 0.5);
+      ctx.fillRect(bx2, by2, tw, 24); ctx.strokeRect(bx2, by2, tw, 24);
+      ctx.fillStyle = th.text; ctx.textAlign = "left";
+      ctx.fillText(txt, bx2 + 9, by2 + 16);
+    }
+    raf = requestAnimationFrame(frame);
+  }
+
+  canvas.onmousedown = (e) => {
+    drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
+    auto = false; canvas.style.cursor = "grabbing";
+  };
+  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
+  canvas.onmousemove = (e) => {
+    if (drag) {
+      view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
+      view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
+      return;
+    }
+    const r = canvas.getBoundingClientRect();
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    let best = null, bd = 12 * 12;
+    for (let i = 0; i < N; i++) {
+      const dx = sxP[i] - mx, dy = syP[i] - my, d2 = dx * dx + dy * dy;
+      if (d2 < bd) { bd = d2; best = i; }
+    }
+    view.hover = best;
+  };
+  canvas.onwheel = (e) => {
+    e.preventDefault();
+    view.zoom = Math.max(0.2, Math.min(30, view.zoom * Math.exp(-e.deltaY * 0.0012)));
+  };
+  canvas.ondblclick = () => { auto = true; view.zoom = 1; view.yaw = 0.7; view.pitch = -0.18; };
+  canvas.style.cursor = "grab";
+  if (raf) cancelAnimationFrame(raf);
+  raf = requestAnimationFrame(frame);
+}
+
 document.querySelectorAll("#chips-viz-mode .hw-chip").forEach(b => {
   b.addEventListener("click", () => {
     document.querySelectorAll("#chips-viz-mode .hw-chip").forEach(x => x.classList.remove("active"));
@@ -14491,7 +14751,7 @@ async function runMemoryViz() {
       return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
     }).join("");
     const mode = document.querySelector("#chips-viz-mode .hw-chip.active")?.dataset.vizMode || "points";
-    if (mode === "brain") renderBrain("memory-viz-canvas", all, { entranceMs: 1600 });
+    if (mode === "brain") renderBrain3D("memory-viz-canvas", all, { entranceMs: 1600 });
     else renderCloud3D("memory-viz-canvas", all, { entranceMs: 1500 });
   } catch (e) { if (meta) meta.textContent = e.message; }
 }
