@@ -65,6 +65,74 @@ async def set_endpoint(k: EndpointIn):
     return ep
 
 
+def _client_snippets(url: str) -> list:
+    """Verified copy-paste configs for supported MCP clients (one source of
+    truth for the Client Config modal and the generated SKILL.md)."""
+    def fill(t):
+        return t.replace("<URL>", url).replace("<KEY>", "<farm-key>")
+
+    opencode = fill("""{
+  "mcp": {
+    "servers": {
+      "farm-addons": {
+        "type": "remote",
+        "url": "<URL>",
+        "headers": { "Authorization": "Bearer <KEY>" },
+        "oauth": false
+      }
+    }
+  }
+}""")
+    cursor = fill("""{
+  "mcpServers": {
+    "farm-addons": {
+      "url": "<URL>",
+      "headers": { "Authorization": "Bearer <KEY>" }
+    }
+  }
+}""")
+    claude = ("claude mcp add --transport http farm-addons " + url + " " +
+              chr(92) + "\n" +
+              '  --header "Authorization: Bearer <farm-key>"')
+    codex = fill("""[mcp_servers.farm-addons]
+url = "<URL>"
+http_headers = { Authorization = "Bearer <KEY>" }""")
+    hermes = fill("""mcp_servers:
+  farm-addons:
+    url: "<URL>"
+    headers:
+      Authorization: 'Bearer <KEY>'""")
+    openclaw = fill("""{
+  "mcp": {
+    "servers": {
+      "farm-addons": {
+        "url": "<URL>",
+        "transport": "streamable-http",
+        "enabled": true,
+        "headers": { "Authorization": "Bearer <KEY>" }
+      }
+    }
+  }
+}""")
+    gemini = fill("""{
+  "mcpServers": {
+    "farm-addons": {
+      "httpUrl": "<URL>",
+      "headers": { "Authorization": "Bearer <KEY>" }
+    }
+  }
+}""")
+    return [
+        {"name": "OpenCode (V2)", "language": "jsonc", "snippet": opencode},
+        {"name": "Cursor", "language": "json", "snippet": cursor},
+        {"name": "Claude Code", "language": "bash", "snippet": claude},
+        {"name": "Codex (~/.codex/config.toml)", "language": "toml", "snippet": codex},
+        {"name": "Hermes Agent (~/.hermes/config.yaml)", "language": "yaml", "snippet": hermes},
+        {"name": "OpenClaw (openclaw.json)", "language": "json5", "snippet": openclaw},
+        {"name": "Gemini CLI (~/.gemini/settings.json)", "language": "json", "snippet": gemini},
+    ]
+
+
 def _build_skill_md(request: Request) -> str:
     conns = manager.connections_allowed()
     url = _endpoint_url(request)
@@ -173,33 +241,9 @@ def _build_skill_md(request: Request) -> str:
         "by a `data: {json}` line.",
         "",
         "## Client configuration",
-        "OpenCode V2 (`opencode.jsonc`) — note `mcp.servers`:",
-        "```jsonc",
-        "{",
-        '  "mcp": {',
-        '    "servers": {',
-        '      "farm-addons": {',
-        '        "type": "remote",',
-        f'        "url": "{url}",',
-        '        "headers": { "Authorization": "Bearer <farm access key>" },',
-        '        "oauth": false',
-        '      }',
-        '    }',
-        '  }',
-        "}",
-        "```",
-        "Older opencode (flat `mcp.<name>`, no `servers` wrapper) uses the same object without that wrapper.",
-        "Cursor (`mcp.json`):",
-        "```json",
-        '{"mcpServers":{"farm-addons":{'
-        f'"url":"{url}",'
-        '"headers":{"Authorization":"Bearer <farm access key>"}}}}',
-        "```",
-        "Claude Code:",
-        "```bash",
-        f"claude mcp add --transport http farm-addons {url} \\",
-        '  --header "Authorization: Bearer <farm access key>"',
-        "```",
+        *sum(([f"### {c['name']}", f"```{c['language']}", c["snippet"], "```", ""]
+              for c in _client_snippets(url)), []),
+        "> Older opencode uses a flat `mcp.<name>` object (no `servers` wrapper).",
         "",
         "## Notes",
         "- Skills and knowledge/RAG tools will appear here in later phases.",
@@ -218,22 +262,6 @@ async def skill_md(request: Request):
 @router.get("/api/addons/clients")
 async def clients(request: Request):
     url = _endpoint_url(request)
-    opencode = ('{\n  "mcp": {\n    "servers": {\n'
-                '      "farm-addons": {\n'
-                '        "type": "remote",\n'
-                f'        "url": "{url}",\n'
-                '        "headers": { "Authorization": "Bearer <your-farm-key>" },\n'
-                '        "oauth": false\n'
-                '      }\n    }\n  }\n}')
-    cursor = ('{\n  "mcpServers": {\n    "farm-addons": {\n'
-              f'      "url": "{url}",\n'
-              '      "headers": { "Authorization": "Bearer <your-farm-key>" }\n'
-              '    }\n  }\n}')
-    claude = f"claude mcp add --transport http farm-addons {url} \\\n  --header \"Authorization: Bearer <your-farm-key>\""
     return {"url": url,
             "note": "Older opencode uses a flat mcp.<name> object (no \"servers\" wrapper).",
-            "clients": [
-        {"name": "OpenCode", "language": "jsonc", "snippet": opencode},
-        {"name": "Cursor", "language": "json", "snippet": cursor},
-        {"name": "Claude Code", "language": "bash", "snippet": claude},
-    ]}
+            "clients": _client_snippets(url)}
