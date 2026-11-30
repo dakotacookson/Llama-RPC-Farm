@@ -84,7 +84,8 @@
         </button>
         <div class="nav-sec-body">
         <button data-tab="addons-mcp" title="Host MCP servers for the LAN"><i class="fa-solid fa-plug"></i><span>MCP</span></button>
-        <button data-tab="addons-skills" title="Install and export Agent Skills"><i class="fa-solid fa-book"></i><span>Skills</span></button></div>
+        <button data-tab="addons-skills" title="Install and export Agent Skills"><i class="fa-solid fa-book"></i><span>Skills</span></button>
+        <button data-tab="addons-rag" title="Memory: RAG backends, graph and vector visualizer"><i class="fa-solid fa-brain"></i><span>Memory</span></button></div>
       </div>
       <div class="nav-sec collapsible" data-nav-open="1">
         <button type="button" class="nav-collapse-btn" aria-expanded="true">
@@ -1434,6 +1435,20 @@ technical | bugs, errors, login problems</textarea></label>
             <input type="hidden" id="acc-skills-restrict" value="false">
             <div class="launch-grid" id="acc-skills-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
           </div>
+          <div class="card" style="padding:10px; margin-top:6px">
+            <h3 style="font-size:0.95em; margin:0 0 6px">RAG collections this key may use</h3>
+            <p class="hint" style="margin:0 0 6px">Which vector-store collections this key can list/query through the RAG proxy. “All collections” ignores the list below. Providers are chipped; Qdrant is the only one installed today.</p>
+            <div class="chip-group" id="chips-rag-provider" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
+              <span class="addons-filter-label" style="align-self:center">Provider</span>
+              <button type="button" class="hw-chip active" data-value="qdrant" title="Qdrant (more providers later)">Qdrant</button>
+            </div>
+            <div class="chip-group" id="chips-qdrant-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
+              <button type="button" class="hw-chip active" data-value="all" title="Every collection"><i class="fa-solid fa-lock-open"></i> All collections</button>
+              <button type="button" class="hw-chip" data-value="selected" title="Only the collections selected below"><i class="fa-solid fa-lock"></i> Selected only</button>
+            </div>
+            <input type="hidden" id="acc-qdrant-restrict" value="false">
+            <div class="launch-grid" id="acc-qdrant-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
+          </div>
           <div class="actions">
             <button class="small" id="acc-key-generate">Generate key</button>
           </div>
@@ -1834,6 +1849,150 @@ technical | bugs, errors, login problems</textarea></label>
           <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
             <button type="button" class="small" id="addons-skill-create-save" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)">Save skill</button>
           </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-addons-rag" class="tab">
+      <div class="card" id="memory-hub">
+        <h2 style="margin:0"><i class="fa-solid fa-brain"></i> Memory</h2>
+        <div class="hint" style="margin-top:6px">Vector RAG backends, a memory graph, and a vector visualizer.</div>
+        <div id="memory-options" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(240px,1fr)); gap:10px; margin-top:12px">
+          <div class="card" data-memory-open="rag" style="margin:0; padding:14px; border:1px solid var(--border-soft); cursor:pointer">
+            <div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-database" style="color:var(--accent)"></i><b>RAG</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>
+            <div class="hint" style="margin-top:6px">Vector store backends (Qdrant) and collections.</div>
+          </div>
+          <div class="card" data-memory-open="graph" style="margin:0; padding:14px; border:1px solid var(--border-soft); cursor:pointer">
+            <div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-diagram-project" style="color:var(--accent)"></i><b>Graph</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>
+            <div class="hint" style="margin-top:6px">Overview graph of providers and collections.</div>
+          </div>
+          <div class="card" data-memory-open="viz" style="margin:0; padding:14px; border:1px solid var(--border-soft); cursor:pointer">
+            <div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-circle-nodes" style="color:var(--accent)"></i><b>Memory Visualize</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>
+            <div class="hint" style="margin-top:6px">Force graph of a collection's vectors (kNN links).</div>
+          </div>
+        </div>
+      </div>
+
+      <div id="memory-panel-rag" style="display:none">
+      <button class="small" data-memory-back style="margin-bottom:10px"><i class="fa-solid fa-arrow-left"></i> Memory</button>
+      <div class="card" id="rag-providers-card">
+        <h2 style="margin:0"><i class="fa-solid fa-database"></i> Farm Addons · RAG</h2>
+        <div class="hint" style="margin-top:6px">Choose a vector store provider. More providers can be added over time.</div>
+        <div id="rag-providers" style="margin-top:8px">…</div>
+      </div>
+
+      <div id="rag-panel-qdrant" style="display:none">
+      <div class="card">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+          <button class="small" id="rag-back"><i class="fa-solid fa-arrow-left"></i> Providers</button>
+          <h2 style="margin:0"><i class="fa-solid fa-database"></i> RAG · Qdrant</h2>
+          <span id="qdrant-status" class="serving-ind">…</span>
+        </div>
+        <div id="qdrant-banner" class="addons-banner warn" style="display:none; margin-top:8px"></div>
+        <div class="hint" style="margin-top:6px">Qdrant is Docker-managed. Install / start / stop and collection creation are <b>admin-only</b> — an admin can provision it for users who don't have it. Scoped keys can only touch their granted collections.</div>
+        <div class="row" style="margin-top:10px; gap:8px; flex-wrap:wrap">
+          <button class="small" id="qdrant-install"><i class="fa-solid fa-download"></i> Install / start Qdrant</button>
+          <button class="small" id="qdrant-stop"><i class="fa-solid fa-stop"></i> Stop</button>
+          <button class="small" id="qdrant-restart"><i class="fa-solid fa-rotate"></i> Restart</button>
+          <button class="small" id="qdrant-logs-btn"><i class="fa-solid fa-file-lines"></i> Logs</button>
+          <a class="small" id="qdrant-dashboard" target="_blank" rel="noopener"><i class="fa-solid fa-up-right-from-square"></i> Dashboard</a>
+        </div>
+        <pre id="qdrant-logs" class="hint" style="display:none; max-height:220px; overflow:auto; margin-top:8px"></pre>
+      </div>
+
+      <details class="card" style="margin-top:12px">
+        <summary style="cursor:pointer; display:flex; align-items:center; gap:8px; font-weight:600">
+          <i class="fa-solid fa-sliders"></i> Docker config
+          <span class="hint" style="font-weight:400">edit · Save · Recreate to apply</span>
+        </summary>
+        <div class="row" style="gap:8px; margin-top:10px; flex-wrap:wrap">
+          <label>Container <input id="qdrant-cfg-container" style="width:150px"></label>
+          <label>Image <input id="qdrant-cfg-image" style="width:200px"></label>
+          <label>HTTP port <input id="qdrant-cfg-http" type="number" style="width:100px"></label>
+          <label>gRPC port <input id="qdrant-cfg-grpc" type="number" style="width:100px"></label>
+          <label>Restart <input id="qdrant-cfg-restart" style="width:130px"></label>
+          <label>Bind host <input id="qdrant-cfg-bindhost" style="width:130px" placeholder="127.0.0.1"></label>
+          <label>Service API key <input id="qdrant-cfg-apikey" type="text" autocomplete="off" spellcheck="false" style="width:210px; font-family:monospace" placeholder="(set — leave blank to keep)"></label>
+        </div>
+        <div class="hint" style="margin-top:6px">Keep <b>Bind host = 127.0.0.1</b> and a <b>Service API key</b> so Qdrant is not reachable directly — all access then goes through this app's key-gated proxy. Blank API key = keep current.</div>
+        <label class="wide" style="display:block; margin-top:8px">Storage dir (host path → /qdrant/storage) <input id="qdrant-cfg-storage" style="width:100%"></label>
+        <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap">
+          <label>Bind mode (e.g. z) <input id="qdrant-cfg-bindmode" style="width:110px" placeholder="(none)"></label>
+          <label style="flex:1; min-width:260px">Extra docker run args <input id="qdrant-cfg-extra" style="width:100%" placeholder="--cpus 2 --memory 4g"></label>
+        </div>
+        <div class="row" style="gap:8px; margin-top:8px">
+          <button class="small" id="qdrant-cfg-save"><i class="fa-solid fa-floppy-disk"></i> Save</button>
+          <button class="small" id="qdrant-recreate"><i class="fa-solid fa-arrows-rotate"></i> Recreate container</button>
+          <span id="qdrant-cfg-msg" class="hint"></span>
+        </div>
+      </details>
+
+      <div class="card" style="margin-top:12px">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+          <h3 style="margin:0"><i class="fa-solid fa-layer-group"></i> Collections</h3>
+          <span id="qdrant-collections-count" class="serving-ind">…</span>
+          <button class="small" id="qdrant-refresh" style="margin-left:auto"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        </div>
+        <div class="row" style="gap:6px; margin-top:10px; flex-wrap:wrap; align-items:center">
+          <input id="qdrant-new-name" placeholder="new collection name" style="min-width:200px; flex:1">
+          <input id="qdrant-new-size" type="number" placeholder="vector size" value="768" style="width:120px" title="vector dimension">
+          <select id="qdrant-new-distance" title="distance metric"><option>Cosine</option><option>Euclid</option><option>Dot</option><option>Manhattan</option></select>
+          <button class="small" id="qdrant-create" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-plus"></i> Create</button>
+        </div>
+        <div id="qdrant-collections" style="margin-top:10px; display:flex; flex-direction:column; gap:6px"></div>
+      </div>
+
+      </div><!-- /rag-panel-qdrant -->
+      </div><!-- /memory-panel-rag -->
+
+      <div id="memory-panel-graph" style="display:none">
+        <button class="small" data-memory-back style="margin-bottom:10px"><i class="fa-solid fa-arrow-left"></i> Memory</button>
+        <div class="card">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+            <h2 style="margin:0"><i class="fa-solid fa-diagram-project"></i> Memory Graph</h2>
+            <span id="memory-graph-status" class="serving-ind">…</span>
+            <button class="small" id="memory-graph-refresh" style="margin-left:auto"><i class="fa-solid fa-rotate"></i> Refresh</button>
+          </div>
+          <div class="hint" style="margin-top:6px">Choose a graph provider. None are installed yet — this is where graph backends will be listed and selectable.</div>
+          <div id="memory-graph-providers" style="margin-top:10px">…</div>
+        </div>
+      </div>
+
+      <div id="memory-panel-viz" style="display:none">
+        <button class="small" data-memory-back style="margin-bottom:10px"><i class="fa-solid fa-arrow-left"></i> Memory</button>
+        <div class="card">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+            <h2 style="margin:0"><i class="fa-solid fa-circle-nodes"></i> Memory Visualize</h2>
+            <span id="memory-viz-status" class="serving-ind">…</span>
+          </div>
+          <div style="display:flex; gap:12px; margin-top:10px; align-items:stretch">
+            <div style="flex:1; min-width:0; display:flex; flex-direction:column">
+              <div style="position:relative; height:68vh; background:var(--bg); border-radius:10px; overflow:hidden">
+                <canvas id="memory-viz-canvas" style="width:100%; height:100%; display:block"></canvas>
+              </div>
+              <div class="hint" id="memory-viz-meta" style="margin-top:6px">Select one or more collection layers, then Visualize.</div>
+            </div>
+            <aside id="memory-viz-sidebar" style="width:280px; flex:0 0 280px; border-left:1px solid var(--border-soft); padding-left:12px; max-height:72vh; overflow:auto">
+              <div class="chip-group" id="chips-viz-mode" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
+                <span class="addons-filter-label" style="align-self:center">View</span>
+                <button type="button" class="hw-chip active" data-viz-mode="points"><i class="fa-solid fa-circle-nodes"></i> Points</button>
+                <button type="button" class="hw-chip" data-viz-mode="brain"><i class="fa-solid fa-brain"></i> Brain</button>
+              </div>
+              <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px">
+                <b>Layers</b>
+                <button class="small" id="memory-viz-refresh" style="margin-left:auto" title="Reload collections"><i class="fa-solid fa-rotate"></i></button>
+              </div>
+              <div id="memory-viz-list" class="hint">…</div>
+              <div style="margin-top:8px; display:flex; align-items:center; gap:6px">
+                <label style="flex:1">Max points <input id="memory-viz-max" type="number" min="10" placeholder="all" style="width:90px" title="Total points to draw; blank = all"></label>
+              </div>
+              <div style="margin-top:10px">
+                <button class="small" id="memory-viz-run" style="width:100%; background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-play"></i> Visualize selected</button>
+              </div>
+              <div id="memory-viz-legend" style="margin-top:10px"></div>
+            </aside>
+          </div>
+          <div class="hint" style="margin-top:6px">Nodes are sampled points; links connect each point to its nearest neighbours. Each collection is a colour layer; select several to combine.</div>
         </div>
       </div>
     </section>

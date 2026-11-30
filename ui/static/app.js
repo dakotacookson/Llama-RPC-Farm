@@ -379,6 +379,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "connect") loadConnect();
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
+    if (btn.dataset.tab === "addons-rag") loadMemoryHub();
     if (btn.dataset.tab === "settings") { loadSettings(); renderThemeGrid(); loadRpcSecurityStatus(); }
     if (btn.dataset.tab === "launch") loadLaunch();
     if (btn.dataset.tab === "servegroups") { loadServeGroups(); renderServeGroupMembers([]); }
@@ -814,6 +815,8 @@ async function loadAccess() {
     .catch(() => ({ servers: [] }))).servers || [];
   accessSkills = (await api("GET", "/api/addons/skills")
     .catch(() => ({ skills: [] }))).skills || [];
+  accessQdrant = (await api("GET", "/api/addons/qdrant/collections")
+    .catch(() => ({ collections: [] }))).collections || [];
   await renderAccessKeys(kr.keys || []);
   loadMyKey();
   accessLoaded = true;
@@ -824,6 +827,8 @@ let accessMcpServers = [];
 let accessMcpSel = new Set();
 let accessSkills = [];
 let accessSkillsSel = new Set();
+let accessQdrant = [];
+let accessQdrantSel = new Set();
 
 async function renderAccessKeys(keys) {
   const host = $("#acc-views");
@@ -840,7 +845,7 @@ async function renderAccessKeys(keys) {
     <div class="server-chip" style="display:flex; gap:8px; align-items:center; margin-bottom:6px">
       <span class="chip-name"><b>${escHtml(k.name)}</b>${k.admin ? ' <span class="badge" style="background:var(--accent-dim);color:var(--accent)">admin</span>' : ""}</span>
       <span class="chip-sub" title="${escHtml((k.models||[]).join(", "))}">${escHtml(k.token_masked)} · ${(k.models||[]).length ? (k.models).length + " model grants" : "unscoped"} · <b>${k.unrestricted === false ? "strict" : "unrestricted"}</b> · <span title="request limits">${escHtml(limText(k.limits))}</span></span>
-      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
+      <button class="small" data-k-id="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}" data-k-admin="${k.admin ? 1 : 0}" data-k-models="${escHtml((k.models||[]).join(","))}" data-k-mcp="${escHtml((k.mcp_servers||[]).join(","))}" data-k-mcp-restrict="${k.mcp_servers == null ? 0 : 1}" data-k-skills="${escHtml((k.skills||[]).join(","))}" data-k-skills-restrict="${k.skills == null ? 0 : 1}" data-k-qdrant="${escHtml((k.qdrant||[]).join(","))}" data-k-qdrant-restrict="${k.qdrant == null ? 0 : 1}" data-k-unrestricted="${k.unrestricted === false ? 0 : 1}" data-k-day="${(k.limits||{}).day || 0}" data-k-week="${(k.limits||{}).week || 0}" data-k-month="${(k.limits||{}).month || 0}">Edit</button>
       <button class="small danger" data-k-revoke="${escHtml(k.token_masked)}" data-k-name="${escHtml(k.name)}">Revoke</button>
     </div>`).join("")
     : '<span class="hint">no keys yet — generate one per person/service</span>';
@@ -854,6 +859,8 @@ async function renderAccessKeys(keys) {
           ? (btn.dataset.kMcp || "").split(",").filter(Boolean) : null,
         skills: btn.dataset.kSkillsRestrict === "1"
           ? (btn.dataset.kSkills || "").split(",").filter(Boolean) : null,
+        qdrant: btn.dataset.kQdrantRestrict === "1"
+          ? (btn.dataset.kQdrant || "").split(",").filter(Boolean) : null,
         unrestricted: btn.dataset.kUnrestricted !== "0",
         limits: {
           day: Number(btn.dataset.kDay || 0) || 0,
@@ -912,6 +919,13 @@ function accessLoadIntoEditor(k) {
   accessSkillsSel = new Set(k.skills || []);
   renderAccessSkillsGrid(accessSkills, k.skills || []);
   syncSkillsAccessChips();
+  const qAll = !k.qdrant || k.qdrant.includes("*");
+  const qrestrict = $("#acc-qdrant-restrict");
+  if (qrestrict) qrestrict.value = qAll ? "false" : "true";
+  const qSel = qAll ? [] : (k.qdrant || []);
+  accessQdrantSel = new Set(qSel);
+  renderAccessQdrantGrid(accessQdrant, qSel);
+  syncQdrantAccessChips();
   $("#acc-key-generate").textContent = accessEditingMasked ? "Save changes" : "Generate key";
   $("#acc-key-generate").hidden = false;
   toast(accessEditingMasked ? `editing key ${k.name}` : "new key: pick models, then Generate", "ok");
@@ -957,6 +971,18 @@ function syncSkillsAccessChips() {
   }
 }
 
+function syncQdrantAccessChips() {
+  const restricted = $("#acc-qdrant-restrict")?.value === "true";
+  document.querySelectorAll("#chips-qdrant-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-qdrant-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
 function wireKeyEditorChips() {
   document.querySelectorAll("#chips-key-admin .hw-chip").forEach(b => {
     b.addEventListener("click", () => {
@@ -984,6 +1010,13 @@ function wireKeyEditorChips() {
       const el = $("#acc-skills-restrict");
       if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
       syncSkillsAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-qdrant-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-qdrant-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncQdrantAccessChips();
     });
   });
 }
@@ -1046,12 +1079,13 @@ on("#acc-key-generate", "click", async () => {
   }
   const mcp_servers = $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null;
   const skills = $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null;
+  const qdrant = $("#acc-qdrant-restrict")?.value === "true" ? [...accessQdrantSel] : ["*"];
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, qdrant, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, skills, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, skills, qdrant, admin, unrestricted, limits });
       // the ONE time the raw token is shown — modal with copy button
       $("#acc-new-token").textContent = r.token;
       $("#acc-token-modal").classList.remove("hidden");
@@ -13055,6 +13089,29 @@ function renderAccessSkillsGrid(items, selected) {
   });
 }
 
+function renderAccessQdrantGrid(items, selected) {
+  const grid = $("#acc-qdrant-grid");
+  if (!grid) return;
+  accessQdrantSel = new Set(selected || []);
+  grid.innerHTML = (items || []).map(n => {
+    const name = String(n);
+    const on = accessQdrantSel.has(name);
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-qdrant="${escHtml(name)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-database chip-icon"></i>
+      <span class="chip-name">${escHtml(name)}</span>
+    </div>`;
+  }).join("") || '<span class="hint">No collections yet — create one on Farm Addons → RAG</span>';
+  grid.querySelectorAll("[data-acc-qdrant]").forEach(card => {
+    card.onclick = () => {
+      const name = card.dataset.accQdrant;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessQdrantSel.delete(name); cb.checked = false; card.classList.remove("sel"); }
+      else { accessQdrantSel.add(name); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
 const _addonsRegApplyDebounced = (() => {
   let t = null;
   return () => { clearTimeout(t); t = setTimeout(() => applyAddonsRegistryFilters(true), 180); };
@@ -13639,3 +13696,1500 @@ on("#addons-skills-pagesize", "change", () => {
   loadSkillsIndexPage(1);
 });
 on("#addons-skills-reg-refresh", "click", () => loadSkillsIndexPage(_skillsPage));
+
+// ---------- Farm Addons: Memory (hub) ----------
+function loadMemoryHub() {
+  const hub = $("#memory-hub");
+  if (hub) hub.style.display = "";
+  document.querySelectorAll("[id^='memory-panel-']").forEach(el => { el.style.display = "none"; });
+  document.querySelectorAll("[data-memory-open]").forEach(c => {
+    if (c._memBound) return;
+    c._memBound = true;
+    c.addEventListener("click", () => openMemoryPanel(c.dataset.memoryOpen));
+  });
+  document.querySelectorAll("[data-memory-back]").forEach(b => {
+    if (b._memBound) return;
+    b._memBound = true;
+    b.addEventListener("click", loadMemoryHub);
+  });
+}
+
+function openMemoryPanel(id) {
+  const hub = $("#memory-hub");
+  if (hub) hub.style.display = "none";
+  document.querySelectorAll("[id^='memory-panel-']").forEach(el => { el.style.display = "none"; });
+  const panel = $(`#memory-panel-${id}`);
+  if (panel) panel.style.display = "";
+  if (id === "rag") loadRagProviders();
+  if (id === "graph") loadMemoryGraph();
+  if (id === "viz") loadVizCollections();
+}
+
+function _memCanvas(canvas) {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  canvas.width = Math.max(1, Math.floor(rect.width * dpr));
+  canvas.height = Math.max(1, Math.floor(rect.height * dpr));
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w: rect.width || 800, h: rect.height || 500 };
+}
+
+function _forceLayout(nodes, edges, iters) {
+  const n = nodes.length;
+  const R = 260;
+  for (let i = 0; i < n; i++) {
+    const a = (i / Math.max(1, n)) * Math.PI * 2;
+    nodes[i].x = Math.cos(a) * R + (Math.random() - 0.5) * 60;
+    nodes[i].y = Math.sin(a) * R + (Math.random() - 0.5) * 60;
+    nodes[i].vx = 0; nodes[i].vy = 0;
+  }
+  const rep = 5200, spring = 0.012, springLen = 60, center = 0.0016, damp = 0.85;
+  for (let it = 0; it < iters; it++) {
+    for (let i = 0; i < n; i++) {
+      const a = nodes[i];
+      for (let j = i + 1; j < n; j++) {
+        const b = nodes[j];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const d2 = dx * dx + dy * dy + 0.01;
+        const f = rep / d2;
+        a.vx -= dx * f; a.vy -= dy * f; b.vx += dx * f; b.vy += dy * f;
+      }
+    }
+    for (const e of edges) {
+      const a = nodes[e[0]], b = nodes[e[1]];
+      if (!a || !b) continue;
+      const dx = b.x - a.x, dy = b.y - a.y;
+      const d = Math.sqrt(dx * dx + dy * dy) + 0.01;
+      const f = (d - springLen) * spring;
+      const fx = dx / d * f, fy = dy / d * f;
+      a.vx += fx; a.vy += fy; b.vx -= fx; b.vy -= fy;
+    }
+    for (const p of nodes) {
+      p.vx -= p.x * center; p.vy -= p.y * center;
+      p.x += p.vx * 0.9; p.y += p.vy * 0.9;
+      p.vx *= damp; p.vy *= damp;
+    }
+  }
+}
+
+function drawMemoryGraph(canvasId, rawNodes, rawEdges, opts) {
+  opts = opts || {};
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  const { ctx, w, h } = _memCanvas(canvas);
+  const nodes = rawNodes.map(n => Object.assign({}, n, { x: 0, y: 0, vx: 0, vy: 0 }));
+  const idx = new Map(nodes.map((n, i) => [n.id, i]));
+  const edges = (rawEdges || []).map(e =>
+    typeof e[0] === "number" ? [e[0], e[1]] : [idx.get(e[0]), idx.get(e[1])])
+    .filter(e => e[0] != null && e[1] != null && e[0] !== e[1]);
+  _forceLayout(nodes, edges, opts.iters || 240);
+  let minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+  for (const p of nodes) {
+    minx = Math.min(minx, p.x); maxx = Math.max(maxx, p.x);
+    miny = Math.min(miny, p.y); maxy = Math.max(maxy, p.y);
+  }
+  const spanX = (maxx - minx) || 1, spanY = (maxy - miny) || 1;
+  const pad = 50;
+  const fit = Math.min((w - pad * 2) / spanX, (h - pad * 2) / spanY);
+  const cx = (minx + maxx) / 2, cy = (miny + maxy) / 2;
+  const palette = ["#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24", "#fb7185", "#60a5fa"];
+  nodes.forEach((p, i) => {
+    p.sx = w / 2 + (p.x - cx) * fit;
+    p.sy = h / 2 + (p.y - cy) * fit;
+    p.r = opts.nodeRadius ? opts.nodeRadius(p) : 4;
+    p.color = p.color || (p.kind === "provider" ? "#fbbf24" : palette[i % palette.length]);
+  });
+
+  const view = { k: 1, tx: 0, ty: 0, hover: null };
+  function render(t) {
+    if (!canvas.offsetParent) { canvas._memRaf = null; return; }
+    ctx.clearRect(0, 0, w, h);
+    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.2);
+    bg.addColorStop(0, "#0e1524"); bg.addColorStop(1, "#070a10");
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+    ctx.save();
+    ctx.translate(w / 2 + view.tx, h / 2 + view.ty);
+    ctx.scale(view.k, view.k);
+    ctx.translate(-w / 2, -h / 2);
+    ctx.lineWidth = 1;
+    for (const e of edges) {
+      const a = nodes[e[0]], b = nodes[e[1]];
+      ctx.strokeStyle = "rgba(120,150,200,0.13)";
+      ctx.beginPath(); ctx.moveTo(a.sx, a.sy); ctx.lineTo(b.sx, b.sy); ctx.stroke();
+    }
+    for (const p of nodes) {
+      const hov = view.hover === p;
+      const r = p.r * (hov ? 1.7 : 1);
+      const glow = ctx.createRadialGradient(p.sx, p.sy, 0, p.sx, p.sy, Math.max(6, r * 3));
+      glow.addColorStop(0, p.color + "cc");
+      glow.addColorStop(0.4, p.color + "44");
+      glow.addColorStop(1, p.color + "00");
+      ctx.fillStyle = glow;
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, Math.max(6, r * 3), 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = p.color;
+      ctx.beginPath(); ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2); ctx.fill();
+      if (hov || p.kind === "provider" || (opts.labelLarge && p.r > 9)) {
+        ctx.fillStyle = "#e6edf7";
+        ctx.font = "12px system-ui, sans-serif";
+        ctx.textAlign = "center";
+        ctx.fillText(String(p.label || "").slice(0, 40), p.sx, p.sy - r - 8);
+      }
+    }
+    ctx.restore();
+    if (view.hover) {
+      const p = view.hover;
+      const txt = String(p.label || "").slice(0, 60);
+      ctx.font = "12px system-ui, sans-serif";
+      const tw = Math.min(380, ctx.measureText(txt).width + 18);
+      let bx = p.sx + 14, by = p.sy + 14;
+      if (bx + tw > w) bx = w - tw - 8;
+      if (by > h - 30) by = h - 34;
+      ctx.fillStyle = "rgba(10,15,24,0.94)";
+      ctx.strokeStyle = "rgba(120,150,200,0.35)";
+      ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
+      ctx.fillStyle = th.text; ctx.textAlign = "left";
+      ctx.fillText(txt, bx + 9, by + 16);
+    }
+    canvas._memRaf = requestAnimationFrame(render);
+  }
+
+  canvas.onwheel = (e) => {
+    e.preventDefault();
+    view.k = Math.min(6, Math.max(0.3, view.k * Math.exp(-e.deltaY * 0.0015)));
+  };
+  let drag = null;
+  canvas.onmousedown = (e) => {
+    drag = { x: e.clientX, y: e.clientY, tx: view.tx, ty: view.ty };
+    canvas.style.cursor = "grabbing";
+  };
+  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
+  canvas.onmousemove = (e) => {
+    if (drag) {
+      view.tx = drag.tx + (e.clientX - drag.x);
+      view.ty = drag.ty + (e.clientY - drag.y);
+      return;
+    }
+    const rect = canvas.getBoundingClientRect();
+    const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+    const wx = (mx - (w / 2 + view.tx)) / view.k + w / 2;
+    const wy = (my - (h / 2 + view.ty)) / view.k + h / 2;
+    let best = null, bd = 15 * 15;
+    for (const p of nodes) {
+      const dx = p.sx - wx, dy = p.sy - wy, d2 = dx * dx + dy * dy;
+      if (d2 < bd) { bd = d2; best = p; }
+    }
+    view.hover = best;
+  };
+  canvas.style.cursor = "grab";
+  if (canvas._memRaf) cancelAnimationFrame(canvas._memRaf);
+  canvas._memRaf = requestAnimationFrame(render);
+}
+
+async function loadMemoryGraph() {
+  const host = $("#memory-graph-providers");
+  const st = $("#memory-graph-status");
+  if (host) host.textContent = "loading…";
+  try {
+    const r = await api("GET", "/api/addons/graph/providers");
+    const ps = r.providers || [];
+    if (st) st.textContent = ps.length + (ps.length === 1 ? " provider" : " providers");
+    if (!host) return;
+    if (!ps.length) {
+      host.innerHTML = '<span class="hint">No graph providers installed yet.</span>';
+      return;
+    }
+    host.innerHTML = ps.map(p =>
+      `<div class="card" data-graph-open="${p.id}" style="margin:0 0 8px; padding:12px; border:1px solid var(--border-soft); cursor:pointer">` +
+      `<div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-diagram-project" style="color:var(--accent)"></i>` +
+      `<b>${p.name}</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>` +
+      `<div class="hint" style="margin-top:4px">${p.description || ""}</div></div>`
+    ).join("");
+    host.querySelectorAll("[data-graph-open]").forEach(b =>
+      b.addEventListener("click", () => openGraphProvider(b.dataset.graphOpen)));
+  } catch (e) { if (host) host.textContent = e.message; }
+}
+
+function openGraphProvider(id) { /* graph provider panels land here later */ }
+
+const MEM_VIZ_PALETTE = ["#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24",
+  "#fb7185", "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
+
+async function loadVizCollections() {
+  const list = $("#memory-viz-list");
+  const st = $("#memory-viz-status");
+  if (list) list.textContent = "loading…";
+  try {
+    const r = await api("GET", "/api/addons/qdrant/collections");
+    const names = r.collections || [];
+    if (st) st.textContent = names.length + " collections";
+    if (!list) return;
+    if (!names.length) {
+      list.innerHTML = '<span class="hint">No collections (or none granted to this key).</span>';
+      return;
+    }
+    const palette = _vizPalette();
+    list.innerHTML = names.map((n, i) => {
+      const color = palette[i % palette.length];
+      return `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
+        <input type="checkbox" data-viz-coll="${escHtml(n)}" checked>
+        <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
+        <span style="flex:1; overflow-wrap:anywhere">${escHtml(n)}</span>
+      </label>`;
+    }).join("");
+  } catch (e) { if (list) list.textContent = e.message; }
+}
+
+function _rgba(color, a) {
+  color = String(color || "").trim();
+  if (color[0] === "#") {
+    let h = color.slice(1);
+    if (h.length === 3) h = h.split("").map(c => c + c).join("");
+    const n = parseInt(h, 16);
+    if (h.length === 6 && !isNaN(n)) {
+      return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+    }
+  }
+  const m = color.match(/rgba?\(([^)]+)\)/i);
+  if (m) {
+    const p = m[1].split(",").map(x => x.trim());
+    if (p.length >= 3) return `rgba(${p[0]},${p[1]},${p[2]},${a})`;
+  }
+  return `rgba(128,128,128,${a})`;
+}
+
+function _desat(color, amount) {
+  color = String(color || "").trim();
+  let r, g, b;
+  if (color[0] === "#") {
+    let h = color.slice(1);
+    if (h.length === 3) h = h.split("").map(c => c + c).join("");
+    const n = parseInt(h, 16);
+    if (h.length !== 6 || isNaN(n)) return color;
+    r = (n >> 16) & 255; g = (n >> 8) & 255; b = n & 255;
+  } else {
+    const m = color.match(/rgba?\(([^)]+)\)/i);
+    if (!m) return color;
+    const p = m[1].split(",").map(x => parseFloat(x));
+    r = p[0]; g = p[1]; b = p[2];
+  }
+  const L = 0.299 * r + 0.587 * g + 0.114 * b;
+  const mix = (c) => Math.round(c + (L - c) * amount);
+  return `rgb(${mix(r)},${mix(g)},${mix(b)})`;
+}
+
+function _themeVars() {
+  const cs = getComputedStyle(document.documentElement);
+  const v = (n, fb) => (cs.getPropertyValue(n) || "").trim() || fb;
+  return {
+    bg: v("--bg", "#0b0f17"), surface: v("--surface", "#101217"),
+    raised: v("--raised", "#161a21"), text: v("--text", "#e6edf7"),
+    text2: v("--text-2", "#aab3c2"), muted: v("--muted", "#717b8b"),
+    accent: v("--accent", "#82aaff"), ribbon: v("--ribbon", "#ad82ff"),
+    border: v("--border-soft", "#303b59"),
+  };
+}
+
+function _vizPalette() {
+  const t = _themeVars();
+  return [t.accent, t.ribbon, "#f472b6", "#34d399", "#fbbf24", "#fb7185",
+          "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
+}
+
+let _vizActivity = { ids: new Set(), colls: new Set(), at: 0, freshUntil: 0 };
+let _vizActivityTimer = null;
+
+function _vizActivityActive() {
+  return Date.now() < _vizActivity.freshUntil &&
+    (_vizActivity.ids.size > 0 || _vizActivity.colls.size > 0);
+}
+function _isActive(id, coll) {
+  return _vizActivity.ids.has(String(id));
+}
+async function startVizActivityPolling() {
+  if (_vizActivityTimer) clearInterval(_vizActivityTimer);
+  const tick = async () => {
+    try {
+      const r = await api("GET", "/api/addons/qdrant/activity");
+      if ((r.ids || []).length) _vizActivity.ids = new Set(r.ids.map(String));
+      if ((r.collections || []).length) _vizActivity.colls = new Set(r.collections);
+      if ((r.ids || []).length || (r.collections || []).length) {
+        const age = Math.max(0, (r.now || Date.now()) - r.last);
+        _vizActivity.freshUntil = Date.now() + Math.max(0, 2500 - age);
+      } else {
+        _vizActivity.freshUntil = 0;
+      }
+    } catch (e) { /* ignore */ }
+  };
+  tick();
+  _vizActivityTimer = setInterval(tick, 1500);
+}
+
+function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks) {
+  if (!act.length) return;
+  const tt = ts || 0;
+  ctx.globalCompositeOperation = "lighter";
+  ctx.strokeStyle = th.accent;
+  ctx.fillStyle = th.accent;
+  if (drawLinks) {
+  // links: each active -> its 2 nearest active neighbours
+  const links = [], seen = new Set(), A = act.length;
+  for (let a = 0; a < A; a++) {
+    const ia = act[a];
+    let b1 = -1, d1 = Infinity, b2 = -1, d2 = Infinity;
+    for (let b = 0; b < A; b++) {
+      if (b === a) continue;
+      const ib = act[b];
+      const dx = sx[ia] - sx[ib], dy = sy[ia] - sy[ib];
+      const d = dx * dx + dy * dy;
+      if (d < d1) { d2 = d1; b2 = b1; d1 = d; b1 = b; }
+      else if (d < d2) { d2 = d; b2 = b; }
+    }
+    for (const b of [b1, b2]) {
+      if (b < 0) continue;
+      const ia2 = act[a], ib2 = act[b];
+      const key = ia2 < ib2 ? ia2 + "-" + ib2 : ib2 + "-" + ia2;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const dx = sx[ib2] - sx[ia2], dy = sy[ib2] - sy[ia2];
+      if (Math.hypot(dx, dy) <= maxDist) links.push([ia2, ib2]);
+    }
+  }
+  for (const [ia, ib] of links) {
+    const dx = sx[ib] - sx[ia], dy = sy[ib] - sy[ia];
+    ctx.globalAlpha = 0.10 * glow;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(sx[ia], sy[ia]); ctx.lineTo(sx[ib], sy[ib]); ctx.stroke();
+    for (const off of [0, 0.5]) {
+      const t = ((tt / 800 + ((ia + ib) % 11) * 0.09 + off) % 1);
+      const px = sx[ia] + dx * t, py = sy[ia] + dy * t;
+      ctx.globalAlpha = 0.9 * glow * (0.4 + 0.6 * Math.sin(Math.PI * t));
+      ctx.beginPath(); ctx.arc(px, py, 2.0, 0, 6.2832); ctx.fill();
+    }
+  }
+  }
+  for (const i of act) {
+    const ph = (i % 13) * 0.5;
+    const t = ((tt / 900 + ph) % 1);
+    const rr = 3 + t * 12;
+    ctx.globalAlpha = (1 - t) * 0.30 * glow;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(sx[i], sy[i], rr, 0, 6.2832); ctx.stroke();
+    const flash = 0.65 + 0.35 * Math.sin(tt / 110 + ph * 3);
+    ctx.globalAlpha = glow * flash;
+    ctx.beginPath(); ctx.arc(sx[i], sy[i], 2.2 + 1.2 * flash, 0, 6.2832); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+}
+
+function renderCloud3D(canvasId, points, opts) {
+  opts = opts || {};
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const w = rect.width || 800, h = rect.height || 500;
+  canvas.width = Math.max(1, Math.floor(w * dpr));
+  canvas.height = Math.max(1, Math.floor(h * dpr));
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const N = points.length;
+  if (!N) return;
+  const th = _themeVars();
+  const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
+  mo.observe(document.documentElement,
+    { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
+
+  const tx = new Float32Array(N), ty = new Float32Array(N), tz = new Float32Array(N);
+  const x0 = new Float32Array(N), y0 = new Float32Array(N), z0 = new Float32Array(N);
+  const cx = new Float32Array(N), cy = new Float32Array(N), cz = new Float32Array(N);
+  const col = new Array(N), lab = new Array(N);
+  const idA = new Array(N), collA = new Array(N);
+  for (let i = 0; i < N; i++) {
+    const p = points[i];
+    tx[i] = p.x; ty[i] = p.y; tz[i] = p.z;
+    const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, r = 1.7 + Math.random();
+    const s = Math.sqrt(1 - u * u);
+    x0[i] = r * s * Math.cos(a); y0[i] = r * s * Math.sin(a); z0[i] = r * u;
+    cx[i] = x0[i]; cy[i] = y0[i]; cz[i] = z0[i];
+    col[i] = th.accent;
+    lab[i] = p.label || "";
+    idA[i] = String(p.id != null ? p.id : i);
+    collA[i] = p.coll || "";
+  }
+  const groups = new Map();
+  for (let i = 0; i < N; i++) {
+    if (!groups.has(col[i])) groups.set(col[i], []);
+    groups.get(col[i]).push(i);
+  }
+  // semantic kNN edges via 3D grid
+  const CELL = 0.16, K = 2, grid = new Map();
+  const gkey = (a, b, c) => a + "," + b + "," + c;
+  for (let i = 0; i < N; i++) {
+    const k = gkey(Math.floor(points[i].x / CELL), Math.floor(points[i].y / CELL), Math.floor(points[i].z / CELL));
+    let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
+  }
+  const edges = [], seen = new Set();
+  for (let i = 0; i < N; i++) {
+    const ix = Math.floor(points[i].x / CELL), iy = Math.floor(points[i].y / CELL), iz = Math.floor(points[i].z / CELL);
+    const cand = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const a = grid.get(gkey(ix + dx, iy + dy, iz + dz));
+      if (a) for (const j of a) if (j !== i) cand.push(j);
+    }
+    if (cand.length > 12) cand.sort((a, b) => {
+      const da = (points[a].x - points[i].x) ** 2 + (points[a].y - points[i].y) ** 2 + (points[a].z - points[i].z) ** 2;
+      const db = (points[b].x - points[i].x) ** 2 + (points[b].y - points[i].y) ** 2 + (points[b].z - points[i].z) ** 2;
+      return da - db;
+    });
+    for (let k = 0; k < Math.min(K, cand.length); k++) {
+      const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
+      if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
+    }
+  }
+
+  const sxA = new Float32Array(N), syA = new Float32Array(N), dA = new Float32Array(N);
+  const view = { yaw: 0.6, pitch: -0.22, zoom: 1, hover: null };
+  const scale = Math.min(w, h) * 0.55;
+  let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
+  const t0 = performance.now();
+  const entrance = opts.entranceMs || 1400;
+
+  function frame(ts) {
+    if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
+    const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
+    if (auto) view.yaw += dt * 0.00013;
+    const elapsed = ts - t0;
+    const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
+    const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+    const dist = 3.2;
+    for (let i = 0; i < N; i++) {
+      const delay = Math.min(800, i * (800 / Math.max(1, N)));
+      const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
+      const e = 1 - Math.pow(1 - tt, 3);
+      const ax = x0[i] + (tx[i] - x0[i]) * e;
+      const ay = y0[i] + (ty[i] - y0[i]) * e;
+      const az = z0[i] + (tz[i] - z0[i]) * e;
+      cx[i] = ax; cy[i] = ay; cz[i] = az;
+      const x1 = ax * cyaw - az * syaw;
+      const z1 = ax * syaw + az * cyaw;
+      const y1 = ay * cp - z1 * sp;
+      const z2 = ay * sp + z1 * cp;
+      const persp = dist / (dist + z2 * 0.6);
+      sxA[i] = w / 2 + x1 * scale * view.zoom * persp;
+      syA[i] = h / 2 - y1 * scale * view.zoom * persp;
+      dA[i] = z2;
+    }
+    ctx.clearRect(0, 0, w, h);
+    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
+    bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+    const ep = Math.max(0, Math.min(1, (elapsed - 250) / 1200));
+
+    const hotTarget = _vizActivityActive() ? 1 : 0;
+    const fadeMs = hotTarget > glow ? 380 : 900;
+    glow += (hotTarget - glow) * Math.min(1, (dt || 16) / fadeMs);
+    const hot = glow > 0.02;
+    // faint additive halo only
+    const idleCol = _desat(th.accent, 0.72);
+    ctx.globalCompositeOperation = "lighter";
+    ctx.fillStyle = idleCol;
+    ctx.globalAlpha = 0.045 * ep * (1 - 0.3 * glow);
+    const gr = N > 4000 ? 2.4 : 3.2;
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + gr, syA[i]); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); }
+    ctx.fill();
+    // solid cores: normal blending keeps the accent hue (no white blowout)
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = idleCol;
+    ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.55 * glow);
+    const cr = N > 6000 ? 0.9 : 1.4;
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + cr, syA[i]); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); }
+    ctx.fill();
+    if (hot) {
+      const act = [];
+      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) act.push(i);
+      _drawNeuronFiring(ctx, sxA, syA, act, th, glow, ts, 460, false);
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+    if (view.hover != null && view.hover < N) {
+      const i = view.hover;
+      ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(sxA[i], syA[i], 5.5, 0, 6.2832); ctx.stroke();
+      const txt = String(lab[i] || "").slice(0, 70);
+      ctx.font = "12px system-ui, sans-serif";
+      const tw = Math.min(430, ctx.measureText(txt).width + 18);
+      let bx = sxA[i] + 10, by = syA[i] + 10;
+      if (bx + tw > w) bx = w - tw - 8;
+      if (by > h - 30) by = h - 34;
+      ctx.fillStyle = _rgba(th.surface, 0.96);
+      ctx.strokeStyle = _rgba(th.accent, 0.5);
+      ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
+      ctx.fillStyle = th.text; ctx.textAlign = "left";
+      ctx.fillText(txt, bx + 9, by + 16);
+    }
+    raf = requestAnimationFrame(frame);
+  }
+
+  canvas.onmousedown = (e) => {
+    drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
+    auto = false; canvas.style.cursor = "grabbing";
+  };
+  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
+  canvas.onmousemove = (e) => {
+    if (drag) {
+      view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
+      view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
+      return;
+    }
+    const r = canvas.getBoundingClientRect();
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    let best = null, bd = 11 * 11;
+    for (let i = 0; i < N; i++) {
+      const dx = sxA[i] - mx, dy = syA[i] - my, d2 = dx * dx + dy * dy;
+      if (d2 < bd) { bd = d2; best = i; }
+    }
+    view.hover = best;
+  };
+  canvas.onwheel = (e) => {
+    e.preventDefault();
+    view.zoom = Math.max(0.12, Math.min(90, view.zoom * Math.exp(-e.deltaY * 0.0012)));
+  };
+  canvas.ondblclick = () => { auto = true; view.zoom = 1; view.yaw = 0.6; view.pitch = -0.22; };
+  canvas.style.cursor = "grab";
+  if (raf) cancelAnimationFrame(raf);
+  raf = requestAnimationFrame(frame);
+}
+
+function _kmeans2d(pts, k, iters) {
+  const n = pts.length;
+  k = Math.min(k, n);
+  if (!n || k < 1) return { assign: new Int32Array(0), cent: [] };
+  const cent = [], used = new Set();
+  while (cent.length < k) {
+    const i = Math.floor(Math.random() * n);
+    if (used.has(i)) continue;
+    used.add(i);
+    cent.push({ x: pts[i].x, y: pts[i].y });
+  }
+  const assign = new Int32Array(n);
+  for (let it = 0; it < iters; it++) {
+    let moved = false;
+    for (let i = 0; i < n; i++) {
+      let bi = 0, bd = Infinity;
+      for (let c = 0; c < k; c++) {
+        const dx = pts[i].x - cent[c].x, dy = pts[i].y - cent[c].y;
+        const d = dx * dx + dy * dy;
+        if (d < bd) { bd = d; bi = c; }
+      }
+      if (assign[i] !== bi) { assign[i] = bi; moved = true; }
+    }
+    const sum = Array.from({ length: k }, () => ({ x: 0, y: 0, n: 0 }));
+    for (let i = 0; i < n; i++) {
+      const c = assign[i]; sum[c].x += pts[i].x; sum[c].y += pts[i].y; sum[c].n++;
+    }
+    for (let c = 0; c < k; c++) {
+      if (sum[c].n) { cent[c].x = sum[c].x / sum[c].n; cent[c].y = sum[c].y / sum[c].n; }
+    }
+    if (!moved && it > 0) break;
+  }
+  return { assign, cent };
+}
+
+function _brainEdges(pts) {
+  const N = pts.length, CELL = 0.16, K = 2, grid = new Map();
+  const key = (a, b, c) => a + "," + b + "," + c;
+  for (let i = 0; i < N; i++) {
+    const k = key(Math.floor(pts[i].x / CELL), Math.floor(pts[i].y / CELL), Math.floor(pts[i].z / CELL));
+    let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
+  }
+  const edges = [], seen = new Set();
+  for (let i = 0; i < N; i++) {
+    const ix = Math.floor(pts[i].x / CELL), iy = Math.floor(pts[i].y / CELL), iz = Math.floor(pts[i].z / CELL);
+    const cand = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const a = grid.get(key(ix + dx, iy + dy, iz + dz));
+      if (a) for (const j of a) if (j !== i) cand.push(j);
+    }
+    if (cand.length > 12) {
+      cand.sort((a, b) => {
+        const da = (pts[a].x - pts[i].x) ** 2 + (pts[a].y - pts[i].y) ** 2 + (pts[a].z - pts[i].z) ** 2;
+        const db = (pts[b].x - pts[i].x) ** 2 + (pts[b].y - pts[i].y) ** 2 + (pts[b].z - pts[i].z) ** 2;
+        return da - db;
+      });
+    }
+    for (let k = 0; k < Math.min(K, cand.length); k++) {
+      const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
+      if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
+    }
+  }
+  return edges;
+}
+
+function drawBrainShell(ctx, rx, ry, th) {
+  ctx.beginPath();
+  const steps = 160;
+  for (let i = 0; i <= steps; i++) {
+    const a = (i / steps) * Math.PI * 2;
+    const bump = 1 + 0.045 * Math.sin(a * 9 + 0.4) + 0.03 * Math.sin(a * 15 + 1.7)
+      + 0.02 * Math.sin(a * 23);
+    const ex = Math.cos(a) * rx * bump * (1 + 0.08 * Math.cos(a * 2));
+    const ey = Math.sin(a) * ry * bump;
+    if (i === 0) ctx.moveTo(ex, ey); else ctx.lineTo(ex, ey);
+  }
+  ctx.closePath();
+  const g = ctx.createRadialGradient(0, -ry * 0.2, ry * 0.2, 0, 0, rx * 1.25);
+  g.addColorStop(0, _rgba(th.raised, 0.95));
+  g.addColorStop(1, _rgba(th.surface, 0.98));
+  ctx.fillStyle = g; ctx.fill();
+  ctx.strokeStyle = _rgba(th.accent, 0.55); ctx.lineWidth = 2; ctx.stroke();
+  // central fissure
+  ctx.beginPath();
+  ctx.moveTo(0, -ry * 0.9);
+  for (let y = -ry * 0.9; y <= ry * 0.85; y += ry * 0.1) {
+    ctx.lineTo(Math.sin(y * 0.02) * rx * 0.03, y);
+  }
+  ctx.strokeStyle = _rgba(th.border, 0.85); ctx.lineWidth = 1.5; ctx.stroke();
+  // sulci / gyri
+  ctx.strokeStyle = _rgba(th.border, 0.4); ctx.lineWidth = 1;
+  for (const s of [-1, 1]) {
+    for (let k = 0; k < 6; k++) {
+      ctx.beginPath();
+      const yy = -ry * 0.55 + k * ry * 0.26;
+      ctx.moveTo(s * rx * 0.1, yy);
+      ctx.quadraticCurveTo(s * rx * 0.42, yy - ry * 0.12, s * rx * 0.74, yy + ry * 0.05);
+      ctx.stroke();
+    }
+  }
+  // cerebellum
+  ctx.beginPath();
+  ctx.ellipse(0, ry * 0.8, rx * 0.34, ry * 0.17, 0, 0, Math.PI * 2);
+  ctx.fillStyle = _rgba(th.surface, 0.96); ctx.fill();
+  ctx.strokeStyle = _rgba(th.accent, 0.4); ctx.stroke();
+  // brainstem
+  ctx.beginPath();
+  ctx.moveTo(-rx * 0.08, ry * 0.92); ctx.lineTo(rx * 0.08, ry * 0.92);
+  ctx.lineTo(rx * 0.05, ry * 1.16); ctx.lineTo(-rx * 0.05, ry * 1.16);
+  ctx.closePath();
+  ctx.fillStyle = _rgba(th.surface, 0.96); ctx.fill();
+  ctx.strokeStyle = _rgba(th.accent, 0.35); ctx.stroke();
+}
+
+function renderBrain(canvasId, points, opts) {
+  opts = opts || {};
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const w = rect.width || 800, h = rect.height || 500;
+  canvas.width = Math.max(1, Math.floor(w * dpr));
+  canvas.height = Math.max(1, Math.floor(h * dpr));
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const N = points.length;
+  if (!N) return;
+  const th = _themeVars();
+  const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
+  mo.observe(document.documentElement,
+    { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
+
+  const rx = Math.min(w * 0.34, h * 0.62), ry = Math.min(h * 0.30, w * 0.42);
+  const R = Math.min(8, Math.max(3, Math.round(Math.sqrt(N) / 22) + 3));
+  const { assign, cent } = _kmeans2d(points, R, 12);
+  const slots = [[-1, -0.6], [1, -0.6], [-1.05, 0.15], [1.05, 0.15],
+                 [-0.35, 0.7], [0.35, 0.7], [0, -1.0], [0, 0.1], [0, 1.05]];
+  const order = Array.from({ length: R }, (_, i) => i)
+    .sort((a, b) => (cent[a] ? cent[a].x - cent[b].x : 0));
+  const slotFor = new Array(R);
+  order.forEach((c, i) => { slotFor[c] = slots[i % slots.length]; });
+
+  const st = Array.from({ length: R }, () => ({ x: 0, y: 0, n: 0 }));
+  for (let i = 0; i < N; i++) { const c = assign[i]; st[c].x += points[i].x; st[c].y += points[i].y; st[c].n++; }
+  const std = Array.from({ length: R }, () => ({ x: 0, y: 0 }));
+  for (let i = 0; i < N; i++) {
+    const c = assign[i];
+    std[c].x += (points[i].x - (st[c].n ? st[c].x / st[c].n : 0)) ** 2;
+    std[c].y += (points[i].y - (st[c].n ? st[c].y / st[c].n : 0)) ** 2;
+  }
+  const regionR = Math.min(rx, ry) * 0.24;
+  const bx = new Float32Array(N), by = new Float32Array(N);
+  const col = new Array(N), lab = new Array(N);
+  for (let i = 0; i < N; i++) {
+    const c = assign[i], s = slotFor[c] || [0, 0];
+    const mx = st[c].n ? st[c].x / st[c].n : 0, my = st[c].n ? st[c].y / st[c].n : 0;
+    const sx = Math.sqrt(std[c].x / Math.max(1, st[c].n)) || 0.3;
+    const sy = Math.sqrt(std[c].y / Math.max(1, st[c].n)) || 0.3;
+    const ox = Math.max(-1, Math.min(1, (points[i].x - mx) / (sx * 2.2))) * regionR;
+    const oy = Math.max(-1, Math.min(1, (points[i].y - my) / (sy * 2.2))) * regionR;
+    bx[i] = s[0] * rx * 0.82 + ox;
+    by[i] = s[1] * ry * 0.82 + oy;
+    col[i] = th.accent;
+    lab[i] = points[i].label || "";
+    idA[i] = String(points[i].id != null ? points[i].id : i);
+    collA[i] = points[i].coll || "";
+  }
+  const groups = new Map();
+  for (let i = 0; i < N; i++) {
+    if (!groups.has(col[i])) groups.set(col[i], []);
+    groups.get(col[i]).push(i);
+  }
+  const edges = _brainEdges(points);
+
+  const sxA = new Float32Array(N), syA = new Float32Array(N);
+  const view = { zoom: 1, px: 0, py: 0, hover: null };
+  let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
+  const t0 = performance.now();
+  const entrance = opts.entranceMs || 1500;
+
+  function frame(ts) {
+    if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
+    const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
+    const elapsed = ts - t0;
+    const prog = Math.max(0, Math.min(1, elapsed / entrance));
+    const ease = 1 - Math.pow(1 - prog, 3);
+
+    for (let i = 0; i < N; i++) {
+      const delay = Math.min(700, i * (700 / Math.max(1, N)));
+      const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
+      const e = 1 - Math.pow(1 - tt, 3);
+      const px = bx[i] * e, py = by[i] * e;
+      sxA[i] = w / 2 + view.px + px * view.zoom;
+      syA[i] = h / 2 + view.py + py * view.zoom;
+    }
+
+    ctx.clearRect(0, 0, w, h);
+    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
+    bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+
+    ctx.save();
+    ctx.translate(w / 2 + view.px, h / 2 + view.py);
+    ctx.scale(view.zoom * (0.6 + 0.4 * ease), view.zoom * (0.6 + 0.4 * ease));
+    ctx.globalAlpha = 0.6 + 0.4 * ease;
+    drawBrainShell(ctx, rx, ry, th);
+    // region halos
+    for (let c = 0; c < R; c++) {
+      const s = slotFor[c] || [0, 0];
+      const cxr = s[0] * rx * 0.82, cyr = s[1] * ry * 0.82;
+      const g = ctx.createRadialGradient(cxr, cyr, 0, cxr, cyr, regionR * 1.6);
+      g.addColorStop(0, _rgba(th.accent, 0.10 * ease));
+      g.addColorStop(1, _rgba(th.accent, 0));
+      ctx.fillStyle = g;
+      ctx.beginPath(); ctx.arc(cxr, cyr, regionR * 1.6, 0, 6.2832); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+
+    const ep = Math.max(0, Math.min(1, (elapsed - 300) / 1100));
+    if (edges.length && ep > 0) {
+      ctx.strokeStyle = _rgba(th.text2, 0.12 * ep);
+      ctx.lineWidth = 0.7;
+      ctx.beginPath();
+      for (let e = 0; e < edges.length; e++) {
+        const a = edges[e][0], b = edges[e][1];
+        ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]);
+      }
+      ctx.stroke();
+    }
+
+    const pulse = 0.75 + 0.25 * Math.sin(ts / 700);
+    ctx.globalCompositeOperation = "lighter";
+    for (const [color, ids] of groups) {
+      ctx.fillStyle = color;
+      ctx.globalAlpha = 0.12 * ease * pulse;
+      for (const i of ids) {
+        ctx.beginPath(); ctx.arc(sxA[i], syA[i], 3.0, 0, 6.2832); ctx.fill();
+      }
+      ctx.globalAlpha = 0.35 + 0.65 * ease;
+      for (const i of ids) {
+        ctx.beginPath(); ctx.arc(sxA[i], syA[i], 1.5, 0, 6.2832); ctx.fill();
+      }
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+
+    if (view.hover != null && view.hover < N) {
+      const i = view.hover;
+      ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(sxA[i], syA[i], 6, 0, 6.2832); ctx.stroke();
+      const txt = String(lab[i] || "").slice(0, 70);
+      ctx.font = "12px system-ui, sans-serif";
+      const tw = Math.min(430, ctx.measureText(txt).width + 18);
+      let bx2 = sxA[i] + 10, by2 = syA[i] + 10;
+      if (bx2 + tw > w) bx2 = w - tw - 8;
+      if (by2 > h - 30) by2 = h - 34;
+      ctx.fillStyle = _rgba(th.surface, 0.96);
+      ctx.strokeStyle = _rgba(th.accent, 0.5);
+      ctx.fillRect(bx2, by2, tw, 24); ctx.strokeRect(bx2, by2, tw, 24);
+      ctx.fillStyle = th.text; ctx.textAlign = "left";
+      ctx.fillText(txt, bx2 + 9, by2 + 16);
+    }
+    raf = requestAnimationFrame(frame);
+  }
+
+  canvas.onmousedown = (e) => {
+    drag = { x: e.clientX, y: e.clientY, px: view.px, py: view.py };
+    auto = false; canvas.style.cursor = "grabbing";
+  };
+  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
+  canvas.onmousemove = (e) => {
+    if (drag) {
+      view.px = drag.px + (e.clientX - drag.x);
+      view.py = drag.py + (e.clientY - drag.y);
+      return;
+    }
+    const r = canvas.getBoundingClientRect();
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    let best = null, bd = 11 * 11;
+    for (let i = 0; i < N; i++) {
+      const dx = sxA[i] - mx, dy = syA[i] - my, d2 = dx * dx + dy * dy;
+      if (d2 < bd) { bd = d2; best = i; }
+    }
+    view.hover = best;
+  };
+  canvas.onwheel = (e) => {
+    e.preventDefault();
+    view.zoom = Math.max(0.15, Math.min(40, view.zoom * Math.exp(-e.deltaY * 0.0012)));
+  };
+  canvas.ondblclick = () => { view.zoom = 1; view.px = 0; view.py = 0; };
+  canvas.style.cursor = "grab";
+  if (raf) cancelAnimationFrame(raf);
+  raf = requestAnimationFrame(frame);
+}
+
+let _BRAIN_MESH = null;
+function _brainMesh() {
+  if (_BRAIN_MESH) return _BRAIN_MESH;
+  const segs = [], verts = [];
+  function addSurface(fn, latN, lonN, lonStep, filter) {
+    const P = [];
+    for (let i = 0; i <= latN; i++) {
+      P[i] = [];
+      for (let j = 0; j <= lonN; j++) P[i][j] = fn(i / latN, j / lonN);
+    }
+    for (let i = 0; i <= latN; i++) {
+      for (let j = 0; j < lonN; j++) segs.push([P[i][j], P[i][j + 1]]);
+    }
+    for (let j = 0; j <= lonN; j += lonStep) {
+      for (let i = 0; i < latN; i++) segs.push([P[i][j], P[i + 1][j]]);
+    }
+    for (let i = 0; i <= latN; i++) {
+      for (let j = 0; j <= lonN; j++) {
+        if ((i === 0 || i === latN) && j > 0) continue;
+        const pt = P[i][j];
+        if (!filter || filter(pt)) verts.push(pt);
+      }
+    }
+  }
+  // Cerebrum: one continuous mass (no two-cheek split), frontal taper,
+  // temporal-lobe bulge, midline longitudinal fissure groove.
+  addSurface((u, v) => {
+    const theta = u * Math.PI, phi = v * 2 * Math.PI;
+    const nx = Math.sin(theta) * Math.cos(phi);
+    const ny = Math.cos(theta);
+    const nz = Math.sin(theta) * Math.sin(phi);
+    const front = Math.max(0, nz), back = Math.max(0, -nz);
+    let ax = 0.72, ay = 0.46, az = 0.82;
+    ax *= 1 - 0.18 * front * front;
+    ay *= 1 - 0.10 * front;
+    ax *= 1 - 0.10 * back * back;
+    const temp = Math.max(0, -ny) * Math.max(0, 1 - Math.abs(nz - 0.10) / 0.55);
+    ax += 0.09 * temp;
+    const gyri = 1 + 0.03 * Math.sin(7 * phi) * Math.sin(4 * theta)
+      + 0.02 * Math.sin(13 * phi) * Math.sin(6 * theta + 1);
+    let x = nx * ax * gyri;
+    let y = ny * ay * gyri;
+    let z = nz * az * gyri;
+    const mid = Math.max(0, 1 - Math.abs(nx) / 0.16) * Math.max(0, ny);
+    y -= 0.07 * mid;
+    if (ny < -0.5) y *= 0.95;
+    return { x, y, z };
+  }, 22, 40, 3, null);
+  // Cerebellum: tucked under the back-bottom.
+  addSurface((u, v) => {
+    const theta = u * Math.PI, phi = v * 2 * Math.PI;
+    const r = 1 + 0.02 * Math.sin(12 * phi);
+    return {
+      x: Math.sin(theta) * Math.cos(phi) * 0.34 * r,
+      y: -0.36 + Math.cos(theta) * 0.20 * r,
+      z: -0.52 + Math.sin(theta) * Math.sin(phi) * 0.24 * r,
+    };
+  }, 10, 24, 3, null);
+  // Brainstem: below, slightly forward of the cerebellum.
+  addSurface((u, v) => {
+    const y = -0.28 - u * 0.5;
+    const r = 0.13 - u * 0.04;
+    const phi = v * 2 * Math.PI;
+    return { x: Math.cos(phi) * r, y, z: -0.28 + Math.sin(phi) * r * 0.8 };
+  }, 6, 16, 4, null);
+  _BRAIN_MESH = { segs, verts };
+  return _BRAIN_MESH;
+}
+
+const BRAIN_REGIONS = (() => {
+  const n = 10, out = [], ga = Math.PI * (3 - Math.sqrt(5));
+  for (let i = 0; i < n; i++) {
+    const y = 1 - (i / (n - 1)) * 2;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const th = ga * i;
+    out.push({ n: "region " + (i + 1), x: Math.cos(th) * r, y: y, z: Math.sin(th) * r,
+               rx: 0.3, ry: 0.3, rz: 0.3 });
+  }
+  return out;
+})();
+
+function _kmeans3d(pts, k, iters) {
+  const n = pts.length;
+  k = Math.min(k, n);
+  if (!n || k < 1) return { assign: new Int32Array(0), cent: [] };
+  const cent = [], used = new Set();
+  while (cent.length < k) {
+    const i = Math.floor(Math.random() * n);
+    if (used.has(i)) continue;
+    used.add(i);
+    cent.push({ x: pts[i].x, y: pts[i].y, z: pts[i].z });
+  }
+  const assign = new Int32Array(n);
+  for (let it = 0; it < iters; it++) {
+    let moved = false;
+    for (let i = 0; i < n; i++) {
+      let bi = 0, bd = Infinity;
+      for (let c = 0; c < k; c++) {
+        const dx = pts[i].x - cent[c].x, dy = pts[i].y - cent[c].y, dz = pts[i].z - cent[c].z;
+        const d = dx * dx + dy * dy + dz * dz;
+        if (d < bd) { bd = d; bi = c; }
+      }
+      if (assign[i] !== bi) { assign[i] = bi; moved = true; }
+    }
+    const sum = Array.from({ length: k }, () => ({ x: 0, y: 0, z: 0, n: 0 }));
+    for (let i = 0; i < n; i++) {
+      const c = assign[i];
+      sum[c].x += pts[i].x; sum[c].y += pts[i].y; sum[c].z += pts[i].z; sum[c].n++;
+    }
+    for (let c = 0; c < k; c++) {
+      if (sum[c].n) {
+        cent[c].x = sum[c].x / sum[c].n;
+        cent[c].y = sum[c].y / sum[c].n;
+        cent[c].z = sum[c].z / sum[c].n;
+      }
+    }
+    if (!moved && it > 0) break;
+  }
+  return { assign, cent };
+}
+
+function renderBrain3D(canvasId, points, opts) {
+  opts = opts || {};
+  const canvas = document.getElementById(canvasId);
+  if (!canvas) return;
+  const dpr = window.devicePixelRatio || 1;
+  const rect = canvas.getBoundingClientRect();
+  const w = rect.width || 800, h = rect.height || 500;
+  canvas.width = Math.max(1, Math.floor(w * dpr));
+  canvas.height = Math.max(1, Math.floor(h * dpr));
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const N = points.length;
+  if (!N) return;
+  const th = _themeVars();
+  const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
+  mo.observe(document.documentElement,
+    { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
+
+  const mesh = _brainMesh();
+  const segs = mesh.segs, V = mesh.verts;
+  const col = new Array(N), lab = new Array(N);
+  const idA = new Array(N), collA = new Array(N);
+  const VL = Math.max(1, V.length);
+  const vdir = new Array(VL);
+  for (let k = 0; k < VL; k++) {
+    const v = V[k];
+    const m = Math.hypot(v.x, v.y, v.z) || 1;
+    vdir[k] = [v.x / m, v.y / m, v.z / m];
+  }
+  const NB = 6, neighbors = new Array(VL);
+  for (let k = 0; k < VL; k++) {
+    const v = V[k], arr = [];
+    for (let j = 0; j < VL; j++) {
+      if (j === k) continue;
+      const dx = v.x - V[j].x, dy = v.y - V[j].y, dz = v.z - V[j].z;
+      arr.push([j, dx * dx + dy * dy + dz * dz]);
+    }
+    arr.sort((a, b) => a[1] - b[1]);
+    neighbors[k] = arr.slice(0, NB).map(a => a[0]);
+  }
+  const P = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    let dx = points[i].x, dy = points[i].y, dz = points[i].z;
+    const dm = Math.hypot(dx, dy, dz);
+    let best = i % VL, bd = -2;
+    if (dm > 1e-6) {
+      dx /= dm; dy /= dm; dz /= dm;
+      for (let k = 0; k < VL; k++) {
+        const d = dx * vdir[k][0] + dy * vdir[k][1] + dz * vdir[k][2];
+        if (d > bd) { bd = d; best = k; }
+      }
+    }
+    const v = V[best] || { x: 0, y: 0, z: 0 };
+    const nb = neighbors[best] || [];
+    let px = v.x, py = v.y, pz = v.z;
+    if (nb.length >= 2) {
+      const n1 = V[nb[Math.floor(Math.random() * nb.length)]];
+      const n2 = V[nb[Math.floor(Math.random() * nb.length)]];
+      let a = Math.random(), b = Math.random();
+      if (a + b > 1) { a = 1 - a; b = 1 - b; }
+      px = v.x + a * (n1.x - v.x) + b * (n2.x - v.x);
+      py = v.y + a * (n1.y - v.y) + b * (n2.y - v.y);
+      pz = v.z + a * (n1.z - v.z) + b * (n2.z - v.z);
+    } else if (nb.length === 1) {
+      const n1 = V[nb[0]], t = Math.random();
+      px = v.x + t * (n1.x - v.x);
+      py = v.y + t * (n1.y - v.y);
+      pz = v.z + t * (n1.z - v.z);
+    }
+    P[i * 3] = px;
+    P[i * 3 + 1] = py;
+    P[i * 3 + 2] = pz;
+    col[i] = th.accent;
+    lab[i] = points[i].label || "";
+    idA[i] = String(points[i].id != null ? points[i].id : i);
+    collA[i] = points[i].coll || "";
+  }
+  const groups = new Map();
+  for (let i = 0; i < N; i++) {
+    if (!groups.has(col[i])) groups.set(col[i], []);
+    groups.get(col[i]).push(i);
+  }
+  // semantic kNN edges (3D) via grid
+  const CELL = 0.16, K = 2, grid = new Map();
+  const gkey = (a, b, c) => a + "," + b + "," + c;
+  for (let i = 0; i < N; i++) {
+    const k = gkey(Math.floor(points[i].x / CELL), Math.floor(points[i].y / CELL), Math.floor(points[i].z / CELL));
+    let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
+  }
+  const edges = [], seen = new Set();
+  for (let i = 0; i < N; i++) {
+    const ix = Math.floor(points[i].x / CELL), iy = Math.floor(points[i].y / CELL), iz = Math.floor(points[i].z / CELL);
+    const cand = [];
+    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+      const a = grid.get(gkey(ix + dx, iy + dy, iz + dz));
+      if (a) for (const j of a) if (j !== i) cand.push(j);
+    }
+    if (cand.length > 12) cand.sort((a, b) => {
+      const da = (points[a].x - points[i].x) ** 2 + (points[a].y - points[i].y) ** 2 + (points[a].z - points[i].z) ** 2;
+      const db = (points[b].x - points[i].x) ** 2 + (points[b].y - points[i].y) ** 2 + (points[b].z - points[i].z) ** 2;
+      return da - db;
+    });
+    for (let k = 0; k < Math.min(K, cand.length); k++) {
+      const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
+      if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
+    }
+  }
+  const edgesS = new Int32Array(edges.length * 2);
+  for (let e = 0; e < edges.length; e++) { edgesS[e * 2] = edges[e][0]; edgesS[e * 2 + 1] = edges[e][1]; }
+
+  const sxP = new Float32Array(N), syP = new Float32Array(N), dzP = new Float32Array(N);
+  const view = { yaw: 0.7, pitch: -0.18, zoom: 1, hover: null };
+  const scale = Math.min(w, h) * 0.33;
+  let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
+  const t0 = performance.now();
+  const entrance = opts.entranceMs || 1600;
+
+  function rot(x, y, z, cyaw, syaw, cp, sp) {
+    const x1 = x * cyaw - z * syaw;
+    const z1 = x * syaw + z * cyaw;
+    const y1 = y * cp - z1 * sp;
+    const z2 = y * sp + z1 * cp;
+    return [x1, y1, z2];
+  }
+
+  function frame(ts) {
+    if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
+    const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
+    if (auto) view.yaw += dt * 0.00012;
+    const elapsed = ts - t0;
+    const shellIn = Math.min(1, elapsed / 700);
+    const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
+    const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+
+    ctx.clearRect(0, 0, w, h);
+    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
+    bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+
+    // shell: bucket lines by depth for depth-aware alpha
+    const buckets = [[], [], []];
+    for (let s = 0; s < segs.length; s++) {
+      const a = segs[s][0], b = segs[s][1];
+      const ra = rot(a.x, a.y, a.z, cyaw, syaw, cp, sp);
+      const rb = rot(b.x, b.y, b.z, cyaw, syaw, cp, sp);
+      const pa = 3.0 / (3.0 + ra[2] * 0.9), pb = 3.0 / (3.0 + rb[2] * 0.9);
+      const ax = w / 2 + ra[0] * scale * view.zoom * pa;
+      const ay = h / 2 - ra[1] * scale * view.zoom * pa;
+      const bx = w / 2 + rb[0] * scale * view.zoom * pb;
+      const by = h / 2 - rb[1] * scale * view.zoom * pb;
+      const d = (ra[2] + rb[2]) / 2;
+      const bi = d < -0.25 ? 0 : d < 0.35 ? 1 : 2;
+      buckets[bi].push(ax, ay, bx, by);
+    }
+    const alphas = [0.05, 0.12, 0.24];
+    for (let bi = 0; bi < 3; bi++) {
+      const arr = buckets[bi];
+      if (!arr.length) continue;
+      ctx.strokeStyle = _rgba(th.accent, alphas[bi] * shellIn * (1 - 0.35 * glow));
+      ctx.lineWidth = bi === 2 ? 1.1 : 0.8;
+      ctx.beginPath();
+      for (let k = 0; k < arr.length; k += 4) {
+        ctx.moveTo(arr[k], arr[k + 1]);
+        ctx.lineTo(arr[k + 2], arr[k + 3]);
+      }
+      ctx.stroke();
+    }
+
+    // points
+    for (let i = 0; i < N; i++) {
+      const delay = Math.min(800, i * (800 / Math.max(1, N)));
+      const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
+      const e = 1 - Math.pow(1 - tt, 3);
+      const r = rot(P[i * 3] * e, P[i * 3 + 1] * e, P[i * 3 + 2] * e, cyaw, syaw, cp, sp);
+      const persp = 3.0 / (3.0 + r[2] * 0.9);
+      sxP[i] = w / 2 + r[0] * scale * view.zoom * persp;
+      syP[i] = h / 2 - r[1] * scale * view.zoom * persp;
+      dzP[i] = r[2];
+    }
+
+    const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
+
+    const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
+    const hotTarget = _vizActivityActive() ? 1 : 0;
+    const fadeMs = hotTarget > glow ? 380 : 900;
+    glow += (hotTarget - glow) * Math.min(1, (dt || 16) / fadeMs);
+    const hot = glow > 0.02;
+    // faint additive halo only
+    const idleCol = _desat(th.accent, 0.72);
+    ctx.globalCompositeOperation = "lighter";
+    ctx.fillStyle = idleCol;
+    ctx.globalAlpha = 0.045 * ep * pulse * (1 - 0.3 * glow);
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) {
+      const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+      const gr = 2.0 + 2.4 * (1 - dep);
+      ctx.moveTo(sxP[i] + gr, syP[i]); ctx.arc(sxP[i], syP[i], gr, 0, 6.2832);
+    }
+    ctx.fill();
+    // solid cores: normal blending keeps the accent hue
+    ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = idleCol;
+    ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.5 * glow);
+    ctx.beginPath();
+    for (let i = 0; i < N; i++) {
+      const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+      const cr = 0.8 + 1.1 * (1 - dep);
+      ctx.moveTo(sxP[i] + cr, syP[i]); ctx.arc(sxP[i], syP[i], cr, 0, 6.2832);
+    }
+    ctx.fill();
+    if (hot) {
+      const act = [];
+      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) act.push(i);
+      const tt = ts || 0;
+      ctx.globalCompositeOperation = "lighter";
+      ctx.fillStyle = th.accent;
+      ctx.globalAlpha = 0.06 * glow;
+      ctx.beginPath();
+      for (const i of act) {
+        const ph = (i % 17) * 0.37;
+        const rr = 18 * (1 + 0.12 * Math.sin(tt / 340 + ph));
+        ctx.moveTo(sxP[i] + rr, syP[i]); ctx.arc(sxP[i], syP[i], rr, 0, 6.2832);
+      }
+      ctx.fill();
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+      _drawNeuronFiring(ctx, sxP, syP, act, th, glow, ts, 460, true);
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = "source-over";
+
+    if (view.hover != null && view.hover < N) {
+      const i = view.hover;
+      ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
+      ctx.beginPath(); ctx.arc(sxP[i], syP[i], 6, 0, 6.2832); ctx.stroke();
+      const txt = String(lab[i] || "").slice(0, 70);
+      ctx.font = "12px system-ui, sans-serif";
+      const tw = Math.min(430, ctx.measureText(txt).width + 18);
+      let bx2 = sxP[i] + 10, by2 = syP[i] + 10;
+      if (bx2 + tw > w) bx2 = w - tw - 8;
+      if (by2 > h - 30) by2 = h - 34;
+      ctx.fillStyle = _rgba(th.surface, 0.96);
+      ctx.strokeStyle = _rgba(th.accent, 0.5);
+      ctx.fillRect(bx2, by2, tw, 24); ctx.strokeRect(bx2, by2, tw, 24);
+      ctx.fillStyle = th.text; ctx.textAlign = "left";
+      ctx.fillText(txt, bx2 + 9, by2 + 16);
+    }
+    raf = requestAnimationFrame(frame);
+  }
+
+  canvas.onmousedown = (e) => {
+    drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
+    auto = false; canvas.style.cursor = "grabbing";
+  };
+  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
+  canvas.onmousemove = (e) => {
+    if (drag) {
+      view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
+      view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
+      return;
+    }
+    const r = canvas.getBoundingClientRect();
+    const mx = e.clientX - r.left, my = e.clientY - r.top;
+    let best = null, bd = 12 * 12;
+    for (let i = 0; i < N; i++) {
+      const dx = sxP[i] - mx, dy = syP[i] - my, d2 = dx * dx + dy * dy;
+      if (d2 < bd) { bd = d2; best = i; }
+    }
+    view.hover = best;
+  };
+  canvas.onwheel = (e) => {
+    e.preventDefault();
+    view.zoom = Math.max(0.2, Math.min(30, view.zoom * Math.exp(-e.deltaY * 0.0012)));
+  };
+  canvas.ondblclick = () => { auto = true; view.zoom = 1; view.yaw = 0.7; view.pitch = -0.18; };
+  canvas.style.cursor = "grab";
+  if (raf) cancelAnimationFrame(raf);
+  raf = requestAnimationFrame(frame);
+}
+
+document.querySelectorAll("#chips-viz-mode .hw-chip").forEach(b => {
+  b.addEventListener("click", () => {
+    document.querySelectorAll("#chips-viz-mode .hw-chip").forEach(x => x.classList.remove("active"));
+    b.classList.add("active");
+  });
+});
+
+async function runMemoryViz() {
+  const meta = $("#memory-viz-meta");
+  const st = $("#memory-viz-status");
+  const legend = $("#memory-viz-legend");
+  const chosen = [...document.querySelectorAll("[data-viz-coll]:checked")].map(c => c.dataset.vizColl);
+  if (!chosen.length) { if (meta) meta.textContent = "Select at least one collection."; return; }
+  const maxTotal = Number($("#memory-viz-max")?.value || 0) || 0;
+  const perColl = maxTotal > 0 ? Math.max(10, Math.floor(maxTotal / chosen.length)) : 0;
+  if (meta) meta.textContent = "projecting…";
+  const palette = _vizPalette();
+  const all = [];
+  let dim = 0, method = "";
+  const counts = [];
+  try {
+    for (let ci = 0; ci < chosen.length; ci++) {
+      const name = chosen[ci];
+      const color = palette[ci % palette.length];
+      const q = perColl > 0 ? `?max=${perColl}` : "";
+      const r = await api("GET", `/api/addons/qdrant/collections/${encodeURIComponent(name)}/points3d${q}`);
+      dim = dim || r.dim || 0;
+      method = r.method || method;
+      const arr = r.points || [];
+      for (const p of arr) all.push({ x: p.x, y: p.y, z: p.z, label: p.label, color, id: p.id, coll: name });
+      counts.push([name, arr.length]);
+    }
+    if (all.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
+    if (meta) meta.textContent = `${all.length} points · ${chosen.length} layer(s) · ${dim || "?"}-d · ${method}`;
+    if (st) st.textContent = chosen.length + " layers";
+    if (legend) legend.innerHTML = counts.map(([n, c], i) => {
+      const color = palette[i % palette.length];
+      return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
+    }).join("");
+    const mode = document.querySelector("#chips-viz-mode .hw-chip.active")?.dataset.vizMode || "points";
+    if (mode === "brain") renderBrain3D("memory-viz-canvas", all, { entranceMs: 1600 });
+    else renderCloud3D("memory-viz-canvas", all, { entranceMs: 1500 });
+    startVizActivityPolling();
+  } catch (e) { if (meta) meta.textContent = e.message; }
+}
+
+on("#memory-viz-refresh", "click", () => loadVizCollections());
+
+on("#memory-graph-refresh", "click", () => loadMemoryGraph());
+on("#memory-viz-run", "click", () => runMemoryViz());
+
+// ---------- Farm Addons: RAG (Qdrant) ----------
+async function loadRagProviders() {
+  const card = $("#rag-providers-card");
+  if (card) card.style.display = "";
+  document.querySelectorAll("[id^='rag-panel-']").forEach(el => { el.style.display = "none"; });
+  const host = $("#rag-providers");
+  if (!host) return;
+  try {
+    const r = await api("GET", "/api/addons/rag/providers");
+    const ps = r.providers || [];
+    if (!ps.length) { host.textContent = "No RAG providers available."; return; }
+    host.innerHTML = ps.map(p => {
+      const st = p.running ? "running"
+        : p.installed ? "stopped"
+        : p.available ? "not installed" : "docker missing";
+      return `<div class="card" data-rag-open="${p.id}" style="margin:0; padding:12px; border:1px solid var(--border-soft); cursor:pointer">` +
+        `<div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">` +
+        `<i class="fa-solid fa-database" style="color:var(--accent)"></i>` +
+        `<b style="font-size:1.02em">${p.name}</b>` +
+        `<span class="serving-ind">${st}</span>` +
+        `<i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>` +
+        `<div class="hint" style="margin-top:4px">${p.description || ""}</div></div>`;
+    }).join("");
+    host.querySelectorAll("[data-rag-open]").forEach(b =>
+      b.addEventListener("click", () => openRagProvider(b.dataset.ragOpen)));
+  } catch (e) { host.textContent = e.message; }
+}
+
+function openRagProvider(id) {
+  const card = $("#rag-providers-card");
+  if (card) card.style.display = "none";
+  document.querySelectorAll("[id^='rag-panel-']").forEach(el => { el.style.display = "none"; });
+  const panel = $(`#rag-panel-${id}`);
+  if (panel) panel.style.display = "";
+  if (id === "qdrant") loadAddonsRag();
+}
+
+function ragBackToProviders() { loadRagProviders(); }
+
+on("#rag-back", "click", ragBackToProviders);
+
+async function loadAddonsRag() {
+  try {
+    const s = await api("GET", "/api/addons/qdrant/status");
+    const st = $("#qdrant-status");
+    if (st) st.textContent = s.docker?.available
+      ? `Docker ok · container ${s.container?.status || "?"}`
+      : "Docker not installed";
+    const banner = $("#qdrant-banner");
+    if (banner) {
+      if (!s.docker?.available) {
+        const ins = s.docker?.install || {};
+        banner.style.display = "";
+        banner.innerHTML = `Docker is required for Qdrant. Install for <b>${ins.os || ""}</b>: ` +
+          `<a href="${ins.generic || ins.linux || "https://docs.docker.com/get-docker/"}" target="_blank" rel="noopener">Get Docker</a>` +
+          (ins.note ? ` — ${ins.note}` : "");
+      } else if (!s.container?.running) {
+        banner.style.display = "";
+        banner.innerHTML = "Qdrant container is not running. Click <b>Install / start Qdrant</b>.";
+      } else {
+        banner.style.display = "none";
+      }
+    }
+    const dash = $("#qdrant-dashboard");
+    if (dash) {
+      if (s.dashboard) { dash.style.display = ""; dash.href = s.dashboard; }
+      else { dash.style.display = "none"; dash.href = "#"; }
+    }
+    await loadQdrantCollections();
+    await loadQdrantConfig();
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+async function loadQdrantCollections() {
+  const host = $("#qdrant-collections");
+  if (!host) return;
+  try {
+    const r = await api("GET", "/api/addons/qdrant/collections");
+    const names = r.collections || [];
+    const cnt = $("#qdrant-collections-count");
+    if (cnt) cnt.textContent = names.length + (names.length === 1 ? " collection" : " collections");
+    if (!names.length) {
+      host.innerHTML = '<span class="hint">No collections (or none granted to this key).</span>';
+      return;
+    }
+    host.innerHTML = names.map(n =>
+      `<div class="server-chip" style="display:flex; align-items:center; gap:10px; padding:8px 10px">` +
+      `<i class="fa-solid fa-layer-group" style="color:var(--accent)"></i>` +
+      `<b style="flex:1; overflow-wrap:anywhere">${n}</b>` +
+      `<button class="small danger" data-qdrant-del="${n}"><i class="fa-solid fa-trash"></i> Delete</button></div>`
+    ).join("");
+    host.querySelectorAll("[data-qdrant-del]").forEach(b => {
+      b.addEventListener("click", async () => {
+        const name = b.dataset.qdrantDel;
+        if (!confirm(`Delete collection "${name}"? This cannot be undone.`)) return;
+        try {
+          await api("DELETE", `/api/addons/qdrant/collections/${encodeURIComponent(name)}`);
+          toast("Deleted", "ok"); loadQdrantCollections();
+        } catch (e) { toast(e.message, "bad"); }
+      });
+    });
+  } catch (e) { host.textContent = e.message; }
+}
+
+async function _qdrantAction(url, okMsg) {
+  try { await api("POST", url); if (okMsg) toast(okMsg, "ok"); await loadAddonsRag(); }
+  catch (e) { toast(e.message, "bad"); }
+}
+
+async function loadQdrantConfig() {
+  const set = (id, v) => { const el = $(id); if (el && v !== undefined && v !== null) el.value = v; };
+  try {
+    const c = await api("GET", "/api/addons/qdrant/config");
+    set("#qdrant-cfg-container", c.container);
+    set("#qdrant-cfg-image", c.image);
+    set("#qdrant-cfg-http", c.http_port);
+    set("#qdrant-cfg-grpc", c.grpc_port);
+    set("#qdrant-cfg-restart", c.restart);
+    set("#qdrant-cfg-storage", c.storage_dir);
+    set("#qdrant-cfg-bindmode", c.bind_mode);
+    set("#qdrant-cfg-extra", (c.extra_args || []).join(" "));
+    set("#qdrant-cfg-bindhost", c.bind_host || "127.0.0.1");
+    const ak = $("#qdrant-cfg-apikey");
+    if (ak) { ak.value = ""; ak.placeholder = c.api_key_set ? "(set — leave blank to keep)" : "(auto-generated on install)"; }
+  } catch (e) { /* config endpoint is admin-only */ }
+}
+
+on("#qdrant-cfg-save", "click", async () => {
+  const body = {
+    container: $("#qdrant-cfg-container")?.value,
+    image: $("#qdrant-cfg-image")?.value,
+    http_port: Number($("#qdrant-cfg-http")?.value) || undefined,
+    grpc_port: Number($("#qdrant-cfg-grpc")?.value) || undefined,
+    restart: $("#qdrant-cfg-restart")?.value,
+    storage_dir: $("#qdrant-cfg-storage")?.value,
+    bind_mode: $("#qdrant-cfg-bindmode")?.value,
+    extra_args: ($("#qdrant-cfg-extra")?.value || "").trim(),
+    bind_host: $("#qdrant-cfg-bindhost")?.value,
+    api_key: $("#qdrant-cfg-apikey")?.value,
+  };
+  Object.keys(body).forEach(k => { if (body[k] === "" || body[k] === undefined) delete body[k]; });
+  try {
+    await api("PATCH", "/api/addons/qdrant/config", body);
+    const m = $("#qdrant-cfg-msg"); if (m) m.textContent = "Saved — click Recreate to apply.";
+    toast("Docker config saved", "ok");
+  } catch (e) { toast(e.message, "bad"); }
+});
+
+on("#qdrant-recreate", "click", async () => {
+  if (!confirm("Recreate the Qdrant container with the saved config? Data on the storage bind is preserved.")) return;
+  try {
+    const r = await api("POST", "/api/addons/qdrant/recreate");
+    toast(r.ok ? "Recreated" : "Recreate failed", r.ok ? "ok" : "bad");
+    await loadAddonsRag();
+  } catch (e) { toast(e.message, "bad"); }
+});
+
+on("#qdrant-install", "click", () => _qdrantAction("/api/addons/qdrant/install", "Qdrant started"));
+on("#qdrant-stop", "click", () => _qdrantAction("/api/addons/qdrant/stop", "Qdrant stopped"));
+on("#qdrant-restart", "click", () => _qdrantAction("/api/addons/qdrant/restart", "Qdrant restarted"));
+on("#qdrant-refresh", "click", () => loadAddonsRag());
+on("#qdrant-create", "click", async () => {
+  const name = ($("#qdrant-new-name")?.value || "").trim();
+  const size = Number($("#qdrant-new-size")?.value) || 768;
+  const distance = $("#qdrant-new-distance")?.value || "Cosine";
+  if (!name) { toast("Collection name required", "bad"); return; }
+  try {
+    await api("POST", "/api/addons/qdrant/collections", { name, size, distance });
+    $("#qdrant-new-name").value = "";
+    toast("Created " + name, "ok"); loadQdrantCollections();
+  } catch (e) { toast(e.message, "bad"); }
+});
+on("#qdrant-logs-btn", "click", async () => {
+  const pre = $("#qdrant-logs");
+  if (!pre) return;
+  try {
+    const r = await api("GET", "/api/addons/qdrant/logs?tail=200");
+    pre.style.display = "";
+    pre.textContent = (r.out || "") + (r.err ? "\n" + r.err : "");
+  } catch (e) { toast(e.message, "bad"); }
+});

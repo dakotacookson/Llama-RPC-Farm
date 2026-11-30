@@ -1,0 +1,412 @@
+"""RAG addon: Docker-managed Qdrant + collection-scoped API proxy.
+
+Key gating mirrors skills/MCP: an access key's ``qdrant`` allowlist limits
+which collections it can touch (None = all, set = exact names). A scoped
+key may only call collection-scoped Qdrant endpoints for its own
+collections; docker lifecycle + collection creation are admin-only.
+"""
+import json
+from typing import Any
+
+import pydantic
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse, Response
+
+import access
+import importlib
+
+from farm_addons import qdrant, rag, graph, viz, activity
+
+router = APIRouter()
+
+
+@router.get("/api/addons/rag/providers")
+async def rag_providers(request: Request):
+    """Available vector-store providers (Qdrant today)."""
+    return rag.providers()
+
+
+@router.get("/api/addons/graph/providers")
+async def graph_providers(request: Request):
+    """Available graph providers (none installed yet)."""
+    return graph.providers()
+
+
+@router.get("/api/addons/qdrant/graph")
+async def rag_graph(request: Request):
+    """Provider→collection graph data (node size = point count)."""
+    allow = _allow(request)
+    names = qdrant.collections()
+    if allow is not None:
+        names = [n for n in names if n in allow]
+    nodes = [{"id": "provider:qdrant", "label": "Qdrant", "kind": "provider"}]
+    edges = []
+    for n in names:
+        pts = 0
+        dim = 0
+        st, info = qdrant.collection_info(n)
+        if st == 200 and isinstance(info, dict):
+            r = info.get("result") or {}
+            pts = r.get("points_count") or r.get("vectors_count") or 0
+            vec = (((r.get("config") or {}).get("params") or {})
+                   .get("vectors") or {})
+            if isinstance(vec, dict):
+                dim = vec.get("size") or 0
+        nodes.append({"id": "coll:" + n, "label": n, "kind": "collection",
+                      "points": pts, "dim": dim})
+        edges.append(["provider:qdrant", "coll:" + n])
+    return {"nodes": nodes, "edges": edges}
+
+
+def _require_admin():
+    if access.is_admin(None) or access.first_run():
+        return
+    raise HTTPException(404, "not found")
+
+
+def _allow(request):
+    """None = all collections; a set (possibly empty) = allowlist."""
+    try:
+        return access.request_qdrant_allow(request)
+    except Exception:
+        return set()
+
+
+def _collection_from_path(path: str):
+    parts = (path or "").strip("/").split("/")
+    if len(parts) >= 2 and parts[0] == "collections":
+        return parts[1]
+    return None
+
+
+def _extract_ids(data):
+    """Pull point ids from scroll/search/retrieve responses regardless of
+    whether payload/vector were requested."""
+    out = []
+    if not isinstance(data, dict):
+        return out
+    r = data.get("result")
+    def add(it):
+        if isinstance(it, dict) and "id" in it:
+            out.append(it["id"])
+    if isinstance(r, list):
+        for it in r:
+            add(it)
+    elif isinstance(r, dict):
+        for it in (r.get("points") or []):
+            add(it)
+        if ("id" in r) and ("vector" in r or "payload" in r) and not r.get("points"):
+            add(r)
+    return out
+
+
+def _check(allow, name):
+    if allow is None:
+        return
+    if name not in allow:
+        raise HTTPException(403, f"collection '{name}' not permitted")
+
+
+@router.get("/api/addons/qdrant/status")
+async def status(request: Request):
+    st = qdrant.status()
+    host = None
+    try:
+        host = request.url.hostname
+    except Exception:
+        pass
+    # Only advertise a browser-reachable dashboard when Qdrant is not
+    # locked to loopback. Loopback-bound Qdrant is reached via the farm
+    # proxy only (that is where per-key collection gating lives).
+    if host and st.get("bind_host") not in ("127.0.0.1", "::1", "localhost"):
+        try:
+            st["dashboard"] = f"http://{host}:{st['container']['http_port']}/dashboard"
+        except Exception:
+            pass
+    else:
+        st["dashboard"] = None
+    return st
+
+
+@router.get("/api/addons/qdrant/activity")
+async def qdrant_activity(request: Request):
+    """Recently touched Qdrant collections/point ids (for live highlighting)."""
+    allow = _allow(request)
+    return activity.recent(allow=allow)
+
+
+@router.post("/api/addons/qdrant/install")
+async def install(request: Request):
+    _require_admin()
+    return qdrant.install()
+
+
+class ConfigIn(pydantic.BaseModel):
+    container: str | None = None
+    image: str | None = None
+    http_port: int | None = None
+    grpc_port: int | None = None
+    storage_dir: str | None = None
+    restart: str | None = None
+    bind_mode: str | None = None
+    extra_args: list[str] | str | None = None
+    env: dict[str, str] | None = None
+    url: str | None = None
+    api_key: str | None = None
+    bind_host: str | None = None
+
+
+@router.get("/api/addons/qdrant/config")
+async def get_config(request: Request):
+    _require_admin()
+    s = dict(qdrant.settings())
+    s["api_key_set"] = bool(s.pop("api_key", "") or "")
+    s["env_keys"] = sorted((s.pop("env", {}) or {}).keys())
+    return s
+
+
+@router.patch("/api/addons/qdrant/config")
+async def set_config(k: ConfigIn, request: Request):
+    _require_admin()
+    patch = k.model_dump(exclude_none=True)
+    return qdrant.save_settings(patch)
+
+
+@router.post("/api/addons/qdrant/recreate")
+async def recreate(request: Request):
+    """Remove the container and re-run it with the current Docker config
+    (e.g. after changing storage_dir/image/ports). Data on the bind mount
+    is preserved."""
+    _require_admin()
+    qdrant.remove()
+    return qdrant.install()
+
+
+@router.post("/api/addons/qdrant/start")
+async def start(request: Request):
+    _require_admin()
+    return qdrant.start()
+
+
+@router.post("/api/addons/qdrant/stop")
+async def stop(request: Request):
+    _require_admin()
+    return qdrant.stop()
+
+
+@router.post("/api/addons/qdrant/restart")
+async def restart(request: Request):
+    _require_admin()
+    return qdrant.restart()
+
+
+@router.post("/api/addons/qdrant/remove")
+async def remove(request: Request):
+    _require_admin()
+    return qdrant.remove()
+
+
+@router.get("/api/addons/qdrant/logs")
+async def logs(request: Request, tail: int = 200):
+    _require_admin()
+    return qdrant.logs(tail)
+
+
+@router.get("/api/addons/qdrant/collections")
+async def list_collections(request: Request):
+    allow = _allow(request)
+    names = qdrant.collections()
+    if allow is not None:
+        names = [n for n in names if n in allow]
+    return {"collections": names, "url": qdrant.settings()["url"]}
+
+
+class CollectionIn(pydantic.BaseModel):
+    name: str
+    size: int = 768
+    distance: str = "Cosine"
+
+
+@router.post("/api/addons/qdrant/collections")
+async def create_collection(k: CollectionIn, request: Request):
+    _require_admin()
+    name = (k.name or "").strip()
+    if not name:
+        raise HTTPException(400, "name required")
+    st, data = qdrant.create_collection(name, k.size, k.distance)
+    return JSONResponse(status_code=st if st else 502, content=data)
+
+
+@router.get("/api/addons/qdrant/collections/{name}")
+async def collection_info(name: str, request: Request):
+    _check(_allow(request), name)
+    st, data = qdrant.collection_info(name)
+    return JSONResponse(status_code=st if st else 502, content=data)
+
+
+@router.get("/api/addons/qdrant/collections/{name}/sample")
+async def sample_points(name: str, request: Request, limit: int = 250):
+    """Sample points WITH vectors for the in-app vector graph."""
+    _check(_allow(request), name)
+    limit = max(10, min(int(limit or 250), 500))
+    st, data = qdrant.request(
+        "POST", f"/collections/{name}/points/scroll",
+        {"limit": limit, "with_vector": True, "with_payload": True})
+    if st != 200 or not isinstance(data, dict):
+        return JSONResponse(status_code=st if st else 502, content=data)
+    pts = ((data.get("result") or {}).get("points") or [])
+    out = []
+    dim = None
+    for p in pts:
+        v = p.get("vector")
+        if isinstance(v, dict):
+            v = next(iter(v.values()), []) if v else []
+        if not isinstance(v, list) or not v:
+            continue
+        dim = dim or len(v)
+        payload = p.get("payload") or {}
+        label = ""
+        for key in ("text", "title", "name", "content", "question", "chunk",
+                    "path", "source"):
+            val = payload.get(key)
+            if isinstance(val, str) and val.strip():
+                label = val.strip()
+                break
+        if not label:
+            label = str(p.get("id"))
+        out.append({"id": p.get("id"), "v": v, "label": label[:120]})
+    return {"points": out, "dim": dim, "count": len(out),
+            "scanned": len(pts)}
+
+
+@router.get("/api/addons/qdrant/collections/{name}/points3d")
+async def points3d(name: str, request: Request, max: int = 20000):
+    """ALL points for a collection, PCA-projected to 3D for the visualizer."""
+    _check(_allow(request), name)
+    cap = int(max or 20000)
+    cap = min(cap, 20000)
+    if cap < 1:
+        cap = 1
+    pts = []
+    offset = None
+    dim = None
+    while len(pts) < cap:
+        body = {"limit": min(1000, cap - len(pts)), "with_vector": True,
+                "with_payload": True}
+        if offset is not None:
+            body["offset"] = offset
+        st, data = qdrant.request(
+            "POST", f"/collections/{name}/points/scroll", body)
+        if st != 200 or not isinstance(data, dict):
+            if not pts:
+                return JSONResponse(status_code=st if st else 502,
+                                    content=data)
+            break
+        res = data.get("result") or {}
+        batch = res.get("points") or []
+        for p in batch:
+            v = p.get("vector")
+            if isinstance(v, dict):
+                v = next(iter(v.values()), []) if v else []
+            if not isinstance(v, list) or not v:
+                continue
+            dim = dim or len(v)
+            payload = p.get("payload") or {}
+            label = ""
+            for key in ("text", "title", "name", "content", "question",
+                        "chunk", "path", "source"):
+                val = payload.get(key)
+                if isinstance(val, str) and val.strip():
+                    label = val.strip()
+                    break
+            if not label:
+                label = str(p.get("id"))
+            pts.append({"id": p.get("id"), "v": v, "label": label[:120]})
+        offset = res.get("next_page_offset")
+        if not batch or offset is None:
+            break
+    if not pts:
+        return {"points": [], "count": 0, "dim": dim, "method": "none"}
+    coords, method = viz.project([p["v"] for p in pts])
+    out = []
+    for i, p in enumerate(pts):
+        c = coords[i] if i < len(coords) else [0, 0, 0]
+        out.append({"id": p["id"], "label": p["label"],
+                    "x": c[0], "y": c[1], "z": c[2]})
+    return {"points": out, "count": len(out), "dim": dim, "method": method}
+
+
+@router.delete("/api/addons/qdrant/collections/{name}")
+async def delete_collection(name: str, request: Request):
+    allow = _allow(request)
+    if allow is not None:
+        _check(allow, name)
+    elif not (access.is_admin(None) or access.first_run()):
+        raise HTTPException(404, "not found")
+    st, data = qdrant.delete_collection(name)
+    return JSONResponse(status_code=st if st else 502, content=data)
+
+
+class ProxyIn(pydantic.BaseModel):
+    method: str = "GET"
+    path: str
+    body: Any = None
+    params: dict | None = None
+    headers: dict | None = None
+
+
+async def _do_proxy(provider: str, p: ProxyIn, request: Request):
+    """Provider-generic passthrough; only active when the provider is installed."""
+    entry = rag.get_provider(provider)
+    if entry is None:
+        raise HTTPException(404, f"unknown RAG provider '{provider}'")
+    stt = entry["status"]()
+    if not stt.get("installed"):
+        raise HTTPException(503, f"RAG provider '{provider}' is not installed")
+    if not stt.get("running"):
+        raise HTTPException(503, f"RAG provider '{provider}' is not running")
+    allow = _allow(request)
+    path = p.path or ""
+    if not path.startswith("/"):
+        path = "/" + path
+    if provider == "qdrant":
+        if allow is not None:
+            name = _collection_from_path(path)
+            if name is None:
+                raise HTTPException(
+                    403, "this key may only use collection-scoped Qdrant calls")
+            _check(allow, name)
+    elif not (access.is_admin(None) or access.first_run()):
+        raise HTTPException(404, "not found")
+    mod = importlib.import_module(entry["module"])
+    st, hdrs, raw = mod.request_raw(p.method, path, p.body, p.params, p.headers)
+    if provider == "qdrant":
+        try:
+            try:
+                parsed = json.loads(raw) if raw else {}
+            except Exception:
+                parsed = {}
+            activity.record(_collection_from_path(path) or "",
+                            _extract_ids(parsed), p.method)
+        except Exception:
+            pass
+    if not st:
+        return JSONResponse(status_code=502, content={
+            "error": raw.decode("utf-8", "replace")[:500]})
+    out = {}
+    for k, v in (hdrs or {}).items():
+        if k.lower() in ("content-type", "content-disposition"):
+            out[k] = v
+    return Response(content=raw, status_code=st, headers=out)
+
+
+@router.post("/api/addons/qdrant/proxy")
+async def proxy(p: ProxyIn, request: Request):
+    """Backwards-compatible Qdrant proxy."""
+    return await _do_proxy("qdrant", p, request)
+
+
+@router.post("/api/addons/rag/{provider}/proxy")
+async def rag_proxy(provider: str, p: ProxyIn, request: Request):
+    """Provider-generic RAG passthrough (Qdrant today; more later)."""
+    return await _do_proxy(provider, p, request)
