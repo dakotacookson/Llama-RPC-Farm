@@ -12316,25 +12316,31 @@ function renderAddonsServers(servers, status) {
       return `<span class="serving-ind ${info.url ? "" : "status-warn"}" title="${escHtml(d.image || "")}">${escHtml(d.id)}: ${info.url ? escHtml(info.url) : "not provisioned"}</span>`;
     }).join(" ");
     return `
-    <div class="server-chip" style="display:block; margin-bottom:8px; padding:10px 12px">
-      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
-        <b>${escHtml(s.display_name || s.namespace || s.id)}</b>
-        <span class="hint">${escHtml(s.namespace || "")} · ${escHtml(s.transport || "stdio")}${s.runtime ? " · " + escHtml(s.runtime) : ""}${s.version ? " · v" + escHtml(s.version) : ""}</span>
-        <span class="serving-ind ${running ? "" : "status-warn"}">${escHtml(state)}</span>
-        <span class="hint">${st.tools || 0} tools</span>
-        <span style="flex:1"></span>
-        ${needsSetup ? `<button class="small" data-addons-act="setup" data-id="${escHtml(s.id)}">Set up services</button>` : ""}
-        <button class="small" data-addons-act="start" data-id="${escHtml(s.id)}" ${running ? "disabled" : ""}>Start</button>
-        <button class="small" data-addons-act="stop" data-id="${escHtml(s.id)}" ${running ? "" : "disabled"}>Stop</button>
-        <button class="small" data-addons-act="restart" data-id="${escHtml(s.id)}">Restart</button>
-        <button class="small" data-addons-act="edit" data-id="${escHtml(s.id)}">Edit</button>
-        <button class="small" data-addons-act="tools" data-id="${escHtml(s.id)}">Tools</button>
-        <button class="small" data-addons-act="logs" data-id="${escHtml(s.id)}">Logs</button>
-        <button class="small danger" data-addons-act="delete" data-id="${escHtml(s.id)}">Delete</button>
+    <div class="mcp-card">
+      <div class="mcp-row">
+        <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-plug"></i></div>
+        <div style="flex:1;min-width:0">
+          <div class="mcp-row" style="gap:8px">
+            <b>${escHtml(s.display_name || s.namespace || s.id)}</b>
+            <span class="serving-ind ${running ? "" : "status-warn"}">${escHtml(state)}</span>
+            <span class="addon-chip">${st.tools || 0} tools</span>
+          </div>
+          <div class="hint" style="margin-top:2px">${escHtml(s.namespace || "")} · ${escHtml(s.transport || "stdio")}${s.runtime ? " · " + escHtml(s.runtime) : ""}${s.version ? " · v" + escHtml(s.version) : ""}</div>
+        </div>
       </div>
-      ${depBits ? `<div class="hint" style="margin-top:6px">Services: ${depBits}</div>` : ""}
-      ${s.dep_error ? `<div class="status-bad" style="margin-top:6px; font-size:0.85em">${escHtml(s.dep_error)}</div>` : ""}
-      ${err ? `<div class="status-bad" style="margin-top:6px; font-size:0.85em">${escHtml(err)}</div>` : ""}
+      ${depBits ? `<div class="hint" style="margin-top:8px">Services: ${depBits}</div>` : ""}
+      ${s.dep_error ? `<div class="status-bad" style="margin-top:6px;font-size:0.85em">${escHtml(s.dep_error)}</div>` : ""}
+      ${err ? `<div class="status-bad" style="margin-top:6px;font-size:0.85em">${escHtml(err)}</div>` : ""}
+      <div class="mcp-actions">
+        ${needsSetup ? `<button class="small" data-addons-act="setup" data-id="${escHtml(s.id)}"><i class="fa-solid fa-toolbox"></i> Set up</button>` : ""}
+        <button class="small" data-addons-act="start" data-id="${escHtml(s.id)}" ${running ? "disabled" : ""}><i class="fa-solid fa-play"></i> Start</button>
+        <button class="small" data-addons-act="stop" data-id="${escHtml(s.id)}" ${running ? "" : "disabled"}><i class="fa-solid fa-stop"></i> Stop</button>
+        <button class="small" data-addons-act="restart" data-id="${escHtml(s.id)}"><i class="fa-solid fa-rotate"></i> Restart</button>
+        <button class="small" data-addons-act="edit" data-id="${escHtml(s.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
+        <button class="small" data-addons-act="tools" data-id="${escHtml(s.id)}"><i class="fa-solid fa-wrench"></i> Tools</button>
+        <button class="small" data-addons-act="logs" data-id="${escHtml(s.id)}"><i class="fa-solid fa-file-lines"></i> Logs</button>
+        <button class="small danger" data-addons-act="delete" data-id="${escHtml(s.id)}"><i class="fa-solid fa-trash"></i> Delete</button>
+      </div>
     </div>`;
   }).join("");
   host.querySelectorAll("[data-addons-act]").forEach(btn => {
@@ -13025,7 +13031,17 @@ async function loadAddonsMcp() {
   const statusEl = $("#addons-status");
   try {
     const st = await api("GET", "/api/addons/status");
-    if (statusEl) statusEl.textContent = `${st.connected}/${(st.servers || []).length} running · ${st.tools || 0} tools`;
+    if (statusEl) statusEl.textContent = `${st.connected}/${(st.servers || []).length} running`;
+    const mstats = $("#addons-mcp-stats");
+    if (mstats) {
+      const total = (st.servers || []).length;
+      const host = String(st.endpoint || "").replace(/^https?:\/\//, "").replace(/\/mcp\/?$/, "");
+      mstats.innerHTML = [
+        _memStat("Servers connected", `${st.connected || 0}/${total}`, "fa-plug"),
+        _memStat("Tools", st.tools || 0, "fa-wrench"),
+        _memStat("Endpoint", host || "—", "fa-link"),
+      ].join("");
+    }
     const ep = $("#addons-endpoint-input");
     if (ep) ep.value = st.endpoint || "";
     renderAddonsRuntimes(st.runtimes || {});
@@ -13213,14 +13229,24 @@ function renderAddonsSkills(list) {
     return;
   }
   host.innerHTML = list.map(s => `
-    <div class="server-chip" style="display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:6px; padding:8px 10px">
-      <b>${escHtml(s.name)}</b>
-      <span class="hint">${escHtml(s.slug)} · ${s.files} files · ${_fmtBytes(s.size)}</span>
-      <span style="flex:1"></span>
-      <button class="small" data-skill-view="${escHtml(s.slug)}">View</button>
-      <button class="small danger" data-skill-del="${escHtml(s.slug)}">Delete</button>
+    <div class="skill-card">
+      <div class="mcp-row">
+        <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-book"></i></div>
+        <div style="flex:1;min-width:0">
+          <div class="mcp-row" style="gap:8px">
+            <b>${escHtml(s.name)}</b>
+            <span class="hint">${escHtml(s.slug)}</span>
+            <span class="addon-chip">${s.files} files</span>
+            <span class="addon-chip">${_fmtBytes(s.size)}</span>
+          </div>
+          <div class="hint" style="margin-top:2px">${escHtml(s.description || "")}</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="small" data-skill-view="${escHtml(s.slug)}"><i class="fa-solid fa-eye"></i> View</button>
+          <button class="small danger" data-skill-del="${escHtml(s.slug)}"><i class="fa-solid fa-trash"></i> Delete</button>
+        </div>
+      </div>
     </div>
-    <div class="hint" style="margin:-2px 0 8px 2px">${escHtml(s.description || "")}</div>
   `).join("");
   host.querySelectorAll("[data-skill-view]").forEach(b => {
     b.onclick = () => addonsSkillView(b.dataset.skillView);
@@ -13243,6 +13269,15 @@ async function loadAddonsSkills() {
     const list = r.skills || [];
     _addonsSkillsList = list;
     if (statusEl) statusEl.textContent = `${list.length} skill${list.length === 1 ? "" : "s"}`;
+    const sstats = $("#addons-skills-stats");
+    if (sstats) {
+      const totalFiles = list.reduce((a, s2) => a + (Number(s2.files) || 0), 0);
+      sstats.innerHTML = [
+        _memStat("Installed skills", list.length, "fa-book"),
+        _memStat("Files", totalFiles, "fa-file-lines"),
+        _memStat("Served at", (r.skills_url || "/skills"), "fa-link"),
+      ].join("");
+    }
     const store = $("#addons-skills-store");
     if (store) {
       store.textContent = r.dir

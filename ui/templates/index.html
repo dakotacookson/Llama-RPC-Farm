@@ -1595,11 +1595,13 @@ technical | bugs, errors, login problems</textarea></label>
   </div>
 
     <section id="tab-addons-mcp" class="tab">
-      <div class="row" style="align-items:center; justify-content:space-between; margin-bottom:8px">
-        <h2 style="margin:0"><i class="fa-solid fa-plug"></i> Farm Addons · MCP</h2>
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
+        <div class="addon-hero-icon"><i class="fa-solid fa-plug"></i></div>
+        <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">MCP</h2><div class="hint" style="margin-top:2px">Host MCP servers behind one authenticated endpoint.</div></div>
         <span id="addons-status" class="serving-ind">…</span>
       </div>
-      <p class="hint">Host MCP servers on this farm box and expose them to the LAN behind one authenticated endpoint. Clients connect to the URL below with a farm access key; tools appear as <code>server__tool</code>. Per-key access is managed on the Access tab.</p>
+      <div id="addons-mcp-stats" class="addon-stats"></div>
+      <p class="hint" style="margin:12px 0">Host MCP servers on this farm box and expose them to the LAN behind one authenticated endpoint. Clients connect to the URL below with a farm access key; tools appear as <code>server__tool</code>. Per-key access is managed on the Access tab.</p>
 
       <div class="card">
         <div class="row" style="align-items:center; gap:10px; flex-wrap:wrap">
@@ -1766,11 +1768,13 @@ technical | bugs, errors, login problems</textarea></label>
     </section>
 
     <section id="tab-addons-skills" class="tab">
-      <div class="row" style="align-items:center; justify-content:space-between; margin-bottom:8px">
-        <h2 style="margin:0"><i class="fa-solid fa-book"></i> Farm Addons · Skills</h2>
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
+        <div class="addon-hero-icon"><i class="fa-solid fa-book"></i></div>
+        <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Skills</h2><div class="hint" style="margin-top:2px">Install and serve Agent Skills to any client.</div></div>
         <span id="addons-skills-status" class="serving-ind">…</span>
       </div>
-      <p class="hint">Skills are Agent Skills folders (<code>SKILL.md</code> + optional references/scripts/assets). Install from a URL (GitHub repo, zip, raw SKILL.md), upload a zip, import a server-side path, or create one by hand. Then download the whole pack to drop into any client's skills directory.</p>
+      <div id="addons-skills-stats" class="addon-stats"></div>
+      <p class="hint" style="margin:12px 0">Skills are Agent Skills folders (<code>SKILL.md</code> + optional references/scripts/assets). Install from a URL (GitHub repo, zip, raw SKILL.md), upload a zip, import a server-side path, or create one by hand. Then download the whole pack to drop into any client's skills directory.</p>
 
       <div class="card">
         <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
