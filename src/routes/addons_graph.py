@@ -4,6 +4,7 @@ import json
 import math
 import os
 import re
+from urllib.parse import unquote
 from typing import Any
 
 import pydantic
@@ -90,7 +91,7 @@ async def graph_set_config(provider: str, k: ConfigIn, request: Request):
 
 def _obs_ids(path, raw):
     ids = []
-    p = (path or "").lstrip("/")
+    p = unquote(path or "").lstrip("/")
     if p.startswith("vault/"):
         ids.append(p[len("vault/"):])
     try:

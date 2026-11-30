@@ -137,9 +137,13 @@ async def status(request: Request):
 
 @router.get("/api/addons/qdrant/activity")
 async def qdrant_activity(request: Request):
-    """Recently touched Qdrant collections/point ids (for live highlighting)."""
+    """Recently touched memory items (Qdrant points + Obsidian notes)."""
     allow = _allow(request)
-    return activity.recent(allow=allow)
+    try:
+        oallow = access.request_memory_allow(request, "obsidian")
+    except Exception:
+        oallow = set()
+    return activity.recent(allow=allow, allow_obsidian=oallow)
 
 
 @router.post("/api/addons/qdrant/install")
