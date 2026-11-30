@@ -14644,26 +14644,45 @@ function renderBrain3D(canvasId, points, opts) {
     sd[c].y += (points[i].y - my) ** 2;
     sd[c].z += (points[i].z - mz) ** 2;
   }
+  const RX = 1.50, RY = 0.86, RZ = 1.06, PATCH = 0.42;
+  const _basis = new Map();
+  function regionBasis(g) {
+    if (_basis.has(g)) return _basis.get(g);
+    let nx = g.x, ny = g.y, nz = g.z;
+    let m = Math.hypot(nx, ny, nz) || 1; nx /= m; ny /= m; nz /= m;
+    let ux = 0, uy = 1, uz = 0;
+    if (Math.abs(nx) > 0.9) { ux = 1; uy = 0; }
+    let t1x = uy * nz - uz * ny, t1y = uz * nx - ux * nz, t1z = ux * ny - uy * nx;
+    m = Math.hypot(t1x, t1y, t1z) || 1; t1x /= m; t1y /= m; t1z /= m;
+    const t2x = ny * t1z - nz * t1y, t2y = nz * t1x - nx * t1z, t2z = nx * t1y - ny * t1x;
+    const B = { n: [nx, ny, nz], t1: [t1x, t1y, t1z], t2: [t2x, t2y, t2z] };
+    _basis.set(g, B);
+    return B;
+  }
   const P = new Float32Array(N * 3);
   for (let i = 0; i < N; i++) {
-    const c = assign[i], g = regionFor[c];
+    const c = assign[i], g = regionFor[c], B = regionBasis(g);
     const mx = st[c].n ? st[c].x / st[c].n : 0;
     const my = st[c].n ? st[c].y / st[c].n : 0;
     const mz = st[c].n ? st[c].z / st[c].n : 0;
     const sx = Math.sqrt(sd[c].x / Math.max(1, st[c].n)) || 0.3;
     const sy = Math.sqrt(sd[c].y / Math.max(1, st[c].n)) || 0.3;
     const sz = Math.sqrt(sd[c].z / Math.max(1, st[c].n)) || 0.3;
-    let nx = Math.max(-1, Math.min(1, (points[i].x - mx) / (sx * 2.2)));
-    let ny = Math.max(-1, Math.min(1, (points[i].y - my) / (sy * 2.2)));
-    let nz = Math.max(-1, Math.min(1, (points[i].z - mz) / (sz * 2.2)));
-    const mag = Math.sqrt(nx * nx + ny * ny + nz * nz);
-    if (mag > 1) { nx /= mag; ny /= mag; nz /= mag; }
-    P[i * 3] = g.x + nx * g.rx * 0.88 + (Math.random() - 0.5) * 0.015;
-    P[i * 3 + 1] = g.y + ny * g.ry * 0.88 + (Math.random() - 0.5) * 0.015;
-    P[i * 3 + 2] = g.z + nz * g.rz * 0.88 + (Math.random() - 0.5) * 0.015;
+    const lx = Math.max(-1, Math.min(1, (points[i].x - mx) / (sx * 2.2)));
+    const ly = Math.max(-1, Math.min(1, (points[i].y - my) / (sy * 2.2)));
+    const lz = Math.max(-1, Math.min(1, (points[i].z - mz) / (sz * 2.2)));
+    let dx = B.n[0] + B.t1[0] * lx * PATCH + B.t2[0] * ly * PATCH;
+    let dy = B.n[1] + B.t1[1] * lx * PATCH + B.t2[1] * ly * PATCH;
+    let dz = B.n[2] + B.t1[2] * lx * PATCH + B.t2[2] * ly * PATCH;
+    const m = Math.hypot(dx, dy, dz) || 1; dx /= m; dy /= m; dz /= m;
+    const rs = 1.0 + lz * 0.02;
+    P[i * 3] = dx * RX * rs;
+    P[i * 3 + 1] = dy * RY * rs;
+    P[i * 3 + 2] = dz * RZ * rs;
     col[i] = points[i].color || th.accent;
     lab[i] = points[i].label || "";
   }
+
   const groups = new Map();
   for (let i = 0; i < N; i++) {
     if (!groups.has(col[i])) groups.set(col[i], []);
