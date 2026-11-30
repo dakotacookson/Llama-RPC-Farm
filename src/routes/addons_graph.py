@@ -100,6 +100,8 @@ def _obs_ids(path, raw):
     walk(data)
     out, seen = [], set()
     for i in ids:
+        if not i:
+            continue
         if i not in seen:
             seen.add(i)
             out.append(i)
