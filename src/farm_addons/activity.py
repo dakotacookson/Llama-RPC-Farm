@@ -27,15 +27,18 @@ def record(collection: str, ids, op: str = ""):
 
 def recent(window: float = _WINDOW, allow=None):
     now = time.time()
-    ids, colls = set(), set()
+    ids, colls, max_ts = set(), set(), 0.0
     with _LOCK:
         evs = [e for e in _EVENTS if now - e[0] <= window]
     for _ts, coll, ev_ids, _op in evs:
+        if _ts > max_ts:
+            max_ts = _ts
         if allow is not None and coll and coll not in allow:
             continue
         if coll and not ev_ids:
             colls.add(coll)
         for i in ev_ids:
             ids.add(str(i))
-    return {"now": int(now * 1000), "window": window,
-            "ids": list(ids), "collections": list(colls)}
+    return {"now": int(now * 1000), "last": int(max_ts * 1000),
+            "window": window, "ids": list(ids),
+            "collections": list(colls)}

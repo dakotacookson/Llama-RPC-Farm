@@ -13974,11 +13974,11 @@ function _vizPalette() {
           "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
 }
 
-let _vizActivity = { ids: new Set(), colls: new Set(), at: 0 };
+let _vizActivity = { ids: new Set(), colls: new Set(), at: 0, freshUntil: 0 };
 let _vizActivityTimer = null;
 
 function _vizActivityActive() {
-  return (Date.now() - _vizActivity.at < 30000) &&
+  return Date.now() < _vizActivity.freshUntil &&
     (_vizActivity.ids.size > 0 || _vizActivity.colls.size > 0);
 }
 function _isActive(id, coll) {
@@ -13992,7 +13992,12 @@ async function startVizActivityPolling() {
       const r = await api("GET", "/api/addons/qdrant/activity");
       _vizActivity.ids = new Set((r.ids || []).map(String));
       _vizActivity.colls = new Set(r.collections || []);
-      if (_vizActivity.ids.size || _vizActivity.colls.size) _vizActivity.at = Date.now();
+      if ((_vizActivity.ids.size || _vizActivity.colls.size) && r.last) {
+        const age = Math.max(0, (r.now || Date.now()) - r.last);
+        _vizActivity.freshUntil = Date.now() + Math.max(0, 2500 - age);
+      } else if (!_vizActivity.ids.size && !_vizActivity.colls.size) {
+        _vizActivity.freshUntil = 0;
+      }
     } catch (e) { /* ignore */ }
   };
   tick();
@@ -14068,7 +14073,7 @@ function renderCloud3D(canvasId, points, opts) {
   const sxA = new Float32Array(N), syA = new Float32Array(N), dA = new Float32Array(N);
   const view = { yaw: 0.6, pitch: -0.22, zoom: 1, hover: null };
   const scale = Math.min(w, h) * 0.42;
-  let auto = true, drag = null, raf = 0, lastT = 0;
+  let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
   const t0 = performance.now();
   const entrance = opts.entranceMs || 1400;
 
@@ -14112,11 +14117,13 @@ function renderCloud3D(canvasId, points, opts) {
       }
       ctx.stroke();
     }
-    const hot = _vizActivityActive();
+    const hotTarget = _vizActivityActive() ? 1 : 0;
+    glow += (hotTarget - glow) * 0.16;
+    const hot = glow > 0.02;
     // faint additive halo only
     ctx.globalCompositeOperation = "lighter";
     ctx.fillStyle = th.accent;
-    ctx.globalAlpha = (hot ? 0.045 : 0.07) * ep;
+    ctx.globalAlpha = 0.07 * ep * (1 - 0.3 * glow);
     const gr = N > 4000 ? 2.4 : 3.2;
     ctx.beginPath();
     for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + gr, syA[i]); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); }
@@ -14124,14 +14131,14 @@ function renderCloud3D(canvasId, points, opts) {
     // solid cores: normal blending keeps the accent hue (no white blowout)
     ctx.globalCompositeOperation = "source-over";
     ctx.fillStyle = th.accent;
-    ctx.globalAlpha = hot ? 0.26 : (0.35 + 0.55 * ep);
+    ctx.globalAlpha = (0.35 + 0.55 * ep) * (1 - 0.6 * glow);
     const cr = N > 6000 ? 0.9 : 1.4;
     ctx.beginPath();
     for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + cr, syA[i]); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); }
     ctx.fill();
     if (hot) {
       ctx.globalCompositeOperation = "lighter";
-      ctx.globalAlpha = 0.16;
+      ctx.globalAlpha = 0.16 * glow;
       ctx.fillStyle = th.accent;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
@@ -14139,7 +14146,7 @@ function renderCloud3D(canvasId, points, opts) {
       }
       ctx.fill();
       ctx.globalCompositeOperation = "source-over";
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = 1.0 * glow;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
         ctx.moveTo(sxA[i] + 3, syA[i]); ctx.arc(sxA[i], syA[i], 3, 0, 6.2832);
@@ -14373,7 +14380,7 @@ function renderBrain(canvasId, points, opts) {
 
   const sxA = new Float32Array(N), syA = new Float32Array(N);
   const view = { zoom: 1, px: 0, py: 0, hover: null };
-  let auto = true, drag = null, raf = 0, lastT = 0;
+  let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
   const t0 = performance.now();
   const entrance = opts.entranceMs || 1500;
 
@@ -14725,7 +14732,7 @@ function renderBrain3D(canvasId, points, opts) {
   const sxP = new Float32Array(N), syP = new Float32Array(N), dzP = new Float32Array(N);
   const view = { yaw: 0.7, pitch: -0.18, zoom: 1, hover: null };
   const scale = Math.min(w, h) * 0.33;
-  let auto = true, drag = null, raf = 0, lastT = 0;
+  let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
   const t0 = performance.now();
   const entrance = opts.entranceMs || 1600;
 
@@ -14795,7 +14802,9 @@ function renderBrain3D(canvasId, points, opts) {
     const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
 
     const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
-    const hot = _vizActivityActive();
+    const hotTarget = _vizActivityActive() ? 1 : 0;
+    glow += (hotTarget - glow) * 0.16;
+    const hot = glow > 0.02;
     // faint additive halo only
     ctx.globalCompositeOperation = "lighter";
     ctx.fillStyle = th.accent;
@@ -14810,7 +14819,7 @@ function renderBrain3D(canvasId, points, opts) {
     // solid cores: normal blending keeps the accent hue
     ctx.globalCompositeOperation = "source-over";
     ctx.fillStyle = th.accent;
-    ctx.globalAlpha = hot ? 0.30 : (0.35 + 0.55 * ep);
+    ctx.globalAlpha = (0.35 + 0.55 * ep) * (1 - 0.55 * glow);
     ctx.beginPath();
     for (let i = 0; i < N; i++) {
       const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
@@ -14820,7 +14829,7 @@ function renderBrain3D(canvasId, points, opts) {
     ctx.fill();
     if (hot) {
       ctx.globalCompositeOperation = "lighter";
-      ctx.globalAlpha = 0.16;
+      ctx.globalAlpha = 0.16 * glow;
       ctx.fillStyle = th.accent;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
@@ -14828,7 +14837,7 @@ function renderBrain3D(canvasId, points, opts) {
       }
       ctx.fill();
       ctx.globalCompositeOperation = "source-over";
-      ctx.globalAlpha = 1;
+      ctx.globalAlpha = 1.0 * glow;
       ctx.beginPath();
       for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
         ctx.moveTo(sxP[i] + 3, syP[i]); ctx.arc(sxP[i], syP[i], 3, 0, 6.2832);
