@@ -84,7 +84,8 @@
         </button>
         <div class="nav-sec-body">
         <button data-tab="addons-mcp" title="Host MCP servers for the LAN"><i class="fa-solid fa-plug"></i><span>MCP</span></button>
-        <button data-tab="addons-skills" title="Install and export Agent Skills"><i class="fa-solid fa-book"></i><span>Skills</span></button></div>
+        <button data-tab="addons-skills" title="Install and export Agent Skills"><i class="fa-solid fa-book"></i><span>Skills</span></button>
+        <button data-tab="addons-rag" title="Docker-managed Qdrant vector store"><i class="fa-solid fa-database"></i><span>RAG</span></button></div>
       </div>
       <div class="nav-sec collapsible" data-nav-open="1">
         <button type="button" class="nav-collapse-btn" aria-expanded="true">
@@ -1835,6 +1836,74 @@ technical | bugs, errors, login problems</textarea></label>
             <button type="button" class="small" id="addons-skill-create-save" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)">Save skill</button>
           </div>
         </div>
+      </div>
+    </section>
+
+    <section id="tab-addons-rag" class="tab">
+      <div class="card">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+          <h2 style="margin:0"><i class="fa-solid fa-database"></i> Farm Addons · RAG (Qdrant)</h2>
+          <span id="qdrant-status" class="serving-ind">…</span>
+        </div>
+        <div id="qdrant-banner" class="addons-banner warn" style="display:none; margin-top:8px"></div>
+        <div class="hint" style="margin-top:6px">Qdrant is Docker-managed. Install / start / stop and collection creation are <b>admin-only</b> — an admin can provision it for users who don't have it. Scoped keys can only touch their granted collections.</div>
+        <div class="row" style="margin-top:10px; gap:8px; flex-wrap:wrap">
+          <button class="small" id="qdrant-install"><i class="fa-solid fa-download"></i> Install / start Qdrant</button>
+          <button class="small" id="qdrant-stop"><i class="fa-solid fa-stop"></i> Stop</button>
+          <button class="small" id="qdrant-restart"><i class="fa-solid fa-rotate"></i> Restart</button>
+          <button class="small" id="qdrant-logs-btn"><i class="fa-solid fa-file-lines"></i> Logs</button>
+          <a class="small" id="qdrant-dashboard" target="_blank" rel="noopener"><i class="fa-solid fa-up-right-from-square"></i> Dashboard</a>
+        </div>
+        <pre id="qdrant-logs" class="hint" style="display:none; max-height:220px; overflow:auto; margin-top:8px"></pre>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+          <h3 style="margin:0">Docker config</h3>
+          <span class="hint">Edit freely, then <b>Save</b> and <b>Recreate</b> to apply.</span>
+        </div>
+        <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap">
+          <label>Container <input id="qdrant-cfg-container" style="width:150px"></label>
+          <label>Image <input id="qdrant-cfg-image" style="width:200px"></label>
+          <label>HTTP port <input id="qdrant-cfg-http" type="number" style="width:100px"></label>
+          <label>gRPC port <input id="qdrant-cfg-grpc" type="number" style="width:100px"></label>
+          <label>Restart <input id="qdrant-cfg-restart" style="width:130px"></label>
+        </div>
+        <label class="wide" style="display:block; margin-top:8px">Storage dir (host path → /qdrant/storage) <input id="qdrant-cfg-storage" style="width:100%"></label>
+        <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap">
+          <label>Bind mode (e.g. z) <input id="qdrant-cfg-bindmode" style="width:110px" placeholder="(none)"></label>
+          <label style="flex:1; min-width:260px">Extra docker run args <input id="qdrant-cfg-extra" style="width:100%" placeholder="--cpus 2 --memory 4g"></label>
+        </div>
+        <div class="row" style="gap:8px; margin-top:8px">
+          <button class="small" id="qdrant-cfg-save"><i class="fa-solid fa-floppy-disk"></i> Save</button>
+          <button class="small" id="qdrant-recreate"><i class="fa-solid fa-arrows-rotate"></i> Recreate container</button>
+          <span id="qdrant-cfg-msg" class="hint"></span>
+        </div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+          <h3 style="margin:0">Collections</h3>
+          <button class="small" id="qdrant-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        </div>
+        <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap">
+          <input id="qdrant-new-name" placeholder="new collection name" style="min-width:200px">
+          <input id="qdrant-new-size" type="number" placeholder="vector size" value="768" style="width:120px">
+          <select id="qdrant-new-distance"><option>Cosine</option><option>Euclid</option><option>Dot</option><option>Manhattan</option></select>
+          <button class="small" id="qdrant-create"><i class="fa-solid fa-plus"></i> Create</button>
+        </div>
+        <div id="qdrant-collections" class="hint" style="margin-top:8px"></div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <h3 style="margin:0">Raw API <span class="hint">(any Qdrant REST call)</span></h3>
+        <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap">
+          <select id="qdrant-req-method"><option>GET</option><option>POST</option><option>PUT</option><option>DELETE</option></select>
+          <input id="qdrant-req-path" placeholder="/collections" value="/collections" style="flex:1; min-width:240px">
+          <button class="small" id="qdrant-req-send">Send</button>
+        </div>
+        <textarea id="qdrant-req-body" placeholder='JSON body (optional)' style="width:100%; height:90px; margin-top:6px"></textarea>
+        <pre id="qdrant-req-out" class="hint" style="max-height:240px; overflow:auto"></pre>
       </div>
     </section>
 

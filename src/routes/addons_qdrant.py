@@ -1,0 +1,205 @@
+"""RAG addon: Docker-managed Qdrant + collection-scoped API proxy.
+
+Key gating mirrors skills/MCP: an access key's ``qdrant`` allowlist limits
+which collections it can touch (None = all, set = exact names). A scoped
+key may only call collection-scoped Qdrant endpoints for its own
+collections; docker lifecycle + collection creation are admin-only.
+"""
+import pydantic
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+import access
+from farm_addons import qdrant
+
+router = APIRouter()
+
+
+def _require_admin():
+    if access.is_admin(None) or access.first_run():
+        return
+    raise HTTPException(404, "not found")
+
+
+def _allow(request):
+    """None = all collections; a set (possibly empty) = allowlist."""
+    try:
+        return access.request_qdrant_allow(request)
+    except Exception:
+        return set()
+
+
+def _collection_from_path(path: str):
+    parts = (path or "").strip("/").split("/")
+    if len(parts) >= 2 and parts[0] == "collections":
+        return parts[1]
+    return None
+
+
+def _check(allow, name):
+    if allow is None:
+        return
+    if name not in allow:
+        raise HTTPException(403, f"collection '{name}' not permitted")
+
+
+@router.get("/api/addons/qdrant/status")
+async def status(request: Request):
+    st = qdrant.status()
+    # Dashboard must be reachable by the caller, not only via loopback.
+    try:
+        host = request.url.hostname
+        if host:
+            port = st["container"]["http_port"]
+            st["dashboard"] = f"http://{host}:{port}/dashboard"
+    except Exception:
+        pass
+    return st
+
+
+@router.post("/api/addons/qdrant/install")
+async def install(request: Request):
+    _require_admin()
+    return qdrant.install()
+
+
+class ConfigIn(pydantic.BaseModel):
+    container: str | None = None
+    image: str | None = None
+    http_port: int | None = None
+    grpc_port: int | None = None
+    storage_dir: str | None = None
+    restart: str | None = None
+    bind_mode: str | None = None
+    extra_args: list[str] | str | None = None
+    env: dict[str, str] | None = None
+    url: str | None = None
+
+
+@router.get("/api/addons/qdrant/config")
+async def get_config(request: Request):
+    _require_admin()
+    s = dict(qdrant.settings())
+    s["env_keys"] = sorted((s.pop("env", {}) or {}).keys())
+    return s
+
+
+@router.patch("/api/addons/qdrant/config")
+async def set_config(k: ConfigIn, request: Request):
+    _require_admin()
+    patch = k.model_dump(exclude_none=True)
+    return qdrant.save_settings(patch)
+
+
+@router.post("/api/addons/qdrant/recreate")
+async def recreate(request: Request):
+    """Remove the container and re-run it with the current Docker config
+    (e.g. after changing storage_dir/image/ports). Data on the bind mount
+    is preserved."""
+    _require_admin()
+    qdrant.remove()
+    return qdrant.install()
+
+
+@router.post("/api/addons/qdrant/start")
+async def start(request: Request):
+    _require_admin()
+    return qdrant.start()
+
+
+@router.post("/api/addons/qdrant/stop")
+async def stop(request: Request):
+    _require_admin()
+    return qdrant.stop()
+
+
+@router.post("/api/addons/qdrant/restart")
+async def restart(request: Request):
+    _require_admin()
+    return qdrant.restart()
+
+
+@router.post("/api/addons/qdrant/remove")
+async def remove(request: Request):
+    _require_admin()
+    return qdrant.remove()
+
+
+@router.get("/api/addons/qdrant/logs")
+async def logs(request: Request, tail: int = 200):
+    _require_admin()
+    return qdrant.logs(tail)
+
+
+@router.get("/api/addons/qdrant/collections")
+async def list_collections(request: Request):
+    allow = _allow(request)
+    names = qdrant.collections()
+    if allow is not None:
+        names = [n for n in names if n in allow]
+    return {"collections": names, "url": qdrant.settings()["url"]}
+
+
+class CollectionIn(pydantic.BaseModel):
+    name: str
+    size: int = 768
+    distance: str = "Cosine"
+
+
+@router.post("/api/addons/qdrant/collections")
+async def create_collection(k: CollectionIn, request: Request):
+    _require_admin()
+    name = (k.name or "").strip()
+    if not name:
+        raise HTTPException(400, "name required")
+    st, data = qdrant.create_collection(name, k.size, k.distance)
+    return JSONResponse(status_code=st if st else 502, content=data)
+
+
+@router.get("/api/addons/qdrant/collections/{name}")
+async def collection_info(name: str, request: Request):
+    _check(_allow(request), name)
+    st, data = qdrant.collection_info(name)
+    return JSONResponse(status_code=st if st else 502, content=data)
+
+
+@router.delete("/api/addons/qdrant/collections/{name}")
+async def delete_collection(name: str, request: Request):
+    allow = _allow(request)
+    if allow is not None:
+        _check(allow, name)
+    elif not (access.is_admin(None) or access.first_run()):
+        raise HTTPException(404, "not found")
+    st, data = qdrant.delete_collection(name)
+    return JSONResponse(status_code=st if st else 502, content=data)
+
+
+class ProxyIn(pydantic.BaseModel):
+    method: str = "GET"
+    path: str
+    body: dict | None = None
+
+
+@router.post("/api/addons/qdrant/proxy")
+async def proxy(p: ProxyIn, request: Request):
+    """Generic Qdrant REST passthrough ('any' API function).
+
+    Scoped keys are confined to ``/collections/<allowed>/...``; unscoped
+    (admin/legacy) keys may call any Qdrant endpoint.
+    """
+    allow = _allow(request)
+    path = p.path or ""
+    if not path.startswith("/"):
+        path = "/" + path
+    if allow is not None:
+        name = _collection_from_path(path)
+        if name is None:
+            raise HTTPException(
+                403, "this key may only use collection-scoped Qdrant calls")
+        _check(allow, name)
+    st, data = qdrant.request(p.method, path, p.body)
+    if not st:
+        return JSONResponse(status_code=502, content=data)
+    if isinstance(data, dict):
+        return JSONResponse(status_code=st, content=data)
+    return JSONResponse(status_code=st, content={"result": data})

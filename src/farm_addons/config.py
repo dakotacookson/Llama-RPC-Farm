@@ -179,6 +179,17 @@ def defaults() -> dict:
             "embed_model": "",
             "embed_dim": 0,
             "collections": [],
+            "qdrant": {
+                "container": "farm-qdrant",
+                "image": "qdrant/qdrant:latest",
+                "http_port": 6333,
+                "grpc_port": 6334,
+                "storage_dir": "",
+                "restart": "unless-stopped",
+                "bind_mode": "",
+                "extra_args": [],
+                "env": {},
+            },
         },
         "updates": {"enabled": True, "interval_hours": 24},
     }

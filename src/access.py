@@ -171,10 +171,18 @@ def access_keys():
             if isinstance(skills, str):
                 skills = [skills]
             skills_set = {str(s).strip() for s in skills if str(s).strip()}
+        qdrant = ent.get("qdrant")
+        if qdrant is None:
+            qdrant_set = None  # legacy: unrestricted
+        else:
+            if isinstance(qdrant, str):
+                qdrant = [qdrant]
+            qdrant_set = {str(s).strip() for s in qdrant if str(s).strip()}
         out[tok] = {"name": str(ent.get("name") or tok),
                     "models": models,
                     "mcp_servers": mcp_set,
                     "skills": skills_set,
+                    "qdrant": qdrant_set,
                     "admin": bool(ent.get("admin", False)),
                     "limits": normalize_limits(ent.get("limits")),
                     "unrestricted": bool(ent.get(
@@ -271,6 +279,7 @@ def key_record(token: str):
         return None
     out = access_keys().get(tok) or {"name": tok, "models": set(),
                                      "mcp_servers": None, "skills": None,
+                                     "qdrant": None,
                                      "admin": False}
     # the chip writes `admin_unrestricted` (legacy name for the same
     # switch); expose BOTH spellings so every consumer sees one truth
@@ -298,6 +307,24 @@ def request_skills_allow(request):
     if rec.get("admin"):
         return None
     return rec.get("skills")  # None = all, set = allowlist
+
+
+def request_qdrant_allow(request):
+    """Qdrant collection allowlist for THIS request's key.
+
+    None = all collections (no key / console / admin / legacy). A set = the
+    exact collection names the key may touch (empty set for an invalid key).
+    """
+    tok = (request_key(request)
+           or request_token_from_scope(request.scope) or "").strip()
+    if not tok:
+        return None
+    rec = key_record(tok)
+    if not rec:
+        return set()
+    if rec.get("admin"):
+        return None
+    return rec.get("qdrant")  # None = all, set = allowlist
 
 
 def _is_trusted_proxy(ip):

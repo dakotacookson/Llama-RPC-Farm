@@ -379,6 +379,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "connect") loadConnect();
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
+    if (btn.dataset.tab === "addons-rag") loadAddonsRag();
     if (btn.dataset.tab === "settings") { loadSettings(); renderThemeGrid(); loadRpcSecurityStatus(); }
     if (btn.dataset.tab === "launch") loadLaunch();
     if (btn.dataset.tab === "servegroups") { loadServeGroups(); renderServeGroupMembers([]); }
@@ -13639,3 +13640,146 @@ on("#addons-skills-pagesize", "change", () => {
   loadSkillsIndexPage(1);
 });
 on("#addons-skills-reg-refresh", "click", () => loadSkillsIndexPage(_skillsPage));
+
+// ---------- Farm Addons: RAG (Qdrant) ----------
+async function loadAddonsRag() {
+  try {
+    const s = await api("GET", "/api/addons/qdrant/status");
+    const st = $("#qdrant-status");
+    if (st) st.textContent = s.docker?.available
+      ? `Docker ok · container ${s.container?.status || "?"}`
+      : "Docker not installed";
+    const banner = $("#qdrant-banner");
+    if (banner) {
+      if (!s.docker?.available) {
+        const ins = s.docker?.install || {};
+        banner.style.display = "";
+        banner.innerHTML = `Docker is required for Qdrant. Install for <b>${ins.os || ""}</b>: ` +
+          `<a href="${ins.generic || ins.linux || "https://docs.docker.com/get-docker/"}" target="_blank" rel="noopener">Get Docker</a>` +
+          (ins.note ? ` — ${ins.note}` : "");
+      } else if (!s.container?.running) {
+        banner.style.display = "";
+        banner.innerHTML = "Qdrant container is not running. Click <b>Install / start Qdrant</b>.";
+      } else {
+        banner.style.display = "none";
+      }
+    }
+    const dash = $("#qdrant-dashboard");
+    if (dash) dash.href = s.dashboard || "#";
+    await loadQdrantCollections();
+    await loadQdrantConfig();
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+async function loadQdrantCollections() {
+  const host = $("#qdrant-collections");
+  if (!host) return;
+  try {
+    const r = await api("GET", "/api/addons/qdrant/collections");
+    const names = r.collections || [];
+    if (!names.length) {
+      host.textContent = "No collections (or none granted to this key).";
+      return;
+    }
+    host.innerHTML = names.map(n =>
+      `<div style="display:flex; gap:10px; align-items:center; margin:3px 0">` +
+      `<code>${n}</code>` +
+      `<button class="small" data-qdrant-del="${n}"><i class="fa-solid fa-trash"></i> Delete</button></div>`
+    ).join("");
+    host.querySelectorAll("[data-qdrant-del]").forEach(b => {
+      b.addEventListener("click", async () => {
+        const name = b.dataset.qdrantDel;
+        if (!confirm(`Delete collection "${name}"? This cannot be undone.`)) return;
+        try {
+          await api("DELETE", `/api/addons/qdrant/collections/${encodeURIComponent(name)}`);
+          toast("Deleted", "ok"); loadQdrantCollections();
+        } catch (e) { toast(e.message, "bad"); }
+      });
+    });
+  } catch (e) { host.textContent = e.message; }
+}
+
+async function _qdrantAction(url, okMsg) {
+  try { await api("POST", url); if (okMsg) toast(okMsg, "ok"); await loadAddonsRag(); }
+  catch (e) { toast(e.message, "bad"); }
+}
+
+async function loadQdrantConfig() {
+  const set = (id, v) => { const el = $(id); if (el && v !== undefined && v !== null) el.value = v; };
+  try {
+    const c = await api("GET", "/api/addons/qdrant/config");
+    set("#qdrant-cfg-container", c.container);
+    set("#qdrant-cfg-image", c.image);
+    set("#qdrant-cfg-http", c.http_port);
+    set("#qdrant-cfg-grpc", c.grpc_port);
+    set("#qdrant-cfg-restart", c.restart);
+    set("#qdrant-cfg-storage", c.storage_dir);
+    set("#qdrant-cfg-bindmode", c.bind_mode);
+    set("#qdrant-cfg-extra", (c.extra_args || []).join(" "));
+  } catch (e) { /* config endpoint is admin-only */ }
+}
+
+on("#qdrant-cfg-save", "click", async () => {
+  const body = {
+    container: $("#qdrant-cfg-container")?.value,
+    image: $("#qdrant-cfg-image")?.value,
+    http_port: Number($("#qdrant-cfg-http")?.value) || undefined,
+    grpc_port: Number($("#qdrant-cfg-grpc")?.value) || undefined,
+    restart: $("#qdrant-cfg-restart")?.value,
+    storage_dir: $("#qdrant-cfg-storage")?.value,
+    bind_mode: $("#qdrant-cfg-bindmode")?.value,
+    extra_args: ($("#qdrant-cfg-extra")?.value || "").trim(),
+  };
+  Object.keys(body).forEach(k => { if (body[k] === "" || body[k] === undefined) delete body[k]; });
+  try {
+    await api("PATCH", "/api/addons/qdrant/config", body);
+    const m = $("#qdrant-cfg-msg"); if (m) m.textContent = "Saved — click Recreate to apply.";
+    toast("Docker config saved", "ok");
+  } catch (e) { toast(e.message, "bad"); }
+});
+
+on("#qdrant-recreate", "click", async () => {
+  if (!confirm("Recreate the Qdrant container with the saved config? Data on the storage bind is preserved.")) return;
+  try {
+    const r = await api("POST", "/api/addons/qdrant/recreate");
+    toast(r.ok ? "Recreated" : "Recreate failed", r.ok ? "ok" : "bad");
+    await loadAddonsRag();
+  } catch (e) { toast(e.message, "bad"); }
+});
+
+on("#qdrant-install", "click", () => _qdrantAction("/api/addons/qdrant/install", "Qdrant started"));
+on("#qdrant-stop", "click", () => _qdrantAction("/api/addons/qdrant/stop", "Qdrant stopped"));
+on("#qdrant-restart", "click", () => _qdrantAction("/api/addons/qdrant/restart", "Qdrant restarted"));
+on("#qdrant-refresh", "click", () => loadAddonsRag());
+on("#qdrant-create", "click", async () => {
+  const name = ($("#qdrant-new-name")?.value || "").trim();
+  const size = Number($("#qdrant-new-size")?.value) || 768;
+  const distance = $("#qdrant-new-distance")?.value || "Cosine";
+  if (!name) { toast("Collection name required", "bad"); return; }
+  try {
+    await api("POST", "/api/addons/qdrant/collections", { name, size, distance });
+    $("#qdrant-new-name").value = "";
+    toast("Created " + name, "ok"); loadQdrantCollections();
+  } catch (e) { toast(e.message, "bad"); }
+});
+on("#qdrant-logs-btn", "click", async () => {
+  const pre = $("#qdrant-logs");
+  if (!pre) return;
+  try {
+    const r = await api("GET", "/api/addons/qdrant/logs?tail=200");
+    pre.style.display = "";
+    pre.textContent = (r.out || "") + (r.err ? "\n" + r.err : "");
+  } catch (e) { toast(e.message, "bad"); }
+});
+on("#qdrant-req-send", "click", async () => {
+  const method = $("#qdrant-req-method")?.value || "GET";
+  const path = ($("#qdrant-req-path")?.value || "/collections").trim();
+  const raw = ($("#qdrant-req-body")?.value || "").trim();
+  let body = null;
+  if (raw) { try { body = JSON.parse(raw); } catch (e) { toast("Invalid JSON body", "bad"); return; } }
+  const out = $("#qdrant-req-out");
+  try {
+    const r = await api("POST", "/api/addons/qdrant/proxy", { method, path, body });
+    if (out) out.textContent = JSON.stringify(r, null, 2);
+  } catch (e) { if (out) out.textContent = String(e.message || e); }
+});
