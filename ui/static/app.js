@@ -13702,11 +13702,13 @@ on("#addons-skills-pagesize", "change", () => {
   loadSkillsIndexPage(1);
 });
 function showAddonsTextModal(title, text) {
+  const m = $("#addons-text-modal");
+  if (m && m.parentElement !== document.body) document.body.appendChild(m);
   const t = $("#addons-text-title");
   if (t) t.innerHTML = '<i class="fa-solid fa-code"></i> ' + escHtml(title);
   const o = $("#addons-text-out");
   if (o) o.textContent = text || "";
-  $("#addons-text-modal")?.classList.remove("hidden");
+  if (m) m.classList.remove("hidden");
 }
 on("#addons-text-close", "click", () => $("#addons-text-modal")?.classList.add("hidden"));
 on("#addons-text-backdrop", "click", () => $("#addons-text-modal")?.classList.add("hidden"));
