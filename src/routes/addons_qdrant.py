@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 import access
-from farm_addons import qdrant, rag
+from farm_addons import qdrant, rag, graph
 
 router = APIRouter()
 
@@ -19,6 +19,12 @@ router = APIRouter()
 async def rag_providers(request: Request):
     """Available vector-store providers (Qdrant today)."""
     return rag.providers()
+
+
+@router.get("/api/addons/graph/providers")
+async def graph_providers(request: Request):
+    """Available graph providers (none installed yet)."""
+    return graph.providers()
 
 
 @router.get("/api/addons/qdrant/graph")

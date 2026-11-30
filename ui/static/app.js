@@ -13796,7 +13796,7 @@ function drawMemoryGraph(canvasId, rawNodes, rawEdges, opts) {
     p.sx = w / 2 + (p.x - cx) * fit;
     p.sy = h / 2 + (p.y - cy) * fit;
     p.r = opts.nodeRadius ? opts.nodeRadius(p) : 4;
-    p.color = p.kind === "provider" ? "#fbbf24" : palette[i % palette.length];
+    p.color = p.color || (p.kind === "provider" ? "#fbbf24" : palette[i % palette.length]);
   });
 
   const view = { k: 1, tx: 0, ty: 0, hover: null };
@@ -13885,71 +13885,119 @@ function drawMemoryGraph(canvasId, rawNodes, rawEdges, opts) {
 }
 
 async function loadMemoryGraph() {
+  const host = $("#memory-graph-providers");
   const st = $("#memory-graph-status");
+  if (host) host.textContent = "loading…";
   try {
-    const r = await api("GET", "/api/addons/qdrant/graph");
-    const nodes = r.nodes || [], edges = r.edges || [];
-    if (st) st.textContent = nodes.length + " nodes";
-    drawMemoryGraph("memory-graph-canvas", nodes, edges, {
-      labelLarge: true,
-      nodeRadius: (p) => p.kind === "provider" ? 15 : 7 + Math.min(18, Math.sqrt(p.points || 0) * 0.9),
-    });
-  } catch (e) { if (st) st.textContent = e.message; }
+    const r = await api("GET", "/api/addons/graph/providers");
+    const ps = r.providers || [];
+    if (st) st.textContent = ps.length + (ps.length === 1 ? " provider" : " providers");
+    if (!host) return;
+    if (!ps.length) {
+      host.innerHTML = '<span class="hint">No graph providers installed yet.</span>';
+      return;
+    }
+    host.innerHTML = ps.map(p =>
+      `<div class="card" data-graph-open="${p.id}" style="margin:0 0 8px; padding:12px; border:1px solid var(--border-soft); cursor:pointer">` +
+      `<div style="display:flex; align-items:center; gap:10px"><i class="fa-solid fa-diagram-project" style="color:var(--accent)"></i>` +
+      `<b>${p.name}</b><i class="fa-solid fa-chevron-right" style="margin-left:auto; opacity:.55"></i></div>` +
+      `<div class="hint" style="margin-top:4px">${p.description || ""}</div></div>`
+    ).join("");
+    host.querySelectorAll("[data-graph-open]").forEach(b =>
+      b.addEventListener("click", () => openGraphProvider(b.dataset.graphOpen)));
+  } catch (e) { if (host) host.textContent = e.message; }
 }
 
+function openGraphProvider(id) { /* graph provider panels land here later */ }
+
+const MEM_VIZ_PALETTE = ["#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24",
+  "#fb7185", "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
+
 async function loadVizCollections() {
-  const sel = $("#memory-viz-collection");
+  const list = $("#memory-viz-list");
   const st = $("#memory-viz-status");
+  if (list) list.textContent = "loading…";
   try {
     const r = await api("GET", "/api/addons/qdrant/collections");
     const names = r.collections || [];
-    if (sel) sel.innerHTML = names.length
-      ? names.map(n => `<option>${n}</option>`).join("") : "<option>(none)</option>";
     if (st) st.textContent = names.length + " collections";
-  } catch (e) { if (st) st.textContent = e.message; }
+    if (!list) return;
+    if (!names.length) {
+      list.innerHTML = '<span class="hint">No collections (or none granted to this key).</span>';
+      return;
+    }
+    list.innerHTML = names.map((n, i) => {
+      const color = MEM_VIZ_PALETTE[i % MEM_VIZ_PALETTE.length];
+      return `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
+        <input type="checkbox" data-viz-coll="${escHtml(n)}" checked>
+        <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
+        <span style="flex:1; overflow-wrap:anywhere">${escHtml(n)}</span>
+      </label>`;
+    }).join("");
+  } catch (e) { if (list) list.textContent = e.message; }
 }
 
 async function runMemoryViz() {
-  const name = $("#memory-viz-collection")?.value;
   const meta = $("#memory-viz-meta");
   const st = $("#memory-viz-status");
-  if (!name) return;
+  const legend = $("#memory-viz-legend");
+  const chosen = [...document.querySelectorAll("[data-viz-coll]:checked")].map(c => c.dataset.vizColl);
+  if (!chosen.length) { if (meta) meta.textContent = "Select at least one collection."; return; }
   if (meta) meta.textContent = "loading…";
+  const allNodes = [], allEdges = [];
+  let totalPts = 0, dim = 0;
   try {
-    const r = await api("GET", `/api/addons/qdrant/collections/${encodeURIComponent(name)}/sample?limit=250`);
-    const pts = r.points || [];
-    if (pts.length < 2) { if (meta) meta.textContent = "not enough points"; return; }
-    const vecs = pts.map(p => {
-      const v = p.v; let s = 0;
-      for (let i = 0; i < v.length; i++) s += v[i] * v[i];
-      s = Math.sqrt(s) || 1;
-      const o = new Array(v.length);
-      for (let i = 0; i < v.length; i++) o[i] = v[i] / s;
-      return o;
-    });
-    const K = 4, seen = new Set(), edges = [];
-    for (let i = 0; i < pts.length; i++) {
-      const a = vecs[i], sims = [];
-      for (let j = 0; j < pts.length; j++) {
-        if (i === j) continue;
-        const b = vecs[j]; let d = 0;
-        for (let t = 0; t < a.length; t++) d += a[t] * b[t];
-        sims.push([j, d]);
+    for (let ci = 0; ci < chosen.length; ci++) {
+      const name = chosen[ci];
+      const color = MEM_VIZ_PALETTE[ci % MEM_VIZ_PALETTE.length];
+      const r = await api("GET", `/api/addons/qdrant/collections/${encodeURIComponent(name)}/sample?limit=100`);
+      const pts = r.points || [];
+      dim = dim || r.dim || 0;
+      if (pts.length < 2) continue;
+      const vecs = pts.map(p => {
+        const v = p.v; let s = 0;
+        for (let i = 0; i < v.length; i++) s += v[i] * v[i];
+        s = Math.sqrt(s) || 1;
+        const o = new Array(v.length);
+        for (let i = 0; i < v.length; i++) o[i] = v[i] / s;
+        return o;
+      });
+      const base = allNodes.length, K = 4, seen = new Set();
+      for (let i = 0; i < pts.length; i++) {
+        const a = vecs[i], sims = [];
+        for (let j = 0; j < pts.length; j++) {
+          if (i === j) continue;
+          const b = vecs[j]; let d = 0;
+          for (let t = 0; t < a.length; t++) d += a[t] * b[t];
+          sims.push([j, d]);
+        }
+        sims.sort((x, y) => y[1] - x[1]);
+        for (let k = 0; k < Math.min(K, sims.length); k++) {
+          const j = sims[k][0];
+          const key = i < j ? i + "-" + j : j + "-" + i;
+          if (seen.has(key)) continue;
+          seen.add(key); allEdges.push([base + i, base + j]);
+        }
       }
-      sims.sort((x, y) => y[1] - x[1]);
-      for (let k = 0; k < Math.min(K, sims.length); k++) {
-        const j = sims[k][0];
-        const key = i < j ? i + "-" + j : j + "-" + i;
-        if (seen.has(key)) continue;
-        seen.add(key); edges.push([i, j]);
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        allNodes.push({ id: ci + ":" + i, label: p.label || String(p.id),
+                        kind: "point", color, group: name });
       }
+      totalPts += pts.length;
     }
-    const nodes = pts.map((p, i) => ({ id: String(i), label: p.label || String(p.id), kind: "point" }));
-    if (meta) meta.textContent = `${pts.length} points · ${edges.length} links · ${r.dim || "?"}-d`;
-    if (st) st.textContent = name;
-    drawMemoryGraph("memory-viz-canvas", nodes, edges, { iters: 220, nodeRadius: () => 3.4 });
+    if (allNodes.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
+    if (meta) meta.textContent = `${totalPts} points · ${allEdges.length} links · ${chosen.length} layer(s) · ${dim || "?"}-d`;
+    if (st) st.textContent = chosen.length + " layers";
+    if (legend) legend.innerHTML = chosen.map((n, i) => {
+      const color = MEM_VIZ_PALETTE[i % MEM_VIZ_PALETTE.length];
+      return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span></div>`;
+    }).join("");
+    drawMemoryGraph("memory-viz-canvas", allNodes, allEdges, { iters: 200, nodeRadius: () => 3.4 });
   } catch (e) { if (meta) meta.textContent = e.message; }
 }
+
+on("#memory-viz-refresh", "click", () => loadVizCollections());
 
 on("#memory-graph-refresh", "click", () => loadMemoryGraph());
 on("#memory-viz-run", "click", () => runMemoryViz());

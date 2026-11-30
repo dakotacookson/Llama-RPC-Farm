@@ -1912,7 +1912,7 @@ technical | bugs, errors, login problems</textarea></label>
           <label>gRPC port <input id="qdrant-cfg-grpc" type="number" style="width:100px"></label>
           <label>Restart <input id="qdrant-cfg-restart" style="width:130px"></label>
           <label>Bind host <input id="qdrant-cfg-bindhost" style="width:130px" placeholder="127.0.0.1"></label>
-          <label>Service API key <input id="qdrant-cfg-apikey" type="password" style="width:210px" placeholder="(set — leave blank to keep)"></label>
+          <label>Service API key <input id="qdrant-cfg-apikey" type="text" autocomplete="off" spellcheck="false" style="width:210px; font-family:monospace" placeholder="(set — leave blank to keep)"></label>
         </div>
         <div class="hint" style="margin-top:6px">Keep <b>Bind host = 127.0.0.1</b> and a <b>Service API key</b> so Qdrant is not reachable directly — all access then goes through this app's key-gated proxy. Blank API key = keep current.</div>
         <label class="wide" style="display:block; margin-top:8px">Storage dir (host path → /qdrant/storage) <input id="qdrant-cfg-storage" style="width:100%"></label>
@@ -1953,10 +1953,8 @@ technical | bugs, errors, login problems</textarea></label>
             <span id="memory-graph-status" class="serving-ind">…</span>
             <button class="small" id="memory-graph-refresh" style="margin-left:auto"><i class="fa-solid fa-rotate"></i> Refresh</button>
           </div>
-          <div class="hint" style="margin-top:6px">Providers and their collections. Node size scales with point count.</div>
-          <div style="position:relative; margin-top:10px; height:62vh; background:#0b0f17; border-radius:10px; overflow:hidden">
-            <canvas id="memory-graph-canvas" style="width:100%; height:100%; display:block"></canvas>
-          </div>
+          <div class="hint" style="margin-top:6px">Choose a graph provider. None are installed yet — this is where graph backends will be listed and selectable.</div>
+          <div id="memory-graph-providers" style="margin-top:10px">…</div>
         </div>
       </div>
 
@@ -1967,15 +1965,26 @@ technical | bugs, errors, login problems</textarea></label>
             <h2 style="margin:0"><i class="fa-solid fa-circle-nodes"></i> Memory Visualize</h2>
             <span id="memory-viz-status" class="serving-ind">…</span>
           </div>
-          <div class="row" style="gap:8px; margin-top:10px; flex-wrap:wrap; align-items:center">
-            <select id="memory-viz-collection" style="min-width:220px"></select>
-            <button class="small" id="memory-viz-run" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-play"></i> Visualize</button>
-            <span id="memory-viz-meta" class="hint"></span>
+          <div style="display:flex; gap:12px; margin-top:10px; align-items:stretch">
+            <div style="flex:1; min-width:0; display:flex; flex-direction:column">
+              <div style="position:relative; height:68vh; background:#0b0f17; border-radius:10px; overflow:hidden">
+                <canvas id="memory-viz-canvas" style="width:100%; height:100%; display:block"></canvas>
+              </div>
+              <div class="hint" id="memory-viz-meta" style="margin-top:6px">Select one or more collection layers, then Visualize.</div>
+            </div>
+            <aside id="memory-viz-sidebar" style="width:280px; flex:0 0 280px; border-left:1px solid var(--border-soft); padding-left:12px; max-height:72vh; overflow:auto">
+              <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px">
+                <b>Layers</b>
+                <button class="small" id="memory-viz-refresh" style="margin-left:auto" title="Reload collections"><i class="fa-solid fa-rotate"></i></button>
+              </div>
+              <div id="memory-viz-list" class="hint">…</div>
+              <div style="margin-top:10px">
+                <button class="small" id="memory-viz-run" style="width:100%; background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-play"></i> Visualize selected</button>
+              </div>
+              <div id="memory-viz-legend" style="margin-top:10px"></div>
+            </aside>
           </div>
-          <div style="position:relative; margin-top:10px; height:64vh; background:#0b0f17; border-radius:10px; overflow:hidden">
-            <canvas id="memory-viz-canvas" style="width:100%; height:100%; display:block"></canvas>
-          </div>
-          <div class="hint" style="margin-top:6px">Nodes are sampled points; links connect each point to its nearest neighbours in vector space.</div>
+          <div class="hint" style="margin-top:6px">Nodes are sampled points; links connect each point to its nearest neighbours. Each collection is a colour layer; select several to combine.</div>
         </div>
       </div>
     </section>
