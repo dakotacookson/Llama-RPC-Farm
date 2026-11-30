@@ -14501,6 +14501,57 @@ function _brainMesh() {
   return segs;
 }
 
+const BRAIN_REGIONS = [
+  { n: "L frontal", x: -0.55, y: 0.30, z: 0.45, rx: 0.42, ry: 0.36, rz: 0.42 },
+  { n: "R frontal", x: 0.55, y: 0.30, z: 0.45, rx: 0.42, ry: 0.36, rz: 0.42 },
+  { n: "L parietal", x: -0.55, y: 0.38, z: -0.22, rx: 0.40, ry: 0.34, rz: 0.40 },
+  { n: "R parietal", x: 0.55, y: 0.38, z: -0.22, rx: 0.40, ry: 0.34, rz: 0.40 },
+  { n: "L temporal", x: -0.64, y: -0.18, z: 0.08, rx: 0.34, ry: 0.30, rz: 0.42 },
+  { n: "R temporal", x: 0.64, y: -0.18, z: 0.08, rx: 0.34, ry: 0.30, rz: 0.42 },
+  { n: "occipital", x: 0.0, y: 0.10, z: -0.66, rx: 0.40, ry: 0.34, rz: 0.30 },
+  { n: "cerebellum", x: 0.0, y: -0.60, z: 0.55, rx: 0.46, ry: 0.26, rz: 0.34 },
+];
+
+function _kmeans3d(pts, k, iters) {
+  const n = pts.length;
+  k = Math.min(k, n);
+  if (!n || k < 1) return { assign: new Int32Array(0), cent: [] };
+  const cent = [], used = new Set();
+  while (cent.length < k) {
+    const i = Math.floor(Math.random() * n);
+    if (used.has(i)) continue;
+    used.add(i);
+    cent.push({ x: pts[i].x, y: pts[i].y, z: pts[i].z });
+  }
+  const assign = new Int32Array(n);
+  for (let it = 0; it < iters; it++) {
+    let moved = false;
+    for (let i = 0; i < n; i++) {
+      let bi = 0, bd = Infinity;
+      for (let c = 0; c < k; c++) {
+        const dx = pts[i].x - cent[c].x, dy = pts[i].y - cent[c].y, dz = pts[i].z - cent[c].z;
+        const d = dx * dx + dy * dy + dz * dz;
+        if (d < bd) { bd = d; bi = c; }
+      }
+      if (assign[i] !== bi) { assign[i] = bi; moved = true; }
+    }
+    const sum = Array.from({ length: k }, () => ({ x: 0, y: 0, z: 0, n: 0 }));
+    for (let i = 0; i < n; i++) {
+      const c = assign[i];
+      sum[c].x += pts[i].x; sum[c].y += pts[i].y; sum[c].z += pts[i].z; sum[c].n++;
+    }
+    for (let c = 0; c < k; c++) {
+      if (sum[c].n) {
+        cent[c].x = sum[c].x / sum[c].n;
+        cent[c].y = sum[c].y / sum[c].n;
+        cent[c].z = sum[c].z / sum[c].n;
+      }
+    }
+    if (!moved && it > 0) break;
+  }
+  return { assign, cent };
+}
+
 function renderBrain3D(canvasId, points, opts) {
   opts = opts || {};
   const canvas = document.getElementById(canvasId);
@@ -14520,11 +14571,45 @@ function renderBrain3D(canvasId, points, opts) {
     { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
 
   const mesh = _brainMesh();
-  const P = new Float32Array(N * 3), col = new Array(N), lab = new Array(N);
+  const col = new Array(N), lab = new Array(N);
+  const R = Math.min(BRAIN_REGIONS.length, Math.max(3, Math.round(Math.sqrt(N) / 26) + 2));
+  const { assign, cent } = _kmeans3d(points, R, 12);
+  const clusters = [...Array(R).keys()].sort((a, b) =>
+    (cent[a].x - cent[b].x) || (cent[a].z - cent[b].z));
+  const regionFor = new Array(R);
+  clusters.forEach((c, i) => { regionFor[c] = BRAIN_REGIONS[i % BRAIN_REGIONS.length]; });
+  const st = Array.from({ length: R }, () => ({ x: 0, y: 0, z: 0, n: 0 }));
   for (let i = 0; i < N; i++) {
-    P[i * 3] = points[i].x * 0.78;
-    P[i * 3 + 1] = points[i].y * 0.60;
-    P[i * 3 + 2] = points[i].z * 0.92;
+    const c = assign[i];
+    st[c].x += points[i].x; st[c].y += points[i].y; st[c].z += points[i].z; st[c].n++;
+  }
+  const sd = Array.from({ length: R }, () => ({ x: 0, y: 0, z: 0 }));
+  for (let i = 0; i < N; i++) {
+    const c = assign[i];
+    const mx = st[c].n ? st[c].x / st[c].n : 0;
+    const my = st[c].n ? st[c].y / st[c].n : 0;
+    const mz = st[c].n ? st[c].z / st[c].n : 0;
+    sd[c].x += (points[i].x - mx) ** 2;
+    sd[c].y += (points[i].y - my) ** 2;
+    sd[c].z += (points[i].z - mz) ** 2;
+  }
+  const P = new Float32Array(N * 3);
+  for (let i = 0; i < N; i++) {
+    const c = assign[i], g = regionFor[c];
+    const mx = st[c].n ? st[c].x / st[c].n : 0;
+    const my = st[c].n ? st[c].y / st[c].n : 0;
+    const mz = st[c].n ? st[c].z / st[c].n : 0;
+    const sx = Math.sqrt(sd[c].x / Math.max(1, st[c].n)) || 0.3;
+    const sy = Math.sqrt(sd[c].y / Math.max(1, st[c].n)) || 0.3;
+    const sz = Math.sqrt(sd[c].z / Math.max(1, st[c].n)) || 0.3;
+    let nx = Math.max(-1, Math.min(1, (points[i].x - mx) / (sx * 2.2)));
+    let ny = Math.max(-1, Math.min(1, (points[i].y - my) / (sy * 2.2)));
+    let nz = Math.max(-1, Math.min(1, (points[i].z - mz) / (sz * 2.2)));
+    const mag = Math.sqrt(nx * nx + ny * ny + nz * nz);
+    if (mag > 1) { nx /= mag; ny /= mag; nz /= mag; }
+    P[i * 3] = g.x + nx * g.rx * 0.88 + (Math.random() - 0.5) * 0.015;
+    P[i * 3 + 1] = g.y + ny * g.ry * 0.88 + (Math.random() - 0.5) * 0.015;
+    P[i * 3 + 2] = g.z + nz * g.rz * 0.88 + (Math.random() - 0.5) * 0.015;
     col[i] = points[i].color || th.accent;
     lab[i] = points[i].label || "";
   }
@@ -14598,9 +14683,9 @@ function renderBrain3D(canvasId, points, opts) {
       const rb = rot(b.x, b.y, b.z, cyaw, syaw, cp, sp);
       const pa = 3.0 / (3.0 + ra[2] * 0.9), pb = 3.0 / (3.0 + rb[2] * 0.9);
       const ax = w / 2 + ra[0] * scale * view.zoom * pa;
-      const ay = h / 2 + ra[1] * scale * view.zoom * pa;
+      const ay = h / 2 - ra[1] * scale * view.zoom * pa;
       const bx = w / 2 + rb[0] * scale * view.zoom * pb;
-      const by = h / 2 + rb[1] * scale * view.zoom * pb;
+      const by = h / 2 - rb[1] * scale * view.zoom * pb;
       const d = (ra[2] + rb[2]) / 2;
       const bi = d < -0.25 ? 0 : d < 0.35 ? 1 : 2;
       buckets[bi].push(ax, ay, bx, by);
@@ -14619,6 +14704,30 @@ function renderBrain3D(canvasId, points, opts) {
       ctx.stroke();
     }
 
+    // region containers (wireframe ellipsoids)
+    const usedRegions = new Set();
+    for (let i = 0; i < N; i++) usedRegions.add(regionFor[assign[i]]);
+    ctx.strokeStyle = _rgba(th.accent, 0.16 * shellIn);
+    ctx.lineWidth = 1;
+    for (const g of usedRegions) {
+      for (let plane = 0; plane < 3; plane++) {
+        ctx.beginPath();
+        for (let a = 0; a <= 48; a++) {
+          const t = (a / 48) * Math.PI * 2;
+          let x = g.x, y = g.y, z = g.z;
+          if (plane === 0) { x += Math.cos(t) * g.rx; y += Math.sin(t) * g.ry; }
+          else if (plane === 1) { x += Math.cos(t) * g.rx; z += Math.sin(t) * g.rz; }
+          else { y += Math.cos(t) * g.ry; z += Math.sin(t) * g.rz; }
+          const rr = rot(x, y, z, cyaw, syaw, cp, sp);
+          const per = 3.0 / (3.0 + rr[2] * 0.9);
+          const px = w / 2 + rr[0] * scale * view.zoom * per;
+          const py = h / 2 - rr[1] * scale * view.zoom * per;
+          if (a === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.stroke();
+      }
+    }
+
     // points
     for (let i = 0; i < N; i++) {
       const delay = Math.min(800, i * (800 / Math.max(1, N)));
@@ -14627,7 +14736,7 @@ function renderBrain3D(canvasId, points, opts) {
       const r = rot(P[i * 3] * e, P[i * 3 + 1] * e, P[i * 3 + 2] * e, cyaw, syaw, cp, sp);
       const persp = 3.0 / (3.0 + r[2] * 0.9);
       sxP[i] = w / 2 + r[0] * scale * view.zoom * persp;
-      syP[i] = h / 2 + r[1] * scale * view.zoom * persp;
+      syP[i] = h / 2 - r[1] * scale * view.zoom * persp;
       dzP[i] = r[2];
     }
 
