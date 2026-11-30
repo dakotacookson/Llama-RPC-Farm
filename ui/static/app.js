@@ -13996,7 +13996,7 @@ function renderCloud3D(canvasId, points, opts) {
   const x0 = new Float32Array(N), y0 = new Float32Array(N), z0 = new Float32Array(N);
   const cx = new Float32Array(N), cy = new Float32Array(N), cz = new Float32Array(N);
   const col = new Array(N), lab = new Array(N);
-  const R = Math.min(BRAIN_REGIONS.length, Math.max(3, Math.round(Math.sqrt(N) / 26) + 2));
+  const R = Math.min(BRAIN_REGIONS.length, Math.max(4, Math.ceil(N / 500) + 2));
   const { assign, cent } = _kmeans3d(points, R, 12);
   const clusters = [...Array(R).keys()].sort((a, b) =>
     (cent[a].x - cent[b].x) || (cent[a].z - cent[b].z));
@@ -14623,7 +14623,7 @@ function renderBrain3D(canvasId, points, opts) {
 
   const mesh = _brainMesh();
   const col = new Array(N), lab = new Array(N);
-  const R = Math.min(BRAIN_REGIONS.length, Math.max(3, Math.round(Math.sqrt(N) / 26) + 2));
+  const R = Math.min(BRAIN_REGIONS.length, Math.max(4, Math.ceil(N / 500) + 2));
   const { assign, cent } = _kmeans3d(points, R, 12);
   const clusters = [...Array(R).keys()].sort((a, b) =>
     (cent[a].x - cent[b].x) || (cent[a].z - cent[b].z));
