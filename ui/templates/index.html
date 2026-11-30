@@ -1870,13 +1870,17 @@ technical | bugs, errors, login problems</textarea></label>
     </section>
 
     <section id="tab-addons-rag" class="tab">
-      <div class="card" id="memory-hub">
-        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
-          <h2 style="margin:0"><i class="fa-solid fa-brain"></i> Memory</h2>
-          <button class="small" id="memory-hub-refresh" style="margin-left:auto"><i class="fa-solid fa-rotate"></i> Refresh</button>
+      <div class="card" id="memory-hub" style="padding:18px">
+        <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap">
+          <div style="width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center; font-size:21px; background:var(--accent-dim); color:var(--accent); flex:0 0 auto"><i class="fa-solid fa-brain"></i></div>
+          <div style="flex:1; min-width:200px">
+            <h2 style="margin:0; font-size:1.3em">Memory</h2>
+            <div class="hint" style="margin-top:2px">Vector RAG, graph, and 3D memory visualizer.</div>
+          </div>
+          <button class="small" id="memory-hub-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
         </div>
-        <div class="hint" style="margin-top:6px">Live overview of your memory backends, graph and visualizer.</div>
-        <div id="memory-options" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:12px; margin-top:14px">
+        <div id="memory-hub-stats" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:10px; margin-top:16px"></div>
+        <div id="memory-options" style="display:grid; grid-template-columns:repeat(auto-fill,minmax(260px,1fr)); gap:14px; margin-top:14px">
           <span class="hint">loading…</span>
         </div>
       </div>

@@ -6690,3 +6690,9 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
   border-radius: 5px;
   font-size: 0.95em;
 }
+
+/* Memory hub */
+.mem-card { transition: border-color .15s ease, transform .15s ease, box-shadow .15s ease; }
+.mem-card:hover { border-color: var(--accent); transform: translateY(-2px); box-shadow: 0 10px 28px rgba(0,0,0,.28); }
+.mem-stat { background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; padding: 10px 12px; display:flex; align-items:center; gap:10px; }
+.mem-stat .v { font-size: 1.25em; font-weight: 650; line-height: 1.1; }

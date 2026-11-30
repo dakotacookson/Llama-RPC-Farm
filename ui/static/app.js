@@ -13736,17 +13736,39 @@ on("#qdrant-uninstall", "click", async () => {
 on("#addons-skills-reg-refresh", "click", () => loadSkillsIndexPage(_skillsPage));
 
 // ---------- Farm Addons: Memory (hub) ----------
+async function refreshMemoryNavVisibility() {
+  try {
+    const a = await api("GET", "/api/addons/memory/access");
+    const btn = document.querySelector('nav button[data-tab="addons-rag"]');
+    const show = !!a.show;
+    if (btn) btn.style.display = show ? "" : "none";
+    if (!show && btn && btn.classList.contains("active")) {
+      document.querySelector('nav button[data-tab="dashboard"]')?.click();
+    }
+  } catch (_) {}
+}
+setTimeout(refreshMemoryNavVisibility, 900);
+
+function _memPill(text, tone) {
+  const rgb = tone === "ok" ? "52,211,153" : tone === "warn" ? "251,191,36" : "148,163,184";
+  return `<span style="display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border-radius:999px;font-size:.78em;background:rgba(${rgb},.13);color:rgb(${rgb});border:1px solid rgba(${rgb},.35)"><span style="width:7px;height:7px;border-radius:50%;background:rgb(${rgb})"></span>${escHtml(text)}</span>`;
+}
+function _memChip(text) {
+  return `<span style="display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;font-size:.78em;background:var(--surface);border:1px solid var(--border-soft);color:var(--muted)">${escHtml(text)}</span>`;
+}
+function _memStat(label, value, icon) {
+  return `<div class="mem-stat"><i class="fa-solid ${icon}" style="color:var(--accent);font-size:16px"></i><div><div class="hint" style="line-height:1.1">${escHtml(label)}</div><div class="v">${escHtml(String(value))}</div></div></div>`;
+}
 function _memHubCard(o) {
   const open = o.open ? ` data-memory-open="${o.open}"` : "";
-  const cursor = o.open ? "pointer" : "default";
-  return `<div class="card"${open} style="margin:0; padding:16px; border:1px solid var(--border-soft); cursor:${cursor}; display:flex; flex-direction:column; gap:10px">` +
-    `<div style="display:flex; align-items:center; gap:10px">` +
-    `<span style="display:flex; width:36px; height:36px; align-items:center; justify-content:center; border-radius:10px; background:var(--accent-dim); color:var(--accent)"><i class="fa-solid ${o.icon}"></i></span>` +
-    `<div style="flex:1; min-width:0"><div style="font-weight:600">${escHtml(o.title)}</div><div class="hint">${escHtml(o.desc || "")}</div></div>` +
-    (o.open ? `<i class="fa-solid fa-chevron-right" style="opacity:.5"></i>` : "") +
+  return `<div class="card mem-card"${open} style="margin:0; padding:16px; cursor:${o.open ? "pointer" : "default"}; display:flex; flex-direction:column; gap:12px; min-height:176px">` +
+    `<div style="display:flex; align-items:flex-start; gap:12px">` +
+    `<div style="width:42px; height:42px; border-radius:12px; display:flex; align-items:center; justify-content:center; font-size:18px; background:var(--accent-dim); color:var(--accent); flex:0 0 auto"><i class="fa-solid ${o.icon}"></i></div>` +
+    `<div style="flex:1; min-width:0"><div style="font-weight:650; font-size:1.02em">${escHtml(o.title)}</div><div class="hint" style="margin-top:2px">${escHtml(o.desc || "")}</div></div>` +
+    (o.open ? `<i class="fa-solid fa-chevron-right" style="opacity:.4; margin-top:12px"></i>` : "") +
     `</div>` +
-    `<div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap"><span class="serving-ind">${escHtml(o.status || "")}</span>${o.meta ? `<span class="hint">${escHtml(o.meta)}</span>` : ""}</div>` +
-    (o.note ? `<div class="hint" style="margin-top:auto">${escHtml(o.note)}</div>` : "") +
+    `<div style="display:flex; flex-wrap:wrap; gap:6px">${_memPill(o.status, o.tone || "ok")}${(o.chips || []).map(_memChip).join("")}</div>` +
+    `<div class="hint" style="margin-top:auto; padding-top:10px; border-top:1px solid var(--border-soft); display:flex; align-items:center; justify-content:space-between; gap:8px"><span>${escHtml(o.note || "")}</span>${o.open ? `<span style="color:var(--accent); white-space:nowrap; font-weight:600">Open →</span>` : ""}</div>` +
     `</div>`;
 }
 
@@ -13760,37 +13782,64 @@ async function loadMemoryHub() {
     b.addEventListener("click", loadMemoryHub);
   });
   const host = $("#memory-options");
+  const statsHost = $("#memory-hub-stats");
   if (host) host.innerHTML = '<span class="hint">loading…</span>';
+  if (statsHost) statsHost.innerHTML = "";
   try {
-    const [rag, cols, graphs] = await Promise.all([
+    const [rag, cols, graphs, acc] = await Promise.all([
       api("GET", "/api/addons/rag/providers").catch(() => ({ providers: [] })),
       api("GET", "/api/addons/qdrant/collections").catch(() => ({ collections: [] })),
       api("GET", "/api/addons/graph/providers").catch(() => ({ providers: [] })),
+      api("GET", "/api/addons/memory/access").catch(() => ({ qdrant: false, obsidian: false, admin: false })),
     ]);
     const q = (rag.providers || []).find(p => p.id === "qdrant") || {};
     const o = (graphs.providers || []).find(p => p.id === "obsidian") || {};
     const nCols = (cols.collections || []).length;
-    const obsAllowed = o.allowed !== false && !!o.id;
+    const accQ = !!acc.qdrant, accO = !!acc.obsidian;
+    const obsAllowed = accO && o.allowed !== false && !!o.id;
     const obsReady = obsAllowed && !!o.running;
+    let nNotes = null;
+    if (obsReady) {
+      try {
+        const nn = await api("GET", "/api/addons/graph/obsidian/notes3d");
+        nNotes = (nn.points || []).length;
+      } catch (_) {}
+    }
+    if (statsHost) {
+      const running = (q.running ? 1 : 0) + (obsReady ? 1 : 0);
+      statsHost.innerHTML = [
+        _memStat("Providers running", running, "fa-server"),
+        _memStat("Qdrant collections", accQ ? nCols : "—", "fa-database"),
+        _memStat("Obsidian notes", nNotes == null ? "—" : nNotes, "fa-file-lines"),
+      ].join("");
+    }
     const cards = [];
-    cards.push(_memHubCard({
+    if (accQ) cards.push(_memHubCard({
       open: "rag", icon: "database", title: "RAG", desc: "Qdrant vector store",
       status: q.running ? "running" : (q.installed ? "stopped" : "not installed"),
-      meta: nCols + " collection(s)", note: "Install / manage Qdrant and collections."
+      tone: q.running ? "ok" : (q.installed ? "warn" : "bad"),
+      chips: [nCols + " collection(s)"].concat(q.running ? ["Docker"] : []),
+      note: "Install / manage Qdrant and collections."
     }));
     if (obsAllowed) cards.push(_memHubCard({
-      open: "graph", icon: "diagram-project", title: "Graph", desc: "Obsidian vault",
+      open: "graph", icon: "sitemap", title: "Graph", desc: "Obsidian vault",
       status: o.running ? "running" : (o.installed ? "stopped" : "not installed"),
-      meta: o.running ? "vault linked" : "start/install Obsidian",
-      note: "Obsidian provider + client config."
+      tone: o.running ? "ok" : (o.installed ? "warn" : "bad"),
+      chips: (o.running ? ["vault linked"] : ["not running"]).concat(nNotes != null ? [nNotes + " notes"] : []),
+      note: "Obsidian provider and client config."
     }));
     const hasSrc = (nCols > 0) || obsReady;
-    cards.push(_memHubCard({
-      open: "viz", icon: "circle-nodes", title: "Memory Visualize", desc: "3D Points + Brain",
+    if (accQ || accO) cards.push(_memHubCard({
+      open: "viz", icon: "share-nodes", title: "Memory Visualize", desc: "3D Points + Brain",
       status: hasSrc ? "ready" : "no sources",
-      meta: hasSrc ? (nCols + " Qdrant" + (obsReady ? " + Obsidian" : "")) : "install a provider",
+      tone: hasSrc ? "ok" : "warn",
+      chips: [nCols + " Qdrant"].concat(obsReady ? ["Obsidian"] : []).concat(["Points", "Brain"]),
       note: "Explore collections/notes; live activity fires regions."
     }));
+    if (!cards.length) {
+      if (host) host.innerHTML = '<span class="hint">No memory access for this key.</span>';
+      return;
+    }
     if (host) {
       host.innerHTML = cards.join("");
       host.querySelectorAll("[data-memory-open]").forEach(c => {
