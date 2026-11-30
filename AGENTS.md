@@ -309,6 +309,21 @@ anything that runs shell commands:
 
 ## Gotchas
 
+- **Memory addon access = `memory_pools`** (flat list: `"*"` or
+  `["qdrant:<c>","obsidian:<v>"]`) in access keys; `access.request_memory_allow`
+  derives per-provider grants (legacy `memory`/`qdrant` parsed). Watch for
+  variable shadowing in that parser — a loop variable once overwrote the key
+  token. The Memory tab hides when `GET /api/addons/memory/access` says none.
+- **Skills URLs use DERIVED tokens**, not API keys: `/skills/k/<hmac>` where
+  HMAC uses `settings.skills_token_secret`; raw keys in the path are rejected.
+  Prefer header auth (`Authorization: Bearer`). Never put an access key in a
+  URL (logs/referrers/history).
+- **Qdrant is proxy-only** (`/api/addons/qdrant/proxy`): exact point-ID activity
+  comes from proxy responses/write bodies; direct `:6333` calls are untracked.
+  Qdrant writes bump `data_rev` so open visualizers auto-refresh.
+- **Obsidian activity is a poll watcher** (`obsidian_watch.py`): `workspace.json`
+  `lastOpenFiles` = reads, `.md` mtime = writes. It runs only while Obsidian is
+  running; `inotify` is not used (does not work on CIFS/SMB).
 - Two config copies exist: `config/` (source of truth) and whatever the
   app pushed to the swap host (`~/.config/llama-swap/`) — don't hand-edit
   the pushed one, it gets overwritten on next launch.

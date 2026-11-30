@@ -167,3 +167,22 @@ not read the developer's `config/settings.yaml`. When adding an OS branch,
 add its literal command assertions to the matching test file
 (`test_swap_manager.py`, `test_port_roll.py`, `test_render_rpc.py` all
 assert exact strings).
+## Memory addons (Qdrant / Obsidian)
+
+- **Qdrant** is Docker-managed on all OSes via the `docker` CLI:
+  - The farm never installs Docker; the UI shows per-OS install links if the
+    daemon is missing.
+  - Ports bind to `127.0.0.1` (works with Docker Desktop on Windows/macOS).
+  - Bind paths are normalized (forward slashes on Windows); `:z` is applied
+    only on Linux.
+  - Subprocess output is decoded as UTF-8 with replacement.
+- **Obsidian** is the desktop app (no server mode):
+  - **Linux:** farm downloads the official AppImage and runs it headless under
+    **Xvfb** (`xvfb` required). Stop uses `pkill`.
+  - **Windows/macOS:** install the official `.exe`/`.dmg` on the farm host and
+    set the provider binary. Start runs the exe directly, or `open -a` for a
+    macOS `.app`. Stop uses `taskkill` / `killall`.
+  - The Local REST API is loopback-only; the vault watcher uses polling, not
+    `inotify` (so it works on SMB/CIFS), and only runs while Obsidian is up.
+- `numpy` (in `requirements.txt`) is optional at runtime: the visualizer
+  attempts a self-install and falls back to a pure-Python projection.

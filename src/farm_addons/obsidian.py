@@ -284,9 +284,12 @@ def start() -> dict:
     log = os.path.join(s["install_dir"], "obsidian.log")
     os.makedirs(s["install_dir"], exist_ok=True)
     env = dict(os.environ)
-    cmd = [b, "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"]
-    if not env.get("DISPLAY") and shutil.which("xvfb-run"):
-        cmd = ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24"] + cmd
+    if sys.platform == "darwin" and b.endswith(".app"):
+        cmd = ["open", "-a", b]
+    else:
+        cmd = [b, "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage"]
+        if not env.get("DISPLAY") and shutil.which("xvfb-run"):
+            cmd = ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24"] + cmd
     try:
         with open(log, "ab") as f:
             subprocess.Popen(cmd, stdout=f, stderr=f, start_new_session=True,
@@ -333,8 +336,16 @@ def stop() -> dict:
     if not b:
         return {"ok": False, "error": "not installed"}
     try:
-        subprocess.run(["pkill", "-f", b], capture_output=True, timeout=10)
-        subprocess.run(["pkill", "-f", "xvfb-run.*obsidian"], capture_output=True, timeout=10)
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/IM", "obsidian.exe", "/F"],
+                           capture_output=True, timeout=10)
+        elif sys.platform == "darwin":
+            subprocess.run(["killall", "Obsidian"], capture_output=True,
+                           timeout=10)
+        else:
+            subprocess.run(["pkill", "-f", b], capture_output=True, timeout=10)
+            subprocess.run(["pkill", "-f", "xvfb-run.*obsidian"],
+                           capture_output=True, timeout=10)
         return {"ok": True, "stopped": True}
     except Exception as e:
         return {"ok": False, "error": str(e)}

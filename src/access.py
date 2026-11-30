@@ -180,10 +180,10 @@ def access_keys():
             toks = {str(x).strip() for x in vals if str(x).strip()}
             if "*" in toks:
                 mem_all = True
-            for tok in toks:
-                if tok == "*":
+            for pool in toks:
+                if pool == "*":
                     continue
-                prov, _, name = tok.partition(":")
+                prov, _, name = pool.partition(":")
                 if not name:
                     continue
                 if prov == "obsidian":

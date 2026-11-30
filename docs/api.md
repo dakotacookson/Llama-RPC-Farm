@@ -191,6 +191,43 @@ public id evicts all replicas.
 All log-feed WebSockets must tolerate llama-swap's history replay on
 connect — the backend primes silently; clients ignore the first ~1.5s.
 
+## Farm Addons — Memory (Qdrant / Obsidian)
+
+Memory providers are key-scoped. `GET /api/addons/memory/access` reports what
+the caller may use; the UI hides the Memory tab/cards accordingly.
+
+| Method + Path | Purpose |
+|---|---|
+| `GET /api/addons/memory/access` | `{admin,qdrant,obsidian,show}` for this identity |
+| `GET /api/addons/rag/providers` | RAG provider list (Qdrant) + status |
+| `GET /api/addons/graph/providers` | Graph provider list (Obsidian) + status + `allowed` |
+| `GET /api/addons/qdrant/status` | Docker availability + container state |
+| `POST /api/addons/qdrant/install` | Pull/run the Qdrant container (admin) |
+| `POST /api/addons/qdrant/start` / `stop` / `restart` / `remove` / `uninstall` | Container lifecycle (admin; uninstall keeps data) |
+| `GET /api/addons/qdrant/logs` | Container logs (admin) |
+| `GET` / `PATCH /api/addons/qdrant/config` | Docker/Qdrant config (admin; API key masked on GET) |
+| `POST /api/addons/qdrant/recreate` | Recreate container from config (admin) |
+| `GET /api/addons/qdrant/collections` | Collections the caller may see |
+| `POST /api/addons/qdrant/collections` | Create collection (admin) |
+| `GET` / `DELETE /api/addons/qdrant/collections/{name}` | Collection info / delete (scope-checked) |
+| `GET /api/addons/qdrant/collections/{name}/sample` | Sample points with vectors |
+| `GET /api/addons/qdrant/collections/{name}/points3d` | All points PCA/random-projected to 3D for the visualizer |
+| `GET /api/addons/qdrant/graph` | Provider→collection graph data |
+| `GET /api/addons/qdrant/activity` | Recent Qdrant point IDs + Obsidian note paths (provider-aware) |
+| `GET /api/addons/qdrant/client-config` | Proxy-only client snippets |
+| `POST /api/addons/qdrant/proxy` | Backward-compatible Qdrant passthrough (alias) |
+| `POST /api/addons/rag/{provider}/proxy` | Provider-generic passthrough; 503 unless installed+running |
+| `GET /api/addons/graph/{provider}/status` / `config` | Obsidian status/config (admin) |
+| `PATCH /api/addons/graph/{provider}/config` | Save vault dir/ports/API key (admin) |
+| `POST /api/addons/graph/{provider}/install` / `start` / `stop` / `uninstall` | Obsidian lifecycle (admin; uninstall keeps vault) |
+| `GET /api/addons/graph/{provider}/client-config` | Obsidian test config (admin) |
+| `GET /api/addons/graph/obsidian/notes3d` | Vault notes + wikilink graph in 3D (memory-scoped) |
+
+Qdrant proxy body: `{"method","path","body"?,"params"?,"headers"?}`. It supports
+the whole Qdrant REST API (including binary snapshots) and only answers when
+Qdrant is installed **and running**. Writes are recorded (point IDs) and bump
+`data_rev` so open visualizers refresh.
+
 ## Auth model
 
 Identity is the farm access key (`Authorization: Bearer` / `X-Api-Key`)
