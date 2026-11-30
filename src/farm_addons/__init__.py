@@ -14,11 +14,6 @@ async def startup():
         obsidian_watch.start()
     except Exception:
         pass
-    try:
-        from . import qdrant_logwatch
-        qdrant_logwatch.start()
-    except Exception:
-        pass
 
 
 async def shutdown():
