@@ -13486,20 +13486,31 @@ function addonsSkillsClientsText(base, served) {
         return d.files ? [head, `  - files: \`${d.files}\``] : [head];
       })
     : ["_(this key's catalog currently serves no skills)_"];
+  const plain = base.replace(/\/skills\/k\/[^/]+$/, "/skills");
   return [
-    "# Farm Addons - Skills client setup", "",
+    "# Farm Addons — Skills client setup", "",
+    "## 1) Get your scoped skills URL", "",
+    "Open **Farm Addons → Skills** in the farm UI and click **Client config**",
+    "(or **Copy scoped URL**). The URL is scoped to your access key and contains a",
+    "**derived skills token** (HMAC of the key) — **not** your API key. Treat it as",
+    "a secret; revoking the access key invalidates it.", "",
     `Endpoint: \`${base}\``, "",
-    "## OpenCode (V2) - global opencode.jsonc", "",
-    "Add the block below to `~/.config/opencode/opencode.jsonc`. The URL is the",
-    "scoped catalog: opencode reads `<url>/index.json` for the skill list,",
-    "then fetches each skill's `SKILL.md` and reference files on demand — nothing",
-    "needs to be copied locally, and the skills listed below are exactly what",
-    "this key is granted (a skill not in the catalog is never loaded).", "",
+    "If your client can send headers, you can instead use the plain endpoint",
+    `\`${plain}\` with \`Authorization: Bearer <farm-key>\`.`, "",
+    "## 2) OpenCode (v2) — global config", "",
+    "Add this to `~/.config/opencode/opencode.jsonc` (array form; the object form",
+    "with paths/urls is deprecated):", "",
     "```jsonc", "{", `  "skills": ["${base}"]`, "}", "```", "",
+    "Then **quit and restart OpenCode** (config is loaded once at startup).",
+    "Verify with `opencode debug skill`. OpenCode reads `<url>/index.json`, then",
+    "fetches each skill's `SKILL.md` and reference files on demand — nothing needs",
+    "to be copied locally, and only this key's granted skills are served.", "",
+    "Quick check:", "",
+    "```bash", `curl -fsS "${base}/index.json" | head -c 300`, "```", "",
     `### Skills this URL serves (${details.length})`, "",
     ...detailLines, "",
-    "## Claude Code / Codex / Cursor / Gemini / Hermes / OpenClaw (local skills folder)", "",
-    "These clients read a local skills directory. Sync this endpoint into it:", "",
+    "## 3) Local-folder clients (Claude Code, Codex, Cursor, Gemini, Hermes, OpenClaw)", "",
+    "These read a local skills directory. Sync this catalog into it:", "",
     "```bash",
     `BASE="${base}"`,
     "DEST=\"${SKILLS_DIR:-$HOME/.claude/skills}\"   # set to your client's skills dir",
@@ -13510,8 +13521,9 @@ function addonsSkillsClientsText(base, served) {
     "Examples: ~/.claude/skills (Claude Code), ~/.codex/skills (Codex),",
     "~/.gemini/skills (Gemini CLI), ~/.hermes/skills (Hermes),",
     "~/.openclaw/skills (OpenClaw), or .cursor/skills in a project (Cursor).", "",
-    "> The URL carries a derived skills token (HMAC of the key), not the API key.",
-    "> Only that key's granted skills are served. Revoke the key to invalidate it.",
+    "## Notes", "",
+    "- The URL carries a derived skills token, not the API key; revoke the key to rotate it.",
+    "- Header auth (`Authorization: Bearer <farm-key>`) works on the plain `/skills` endpoint.",
   ].join("\n");
 }
 async function addonsShowSkillsClients() {
@@ -13522,7 +13534,7 @@ async function addonsShowSkillsClients() {
     base = base.replace(/\/skills\/?$/, "") + "/skills/k/<skills-token>";
   }
   let served = [];
-  if (base.indexOf("<your-access-key>") === -1) {
+  if (base.indexOf("<skills-token>") === -1) {
     try {
       const r = await fetch(base + "/index.json",
         { cache: "no-store", credentials: "include" });
@@ -13544,6 +13556,17 @@ function addonsDownloadSkillsClients() {
   setTimeout(() => URL.revokeObjectURL(a.href), 1500);
 }
 on("#addons-skills-clients-btn", "click", addonsShowSkillsClients);
+on("#addons-skills-copy-scoped", "click", async () => {
+  try {
+    if (!_skillsScopedUrl) {
+      const r = await api("GET", "/api/addons/skills");
+      _skillsScopedUrl = r.skills_scoped_url ? (location.origin + r.skills_scoped_url) : null;
+    }
+    if (!_skillsScopedUrl) { toast("scoped URL unavailable", "bad"); return; }
+    await copyText(_skillsScopedUrl);
+    toast("scoped skills URL copied", "ok");
+  } catch (e) { toast(e.message, "bad"); }
+});
 on("#addons-skills-clients-close", "click", () => $("#addons-skills-clients-modal")?.classList.add("hidden"));
 on("#addons-skills-clients-backdrop", "click", () => $("#addons-skills-clients-modal")?.classList.add("hidden"));
 on("#addons-skills-clients-copy", "click", () => copyText(_addonsSkillsClientsText));
