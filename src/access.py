@@ -465,9 +465,11 @@ def admin_sees_everything():
     return bool(_key_admin.get()) and bool(_key_unrestricted.get())
 
 
-# API/WS paths reachable WITHOUT a credential. The login/bootstrap UX and
-# harmless pre-login probes live here; everything else under /api or /ws is
-# gated by the strict auth check in app.py's middleware.
+# Paths reachable WITHOUT a credential. Default-deny: anything not listed
+# here (every /api and /ws route, plus root routes like /img-proxy) needs a
+# credential. The login/bootstrap UX and the static shell live here.
+_PUBLIC_PATHS = {"/", "/favicon.ico", "/index.html"}
+_PUBLIC_PREFIXES = ("/static/",)
 _PUBLIC_API_PATHS = {
     "/api/auth/login", "/api/auth/me", "/api/auth/logout",
     "/api/auth/bootstrap", "/api/version", "/api/app-version",
@@ -475,12 +477,14 @@ _PUBLIC_API_PATHS = {
 
 
 def path_needs_auth(path: str) -> bool:
-    """True for /api and /ws paths that require a credential."""
+    """Default-deny: True unless the path is in the public allowlist."""
     if not path:
         return False
-    if path.startswith("/api/") or path.startswith("/ws/"):
-        return path not in _PUBLIC_API_PATHS
-    return False
+    if path in _PUBLIC_PATHS or path in _PUBLIC_API_PATHS:
+        return False
+    if path.startswith(_PUBLIC_PREFIXES):
+        return False
+    return True
 
 
 def first_run() -> bool:

@@ -270,6 +270,8 @@ def test_unauthenticated_control_plane_is_rejected(client, settings_file):
                "Good", ["whatever"])
     assert client.get("/api/machines").status_code == 401
     assert client.post("/api/machines", json={"name": "x"}).status_code == 401
+    # Root routes are default-denied too (img-proxy is not under /api).
+    assert client.get("/img-proxy?url=http://127.0.0.1:1/x").status_code == 401
 
 
 def test_valid_key_and_public_paths(client, settings_file):
@@ -282,9 +284,9 @@ def test_valid_key_and_public_paths(client, settings_file):
     assert ok.status_code == 200, ok.text
     # /api/auth/me is public so the UI can render the login screen.
     assert client.get("/api/auth/me").status_code == 200
-    # F4: docs/openapi are closed.
-    assert client.get("/docs").status_code == 404
-    assert client.get("/openapi.json").status_code == 404
+    # F4: docs/openapi are closed (disabled => 404, or gated => 401).
+    assert client.get("/docs").status_code in (401, 404)
+    assert client.get("/openapi.json").status_code in (401, 404)
 
 
 def test_unrestricted_and_console_unchanged(client, settings_file,
