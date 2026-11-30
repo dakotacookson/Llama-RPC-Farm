@@ -1,6 +1,9 @@
 """Farm Addons: Skills registry + export (/api/addons/skills/*)."""
+import json
+
 import pydantic
 from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi.responses import StreamingResponse
 
 import access
 from farm_addons import skills
@@ -80,6 +83,37 @@ async def upload_skill(request: Request, filename: str = ""):
     except Exception as e:
         raise HTTPException(400, str(e))
     return {"ok": bool(installed), "installed": installed, "errors": errors}
+
+
+@router.get("/api/addons/skills/catalog/stream")
+async def catalog_stream(refresh: bool = False):
+    def emit(obj):
+        return json.dumps(obj, default=str) + "\n"
+
+    async def gen():
+        fetched = 0
+        pages = 0
+        try:
+            async for chunk in skills.iter_catalog(force=refresh):
+                pages += 1
+                fetched += len(chunk)
+                yield emit({"event": "page", "pages": pages,
+                            "fetched": fetched, "items": chunk})
+            yield emit({"event": "done", "fetched": fetched,
+                        "complete": skills.catalog_complete()})
+        except Exception as e:
+            yield emit({"event": "error", "error": str(e)})
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson")
+
+
+@router.get("/api/addons/skills/catalog")
+async def catalog(refresh: bool = False):
+    try:
+        items = await skills.fetch_catalog(force=refresh)
+    except Exception as e:
+        raise HTTPException(502, f"catalog unavailable: {e}")
+    return {"skills": items, "count": len(items)}
 
 
 @router.get("/api/addons/skills/registry")

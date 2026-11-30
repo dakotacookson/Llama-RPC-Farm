@@ -13121,6 +13121,7 @@ async function loadAddonsSkills() {
         : "";
     }
     renderAddonsSkills(list);
+    if (!_skillsLoaded && !_skillsBusy) loadSkillsCatalog();
   } catch (e) {
     if (statusEl) statusEl.textContent = "error";
     const host = $("#addons-skills-list");
@@ -13258,51 +13259,184 @@ on("#addons-skill-view-delete", "click", async () => {
   } catch (e) { toast(e.message, "bad"); }
 });
 
-/* ---- Skills registry search (SkillMD primary, skills.sh fallback) ---- */
-function renderSkillRegistry(list) {
+
+/* ---- Skills catalog: show all, search, filter, paginate (cached) ---- */
+let _skillsCatalog = [];
+let _skillsFiltered = [];
+let _skillsPage = 1;
+let _skillsPageSize = 20;
+let _skillsLoaded = false;
+let _skillsBusy = false;
+
+function _skillKey(it) {
+  return it.slug || ((it.name || "") + "@" + (it.category || ""));
+}
+
+function _skillsFilters() {
+  return {
+    q: ($("#addons-skills-reg-q")?.value || "").trim().toLowerCase(),
+    verified: !!$("#addons-skills-verified")?.checked,
+    category: $("#addons-skills-cat")?.value || "",
+  };
+}
+
+function applySkillsFilters(reset = true) {
+  const f = _skillsFilters();
+  _skillsFiltered = _skillsCatalog.filter(it => {
+    if (f.q) {
+      const hay = `${it.name || ""} ${it.slug || ""} ${it.description || ""}`.toLowerCase();
+      if (!hay.includes(f.q)) return false;
+    }
+    if (f.verified && !it.verified) return false;
+    if (f.category && (it.category || "") !== f.category) return false;
+    return true;
+  }).sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+  if (reset) _skillsPage = 1;
+  renderSkillsPage();
+}
+
+function renderSkillsPage() {
   const host = $("#addons-skills-reg-results");
+  const count = $("#addons-skills-reg-count");
   if (!host) return;
-  if (!list.length) { host.innerHTML = '<span class="hint">no results</span>'; return; }
-  host.innerHTML = list.map((it, i) => {
+  const total = _skillsFiltered.length;
+  const size = _skillsPageSize;
+  const pages = Math.max(1, Math.ceil(total / size));
+  if (_skillsPage > pages) _skillsPage = pages;
+  if (_skillsPage < 1) _skillsPage = 1;
+  const start = (_skillsPage - 1) * size;
+  const slice = _skillsFiltered.slice(start, start + size);
+  host.innerHTML = slice.map(it => {
+    const idx = _skillsCatalog.indexOf(it);
     const url = it.raw_url || it.repo_url || "";
     const label = it.raw_url ? "Install" : (it.repo_url ? "Install repo" : "");
-    const badges = [
-      it.source,
-      it.verified ? "verified" : "",
-      it.category || "",
-      it.installs ? Number(it.installs).toLocaleString() + " installs" : "",
-    ].filter(Boolean).map(x => `<span class="serving-ind">${escHtml(x)}</span>`).join(" ");
+    const badges = [it.source, it.verified ? "verified" : "", it.category || "", it.agents || ""]
+      .filter(Boolean)
+      .map(x => `<span class="serving-ind">${escHtml(x)}</span>`).join(" ");
     return `<div class="server-chip" style="display:block; margin-bottom:6px; padding:8px 10px">
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
         <b>${escHtml(it.name || it.slug)}</b>
         <span class="hint">${escHtml(it.slug || "")}</span>
         ${badges}
         <span style="flex:1"></span>
-        ${label ? `<button class="small" data-reg-install="${i}">${label}</button>`
+        ${label ? `<button class="small" data-skill-reg-install="${idx}">${label}</button>`
                 : '<span class="hint">no install URL</span>'}
         ${it.page_url ? `<a class="small" href="${escHtml(it.page_url)}" target="_blank" rel="noopener">open</a>` : ""}
       </div>
       <div class="hint" style="margin-top:4px">${escHtml(it.description || "")}</div>
     </div>`;
-  }).join("");
-  host.querySelectorAll("[data-reg-install]").forEach(b => {
+  }).join("") || '<span class="hint">no matching skills</span>';
+  host.querySelectorAll("[data-skill-reg-install]").forEach(b => {
     b.onclick = () => {
-      const it = list[Number(b.dataset.regInstall)];
-      addonsInstallRegistry(it.raw_url || it.repo_url, it.name || it.slug);
+      const it = _skillsCatalog[Number(b.dataset.skillRegInstall)];
+      if (it) addonsInstallRegistry(it.raw_url || it.repo_url, it.name || it.slug);
+    };
+  });
+  if (count) {
+    count.textContent = total
+      ? `${start + 1}–${start + slice.length} of ${total} skills · ${_skillsCatalog.length} cached`
+      : `0 of ${_skillsCatalog.length} cached`;
+  }
+  renderSkillsPager(pages);
+}
+
+function renderSkillsPager(pages) {
+  const host = $("#addons-skills-reg-pager");
+  if (!host) return;
+  const cur = _skillsPage;
+  const nums = [];
+  const push = (n) => { if (!nums.includes(n)) nums.push(n); };
+  push(1);
+  for (let n = cur - 2; n <= cur + 2; n++) if (n >= 1 && n <= pages) push(n);
+  push(pages);
+  nums.sort((a, b) => a - b);
+  const bits = [];
+  bits.push(`<button class="small" data-sk-page="${cur - 1}" ${cur <= 1 ? "disabled" : ""}>Prev</button>`);
+  let prev = 0;
+  for (const n of nums) {
+    if (prev && n - prev > 1) bits.push('<span class="hint">…</span>');
+    bits.push(`<button class="small" data-sk-page="${n}" ${n === cur ? 'style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)"' : ""}>${n}</button>`);
+    prev = n;
+  }
+  bits.push(`<button class="small" data-sk-page="${cur + 1}" ${cur >= pages ? "disabled" : ""}>Next</button>`);
+  host.innerHTML = bits.join("");
+  host.querySelectorAll("[data-sk-page]").forEach(b => {
+    b.onclick = () => {
+      const n = Number(b.dataset.skPage);
+      if (!n || n < 1 || n > pages) return;
+      _skillsPage = n;
+      renderSkillsPage();
     };
   });
 }
 
-async function addonsSearchSkills() {
-  const q = ($("#addons-skills-reg-q")?.value || "").trim();
+function populateSkillsCategories() {
+  const sel = $("#addons-skills-cat");
+  if (!sel) return;
+  const cats = [...new Set(_skillsCatalog.map(x => x.category).filter(Boolean))].sort();
+  const cur = sel.value;
+  sel.innerHTML = '<option value="">all categories</option>' +
+    cats.map(c => `<option>${escHtml(c)}</option>`).join("");
+  if (cats.includes(cur)) sel.value = cur;
+}
+
+async function loadSkillsCatalog(force = false) {
+  if (_skillsBusy) return;
+  _skillsBusy = true;
+  _skillsLoaded = false;
+  _skillsCatalog = [];
   const host = $("#addons-skills-reg-results");
-  if (!q) { if (host) host.textContent = "Enter a search term."; return; }
-  if (host) host.innerHTML = '<span class="hint">searching SkillMD…</span>';
+  const count = $("#addons-skills-reg-count");
+  if (host) host.innerHTML = '<span class="hint">loading the full skills catalog…</span>';
+  if (count) count.textContent = "loading…";
   try {
-    const r = await api("GET", "/api/addons/skills/registry?q=" + encodeURIComponent(q));
-    renderSkillRegistry(r.results || []);
+    const headers = {};
+    if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
+    const r = await fetch(
+      `/api/addons/skills/catalog/stream?refresh=${force ? "true" : "false"}`,
+      { headers });
+    if (!r.ok) throw new Error((await r.text()).slice(0, 200) || r.statusText);
+    const reader = r.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    const seen = new Set();
+    let complete = true;
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line) continue;
+        let ev;
+        try { ev = JSON.parse(line); } catch (_) { continue; }
+        if (ev.event === "page") {
+          for (const it of (ev.items || [])) {
+            const k = _skillKey(it);
+            if (!seen.has(k)) { seen.add(k); _skillsCatalog.push(it); }
+          }
+          if (count) count.textContent = `loading… ${_skillsCatalog.length} skills`;
+        } else if (ev.event === "done") {
+          complete = !!ev.complete;
+        } else if (ev.event === "error") {
+          throw new Error(ev.error || "catalog error");
+        }
+      }
+    }
+    _skillsLoaded = true;
+    if (!complete) {
+      toast("skills catalog partially loaded (SkillMD rate limit) — Refresh later to finish", "bad", 10000);
+    }
+    populateSkillsCategories();
+    applySkillsFilters(false);
+    toast(`skills catalog loaded (${_skillsCatalog.length})`, "ok");
   } catch (e) {
     if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (count) count.textContent = "";
+  } finally {
+    _skillsBusy = false;
   }
 }
 
@@ -13320,5 +13454,15 @@ async function addonsInstallRegistry(url, name) {
   } catch (e) { addonsSkillsMsg(e.message, "bad"); }
 }
 
-on("#addons-skills-reg-search", "click", addonsSearchSkills);
-on("#addons-skills-reg-q", "keydown", (e) => { if (e.key === "Enter") addonsSearchSkills(); });
+const _skillsApplyDebounced = (() => {
+  let t = null;
+  return () => { clearTimeout(t); t = setTimeout(() => applySkillsFilters(true), 180); };
+})();
+on("#addons-skills-reg-q", "input", _skillsApplyDebounced);
+on("#addons-skills-verified", "change", () => applySkillsFilters(true));
+on("#addons-skills-cat", "change", () => applySkillsFilters(true));
+on("#addons-skills-pagesize", "change", () => {
+  _skillsPageSize = Number($("#addons-skills-pagesize")?.value) || 20;
+  applySkillsFilters(false);
+});
+on("#addons-skills-reg-refresh", "click", () => loadSkillsCatalog(true));

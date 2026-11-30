@@ -1744,10 +1744,15 @@ technical | bugs, errors, login problems</textarea></label>
       <div class="card">
         <h3 style="margin:0 0 8px">Skill registry</h3>
         <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
-          <input id="addons-skills-reg-q" placeholder="Search public skills (SkillMD) — e.g. pdf, react, security" style="flex:1; min-width:240px">
-          <button class="small" id="addons-skills-reg-search">Search</button>
+          <input id="addons-skills-reg-q" placeholder="Search all skills by name, slug or description" style="flex:1; min-width:240px">
+          <label class="hw-chip" title="Only show verified skills"><input type="checkbox" id="addons-skills-verified"><span class="chip-name">verified only</span></label>
+          <select id="addons-skills-cat"><option value="">all categories</option></select>
+          <label class="auto-refresh">Per page <select id="addons-skills-pagesize"><option>20</option><option>50</option><option>100</option></select></label>
+          <button class="small" id="addons-skills-reg-refresh">Refresh</button>
         </div>
-        <div id="addons-skills-reg-results" class="hint" style="margin-top:8px">Search the public registry for one-click install.</div>
+        <div id="addons-skills-reg-count" class="hint" style="margin-top:6px"></div>
+        <div id="addons-skills-reg-results" style="margin-top:6px"><span class="hint">loading catalog…</span></div>
+        <div id="addons-skills-reg-pager" class="row" style="gap:4px; flex-wrap:wrap; margin-top:8px"></div>
       </div>
 
       <div class="card">

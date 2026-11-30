@@ -7,6 +7,8 @@ assets/) per the Agent Skills spec. Installed skills live under
 create one by hand — then download everything as one zip to drop into any
 client's skills directory.
 """
+import asyncio
+import gzip
 import io
 import json
 import os
@@ -14,6 +16,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import zipfile
 
 import httpx
@@ -386,3 +389,161 @@ async def registry_search(q: str, limit: int = 30) -> list:
         return out
     except Exception:
         return []
+
+
+# ---------------- full registry catalog (cached, resumable) ----------------
+_CATALOG = {"ts": 0.0, "items": None, "offset": 0, "complete": False}
+
+
+def _catalog_ttl() -> int:
+    try:
+        return int(os.environ.get("FARM_ADDONS_SKILLS_CATALOG_TTL") or 86400)
+    except Exception:
+        return 86400
+
+
+def _catalog_path() -> str:
+    from . import config
+    return os.path.join(config.config_dir(), "skills_catalog.json.gz")
+
+
+def load_disk_catalog():
+    path = _catalog_path()
+    try:
+        with gzip.open(path, "rt", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return None
+    if isinstance(data, dict) and isinstance(data.get("items"), list):
+        return data
+    if isinstance(data, list):
+        return {"ts": 0.0, "items": data, "offset": len(data),
+                "complete": True}
+    return None
+
+
+def save_disk_catalog(items, offset, complete):
+    path = _catalog_path()
+    tmp = path + ".tmp"
+    try:
+        with gzip.open(tmp, "wt", encoding="utf-8") as f:
+            json.dump({"ts": time.time(), "items": items, "offset": offset,
+                       "complete": complete}, f, separators=(",", ":"),
+                      default=str)
+        os.replace(tmp, path)
+        return True
+    except Exception:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
+        return False
+
+
+def catalog_complete() -> bool:
+    return bool(_CATALOG.get("complete"))
+
+
+def _norm_item(it: dict) -> dict:
+    slug = it.get("slug") or ""
+    return {
+        "source": "skillmd",
+        "slug": slug,
+        "name": it.get("title") or slug,
+        "description": it.get("description") or "",
+        "verified": bool(it.get("verified")),
+        "agents": it.get("agents") or "",
+        "category": it.get("category") or "",
+        "type": it.get("type") or "",
+        "rating": it.get("avg_rating") or 0,
+        "rating_count": it.get("rating_count") or 0,
+        "raw_url": it.get("raw_url") or "",
+        "page_url": f"https://skillmd.com/skills/{slug}" if slug else "",
+    }
+
+
+async def iter_catalog(force: bool = False):
+    """Yield pages of the SkillMD catalog, cached in memory + on disk.
+
+    Resumable: a partial fetch is persisted after each page and continued on
+    the next call. Rate limits (HTTP 429) are retried with backoff; if they
+    persist, we return the partial catalog instead of failing.
+    """
+    now = time.time()
+    items, off, complete = [], 0, False
+    if not force:
+        if _CATALOG["items"] is not None:
+            items = list(_CATALOG["items"])
+            off = _CATALOG.get("offset") or 0
+            complete = bool(_CATALOG.get("complete"))
+        else:
+            disk = load_disk_catalog()
+            if disk is not None:
+                items = list(disk.get("items") or [])
+                off = disk.get("offset") or 0
+                complete = bool(disk.get("complete"))
+                _CATALOG.update({"ts": now, "items": items, "offset": off,
+                                 "complete": complete})
+        if complete and (now - _CATALOG["ts"]) < _catalog_ttl():
+            for i in range(0, len(items), 1000):
+                yield items[i:i + 1000]
+            return
+        # Stream whatever we already have (partial) before resuming.
+        for i in range(0, len(items), 1000):
+            yield items[i:i + 1000]
+    else:
+        items, off, complete = [], 0, False
+        _CATALOG.update({"ts": now, "items": [], "offset": 0, "complete": False})
+
+    async with httpx.AsyncClient(timeout=30,
+                                 headers={"User-Agent": "llama-rpc-farm-addons"}) as c:
+        while len(items) < 20000:
+            page = None
+            ended = False
+            for attempt in range(4):
+                r = await c.get("https://api.skillmd.com/v1/skills",
+                                params={"limit": 100, "offset": off})
+                if r.status_code == 429:
+                    ra = r.headers.get("retry-after")
+                    try:
+                        wait = float(ra) if ra else min(5 * (attempt + 1), 30)
+                    except Exception:
+                        wait = min(5 * (attempt + 1), 30)
+                    await asyncio.sleep(wait)
+                    continue
+                if r.status_code == 400 and off > 0:
+                    ended = True   # offset past the end of the catalog
+                    break
+                r.raise_for_status()
+                page = (r.json() or {}).get("items") or []
+                break
+            if ended:
+                complete = True
+                break
+            if page is None:
+                # still rate-limited: keep the partial catalog, stop here
+                break
+            if not page:
+                complete = True
+                break
+            norm = [_norm_item(x) for x in page if isinstance(x, dict)]
+            items.extend(norm)
+            off += len(page)
+            yield norm
+            _CATALOG.update({"ts": time.time(), "items": items, "offset": off,
+                             "complete": False})
+            save_disk_catalog(items, off, False)
+            if len(page) < 100:
+                complete = True
+                break
+            await asyncio.sleep(1.5)
+    _CATALOG.update({"ts": time.time(), "items": items, "offset": off,
+                     "complete": complete})
+    save_disk_catalog(items, off, complete)
+
+
+async def fetch_catalog(force: bool = False) -> list:
+    out = []
+    async for chunk in iter_catalog(force=force):
+        out.extend(chunk)
+    return out
