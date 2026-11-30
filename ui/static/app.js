@@ -13944,7 +13944,6 @@ async function openGraphProvider(id) {
       `<div class="row" style="gap:8px; margin-top:8px">` +
       `<button class="small" id="graph-cfg-save"><i class="fa-solid fa-floppy-disk"></i> Save</button>` +
       `<span id="graph-msg" class="hint"></span></div>` +
-      `<div class="hint" style="margin-top:6px">Proxy: <code>POST /api/addons/graph/${escHtml(id)}/proxy</code> (admin).</div>` +
       `</div>`;
     $("#graph-back").onclick = () => loadMemoryGraph();
     host.querySelectorAll("[data-graph-act]").forEach(b => {

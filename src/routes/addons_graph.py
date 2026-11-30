@@ -1,18 +1,14 @@
-"""Graph provider management + tracked proxy (Obsidian today)."""
+"""Graph provider management + Obsidian notes graph (activity via vault watcher)."""
 import importlib
-import json
 import math
 import os
 import re
-from urllib.parse import unquote
-from typing import Any
 
 import pydantic
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import JSONResponse, Response
 
 import access
-from farm_addons import activity, graph
+from farm_addons import graph
 
 router = APIRouter()
 
@@ -61,14 +57,6 @@ class ConfigIn(pydantic.BaseModel):
     manage: bool | None = None
 
 
-class ProxyIn(pydantic.BaseModel):
-    method: str = "GET"
-    path: str
-    body: Any = None
-    params: dict | None = None
-    headers: dict | None = None
-
-
 @router.get("/api/addons/graph/{provider}/status")
 async def graph_status(provider: str, request: Request):
     _require_admin()
@@ -87,44 +75,6 @@ async def graph_get_config(provider: str, request: Request):
 async def graph_set_config(provider: str, k: ConfigIn, request: Request):
     _require_admin()
     return _mod(_entry(provider)).save_settings(k.model_dump(exclude_none=True))
-
-
-def _obs_ids(path, raw):
-    ids = []
-    p = unquote(path or "").lstrip("/")
-    if p.startswith("vault/"):
-        ids.append(p[len("vault/"):])
-    try:
-        data = json.loads(raw) if raw else None
-    except Exception:
-        data = None
-
-    def walk(o):
-        if isinstance(o, dict):
-            files = o.get("files")
-            if isinstance(files, list):
-                for f in files:
-                    if isinstance(f, str) and f:
-                        ids.append(f)
-            for k in ("filename", "path", "file"):
-                v = o.get(k)
-                if isinstance(v, str) and v:
-                    ids.append(v)
-            for v in o.values():
-                walk(v)
-        elif isinstance(o, list):
-            for v in o:
-                walk(v)
-
-    walk(data)
-    out, seen = [], set()
-    for i in ids:
-        if not i:
-            continue
-        if i not in seen:
-            seen.add(i)
-            out.append(i)
-    return out[:300]
 
 
 @router.get("/api/addons/graph/obsidian/notes3d")
@@ -203,37 +153,6 @@ async def obsidian_notes3d(request: Request, limit: int = 1000):
                     "x": pos[i][0] / m2, "y": pos[i][1] / m2, "z": pos[i][2] / m2})
     return {"points": pts, "count": n,
             "edges": [[a, b] for (a, b) in sorted(edges)]}
-
-
-@router.post("/api/addons/graph/{provider}/proxy")
-async def graph_proxy(provider: str, p: ProxyIn, request: Request):
-    """Tracked passthrough to a graph provider's REST API."""
-    _require_provider(request, provider)
-    e = _entry(provider)
-    m = _mod(e)
-    stt = m.status()
-    if not stt.get("installed"):
-        raise HTTPException(503, f"graph provider '{provider}' is not installed")
-    if not stt.get("running"):
-        raise HTTPException(503, f"graph provider '{provider}' is not running")
-    path = p.path or ""
-    if not path.startswith("/"):
-        path = "/" + path
-    st, hdrs, raw = m.request_raw(p.method, path, p.body, p.params, p.headers)
-    if provider == "obsidian":
-        try:
-            vault = os.path.basename(str(m.settings().get("vault_dir") or "")) or "obsidian"
-            activity.record("obsidian:" + vault, _obs_ids(path, raw), p.method)
-        except Exception:
-            pass
-    if not st:
-        return JSONResponse(status_code=502, content={
-            "error": raw.decode("utf-8", "replace")[:500]})
-    out = {}
-    for k, v in (hdrs or {}).items():
-        if k.lower() in ("content-type", "content-disposition"):
-            out[k] = v
-    return Response(content=raw, status_code=st, headers=out)
 
 
 @router.post("/api/addons/graph/{provider}/install")
