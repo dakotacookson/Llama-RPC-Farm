@@ -199,6 +199,16 @@ async def graph_client_config(provider: str, request: Request):
     return {"text": f"# {provider}\n\nFarm graph data: GET {base}/api/addons/graph/{provider}/notes3d (if supported)\n"}
 
 
+@router.post("/api/addons/graph/{provider}/uninstall")
+async def graph_uninstall(provider: str, request: Request):
+    _require_admin()
+    m = _mod(_entry(provider))
+    fn = getattr(m, "uninstall", None)
+    if not fn:
+        raise HTTPException(400, "uninstall not supported")
+    return fn()
+
+
 @router.post("/api/addons/graph/{provider}/install")
 async def graph_install(provider: str, request: Request):
     _require_admin()

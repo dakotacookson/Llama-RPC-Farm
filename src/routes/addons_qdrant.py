@@ -291,6 +291,14 @@ async def remove(request: Request):
     return qdrant.remove()
 
 
+@router.post("/api/addons/qdrant/uninstall")
+async def uninstall(request: Request):
+    _require_admin()
+    res = qdrant.remove()
+    return {"ok": res.get("ok"), "detail": res,
+            "data_preserved": qdrant.settings()["storage_dir"]}
+
+
 @router.get("/api/addons/qdrant/logs")
 async def logs(request: Request, tail: int = 200):
     _require_admin()

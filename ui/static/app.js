@@ -13724,6 +13724,14 @@ on("#qdrant-clients-btn", "click", async () => {
     showAddonsTextModal("Qdrant client config (proxy only)", r.text);
   } catch (e) { toast(e.message, "bad"); }
 });
+on("#qdrant-uninstall", "click", async () => {
+  if (!confirm("Uninstall Qdrant (remove container)? Data on the storage path is preserved.")) return;
+  try {
+    const r = await api("POST", "/api/addons/qdrant/uninstall");
+    toast(r.ok ? "Qdrant uninstalled (data kept)" : "Uninstall failed", r.ok ? "ok" : "bad");
+    loadAddonsRag();
+  } catch (e) { toast(e.message, "bad"); }
+});
 
 on("#addons-skills-reg-refresh", "click", () => loadSkillsIndexPage(_skillsPage));
 
@@ -13776,9 +13784,11 @@ async function loadMemoryHub() {
       meta: o.running ? "vault linked" : "start/install Obsidian",
       note: "Obsidian provider + client config."
     }));
-    if (nCols > 0 || obsReady) cards.push(_memHubCard({
+    const hasSrc = (nCols > 0) || obsReady;
+    cards.push(_memHubCard({
       open: "viz", icon: "circle-nodes", title: "Memory Visualize", desc: "3D Points + Brain",
-      status: "ready", meta: nCols + " Qdrant" + (obsReady ? " + Obsidian" : ""),
+      status: hasSrc ? "ready" : "no sources",
+      meta: hasSrc ? (nCols + " Qdrant" + (obsReady ? " + Obsidian" : "")) : "install a provider",
       note: "Explore collections/notes; live activity fires regions."
     }));
     if (host) {
@@ -14008,7 +14018,8 @@ async function openGraphProvider(id) {
       `<button class="small" data-graph-act="install"><i class="fa-solid fa-download"></i> Install</button>` +
       `<button class="small" data-graph-act="start"><i class="fa-solid fa-play"></i> Start</button>` +
       `<button class="small" data-graph-act="stop"><i class="fa-solid fa-stop"></i> Stop</button>` +
-      `<button class="small" data-graph-client><i class="fa-solid fa-code"></i> Client config</button></div>` +
+      `<button class="small" data-graph-client><i class="fa-solid fa-code"></i> Client config</button>` +
+      `<button class="small danger" data-graph-act="uninstall"><i class="fa-solid fa-trash"></i> Uninstall</button></div>` +
       `<div class="row" style="gap:8px; margin-top:10px; flex-wrap:wrap">` +
       `<label style="flex:1; min-width:220px">Vault dir <input id="graph-cfg-vault" value="${escHtml(st.vault_dir || "")}" style="width:100%"></label>` +
       `<label>REST port <input id="graph-cfg-port" type="number" value="${st.rest_port || 27124}" style="width:110px"></label>` +
@@ -14022,6 +14033,7 @@ async function openGraphProvider(id) {
     host.querySelectorAll("[data-graph-act]").forEach(b => {
       b.onclick = async () => {
         const act = b.dataset.graphAct;
+        if (act === "uninstall" && !confirm("Uninstall Obsidian (remove app files)? The vault is preserved.")) return;
         try {
           const r = await api("POST", `/api/addons/graph/${enc}/${act}`);
           toast(`${act}: ${r.ok ? "ok" : (r.error || "failed")}`, r.ok ? "ok" : "bad");

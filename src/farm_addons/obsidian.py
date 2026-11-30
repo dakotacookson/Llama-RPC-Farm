@@ -300,6 +300,34 @@ def start() -> dict:
     return {"ok": False, "error": "REST API did not come up", "log": log}
 
 
+def uninstall() -> dict:
+    try:
+        stop()
+    except Exception:
+        pass
+    s = settings()
+    d = s["install_dir"]
+    removed = []
+    try:
+        if os.path.isdir(d):
+            for name in os.listdir(d):
+                if name == "squashfs-root" or (name.startswith("Obsidian-")
+                                                and name.endswith(".AppImage")):
+                    p = os.path.join(d, name)
+                    try:
+                        if os.path.isdir(p):
+                            shutil.rmtree(p)
+                        else:
+                            os.remove(p)
+                        removed.append(p)
+                    except Exception:
+                        pass
+    except Exception:
+        pass
+    return {"ok": True, "removed": removed,
+            "vault_preserved": s.get("vault_dir")}
+
+
 def stop() -> dict:
     b = _binary()
     if not b:
