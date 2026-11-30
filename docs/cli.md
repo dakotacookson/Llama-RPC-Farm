@@ -14,8 +14,10 @@ Windows: `farmctl.bat`. From a source checkout you can also run
 
 ## Auth and target
 
-The app trusts loopback (the machine running the farm), so on the master
-no key is needed. From another host:
+Every request needs a key — the control plane is default-deny, so even on
+the master loopback is not trusted. Pass `--key` (or set `FARMCTL_KEY` /
+`FARM_API_KEY` / `FARM_ACCESS_KEY`; on a fresh install before any key exists
+the bootstrap window is open):
 
 ```bash
 ./farmctl --url http://10.0.0.10:8199 --key sk-farm-... status

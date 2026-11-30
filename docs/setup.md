@@ -104,7 +104,8 @@ any time from **Settings → Setup guide**.
 - The dialog appears whenever `/api/auth/me` reports `needs_setup: true`
   (no web logins and no access keys).
 - `POST /api/auth/bootstrap` is the same first-run path; once any login or
-  access key exists it is admin/console-only.
+  access key exists it requires an authenticated admin (unauthenticated
+  callers get `401`).
 - Later logins/keys are managed from the app (Access/User pages). There is
   no built-in `admin/admin` account to forget to change.
 

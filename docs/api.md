@@ -195,7 +195,14 @@ connect — the backend primes silently; clients ignore the first ~1.5s.
 
 Identity is the farm access key (`Authorization: Bearer` / `X-Api-Key`)
 or the web-login session cookie, resolved by `src/access.py`; a scoped
-key only sees/stops its granted models. Trusted loopback (the operator
-console) and in-process callers stay open. Secrets never cross the API:
+key only sees/stops its granted models.
+
+The control plane is **default-deny**: every `/api` and `/ws` route (and
+root routes such as `/img-proxy`) requires a credential, including from
+loopback. Unauthenticated requests get `401` (websockets close with 1008).
+Only a small allowlist is public (`/`, `/static/*`, the favicon,
+`/api/auth/{me,login,logout,bootstrap}`, `/api/version`, `/api/app-version`)
+plus the first-run window before any access key exists. `/docs`, `/redoc`,
+and `/openapi.json` are disabled. Secrets never cross the API:
 agent tokens appear only as `agent_token_set`, the HF token as
 `hf_token_set`, and model configs as `private: true/false`-filtered.
