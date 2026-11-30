@@ -19,7 +19,7 @@ from runtime_paths import load_runtime_env
 load_runtime_env()
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -38,7 +38,8 @@ ASSET_DIR = asset_dir()
 templates = Jinja2Templates(directory=os.path.join(ASSET_DIR, "ui", "templates"))
 templates.env.auto_reload = True  # pick up index.html edits without a restart
 
-app = FastAPI(title="Llama RPC Farm")
+app = FastAPI(title="Llama RPC Farm",
+              docs_url=None, redoc_url=None, openapi_url=None)
 
 from routes.auth import router as auth_router
 from routes.chat import router as chat_router
@@ -490,13 +491,34 @@ app.mount("/static", NoCacheStaticFiles(directory=os.path.join(ASSET_DIR, "ui", 
 # concurrent requests and background tasks never see each other's gate.
 import access
 
+async def _deny_unauthenticated(scope, receive, send):
+    """401 for HTTP, close(1008) for websockets."""
+    if scope.get("type") == "websocket":
+        await send({"type": "websocket.close", "code": 1008})
+        return
+    resp = JSONResponse(
+        {"detail": "authentication required"}, status_code=401,
+        headers={"WWW-Authenticate": "Bearer"})
+    await resp(scope, receive, send)
+
+
 class IpGateMiddleware:
     def __init__(self, asgi_app):
         self.app = asgi_app
 
     async def __call__(self, scope, receive, send):
-        access.restrict_if_foreign(scope)
+        authed = access.restrict_if_foreign(scope)
         try:
+            # Strict auth: every /api and /ws path needs a real credential
+            # (Bearer key or a session cookie that resolves to one), except a
+            # small pre-login allowlist and the bootstrap window before any
+            # key exists. This is the control-plane gate — visibility scoping
+            # (restrict_if_foreign) is layered on top of it, not a substitute.
+            if (scope.get("type") in ("http", "websocket")
+                    and access.path_needs_auth(scope.get("path", ""))
+                    and not authed and not access.first_run()):
+                await _deny_unauthenticated(scope, receive, send)
+                return
             await self.app(scope, receive, send)
         finally:
             # request-local hygiene: in production each request is a

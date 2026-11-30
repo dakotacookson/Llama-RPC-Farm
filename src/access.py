@@ -465,24 +465,56 @@ def admin_sees_everything():
     return bool(_key_admin.get()) and bool(_key_unrestricted.get())
 
 
-def restrict_scope_from_key(scope, token: str):
+# Paths reachable WITHOUT a credential. Default-deny: anything not listed
+# here (every /api and /ws route, plus root routes like /img-proxy) needs a
+# credential. The login/bootstrap UX and the static shell live here.
+_PUBLIC_PATHS = {"/", "/favicon.ico", "/index.html"}
+_PUBLIC_PREFIXES = ("/static/",)
+_PUBLIC_API_PATHS = {
+    "/api/auth/login", "/api/auth/me", "/api/auth/logout",
+    "/api/auth/bootstrap", "/api/version", "/api/app-version",
+}
+
+
+def path_needs_auth(path: str) -> bool:
+    """Default-deny: True unless the path is in the public allowlist."""
+    if not path:
+        return False
+    if path in _PUBLIC_PATHS or path in _PUBLIC_API_PATHS:
+        return False
+    if path.startswith(_PUBLIC_PREFIXES):
+        return False
+    return True
+
+
+def first_run() -> bool:
+    """No access keys configured yet — there is no credential to demand, so
+    the create-admin/bootstrap flow must be reachable. Once any key exists
+    (a login or bootstrap creates one) the strict gate takes over."""
+    return not access_keys()
+
+
+def restrict_scope_from_key(scope, token: str) -> bool:
     """THE identity seam: sets _view_allow/_restricted/_key_admin for
-    this request scope from the presented key. Rules:
+    this request scope from the presented key. Returns True when a real
+    credential (Bearer/X-Api-Key, or a session cookie that resolves to a
+    key) identified this request; False otherwise. Rules:
     - no keys configured ⇒ everything open (pre-Access farm state)
-    - loopback peers with no key: operator console stays open
+    - loopback peers with no key: console visibility stays open, but this
+      is NOT a credential (the strict gate still demands a login/key)
     - known key + models set ⇒ scoped context (restricted + allowlist);
       admin flag still opens control surfaces (contextvar)
     - known key, no models ⇒ unrestricted visibility
-    - unknown/missing key once keys exist ⇒ restricted, allow None
-      (identical to the old unknown-IP behavior)"""
+    - unknown/missing key once keys exist ⇒ restricted, allow None"""
     if scope.get("type") not in ("http", "websocket"):
-        return
+        return False
     keys = access_keys()
     # NOTE: do NOT clear the session-user contextvar here — the cookie
     # extraction (request_token_from_scope → _session_token) may have
     # just set it for THIS request; only identity-decision paths clear it
     _raw_key_record.set(None)
     peer = peer_ip_scope(scope)
+    t = (token or "").strip()
     if not keys:
         # Public/proxied deployments can force auth before keys exist.
         if _REQUIRE_AUTH and peer not in _TRUSTED_ANCHORS:
@@ -490,19 +522,20 @@ def restrict_scope_from_key(scope, token: str):
             set_view_allow(None)
             set_key_admin(False)
             set_key_name(None)
-            return
+            return False
         set_restricted(False)
         set_view_allow(None)
         set_key_admin(False)
         set_key_name(None)
-        return
-    t = (token or "").strip()
+        return False
     if not t and peer in _TRUSTED_ANCHORS:
+        # Console visibility stays open, but a keyless loopback request is
+        # not an authenticated identity under the strict gate.
         set_restricted(False)
         set_view_allow(None)
         set_key_admin(True)
         set_key_name("console")
-        return
+        return False
     # (no unconditional clears here — the cookie extraction set the
     # session-user for THIS request; the decision paths below own it)
     _raw_key_record.set(None)
@@ -511,7 +544,7 @@ def restrict_scope_from_key(scope, token: str):
         set_view_allow(None)
         set_key_admin(False)
         set_key_name(None)
-        return
+        return False
     rec = key_record(t)
     if rec is None:
         set_restricted(True)
@@ -520,7 +553,7 @@ def restrict_scope_from_key(scope, token: str):
         set_key_name(None)
         _raw_key_record.set(None)
         _set_session_user(None)
-        return
+        return False
     _raw_key_record.set(rec)
     set_key_name(rec["name"])
     set_key_admin(rec["admin"])
@@ -541,11 +574,13 @@ def restrict_scope_from_key(scope, token: str):
     else:
         set_restricted(False)
         set_view_allow(None)
+    return True
 
 
-def restrict_if_foreign(scope):
+def restrict_if_foreign(scope) -> bool:
     """LEGACY ENTRY POINT kept for app.py's middleware — extracts the
-    key from the scope and delegates to restrict_scope_from_key."""
+    key from the scope and delegates to restrict_scope_from_key. Returns
+    True when a real credential identified the request."""
     if scope.get("type") not in ("http", "websocket"):
-        return
-    restrict_scope_from_key(scope, request_token_from_scope(scope))
+        return False
+    return restrict_scope_from_key(scope, request_token_from_scope(scope))

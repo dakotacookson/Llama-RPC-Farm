@@ -252,16 +252,41 @@ def test_launch_private_model_hidden_for_scoped(client, scoped_dad):
 
 def test_unknown_key_restricted_no_allowlist_still_launchless(client,
                                                               settings_file):
-    """STRICT posture: once keys exist, an unknown key is restricted with
-    allow None — launch refuses everything with 404 (farm parity with
-    the gateway's anonymous-refusal; control stays forbidden)."""
+    """STRICT posture: once keys exist, an unknown/invalid credential is
+    rejected at the auth gate (401) before the launch handler runs — the
+    launch is never reached, so control stays forbidden."""
     _write_key(settings_file, "sk-other-key-000000000000000000000000000",
                "Other", ["whatever"])
     _seed_models()
     r = client.post("/api/launch", headers={
         "Authorization": "Bearer sk-not-a-real-key"}, json={
         "model_id": "ornith-9b", "servers": ["aibox1"]})
-    assert r.status_code == 404, r.text
+    assert r.status_code == 401, r.text
+
+
+def test_unauthenticated_control_plane_is_rejected(client, settings_file):
+    """F1: with keys configured, a credential-less /api request is 401."""
+    _write_key(settings_file, "sk-good-key-0000000000000000000000000",
+               "Good", ["whatever"])
+    assert client.get("/api/machines").status_code == 401
+    assert client.post("/api/machines", json={"name": "x"}).status_code == 401
+    # Root routes are default-denied too (img-proxy is not under /api).
+    assert client.get("/img-proxy?url=http://127.0.0.1:1/x").status_code == 401
+
+
+def test_valid_key_and_public_paths(client, settings_file):
+    """A valid key reaches control endpoints; the pre-login allowlist and
+    docs-disabled posture behave as intended."""
+    _write_key(settings_file, "sk-good-key-0000000000000000000000000",
+               "Good", ["whatever"])
+    ok = client.get("/api/auth/my-key", headers={
+        "Authorization": "Bearer sk-good-key-0000000000000000000000000"})
+    assert ok.status_code == 200, ok.text
+    # /api/auth/me is public so the UI can render the login screen.
+    assert client.get("/api/auth/me").status_code == 200
+    # F4: docs/openapi are closed (disabled => 404, or gated => 401).
+    assert client.get("/docs").status_code in (401, 404)
+    assert client.get("/openapi.json").status_code in (401, 404)
 
 
 def test_unrestricted_and_console_unchanged(client, settings_file,
