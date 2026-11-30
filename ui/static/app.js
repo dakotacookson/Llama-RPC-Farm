@@ -13974,6 +13974,31 @@ function _vizPalette() {
           "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
 }
 
+let _vizActivity = { ids: new Set(), colls: new Set(), at: 0 };
+let _vizActivityTimer = null;
+
+function _vizActivityActive() {
+  return (Date.now() - _vizActivity.at < 30000) &&
+    (_vizActivity.ids.size > 0 || _vizActivity.colls.size > 0);
+}
+function _isActive(id, coll) {
+  if (!_vizActivityActive()) return false;
+  return _vizActivity.colls.has(coll) || _vizActivity.ids.has(String(id));
+}
+async function startVizActivityPolling() {
+  if (_vizActivityTimer) clearInterval(_vizActivityTimer);
+  const tick = async () => {
+    try {
+      const r = await api("GET", "/api/addons/qdrant/activity");
+      _vizActivity.ids = new Set((r.ids || []).map(String));
+      _vizActivity.colls = new Set(r.collections || []);
+      if (_vizActivity.ids.size || _vizActivity.colls.size) _vizActivity.at = Date.now();
+    } catch (e) { /* ignore */ }
+  };
+  tick();
+  _vizActivityTimer = setInterval(tick, 1500);
+}
+
 function renderCloud3D(canvasId, points, opts) {
   opts = opts || {};
   const canvas = document.getElementById(canvasId);
@@ -13996,6 +14021,7 @@ function renderCloud3D(canvasId, points, opts) {
   const x0 = new Float32Array(N), y0 = new Float32Array(N), z0 = new Float32Array(N);
   const cx = new Float32Array(N), cy = new Float32Array(N), cz = new Float32Array(N);
   const col = new Array(N), lab = new Array(N);
+  const idA = new Array(N), collA = new Array(N);
   let clusterInfo = null;
   if (opts.cluster) {
     const K = Math.max(6, Math.min(12, Math.round(Math.sqrt(N) / 7)));
@@ -14029,6 +14055,8 @@ function renderCloud3D(canvasId, points, opts) {
       ? clusterInfo.colors[clusterInfo.assign[i] % clusterInfo.colors.length]
       : (p.color || th.accent);
     lab[i] = p.label || "";
+    idA[i] = String(p.id != null ? p.id : i);
+    collA[i] = p.coll || "";
   }
   const groups = new Map();
   for (let i = 0; i < N; i++) {
@@ -14130,15 +14158,32 @@ function renderCloud3D(canvasId, points, opts) {
       }
       ctx.stroke();
     }
+    const hot = _vizActivityActive();
     ctx.globalCompositeOperation = "lighter";
     for (const [color, ids] of groups) {
       ctx.fillStyle = color;
-      ctx.globalAlpha = 0.10 * ep;
+      ctx.globalAlpha = (hot ? 0.05 : 0.10) * ep;
       const gr = N > 4000 ? 2.0 : 2.8;
       for (const i of ids) { ctx.beginPath(); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); ctx.fill(); }
-      ctx.globalAlpha = 0.25 + 0.75 * ep;
+      ctx.globalAlpha = hot ? 0.20 : (0.25 + 0.75 * ep);
       const cr = N > 6000 ? 0.85 : 1.35;
       for (const i of ids) { ctx.beginPath(); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); ctx.fill(); }
+    }
+    if (hot) {
+      const ac = th.ribbon || th.accent;
+      ctx.fillStyle = ac;
+      ctx.globalAlpha = 0.16;
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
+        ctx.moveTo(sxA[i] + 7, syA[i]); ctx.arc(sxA[i], syA[i], 7, 0, 6.2832);
+      }
+      ctx.fill();
+      ctx.globalAlpha = 0.95;
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
+        ctx.moveTo(sxA[i] + 2.6, syA[i]); ctx.arc(sxA[i], syA[i], 2.6, 0, 6.2832);
+      }
+      ctx.fill();
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
@@ -14355,6 +14400,8 @@ function renderBrain(canvasId, points, opts) {
     by[i] = s[1] * ry * 0.82 + oy;
     col[i] = points[i].color || th.accent;
     lab[i] = points[i].label || "";
+    idA[i] = String(points[i].id != null ? points[i].id : i);
+    collA[i] = points[i].coll || "";
   }
   const groups = new Map();
   for (let i = 0; i < N; i++) {
@@ -14627,6 +14674,7 @@ function renderBrain3D(canvasId, points, opts) {
   const mesh = _brainMesh();
   const segs = mesh.segs, V = mesh.verts;
   const col = new Array(N), lab = new Array(N);
+  const idA = new Array(N), collA = new Array(N);
   const VL = Math.max(1, V.length);
   const vdir = new Array(VL);
   for (let k = 0; k < VL; k++) {
@@ -14786,20 +14834,37 @@ function renderBrain3D(canvasId, points, opts) {
     const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
 
     const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
+    const hot = _vizActivityActive();
     ctx.globalCompositeOperation = "lighter";
     for (const [color, ids] of groups) {
       ctx.fillStyle = color;
-      ctx.globalAlpha = 0.09 * ep * pulse;
+      ctx.globalAlpha = (hot ? 0.05 : 0.09) * ep * pulse;
       for (const i of ids) {
         const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
         const gr = 2.0 + 2.6 * (1 - dep);
         ctx.beginPath(); ctx.arc(sxP[i], syP[i], gr, 0, 6.2832); ctx.fill();
       }
-      ctx.globalAlpha = 0.35 + 0.65 * ep;
+      ctx.globalAlpha = hot ? 0.22 : (0.35 + 0.65 * ep);
       for (const i of ids) {
         const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
         ctx.beginPath(); ctx.arc(sxP[i], syP[i], 0.8 + 1.1 * (1 - dep), 0, 6.2832); ctx.fill();
       }
+    }
+    if (hot) {
+      const ac = th.ribbon || th.accent;
+      ctx.fillStyle = ac;
+      ctx.globalAlpha = 0.16;
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
+        ctx.moveTo(sxP[i] + 7, syP[i]); ctx.arc(sxP[i], syP[i], 7, 0, 6.2832);
+      }
+      ctx.fill();
+      ctx.globalAlpha = 0.95;
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) {
+        ctx.moveTo(sxP[i] + 2.6, syP[i]); ctx.arc(sxP[i], syP[i], 2.6, 0, 6.2832);
+      }
+      ctx.fill();
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
@@ -14882,7 +14947,7 @@ async function runMemoryViz() {
       dim = dim || r.dim || 0;
       method = r.method || method;
       const arr = r.points || [];
-      for (const p of arr) all.push({ x: p.x, y: p.y, z: p.z, label: p.label, color });
+      for (const p of arr) all.push({ x: p.x, y: p.y, z: p.z, label: p.label, color, id: p.id, coll: name });
       counts.push([name, arr.length]);
     }
     if (all.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
@@ -14898,6 +14963,7 @@ async function runMemoryViz() {
       entranceMs: 1500,
       cluster: $("#memory-viz-clusters")?.checked !== false,
     });
+    startVizActivityPolling();
   } catch (e) { if (meta) meta.textContent = e.message; }
 }
 

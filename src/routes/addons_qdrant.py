@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 import access
-from farm_addons import qdrant, rag, graph, viz
+from farm_addons import qdrant, rag, graph, viz, activity
 
 router = APIRouter()
 
@@ -74,6 +74,20 @@ def _collection_from_path(path: str):
     return None
 
 
+def _extract_ids(data, out=None):
+    if out is None:
+        out = []
+    if isinstance(data, dict):
+        if "id" in data and ("vector" in data or "payload" in data or "score" in data):
+            out.append(data["id"])
+        for v in data.values():
+            _extract_ids(v, out)
+    elif isinstance(data, list):
+        for v in data:
+            _extract_ids(v, out)
+    return out
+
+
 def _check(allow, name):
     if allow is None:
         return
@@ -100,6 +114,13 @@ async def status(request: Request):
     else:
         st["dashboard"] = None
     return st
+
+
+@router.get("/api/addons/qdrant/activity")
+async def qdrant_activity(request: Request):
+    """Recently touched Qdrant collections/point ids (for live highlighting)."""
+    allow = _allow(request)
+    return activity.recent(allow=allow)
 
 
 @router.post("/api/addons/qdrant/install")
@@ -338,6 +359,11 @@ async def proxy(p: ProxyIn, request: Request):
                 403, "this key may only use collection-scoped Qdrant calls")
         _check(allow, name)
     st, data = qdrant.request(p.method, path, p.body)
+    try:
+        activity.record(_collection_from_path(path) or "",
+                        _extract_ids(data), p.method)
+    except Exception:
+        pass
     if not st:
         return JSONResponse(status_code=502, content=data)
     if isinstance(data, dict):
