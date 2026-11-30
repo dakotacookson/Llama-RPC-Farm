@@ -1998,10 +1998,12 @@ technical | bugs, errors, login problems</textarea></label>
               <div class="hint" id="memory-viz-meta" style="margin-top:6px">Select one or more collection layers, then Visualize.</div>
             </div>
             <aside id="memory-viz-sidebar" style="width:280px; flex:0 0 280px; border-left:1px solid var(--border-soft); padding-left:12px; max-height:72vh; overflow:auto">
-              <div class="chip-group" id="chips-viz-mode" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
-                <span class="addons-filter-label" style="align-self:center">View</span>
-                <button type="button" class="hw-chip active" data-viz-mode="points"><i class="fa-solid fa-circle-nodes"></i> Points</button>
-                <button type="button" class="hw-chip" data-viz-mode="brain"><i class="fa-solid fa-brain"></i> Brain</button>
+              <div style="margin-bottom:10px">
+                <div class="addons-filter-label" style="margin-bottom:6px">View</div>
+                <div class="viz-mode-seg" id="chips-viz-mode">
+                  <button type="button" class="hw-chip active" data-viz-mode="points"><i class="fa-solid fa-share-nodes"></i> Points</button>
+                  <button type="button" class="hw-chip" data-viz-mode="brain"><i class="fa-solid fa-brain"></i> Brain</button>
+                </div>
               </div>
               <div style="display:flex; align-items:center; gap:8px; margin-bottom:8px">
                 <b>Layers</b>

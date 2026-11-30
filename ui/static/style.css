@@ -6719,3 +6719,9 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .addons-filter-chips .filter-seg .hw-chip.active { background:var(--accent-dim); color:var(--text); border:0; box-shadow:none; }
 .addons-filter-toggle { margin-left:0 !important; }
 @media (max-width:640px) { .addons-filter-label { width:100%; flex-basis:100%; } }
+
+/* Memory Visualize view toggle */
+.viz-mode-seg { display:flex; gap:4px; padding:3px; background:var(--surface); border:1px solid var(--border-soft); border-radius:10px; }
+.viz-mode-seg .hw-chip { flex:1; justify-content:center; border:0; background:transparent; box-shadow:none; border-radius:8px; padding:6px 10px; }
+.viz-mode-seg .hw-chip:hover { background:var(--hover); }
+.viz-mode-seg .hw-chip.active { background:var(--accent-dim); color:var(--text); box-shadow:none; border:0; }
