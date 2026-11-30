@@ -13846,7 +13846,7 @@ function drawMemoryGraph(canvasId, rawNodes, rawEdges, opts) {
       ctx.fillStyle = "rgba(10,15,24,0.94)";
       ctx.strokeStyle = "rgba(120,150,200,0.35)";
       ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
-      ctx.fillStyle = "#dbe7f7"; ctx.textAlign = "left";
+      ctx.fillStyle = th.text; ctx.textAlign = "left";
       ctx.fillText(txt, bx + 9, by + 16);
     }
     canvas._memRaf = requestAnimationFrame(render);
@@ -13926,8 +13926,9 @@ async function loadVizCollections() {
       list.innerHTML = '<span class="hint">No collections (or none granted to this key).</span>';
       return;
     }
+    const palette = _vizPalette();
     list.innerHTML = names.map((n, i) => {
-      const color = MEM_VIZ_PALETTE[i % MEM_VIZ_PALETTE.length];
+      const color = palette[i % palette.length];
       return `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
         <input type="checkbox" data-viz-coll="${escHtml(n)}" checked>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
@@ -13935,6 +13936,42 @@ async function loadVizCollections() {
       </label>`;
     }).join("");
   } catch (e) { if (list) list.textContent = e.message; }
+}
+
+function _rgba(color, a) {
+  color = String(color || "").trim();
+  if (color[0] === "#") {
+    let h = color.slice(1);
+    if (h.length === 3) h = h.split("").map(c => c + c).join("");
+    const n = parseInt(h, 16);
+    if (h.length === 6 && !isNaN(n)) {
+      return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+    }
+  }
+  const m = color.match(/rgba?\(([^)]+)\)/i);
+  if (m) {
+    const p = m[1].split(",").map(x => x.trim());
+    if (p.length >= 3) return `rgba(${p[0]},${p[1]},${p[2]},${a})`;
+  }
+  return `rgba(128,128,128,${a})`;
+}
+
+function _themeVars() {
+  const cs = getComputedStyle(document.documentElement);
+  const v = (n, fb) => (cs.getPropertyValue(n) || "").trim() || fb;
+  return {
+    bg: v("--bg", "#0b0f17"), surface: v("--surface", "#101217"),
+    raised: v("--raised", "#161a21"), text: v("--text", "#e6edf7"),
+    text2: v("--text-2", "#aab3c2"), muted: v("--muted", "#717b8b"),
+    accent: v("--accent", "#82aaff"), ribbon: v("--ribbon", "#ad82ff"),
+    border: v("--border-soft", "#303b59"),
+  };
+}
+
+function _vizPalette() {
+  const t = _themeVars();
+  return [t.accent, t.ribbon, "#f472b6", "#34d399", "#fbbf24", "#fb7185",
+          "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
 }
 
 function renderCloud3D(canvasId, points, opts) {
@@ -13950,6 +13987,10 @@ function renderCloud3D(canvasId, points, opts) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const N = points.length;
   if (!N) return;
+  const th = _themeVars();
+  const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
+  mo.observe(document.documentElement,
+    { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
 
   const tx = new Float32Array(N), ty = new Float32Array(N), tz = new Float32Array(N);
   const x0 = new Float32Array(N), y0 = new Float32Array(N), z0 = new Float32Array(N);
@@ -13962,7 +14003,7 @@ function renderCloud3D(canvasId, points, opts) {
     const s = Math.sqrt(1 - u * u);
     x0[i] = r * s * Math.cos(th); y0[i] = r * s * Math.sin(th); z0[i] = r * u;
     cx[i] = x0[i]; cy[i] = y0[i]; cz[i] = z0[i];
-    col[i] = p.color || "#38bdf8";
+    col[i] = p.color || th.accent;
     lab[i] = p.label || "";
   }
   const groups = new Map();
@@ -14007,7 +14048,7 @@ function renderCloud3D(canvasId, points, opts) {
   const entrance = opts.entranceMs || 1400;
 
   function frame(ts) {
-    if (!canvas.offsetParent) { raf = 0; return; }
+    if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
     const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
     if (auto) view.yaw += dt * 0.00013;
     const elapsed = ts - t0;
@@ -14035,12 +14076,12 @@ function renderCloud3D(canvasId, points, opts) {
 
     ctx.clearRect(0, 0, w, h);
     const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
-    bg.addColorStop(0, "#0d1420"); bg.addColorStop(1, "#06090f");
+    bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
 
     const ep = Math.max(0, Math.min(1, (elapsed - 250) / 1200));
     if (edges.length && ep > 0) {
-      ctx.strokeStyle = "rgba(120,160,220," + (0.10 * ep).toFixed(3) + ")";
+      ctx.strokeStyle = _rgba(th.text2, 0.10 * ep);
       ctx.lineWidth = 0.6;
       ctx.beginPath();
       for (let e = 0; e < edges.length; e++) {
@@ -14069,7 +14110,7 @@ function renderCloud3D(canvasId, points, opts) {
 
     if (view.hover != null && view.hover < N) {
       const i = view.hover;
-      ctx.strokeStyle = "#fff"; ctx.lineWidth = 1.2;
+      ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
       ctx.beginPath(); ctx.arc(sxA[i], syA[i], 5.5, 0, 6.2832); ctx.stroke();
       const txt = String(lab[i] || "").slice(0, 70);
       ctx.font = "12px system-ui, sans-serif";
@@ -14077,10 +14118,10 @@ function renderCloud3D(canvasId, points, opts) {
       let bx = sxA[i] + 10, by = syA[i] + 10;
       if (bx + tw > w) bx = w - tw - 8;
       if (by > h - 30) by = h - 34;
-      ctx.fillStyle = "rgba(10,15,24,0.94)";
-      ctx.strokeStyle = "rgba(120,160,220,0.4)";
+      ctx.fillStyle = _rgba(th.surface, 0.96);
+      ctx.strokeStyle = _rgba(th.accent, 0.5);
       ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
-      ctx.fillStyle = "#dbe7f7"; ctx.textAlign = "left";
+      ctx.fillStyle = th.text; ctx.textAlign = "left";
       ctx.fillText(txt, bx + 9, by + 16);
     }
     raf = requestAnimationFrame(frame);
@@ -14108,7 +14149,7 @@ function renderCloud3D(canvasId, points, opts) {
   };
   canvas.onwheel = (e) => {
     e.preventDefault();
-    view.zoom = Math.max(0.3, Math.min(9, view.zoom * Math.exp(-e.deltaY * 0.0012)));
+    view.zoom = Math.max(0.12, Math.min(90, view.zoom * Math.exp(-e.deltaY * 0.0012)));
   };
   canvas.ondblclick = () => { auto = !auto; };
   canvas.style.cursor = "grab";
@@ -14125,13 +14166,14 @@ async function runMemoryViz() {
   const maxTotal = Number($("#memory-viz-max")?.value || 0) || 0;
   const perColl = maxTotal > 0 ? Math.max(10, Math.floor(maxTotal / chosen.length)) : 0;
   if (meta) meta.textContent = "projecting…";
+  const palette = _vizPalette();
   const all = [];
   let dim = 0, method = "";
   const counts = [];
   try {
     for (let ci = 0; ci < chosen.length; ci++) {
       const name = chosen[ci];
-      const color = MEM_VIZ_PALETTE[ci % MEM_VIZ_PALETTE.length];
+      const color = palette[ci % palette.length];
       const q = perColl > 0 ? `?max=${perColl}` : "";
       const r = await api("GET", `/api/addons/qdrant/collections/${encodeURIComponent(name)}/points3d${q}`);
       dim = dim || r.dim || 0;
@@ -14144,7 +14186,7 @@ async function runMemoryViz() {
     if (meta) meta.textContent = `${all.length} points · ${chosen.length} layer(s) · ${dim || "?"}-d · ${method}`;
     if (st) st.textContent = chosen.length + " layers";
     if (legend) legend.innerHTML = counts.map(([n, c], i) => {
-      const color = MEM_VIZ_PALETTE[i % MEM_VIZ_PALETTE.length];
+      const color = palette[i % palette.length];
       return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
     }).join("");
     renderCloud3D("memory-viz-canvas", all, { entranceMs: 1500 });
