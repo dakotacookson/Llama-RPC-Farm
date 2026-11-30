@@ -16,7 +16,9 @@ def addons_dir(monkeypatch, tmp_path):
     return tmp_path
 
 
-def test_package_options_mapping():
+def test_package_options_mapping(monkeypatch):
+    # deterministic: pretend uvx is available (CI may only have pipx)
+    monkeypatch.setattr(runtimes, "which", lambda c: f"/usr/bin/{c}")
     opts = runtimes.package_options([
         {"registryType": "npm", "identifier": "@scope/pkg", "version": "1.2.3"},
         {"registryType": "pypi", "identifier": "somepkg", "version": "0.4.0"},
@@ -28,7 +30,8 @@ def test_package_options_mapping():
     assert by_rt["docker"]["args"] == ["run", "-i", "--rm", "ghcr.io/x/y:2"]
 
 
-def test_package_options_hints_args_and_unsupported():
+def test_package_options_hints_args_and_unsupported(monkeypatch):
+    monkeypatch.setattr(runtimes, "which", lambda c: f"/usr/bin/{c}")
     opts = runtimes.package_options([
         {"registryType": "pypi", "identifier": "p", "version": "1",
          "runtimeHint": "uvx"},
