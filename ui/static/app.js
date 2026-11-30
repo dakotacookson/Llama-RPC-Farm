@@ -14589,10 +14589,19 @@ function renderBrain3D(canvasId, points, opts) {
       }
     }
     const v = V[best] || { x: 0, y: 0, z: 0 };
-    const j = 0.028;
-    P[i * 3] = v.x + (Math.random() - 0.5) * j;
-    P[i * 3 + 1] = v.y + (Math.random() - 0.5) * j;
-    P[i * 3 + 2] = v.z + (Math.random() - 0.5) * j;
+    const vm = Math.hypot(v.x, v.y, v.z) || 1;
+    const nx = v.x / vm, ny = v.y / vm, nz = v.z / vm;
+    let ux = 0, uy = 1, uz = 0;
+    if (Math.abs(ny) > 0.9) { ux = 1; uy = 0; }
+    let t1x = uy * nz - uz * ny, t1y = uz * nx - ux * nz, t1z = ux * ny - uy * nx;
+    const tm = Math.hypot(t1x, t1y, t1z) || 1; t1x /= tm; t1y /= tm; t1z /= tm;
+    const t2x = ny * t1z - nz * t1y, t2y = nz * t1x - nx * t1z, t2z = nx * t1y - ny * t1x;
+    const ang = Math.random() * Math.PI * 2;
+    const rad = 0.22 * Math.sqrt(Math.random());
+    const ox = Math.cos(ang) * rad, oy = Math.sin(ang) * rad;
+    P[i * 3] = v.x + t1x * ox + t2x * oy + nx * 0.004;
+    P[i * 3 + 1] = v.y + t1y * ox + t2y * oy + ny * 0.004;
+    P[i * 3 + 2] = v.z + t1z * ox + t2z * oy + nz * 0.004;
     col[i] = points[i].color || th.accent;
     lab[i] = points[i].label || "";
   }
