@@ -28,8 +28,15 @@ async def rag_providers(request: Request):
 
 @router.get("/api/addons/graph/providers")
 async def graph_providers(request: Request):
-    """Available graph providers (none installed yet)."""
-    return graph.providers()
+    """Graph providers, annotated with whether THIS identity may use them."""
+    data = graph.providers()
+    for p in data.get("providers", []):
+        try:
+            allow = access.request_memory_allow(request, p.get("id"))
+            p["allowed"] = (allow is None) or bool(allow)
+        except Exception:
+            p["allowed"] = False
+    return data
 
 
 @router.get("/api/addons/qdrant/graph")

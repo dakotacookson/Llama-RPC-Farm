@@ -13898,7 +13898,7 @@ async function loadMemoryGraph() {
   if (host) host.textContent = "loading…";
   try {
     const r = await api("GET", "/api/addons/graph/providers");
-    const ps = r.providers || [];
+    const ps = (r.providers || []).filter(p => p.allowed !== false);
     if (st) st.textContent = ps.length + (ps.length === 1 ? " provider" : " providers");
     if (!host) return;
     if (!ps.length) {
@@ -13990,7 +13990,7 @@ async function loadVizCollections() {
     try {
       const g = await api("GET", "/api/addons/graph/providers");
       const o = (g.providers || []).find(p => p.id === "obsidian");
-      obs = !!(o && o.running);
+      obs = !!(o && o.running && o.allowed !== false);
     } catch (_) {}
     const palette = _vizPalette();
     let html = "";
@@ -15083,7 +15083,7 @@ async function runMemoryViz() {
         }
         counts.push(["Obsidian vault", arr.length]);
       } catch (e) {
-        counts.push(["Obsidian (denied/offline)", 0]);
+        counts.push(["Obsidian: " + (e.message || "unavailable"), 0]);
       }
     }
     if (all.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
