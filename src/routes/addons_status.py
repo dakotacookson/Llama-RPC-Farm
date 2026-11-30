@@ -122,6 +122,30 @@ http_headers = { Authorization = "Bearer <KEY>" }""")
     }
   }
 }""")
+    cline = fill("""{
+  "mcpServers": {
+    "farm-addons": {
+      "url": "<URL>",
+      "headers": { "Authorization": "Bearer <KEY>" }
+    }
+  }
+}""")
+    roo = fill("""{
+  "mcpServers": {
+    "farm-addons": {
+      "url": "<URL>",
+      "headers": { "Authorization": "Bearer <KEY>" }
+    }
+  }
+}""")
+    windsurf = fill("""{
+  "mcpServers": {
+    "farm-addons": {
+      "serverUrl": "<URL>",
+      "headers": { "Authorization": "Bearer <KEY>" }
+    }
+  }
+}""")
     return [
         {"name": "OpenCode (V2)", "language": "jsonc", "snippet": opencode},
         {"name": "Cursor", "language": "json", "snippet": cursor},
@@ -130,6 +154,9 @@ http_headers = { Authorization = "Bearer <KEY>" }""")
         {"name": "Hermes Agent (~/.hermes/config.yaml)", "language": "yaml", "snippet": hermes},
         {"name": "OpenClaw (openclaw.json)", "language": "json5", "snippet": openclaw},
         {"name": "Gemini CLI (~/.gemini/settings.json)", "language": "json", "snippet": gemini},
+        {"name": "Cline (cline_mcp_settings.json)", "language": "json", "snippet": cline},
+        {"name": "Roo Code (MCP settings)", "language": "json", "snippet": roo},
+        {"name": "Windsurf (~/.codeium/windsurf/mcp_config.json)", "language": "json", "snippet": windsurf},
     ]
 
 
