@@ -16243,7 +16243,7 @@ api("GET", "/api/auth/me").then(_applyAdminTabs).catch(() => {});
 const _asst = { cfg: null, history: [], image: null, audio: null, docs: [],
   busy: false, loaded: false, streaming: false, decMode: false,
   rec: null, recChunks: [], recStream: null, recording: false, ensured: false,
-  pinnedDocs: [] };
+  settingsReady: false, pinnedDocs: [] };
 
 function assistantMd(src) {
   try {
@@ -16933,6 +16933,10 @@ function _asstApplySettings(s) {
 }
 
 function _asstDoSaveSettings(keepalive) {
+  // Never write before the saved settings have been fetched/applied: a
+  // pagehide flush on an unopened Assistant tab would overwrite the user's
+  // model choices with empty selects.
+  if (!_asst.settingsReady) return Promise.resolve();
   try {
     return fetch("/api/assistant/settings", {
       method: "POST", keepalive: !!keepalive, credentials: "include",
@@ -16957,6 +16961,7 @@ async function _asstLoadSettings() {
   try {
     const r = await api("GET", "/api/assistant/settings");
     _asstApplySettings(r.settings || {});
+    _asst.settingsReady = true;
   } catch (_) {}
 }
 
