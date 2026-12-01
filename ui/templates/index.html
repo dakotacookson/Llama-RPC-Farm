@@ -27,11 +27,13 @@
       <div class="nav-sec">
         <button data-tab="dashboard" class="active" title="Dashboard"><i class="fa-solid fa-gauge-high"></i><span>Dashboard</span></button>
       </div>
+      {% if assistant_enabled %}
       <div class="nav-sec nav-sec-tab">
         <button type="button" data-tab="assistant" class="nav-collapse-btn" title="Assistant — chat, vision, audio, memory, decisions">
           <span class="nav-label"><i class="fa-solid fa-wand-magic-sparkles nav-sec-icon"></i> Assistant</span>
         </button>
       </div>
+      {% endif %}
       <div class="nav-sec collapsible" data-nav-open="1">
         <button type="button" class="nav-collapse-btn" aria-expanded="true">
           <span class="nav-label"><i class="fa-solid fa-user nav-sec-icon"></i> User</span>
@@ -2104,6 +2106,7 @@ technical | bugs, errors, login problems</textarea></label>
       </div>
     </section>
 
+    {% if assistant_enabled %}
     <section id="tab-assistant" class="tab">
       <div class="asst-header">
         <div class="addon-hero-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
@@ -2198,6 +2201,7 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
       </div>
     </section>
+    {% endif %}
 
     <section id="tab-terminal" class="tab">
       <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
