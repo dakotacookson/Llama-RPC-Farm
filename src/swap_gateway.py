@@ -74,6 +74,59 @@ app.add_middleware(CORSMiddleware,
 # disconnects cancel the upstream pull, and the gateway is LAN/VPN-only.
 client = httpx.AsyncClient(base_url=UPSTREAM, timeout=httpx.Timeout(None, connect=30.0, read=None, write=600.0))
 
+# Cold model loads pull multi-GB weights off the network at once; several
+# starting together starve the NAS link (and small NIC RX rings) and stall
+# the whole farm. Admit ONE cold start at a time; warm models never wait.
+_cold_load_lock = asyncio.Lock()
+_warm_cache: dict[str, float] = {}
+_WARM_TTL = 1.0
+
+
+async def _running_models() -> set[str] | None:
+    """Models llama-swap reports as ready, or None when the probe fails."""
+    try:
+        r = await client.get("/running", timeout=2)
+        if r.status_code != 200:
+            return None
+        data = r.json()
+        return {str(m.get("model")) for m in (data.get("running") or [])
+                if m.get("model") and m.get("state") == "ready"}
+    except Exception:
+        return None
+
+
+async def _is_warm(key: str) -> bool:
+    if not key:
+        return True
+    now = time.monotonic()
+    ts = _warm_cache.get(key)
+    if ts is not None and now - ts < _WARM_TTL:
+        return True
+    ready = await _running_models()
+    if ready is None:
+        return True  # blind probe: don't serialize on uncertainty
+    for m in ready:
+        _warm_cache[m] = now
+    return key in ready
+
+
+async def _cold_send(upstream_req, key: str):
+    """Send upstream, serializing COLD starts only.
+
+    The lock is held until llama-swap answers (model loaded), then released
+    before the body streams — weight loads serialize, inference does not.
+    A 5xx is not cached as warm: the caller may retry a still-starting model.
+    """
+    if not key or await _is_warm(key):
+        return await client.send(upstream_req, stream=True)
+    async with _cold_load_lock:
+        if await _is_warm(key):
+            return await client.send(upstream_req, stream=True)
+        resp = await client.send(upstream_req, stream=True)
+        if resp.status_code < 500:
+            _warm_cache[key] = time.monotonic()
+        return resp
+
 
 def _ip_or_net(value):
     try:
@@ -500,8 +553,10 @@ async def proxy(request: Request, path: str):
         upstream_req = client.build_request(
             request.method, f"/{path}", content=_body or None,
             headers=headers, params=request.query_params)
+        _cold_key = ((_lb_choice["key"] if _lb_choice else mid)
+                     if _scope else "")
         try:
-            upstream_resp = await client.send(upstream_req, stream=True)
+            upstream_resp = await _cold_send(upstream_req, _cold_key)
         except Exception:
             load_balance.release(_lb_choice)
             raise
@@ -521,6 +576,8 @@ async def proxy(request: Request, path: str):
                 if _transient and _attempt < 3:
                     await upstream_resp.aclose()
                     load_balance.release(_lb_choice)
+                    if _cold_key:
+                        _warm_cache.pop(_cold_key, None)
                     await asyncio.sleep(0.75 * (_attempt + 1))
                     _attempt += 1
                     continue
