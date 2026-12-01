@@ -88,12 +88,15 @@ public id evicts all replicas.
 ## Tuning
 
 | `GET /api/tune/estimate`, `GET /api/models/{id}/tune/estimate` | Pure-math VRAM fit estimate |
-| `GET /api/models/{id}/tune/defaults` | Safe defaults (estimate-based) |
+| `POST /api/models/{id}/tune/defaults` | Safe defaults (estimate-based, no loads) |
 | `POST /api/models/{id}/tune/start` | Start live benchmark search (background thread) |
 | `GET /api/models/{id}/tune/status` | Progress + trials |
 | `POST /api/models/{id}/tune/cancel` | Cancel |
 | `GET /api/models/{id}/tune/drift` | Historical best-vs-now comparison |
 | `POST /api/models/{id}/tune/seed` | Seed a config as tune baseline |
+
+The tuner ranks by a balanced TPS×PP score using cache-free short and long
+prefill probes; see [tuner-internals.md](tuner-internals.md).
 
 ## Launch (single model)
 
@@ -246,6 +249,10 @@ the caller's auth.
 | `GET /api/addons/terminal/artifacts/download?path=` | Download an artifact |
 | `DELETE /api/addons/terminal/artifacts?path=` | Delete an artifact |
 | `GET /api/addons/terminal/client-config` | Sandbox client setup text |
+| `GET /api/addons/compatibility` | Addon support matrix for host OS/arch (Docker and ARM gates) |
+
+Agent PTY (`/ws/terminal`) is POSIX-only; Windows is explicitly unsupported
+and should use the Docker-backed Open Terminal addon.
 
 ## Assistant
 
@@ -257,8 +264,12 @@ the caller's auth.
 | `GET/POST/DELETE /api/assistant/chats/{id}` | Open / save / delete one chat |
 | `POST /api/assistant/chats/{id}/clear` | Clear one chat's messages |
 | `GET/POST /api/assistant/settings` | Per-user models, skills, MCP servers, terminal preference |
-| `POST /api/assistant/chat` | SSE chat; emits `memory`, `tool_call`, `tool_result` events |
+| `POST /api/assistant/chat` | SSE chat; emits `memory`, `tool_call`, `tool_result`, content/reasoning deltas |
+| `POST /api/assistant/warm` | Wait for selected models to be ready before a turn |
+| `POST /api/assistant/docs/context` | Reconstruct pinned docs once for hidden chat-history context |
 | `POST /api/assistant/ingest` | Extract + embed documents |
+| `POST /api/assistant/decide`, `/decision` | Chat-integrated decision / Laya proxy |
+| `POST /api/assistant/memory/ensure` | Create/return this user's assistant memory collection |
 | `POST /api/assistant/memory/{create,clear,delete,document}` | Manage/reconstruct a granted collection |
 | `GET /api/endpoints` | Per-user dynamic endpoint directory + all-in-one client config |
 | `GET /api/addons/qdrant/client-config`, `/api/addons/terminal/client-config`, `/api/addons/graph/{provider}/client-config` | Per-system copy/download client setup |

@@ -15,6 +15,13 @@ Commands:
     unload ID              unload one model (free its VRAM/RAM)
     doctor                 setup/readiness checklist; nonzero on issues
     snapshot               write a redacted JSON snapshot for support
+    tune ID                estimate/defaults/start/status/cancel/seed/drift
+    assistant              config/chats/history/settings/warm/memory
+    ask TEXT --model ID    stream one Assistant reply
+    terminal               Open Terminal status/install/exec/artifacts
+    addons                 Addons status/compatibility/MCP lifecycle
+    machine ACTION         list/delete/detect machines
+    groups ACTION          list/delete machine groups
 
 `start` and `launch` are deliberately separate: llama-swap loads models on
 demand, so starting the daemon does not load every configured model. Use
@@ -133,6 +140,48 @@ class Client:
 
     def post(self, path, body=None, **kw):
         return self.request("POST", path, {} if body is None else body, **kw)
+
+    def delete(self, path, **kw):
+        return self.request("DELETE", path, **kw)
+
+    def request_raw(self, method, path, body=None, timeout=None):
+        """Raw bytes response (artifact downloads / logs)."""
+        url = self.base + path
+        data = None
+        headers = {"Accept": "*/*", "User-Agent": "farmctl/1"}
+        if self.key:
+            headers["Authorization"] = f"Bearer {self.key}"
+        if body is not None:
+            data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, method=method,
+                                     headers=headers)
+        try:
+            with _opener().open(req, timeout=timeout or self.timeout) as resp:
+                return resp.read()
+        except urllib.error.HTTPError as exc:
+            raise FarmHTTPError(exc.code, exc.read(4096), url) from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise FarmError(f"cannot reach {self.base}: {exc}") from exc
+
+    def stream(self, method, path, body=None, timeout=None):
+        """Open a streaming response; caller closes it."""
+        url = self.base + path
+        data = None
+        headers = {"Accept": "text/event-stream", "User-Agent": "farmctl/1"}
+        if self.key:
+            headers["Authorization"] = f"Bearer {self.key}"
+        if body is not None:
+            data = json.dumps(body, separators=(",", ":")).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=data, method=method,
+                                     headers=headers)
+        try:
+            return _opener().open(req, timeout=timeout or self.timeout)
+        except urllib.error.HTTPError as exc:
+            raise FarmHTTPError(exc.code, exc.read(4096), url) from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise FarmError(f"cannot reach {self.base}: {exc}") from exc
 
 
 # --------------------------------------------------------------------------
@@ -574,6 +623,267 @@ def cmd_snapshot(args, client):
     return 0
 
 
+
+# --------------------------------------------------------------------------
+# recent feature commands
+# --------------------------------------------------------------------------
+
+def _quote(value):
+    return urllib.parse.quote(str(value), safe="")
+
+
+def _emit(args, data):
+    if args.json:
+        _print_json(data)
+    elif isinstance(data, (dict, list)):
+        _print_json(data)
+    else:
+        print(data)
+
+
+def _tune_path(model, action=""):
+    base = "/api/models/" + _quote(model) + "/tune"
+    return base + (("/" + action) if action else "")
+
+
+def _tune_status(args, client, model):
+    data = client.get(_tune_path(model, "status"), timeout=args.timeout)
+    if args.json:
+        _print_json(data)
+    else:
+        state = data.get("state", "?") if isinstance(data, dict) else "?"
+        print(f"tune {model}: {state}")
+        if isinstance(data, dict):
+            if data.get("winner"):
+                print(f"  winner: {data['winner']}")
+            if data.get("detail"):
+                print(f"  {data['detail']}")
+    return data
+
+
+def cmd_tune(args, client):
+    model = args.model
+    if args.estimate:
+        data = client.get(_tune_path(model, "estimate"), timeout=args.timeout)
+        _emit(args, data); return 0
+    if args.defaults:
+        data = client.post(_tune_path(model, "defaults"), {}, timeout=args.timeout)
+        _emit(args, data); return 0
+    if args.start:
+        body = {"try_mtp_off": not args.keep_mtp, "port": args.port}
+        if args.target_tps is not None:
+            body["target_tps"] = args.target_tps
+        data = client.post(_tune_path(model, "start"), body, timeout=args.timeout)
+        if args.wait:
+            print(f"tune {model}: started", file=sys.stderr)
+            deadline = time.time() + args.timeout
+            while time.time() < deadline:
+                st = _tune_status(args, client, model)
+                if not isinstance(st, dict) or st.get("state") not in (
+                        "queued", "running", "starting"):
+                    return 0 if st.get("ok") else 1
+                time.sleep(max(1.0, args.poll))
+            print("tune wait timed out", file=sys.stderr); return 1
+        _emit(args, data); return 0
+    if args.cancel:
+        data = client.post(_tune_path(model, "cancel"), {}, timeout=args.timeout)
+        _emit(args, data); return 0 if data.get("cancelled") else 1
+    if args.seed:
+        data = client.post(_tune_path(model, "seed"), {}, timeout=args.timeout)
+        _emit(args, data); return 0
+    if args.drift:
+        data = client.get(_tune_path(model, "drift"), timeout=args.timeout)
+        _emit(args, data); return 0
+    st = _tune_status(args, client, model)
+    return 0 if isinstance(st, dict) and st.get("state") != "failed" else 1
+
+
+def _assistant_get(args, client):
+    if args.config:
+        return client.get("/api/assistant/config", timeout=args.timeout)
+    if args.chats:
+        return client.get("/api/assistant/chats", timeout=args.timeout)
+    if args.show_chat:
+        return client.get("/api/assistant/chats/" + _quote(args.show_chat),
+                          timeout=args.timeout)
+    if args.history:
+        return client.get("/api/assistant/history", timeout=args.timeout)
+    if args.settings:
+        return client.get("/api/assistant/settings", timeout=args.timeout)
+    return client.get("/api/assistant/config", timeout=args.timeout)
+
+
+def cmd_assistant(args, client):
+    if args.new_chat is not None:
+        data = client.post("/api/assistant/chats",
+                           {"title": args.new_chat}, timeout=args.timeout)
+    elif args.clear_history:
+        data = client.delete("/api/assistant/history", timeout=args.timeout)
+    elif args.warm:
+        data = client.post("/api/assistant/warm", {"models": args.warm},
+                           timeout=args.timeout)
+    elif args.memory:
+        action = args.memory
+        name = args.name or ""
+        if action == "ensure":
+            data = client.post("/api/assistant/memory/ensure", {},
+                               timeout=args.timeout)
+        elif action == "create":
+            data = client.post("/api/assistant/memory/create",
+                               {"name": name, "model": args.model},
+                               timeout=args.timeout)
+        elif action == "clear":
+            data = client.post("/api/assistant/memory/clear",
+                               {"name": name}, timeout=args.timeout)
+        elif action == "delete":
+            data = client.post("/api/assistant/memory/delete",
+                               {"name": name}, timeout=args.timeout)
+        else:
+            raise FarmError(f"unknown memory action '{action}'")
+    else:
+        data = _assistant_get(args, client)
+    _emit(args, data)
+    return 0
+
+
+def cmd_ask(args, client):
+    """Stream one Assistant reply and print deltas."""
+    body = {"model": args.model, "capability": "chat",
+            "messages": [{"role": "user", "content": args.message}],
+            "collection": args.collection,
+            "embedding_model": args.embedding_model}
+    resp = client.stream("POST", "/api/assistant/chat", body,
+                         timeout=args.timeout)
+    try:
+        for raw in resp:
+            line = raw.decode("utf-8", "replace").strip()
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if not payload or payload == "[DONE]":
+                continue
+            try:
+                ev = json.loads(payload)
+            except ValueError:
+                continue
+            if ev.get("error"):
+                print(f"\nfarmctl: {ev['error']}", file=sys.stderr)
+                return 1
+            d = ((ev.get("choices") or [{}])[0].get("delta") or {})
+            if d.get("reasoning_content"):
+                print(d["reasoning_content"], end="", file=sys.stderr, flush=True)
+            if d.get("content"):
+                print(d["content"], end="", flush=True)
+        print()
+        return 0
+    finally:
+        try: resp.close()
+        except Exception: pass
+
+
+def cmd_terminal(args, client):
+    if args.install:
+        data = client.post("/api/addons/terminal/install", {}, timeout=args.timeout)
+    elif args.start:
+        data = client.post("/api/addons/terminal/start", {}, timeout=args.timeout)
+    elif args.stop:
+        data = client.post("/api/addons/terminal/stop", {}, timeout=args.timeout)
+    elif args.restart:
+        data = client.post("/api/addons/terminal/restart", {}, timeout=args.timeout)
+    elif args.uninstall:
+        path = "/api/addons/terminal/uninstall"
+        if args.purge:
+            path += "?purge=true"
+        data = client.post(path, {}, timeout=args.timeout)
+    elif args.exec_cmd:
+        data = client.post("/api/addons/terminal/exec",
+                           {"command": args.exec_cmd, "cwd": args.cwd,
+                            "session_id": args.session,
+                            "timeout": args.exec_timeout},
+                           timeout=args.timeout)
+    elif args.artifacts:
+        data = client.get("/api/addons/terminal/artifacts", timeout=args.timeout)
+    elif args.download:
+        raw = client.request_raw(
+            "GET", "/api/addons/terminal/artifacts/download?path=" +
+            urllib.parse.quote(args.download, safe=""), timeout=args.timeout)
+        out = args.out or os.path.basename(args.download) or "artifact.bin"
+        with open(os.path.abspath(os.path.expanduser(out)), "wb") as f:
+            f.write(raw)
+        if args.json:
+            _print_json({"ok": True, "path": os.path.abspath(os.path.expanduser(out)),
+                         "bytes": len(raw)})
+        else:
+            print(f"downloaded {len(raw)} bytes to {out}")
+        return 0
+    elif args.delete:
+        data = client.request(
+            "DELETE", "/api/addons/terminal/artifacts?path=" +
+            urllib.parse.quote(args.delete, safe=""), timeout=args.timeout)
+    elif args.logs:
+        data = client.get("/api/addons/terminal/logs?tail=" + str(args.tail),
+                          timeout=args.timeout)
+    else:
+        data = client.get("/api/addons/terminal/status", timeout=args.timeout)
+    _emit(args, data)
+    return 0
+
+
+def cmd_addons(args, client):
+    if args.mcp_start:
+        action, sid = "start", args.mcp_start
+    elif args.mcp_stop:
+        action, sid = "stop", args.mcp_stop
+    elif args.mcp_restart:
+        action, sid = "restart", args.mcp_restart
+    elif args.mcp_setup:
+        action, sid = "setup", args.mcp_setup
+    else:
+        action = sid = None
+    if action:
+        data = client.post("/api/addons/mcp/servers/" + _quote(sid) + "/" + action,
+                           {}, timeout=args.timeout)
+    elif args.compatibility:
+        data = client.get("/api/addons/compatibility", timeout=args.timeout)
+    else:
+        data = client.get("/api/addons/status", timeout=args.timeout)
+    _emit(args, data)
+    return 0
+
+
+def cmd_machine(args, client):
+    action = args.action
+    if action == "list":
+        data = client.get("/api/machines", timeout=args.timeout)
+    elif action == "delete":
+        if not args.name:
+            raise FarmError("machine delete requires --name NAME")
+        data = client.request("DELETE", "/api/machines/" + _quote(args.name),
+                              timeout=args.timeout)
+    elif action == "detect":
+        if not args.name:
+            raise FarmError("machine detect requires --name NAME")
+        data = client.post("/api/machines/" + _quote(args.name) + "/detect",
+                           {}, timeout=args.timeout)
+    else:
+        raise FarmError(f"unknown machine action '{action}'")
+    _emit(args, data)
+    return 0
+
+
+def cmd_groups(args, client):
+    if args.action == "list":
+        data = client.get("/api/groups", timeout=args.timeout)
+    elif args.action == "delete":
+        if not args.name:
+            raise FarmError("groups delete requires --name NAME")
+        data = client.request("DELETE", "/api/groups/" + _quote(args.name),
+                              timeout=args.timeout)
+    else:
+        raise FarmError(f"unknown groups action '{args.action}'")
+    _emit(args, data)
+    return 0
+
 # --------------------------------------------------------------------------
 # argument parsing / entry point
 # --------------------------------------------------------------------------
@@ -656,6 +966,99 @@ def build_parser():
     p.add_argument("--fast", action="store_true",
                    help="skip the readiness probe (faster)")
     p.set_defaults(func=cmd_snapshot)
+
+    # --- tune ---
+    p = sub.add_parser("tune", parents=[common],
+                       help="auto-tune a model (status by default)")
+    p.add_argument("model", metavar="ID", help="model id (or model--variant)")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--estimate", action="store_true", help="math-only estimate")
+    g.add_argument("--defaults", action="store_true", help="apply safe defaults")
+    g.add_argument("--start", action="store_true", help="start a live tune")
+    g.add_argument("--cancel", action="store_true", help="cancel a tune")
+    g.add_argument("--seed", action="store_true", help="freeze current config as seed")
+    g.add_argument("--drift", action="store_true", help="seed-vs-live drift check")
+    p.add_argument("--target-tps", type=float, default=None)
+    p.add_argument("--port", type=int, default=18399)
+    p.add_argument("--keep-mtp", action="store_true", help="do not try MTP off")
+    p.add_argument("--wait", action="store_true", help="poll until the tune finishes")
+    p.add_argument("--poll", type=float, default=3.0, help="seconds between polls")
+    p.set_defaults(func=cmd_tune)
+
+    # --- assistant ---
+    p = sub.add_parser("assistant", parents=[common],
+                       help="assistant config/chats/history/settings/warm/memory")
+    g = p.add_mutually_exclusive_group()
+    g.add_argument("--config", action="store_true", help="capability/model config")
+    g.add_argument("--chats", action="store_true", help="list chats")
+    g.add_argument("--show-chat", metavar="ID", help="show one chat")
+    g.add_argument("--new-chat", nargs="?", const="", metavar="TITLE",
+                   help="create a chat")
+    g.add_argument("--history", action="store_true", help="legacy active history")
+    g.add_argument("--settings", action="store_true", help="assistant settings")
+    g.add_argument("--clear-history", action="store_true")
+    g.add_argument("--warm", action="append", metavar="MODEL",
+                   help="warm one model (repeatable)")
+    g.add_argument("--memory", choices=["ensure", "create", "clear", "delete"])
+    p.add_argument("--name", default="", help="memory collection name")
+    p.add_argument("--model", default="", help="embedding model for memory create")
+    p.set_defaults(func=cmd_assistant)
+
+    # --- ask ---
+    p = sub.add_parser("ask", parents=[common],
+                       help="stream one Assistant chat reply")
+    p.add_argument("message", metavar="TEXT")
+    p.add_argument("--model", required=True, metavar="ID")
+    p.add_argument("--collection", default="")
+    p.add_argument("--embedding-model", default="")
+    p.set_defaults(func=cmd_ask)
+
+    # --- terminal ---
+    p = sub.add_parser("terminal", parents=[common],
+                       help="Open Terminal addon status/exec/artifacts")
+    g = p.add_mutually_exclusive_group()
+    for flag, helptext in (("--install", "install/start"),
+                           ("--start", "start container"),
+                           ("--stop", "stop container"),
+                           ("--restart", "restart container"),
+                           ("--uninstall", "remove container"),
+                           ("--artifacts", "list artifacts")):
+        g.add_argument(flag, action="store_true", help=helptext)
+    g.add_argument("--exec", dest="exec_cmd", metavar="CMD", help="run a command")
+    g.add_argument("--download", metavar="PATH", help="download artifact")
+    g.add_argument("--delete", metavar="PATH", help="delete artifact")
+    g.add_argument("--logs", action="store_true", help="container logs")
+    p.add_argument("--purge", action="store_true", help="purge data on uninstall")
+    p.add_argument("--cwd", default="")
+    p.add_argument("--session", default="farmctl")
+    p.add_argument("--exec-timeout", type=int, default=30)
+    p.add_argument("--out", default="", help="download output path")
+    p.add_argument("--tail", type=int, default=200)
+    p.set_defaults(func=cmd_terminal)
+
+    # --- addons ---
+    p = sub.add_parser("addons", parents=[common],
+                       help="Farm Addons status/compatibility/MCP lifecycle")
+    p.add_argument("--compatibility", action="store_true",
+                   help="platform/arch compatibility matrix")
+    p.add_argument("--mcp-start", metavar="ID")
+    p.add_argument("--mcp-stop", metavar="ID")
+    p.add_argument("--mcp-restart", metavar="ID")
+    p.add_argument("--mcp-setup", metavar="ID")
+    p.set_defaults(func=cmd_addons)
+
+    # --- machine/group ---
+    p = sub.add_parser("machine", parents=[common],
+                       help="machine list/delete/detect")
+    p.add_argument("action", choices=["list", "delete", "detect"])
+    p.add_argument("--name", default="")
+    p.set_defaults(func=cmd_machine)
+
+    p = sub.add_parser("groups", parents=[common],
+                       help="machine group list/delete")
+    p.add_argument("action", choices=["list", "delete"])
+    p.add_argument("--name", default="")
+    p.set_defaults(func=cmd_groups)
     return parser
 
 
