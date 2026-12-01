@@ -25,6 +25,7 @@ import asyncio
 import ipaddress
 import json
 import os
+import re
 import sys
 
 import time
@@ -444,6 +445,56 @@ def _gate_error(req_path: str, status: int, message: str):
 _CANON_MODELS: list = []
 _CANON_TS: float = 0.0
 
+_RE_MULTIPART_MODEL = re.compile(
+    rb'(?i)(name="model"[^\r\n]*\r\n(?:[^\r\n]+\r\n)*\r\n)([^\r\n]*)')
+
+
+def _form_model(body: bytes, content_type: str) -> str:
+    """`model` from a form body: urlencoded or multipart (OpenAI audio).
+
+    The gateway used to JSON-parse every model path, so multipart
+    /v1/audio/transcriptions requests reached the allowlist with an empty
+    model and got 404 even when the caller sent one.
+    """
+    ct = (content_type or "").lower()
+    if not body:
+        return ""
+    if "application/x-www-form-urlencoded" in ct:
+        from urllib.parse import parse_qs
+        try:
+            vals = parse_qs(body.decode("utf-8", "replace")).get("model") or []
+        except Exception:
+            return ""
+        return str(vals[0]).strip() if vals else ""
+    if "multipart/form-data" not in ct:
+        return ""
+    try:
+        from email.parser import BytesParser
+        from email.policy import default
+        raw = (b"Content-Type: " + content_type.encode("latin-1")
+               + b"\r\nMIME-Version: 1.0\r\n\r\n" + body)
+        msg = BytesParser(policy=default).parsebytes(raw)
+        for part in msg.walk():
+            if part.get_content_disposition() != "form-data":
+                continue
+            if (part.get_param("name", header="content-disposition")
+                    or "") != "model":
+                continue
+            return (part.get_payload(decode=True) or b"").decode(
+                "utf-8", "replace").strip()
+    except Exception:
+        return ""
+    return ""
+
+
+def _rewrite_form_model(body: bytes, new_model: str) -> bytes:
+    """Replace the multipart `model` value in place (load balancing)."""
+    m = _RE_MULTIPART_MODEL.search(body or b"")
+    if not m:
+        return body
+    return (body[:m.start(2)] + str(new_model).encode("utf-8")
+            + body[m.end(2):])
+
 
 async def canonical_model(mid: str) -> str:
     """Full canonical model id for a caller-provided string. The farm's
@@ -518,20 +569,31 @@ async def proxy(request: Request, path: str):
         return _gate_error(req_path, 401, "invalid or missing API key")
     payload = {}
     mid = ""
+    _ctype = request.headers.get("content-type") or ""
+    _json_body = bool(
+        "application/json" in _ctype.lower()
+        or (body or b"").lstrip().startswith(b"{"))
     if _scope:
-        try:
-            payload = json.loads(body or b"{}")
-        except Exception:
-            payload = {}
-        mid = await canonical_model(
-            (payload.get("model") or "").strip())
+        if _json_body:
+            try:
+                payload = json.loads(body or b"{}")
+            except Exception:
+                payload = {}
+            if not isinstance(payload, dict):
+                payload = {}
+            mid = str(payload.get("model") or "").strip()
+        else:
+            mid = _form_model(body, _ctype)
+        if not mid:
+            mid = (request.query_params.get("model") or "").strip()
+        mid = await canonical_model(mid)
         if allow is not None and not _mid_allowed(mid, allow):
             return _gate_error(req_path, 404,
                                f"model '{mid}' not found")
 
     # usage tracking identity (key NAME) — resolve BEFORE the hop; the
     # collector never sees raw tokens
-    _orig_payload = dict(payload) if _scope else None
+    _orig_payload = dict(payload) if (_scope and _json_body) else None
     import usage_collector as _uc
     _urec = request_key_record(request)
     _uname = request_key_name(request)
@@ -550,6 +612,8 @@ async def proxy(request: Request, path: str):
             _p = dict(_orig_payload)
             _p["model"] = _lb_choice["key"]
             _body = json.dumps(_p, separators=(",", ":")).encode()
+        elif _lb_choice and _scope:
+            _body = _rewrite_form_model(body, _lb_choice["key"])
         upstream_req = client.build_request(
             request.method, f"/{path}", content=_body or None,
             headers=headers, params=request.query_params)
