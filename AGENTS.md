@@ -48,6 +48,26 @@ runs llama-swap + llama-server, peers run `ggml-rpc-server` or native
 data dir for packaged builds); engine/agent installs use standard user
 locations.
 
+## CLI, docs, and public-site sync (required)
+
+Every user-facing change must leave the CLI, docs, and public site in sync:
+
+1. **`farmctl`:** check `src/farmctl.py` for an existing command. Add the
+   command and wire-contract test when the feature is scriptable. If it is
+   unclear whether it belongs in `farmctl`, ask the user instead of silently
+   skipping it.
+2. **Documentation:** update the relevant `docs/*.md`, `docs/README.md`,
+   `docs/api.md`/`docs/cli.md`, and the root `README.md` when behavior,
+   commands, endpoints, or compatibility changes.
+3. **Public site:** always update the sibling
+   `/home/zazi/llama-rpc-farm-site` repo for user-facing changes:
+   `index.html`, `docs.html` navigation, and `README.md` as applicable. Commit
+   and push that repo separately; it deploys via GitHub Pages.
+4. **Verify:** run the relevant tests plus `python -m py_compile` and
+   `node --check ui/static/app.js` before publishing.
+
+Do not consider a feature complete while only the dashboard/backend changed.
+
 ## AI agent quick playbook: install & manage
 
 For a human walkthrough see `docs/setup.md`; the agent-relevant facts:
