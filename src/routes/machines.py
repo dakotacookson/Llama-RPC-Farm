@@ -412,6 +412,30 @@ async def update_machine(name: str, m: MachineIn):
         raise HTTPException(status_code=404, detail=str(e))
 
 
+def _remove_machine_from_groups(identities: set[str]) -> list[str]:
+    """Drop a deleted machine from every machine-group member list.
+
+    Groups are stored under ``groups.yaml`` and key machine membership by
+    machine name. Clean both the requested name and the record's id/name so
+    a rename/pairing mismatch cannot leave a ghost member behind.
+    """
+    changed = []
+    for g in cfg.groups.all():
+        members = list(g.get("machines") or [])
+        kept = [m for m in members if str(m) not in identities]
+        if kept == members:
+            continue
+        key = g.get("id") or g.get("name")
+        if not key:
+            continue
+        try:
+            cfg.groups.update(key, {"machines": kept})
+            changed.append(str(g.get("name") or key))
+        except Exception as e:  # noqa: BLE001
+            print(f"[machines] group cleanup failed for {key}: {e}")
+    return changed
+
+
 @router.delete("/api/machines/{name}")
 async def delete_machine(name: str):
     try:
@@ -427,9 +451,12 @@ async def delete_machine(name: str):
             _vault.delete_env_value(_vault.machine_env_key(ident))
     except Exception:
         pass
+    identities = {str(x) for x in (name, target.get("name"), target.get("id"))
+                  if x}
+    groups_updated = _remove_machine_from_groups(identities)
     remaining = cfg.machines.delete(name)
     await apply_swap_config(f"machine delete {name}")
-    return {"remaining": remaining}
+    return {"remaining": remaining, "groups_updated": groups_updated}
 
 
 @router.post("/api/machines/{name}/rotate-token")
