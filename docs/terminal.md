@@ -25,6 +25,15 @@ A PTY can run arbitrary code, so this is deliberately conservative:
 
 Disable the whole feature with `FARM_TERMINAL_DISABLE=1`.
 
+## Multiple panes
+
+The tab is a grid of independent terminals. **New terminal** adds a pane; each
+pane has its own agent picker, working directory, session, and xterm instance,
+so you can run e.g. OpenCode in one project and Hermes in another side by side.
+Use the 📁 button next to a pane's cwd to pick a folder with the built-in file
+browser (same modal as Settings). Closing a pane disconnects it but leaves the
+session running (it shows under **Running sessions**); **Kill** ends it.
+
 ## Optional agents & installation
 
 Agents are **optional** — the tab shows each one's status. If an agent is not

@@ -66,6 +66,8 @@ class UpstreamConnection:
         self.env = env or {}
         self.errlog = errlog
         self.tools = []
+        self.resources = []
+        self.prompts = []
         self.status = "starting"
         self.error = ""
         self._queue = asyncio.Queue()
@@ -124,6 +126,7 @@ class UpstreamConnection:
                     ClientSession(read, write))
                 await session.initialize()
                 self.tools = list((await session.list_tools()).tools or [])
+                self.resources, self.prompts = await self._load_extras(session)
                 self.status = "connected"
                 self.error = ""
                 self._ready.set()
@@ -137,10 +140,18 @@ class UpstreamConnection:
                         if op == "refresh":
                             self.tools = list(
                                 (await session.list_tools()).tools or [])
+                            self.resources, self.prompts = \
+                                await self._load_extras(session)
                             fut.set_result(self.tools)
                         elif op == "call_tool":
                             fut.set_result(
                                 await session.call_tool(args[0], args[1]))
+                        elif op == "read_resource":
+                            fut.set_result(
+                                await session.read_resource(args[0]))
+                        elif op == "get_prompt":
+                            fut.set_result(
+                                await session.get_prompt(args[0], args[1]))
                         else:
                             fut.set_exception(
                                 RuntimeError(f"unknown op {op}"))
@@ -167,6 +178,18 @@ class UpstreamConnection:
                 except Exception:
                     pass
 
+    async def _load_extras(self, session):
+        resources, prompts = [], []
+        try:
+            resources = list((await session.list_resources()).resources or [])
+        except Exception:
+            resources = []
+        try:
+            prompts = list((await session.list_prompts()).prompts or [])
+        except Exception:
+            prompts = []
+        return resources, prompts
+
     async def _request(self, op, *args):
         if self.status != "connected":
             raise RuntimeError(self.error or f"not connected ({self.status})")
@@ -179,6 +202,12 @@ class UpstreamConnection:
 
     async def call_tool(self, name, arguments):
         return await self._request("call_tool", name, arguments)
+
+    async def read_resource(self, uri):
+        return await self._request("read_resource", uri)
+
+    async def get_prompt(self, name, arguments):
+        return await self._request("get_prompt", name, arguments)
 
     async def close(self):
         if self._task is None:

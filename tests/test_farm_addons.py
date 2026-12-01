@@ -116,6 +116,11 @@ class _FakeConn:
     server = {"display_name": "Demo"}
     tools = [types.Tool(name="echo", description="Echo",
                         inputSchema={"type": "object", "properties": {}})]
+    resources = [types.Resource(uri="file:///demo/x.txt", name="x.txt",
+                                description="demo file", mimeType="text/plain")]
+    prompts = [types.Prompt(
+        name="greet", description="greeting",
+        arguments=[types.PromptArgument(name="who", required=True)])]
     session = _FakeSession()
 
 
@@ -128,6 +133,18 @@ class _FakeMgr:
 
     async def call_tool(self, sid, tool, args):
         return await _FakeConn.session.call_tool(tool, args)
+
+    async def read_resource(self, sid, uri):
+        return types.ReadResourceResult(contents=[
+            types.TextResourceContents(uri=str(uri), text="hello-resource",
+                                       mimeType="text/plain")])
+
+    async def get_prompt(self, sid, name, args):
+        return types.GetPromptResult(
+            description="ok",
+            messages=[types.PromptMessage(
+                role="user",
+                content=types.TextContent(type="text", text="hi"))])
 
 
 def _call(server, req_type, req):
@@ -244,3 +261,30 @@ def test_builtin_skill_is_readonly_and_rendered_per_user():
     assert "sk-user-123" in text
     assert "{{FARM_KEY}}" not in text and "{{FARM_URL}}" not in text
     assert ":8199" in text
+
+
+def test_aggregator_resources_forwarded():
+    srv = aggregator.build_server(_FakeMgr())
+    res = _call(srv, types.ListResourcesRequest,
+                types.ListResourcesRequest(method="resources/list"))
+    names = [r.name for r in res.root.resources]
+    assert any("x.txt" in n for n in names)
+    uri = res.root.resources[0].uri
+    read = _call(srv, types.ReadResourceRequest, types.ReadResourceRequest(
+        method="resources/read",
+        params=types.ReadResourceRequestParams(uri=uri)))
+    assert read.root.contents[0].text == "hello-resource"
+
+
+def test_aggregator_prompts_forwarded():
+    srv = aggregator.build_server(_FakeMgr())
+    res = _call(srv, types.ListPromptsRequest,
+                types.ListPromptsRequest(method="prompts/list"))
+    names = [p.name for p in res.root.prompts]
+    assert "demo__greet" in names
+    got = _call(srv, types.GetPromptRequest, types.GetPromptRequest(
+        method="prompts/get",
+        params=types.GetPromptRequestParams(name="demo__greet",
+                                            arguments={"who": "x"})))
+    assert got.root.description == "ok"
+    assert got.root.messages[0].content.text == "hi"
