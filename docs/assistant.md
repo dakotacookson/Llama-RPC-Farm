@@ -16,8 +16,8 @@ Qdrant collections, and the stored conversation.
 | **Chat** | Streams `/v1/chat/completions` through the farm gateway (`:8090`), so per-key grants + usage accounting apply. |
 | **Vision** | Attach an image; the turn is sent to the selected **vision** model as an `image_url` content part. |
 | **Audio** | Attach audio; it is transcribed first via `/api/audio` with the selected **audio** model, and the transcript becomes the message. |
-| **Memory (embeddings)** | Upload documents (txt, md, csv, json, html/xml, pdf, docx, xlsx, code, …); they are text-extracted, embedded with the selected **embedding** model, and upserted into the chosen Qdrant collection. When a collection is selected, each message retrieves the top matching chunks and injects them into the prompt ("recall"). |
-| **Decision** | The Decision panel calls `/v1/systemone` with a state + choice question and renders option probabilities. |
+| **Memory (embeddings)** | Upload documents (txt, md, csv, json, html/xml, pdf, docx, xlsx, code, …); they are text-extracted, embedded with the selected **embedding** model, and upserted into the chosen Qdrant collection. Toggle **Memory** on to recall the top matching chunks per message; the chat shows which chunks were recalled. |
+| **Decision** | Toggle **Decision** in the composer: the **chat model first structures** the conversation into the decision model's schema (state + a choice question with 2–8 options), then the **decision model** answers and the probabilities are rendered in the chat. The Settings → Decision panel remains as a manual/advanced form. |
 
 ## Per-user context
 
@@ -34,7 +34,8 @@ a client that supports tools.
 |--------|------|---------|
 | GET | `/api/assistant/config` | Model groups, allowed skills, MCP servers, collections |
 | GET/POST/DELETE | `/api/assistant/history` | Per-owner stored conversation |
-| POST | `/api/assistant/chat` | Streaming chat (SSE) |
+| POST | `/api/assistant/chat` | Streaming chat (SSE; emits a `memory` event when chunks are recalled) |
+| POST | `/api/assistant/decide` | Chat-integrated decision: chat model structures input, decision model answers |
 | POST | `/api/assistant/ingest` | Extract + embed uploaded documents into a collection |
 | POST | `/api/assistant/decision` | Proxy to `/v1/systemone` |
 

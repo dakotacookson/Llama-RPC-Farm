@@ -16240,7 +16240,7 @@ api("GET", "/api/auth/me").then(_applyAdminTabs).catch(() => {});
 
 /* ---------------- Assistant (per-user multi-modal chat) ---------------- */
 const _asst = { cfg: null, history: [], image: null, audio: null, docs: [],
-  busy: false, loaded: false, streaming: false };
+  busy: false, loaded: false, streaming: false, decMode: false, memMode: false };
 
 function assistantMd(src) {
   try {
@@ -16366,7 +16366,7 @@ function _asstRenderAttachments() {
   host.querySelectorAll('[data-rm="image"]').forEach(b => {
     b.onclick = () => { _asst.image = null; _asstRenderAttachments(); };
   });
-  if (mode) mode.textContent = _asst.image ? "vision" : (_asst.audio ? "audio → text" : "");
+  if (mode) mode.textContent = _asst.image ? "vision" : (_asst.audio ? "audio → text" : (_asst.decMode ? "decision" : (_asst.memMode ? "memory" : "")));
 }
 
 function _fileDataUrl(file) {
@@ -16406,9 +16406,15 @@ async function asstSend() {
     }
   }
   if (!text && !_asst.image) { toast("Type a message, attach an image, or record audio", "bad"); return; }
+  if (_asst.decMode) { return asstDecide(text); }
   const capability = _asst.image ? "vision" : "chat";
   const model = _asst.image ? (visionModel || chatModel) : chatModel;
   if (!model) { toast("Pick a chat model", "bad"); return; }
+  const memOn = !!_asst.memMode;
+  const memColl = $("#asst-collection")?.value || "";
+  const memEmbed = $("#asst-embed")?.value || "";
+  if (memOn && !memColl) { toast("Pick a memory collection in Settings → Memory", "bad"); return; }
+  if (memOn && !memEmbed) { toast("Pick an embedding model in Settings → Models", "bad"); return; }
 
   _asst.busy = true;
   const sendBtn = $("#asst-send"); if (sendBtn) sendBtn.disabled = true;
@@ -16435,8 +16441,8 @@ async function asstSend() {
     image: image || "",
     use_skills: $("#asst-use-skills")?.checked !== false,
     use_mcp: $("#asst-use-mcp")?.checked !== false,
-    collection: $("#asst-collection")?.value || "",
-    embedding_model: $("#asst-embed")?.value || "",
+    collection: memOn ? memColl : "",
+    embedding_model: memOn ? memEmbed : "",
     memory_k: 4,
   };
 
@@ -16455,10 +16461,14 @@ async function asstSend() {
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = "";
+    let recalled = [];
+    const memHtml = () => recalled.length
+      ? `<details class="hint" style="margin-bottom:6px"><summary>Recalled ${recalled.length} chunk(s)</summary>${recalled.map(h => `<div style="margin:2px 0"><b>${escHtml(h.source || "")}</b> — ${escHtml(String(h.text || "").slice(0, 400))}</div>`).join("")}</details>`
+      : "";
     const render = () => {
-      holder.innerHTML = reasoning
+      holder.innerHTML = memHtml() + (reasoning
         ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details><div class="chat-answer">${assistantMd(full || "…")}</div>`
-        : assistantMd(full || "…");
+        : assistantMd(full || "…"));
       $("#asst-log").scrollTop = $("#asst-log").scrollHeight;
     };
     for (;;) {
@@ -16473,6 +16483,7 @@ async function asstSend() {
         if (payload === "[DONE]") continue;
         let ev; try { ev = JSON.parse(payload); } catch (_) { continue; }
         if (ev.error) throw new Error(ev.error);
+        if (Array.isArray(ev.memory)) { recalled = ev.memory; render(); continue; }
         const d = (ev.choices && ev.choices[0] && ev.choices[0].delta) || {};
         if (d.reasoning_content) reasoning += d.reasoning_content;
         if (d.content) full += d.content;
@@ -16480,9 +16491,9 @@ async function asstSend() {
       }
     }
     if (!full && !reasoning) full = "[no output]";
-    holder.innerHTML = reasoning
+    holder.innerHTML = memHtml() + (reasoning
       ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details><div class="chat-answer">${assistantMd(full)}</div>`
-      : assistantMd(full);
+      : assistantMd(full));
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     const meta = document.createElement("div");
     meta.className = "chat-meta";
@@ -16615,4 +16626,88 @@ on("#asst-settings-done", "click", _asstCloseSettings);
 on("#asst-settings-backdrop", "click", _asstCloseSettings);
 document.querySelectorAll("[data-asst-sec]").forEach(b => {
   b.onclick = () => _asstSelectSection(b.dataset.asstSec);
+});
+
+/* Integrated decision: chat model structures the request, decision model answers */
+function _decisionAnswersHtml(dec) {
+  let html = "";
+  for (const [qid, ans] of Object.entries((dec && dec.answers) || {})) {
+    if (ans.type !== "choice") continue;
+    const rows = Object.entries(ans.probabilities || {})
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, p]) => `<tr><td>${escHtml(k)}${k === ans.choice ? ' <span class="badge">top</span>' : ""}</td><td>${(p * 100).toFixed(1)}%</td></tr>`)
+      .join("");
+    html += `<h4 style="margin:8px 0 4px">${escHtml(qid)} → <strong>${escHtml(ans.choice)}</strong> <span class="hint">(${(ans.confidence * 100).toFixed(1)}%)</span></h4>` +
+      `<table class="gpu-table"><tbody>${rows}</tbody></table>`;
+  }
+  return html || '<p class="status-warn">no answers</p>';
+}
+
+async function asstDecide(text) {
+  const chatModel = $("#asst-chat")?.value || "";
+  const decModel = $("#asst-decision")?.value || "";
+  if (!chatModel) { toast("Pick a chat model (used to structure the decision)", "bad"); return; }
+  if (!decModel) { toast("Pick a decision model in Settings → Models", "bad"); return; }
+  if (!text) { toast("Describe the decision you need", "bad"); return; }
+  _asst.busy = true;
+  const sendBtn = $("#asst-send"); if (sendBtn) sendBtn.disabled = true;
+  _asst.history.push({ role: "user", content: text });
+  _asstRenderHistory(); _asstSaveHistory();
+  const input = $("#asst-input"); if (input) input.value = "";
+  _asst.audio = null; _asst.image = null; _asstRenderAttachments();
+  const log = $("#asst-log");
+  const holder = document.createElement("div");
+  holder.className = "chat-msg chat-assistant";
+  holder.innerHTML = '<p class="hint">🧭 preparing decision input…</p>';
+  log.appendChild(holder);
+  log.scrollTop = log.scrollHeight;
+  _asstSetStatus("decision…", "status-warn");
+  try {
+    const r = await api("POST", "/api/assistant/decide", {
+      chat_model: chatModel,
+      decision_model: decModel,
+      messages: _asst.history.map(m => ({ role: m.role, content: m.content })),
+      system_prompt: $("#asst-system")?.value || "",
+    });
+    const prep = r.prepared || {};
+    const dec = r.decision || {};
+    let html = `<div class="hint">Prepared by <b>${escHtml(chatModel)}</b> for <b>${escHtml(decModel)}</b></div>`;
+    if (prep.state) html += `<p><b>State:</b> ${escHtml(prep.state)}</p>`;
+    for (const [qid, q] of Object.entries(prep.questions || {})) {
+      html += `<p><b>${escHtml(qid)}:</b> ${escHtml(q.instructions || "")}</p>`;
+    }
+    html += _decisionAnswersHtml(dec);
+    html += `<details class="hint" style="margin-top:6px"><summary>decision input</summary><pre class="chat-code">${escHtml(JSON.stringify(prep, null, 2))}</pre></details>`;
+    holder.innerHTML = html;
+    let summary = "Decision result (" + decModel + ").";
+    for (const [qid, ans] of Object.entries(dec.answers || {})) {
+      if (ans.type === "choice") summary += ` ${qid}: ${ans.choice} (${(ans.confidence * 100).toFixed(1)}%).`;
+    }
+    _asst.history.push({ role: "assistant", content: summary });
+    _asstSaveHistory();
+    _asstSetStatus("ready", "status-ok");
+  } catch (e) {
+    holder.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    _asstSetStatus("error", "status-bad");
+    toast(e.message, "bad");
+  } finally {
+    _asst.busy = false;
+    if (sendBtn) sendBtn.disabled = false;
+  }
+}
+
+on("#asst-dec-toggle", "click", () => {
+  _asst.decMode = !_asst.decMode;
+  const b = $("#asst-dec-toggle");
+  if (b) b.classList.toggle("active", _asst.decMode);
+  _asstRenderAttachments();
+  toast(_asst.decMode ? "Decision mode on — next message is structured then sent to the decision model" : "Decision mode off", "ok");
+});
+
+on("#asst-mem-toggle", "click", () => {
+  _asst.memMode = !_asst.memMode;
+  const b = $("#asst-mem-toggle");
+  if (b) b.classList.toggle("active", _asst.memMode);
+  _asstRenderAttachments();
+  toast(_asst.memMode ? "Memory on — messages recall from the selected collection" : "Memory off", "ok");
 });

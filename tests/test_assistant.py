@@ -61,3 +61,33 @@ def test_history_truncates_content(monkeypatch, tmp_path):
     assistant._save_history("o", [{"role": "user", "content": "x" * 300000}])
     got = assistant._load_history("o")
     assert len(got[0]["content"]) <= 200000
+
+
+def test_extract_json_handles_fences():
+    assert assistant._extract_json('```json\n{"a": 1}\n```') == {"a": 1}
+    assert assistant._extract_json('prose {"b": 2} tail') == {"b": 2}
+
+
+def test_prepare_decision_normalizes(monkeypatch):
+    import asyncio
+
+    async def fake_complete(model, messages, system, request):
+        return ('{"state": "s", "questions": {"q": {"type": "choice", '
+                '"instructions": "pick", "criteria": {"a": "x", "b": "y"}}}}')
+
+    monkeypatch.setattr(assistant, "_complete", fake_complete)
+    out = asyncio.run(assistant._prepare_decision(
+        "m", [assistant.Msg(role="user", content="hi")], "", None))
+    assert out["state"] == "s"
+    assert out["questions"]["q"]["criteria"] == {"a": "x", "b": "y"}
+
+
+def test_prepare_decision_rejects_bad_json(monkeypatch):
+    import asyncio
+
+    async def fake_complete(*a, **k):
+        return "not json"
+
+    monkeypatch.setattr(assistant, "_complete", fake_complete)
+    with pytest.raises(ValueError):
+        asyncio.run(assistant._prepare_decision("m", [], "", None))

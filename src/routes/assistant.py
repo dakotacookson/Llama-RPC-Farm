@@ -128,7 +128,12 @@ def _context(request: Request) -> dict:
     others = set(vision) | set(audio) | set(emb) | set(dec)
     chat = [m for m in chat if m not in others]
 
-    allow = skills_host.allowed_for_request(request)
+    allow = None
+    try:
+        allow = skills_host.allowed_for_request(request)
+    except Exception:
+        # keyless console: admins see all skills; anonymous keys see none
+        allow = None if access.is_admin(None) else set()
     sk = []
     for s in skills.list_skills():
         slug = s.get("slug")
@@ -253,6 +258,7 @@ async def assistant_chat(c: ChatIn, request: Request):
 
     last_user = next((m.content for m in reversed(c.messages)
                       if m.role == "user"), "")
+    hits = []
     if c.collection and c.embedding_model and last_user:
         try:
             hits = await _recall(c.collection, c.embedding_model, last_user,
@@ -322,6 +328,8 @@ async def assistant_chat(c: ChatIn, request: Request):
         task = asyncio.create_task(pump())
         try:
             yield ": connected\n\n"
+            if hits:
+                yield "data: " + json.dumps({"memory": hits}) + "\n\n"
             while True:
                 try:
                     kind, value = await asyncio.wait_for(q.get(), timeout=15.0)
@@ -375,6 +383,125 @@ async def assistant_decision(d: DecisionIn, request: Request):
         raise
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, str(e))
+
+
+# ---------------- decision chat (chat model styles input, then decision model) ----
+_DECIDE_SYSTEM = """You prepare input for a decision model. Read the conversation and \
+return ONLY a JSON object, no prose, no code fences:
+{"state": "<concise factual situation>", "questions": {"decision": {"type": "choice", \
+"instructions": "<the question to decide>", "criteria": {"<option>": "<short description>"}}}}
+Rules: 2-8 short option keys; each option is a possible answer; state summarises the \
+situation and any constraints; do not invent facts."""
+
+
+def _extract_json(text: str) -> dict:
+    t = (text or "").strip()
+    t = re.sub(r"^```(?:json)?", "", t).strip()
+    t = re.sub(r"```$", "", t).strip()
+    start, end = t.find("{"), t.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        raise ValueError("no JSON object in model output")
+    return json.loads(t[start:end + 1])
+
+
+async def _complete(model: str, messages: list, system: str,
+                    request: Request) -> str:
+    payload = {"model": model, "temperature": 0.2, "max_tokens": 900,
+               "messages": ([{"role": "system", "content": system}]
+                            if system else []) + messages}
+    timeout = httpx.Timeout(connect=10.0, read=3600.0, write=60.0, pool=60.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        r = await client.post(_gateway_url("/v1/chat/completions"),
+                              json=payload,
+                              headers=_gateway_headers(request))
+        if r.status_code != 200:
+            try:
+                msg = (r.json().get("error") or {}).get("message")
+            except Exception:
+                msg = r.text[:400]
+            raise HTTPException(r.status_code, msg or "model call failed")
+        data = r.json()
+    return ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+
+
+async def _prepare_decision(chat_model, messages, system, request) -> dict:
+    convo = "\n".join(f"{m.role}: {m.content}" for m in messages[-10:])
+    user = ("Conversation so far:\n" + convo +
+            "\n\nReturn the decision JSON now.")
+    sys_prompt = _DECIDE_SYSTEM + (
+        "\n\nExtra instructions:\n" + system if (system or "").strip() else "")
+    content = await _complete(chat_model, [{"role": "user", "content": user}],
+                              sys_prompt, request)
+    try:
+        data = _extract_json(content)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(f"model did not return valid JSON ({e})")
+    state = str(data.get("state") or "").strip()
+    questions = data.get("questions")
+    if not state:
+        raise ValueError("prepared JSON is missing 'state'")
+    if not isinstance(questions, dict) or not questions:
+        raise ValueError("prepared JSON is missing 'questions'")
+    norm = {}
+    for qid, q in questions.items():
+        if not isinstance(q, dict) or str(q.get("type")) != "choice":
+            raise ValueError("only 'choice' questions are supported")
+        criteria = q.get("criteria")
+        if not isinstance(criteria, dict) or len(criteria) < 2:
+            raise ValueError("a choice question needs at least 2 options")
+        norm[str(qid)] = {
+            "type": "choice",
+            "instructions": str(q.get("instructions") or "Choose the best option"),
+            "criteria": {str(k): (None if v is None else str(v))
+                         for k, v in criteria.items()},
+        }
+    return {"state": state, "questions": norm}
+
+
+class DecideChatIn(pydantic.BaseModel):
+    chat_model: str
+    decision_model: str
+    messages: list[Msg] = []
+    system_prompt: str = ""
+
+
+@router.post("/api/assistant/decide")
+async def assistant_decide_chat(d: DecideChatIn, request: Request):
+    """Style the conversation into a decision request with the chat model,
+    then answer it with the decision model. Both models are access-checked."""
+    _check_model(d.chat_model)
+    _check_model(d.decision_model)
+    st = swap_manager.status()
+    if not st.get("running"):
+        raise HTTPException(503, "swap not running — Launch All first")
+    try:
+        prepared = await _prepare_decision(
+            d.chat_model, d.messages, d.system_prompt, request)
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(400, f"could not prepare decision: {e}")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"decision preparation failed: {e}")
+    try:
+        async with httpx.AsyncClient(timeout=7200) as client:
+            r = await client.post(
+                _gateway_url("/v1/systemone"),
+                json={"model": d.decision_model, "state": prepared["state"],
+                      "questions": prepared["questions"]},
+                headers=_gateway_headers(request))
+            if r.status_code != 200:
+                try:
+                    msg = (r.json().get("error") or {}).get("message")
+                except Exception:
+                    msg = r.text[:400]
+                raise HTTPException(r.status_code, msg or "decision failed")
+            decision = r.json()
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+    return {"prepared": prepared, "decision": decision}
 
 
 # ---------------- document ingest ----------------
