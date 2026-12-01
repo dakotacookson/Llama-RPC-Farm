@@ -15899,6 +15899,7 @@ function _termStatus(msg) {
 }
 
 function initTerminalTab() {
+  if (_adminTabs === false) { _termStatus("admin only"); return; }
   if (!window.Terminal) { _termStatus("xterm.js failed to load"); return; }
   if (_term) { try { _termFit && _termFit.fit(); } catch (_) {} return; }
   const host = $("#term-host");
@@ -15994,3 +15995,15 @@ on("#term-connect", "click", termConnect);
 on("#term-disconnect", "click", termDisconnect);
 on("#term-kill", "click", termKill);
 on("#term-clear", "click", () => { if (_term) _term.clear(); });
+
+/* Agents terminal is admin-only (single-box tool): reveal its tab only for an
+   admin identity. The backend enforces the same rule on /ws/terminal and the
+   status/install endpoints. */
+let _adminTabs = null;
+function _applyAdminTabs(me) {
+  _adminTabs = !!(me && me.admin);
+  const b = $("#tab-btn-terminal");
+  if (b) b.hidden = !_adminTabs;
+}
+if (window.__me) _applyAdminTabs(window.__me);
+api("GET", "/api/auth/me").then(_applyAdminTabs).catch(() => {});

@@ -25,6 +25,36 @@ A PTY can run arbitrary code, so this is deliberately conservative:
 
 Disable the whole feature with `FARM_TERMINAL_DISABLE=1`.
 
+## Optional agents & installation
+
+Agents are **optional** — the tab shows each one's status. If an agent is not
+installed, the **Install** button runs its official installer in the terminal
+pane (server-side allowlist, never a user-supplied command):
+
+| Agent | Official installer |
+|-------|--------------------|
+| OpenCode | `curl -fsSL https://opencode.ai/install \| bash` |
+| Hermes Agent | `curl -fsSL https://hermes-agent.nousresearch.com/install.sh \| bash` |
+
+After it finishes, click **Refresh** and then **Connect**. Existing running
+sessions are listed under **Running sessions** with **Attach** (reattach to a
+live TUI instead of spawning another) and **Kill**.
+
+Override an installer or add one for a custom agent in
+`config/settings.yaml` (each command is an argv list; keep it a trusted,
+server-side value):
+
+```yaml
+terminal:
+  install:
+    opencode:
+      command: ["bash", "-lc", "curl -fsSL https://opencode.ai/install | bash"]
+    myagent:
+      label: My Agent
+      url: https://example.com/install
+      command: ["bash", "-lc", "curl -fsSL https://example.com/install.sh | bash"]
+```
+
 ## Configuration (`config/settings.yaml`)
 
 ```yaml

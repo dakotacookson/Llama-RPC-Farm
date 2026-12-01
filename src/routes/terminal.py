@@ -17,7 +17,7 @@ import subprocess
 import time
 import uuid
 
-from fastapi import APIRouter, WebSocket
+from fastapi import APIRouter, HTTPException, WebSocket
 
 import access
 import settings_store
@@ -37,6 +37,27 @@ DEFAULT_AGENTS = {
     # bare `hermes` opens the web dashboard; `hermes chat` is the TUI
     "hermes": ["hermes", "chat"],
 }
+
+# Official installers (server-side allowlist; never user-supplied). Buttons in
+# the UI run these in a PTY when an agent is missing.
+DEFAULT_INSTALL = {
+    "opencode": {
+        "label": "OpenCode",
+        "url": "https://opencode.ai/docs/",
+        "hint": "Official curl installer (or: npm i -g opencode-ai@latest)",
+        "command": ["bash", "-lc",
+                    "curl -fsSL https://opencode.ai/install | bash"],
+        "config_dirs": ["~/.config/opencode", "~/.local/share/opencode"],
+    },
+    "hermes": {
+        "label": "Hermes Agent",
+        "url": "https://hermes-agent.nousresearch.com/docs/getting-started/installation",
+        "hint": "Official CLI installer from Nous Research",
+        "command": ["bash", "-lc",
+                    "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"],
+        "config_dirs": ["~/.hermes"],
+    },
+}
 _BUFFER_MAX = 256 * 1024
 _IDLE_DEFAULT = 3600
 _SECRET_KEYS = {
@@ -52,6 +73,58 @@ def _settings() -> dict:
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+def _merge_install(t: dict) -> dict:
+    out = {}
+    configured = t.get("install") if isinstance(t.get("install"), dict) else {}
+    for name, base in DEFAULT_INSTALL.items():
+        entry = dict(base)
+        extra = configured.get(name)
+        if isinstance(extra, dict):
+            for key in ("label", "url", "hint", "config_dirs"):
+                if extra.get(key) is not None:
+                    entry[key] = extra[key]
+            cmd = extra.get("command")
+            if cmd:
+                entry["command"] = [cmd] if isinstance(cmd, str) else list(cmd)
+        out[name] = entry
+    return out
+
+
+def _find_exe(name: str):
+    """PATH first, then the usual per-user install locations."""
+    found = shutil.which(name)
+    if found:
+        return found
+    for d in ("~/.opencode/bin", "~/.local/bin", "~/.bun/bin",
+              "~/.cargo/bin", "~/.hermes/hermes-agent/.hermes/bin"):
+        cand = os.path.expanduser(os.path.join(d, name))
+        if os.path.isfile(cand) and os.access(cand, os.X_OK):
+            return cand
+    return None
+
+
+def _agent_info(agent: str, cfg: dict) -> dict:
+    argv = cfg["agents"][agent]
+    exe = _find_exe(argv[0])
+    inst = (cfg.get("install") or {}).get(agent) or {}
+    dirs = inst.get("config_dirs") or []
+    configured = any(os.path.isdir(os.path.expanduser(str(d))) for d in dirs)
+    return {
+        "id": agent,
+        "label": inst.get("label") or agent,
+        "installed": bool(exe),
+        "path": exe or "",
+        "configured": configured,
+        "argv": argv,
+        "install": {
+            "url": inst.get("url", ""),
+            "hint": inst.get("hint", ""),
+            "preview": " ".join(str(x) for x in (inst.get("command") or [])),
+            "available": bool(inst.get("command")),
+        },
+    }
 
 
 def _config() -> dict:
@@ -79,7 +152,7 @@ def _config() -> dict:
     except Exception:
         idle = _IDLE_DEFAULT
     return {"enabled": enabled, "agents": merged, "roots": roots,
-            "idle": max(60, idle)}
+            "idle": max(60, idle), "install": _merge_install(t)}
 
 
 def _resolve_cwd(path: str, roots: list) -> str:
@@ -111,10 +184,12 @@ def _winsize(fd, cols, rows):
 
 
 class PtySession:
-    def __init__(self, argv, cwd, cols=120, rows=32):
+    def __init__(self, argv, cwd, cols=120, rows=32, agent="", installed=False):
         self.id = uuid.uuid4().hex
         self.argv = list(argv)
         self.cwd = cwd
+        self.agent = agent
+        self.installed = installed
         self.ws = None
         self.buffer = bytearray()
         self.last_active = time.time()
@@ -220,20 +295,52 @@ def _sweep(idle: int):
             _SESSIONS.pop(sid, None)
 
 
-def _get_or_spawn(session_id, agent, cwd, cols, rows):
+def _spawn_session(session_id, agent, argv, cwd, cols, rows,
+                   require_exe=True, installed=False):
     if session_id and session_id in _SESSIONS:
         s = _SESSIONS[session_id]
         if not s.exited and s.cwd == cwd:
             return s, True
         s.kill()
         _SESSIONS.pop(session_id, None)
-    argv = _config()["agents"][agent]
-    exe = shutil.which(argv[0])
-    if not exe:
-        raise ValueError(f"'{argv[0]}' is not installed / not on PATH")
-    s = PtySession([exe, *argv[1:]], cwd, cols, rows)
+    argv = list(argv)
+    if require_exe:
+        exe = _find_exe(argv[0])
+        if not exe:
+            raise ValueError(f"'{argv[0]}' is not installed / not found")
+        argv = [exe, *argv[1:]]
+    s = PtySession(argv, cwd, cols, rows, agent=agent, installed=installed)
     _SESSIONS[s.id] = s
     return s, False
+
+
+def _status_payload() -> dict:
+    cfg = _config()
+    agents = [_agent_info(a, cfg) for a in cfg["agents"]]
+    sessions = [{
+        "id": s.id, "agent": s.agent, "cwd": s.cwd,
+        "alive": not s.exited, "attached": s.ws is not None,
+        "installer": bool(getattr(s, "installed", False)),
+    } for s in _SESSIONS.values()]
+    return {"enabled": cfg["enabled"] and _PTY_OK, "pty": _PTY_OK,
+            "roots": cfg["roots"], "agents": agents, "sessions": sessions}
+
+
+@router.get("/api/terminal/status")
+async def terminal_status():
+    if not access.is_admin(None) and not access.first_run():
+        raise HTTPException(404, "not found")
+    return _status_payload()
+
+
+@router.delete("/api/terminal/sessions/{sid}")
+async def terminal_kill(sid: str):
+    if not access.is_admin(None) and not access.first_run():
+        raise HTTPException(404, "not found")
+    s = _SESSIONS.pop(sid, None)
+    if s is not None:
+        s.kill()
+    return {"ok": True, "killed": bool(s)}
 
 
 @router.websocket("/ws/terminal")
@@ -268,6 +375,7 @@ async def terminal_ws(ws: WebSocket):
 
     _sweep(cfg["idle"])
     session_id = (q.get("session") or "").strip()
+    install = str(q.get("install") or "").lower() in ("1", "true", "yes", "on")
     try:
         cols = int(q.get("cols") or 120)
         rows = int(q.get("rows") or 32)
@@ -276,15 +384,29 @@ async def terminal_ws(ws: WebSocket):
 
     await ws.accept()
     try:
-        session, reused = _get_or_spawn(session_id, agent, cwd, cols, rows)
+        if install:
+            spec = (cfg.get("install") or {}).get(agent) or {}
+            argv = spec.get("command")
+            if not argv:
+                raise ValueError(
+                    f"no official installer configured for '{agent}'")
+            session, reused = _spawn_session(
+                session_id, f"install:{agent}", argv, cwd, cols, rows,
+                installed=True)
+            agent_out = f"install:{agent}"
+        else:
+            argv = cfg["agents"][agent]
+            session, reused = _spawn_session(
+                session_id, agent, argv, cwd, cols, rows)
+            agent_out = agent
     except Exception as e:
         await ws.send_json({"type": "error", "message": str(e)})
         await ws.close(code=1008)
         return
 
     await ws.send_json({"type": "hello", "session": session.id,
-                        "agent": agent, "cwd": cwd, "reused": reused,
-                        "exited": session.exited})
+                        "agent": agent_out, "cwd": cwd, "reused": reused,
+                        "installer": install, "exited": session.exited})
     await session.attach(ws)
 
     try:

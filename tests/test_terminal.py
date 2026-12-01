@@ -91,3 +91,20 @@ def test_websocket_streams_pty_output(monkeypatch):
             assert hello["type"] == "hello"
             assert hello["agent"] == "echo"
             assert ws.receive_bytes() == b"ws-hello"
+
+
+def test_official_install_defaults(monkeypatch):
+    monkeypatch.setattr(terminal, "_settings", lambda: {})
+    cfg = terminal._config()
+    assert "opencode.ai/install" in " ".join(cfg["install"]["opencode"]["command"])
+    assert "hermes-agent.nousresearch.com/install.sh" in " ".join(
+        cfg["install"]["hermes"]["command"])
+
+
+def test_agent_info_marks_missing_but_installable(monkeypatch):
+    monkeypatch.setattr(terminal, "_settings", lambda: {})
+    monkeypatch.setattr(terminal, "_find_exe", lambda name: None)
+    info = terminal._agent_info("opencode", terminal._config())
+    assert info["installed"] is False
+    assert info["install"]["available"] is True
+    assert "opencode.ai" in info["install"]["url"]

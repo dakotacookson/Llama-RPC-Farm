@@ -95,7 +95,7 @@
         </button>
         <div class="nav-sec-body">
         <button data-tab="logs" title="Live Logs"><i class="fa-solid fa-terminal"></i><span>Logs</span></button>
-        <button data-tab="terminal" title="Run OpenCode or Hermes in an embedded terminal"><i class="fa-solid fa-window-restore"></i><span>Agents</span></button>
+        <button data-tab="terminal" id="tab-btn-terminal" hidden title="Run OpenCode or Hermes in an embedded terminal (admin only)"><i class="fa-solid fa-window-restore"></i><span>Agents</span></button>
         <button data-tab="settings" title="Settings"><i class="fa-solid fa-gear"></i><span>Settings</span></button>
         <button data-tab="access" title="Access" id="tab-btn-access" hidden><i class="fa-solid fa-user-shield"></i><span>Access</span></button></div>
       </div>
@@ -2113,11 +2113,21 @@ technical | bugs, errors, login problems</textarea></label>
           <label>Agent <select id="term-agent"><option value="opencode">OpenCode</option><option value="hermes">Hermes</option></select></label>
           <label style="flex:1; min-width:240px">Working directory <input id="term-cwd" placeholder="blank = default root (e.g. your home)" style="width:100%"></label>
           <button class="small" id="term-connect" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-play"></i> Connect</button>
+          <button class="small" id="term-install" style="display:none"><i class="fa-solid fa-download"></i> Install</button>
           <button class="small" id="term-disconnect"><i class="fa-solid fa-plug"></i> Disconnect</button>
           <button class="small danger" id="term-kill"><i class="fa-solid fa-power-off"></i> Kill session</button>
           <button class="small" id="term-clear"><i class="fa-solid fa-eraser"></i> Clear</button>
+          <button class="small" id="term-refresh" title="Re-check installed agents and running sessions"><i class="fa-solid fa-rotate"></i></button>
         </div>
-        <p class="hint" style="margin:6px 0 0">Runs the real agent TUI (truecolor). Sessions survive page refreshes; <b>Kill session</b> ends the process. cwd must be under the configured terminal roots.</p>
+        <div id="term-status-line" class="hint" style="margin:8px 0 0">checking agents…</div>
+        <p class="hint" style="margin:6px 0 0">Agents are optional. If one is missing, <b>Install</b> runs its official installer in the pane (admin only). Sessions survive page refreshes; <b>Kill session</b> ends the process. cwd must be under the configured terminal roots.</p>
+      </div>
+      <div class="card">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+          <h3 style="margin:0"><i class="fa-solid fa-layer-group"></i> Running sessions</h3>
+          <span class="hint" style="margin-left:auto">Attach to a live TUI instance instead of spawning a new one</span>
+        </div>
+        <div id="term-sessions" style="margin-top:8px"><span class="hint">loading…</span></div>
       </div>
       <div class="card terminal-card">
         <div id="term-host" class="term-host"></div>
