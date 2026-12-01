@@ -91,6 +91,16 @@ _view_allow: contextvars.ContextVar = contextvars.ContextVar(
 _mcp_allow: contextvars.ContextVar = contextvars.ContextVar(
     "access_mcp_allow", default=None)
 
+# per-request Farm Addons tool-level grants: None = all tools, or a dict
+# {"allow": set|None, "deny": set} of "<server>::<tool>" / "<tool>" patterns.
+_mcp_tools: contextvars.ContextVar = contextvars.ContextVar(
+    "access_mcp_tools", default=None)
+
+# whether this key may call tools flagged destructive (default True for
+# legacy keys; a key can opt out with mcp_destructive: false).
+_mcp_destructive: contextvars.ContextVar = contextvars.ContextVar(
+    "access_mcp_destructive", default=True)
+
 _restricted: contextvars.ContextVar = contextvars.ContextVar(
     "access_restricted", default=False)
 
@@ -137,6 +147,36 @@ def _settings_path():
     return os.path.join(data_dir(), "config", "settings.yaml")
 
 
+def _normalize_mcp_tools(raw):
+    """Normalize a key's ``mcp_tools`` grant.
+
+    Accepts a list (allowlist) or a dict ``{allow: [...], deny: [...]}``.
+    Patterns are ``<server>::<tool>``, ``<server>::*``, ``*::<tool>``,
+    ``<tool>`` or ``*``. Returns ``None`` (unrestricted) or
+    ``{"allow": set|None, "deny": set}``.
+    """
+    if raw is None:
+        return None
+
+    def _as_set(val):
+        if val is None:
+            return None
+        if isinstance(val, str):
+            val = [val]
+        return {str(x).strip() for x in val if str(x).strip()}
+
+    if isinstance(raw, dict):
+        allow = _as_set(raw.get("allow")) if "allow" in raw else None
+        deny = _as_set(raw.get("deny")) or set()
+        if allow is None and not deny:
+            return None
+        return {"allow": allow, "deny": deny}
+    allow = _as_set(raw)
+    if not allow:
+        return None
+    return {"allow": allow, "deny": set()}
+
+
 def access_keys():
     """access_keys: table normalized: {token: {name, models(set),
     admin(bool), unrestricted(bool)}}. Bad entries skipped — one typo
@@ -164,6 +204,8 @@ def access_keys():
             if isinstance(mcp_servers, str):
                 mcp_servers = [mcp_servers]
             mcp_set = {str(m).strip() for m in mcp_servers if str(m).strip()}
+        mcp_tools = _normalize_mcp_tools(ent.get("mcp_tools"))
+        mcp_destructive = bool(ent.get("mcp_destructive", True))
         skills = ent.get("skills")
         if skills is None:
             skills_set = None  # legacy: unrestricted
@@ -219,6 +261,8 @@ def access_keys():
         out[tok] = {"name": str(ent.get("name") or tok),
                     "models": models,
                     "mcp_servers": mcp_set,
+                    "mcp_tools": mcp_tools,
+                    "mcp_destructive": mcp_destructive,
                     "skills": skills_set,
                     "memory": mem,
                     "memory_pools": pools_out,
@@ -319,7 +363,8 @@ def key_record(token: str):
     if not isinstance(ent, dict):
         return None
     out = access_keys().get(tok) or {"name": tok, "models": set(),
-                                     "mcp_servers": None, "skills": None,
+                                     "mcp_servers": None, "mcp_tools": None,
+                                     "mcp_destructive": True, "skills": None,
                                      "memory": {}, "memory_pools": [],
                                      "memory_all": False, "qdrant": None,
                                      "admin": False}
@@ -528,6 +573,26 @@ def mcp_allow():
     return _mcp_allow.get()
 
 
+def set_mcp_tools(record):
+    """Middleware hook: tool-level grant + destructive permission for THIS
+    request. ``record`` is a key record (or None for console/unrestricted)."""
+    if not record:
+        _mcp_tools.set(None)
+        return _mcp_destructive.set(True)
+    _mcp_tools.set(record.get("mcp_tools"))
+    return _mcp_destructive.set(bool(record.get("mcp_destructive", True)))
+
+
+def mcp_tool_allow():
+    """Tool-level grant for the current request, or None = all tools."""
+    return _mcp_tools.get()
+
+
+def mcp_destructive_allow():
+    """Whether the current key may call destructive tools (default True)."""
+    return _mcp_destructive.get()
+
+
 def set_restricted(value=True):
     return _restricted.set(bool(value))
 
@@ -648,6 +713,7 @@ def restrict_scope_from_key(scope, token: str) -> bool:
         return False
     keys = access_keys()
     set_mcp_allow(None)
+    set_mcp_tools(None)
     # NOTE: do NOT clear the session-user contextvar here — the cookie
     # extraction (request_token_from_scope → _session_token) may have
     # just set it for THIS request; only identity-decision paths clear it
@@ -697,6 +763,7 @@ def restrict_scope_from_key(scope, token: str) -> bool:
     set_key_name(rec["name"])
     set_key_admin(rec["admin"])
     set_mcp_allow(rec.get("mcp_servers"))
+    set_mcp_tools(rec)
     # strict-vs-unrestricted chip: sync the contextvar so
     # admin_sees_everything() reflects THE KEY's choice (the default is
     # unrestricted for legacy keys with no chip written; zazi-style

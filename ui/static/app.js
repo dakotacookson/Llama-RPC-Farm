@@ -842,10 +842,13 @@ let accessQdrant = [];
 let accessQdrantSel = new Set();
 let accessMemoryPools = [];
 let accessMemorySel = new Set();
+let accessKeysByMask = {};
 
 async function renderAccessKeys(keys) {
   const host = $("#acc-views");
   if (!host) return;
+  accessKeysByMask = {};
+  for (const k of (keys || [])) accessKeysByMask[k.token_masked] = k;
   const limText = (lim) => {
     const parts = [];
     for (const p of ["day", "week", "month"]) {
@@ -874,6 +877,8 @@ async function renderAccessKeys(keys) {
           ? (btn.dataset.kSkills || "").split(",").filter(Boolean) : null,
         qdrant: btn.dataset.kQdrantRestrict === "1"
           ? (btn.dataset.kQdrant || "").split(",").filter(Boolean) : null,
+        mcp_tools: (accessKeysByMask[btn.dataset.kId] || {}).mcp_tools || null,
+        mcp_destructive: (accessKeysByMask[btn.dataset.kId] || {}).mcp_destructive !== false,
         obsidian: btn.dataset.kObsidian === "1",
         pools: (btn.dataset.kPools || "").split(",").filter(Boolean),
         unrestricted: btn.dataset.kUnrestricted !== "0",
@@ -910,6 +915,38 @@ async function renderAccessKeys(keys) {
 /* editing state: masked token "" = new key */
 let accessEditingMasked = "";
 
+function _splitToolPatterns(text) {
+  return String(text || "").split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
+}
+
+function _loadAccessTools(mcpTools, destructiveAllowed) {
+  let allow = [], deny = [];
+  if (Array.isArray(mcpTools)) allow = mcpTools;
+  else if (mcpTools && typeof mcpTools === "object") {
+    allow = Array.isArray(mcpTools.allow) ? mcpTools.allow : [];
+    deny = Array.isArray(mcpTools.deny) ? mcpTools.deny : [];
+  }
+  const a = $("#acc-mcp-tools-allow");
+  const d = $("#acc-mcp-tools-deny");
+  if (a) a.value = allow.join(", ");
+  if (d) d.value = deny.join(", ");
+  const cb = $("#acc-mcp-destructive");
+  if (cb) {
+    cb.checked = destructiveAllowed !== false;
+    cb.closest(".hw-chip")?.classList.toggle("active", cb.checked);
+  }
+}
+
+function _readAccessTools() {
+  const allow = _splitToolPatterns($("#acc-mcp-tools-allow")?.value);
+  const deny = _splitToolPatterns($("#acc-mcp-tools-deny")?.value);
+  const destructive = $("#acc-mcp-destructive")?.checked !== false;
+  const mcp_tools = (allow.length || deny.length)
+    ? { allow: allow.length ? allow : null, deny }
+    : null;
+  return { mcp_tools, mcp_destructive: destructive };
+}
+
 function accessLoadIntoEditor(k) {
   accessEditingMasked = k.token_masked || "";
   $("#acc-edit-key-row")?.classList.add("hidden");
@@ -929,6 +966,7 @@ function accessLoadIntoEditor(k) {
   accessMcpSel = new Set(k.mcp_servers || []);
   renderAccessMcpGrid(accessMcpServers, k.mcp_servers || []);
   syncMcpAccessChips();
+  _loadAccessTools(k.mcp_tools, k.mcp_destructive !== false);
   const srestrict = $("#acc-skills-restrict");
   if (srestrict) srestrict.value = k.skills != null ? "true" : "false";
   accessSkillsSel = new Set(k.skills || []);
@@ -1101,14 +1139,15 @@ on("#acc-key-generate", "click", async () => {
     if (n > 0) limits[p] = n;
   }
   const mcp_servers = $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null;
+  const { mcp_tools, mcp_destructive } = _readAccessTools();
   const skills = $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null;
   const memory_pools = $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"];
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, skills, memory_pools, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, mcp_tools, mcp_destructive, skills, memory_pools, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, skills, memory_pools, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, mcp_tools, mcp_destructive, skills, memory_pools, admin, unrestricted, limits });
       // the ONE time the raw token is shown — modal with copy button
       $("#acc-new-token").textContent = r.token;
       $("#acc-token-modal").classList.remove("hidden");
@@ -12860,6 +12899,8 @@ function openAddonsEditor(server) {
   $("#addons-f-runtime").value = s.runtime || "npx";
   $("#addons-f-enabled").checked = s.enabled !== false;
   $("#addons-f-autoupdate").checked = !!s.auto_update;
+  const sandboxEl = $("#addons-f-sandbox");
+  if (sandboxEl) sandboxEl.value = s.sandbox || "";
   for (const id of ["addons-f-enabled", "addons-f-autoupdate"]) {
     const el = document.getElementById(id);
     if (el) el.closest(".hw-chip")?.classList.toggle("active", el.checked);
@@ -12879,6 +12920,7 @@ function openAddonsEditor(server) {
     env,
     enabled: s.enabled !== false,
     auto_update: !!s.auto_update,
+    sandbox: s.sandbox || "",
     registry_name: s.registry_name || "",
     version: s.version || "",
     source: s.source || "manual",
@@ -12914,6 +12956,8 @@ function _addonsReadSpec() {
   spec.runtime = $("#addons-f-runtime").value || spec.runtime;
   spec.enabled = $("#addons-f-enabled").checked;
   spec.auto_update = $("#addons-f-autoupdate").checked;
+  const sandbox = ($("#addons-f-sandbox")?.value || "").trim();
+  if (sandbox) spec.sandbox = sandbox; else delete spec.sandbox;
   const envData = readAddonsEnvRows();
   spec.env = envData.env;
   spec.env_schema = envData.schema;
@@ -12924,6 +12968,14 @@ function _addonsReadSpec() {
 async function addonsSaveEditor() {
   const spec = _addonsReadSpec();
   if (!spec) return;
+  if (!_addonsEditingId && spec.source === "registry") {
+    const ok = confirm(
+      `Install "${spec.registry_name || spec.namespace}" from the registry?\n\n` +
+      "MCP servers run code on this farm box as the farm user. Only install " +
+      "publishers you trust.");
+    if (!ok) return;
+    spec.confirmed = true;
+  }
   try {
     if (_addonsEditingId) {
       await api("PATCH", `/api/addons/mcp/servers/${encodeURIComponent(_addonsEditingId)}`, spec);
@@ -12955,6 +13007,72 @@ async function _addonsTextFetch(url) {
   if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
   return r.text();
 }
+
+function _addonsAuthHeaders(extra) {
+  const h = Object.assign({}, extra || {});
+  if (_accessKey) h["Authorization"] = `Bearer ${_accessKey}`;
+  if (_farmSession) h["X-Farm-Session"] = _farmSession;
+  return h;
+}
+
+async function addonsBackupDownload() {
+  const msg = $("#addons-backup-msg");
+  try {
+    const r = await fetch("/api/addons/backup.zip", {
+      headers: _addonsAuthHeaders(), credentials: "include", cache: "no-store",
+    });
+    if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
+    const blob = await r.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "farm-addons-backup.zip";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+    if (msg) msg.textContent = "backup downloaded";
+  } catch (e) {
+    if (msg) msg.textContent = "backup failed: " + e.message;
+    toast(e.message, "bad");
+  }
+}
+
+async function addonsBackupRestore(file) {
+  if (!file) return;
+  const msg = $("#addons-backup-msg");
+  const memory = $("#addons-backup-memory")?.checked ? "true" : "false";
+  const configFlag = $("#addons-backup-config")?.checked ? "true" : "false";
+  if (msg) msg.textContent = "restoring…";
+  try {
+    const buf = await file.arrayBuffer();
+    const r = await fetch(
+      `/api/addons/backup/restore?restore_memory=${memory}&restore_config=${configFlag}`, {
+        method: "POST",
+        headers: _addonsAuthHeaders({ "Content-Type": "application/zip" }),
+        credentials: "include",
+        body: buf,
+      });
+    const txt = await r.text();
+    if (!r.ok) throw new Error(txt.slice(0, 300) || r.statusText);
+    let res = {}; try { res = JSON.parse(txt); } catch (_) {}
+    const n = (res.skills || []).length;
+    const errs = (res.errors || []).length;
+    if (msg) msg.textContent =
+      `restored ${n} skill(s)` + (errs ? `, ${errs} warning(s)` : "") +
+      (res.config ? ", config" : "");
+    toast("restore complete", "ok");
+    loadAddonsMcp();
+  } catch (e) {
+    if (msg) msg.textContent = "restore failed: " + e.message;
+    toast(e.message, "bad");
+  }
+}
+
+on("#addons-backup-download", "click", addonsBackupDownload);
+on("#addons-backup-restore-btn", "click", () => $("#addons-backup-file")?.click());
+on("#addons-backup-file", "change", (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (f) addonsBackupRestore(f);
+  e.target.value = "";
+});
 
 let _addonsSkillMdText = "";
 
@@ -15599,6 +15717,7 @@ async function loadAddonsRag() {
     }
     await loadQdrantCollections();
     await loadQdrantConfig();
+    await loadRagIngest();
   } catch (e) { toast(e.message, "bad"); }
 }
 
@@ -15701,6 +15820,63 @@ on("#qdrant-create", "click", async () => {
     toast("Created " + name, "ok"); loadQdrantCollections();
   } catch (e) { toast(e.message, "bad"); }
 });
+async function loadRagIngest() {
+  const sel = $("#rag-ingest-model");
+  if (!sel) return;
+  try {
+    const r = await api("GET", "/api/addons/rag/embedding-models");
+    const models = r.models || [];
+    const cur = sel.value;
+    sel.innerHTML = models.length
+      ? models.map(m => `<option value="${escHtml(m.id)}">${escHtml(m.id)}${m.likely_embedding ? " · embedding" : ""}</option>`).join("")
+      : '<option value="">no models served</option>';
+    if (cur && models.some(m => m.id === cur)) sel.value = cur;
+    else {
+      const emb = models.find(m => m.likely_embedding);
+      if (emb) sel.value = emb.id;
+    }
+  } catch (e) {
+    sel.innerHTML = `<option value="">models unavailable: ${escHtml(e.message)}</option>`;
+  }
+  try {
+    const c = await api("GET", "/api/addons/qdrant/collections");
+    const dl = $("#rag-ingest-coll-list");
+    if (dl) dl.innerHTML = (c.collections || []).map(n => `<option value="${escHtml(n)}"></option>`).join("");
+  } catch (_) {}
+}
+
+async function ragIngestRun() {
+  const model = $("#rag-ingest-model")?.value || "";
+  const collection = ($("#rag-ingest-collection")?.value || "").trim();
+  const type = $("#rag-ingest-source-type")?.value || "file";
+  const value = ($("#rag-ingest-source-value")?.value || "").trim();
+  const msg = $("#rag-ingest-msg");
+  if (!model) { toast("pick an embedding model", "bad"); return; }
+  if (!collection) { toast("collection name required", "bad"); return; }
+  if (!value) { toast("source is empty", "bad"); return; }
+  const source = type === "url" ? { type: "url", url: value }
+    : type === "text" ? { type: "text", text: value, label: "pasted" }
+    : { type: "file", path: value };
+  const payload = {
+    collection, model, sources: [source],
+    chunk_size: Number($("#rag-ingest-chunk")?.value) || 900,
+    overlap: Number($("#rag-ingest-overlap")?.value) || 0,
+    distance: $("#rag-ingest-distance")?.value || "Cosine",
+  };
+  if (msg) msg.textContent = "ingesting…";
+  try {
+    const r = await api("POST", "/api/addons/rag/ingest", payload);
+    if (msg) msg.textContent = `Ingested ${r.upserted} chunks (dim ${r.dim}) into ${r.collection}.`;
+    toast("Ingested " + r.upserted + " chunks", "ok");
+    loadQdrantCollections(); loadRagIngest();
+  } catch (e) {
+    if (msg) msg.textContent = "failed: " + e.message;
+    toast(e.message, "bad");
+  }
+}
+
+on("#rag-ingest-run", "click", ragIngestRun);
+
 on("#qdrant-logs-btn", "click", async () => {
   const pre = $("#qdrant-logs");
   if (!pre) return;

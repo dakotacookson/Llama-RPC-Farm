@@ -48,6 +48,12 @@ async def list_views(r: Request):
          "admin": e["admin"], "models": sorted(e["models"]),
          "mcp_servers": (sorted(e["mcp_servers"])
                          if e.get("mcp_servers") is not None else None),
+         "mcp_tools": (None if e.get("mcp_tools") is None else {
+             "allow": (sorted(e["mcp_tools"].get("allow"))
+                       if e["mcp_tools"].get("allow") is not None else None),
+             "deny": sorted(e["mcp_tools"].get("deny") or []),
+         }),
+         "mcp_destructive": e.get("mcp_destructive", True),
          "skills": (sorted(e["skills"])
                     if e.get("skills") is not None else None),
          "qdrant": (sorted(e["qdrant"])
@@ -122,6 +128,8 @@ class KeyIn(pydantic.BaseModel):
     name: str = ""
     models: list[str] = []
     mcp_servers: list[str] | None = None  # None = legacy (all servers)
+    mcp_tools: dict | list | None = None  # {allow:[],deny:[]} or allowlist
+    mcp_destructive: bool | None = None   # None = default (allowed)
     skills: list[str] | None = None       # None = legacy (all skills)
     qdrant: list[str] | None = None       # legacy single-provider grant
     memory: dict[str, list[str]] | None = None  # legacy per-provider grants
@@ -150,6 +158,16 @@ async def key_generate(k: KeyIn, r: Request):
            "limits": access.normalize_limits(k.limits or {})}
     if k.mcp_servers is not None:
         ent["mcp_servers"] = [s.strip() for s in k.mcp_servers if s.strip()]
+    if "mcp_tools" in k.model_fields_set:
+        if k.mcp_tools is None:
+            ent.pop("mcp_tools", None)
+        else:
+            ent["mcp_tools"] = k.mcp_tools
+    if "mcp_destructive" in k.model_fields_set:
+        if k.mcp_destructive is None:
+            ent.pop("mcp_destructive", None)
+        else:
+            ent["mcp_destructive"] = bool(k.mcp_destructive)
     if k.skills is not None:
         ent["skills"] = [s.strip() for s in k.skills if s.strip()]
     mem = {}
@@ -203,6 +221,22 @@ async def key_update(token_masked: str, k: KeyIn, r: Request):
             new_ent["mcp_servers"] = [s.strip() for s in k.mcp_servers if s.strip()]
         if k.skills is not None:
             new_ent["skills"] = [s.strip() for s in k.skills if s.strip()]
+        if "mcp_tools" in k.model_fields_set:
+            if k.mcp_tools is None:
+                new_ent.pop("mcp_tools", None)
+            else:
+                new_ent["mcp_tools"] = k.mcp_tools
+        else:
+            if "mcp_tools" in ent:
+                new_ent["mcp_tools"] = ent.get("mcp_tools")
+        if "mcp_destructive" in k.model_fields_set:
+            if k.mcp_destructive is None:
+                new_ent.pop("mcp_destructive", None)
+            else:
+                new_ent["mcp_destructive"] = bool(k.mcp_destructive)
+        else:
+            if "mcp_destructive" in ent:
+                new_ent["mcp_destructive"] = ent.get("mcp_destructive")
         if k.qdrant is not None:
             new_ent["qdrant"] = [s.strip() for s in k.qdrant if s.strip()]
         if k.memory is not None:

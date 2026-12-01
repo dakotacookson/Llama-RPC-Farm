@@ -15,7 +15,7 @@ from fastapi.responses import JSONResponse, Response
 import access
 import importlib
 
-from farm_addons import qdrant, rag, graph, viz, activity
+from farm_addons import qdrant, rag, graph, viz, activity, ingest, config
 
 router = APIRouter()
 
@@ -24,6 +24,56 @@ router = APIRouter()
 async def rag_providers(request: Request):
     """Available vector-store providers (Qdrant today)."""
     return rag.providers()
+
+
+class IngestSource(pydantic.BaseModel):
+    type: str
+    text: str | None = None
+    path: str | None = None
+    url: str | None = None
+    label: str | None = None
+
+
+class IngestIn(pydantic.BaseModel):
+    collection: str
+    model: str
+    sources: list[IngestSource]
+    chunk_size: int = 900
+    overlap: int = 120
+    distance: str = "Cosine"
+
+
+@router.get("/api/addons/rag/embedding-models")
+async def rag_embedding_models(request: Request):
+    """Dynamic model list from the farm's OpenAI-compatible endpoint so the
+    caller can pick an embedding model instead of hardcoding a name."""
+    try:
+        return {"models": await ingest.embedding_models()}
+    except Exception as e:
+        raise HTTPException(502, f"could not list models: {e}")
+
+
+@router.get("/api/addons/rag/collections/meta")
+async def rag_collection_meta(request: Request):
+    """Persisted per-collection ingest metadata (dim/distance/model/count)."""
+    _allow(request)
+    return {"meta": config.rag_collection_meta(),
+            "collections": qdrant.collections()}
+
+
+@router.post("/api/addons/rag/ingest")
+async def rag_ingest(k: IngestIn, request: Request):
+    """Chunk sources, embed them with a chosen model, upsert into Qdrant."""
+    _require_admin()
+    try:
+        return await ingest.ingest(
+            k.collection, k.model,
+            [s.model_dump(exclude_none=True) for s in k.sources],
+            chunk_size=k.chunk_size, overlap=k.overlap, distance=k.distance)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"ingest failed: {e}")
 
 
 @router.get("/api/addons/graph/providers")
