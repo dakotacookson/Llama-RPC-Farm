@@ -15,13 +15,14 @@ import time
 
 import httpx
 import pydantic
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 import access
 import config_loader as cfg
 import engine_registry
+import features
 import runtime_paths
 import swap_manager
 from web_shared import (_access_filter_models, _gateway_headers,
@@ -30,7 +31,13 @@ from farm_addons import qdrant, ingest, config as addon_config, skills
 from farm_addons.manager import manager as mcp_manager
 from routes import skills_host
 
-router = APIRouter()
+
+def _require_enabled():
+    if not features.assistant_enabled():
+        raise HTTPException(status_code=404, detail="not found")
+
+
+router = APIRouter(dependencies=[Depends(_require_enabled)])
 
 _MAX_DOC_BYTES = 8 * 1024 * 1024
 _MAX_DOC_CHARS = 2_000_000

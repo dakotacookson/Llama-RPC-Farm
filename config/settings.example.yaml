@@ -3,6 +3,10 @@ llama_bin: ~/llama.cpp/build/bin
 theme_family: steel
 theme_mode: light
 engine: llama_cpp
+# Farm-wide feature flags (src/features.py). Env overrides win, e.g.
+# FARM_ASSISTANT_ENABLED=0. Missing keys use the code default (assistant on).
+features:
+  assistant: true
 rpc_security: off   # off | mtls
 views:
   Dad:
