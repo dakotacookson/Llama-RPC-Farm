@@ -1045,12 +1045,22 @@ def _sync_machine_ip(machine):
     current_ip = discovery.resolve_ip_by_mac(stored_mac)
     if not current_ip or current_ip == machine.get("ip"):
         return machine
-    # sanity: the new IP must actually answer on the agent port
-    try:
-        with socket.create_connection(
-                (current_ip, agent_client.agent_port(machine)), timeout=3):
-            pass
-    except OSError:
+    # sanity: the new IP must actually answer on the agent port. With mTLS
+    # the agent listens on the TLS port (8197), not the legacy HTTP port
+    # (8198 which now binds loopback), so probe the right one and fall back.
+    ports = []
+    if machine.get("agent_tls"):
+        ports.append(agent_client.agent_tls_port(machine))
+    ports.append(agent_client.agent_port(machine))
+    reachable = False
+    for port in dict.fromkeys(ports):
+        try:
+            with socket.create_connection((current_ip, port), timeout=3):
+                reachable = True
+                break
+        except OSError:
+            continue
+    if not reachable:
         return machine
     old_ip = machine["ip"]
     machine["ip"] = current_ip
@@ -1061,6 +1071,16 @@ def _sync_machine_ip(machine):
         pass  # best-effort persist; the in-memory fix already helps
     print(f"[ip-sync] {machine.get('name')}: {old_ip} -> {current_ip} "
           f"(matched stored MAC {stored_mac})")
+    # The peer's mTLS cert SAN is the old IP; re-issue/install for the new
+    # one so generated launcher curls (which verify hostnames) keep working.
+    try:
+        import rpc_tls as _tls
+        res = _tls.ensure_peer_cert(machine)
+        if res.get("reissued"):
+            print(f"[ip-sync] reissued TLS cert for {machine.get('name')} "
+                  f"-> {current_ip}")
+    except Exception as e:
+        print(f"[ip-sync] cert reissue failed for {machine.get('name')}: {e}")
     # Generated swap scripts/proxies bake the peer IP at push time; refresh
     # them so a healed IP does not leave models pointing at the old address.
     try:

@@ -623,7 +623,7 @@ body {
   overflow: hidden;
   user-select: none;
 }
-.nav-sec:first-child .nav-label { display: none; }
+.nav-sec:first-child:not(.collapsible) .nav-label { display: none; }
 
 /* [hidden] must beat the flex rule below — engine-exclusive tabs (G-8)
    rely on the hidden attribute, and an author display:flex here would
@@ -3068,6 +3068,17 @@ main {
 .nav-collapse-btn { display: flex; align-items: center; justify-content: space-between; width: 100%; }
 .nav-sec-icon { font-size: 11px; color: var(--accent); opacity: 0.85; margin-right: 2px; }
 .nav-sec.collapsible:not([data-nav-open="1"]) .nav-sec-icon { opacity: 0.6; }
+
+/* A nav section header that is itself a tab (no collapse, no child button) */
+.nav-sec-tab > button { cursor: pointer; }
+.nav-sec-tab > button.active,
+.nav-sec-tab > button:hover {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.nav-sec-tab > button.active .nav-label { color: var(--text); }
+.nav-sec-tab > button.active .nav-sec-icon { color: var(--accent); opacity: 1; }
 
 /* login modal modality: nothing behind it is clickable or focusable */
 body.login-locked { overflow: hidden; }

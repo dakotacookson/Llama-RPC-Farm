@@ -27,8 +27,10 @@
       <div class="nav-sec">
         <button data-tab="dashboard" class="active" title="Dashboard"><i class="fa-solid fa-gauge-high"></i><span>Dashboard</span></button>
       </div>
-      <div class="nav-sec">
-        <button data-tab="assistant" title="Assistant — chat, vision, audio, memory, decisions"><i class="fa-solid fa-wand-magic-sparkles"></i><span>Assistant</span></button>
+      <div class="nav-sec nav-sec-tab">
+        <button type="button" data-tab="assistant" class="nav-collapse-btn" title="Assistant — chat, vision, audio, memory, decisions">
+          <span class="nav-label"><i class="fa-solid fa-wand-magic-sparkles nav-sec-icon"></i> Assistant</span>
+        </button>
       </div>
       <div class="nav-sec collapsible" data-nav-open="1">
         <button type="button" class="nav-collapse-btn" aria-expanded="true">
@@ -2123,10 +2125,10 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="row asst-actions">
               <input type="file" id="asst-image-file" accept="image/*" hidden>
               <button class="small" id="asst-image-btn"><i class="fa-solid fa-image"></i> Image</button>
-              <input type="file" id="asst-audio-file" accept="audio/*" hidden>
               <button class="small" id="asst-audio-btn"><i class="fa-solid fa-microphone"></i> Audio</button>
+              <input type="file" id="asst-doc-file" multiple hidden accept=".txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.xml,.html,.htm,.pdf,.docx,.xlsx,.py,.js,.ts,.rs,.go,.java,.sql,.log">
+              <button class="small" id="asst-doc-btn"><i class="fa-solid fa-file-arrow-up"></i> Document</button>
               <button class="small" id="asst-dec-toggle" title="Send the next message to the decision model (the chat model structures it first)"><i class="fa-solid fa-scale-balanced"></i> Decision</button>
-              <button class="small" id="asst-mem-toggle" title="Recall relevant chunks from the selected memory collection"><i class="fa-solid fa-brain"></i> Memory</button>
               <span id="asst-mode" class="hint"></span>
               <span style="flex:1"></span>
               <button class="small" id="asst-send" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-paper-plane"></i> Send</button>
@@ -2148,7 +2150,6 @@ technical | bugs, errors, login problems</textarea></label>
                 <button type="button" class="hw-chip active" data-asst-sec="models"><i class="fa-solid fa-microchip"></i> Models</button>
                 <button type="button" class="hw-chip" data-asst-sec="context"><i class="fa-solid fa-puzzle-piece"></i> Context</button>
                 <button type="button" class="hw-chip" data-asst-sec="memory"><i class="fa-solid fa-brain"></i> Memory</button>
-                <button type="button" class="hw-chip" data-asst-sec="decision"><i class="fa-solid fa-scale-balanced"></i> Decision</button>
                 <button type="button" class="hw-chip" data-asst-sec="generation"><i class="fa-solid fa-sliders"></i> Generation</button>
               </nav>
               <div class="asst-settings-panels">
@@ -2171,32 +2172,22 @@ technical | bugs, errors, login problems</textarea></label>
                 </div>
                 <div class="asst-sec" data-asst-panel="memory" hidden>
                   <h3>Memory</h3>
-                  <p class="hint">Upload documents, embed them into a collection, and recall them automatically in chat.</p>
+                  <div id="asst-memory-status" class="hint" style="margin-bottom:8px">checking…</div>
                   <label>Collection <select id="asst-collection"><option value="">(none)</option></select></label>
-                  <input type="file" id="asst-docs" multiple hidden>
                   <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
-                    <button class="small" id="asst-docs-btn"><i class="fa-solid fa-file-arrow-up"></i> Add documents</button>
-                    <button class="small" id="asst-ingest"><i class="fa-solid fa-database"></i> Ingest</button>
+                    <input id="asst-new-collection" placeholder="new collection name" style="flex:1; min-width:140px">
+                    <button class="small" id="asst-create-collection"><i class="fa-solid fa-plus"></i> Create</button>
                   </div>
-                  <div id="asst-ingest-msg" class="hint" style="margin-top:6px">Upload files, then Ingest to embed them into the selected collection. In chat, matching chunks are recalled automatically.</div>
-                </div>
-                <div class="asst-sec" data-asst-panel="decision" hidden>
-                  <h3>Decision</h3>
-                  <p class="hint">Ask a TypeSafe decision model to choose among options.</p>
-                  <label>State <textarea id="asst-dec-state" rows="2" placeholder="Describe the situation…"></textarea></label>
-                  <label>Question <input id="asst-dec-q" placeholder="What should happen next?"></label>
-                  <label>Options <textarea id="asst-dec-opts" rows="3" placeholder="option | description (one per line)"></textarea></label>
-                  <button class="small" id="asst-dec-run"><i class="fa-solid fa-play"></i> Ask decision model</button>
-                  <div id="asst-dec-out" class="hint" style="margin-top:6px"></div>
+                  <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
+                    <button class="small danger" id="asst-clear-memory"><i class="fa-solid fa-eraser"></i> Clear collection</button>
+                    <button class="small danger" id="asst-delete-memory"><i class="fa-solid fa-trash"></i> Delete collection</button>
+                  </div>
+                  <div class="hint" style="margin-top:6px">Documents are uploaded from the chat composer. Memory is always on: matching chunks from the selected collection are recalled automatically. <b>Clear</b> removes all points; <b>Delete</b> drops and recreates the collection.</div>
                 </div>
                 <div class="asst-sec" data-asst-panel="generation" hidden>
                   <h3>Generation</h3>
-                  <p class="hint">Default instructions and sampling for new messages.</p>
                   <label>System prompt <textarea id="asst-system" rows="4" placeholder="Optional instructions…"></textarea></label>
-                  <div class="row" style="gap:8px">
-                    <label>Temperature <input id="asst-temp" type="number" step="0.1" value="0.7" style="width:110px"></label>
-                    <label>Max tokens <input id="asst-max" type="number" value="1024" style="width:120px"></label>
-                  </div>
+                  <p class="hint" style="margin-top:8px">Temperature and max tokens come from each model's own config — the Assistant does not override them.</p>
                 </div>
               </div>
             </div>

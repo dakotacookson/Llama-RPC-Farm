@@ -45,6 +45,13 @@ def hw_watch_once():
 
     def probe(m):
         try:
+            import rpc_manager as _rpc
+            import rpc_tls as _tls
+            m = _rpc._sync_machine_ip(m)
+            _tls.ensure_peer_cert(m)
+        except Exception:
+            pass
+        try:
             return m["name"], stats_collector.machine_stats(m)
         except Exception:
             return m["name"], None
@@ -71,6 +78,11 @@ def hw_watch_once():
                 "ram_total_gb": stats_collector.ram_gb(
                     stats["ram_total_gb"]),
             })
+            net = stats.get("network")
+            if isinstance(net, dict) and net:
+                detected["network"] = net
+                if net.get("type"):
+                    detected["link_type"] = net.get("type")
             arch = stats.get("arch") or detected.get("arch") or ""
             board = stats.get("board") or detected.get("board") or ""
             if arch:

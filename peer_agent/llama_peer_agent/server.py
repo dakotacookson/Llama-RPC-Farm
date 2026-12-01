@@ -66,9 +66,12 @@ class AgentHTTPServer(ThreadingHTTPServer):
 
 def _start_https(config):
     global _HTTPS_SERVER
+    # Reload a freshly installed certificate: if a listener is already up,
+    # restart it instead of returning early. IP-drift auto-heal installs a
+    # new SAN cert and calls this; the old cert would otherwise keep serving.
+    if _HTTPS_SERVER is not None:
+        _stop_https()
     with _HTTPS_LOCK:
-        if _HTTPS_SERVER is not None:
-            return {"running": True, "port": tls.https_port()}
         try:
             ctx = tls.https_context(config)
         except Exception as e:
