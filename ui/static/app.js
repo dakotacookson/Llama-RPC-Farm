@@ -10105,7 +10105,7 @@ function startWaveRenderer(canvasId, alphaScale, requireVisualizerTab) {
   let raf = 0;
   const frame = (t) => {
     if (!cv._wavesStarted) { raf = 0; return; }
-    raf = requestAnimationFrame(frame);
+    raf = _vizNext(canvas, frame);
     if (t - last < minInterval) return;
     last = t;
     tick(t);
@@ -10115,7 +10115,7 @@ function startWaveRenderer(canvasId, alphaScale, requireVisualizerTab) {
     cancelAnimationFrame(raf);
     raf = 0;
   };
-  raf = requestAnimationFrame(frame);
+  raf = _vizNext(canvas, frame);
   return raf;
 }
 function startFlowWaves() {
@@ -10908,7 +10908,7 @@ function startParticleBackdrop(mode) {
   const minInterval = 1000 / 30;
   const frame = (t) => {
     if (!cv._wavesStarted) { raf = 0; return; }
-    raf = requestAnimationFrame(frame);
+    raf = _vizNext(canvas, frame);
     if (t - last < minInterval) return;
     last = t;
     draw(t);
@@ -10919,7 +10919,7 @@ function startParticleBackdrop(mode) {
     raf = 0;
     window.removeEventListener("resize", resize);
   };
-  raf = requestAnimationFrame(frame);
+  raf = _vizNext(canvas, frame);
   return raf;
 }
 
@@ -14540,12 +14540,22 @@ function _drawLightning(ctx, sx, sy, act, links, th, glow, ts) {
   ctx.globalCompositeOperation = "source-over";
 }
 
+function _vizNext(canvas, frame) {
+  const id = requestAnimationFrame(frame);
+  if (canvas) canvas._vizRaf = id;
+  return id;
+}
+
 function renderCloud3D(canvasId, points, opts) {
   opts = opts || {};
   const canvas = document.getElementById(canvasId);
   if (!canvas) return;
   const N = points.length;
   if (!N) return;
+  if (canvas._vizRaf) { cancelAnimationFrame(canvas._vizRaf); canvas._vizRaf = 0; }
+  if (canvas._vizMo) { try { canvas._vizMo.disconnect(); } catch (_) {} canvas._vizMo = null; }
+  const GEN = (canvas._vizGen || 0) + 1;
+  canvas._vizGen = GEN;
   const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   const rect = canvas.getBoundingClientRect();
   const w = rect.width || 800, h = rect.height || 500;
@@ -14557,6 +14567,7 @@ function renderCloud3D(canvasId, points, opts) {
   const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
   mo.observe(document.documentElement,
     { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
+  canvas._vizMo = mo;
 
   const tx = new Float32Array(N), ty = new Float32Array(N), tz = new Float32Array(N);
   const x0 = new Float32Array(N), y0 = new Float32Array(N), z0 = new Float32Array(N);
@@ -14613,9 +14624,10 @@ function renderCloud3D(canvasId, points, opts) {
   const targetMs = N > 8000 ? 34 : N > 3000 ? 24 : 16;
 
   function frame(ts) {
+    if (canvas._vizGen !== GEN) { raf = 0; mo.disconnect(); return; }
     if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
     if (lastT && ts - lastT < targetMs) {
-      raf = requestAnimationFrame(frame); return;
+      raf = _vizNext(canvas, frame); return;
     }
     const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
     if (auto) view.yaw += dt * 0.00013;
@@ -14716,7 +14728,7 @@ function renderCloud3D(canvasId, points, opts) {
       ctx.fillStyle = th.text; ctx.textAlign = "left";
       ctx.fillText(txt, bx + 9, by + 16);
     }
-    raf = requestAnimationFrame(frame);
+    raf = _vizNext(canvas, frame);
   }
 
   canvas.onmousedown = (e) => {
@@ -14746,7 +14758,7 @@ function renderCloud3D(canvasId, points, opts) {
   canvas.ondblclick = () => { auto = true; view.zoom = 1; view.yaw = 0.6; view.pitch = -0.22; };
   canvas.style.cursor = "grab";
   if (raf) cancelAnimationFrame(raf);
-  raf = requestAnimationFrame(frame);
+  raf = _vizNext(canvas, frame);
 }
 
 function _kmeans2d(pts, k, iters) {
@@ -14880,6 +14892,7 @@ function renderBrain(canvasId, points, opts) {
   const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
   mo.observe(document.documentElement,
     { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
+  canvas._vizMo = mo;
 
   const rx = Math.min(w * 0.34, h * 0.62), ry = Math.min(h * 0.30, w * 0.42);
   const R = Math.min(8, Math.max(3, Math.round(Math.sqrt(N) / 22) + 3));
@@ -15012,7 +15025,7 @@ function renderBrain(canvasId, points, opts) {
       ctx.fillStyle = th.text; ctx.textAlign = "left";
       ctx.fillText(txt, bx2 + 9, by2 + 16);
     }
-    raf = requestAnimationFrame(frame);
+    raf = _vizNext(canvas, frame);
   }
 
   canvas.onmousedown = (e) => {
@@ -15042,7 +15055,7 @@ function renderBrain(canvasId, points, opts) {
   canvas.ondblclick = () => { view.zoom = 1; view.px = 0; view.py = 0; };
   canvas.style.cursor = "grab";
   if (raf) cancelAnimationFrame(raf);
-  raf = requestAnimationFrame(frame);
+  raf = _vizNext(canvas, frame);
 }
 
 let _BRAIN_MESH = null;
@@ -15172,6 +15185,10 @@ function renderBrain3D(canvasId, points, opts) {
   if (!canvas) return;
   const N = points.length;
   if (!N) return;
+  if (canvas._vizRaf) { cancelAnimationFrame(canvas._vizRaf); canvas._vizRaf = 0; }
+  if (canvas._vizMo) { try { canvas._vizMo.disconnect(); } catch (_) {} canvas._vizMo = null; }
+  const GEN = (canvas._vizGen || 0) + 1;
+  canvas._vizGen = GEN;
   const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   const rect = canvas.getBoundingClientRect();
   const w = rect.width || 800, h = rect.height || 500;
@@ -15183,6 +15200,7 @@ function renderBrain3D(canvasId, points, opts) {
   const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
   mo.observe(document.documentElement,
     { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
+  canvas._vizMo = mo;
 
   const mesh = _brainMesh();
   const segs = mesh.segs, V = mesh.verts;
@@ -15257,9 +15275,10 @@ function renderBrain3D(canvasId, points, opts) {
   const targetMs = N > 8000 ? 34 : N > 3000 ? 24 : 16;
 
   function frame(ts) {
+    if (canvas._vizGen !== GEN) { raf = 0; mo.disconnect(); return; }
     if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
     if (lastT && ts - lastT < targetMs) {
-      raf = requestAnimationFrame(frame); return;
+      raf = _vizNext(canvas, frame); return;
     }
     const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
     if (auto) view.yaw += dt * 0.00012;
@@ -15402,7 +15421,7 @@ function renderBrain3D(canvasId, points, opts) {
       ctx.fillStyle = th.text; ctx.textAlign = "left";
       ctx.fillText(txt, bx2 + 9, by2 + 16);
     }
-    raf = requestAnimationFrame(frame);
+    raf = _vizNext(canvas, frame);
   }
 
   canvas.onmousedown = (e) => {
@@ -15432,7 +15451,7 @@ function renderBrain3D(canvasId, points, opts) {
   canvas.ondblclick = () => { auto = true; view.zoom = 1; view.yaw = 0.7; view.pitch = -0.18; };
   canvas.style.cursor = "grab";
   if (raf) cancelAnimationFrame(raf);
-  raf = requestAnimationFrame(frame);
+  raf = _vizNext(canvas, frame);
 }
 
 document.querySelectorAll("#chips-viz-mode .hw-chip").forEach(b => {
