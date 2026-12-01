@@ -15890,23 +15890,38 @@ on("#qdrant-logs-btn", "click", async () => {
 
 
 
-/* ---------------- Agent terminal (xterm.js + PTY over /ws/terminal) ------- */
-let _term = null, _termFit = null, _termWs = null, _termObserver = null;
+/* ---------------- Agent terminals (xterm.js + PTYs over /ws/terminal) ---- */
+let _termData = null;
+let _termPanes = [];
+let _adminTabs = null;
+let _termInitialized = false;
+const _TERM_STATE_KEY = "farm-term-panes";
 
 function _termStatus(msg) {
   const el = $("#term-status");
   if (el) el.textContent = msg;
 }
-
-let _termData = null;
-let _adminTabs = null;
-
-function _termSelected() { return $("#term-agent")?.value || "opencode"; }
-function _termAgentInfo() {
-  return ((_termData && _termData.agents) || []).find(a => a.id === _termSelected()) || null;
+function _termUid() {
+  return "t" + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
 }
-function _termSessionKey(agent, install) {
-  return "farm-term-session:" + (install ? ("install:" + agent) : agent);
+function _termAgentInfo(id) {
+  return ((_termData && _termData.agents) || []).find(a => a.id === id) || null;
+}
+function _termBaseAgent(x) { return (x || "").replace(/^install:/, ""); }
+
+function _termSaveState() {
+  const st = _termPanes.map(p => ({
+    id: p.id, agent: p.agent, cwd: p.cwdEl.value || "", session: p.session || "",
+  }));
+  try { sessionStorage.setItem(_TERM_STATE_KEY, JSON.stringify(st)); } catch (_) {}
+}
+function _termLoadState() {
+  try {
+    const raw = sessionStorage.getItem(_TERM_STATE_KEY);
+    if (!raw) return null;
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr : null;
+  } catch (_) { return null; }
 }
 
 async function loadTerminalStatus() {
@@ -15923,186 +15938,292 @@ async function loadTerminalStatus() {
 function renderTerminalStatus() {
   const s = _termData;
   if (!s) return;
-  const sel = $("#term-agent");
-  if (sel) {
-    const cur = sel.value;
-    sel.innerHTML = (s.agents || []).map(a =>
-      `<option value="${escHtml(a.id)}">${escHtml(a.label)}${a.installed ? "" : " (not installed)"}</option>`).join("");
-    if (cur && (s.agents || []).some(a => a.id === cur)) sel.value = cur;
-  }
-  const a = _termAgentInfo();
   const line = $("#term-status-line");
-  const instBtn = $("#term-install");
-  const connBtn = $("#term-connect");
+  if (line) line.innerHTML = s.enabled
+    ? `roots: <code>${escHtml((s.roots || []).join("  ·  "))}</code>`
+    : '<span style="color:#d29922">terminal disabled on this host</span>';
+  _termPanes.forEach(p => termPaneRender(p));
+  _renderTermSessions(s.sessions || []);
+}
+
+function _agentOptions(selected) {
+  return ((_termData && _termData.agents) || []).map(a =>
+    `<option value="${escHtml(a.id)}"${a.id === selected ? " selected" : ""}>${escHtml(a.label)}${a.installed ? "" : " (not installed)"}</option>`).join("");
+}
+
+function termPaneRender(pane) {
+  if (!pane || !pane.el) return;
+  const a = _termAgentInfo(pane.agent);
+  pane.selectEl.innerHTML = _agentOptions(pane.agent);
   if (a) {
     if (a.installed) {
-      if (line) line.innerHTML = `<span style="color:#3fb950">● ${escHtml(a.label)} installed</span> at <code>${escHtml(a.path)}</code>` +
-        (a.configured ? " · config found" : " · run it once to finish provider setup");
-      if (instBtn) instBtn.style.display = "none";
-      if (connBtn) connBtn.disabled = false;
+      pane.statusEl.textContent = `● ${a.label} ready`;
+      pane.statusEl.style.color = "#3fb950";
+      pane.installBtn.style.display = "none";
+      pane.connectBtn.disabled = false;
     } else {
-      const tip = (a.install && a.install.available)
-        ? `Official installer: <code>${escHtml(a.install.preview)}</code>`
-        : (a.install && a.install.url
-          ? `Not installed — <a href="${escHtml(a.install.url)}" target="_blank" rel="noopener">install it yourself</a>, then Refresh.`
-          : "Not installed — install it yourself, then Refresh.");
-      if (line) line.innerHTML = `<span style="color:#d29922">● ${escHtml(a.label)} not installed.</span> ` + tip;
-      if (instBtn) {
-        const av = !!(a.install && a.install.available);
-        instBtn.style.display = av ? "" : "none";
-        instBtn.disabled = !av;
-        instBtn.title = (a.install && (a.install.hint || a.install.url)) || "";
-      }
-      if (connBtn) connBtn.disabled = true;
+      pane.statusEl.textContent = `● ${a.label} not installed`;
+      pane.statusEl.style.color = "#d29922";
+      const av = !!(a.install && a.install.available);
+      pane.installBtn.style.display = av ? "" : "none";
+      pane.installBtn.disabled = !av;
+      pane.connectBtn.disabled = true;
     }
+  } else {
+    pane.statusEl.textContent = "";
+    pane.installBtn.style.display = "none";
+    pane.connectBtn.disabled = false;
   }
+}
+
+function termCreatePane(opts) {
+  opts = opts || {};
+  const grid = $("#term-grid");
+  if (!grid) return null;
+  const id = opts.id || _termUid();
+  const agent = opts.agent ||
+    ((_termData && (_termData.agents || []).find(a => a.installed) || {}).id) ||
+    "opencode";
+  const el = document.createElement("div");
+  el.className = "term-pane";
+  el.dataset.tid = id;
+  el.innerHTML = `
+    <div class="term-pane-head">
+      <select class="term-pane-agent">${_agentOptions(agent)}</select>
+      <input class="term-pane-cwd" id="term-cwd-${id}" placeholder="cwd (blank = default root)">
+      <button class="small term-pane-folder" title="Pick folder"><i class="fa-solid fa-folder-open"></i></button>
+      <button class="small term-pane-connect" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-play"></i> Connect</button>
+      <button class="small term-pane-install" style="display:none"><i class="fa-solid fa-download"></i> Install</button>
+      <button class="small term-pane-disconnect" title="Disconnect"><i class="fa-solid fa-plug"></i></button>
+      <button class="small danger term-pane-kill" title="Kill session"><i class="fa-solid fa-power-off"></i></button>
+      <button class="small term-pane-clear" title="Clear"><i class="fa-solid fa-eraser"></i></button>
+      <span class="term-pane-status hint" style="margin-left:auto"></span>
+      <button class="small term-pane-close" title="Close pane"><i class="fa-solid fa-xmark"></i></button>
+    </div>
+    <div class="term-pane-host"></div>`;
+  grid.appendChild(el);
+
+  const pane = {
+    id, agent, session: opts.session || "", installer: false,
+    el,
+    hostEl: el.querySelector(".term-pane-host"),
+    selectEl: el.querySelector(".term-pane-agent"),
+    cwdEl: el.querySelector(".term-pane-cwd"),
+    statusEl: el.querySelector(".term-pane-status"),
+    connectBtn: el.querySelector(".term-pane-connect"),
+    installBtn: el.querySelector(".term-pane-install"),
+    disconnectBtn: el.querySelector(".term-pane-disconnect"),
+    killBtn: el.querySelector(".term-pane-kill"),
+    clearBtn: el.querySelector(".term-pane-clear"),
+    closeBtn: el.querySelector(".term-pane-close"),
+    folderBtn: el.querySelector(".term-pane-folder"),
+    term: null, fit: null, ws: null, observer: null,
+  };
+  pane.cwdEl.value = opts.cwd || "";
+  if (pane.selectEl.querySelector(`option[value="${agent}"]`)) pane.selectEl.value = agent;
+
+  if (window.Terminal) {
+    pane.term = new window.Terminal({
+      cursorBlink: true, fontSize: 13,
+      fontFamily: "JetBrains Mono, Menlo, monospace",
+      scrollback: 5000,
+      theme: { background: "#0d1117", foreground: "#e6edf3" },
+    });
+    const Fit = window.FitAddon && window.FitAddon.FitAddon;
+    if (Fit) { pane.fit = new Fit(); pane.term.loadAddon(pane.fit); }
+    pane.term.open(pane.hostEl);
+    try { pane.fit && pane.fit.fit(); } catch (_) {}
+    pane.term.onData(d => {
+      if (pane.ws && pane.ws.readyState === WebSocket.OPEN) {
+        pane.ws.send(new TextEncoder().encode(d));
+      }
+    });
+    pane.observer = new ResizeObserver(() => {
+      try { pane.fit && pane.fit.fit(); } catch (_) {}
+      termPaneResize(pane);
+    });
+    pane.observer.observe(pane.hostEl);
+    pane.term.writeln("\x1b[90mPick an agent and click Connect (or Install if missing).\x1b[0m");
+  }
+
+  pane.selectEl.onchange = () => {
+    const next = pane.selectEl.value;
+    if (next !== pane.agent) {
+      pane.agent = next; pane.session = ""; pane.installer = false; _termSaveState();
+    }
+    termPaneRender(pane);
+  };
+  pane.cwdEl.onchange = () => {
+    if (pane.session) { pane.session = ""; pane.installer = false; }
+    _termSaveState();
+  };
+  pane.folderBtn.onclick = () => {
+    if (window.openFsBrowse) openFsBrowse(`term-cwd-${id}`, null);
+  };
+  pane.connectBtn.onclick = () => termPaneConnect(pane, false);
+  pane.installBtn.onclick = () => termPaneConnect(pane, true);
+  pane.disconnectBtn.onclick = () => termPaneDisconnect(pane);
+  pane.killBtn.onclick = () => termPaneKill(pane);
+  pane.clearBtn.onclick = () => { if (pane.term) pane.term.clear(); };
+  pane.closeBtn.onclick = () => termRemovePane(pane);
+
+  _termPanes.push(pane);
+  termPaneRender(pane);
+  _termSaveState();
+  return pane;
+}
+
+function termPaneResize(pane) {
+  if (pane.ws && pane.ws.readyState === WebSocket.OPEN && pane.term) {
+    pane.ws.send(JSON.stringify({ type: "resize", cols: pane.term.cols, rows: pane.term.rows }));
+  }
+}
+
+function termPaneDisconnect(pane) {
+  if (pane.ws) { try { pane.ws.close(); } catch (_) {} pane.ws = null; }
+}
+
+function termRemovePane(pane) {
+  termPaneDisconnect(pane);
+  if (pane.observer) { try { pane.observer.disconnect(); } catch (_) {} }
+  if (pane.term) { try { pane.term.dispose(); } catch (_) {} }
+  if (pane.el) pane.el.remove();
+  _termPanes = _termPanes.filter(p => p !== pane);
+  _termSaveState();
+}
+
+async function termPaneConnect(pane, install) {
+  if (!pane) return;
+  if (pane.ws && pane.ws.readyState === WebSocket.OPEN) return;
+  if (!window.Terminal) { _termStatus("xterm.js failed to load"); return; }
+  if (!_termData) await loadTerminalStatus();
+  const agent = pane.selectEl.value || "opencode";
+  pane.agent = agent;
+  const a = _termAgentInfo(agent);
+  if (!install && a && !a.installed) {
+    toast(a.label + " is not installed — see the install link", "bad");
+    return;
+  }
+  const cwd = (pane.cwdEl.value || "").trim();
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  const cols = pane.term ? pane.term.cols : 120;
+  const rows = pane.term ? pane.term.rows : 32;
+  let url = `${proto}://${location.host}/ws/terminal?agent=${encodeURIComponent(agent)}&cols=${cols}&rows=${rows}`;
+  if (cwd) url += `&cwd=${encodeURIComponent(cwd)}`;
+  if (pane.session) url += `&session=${encodeURIComponent(pane.session)}`;
+  if (install) url += "&install=1";
+  termPaneDisconnect(pane);
+  pane.statusEl.textContent = install ? "installing…" : "connecting…";
+  pane.statusEl.style.color = "var(--muted)";
+  const ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
+  pane.ws = ws;
+  const mine = () => pane.ws === ws;
+  ws.onopen = () => { termPaneResize(pane); };
+  ws.onmessage = (ev) => {
+    if (!mine()) return;
+    if (typeof ev.data === "string") {
+      let m = {};
+      try { m = JSON.parse(ev.data); } catch (_) { return; }
+      if (m.type === "hello") {
+        pane.session = m.session || ""; pane.installer = !!m.installer; _termSaveState();
+        pane.statusEl.textContent = `${m.installer ? "installing" : "connected"} · ${m.agent}`;
+        pane.statusEl.style.color = "#3fb950";
+        if (m.exited && pane.term) {
+          pane.term.writeln("\r\n\x1b[33m[session process has exited — Kill or Refresh to reset]\x1b[0m");
+        }
+      } else if (m.type === "error") {
+        if (pane.term) pane.term.writeln(`\r\n\x1b[31m[error] ${m.message}\x1b[0m`);
+        pane.statusEl.textContent = "error"; pane.statusEl.style.color = "#d29922";
+      } else if (m.type === "exited") {
+        pane.statusEl.textContent = "session exited"; pane.statusEl.style.color = "var(--muted)";
+        if (pane.installer) { pane.session = ""; pane.installer = false; _termSaveState(); }
+        setTimeout(loadTerminalStatus, 300);
+      }
+      return;
+    }
+    if (pane.term) pane.term.write(new Uint8Array(ev.data));
+  };
+  ws.onclose = (ev) => {
+    if (!mine()) return;
+    pane.ws = null;
+    pane.statusEl.textContent = ev.code === 1008 ? "closed (auth/disabled)" : "disconnected";
+    pane.statusEl.style.color = "var(--muted)";
+    setTimeout(loadTerminalStatus, 300);
+  };
+  ws.onerror = () => { pane.statusEl.textContent = "websocket error"; };
+}
+
+function termPaneKill(pane) {
+  if (pane.ws && pane.ws.readyState === WebSocket.OPEN) {
+    pane.ws.send(JSON.stringify({ type: "kill" }));
+  }
+  pane.session = ""; pane.installer = false; _termSaveState();
+}
+
+function _renderTermSessions(sessions) {
   const host = $("#term-sessions");
-  if (host) {
-    const sess = (s.sessions || []).filter(x => x.alive);
-    host.innerHTML = sess.length ? sess.map(x => `
-      <div class="server-chip" style="display:flex; align-items:center; gap:8px; padding:8px 10px; margin-bottom:6px">
-        <i class="fa-solid fa-terminal" style="color:var(--accent)"></i>
-        <b>${escHtml(x.agent)}</b>
-        <span class="chip-sub" style="flex:1; overflow-wrap:anywhere">${escHtml(x.cwd)}${x.attached ? " · attached" : ""}</span>
-        <button class="small" data-term-attach="${escHtml(x.id)}" data-term-agent="${escHtml((x.agent || "").replace(/^install:/, ""))}">Attach</button>
-        <button class="small danger" data-term-ks="${escHtml(x.id)}">Kill</button>
-      </div>`).join("")
-      : '<span class="hint">No running sessions.</span>';
-    host.querySelectorAll("[data-term-attach]").forEach(b => {
-      b.onclick = () => {
-        const base = b.dataset.termAgent || "opencode";
-        if ($("#term-agent")) $("#term-agent").value = base;
-        sessionStorage.setItem(_termSessionKey(base, false), b.dataset.termAttach);
-        termConnect();
-      };
-    });
-    host.querySelectorAll("[data-term-ks]").forEach(b => {
-      b.onclick = async () => {
-        try { await api("DELETE", "/api/terminal/sessions/" + encodeURIComponent(b.dataset.termKs)); }
-        catch (e) { toast(e.message, "bad"); }
-        loadTerminalStatus();
-      };
-    });
-  }
+  if (!host) return;
+  const live = (sessions || []).filter(x => x.alive);
+  host.innerHTML = live.length ? live.map(x => `
+    <div class="server-chip" style="display:flex; align-items:center; gap:8px; padding:8px 10px; margin-bottom:6px">
+      <i class="fa-solid fa-terminal" style="color:var(--accent)"></i>
+      <b>${escHtml(x.agent)}</b>
+      <span class="chip-sub" style="flex:1; overflow-wrap:anywhere">${escHtml(x.cwd)}${x.attached ? " · attached" : ""}</span>
+      <button class="small" data-term-attach="${escHtml(x.id)}" data-term-agent="${escHtml(_termBaseAgent(x.agent))}">Attach</button>
+      <button class="small danger" data-term-ks="${escHtml(x.id)}">Kill</button>
+    </div>`).join("") : '<span class="hint">No running sessions.</span>';
+  host.querySelectorAll("[data-term-attach]").forEach(b => {
+    b.onclick = () => {
+      const sid = b.dataset.termAttach, base = b.dataset.termAgent || "opencode";
+      const existing = _termPanes.find(p => p.session === sid);
+      if (existing) {
+        existing.el.scrollIntoView({ behavior: "smooth", block: "center" });
+        termPaneConnect(existing, false);
+        return;
+      }
+      const p = termCreatePane({ agent: base, session: sid });
+      if (p) termPaneConnect(p, false);
+    };
+  });
+  host.querySelectorAll("[data-term-ks]").forEach(b => {
+    b.onclick = async () => {
+      try { await api("DELETE", "/api/terminal/sessions/" + encodeURIComponent(b.dataset.termKs)); }
+      catch (e) { toast(e.message, "bad"); }
+      loadTerminalStatus();
+    };
+  });
 }
 
 function initTerminalTab() {
   if (_adminTabs === false) { _termStatus("admin only"); return; }
   if (!window.Terminal) { _termStatus("xterm.js failed to load"); return; }
-  if (_term) {
-    try { _termFit && _termFit.fit(); } catch (_) {}
-    loadTerminalStatus();
-    return;
-  }
-  const host = $("#term-host");
-  if (!host) return;
-  _term = new window.Terminal({
-    cursorBlink: true,
-    fontSize: 13,
-    fontFamily: "JetBrains Mono, Menlo, monospace",
-    scrollback: 5000,
-    theme: { background: "#0d1117", foreground: "#e6edf3" },
-  });
-  const Fit = window.FitAddon && window.FitAddon.FitAddon;
-  if (Fit) { _termFit = new Fit(); _term.loadAddon(_termFit); }
-  _term.open(host);
-  try { _termFit && _termFit.fit(); } catch (_) {}
-  _term.onData((d) => {
-    if (_termWs && _termWs.readyState === WebSocket.OPEN) {
-      _termWs.send(new TextEncoder().encode(d));
+  if (!_termInitialized) {
+    _termInitialized = true;
+    const saved = _termLoadState();
+    if (saved && saved.length) {
+      saved.forEach(st => termCreatePane(st));
+    } else {
+      termCreatePane({});
     }
-  });
-  _termObserver = new ResizeObserver(() => {
-    try { _termFit && _termFit.fit(); } catch (_) {}
-    termSendResize();
-  });
-  _termObserver.observe(host);
-  _term.writeln("\x1b[90mPick an agent and click Connect (or Install if missing).\x1b[0m");
+    const reconnect = saved ? saved.filter(s => s.session) : [];
+    if (reconnect.length) {
+      setTimeout(() => {
+        for (const st of reconnect) {
+          const p = _termPanes.find(x => x.id === st.id);
+          if (p) termPaneConnect(p, false);
+        }
+      }, 300);
+    }
+  }
   loadTerminalStatus();
 }
 
-function termSendResize() {
-  if (_termWs && _termWs.readyState === WebSocket.OPEN && _term) {
-    _termWs.send(JSON.stringify({ type: "resize", cols: _term.cols, rows: _term.rows }));
-  }
-}
-
-function termDisconnect() {
-  if (_termWs) { try { _termWs.close(); } catch (_) {} _termWs = null; }
-  _termStatus("disconnected");
-}
-
-async function termConnect(opts) {
-  opts = opts || {};
-  const install = !!opts.install;
-  initTerminalTab();
-  if (!_term) return;
-  if (_termWs && _termWs.readyState === WebSocket.OPEN) return;
-  if (!_termData) await loadTerminalStatus();
-  const agent = _termSelected();
-  const a = _termAgentInfo();
-  if (!install && a && !a.installed) {
-    toast(a.label + " is not installed — see the install link", "bad");
-    return;
-  }
-  const cwd = ($("#term-cwd")?.value || "").trim();
-  const skey = _termSessionKey(agent, install);
-  const saved = sessionStorage.getItem(skey) || "";
-  termDisconnect();
-  const proto = location.protocol === "https:" ? "wss" : "ws";
-  let url = `${proto}://${location.host}/ws/terminal?agent=${encodeURIComponent(agent)}` +
-            `&cols=${_term.cols}&rows=${_term.rows}`;
-  if (cwd) url += `&cwd=${encodeURIComponent(cwd)}`;
-  if (saved) url += `&session=${encodeURIComponent(saved)}`;
-  if (install) url += "&install=1";
-  _termStatus(install ? "installing…" : "connecting…");
-  const ws = new WebSocket(url);
-  ws.binaryType = "arraybuffer";
-  _termWs = ws;
-  ws.onopen = () => { _termStatus((install ? "installing · " : "connected · ") + agent); termSendResize(); };
-  ws.onmessage = (ev) => {
-    if (typeof ev.data === "string") {
-      let m = {};
-      try { m = JSON.parse(ev.data); } catch (_) { return; }
-      if (m.type === "hello") {
-        sessionStorage.setItem(skey, m.session || "");
-        _termStatus(`${m.installer ? "installing" : "connected"} · ${m.agent} · ${m.cwd}`);
-        if (m.exited) _term.writeln("\r\n\x1b[33m[session process has exited — Refresh or Kill to reset]\x1b[0m");
-      } else if (m.type === "error") {
-        _term.writeln(`\r\n\x1b[31m[error] ${m.message}\x1b[0m`);
-        _termStatus("error");
-      } else if (m.type === "exited") {
-        _termStatus("session exited");
-        setTimeout(loadTerminalStatus, 300);
-      }
-      return;
-    }
-    _term.write(new Uint8Array(ev.data));
-  };
-  ws.onclose = (ev) => {
-    _termStatus(ev.code === 1008 ? "closed (auth/disabled)" : "disconnected");
-    if (_termWs === ws) _termWs = null;
-    setTimeout(loadTerminalStatus, 300);
-  };
-  ws.onerror = () => { _termStatus("websocket error"); };
-}
-
-function termKill() {
-  if (_termWs && _termWs.readyState === WebSocket.OPEN) {
-    _termWs.send(JSON.stringify({ type: "kill" }));
-  }
-  const agent = _termSelected();
-  sessionStorage.removeItem(_termSessionKey(agent, false));
-  sessionStorage.removeItem(_termSessionKey(agent, true));
-}
-
-on("#term-connect", "click", () => termConnect());
-on("#term-install", "click", () => termConnect({ install: true }));
+on("#term-new", "click", () => {
+  const p = termCreatePane({});
+  if (p && p.fit) { try { p.fit.fit(); } catch (_) {} }
+});
 on("#term-refresh", "click", loadTerminalStatus);
-on("#term-agent", "change", renderTerminalStatus);
-on("#term-disconnect", "click", termDisconnect);
-on("#term-kill", "click", termKill);
-on("#term-clear", "click", () => { if (_term) _term.clear(); });
 
 /* Agents terminal is admin-only (single-box tool): reveal its tab only for an
    admin identity. The backend enforces the same rule on /ws/terminal and the

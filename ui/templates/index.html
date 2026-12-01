@@ -2104,23 +2104,18 @@ technical | bugs, errors, login problems</textarea></label>
         <div class="addon-hero-icon"><i class="fa-solid fa-window-restore"></i></div>
         <div style="flex:1; min-width:200px">
           <h2 style="margin:0; font-size:1.3em">Agents</h2>
-          <div class="hint" style="margin-top:2px">Run OpenCode or Hermes locally in an embedded terminal (xterm.js + real PTY). Admin only.</div>
+          <div class="hint" style="margin-top:2px">Run OpenCode, Hermes, and other agent CLIs in embedded terminals (xterm.js + real PTY). Admin only.</div>
         </div>
         <span id="term-status" class="serving-ind">idle</span>
       </div>
       <div class="card">
-        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:flex-end">
-          <label>Agent <select id="term-agent"><option value="opencode">OpenCode</option><option value="hermes">Hermes</option></select></label>
-          <label style="flex:1; min-width:240px">Working directory <input id="term-cwd" placeholder="blank = default root (e.g. your home)" style="width:100%"></label>
-          <button class="small" id="term-connect" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-play"></i> Connect</button>
-          <button class="small" id="term-install" style="display:none"><i class="fa-solid fa-download"></i> Install</button>
-          <button class="small" id="term-disconnect"><i class="fa-solid fa-plug"></i> Disconnect</button>
-          <button class="small danger" id="term-kill"><i class="fa-solid fa-power-off"></i> Kill session</button>
-          <button class="small" id="term-clear"><i class="fa-solid fa-eraser"></i> Clear</button>
-          <button class="small" id="term-refresh" title="Re-check installed agents and running sessions"><i class="fa-solid fa-rotate"></i></button>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+          <button class="small" id="term-new" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-plus"></i> New terminal</button>
+          <span class="hint" style="flex:1">Each pane runs its own agent + working directory, side by side.</span>
+          <button class="small" id="term-refresh" title="Re-check installed agents and running sessions"><i class="fa-solid fa-rotate"></i> Refresh</button>
         </div>
         <div id="term-status-line" class="hint" style="margin:8px 0 0">checking agents…</div>
-        <p class="hint" style="margin:6px 0 0">Agents are optional. If one is missing, <b>Install</b> runs its official installer in the pane (admin only). Sessions survive page refreshes; <b>Kill session</b> ends the process. cwd must be under the configured terminal roots.</p>
+        <p class="hint" style="margin:6px 0 0">Agents are optional. If one is missing, <b>Install</b> runs its official installer in the pane (admin only); others show a docs link. Sessions survive page refreshes; <b>Kill</b> ends the process. cwd must be under the configured terminal roots.</p>
       </div>
       <div class="card">
         <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
@@ -2129,9 +2124,7 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <div id="term-sessions" style="margin-top:8px"><span class="hint">loading…</span></div>
       </div>
-      <div class="card terminal-card">
-        <div id="term-host" class="term-host"></div>
-      </div>
+      <div id="term-grid" class="term-grid"></div>
     </section>
 
   </main>

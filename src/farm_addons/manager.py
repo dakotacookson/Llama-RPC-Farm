@@ -103,6 +103,12 @@ class Manager:
     async def call_tool(self, server_id, tool, arguments):
         return await self._await(self._call_tool(server_id, tool, arguments))
 
+    async def read_resource(self, server_id, uri):
+        return await self._await(self._read_resource(server_id, uri))
+
+    async def get_prompt(self, server_id, name, arguments):
+        return await self._await(self._get_prompt(server_id, name, arguments))
+
     async def start_all(self):
         return await self._await(self._start_all())
 
@@ -186,6 +192,18 @@ class Manager:
         if not conn:
             raise KeyError(server_id)
         return await conn.call_tool(tool, arguments or {})
+
+    async def _read_resource(self, server_id, uri):
+        conn = self._connections.get(str(server_id))
+        if not conn:
+            raise KeyError(server_id)
+        return await conn.read_resource(uri)
+
+    async def _get_prompt(self, server_id, name, arguments):
+        conn = self._connections.get(str(server_id))
+        if not conn:
+            raise KeyError(server_id)
+        return await conn.get_prompt(name, arguments or {})
 
     async def _safe_connect(self, server):
         try:

@@ -6731,3 +6731,14 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .term-host { height:68vh; min-height:320px; width:100%; background:#0d1117; padding:8px; }
 .term-host .xterm { height:100%; }
 .term-host .xterm-viewport { overflow-y:auto; }
+
+/* Multi-pane agent terminals */
+.term-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(560px,1fr)); gap:12px; }
+.term-pane { border:1px solid var(--border-soft); border-radius:10px; overflow:hidden; background:var(--surface); display:flex; flex-direction:column; }
+.term-pane-head { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px; border-bottom:1px solid var(--border-soft); }
+.term-pane-head select, .term-pane-head input { font-size:12px; }
+.term-pane-cwd { flex:1; min-width:140px; }
+.term-pane-status { font-size:12px; }
+.term-pane-host { height:52vh; min-height:260px; background:#0d1117; padding:6px; }
+.term-pane-host .xterm { height:100%; }
+.term-pane-host .xterm-viewport { overflow-y:auto; }

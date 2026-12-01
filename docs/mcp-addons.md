@@ -166,6 +166,21 @@ Every `/mcp` connection exposes three discovery tools before upstream tools:
 
 Upstream tools are namespaced `<namespace>__<tool>` so names cannot collide.
 
+## Resources and prompts
+
+The endpoint also forwards upstream **resources** and **prompts**, not just
+tools, subject to the same per-key `mcp_servers` grants:
+
+- **Resources** are listed with a synthetic URI
+  `farm-resource://<namespace>/<base64url(original)>`; `resources/read` decodes
+  it and forwards to the owning server's original URI. Text and blob contents
+  are both supported.
+- **Prompts** are listed as `<namespace>__<prompt>`; `prompts/get` strips the
+  prefix and forwards the arguments to the upstream server.
+
+Resource/prompt lists refresh with the 30 s health loop (and on reconnect).
+Servers that don't implement them simply contribute nothing.
+
 ## Lifecycle and updates
 
 The manager owns one long-lived session per upstream on a dedicated asyncio
