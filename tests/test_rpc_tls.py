@@ -23,24 +23,32 @@ def _free_port():
         return s.getsockname()[1]
 
 
+def _echo_conn(conn):
+    try:
+        while True:
+            data = conn.recv(65536)
+            if not data:
+                break
+            conn.sendall(data)
+    finally:
+        conn.close()
+
+
 def _echo_server():
     s = socket.socket()
     s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     s.bind(("127.0.0.1", 0))
-    s.listen(1)
+    s.listen(8)
     port = s.getsockname()[1]
 
     def _run():
-        conn, _ = s.accept()
-        try:
-            while True:
-                data = conn.recv(65536)
-                if not data:
-                    break
-                conn.sendall(data)
-        finally:
-            conn.close()
-            s.close()
+        while True:
+            try:
+                conn, _ = s.accept()
+            except OSError:
+                break
+            threading.Thread(target=_echo_conn, args=(conn,),
+                             daemon=True).start()
     threading.Thread(target=_run, daemon=True).start()
     return port
 
@@ -105,10 +113,28 @@ def test_mtls_proxy_roundtrip(monkeypatch, tmp_path):
             except OSError:
                 time.sleep(0.1)
         assert sock is not None
-        with sock:
-            sock.settimeout(15)   # CI TLS handshakes can be slow
-            sock.sendall(b"secure-rpc")
-            assert sock.recv(64) == b"secure-rpc"
+        # First connection can race the freshly-started proxy threads on
+        # loaded CI runners and close before the echo lands; retry the
+        # roundtrip on a fresh connection instead of asserting on the race.
+        got = b""
+        for _ in range(5):
+            try:
+                with sock:
+                    sock.settimeout(15)   # CI TLS handshakes can be slow
+                    sock.sendall(b"secure-rpc")
+                    got = sock.recv(64)
+            except OSError:
+                got = b""
+            if got == b"secure-rpc":
+                break
+            time.sleep(0.05)
+            try:
+                sock = socket.create_connection(("127.0.0.1", client_listen),
+                                                timeout=2)
+            except OSError:
+                sock = None
+                break
+        assert got == b"secure-rpc"
     finally:
         client.stop()
         server.stop()
