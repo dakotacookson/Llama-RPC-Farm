@@ -187,6 +187,7 @@ public id evicts all replicas.
 | `/ws/flow/sched` | Per-tensor backend events from GGML_SCHED_DEBUG logs + peer rpc-server logs |
 | `/ws/logs/stream` | **Raw** proxy+upstream lines for the Logs tab (`{src, line}`), primed ~1.5s |
 | `/ws/swap/faults` | Structured model-load failure notices (one per model per cooldown) |
+| `/ws/terminal` | Agent terminal (admin): `?agent=opencode\|hermes&cwd=&session=&cols=&rows=`; binary = input, text = JSON control, server sends `hello` then PTY bytes |
 
 All log-feed WebSockets must tolerate llama-swap's history replay on
 connect — the backend primes silently; clients ignore the first ~1.5s.

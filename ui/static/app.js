@@ -380,6 +380,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
     if (btn.dataset.tab === "addons-rag") loadMemoryHub();
+    if (btn.dataset.tab === "terminal") initTerminalTab();
     if (btn.dataset.tab === "settings") { loadSettings(); renderThemeGrid(); loadRpcSecurityStatus(); }
     if (btn.dataset.tab === "launch") loadLaunch();
     if (btn.dataset.tab === "servegroups") { loadServeGroups(); renderServeGroupMembers([]); }
@@ -15886,3 +15887,110 @@ on("#qdrant-logs-btn", "click", async () => {
     pre.textContent = (r.out || "") + (r.err ? "\n" + r.err : "");
   } catch (e) { toast(e.message, "bad"); }
 });
+
+
+
+/* ---------------- Agent terminal (xterm.js + PTY over /ws/terminal) ------- */
+let _term = null, _termFit = null, _termWs = null, _termObserver = null;
+
+function _termStatus(msg) {
+  const el = $("#term-status");
+  if (el) el.textContent = msg;
+}
+
+function initTerminalTab() {
+  if (!window.Terminal) { _termStatus("xterm.js failed to load"); return; }
+  if (_term) { try { _termFit && _termFit.fit(); } catch (_) {} return; }
+  const host = $("#term-host");
+  if (!host) return;
+  _term = new window.Terminal({
+    cursorBlink: true,
+    fontSize: 13,
+    fontFamily: "JetBrains Mono, Menlo, monospace",
+    scrollback: 5000,
+    theme: { background: "#0d1117", foreground: "#e6edf3" },
+  });
+  const Fit = window.FitAddon && window.FitAddon.FitAddon;
+  if (Fit) { _termFit = new Fit(); _term.loadAddon(_termFit); }
+  _term.open(host);
+  try { _termFit && _termFit.fit(); } catch (_) {}
+  _term.onData((d) => {
+    if (_termWs && _termWs.readyState === WebSocket.OPEN) {
+      _termWs.send(new TextEncoder().encode(d));
+    }
+  });
+  _termObserver = new ResizeObserver(() => {
+    try { _termFit && _termFit.fit(); } catch (_) {}
+    termSendResize();
+  });
+  _termObserver.observe(host);
+  _term.writeln("\x1b[90mPick an agent and click Connect.\x1b[0m");
+}
+
+function termSendResize() {
+  if (_termWs && _termWs.readyState === WebSocket.OPEN && _term) {
+    _termWs.send(JSON.stringify({ type: "resize", cols: _term.cols, rows: _term.rows }));
+  }
+}
+
+function termDisconnect() {
+  if (_termWs) { try { _termWs.close(); } catch (_) {} _termWs = null; }
+  _termStatus("disconnected");
+}
+
+function termConnect() {
+  initTerminalTab();
+  if (!_term) return;
+  if (_termWs && _termWs.readyState === WebSocket.OPEN) return;
+  const agent = $("#term-agent")?.value || "opencode";
+  const cwd = ($("#term-cwd")?.value || "").trim();
+  const skey = "farm-term-session:" + agent;
+  const saved = sessionStorage.getItem(skey) || "";
+  termDisconnect();
+  const proto = location.protocol === "https:" ? "wss" : "ws";
+  let url = `${proto}://${location.host}/ws/terminal?agent=${encodeURIComponent(agent)}` +
+            `&cols=${_term.cols}&rows=${_term.rows}`;
+  if (cwd) url += `&cwd=${encodeURIComponent(cwd)}`;
+  if (saved) url += `&session=${encodeURIComponent(saved)}`;
+  _termStatus("connecting…");
+  const ws = new WebSocket(url);
+  ws.binaryType = "arraybuffer";
+  _termWs = ws;
+  ws.onopen = () => { _termStatus("connected · " + agent); termSendResize(); };
+  ws.onmessage = (ev) => {
+    if (typeof ev.data === "string") {
+      let m = {};
+      try { m = JSON.parse(ev.data); } catch (_) { return; }
+      if (m.type === "hello") {
+        sessionStorage.setItem(skey, m.session || "");
+        _termStatus(`connected · ${m.agent} · ${m.cwd}`);
+        if (m.exited) _term.writeln("\r\n\x1b[33m[session process has exited — click Kill to reset]\x1b[0m");
+      } else if (m.type === "error") {
+        _term.writeln(`\r\n\x1b[31m[error] ${m.message}\x1b[0m`);
+        _termStatus("error");
+      } else if (m.type === "exited") {
+        _termStatus("session exited");
+      }
+      return;
+    }
+    _term.write(new Uint8Array(ev.data));
+  };
+  ws.onclose = (ev) => {
+    _termStatus(ev.code === 1008 ? "closed (auth/disabled)" : "disconnected");
+    if (_termWs === ws) _termWs = null;
+  };
+  ws.onerror = () => { _termStatus("websocket error"); };
+}
+
+function termKill() {
+  if (_termWs && _termWs.readyState === WebSocket.OPEN) {
+    _termWs.send(JSON.stringify({ type: "kill" }));
+  }
+  const agent = $("#term-agent")?.value || "opencode";
+  sessionStorage.removeItem("farm-term-session:" + agent);
+}
+
+on("#term-connect", "click", termConnect);
+on("#term-disconnect", "click", termDisconnect);
+on("#term-kill", "click", termKill);
+on("#term-clear", "click", () => { if (_term) _term.clear(); });
