@@ -70,6 +70,22 @@ SLOW_GPU_DERATE = {  # memory-bandwidth / arch derate for split weighting
 # and identifies the pipeline straggler. Curie for live clocks would be
 # nvidia-smi clocks.current.sm; throttling shows up as util high +
 # clocks low, which stats_collector already surfaces via util/temp.
+def _balanced_score(tps, pp_tps, pp_tps_long=0):
+    """Balanced objective for turn quality: geometric mean of decode and
+    prefill throughput. Both must improve together; neither can mask a
+    collapse in the other. Falls back to decode for non-generative models."""
+    t = float(tps or 0)
+    p = float(pp_tps or 0)
+    l = float(pp_tps_long or 0)
+    if p > 0 and l > 0:
+        p = (p * l) ** 0.5
+    elif p <= 0:
+        p = l
+    if t > 0 and p > 0:
+        return round((t * p) ** 0.5, 2)
+    return round(t, 2)
+
+
 BANDWIDTH_GBS = [
     ("RTX 4080", 717), ("RTX 3080 TI", 912), ("RTX 3080", 760),
     ("RTX 3070 TI", 608), ("RTX 3070", 448), ("RTX 3060 TI", 448),
@@ -528,7 +544,7 @@ def _bench_tps(port, timeout=120):
     body = _json.dumps({
         "prompt": "Write the numbers from 1 to 200 in order, one per line:",
         "n_predict": 64, "temperature": 0,
-        "ignore_eos": True,
+        "ignore_eos": True, "cache_prompt": False,
     }).encode()
     t0 = time.time()
     try:
@@ -577,6 +593,26 @@ def _bench_tps(port, timeout=120):
                             / (eff_p / pp_tps + eff_g / tps), 1)
     except Exception:
         pass
+    # Long-prefill probe: prompt speed often falls at 4k+ contexts. Keep it
+    # separate from the 512-ish turn score, but include it in the balanced
+    # objective so a config cannot win on short-prompt PP alone.
+    pp_tps_long = 0
+    try:
+        _long_body = _json.dumps({
+            "prompt": ("Explain ambition in one long paragraph. " * 512),
+            "n_predict": 1, "temperature": 0,
+            "cache_prompt": False}).encode()
+        _long_req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/v1/completions", data=_long_body,
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(_long_req, timeout=timeout) as _lr:
+            _ld = _json.loads(_lr.read().decode("utf-8", "replace"))
+        _lt = (_ld.get("timings") or {})
+        _lpn, _lpm = _lt.get("prompt_n", 0) or 0, _lt.get("prompt_ms", 0) or 0
+        if _lpn > 500 and _lpm > 0:
+            pp_tps_long = round(_lpn / (_lpm / 1000), 1)
+    except Exception:
+        pass
     if pred < 16:
         # validity guard (DoE practice: reject physically meaningless rows
         # instead of averaging them in) — a <16-token completion is
@@ -587,9 +623,11 @@ def _bench_tps(port, timeout=120):
     for k in ("draft_acceptance", "acceptance_rate"):
         if k in timings:
             accept = timings[k]
+    score = _balanced_score(tps, pp_tps, pp_tps_long)
     return {"ok": True, "tps": tps, "seconds": round(dt, 1),
             "tokens": pred, "acceptance": accept,
-            "pp_tps": pp_tps, "eff": eff, "eff_p": eff_p, "eff_g": eff_g,
+            "pp_tps": pp_tps, "pp_tps_long": pp_tps_long,
+            "score": score, "eff": eff, "eff_p": eff_p, "eff_g": eff_g,
             "measured": "server" if reported else "wall"}
 
 
@@ -616,7 +654,8 @@ def _bench_embedding(port, timeout=120):
                 "tokens": n}
     tps = round(n / dt, 2)
     return {"ok": True, "tps": tps, "seconds": round(dt, 2), "tokens": n,
-            "pp_tps": 0, "eff": tps, "measured": "wall"}
+            "pp_tps": 0, "pp_tps_long": 0, "score": tps,
+            "eff": tps, "measured": "wall"}
 
 
 def _model_modality(flags, meta):
@@ -792,19 +831,28 @@ def _history_log(model_id, label, bench, max_temp="", trial=None):
     try:
         import csv
         p = _generated_path("tune-history.csv")
+        if os.path.exists(p):
+            try:
+                with open(p, "r", encoding="utf-8", errors="replace") as _hf:
+                    _head = _hf.readline()
+                if "score" not in _head:
+                    os.replace(p, p + ".legacy")
+            except Exception:
+                pass
         new = not os.path.exists(p)
         with open(p, "a", encoding="utf-8", newline="") as f:
             w = csv.writer(f)
             if new:
                 w.writerow(["time", "model_id", "label", "tps", "tps2",
                             "tokens", "measured", "max_temp_c", "ok", "hwfp",
-                            "pp_tps"])
+                            "pp_tps", "pp_tps_long", "score"])
             w.writerow([time.strftime("%Y-%m-%dT%H:%M:%S"), model_id, label,
                         bench.get("tps", ""), bench.get("tps2", ""),
                         bench.get("tokens", ""), bench.get("measured", ""),
                         max_temp, bool(bench.get("ok")),
                         _hw_fingerprint(trial) if trial is not None else "",
-                        bench.get("pp_tps", "")])
+                        bench.get("pp_tps", ""), bench.get("pp_tps_long", ""),
+                        bench.get("score", "")])
     except Exception:
         pass
 
@@ -1484,9 +1532,11 @@ def _run_trial(model_id, trial, port, label, path_map=None):
                 b["noise"] = round(abs(b["tps"] - b2["tps"])
                                    / max(_avg, 1e-6), 4)
                 b["tps"] = round(_avg, 1)
-                for _k in ("eff", "pp_tps"):
+                for _k in ("eff", "pp_tps", "pp_tps_long", "score"):
                     if b.get(_k) is not None and b2.get(_k) is not None:
                         b[_k] = round((float(b[_k]) + float(b2[_k])) / 2, 1)
+                b["score"] = _balanced_score(
+                    b.get("tps"), b.get("pp_tps"), b.get("pp_tps_long"))
             # capacity half of the score: headroom right now, same GPUs
             b["min_free_gb"] = measure_headroom(trial.get("servers") or [])
             _temps = _temp_note()
@@ -1901,7 +1951,7 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
         locked_ctx = bf.get("ctx-size")
         locked_kv = (bf.get("cache-type-k"), bf.get("cache-type-v"))
 
-        best = None  # (tps, variant_label, trial_dict, min_free_gb)
+        best = None  # (score, label, trial_dict, min_free_gb, tps)
         best_safe = None  # fastest rung with min_free >= SAFE_MIN_FREE_GB
 
         def _ctx_of(trial):
@@ -1918,9 +1968,17 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
             # 4% slower config holding 2x the ctx is the better model
             # (decode-only ranking picked fast-but-tiny winners before).
             nonlocal best, best_safe
-            rank_speed = (b or {}).get("eff", (b or {}).get("tps"))
+            rank_speed = ((b or {}).get("score")
+                          or (b or {}).get("eff")
+                          or (b or {}).get("tps"))
             if rank_speed is None:
                 return
+            actual_tps = float((b or {}).get("tps") or 0)
+            trial["_bench"] = {
+                "tps": actual_tps, "score": rank_speed,
+                "pp_tps": (b or {}).get("pp_tps"),
+                "pp_tps_long": (b or {}).get("pp_tps_long"),
+            }
             free = (b or {}).get("min_free_gb", -1.0)
             noise = float((b or {}).get("noise", 0) or 0)
             # Require a win bigger than measurement noise (floor 1.5%,
@@ -1951,10 +2009,10 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
 
             if _beats(best):
                 best = (_rank_against(best), label,
-                        copy.deepcopy(trial), free)
+                        copy.deepcopy(trial), free, actual_tps)
             if (free >= SAFE_MIN_FREE_GB or trusted) and _beats(best_safe):
                 best_safe = (_rank_against(best_safe), label,
-                             copy.deepcopy(trial), free)
+                             copy.deepcopy(trial), free, actual_tps)
 
         def _pick():
             """Winner: fastest SAFE rung; fastest overall only when
@@ -1965,7 +2023,7 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
 
         # ---- save best ----
         def _save_winner():
-            (tps, label, win_trial, free), safe = _pick()
+            (score, label, win_trial, free, tps), safe = _pick()
             win_flags = win_trial.get("flags", {}) or {}
             model = cfg.get_model(model_id)
             model["flags"] = win_flags
@@ -1980,6 +2038,9 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
             cfg.save_model(model_id, model)
             ok = tps >= target_tps
             winner = {"ctx-size": win_flags.get("ctx-size"),
+                      "score": score,
+                      "pp_tps": win_trial.get("_bench", {}).get("pp_tps"),
+                      "pp_tps_long": win_trial.get("_bench", {}).get("pp_tps_long"),
                       "kv": win_flags.get("cache-type-k"),
                       "mtp": win_flags.get("spec-type", "off"),
                       "mtp_n": win_flags.get("spec-draft-n-max"),
@@ -2035,9 +2096,9 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
             return copy.deepcopy(base)
 
         def _best_tps():
-            """Speed of the config that would actually be saved."""
+            """Actual decode tok/s of the config that would be saved."""
             w, _ok = _pick()
-            return float(w[0]) if w else 0.0
+            return float(w[4]) if w else 0.0
 
         def _best_mtp():
             f = _best_flags()
@@ -2192,6 +2253,7 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
                    detail="baseline failed to load/bench; check log (likely OOM/split)")
             return
         consider(b, f"stage1 baseline {label}", trial)
+        _baseline_pp = float(b.get("pp_tps") or 0)
         _measured.append(_sig(trial))  # baseline is the dedupe floor
         _log(model_id, f"stage1: baseline {b['tps']} tok/s @ "
                        f"ctx={locked_ctx} kv={locked_kv[0]}/{locked_kv[1]}")
@@ -2338,12 +2400,15 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
         _probe("light", {"mtp": _best_mtp(), "split": _best_split(),
                          "kv": kv_star, "ubatch": _light_ub},
                key=f"ub={_light_ub}")
-        _log(model_id, f"light pass done: best {best[0]} tok/s "
+        _log(model_id, f"light pass done: best {best[4] if best else 0} tok/s "
                        f"({best[1]}) vs target {target_tps}")
-        if best_safe is not None and best_safe[0] >= target_tps:
-            _log(model_id, "light pass hit target SAFE — saving, done")
-            _save_winner()
-            return
+        if best_safe is not None and best_safe[4] >= target_tps:
+            _win_pp = float((best_safe[2].get("_bench") or {}).get("pp_tps") or 0)
+            if _baseline_pp <= 0 or _win_pp >= _baseline_pp * 0.95:
+                _log(model_id, "light pass hit target SAFE and PP held — saving, done")
+                _save_winner()
+                return
+            _log(model_id, "light hit target decode but PP regressed — THOROUGH")
 
         _log(model_id, "light fell short — THOROUGH pass")
 
@@ -2366,7 +2431,7 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
         for opt in _order("mtp", _n_opts, keyfn=lambda o: f"mtp={o}"):
             _probe("stage2", {"mtp": opt}, key=f"mtp={opt}")
         mtp_star = _best_mtp()
-        _log(model_id, f"stage2: mtp={mtp_star} fastest so far ({best[0]} tok/s)")
+        _log(model_id, f"stage2: mtp={mtp_star} fastest so far ({best[4] if best else 0} tok/s)")
 
         # ---- stage 2c: draft-device pin (only if MTP won) ----
         # --spec-draft-device <fastest master GPU>: keeps the per-ubatch
@@ -2386,7 +2451,7 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
                                    "draft_device": _mgpus[0]},
                        key=f"draft-device={_mgpus[0]}")
                 _log(model_id, f"stage2c: draft-device fastest so far "
-                               f"({best[0]} tok/s)")
+                               f"({best[4] if best else 0} tok/s)")
 
         # ---- stage 2b: KV-cache pairs (uniform + mixed) ----
         # KV precision moves BOTH memory and speed (and MTP acceptance).
@@ -2447,7 +2512,7 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
         split_star = _best_split()
         _log(model_id, f"stage3: split="
                        f"{split_star['weights'] or split_star['mode']} "
-                       f"fastest so far ({best[0]} tok/s)")
+                       f"fastest so far ({best[4] if best else 0} tok/s)")
 
         # ---- stage 3b: fit-margin neighbors (fit mode only) ----
         # margin only steers the fitter; under plain/split modes it is
@@ -2603,7 +2668,7 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
                    key=f"ub={ub}")
         ub_star = int(_best_flags().get("ubatch-size", DEFAULT_UBATCH)
                       or DEFAULT_UBATCH)
-        _log(model_id, f"stage4: ubatch={ub_star} fastest so far ({best[0]} tok/s)")
+        _log(model_id, f"stage4: ubatch={ub_star} fastest so far ({best[4] if best else 0} tok/s)")
 
         # ---- stage 4b: batch neighbors of the WINNING value ----
         # dynamic offsets like ubatch; constrained to batch >= ub_star
@@ -2617,6 +2682,27 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
                                "kv": kv_star, "ubatch": ub_star,
                                "batch": _b},
                    key=f"b={_b}")
+
+        # ---- stage 4c: prefill-oriented batch/ubatch combinations ----
+        # ubatch and batch interact: the one-dimensional walks above can
+        # miss the pair that maximizes long-prompt prefill. Probe a small
+        # deduped grid with the winning split/KV/MTP held fixed.
+        if _TUNE_MODALITY != "embedding":
+            _pp_combos = [(256, 4096), (512, 4096), (1024, 4096),
+                          (512, 8192), (1024, 8192), (2048, 8192)]
+            for _ub, _bb in _order("pp", _pp_combos,
+                                   keyfn=lambda x: f"pp={x[0]}/{x[1]}"):
+                _probe("stage4c",
+                       {"mtp": mtp_star, "split": split_star, "kv": kv_star,
+                        "ubatch": _ub, "batch": _bb},
+                       key=f"pp={_ub}/{_bb}")
+            _ppf = _best_flags()
+            _log(model_id, f"stage4c: prefill grid best ub={_ppf.get('ubatch-size')} "
+                           f"batch={_ppf.get('batch-size')} "
+                           f"decode={_best_tps()} tok/s "
+                           f"score={best[0] if best else 0}")
+        else:
+            _log(model_id, "stage4c: prefill grid N/A for embedding model")
 
         # ---- stage 5: SWA rung for sliding-window archs (any family
         # declaring it in metadata). Flash-attn stays ON and threads stay

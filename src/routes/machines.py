@@ -124,6 +124,7 @@ class MachineIn(pydantic.BaseModel):
     password: str = ""
     port: int = 22
     mac: str | None = None      # None = preserve/auto-fill; identity for ARP healing
+    agent_id: str | None = None  # stable agent install identity (survives MAC change)
     model_dir: str | None = None  # per-machine model root (empty = shared store)
     transport: str = "agent"    # agent-only (kept for config compatibility)
     agent_port: int = 8198
@@ -330,14 +331,18 @@ async def add_machine(m: MachineIn):
             if tok:
                 _vault.set_machine_agent_token(payload["id"], tok)
                 payload["_agent_token"] = tok
-            if not payload.get("mac"):
-                # Store the MAC so DHCP re-leases self-heal via ARP later.
+            if not payload.get("mac") or not payload.get("agent_id"):
+                # Store MAC + stable agent_id so IP/MAC drift can heal later.
                 try:
-                    payload["mac"] = str(
-                        (agent_client.info(payload) or {}).get("mac") or "")
+                    info = agent_client.info(payload) or {}
                 except Exception:
-                    payload["mac"] = ""
+                    info = {}
+                payload["mac"] = payload.get("mac") or str(
+                    info.get("mac") or "")
+                payload["agent_id"] = (payload.get("agent_id")
+                                       or str(info.get("agent_id") or ""))
         payload["mac"] = payload.get("mac") or ""
+        payload["agent_id"] = payload.get("agent_id") or ""
         detail = _agent_guard(payload)
         if detail:
             raise HTTPException(status_code=400, detail=detail)
@@ -364,6 +369,8 @@ async def update_machine(name: str, m: MachineIn):
             payload.pop("engine_backend", None)
         if payload.get("mac") is None:
             payload.pop("mac", None)   # omitted = keep the stored identity
+        if payload.get("agent_id") is None:
+            payload.pop("agent_id", None)
         if payload.get("model_dir") is None:
             payload.pop("model_dir", None)
         if payload.get("agent_tls") is None:

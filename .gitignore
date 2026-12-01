@@ -101,3 +101,6 @@ generated/qdrant/
 
 # Farm Addons default central skills store (third-party skill files)
 .skills/
+
+# Open Terminal per-user runtime data
+generated/terminal/

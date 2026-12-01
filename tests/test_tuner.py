@@ -150,3 +150,22 @@ def test_supports_flag_exact_match_and_fail_closed(tmp_path):
     # unknown/unreadable build fails closed
     assert not tuner.supports_flag("--moe-cache-mib",
                                    bin_dir=str(tmp_path / "missing"))
+
+
+def test_balanced_score_rewards_both_decode_and_prefill():
+    # decode-only is not enough; PP-only is not enough
+    assert tuner._balanced_score(20, 1000) == 141.42
+    assert tuner._balanced_score(40, 500) == 141.42
+    assert tuner._balanced_score(40, 0) == 40.0
+    assert tuner._balanced_score(40, 1000, 4000) > tuner._balanced_score(40, 1000)
+
+
+def test_history_log_includes_pp_and_score(tmp_path, monkeypatch):
+    monkeypatch.setattr(tuner, "_generated_dir", lambda: str(tmp_path))
+    tuner._history_log("m", "rung", {
+        "ok": True, "tps": 20, "pp_tps": 1000, "pp_tps_long": 800,
+        "score": 141.4, "tokens": 64, "measured": "server",
+    })
+    text = (tmp_path / "tune-history.csv").read_text()
+    assert "pp_tps" in text
+    assert "141.4" in text

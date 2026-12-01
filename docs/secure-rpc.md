@@ -80,11 +80,29 @@ binds loopback only.
 - The master requires a server certificate signed by the same CA.
 - Certificates and keys are written `0600`.
 - Hostname verification is disabled because peer IPs can drift; identity is
-  the CA + client certificate. Reissue certs after changing a peer IP if you
-  want strict SAN checking.
+  the CA + client certificate. On an IP heal the farm reissues/installs the
+  peer cert for the new address before retrying HTTPS; a MAC-only change
+  updates the stored MAC without touching the cert.
 - This protects **RPC transport only**. Keep the UI (`:8199`), gateway
   (`:8090`), and agent (`:8198`) on a trusted LAN/VPN and use farm access
   keys. Never port-forward RPC directly.
+
+## DHCP, IP, and MAC changes
+
+Peer identity is the agent's persistent `agent_id`, then its real NIC MAC —
+never the IP. The agent reports both (plus addresses) in `/info` and UDP
+discovery. On a failed status probe the farm reconciles:
+
+- `discovery.reconcile_machine_ips()` matches agent UDP by `agent_id` first,
+  then MAC, and updates IP, MAC, and agent_id;
+- `rpc_manager._sync_machine_ip()` covers the ARP/MAC path and verifies the
+  new IP answers on the agent port before adopting it;
+- an IP move reissues the peer cert and repushes generated swap scripts.
+
+Duplicate IPs (two different MACs answering the same address) are an
+infrastructure conflict, not something the farm can heal — assign a unique
+address or DHCP reservation. Older agents that predate `agent_id` still heal
+by MAC.
 
 ## Limits
 

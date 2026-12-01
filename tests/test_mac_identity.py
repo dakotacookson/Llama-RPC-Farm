@@ -189,3 +189,34 @@ def test_reconcile_machine_ips_by_agent_mac(monkeypatch):
     assert changed == [("aibox3", "10.0.0.53", "10.0.0.99")]
     assert machines[0]["ip"] == "10.0.0.99"
     assert machines[1]["ip"] == "127.0.0.1"
+
+
+def test_reconcile_heals_mac_change_by_agent_id(monkeypatch):
+    """A NIC MAC change heals via the stable agent_id."""
+    machines = [
+        {"name": "jetson-nano", "id": "3b417df3", "ip": "10.0.0.49",
+         "mac": "f9:89:82:ef:c9:39", "agent_id": "aid-123",
+         "role": "peer"},
+    ]
+
+    class _Machines:
+        def all(self):
+            return machines
+        def update(self, name, upd):
+            for m in machines:
+                if m["name"] == name or m.get("id") == name:
+                    m.update(upd)
+
+    monkeypatch.setattr(discovery, "discover_agents",
+                        lambda **k: {"results": [
+                            {"ip": "10.0.0.57",
+                             "mac": "48:b0:2d:c1:70:bb",
+                             "agent_id": "aid-123"}]})
+    import config_loader, local_node
+    monkeypatch.setattr(config_loader, "machines", _Machines())
+    monkeypatch.setattr(local_node, "is_local", lambda m: False)
+    changed = discovery.reconcile_machine_ips()
+    assert changed == [("jetson-nano", "10.0.0.49", "10.0.0.57")]
+    assert machines[0]["ip"] == "10.0.0.57"
+    assert machines[0]["mac"] == "48:b0:2d:c1:70:bb"
+    assert machines[0]["agent_id"] == "aid-123"

@@ -14,6 +14,7 @@ import os
 import shutil
 import struct
 import subprocess
+import sys
 import time
 import uuid
 
@@ -391,7 +392,15 @@ def _status_payload() -> dict:
         "alive": not s.exited, "attached": s.ws is not None,
         "installer": bool(getattr(s, "installed", False)),
     } for s in _SESSIONS.values()]
+    platform = ("windows" if os.name == "nt" else
+                ("macos" if sys.platform == "darwin" else "linux"))
+    reason = ""
+    if not _PTY_OK:
+        reason = ("Agent PTY terminals require POSIX PTYs and are not "
+                  "supported on Windows. Use the Docker-backed Open Terminal "
+                  "addon instead.")
     return {"enabled": cfg["enabled"] and _PTY_OK, "pty": _PTY_OK,
+            "platform": platform, "reason": reason,
             "roots": cfg["roots"], "agents": agents, "sessions": sessions}
 
 

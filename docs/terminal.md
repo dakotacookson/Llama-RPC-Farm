@@ -1,5 +1,7 @@
 # Agent terminal (OpenCode / Hermes)
 
+> **Different feature:** this page covers the admin-only **Agents** terminal on the farm host. For the per-user Docker sandbox used by the Assistant and the Terminals addon, see [terminals-addons.md](terminals-addons.md).
+
 The **Agents** tab runs a real terminal TUI on the farm box in the browser,
 using [xterm.js](https://xtermjs.org/) on the frontend and a real PTY on the
 backend. It is meant for the local/machine owner to run agent CLIs such as

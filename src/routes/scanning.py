@@ -3,7 +3,7 @@ import json
 import os
 import subprocess
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pydantic
 from fastapi import APIRouter, HTTPException
@@ -114,7 +114,9 @@ async def get_stats_stream():
         with ThreadPoolExecutor(max_workers=len(machines) or 1) as pool:
             futures = {pool.submit(stats_collector.machine_stats, m): m
                        for m in machines}
-            for fut in futures:
+            # Paint fast machines immediately; submission-order iteration
+            # made a slow/offline box hold back every card behind it.
+            for fut in as_completed(futures):
                 m = futures[fut]
                 try:
                     s = fut.result()

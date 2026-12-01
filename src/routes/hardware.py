@@ -40,6 +40,11 @@ def hw_watch_once():
     """One watcher pass: collect full stats from all online machines,
     persist any hardware delta into machines.yaml, sync model configs.
     Returns {"changed": [...], "synced_models": [...] }."""
+    try:
+        import discovery as _disc
+        _disc.reconcile_machine_ips()
+    except Exception:
+        pass
     machines = cfg.machines.all()
     changed = []
 

@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import files
 from . import tls
-from .config import AgentConfig
+from .config import AgentConfig, agent_id
 from .netinfo import link_info
 from .platform_info import board_model, tegra_gpu_unsupported_reason
 
@@ -730,8 +730,14 @@ def logs_tail(config: AgentConfig, name: str, lines: int = 20) -> dict:
 
 def info(config: AgentConfig) -> dict:
     """Stable identity + addresses for discovery and enrollment."""
+    ident = agent_id(config)
     node = uuid.getnode()
-    mac = ":".join(f"{(node >> i) & 0xff:02x}" for i in range(40, -1, -8))
+    fallback_mac = ":".join(
+        f"{(node >> i) & 0xff:02x}" for i in range(40, -1, -8))
+    net = link_info()
+    mac = (net.get("mac") or next(
+        (l.get("mac") for l in (net.get("links") or []) if l.get("mac")),
+        fallback_mac))
     hostname = socket.gethostname()
     addresses = []
     try:
@@ -743,7 +749,8 @@ def info(config: AgentConfig) -> dict:
     return {
         "hostname": hostname,
         "home": str(Path.home()),
-        "machine_id": mac,
+        "machine_id": ident,
+        "agent_id": ident,
         "mac": mac,
         "addresses": addresses,
         "agent_port": int(config.port),

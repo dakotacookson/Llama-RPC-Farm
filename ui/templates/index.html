@@ -27,20 +27,17 @@
       <div class="nav-sec">
         <button data-tab="dashboard" class="active" title="Dashboard"><i class="fa-solid fa-gauge-high"></i><span>Dashboard</span></button>
       </div>
-      {% if assistant_enabled %}
-      <div class="nav-sec nav-sec-tab">
-        <button type="button" data-tab="assistant" class="nav-collapse-btn" title="Assistant — chat, vision, audio, memory, decisions">
-          <span class="nav-label"><i class="fa-solid fa-wand-magic-sparkles nav-sec-icon"></i> Assistant</span>
-        </button>
-      </div>
-      {% endif %}
       <div class="nav-sec collapsible" data-nav-open="1">
         <button type="button" class="nav-collapse-btn" aria-expanded="true">
           <span class="nav-label"><i class="fa-solid fa-user nav-sec-icon"></i> User</span>
           <i class="fa-solid fa-chevron-up nav-chev"></i>
         </button>
         <div class="nav-sec-body">
-        <button data-tab="user" title="User"><i class="fa-solid fa-user"></i><span>User</span></button></div>
+        <button data-tab="user" title="User"><i class="fa-solid fa-user"></i><span>User</span></button>
+        {% if assistant_enabled %}
+        <button data-tab="assistant" title="Chat assistant — chat, vision, audio dictation, memory, tools"><i class="fa-solid fa-wand-magic-sparkles"></i><span>Chat assistant</span></button>
+        {% endif %}
+        <button data-tab="client-config" title="Client config — endpoints for configured systems"><i class="fa-solid fa-plug"></i><span>Client config</span></button></div>
       </div>
       <div class="nav-sec collapsible" data-nav-open="1">
         <button type="button" class="nav-collapse-btn" aria-expanded="true">
@@ -93,7 +90,8 @@
         <div class="nav-sec-body">
         <button data-tab="addons-mcp" title="Host MCP servers for the LAN"><i class="fa-solid fa-plug"></i><span>MCP</span></button>
         <button data-tab="addons-skills" title="Install and export Agent Skills"><i class="fa-solid fa-book"></i><span>Skills</span></button>
-        <button data-tab="addons-rag" title="Memory: RAG backends, graph and vector visualizer"><i class="fa-solid fa-brain"></i><span>Memory</span></button></div>
+        <button data-tab="addons-rag" title="Memory: RAG backends, graph and vector visualizer"><i class="fa-solid fa-brain"></i><span>Memory</span></button>
+        <button data-tab="addons-terminal" title="Sandboxed per-user terminal environments"><i class="fa-solid fa-terminal"></i><span>Terminals</span></button></div>
       </div>
       <div class="nav-sec collapsible" data-nav-open="1">
         <button type="button" class="nav-collapse-btn" aria-expanded="true">
@@ -1125,7 +1123,46 @@ technical | bugs, errors, login problems</textarea></label>
       </div>
     </div>
 
-    <!-- Settings -->
+    <section id="tab-client-config" class="tab">
+  <h2><i class="fa-solid fa-plug"></i> Client config</h2>
+  <p class="hint">Copy/download endpoints and full setup configs for the systems this user can actually use.</p>
+
+  <div class="row" style="align-items:center; margin-bottom:10px">
+    <div class="seg-ctl" id="endpoints-subtabs" role="group" aria-label="Client config view">
+      <button type="button" data-etab="single" class="active"><i class="fa-solid fa-layer-group"></i> Single systems</button>
+      <button type="button" data-etab="all"><i class="fa-solid fa-robot"></i> All in one</button>
+    </div>
+    <button type="button" class="small" id="endpoints-refresh" style="margin-left:auto"><i class="fa-solid fa-rotate"></i> Refresh</button>
+  </div>
+  <p class="hint" style="margin-top:0">Only systems configured and granted to this user are shown. Open a card for copy/download.</p>
+  <div id="endpoints-pane-single">
+    <div id="endpoints-list" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px"><span class="hint">Loading…</span></div>
+  </div>
+  <div id="endpoints-pane-all" hidden>
+    <div class="card" id="endpoints-all-card" role="button" tabindex="0" style="padding:16px; display:flex; gap:14px; align-items:center; flex-wrap:wrap; cursor:pointer">
+      <div style="width:46px;height:46px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:20px;background:var(--accent-dim);color:var(--accent)"><i class="fa-solid fa-robot"></i></div>
+      <div style="flex:1;min-width:240px">
+        <h3 style="margin:0">All-in-one AI setup config</h3>
+        <p class="hint" style="margin:4px 0 0">Every configured system, model, collection, MCP namespace, skill, endpoint, and guardrail in one copy/downloadable config for opencode, hermes, or another agent.</p>
+      </div>
+      <span class="hint" style="color:var(--accent);font-weight:600">Click to open →</span>
+    </div>
+  </div>
+  <div id="endpoints-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" id="endpoints-modal-backdrop"></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:980px; width:min(96vw,980px)">
+      <div class="modal-header"><h3 id="endpoints-modal-title"><i class="fa-solid fa-code"></i> Client config</h3>
+        <button class="small" id="endpoints-modal-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+      <div class="modal-body"><pre class="log-box" id="endpoints-modal-out" style="max-height:62vh; overflow:auto; white-space:pre-wrap"></pre></div>
+      <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+        <button type="button" class="small" id="endpoints-modal-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+        <button type="button" class="small" id="endpoints-modal-download" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-download"></i> Download</button>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- Settings -->
     <!-- User (identity · access · farm glance · security) -->
     <section id="tab-user" class="tab">
       <div class="row" style="align-items:center; justify-content:space-between; margin-bottom:8px">
@@ -1177,7 +1214,9 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
       </div>
 
+
 </div>
+
 <div id="user-pane-speed" hidden>
       <!-- decode speed by model (per-model tok/s dials) -->
       <div class="launch-grid" id="user-dspeed" style="grid-template-columns:repeat(auto-fill,minmax(340px,1fr)); gap:var(--s-3); align-items:stretch; margin-top:var(--s-3)">
@@ -2107,35 +2146,129 @@ technical | bugs, errors, login problems</textarea></label>
     </section>
 
     {% if assistant_enabled %}
+<section id="tab-addons-terminal" class="tab">
+  <div class="card" style="padding:18px">
+    <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap">
+      <div style="width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center; font-size:21px; background:var(--accent-dim); color:var(--accent); flex:0 0 auto"><i class="fa-solid fa-terminal"></i></div>
+      <div style="flex:1; min-width:200px">
+        <h2 style="margin:0; font-size:1.3em">Terminals</h2>
+        <div class="hint" style="margin-top:2px">Docker-managed Open Terminal sandbox: one Linux account + 0700 home per farm user.</div>
+      </div>
+      <span id="term-addon-status" class="serving-ind">…</span>
+    </div>
+    <div class="row" style="margin-top:14px; gap:8px; flex-wrap:wrap">
+      <button type="button" class="small" id="term-addon-install" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-download"></i> Install / Start</button>
+      <button type="button" class="small" id="term-addon-stop">Stop</button>
+      <button type="button" class="small" id="term-addon-restart">Restart</button>
+      <label class="hw-chip" title="Also delete all per-user home directories"><input type="checkbox" id="term-addon-purge"><span class="chip-name">Purge data on uninstall</span></label>
+      <button type="button" class="small danger" id="term-addon-uninstall"><i class="fa-solid fa-trash"></i> Uninstall</button>
+    </div>
+    <div id="term-addon-docker" class="hint" style="margin-top:8px"></div>
+    <div class="hint" style="margin-top:6px"><b>Isolation note:</b> per-user Linux accounts and 0700 homes separate workspaces, but users share the container kernel, network, and process list. Use one container per user if users must be isolated from each other.</div>
+    <pre id="term-addon-out" class="log-box" style="margin-top:10px; max-height:180px; overflow:auto; display:none; white-space:pre-wrap"></pre>
+  </div>
+  <div class="card" style="padding:18px">
+    <h3 style="margin-top:0"><i class="fa-solid fa-play"></i> Sandbox console</h3>
+    <p class="hint" style="margin-top:0">Commands run inside the sandbox as <b>this user</b>, not on the farm host. Your workspace persists in the container home.</p>
+    <label class="wide">Command <textarea id="term-cmd" rows="3" placeholder="pwd && ls -la" style="font-family:var(--font-mono, monospace)"></textarea></label>
+    <div class="row" style="gap:8px; align-items:flex-end; margin-top:8px">
+      <label>Session <input id="term-session" value="addon-page" style="width:160px"></label>
+      <label>Timeout <input id="term-timeout" type="number" min="1" max="300" value="30" style="width:80px"></label>
+      <button type="button" class="small" id="term-run" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-play"></i> Run</button>
+    </div>
+    <pre id="term-output" class="log-box" style="margin-top:10px; min-height:160px; max-height:420px; overflow:auto; white-space:pre-wrap"></pre>
+  </div>
+</section>
+
     <section id="tab-assistant" class="tab">
       <div class="asst-header">
         <div class="addon-hero-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
         <div style="flex:1; min-width:200px">
-          <h2 style="margin:0; font-size:1.3em">Assistant</h2>
-          <div class="hint" style="margin-top:2px">One chat for chat, vision, audio, document memory, and decisions — scoped to your key.</div>
+          <h2 style="margin:0; font-size:1.3em">Chat assistant</h2>
+          <div class="hint" style="margin-top:2px">Chat, vision, audio dictation, document memory, selected Skills/MCP tools, and an optional terminal — scoped to your key.</div>
         </div>
+        <button class="small" id="asst-side-toggle" title="Show/hide Chats and Tools"><i class="fa-solid fa-table-columns"></i></button>
         <span id="asst-status" class="serving-ind">idle</span>
         <button class="small" id="asst-settings-btn" title="Assistant settings"><i class="fa-solid fa-gear"></i> Settings</button>
         <button class="small" id="asst-new"><i class="fa-solid fa-plus"></i> New chat</button>
       </div>
 
-      <div class="asst-wrap">
-        <div class="card asst-main">
-          <div id="asst-log" class="asst-log"></div>
+      <div class="asst-wrap" id="asst-wrap">
+        <div class="card asst-shell" id="asst-shell">
+        <aside class="asst-side-window" id="asst-side-window">
+          <div class="asst-side-tabs" role="tablist" aria-label="Chat assistant side panel">
+            <button type="button" class="active" data-asst-side="chats" role="tab" title="Chats"><i class="fa-solid fa-comments"></i><span class="asst-side-tab-label">Chats</span></button>
+            <button type="button" data-asst-side="tools" role="tab" title="Tools"><i class="fa-solid fa-toolbox"></i><span class="asst-side-tab-label">Tools</span></button>
+            <button type="button" data-asst-side="artifacts" role="tab" title="Artifacts"><i class="fa-solid fa-folder-open"></i><span class="asst-side-tab-label">Artifacts</span></button>
+            <button type="button" class="asst-side-collapse" id="asst-side-collapse" title="Collapse panel" aria-label="Collapse panel"><i class="fa-solid fa-angles-left"></i></button>
+          </div>
+          <div class="asst-side-pane" id="asst-side-chats" role="tabpanel">
+            <div class="asst-side-toolbar">
+              <span class="hint">Your chats</span>
+              <button type="button" class="asst-tool-act" id="asst-chat-refresh" title="Refresh chats"><i class="fa-solid fa-rotate"></i></button>
+              <button type="button" class="asst-tool-act" id="asst-chat-new" title="New chat"><i class="fa-solid fa-plus"></i></button>
+            </div>
+            <input type="search" id="asst-chat-search" placeholder="Search chats…" autocomplete="off" class="asst-chat-search">
+            <div id="asst-chat-list" class="asst-chat-list"><span class="hint">loading…</span></div>
+            <div class="asst-chat-foot">
+              <button type="button" class="small" id="asst-chat-clear"><i class="fa-solid fa-eraser"></i> Clear</button>
+              <button type="button" class="small danger" id="asst-chat-delete"><i class="fa-solid fa-trash"></i> Delete</button>
+            </div>
+          </div>
+          <div class="asst-side-pane" id="asst-side-tools" role="tabpanel" hidden>
+            <p class="hint" style="margin:0 0 6px">Only checked tools are offered to the model in this conversation.</p>
+            <div id="asst-context-summary" class="hint" aria-live="polite" style="margin:0 0 10px; padding:6px 8px; border-radius:7px; background:var(--inset)"></div>
+            <details class="asst-tool-group" open>
+              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Skills <span class="badge" id="asst-skills-count">0</span></b>
+                <span class="asst-side-actions"><button type="button" class="asst-tool-act" data-asst-tools-all="skills">All</button><button type="button" class="asst-tool-act" data-asst-tools-none="skills">None</button></span>
+              </summary>
+              <div id="asst-skills-pick" class="asst-tool-list"><span class="hint">…</span></div>
+            </details>
+            <details class="asst-tool-group" open>
+              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>MCP servers <span class="badge" id="asst-mcp-count">0</span></b>
+                <span class="asst-side-actions"><button type="button" class="asst-tool-act" data-asst-tools-all="mcp">All</button><button type="button" class="asst-tool-act" data-asst-tools-none="mcp">None</button></span>
+              </summary>
+              <div id="asst-mcp-pick" class="asst-tool-list"><span class="hint">…</span></div>
+            </details>
+          </div>
+          <div class="asst-side-pane" id="asst-side-artifacts" role="tabpanel" hidden>
+            <div class="asst-side-toolbar">
+              <span class="hint">Files created in your sandbox</span>
+              <button type="button" class="asst-tool-act" id="asst-artifacts-refresh" title="Refresh artifacts"><i class="fa-solid fa-rotate"></i></button>
+            </div>
+            <p class="hint" style="margin:0">Artifacts live in <code>~/artifacts</code>. Ask the assistant to create or save files there.</p>
+            <label class="asst-tool" style="margin:2px 0 6px" title="Runs commands in this user's sandbox container.">
+              <input type="checkbox" id="asst-terminal-toggle">
+              <span class="asst-tool-body"><span class="asst-tool-name">Terminal sandbox <i class="fa-solid fa-terminal" style="font-size:10px;color:var(--muted)"></i></span><span class="asst-tool-desc">Let the model run shell commands in your per-user sandbox.</span></span>
+            </label>
+            <div id="asst-artifacts-list" class="asst-artifact-list"><span class="hint">Loading…</span></div>
+          </div>
+        </aside>
+        <div class="asst-main">
+          <div id="asst-log" class="asst-log" role="log" aria-live="polite" aria-relevant="additions text"></div>
           <div id="asst-attachments" class="asst-attachments"></div>
           <div class="asst-composer">
-            <textarea id="asst-input" rows="3" placeholder="Message… (Enter to send, Shift+Enter for a new line)"></textarea>
+            <div class="asst-composer-row">
+              <button type="button" class="asst-icon-btn" id="asst-plus-btn" title="Queue an image or document"><i class="fa-solid fa-plus"></i></button>
+              <input type="file" id="asst-plus-file" multiple hidden accept="image/*,.txt,.md,.markdown,.rst,.csv,.tsv,.json,.yaml,.yml,.toml,.ini,.cfg,.xml,.html,.htm,.pdf,.docx,.pptx,.xlsx,.epub,.rtf,.odt,.ods,.odp,.eml,.ipynb,.zip,.py,.js,.ts,.rs,.go,.java,.sql,.log">
+              <textarea id="asst-input" rows="2" placeholder="Message… (Enter to send, Shift+Enter for a new line)"></textarea>
+              <button type="button" class="asst-icon-btn" id="asst-audio-btn" title="Voice input — records, transcribes, and puts the text in the box"><i class="fa-solid fa-microphone"></i></button>
+              <button type="button" class="asst-icon-btn asst-stop-btn" id="asst-stop-btn" title="Stop generating" aria-label="Stop generating" hidden><i class="fa-solid fa-square"></i></button>
+              <button type="button" class="asst-icon-btn asst-send-btn" id="asst-send" title="Send"><i class="fa-solid fa-paper-plane"></i></button>
+            </div>
             <div class="row asst-actions">
-              <input type="file" id="asst-image-file" accept="image/*" hidden>
-              <button class="small" id="asst-image-btn"><i class="fa-solid fa-image"></i> Image</button>
-              <button class="small" id="asst-audio-btn"><i class="fa-solid fa-microphone"></i> Audio</button>
-              <input type="file" id="asst-doc-file" multiple hidden accept=".txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.xml,.html,.htm,.pdf,.docx,.xlsx,.py,.js,.ts,.rs,.go,.java,.sql,.log">
-              <button class="small" id="asst-doc-btn"><i class="fa-solid fa-file-arrow-up"></i> Document</button>
-              <button class="small" id="asst-dec-toggle" title="Send the next message to the decision model (the chat model structures it first)"><i class="fa-solid fa-scale-balanced"></i> Decision</button>
               <span id="asst-mode" class="hint"></span>
               <span style="flex:1"></span>
-              <button class="small" id="asst-send" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-paper-plane"></i> Send</button>
             </div>
+          </div>
+        </div>
+        </div>
+        <div id="asst-loading" class="asst-loading hidden" role="status" aria-live="polite">
+          <div class="asst-loading-card">
+            <i class="fa-solid fa-circle-notch fa-spin asst-loading-spinner"></i>
+            <h3 id="asst-loading-title">Loading chat…</h3>
+            <p class="hint" id="asst-loading-detail">Loading history, tools, and settings…</p>
+            <button type="button" class="small" id="asst-loading-retry" hidden>Retry</button>
           </div>
         </div>
       </div>
@@ -2144,7 +2277,7 @@ technical | bugs, errors, login problems</textarea></label>
         <div class="modal-backdrop" id="asst-settings-backdrop"></div>
         <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="asst-settings-title" style="max-width:900px; width:min(96vw,900px)">
           <div class="modal-header">
-            <h3 id="asst-settings-title"><i class="fa-solid fa-gear"></i> Assistant settings</h3>
+            <h3 id="asst-settings-title"><i class="fa-solid fa-gear"></i> Chat assistant settings</h3>
             <button class="small" id="asst-settings-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
           </div>
           <div class="modal-body">
@@ -2163,15 +2296,10 @@ technical | bugs, errors, login problems</textarea></label>
                   <label>Vision <select id="asst-vision"></select></label>
                   <label>Audio (transcription) <select id="asst-audio"></select></label>
                   <label>Embedding (memory) <select id="asst-embed"></select></label>
-                  <label>Decision <select id="asst-decision"></select></label>
                 </div>
                 <div class="asst-sec" data-asst-panel="context" hidden>
                   <h3>Context</h3>
-                  <p class="hint">Tell the model what Skills and MCP tools your key can use.</p>
-                  <label class="hw-chip" title="Tell the model about your skills"><input type="checkbox" id="asst-use-skills" checked><span class="chip-name">Use skills</span></label>
-                  <label class="hw-chip" title="Tell the model about your MCP tools"><input type="checkbox" id="asst-use-mcp" checked><span class="chip-name">Use MCP catalog</span></label>
-                  <div id="asst-skills" class="hint" style="margin-top:10px"></div>
-                  <div id="asst-mcp" class="hint" style="margin-top:4px"></div>
+                  <p class="hint">Pick which Skills and MCP servers are offered to the model in the <b>Tools</b> sidebar on the right. Only selected entries are included in the model context.</p>
                 </div>
                 <div class="asst-sec" data-asst-panel="memory" hidden>
                   <h3>Memory</h3>

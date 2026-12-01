@@ -255,8 +255,53 @@ def logs(tail=200):
 
 
 # ---------------- Qdrant REST client ----------------
-def request(method: str, path: str, body=None, timeout=20):
-    """(status, json|text) against the configured Qdrant HTTP API."""
+def _proxy_headers() -> dict:
+    """Auth headers of the CURRENT request, for the farm Qdrant proxy."""
+    try:
+        import access
+        return dict(access.request_auth_headers() or {})
+    except Exception:
+        return {}
+
+
+def request(method: str, path: str, body=None, timeout=20, track=True):
+    """(status, json|text) against Qdrant.
+
+    When the app is serving and the caller has credentials, this goes
+    through the PUBLIC proxy endpoint (:8199 /api/addons/qdrant/proxy) with
+    the caller's own auth — the same path external services use. Direct
+    Qdrant is only the fallback for CLI/tests/no-auth background work.
+    """
+    proxy_url = os.environ.get("FARM_QDRANT_PROXY_URL")
+    auth = _proxy_headers()
+    if not proxy_url and auth:
+        # Running app: default to its loopback API even if the env was
+        # not exported by the launcher.
+        proxy_url = ("http://127.0.0.1:"
+                     + str(os.environ.get("FARM_UI_PORT", "8199")))
+    if proxy_url and auth and track and "/points" in (path or ""):
+        payload = {"method": method, "path": path, "body": body,
+                   "track": bool(track)}
+        req = urllib.request.Request(
+            proxy_url.rstrip("/") + "/api/addons/qdrant/proxy",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={**auth, "Content-Type": "application/json"},
+            method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                try:
+                    return resp.status, (json.loads(raw) if raw else {})
+                except Exception:
+                    return resp.status, raw.decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            try:
+                return e.code, json.loads(raw)
+            except Exception:
+                return e.code, raw.decode("utf-8", "replace")
+        except Exception:
+            pass  # app not reachable: fall back to direct Qdrant
     s = settings()
     url = s["url"] + "/" + (path or "").lstrip("/")
     data = None
@@ -272,9 +317,10 @@ def request(method: str, path: str, body=None, timeout=20):
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             raw = resp.read()
             try:
-                return resp.status, (json.loads(raw) if raw else {})
+                parsed = (json.loads(raw) if raw else {})
             except Exception:
-                return resp.status, raw.decode("utf-8", "replace")
+                parsed = raw.decode("utf-8", "replace")
+            return resp.status, parsed
     except urllib.error.HTTPError as e:
         raw = e.read()
         try:

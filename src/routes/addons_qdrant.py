@@ -233,17 +233,24 @@ async def qdrant_activity(request: Request):
     return activity.recent(allow=allow, allow_obsidian=oallow)
 
 
-QD_CLIENT_TEMPLATE = """# Qdrant via Llama-RPC-Farm (PROXY ONLY)
+QD_CLIENT_TEMPLATE = """# Qdrant via Llama-RPC-Farm — PROXY ONLY
 
-Use ONLY this proxy endpoint. Do NOT call Qdrant directly on :6333.
+Use ONLY the farm proxy. Do NOT call Qdrant directly on :6333, and do NOT
+point QDRANT_URL / QDRANT_HOST at the Qdrant container. Direct access bypasses
+farm auth and the Memory Visualizer's activity tracking.
 
-Endpoint: POST <BASE>/api/addons/qdrant/proxy
-Auth:     Authorization: Bearer <farm-key>
-Body:     {"method":"<GET|POST|PUT|DELETE>","path":"<qdrant path>","body":<json|null>,"params":<json|null>,"headers":<json|null>}
+Proxy endpoint: POST <BASE>/api/addons/qdrant/proxy
+  (<BASE> is the Llama-RPC-Farm app on :8199 — this is NOT a Qdrant port.)
+Auth:  Authorization: Bearer <farm-key>
+Body:  {"method":"<GET|POST|PUT|DELETE>","path":"<qdrant path>",
+        "body":<json|null>,"params":<json|null>,"headers":<json|null>,
+        "track":true}
 
-Examples:
+Request examples:
 - list collections:
   {"method":"GET","path":"/collections"}
+- collection info (dimension/distance):
+  {"method":"GET","path":"/collections/<collection>"}
 - search:
   {"method":"POST","path":"/collections/<collection>/points/search","body":{"vector":[...],"limit":5,"with_payload":true}}
 - scroll:
@@ -259,23 +266,45 @@ Examples:
 - delete collection:
   {"method":"DELETE","path":"/collections/<collection>"}
 
+curl:
+```bash
+curl -s <BASE>/api/addons/qdrant/proxy \
+  -H "Authorization: Bearer <farm-key>" \
+  -H "Content-Type: application/json" \
+  -d '{"method":"POST","path":"/collections/<collection>/points/scroll","body":{"limit":10,"with_payload":true}}'
+```
+
 Python helper:
 ```python
 import requests
 FARM = "<BASE>"
 KEY = "<farm-key>"
-def qdrant(method, path, body=None, params=None):
+def qdrant(method, path, body=None, params=None, track=True):
     r = requests.post(FARM + "/api/addons/qdrant/proxy",
         headers={"Authorization": "Bearer " + KEY},
-        json={"method": method, "path": path, "body": body, "params": params},
+        json={"method": method, "path": path, "body": body,
+              "params": params, "track": track},
         timeout=60)
     r.raise_for_status()
     return r.json()
 ```
 
+## Activity tracking (Memory Visualizer)
+Every point read/write through this proxy is recorded automatically and
+drives the Memory Visualizer's activity lights. Keep "track" true (the default). Set
+"track": false ONLY for automated bulk scans/backups you do not want to
+light the brain.
+
+## Setup checklist for an AI assistant
+1. GET /collections through the proxy; use only collections granted to the key.
+2. GET /collections/<name> to read vector size + distance.
+3. Search/scroll/retrieve through the proxy before writing; never invent ids/vectors.
+4. Upsert with vectors matching the collection dimension; delete by point id.
+5. Do not use qdrant_url, :6333, or the Qdrant container directly.
+
 Notes:
-- The key only sees collections granted to it.
-- All reads/writes go through this proxy (tracked and key-scoped).
+- The access key sees only its granted collections (proxy enforces this).
+- The proxy response is the raw Qdrant JSON result.
 """
 
 
@@ -409,7 +438,8 @@ async def sample_points(name: str, request: Request, limit: int = 250):
     limit = max(10, min(int(limit or 250), 500))
     st, data = qdrant.request(
         "POST", f"/collections/{name}/points/scroll",
-        {"limit": limit, "with_vector": True, "with_payload": True})
+        {"limit": limit, "with_vector": True, "with_payload": True},
+        track=False)
     if st != 200 or not isinstance(data, dict):
         return JSONResponse(status_code=st if st else 502, content=data)
     pts = ((data.get("result") or {}).get("points") or [])
@@ -454,7 +484,8 @@ async def points3d(name: str, request: Request, max: int = 20000):
         if offset is not None:
             body["offset"] = offset
         st, data = qdrant.request(
-            "POST", f"/collections/{name}/points/scroll", body)
+            "POST", f"/collections/{name}/points/scroll", body,
+            track=False)
         if st != 200 or not isinstance(data, dict):
             if not pts:
                 return JSONResponse(status_code=st if st else 502,
@@ -512,6 +543,7 @@ class ProxyIn(pydantic.BaseModel):
     body: Any = None
     params: dict | None = None
     headers: dict | None = None
+    track: bool = True
 
 
 async def _do_proxy(provider: str, p: ProxyIn, request: Request):
@@ -539,7 +571,7 @@ async def _do_proxy(provider: str, p: ProxyIn, request: Request):
         raise HTTPException(404, "not found")
     mod = importlib.import_module(entry["module"])
     st, hdrs, raw = mod.request_raw(p.method, path, p.body, p.params, p.headers)
-    if provider == "qdrant":
+    if provider == "qdrant" and p.track:
         try:
             try:
                 parsed = json.loads(raw) if raw else {}

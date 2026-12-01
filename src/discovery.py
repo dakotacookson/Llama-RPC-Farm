@@ -136,6 +136,7 @@ def discover_agents(port=8199, timeout=2.0, include_known=True):
             "vram_total_gb": hw.get("vram_total_gb"),
             "username": None,
             "mac": a.get("mac", ""), "mac_ip": ip,
+            "agent_id": a.get("agent_id", ""),
             "already_added": ip in known,
             "agent": True, "pairing": bool(a.get("pairing")),
             "agent_port": a.get("agent_port"),
@@ -170,11 +171,17 @@ def reconcile_machine_ips():
     except Exception:
         return []
     by_mac = {}
+    by_agent = {}
     for a in found:
         mac = _normalize_mac(a.get("mac"))
         ip = (a.get("ip") or "").strip()
-        if mac and ip:
-            by_mac[mac] = ip
+        aid = str(a.get("agent_id") or "").strip()
+        if not ip:
+            continue
+        if mac:
+            by_mac[mac] = (ip, mac, aid)
+        if aid:
+            by_agent[aid] = (ip, mac, aid)
     changed = []
     for m in cfg.machines.all():
         try:
@@ -183,15 +190,35 @@ def reconcile_machine_ips():
         except Exception:
             pass
         mac = _normalize_mac(m.get("mac"))
-        new_ip = by_mac.get(mac)
+        aid = str(m.get("agent_id") or "").strip()
+        match = by_agent.get(aid) if aid else None
+        if match is None:
+            match = by_mac.get(mac)
+        if not match:
+            continue
+        new_ip, new_mac, matched_aid = match
         old_ip = (m.get("ip") or "").strip()
-        if not new_ip or new_ip == old_ip:
+        upd = {}
+        if new_ip and new_ip != old_ip:
+            upd["ip"] = new_ip
+        if new_mac and new_mac != mac:
+            upd["mac"] = new_mac
+        if matched_aid and matched_aid != aid:
+            upd["agent_id"] = matched_aid
+        if not upd:
             continue
         try:
-            cfg.machines.update(m.get("name") or m.get("id"), {"ip": new_ip})
-            changed.append((m.get("name"), old_ip, new_ip))
-            print(f"[ip-sync] {m.get('name')}: {old_ip} -> {new_ip} "
-                  f"(agent MAC {mac})")
+            cfg.machines.update(m.get("name") or m.get("id"), upd)
+            if new_ip != old_ip:
+                changed.append((m.get("name"), old_ip, new_ip))
+            what = []
+            if "ip" in upd:
+                what.append(f"{old_ip} -> {new_ip}")
+            if "mac" in upd:
+                what.append(f"mac {mac or '-'} -> {new_mac}")
+            if "agent_id" in upd:
+                what.append("agent_id stored")
+            print(f"[ip-sync] {m.get('name')}: " + ", ".join(what))
         except Exception:
             pass
     if changed:
