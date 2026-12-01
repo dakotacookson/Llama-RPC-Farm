@@ -1,4 +1,5 @@
 """Per-key request quotas: day/week/month windows and unlimited defaults."""
+import datetime as dt
 import os
 import sys
 import time
@@ -25,7 +26,10 @@ def test_quota_unlimited_by_default(monkeypatch):
 
 
 def test_quota_counts_current_windows_and_blocks(monkeypatch):
-    now = time.time()
+    # Mid-month avoids calendar-boundary flakiness (month = calendar month):
+    # on the 1st there is no "earlier this month but not today" timestamp.
+    now = dt.datetime.now().replace(
+        day=15, hour=12, minute=0, second=0, microsecond=0).timestamp()
     rows = [_row(now - 10), _row(now - 20), _row(now - 8 * 86400)]
     monkeypatch.setattr(uc, "_iter_rows", lambda name: iter(rows))
     uc.reset_quota_cache()
