@@ -54,7 +54,7 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
   Points/Brain visualizer), and give each user a Docker-managed Open Terminal
   sandbox. Access is per-key. See [MCP addons](docs/mcp-addons.md),
   [Skills addons](docs/skills-addons.md), [Memory addons](docs/memory-addons.md),
-  and [Terminals addon](docs/terminals-addons.md).
+  and [Terminals](docs/terminals.md).
 
 - **Chat assistant** — one per-user chat across chat, vision, audio dictation,
   document memory, and tools. Pick which Skills and MCP servers the model may
@@ -328,8 +328,7 @@ control over where every layer runs. More:
 | [docs/configuration.md](docs/configuration.md) | Every config file, what owns it — incl. `storage_mode` / model sync and engine selection |
 | [docs/api.md](docs/api.md) | Full HTTP/WebSocket endpoint reference |
 | [docs/assistant.md](docs/assistant.md) | Chat assistant tab (under User): per-user chat, dictation, memory, selected Skills/MCP tools, optional terminal sandbox, agentic memory and document context |
-| [docs/terminal.md](docs/terminal.md) | Agents tab: embedded OpenCode/Hermes terminal (xterm.js + local PTY); POSIX only |
-| [docs/terminals-addons.md](docs/terminals-addons.md) | Open Terminal Docker addon: per-user sandboxes, artifacts, platform limits |
+| [docs/terminals.md](docs/terminals.md) | All terminal surfaces: admin Agent PTY (Linux/macOS) and per-user Open Terminal Docker sandbox, artifacts, platform limits |
 | [docs/cli.md](docs/cli.md) | `farmctl` commands for tune, assistant/ask, terminal, addons, machines and groups |
 | [docs/addons-compatibility.md](docs/addons-compatibility.md) | Addon support matrix for Linux, macOS, Windows, ARM/Raspberry Pi |
 | [docs/tuner-internals.md](docs/tuner-internals.md) | Exact tuner phases and TPS/PP search stages |
