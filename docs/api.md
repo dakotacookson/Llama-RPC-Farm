@@ -215,7 +215,7 @@ the caller may use; the UI hides the Memory tab/cards accordingly.
 | `GET /api/addons/qdrant/collections/{name}/points3d` | All points PCA/random-projected to 3D for the visualizer |
 | `GET /api/addons/qdrant/graph` | Provider→collection graph data |
 | `GET /api/addons/qdrant/activity` | Recent Qdrant point IDs + Obsidian note paths (provider-aware) |
-| `GET /api/addons/qdrant/client-config` | Proxy-only client snippets |
+| `GET /api/addons/qdrant/client-config` | Proxy-only client snippets (AI setup; tracks visualizer activity) |
 | `POST /api/addons/qdrant/proxy` | Backward-compatible Qdrant passthrough (alias) |
 | `POST /api/addons/rag/{provider}/proxy` | Provider-generic passthrough; 503 unless installed+running |
 | `GET /api/addons/graph/{provider}/status` / `config` | Obsidian status/config (admin) |
@@ -224,10 +224,44 @@ the caller may use; the UI hides the Memory tab/cards accordingly.
 | `GET /api/addons/graph/{provider}/client-config` | Obsidian test config (admin) |
 | `GET /api/addons/graph/obsidian/notes3d` | Vault notes + wikilink graph in 3D (memory-scoped) |
 
-Qdrant proxy body: `{"method","path","body"?,"params"?,"headers"?}`. It supports
-the whole Qdrant REST API (including binary snapshots) and only answers when
-Qdrant is installed **and running**. Writes are recorded (point IDs) and bump
-`data_rev` so open visualizers refresh.
+Qdrant proxy body: `{"method","path","body"?,"params"?,"headers"?,"track"?}`.
+It supports the whole Qdrant REST API (including binary snapshots) and only
+answers when Qdrant is installed **and running**. Point reads/writes are
+recorded (point IDs) and bump `data_rev` so open visualizers refresh; pass
+`"track": false` only for bulk scans/visualization you do not want lighting
+the brain. Internal app Qdrant calls re-enter this same public endpoint with
+the caller's auth.
+
+## Farm Addons — Terminals
+
+| Method + Path | Purpose |
+|---|---|
+| `GET /api/addons/terminal/status` | Docker/container state, port, limits, egress allowlist |
+| `POST /api/addons/terminal/install` / `start` / `stop` / `restart` / `uninstall` | Container lifecycle (admin; uninstall keeps per-user homes unless `purge=true`) |
+| `GET` / `PATCH /api/addons/terminal/config` | Terminal config (admin; API key masked) |
+| `GET /api/addons/terminal/logs` | Container logs (admin) |
+| `POST /api/addons/terminal/exec` | Run a command as the caller's sandbox user |
+| `GET /api/addons/terminal/user/output` / `POST /api/addons/terminal/user/input` | Read/send the caller's active shell |
+| `GET /api/addons/terminal/artifacts` | List the caller's sandbox artifacts |
+| `GET /api/addons/terminal/artifacts/download?path=` | Download an artifact |
+| `DELETE /api/addons/terminal/artifacts?path=` | Delete an artifact |
+| `GET /api/addons/terminal/client-config` | Sandbox client setup text |
+
+## Assistant
+
+| Method + Path | Purpose |
+|---|---|
+| `GET /api/assistant/config` | Models, allowed Skills, MCP servers/tools, collections, memory state |
+| `GET/POST/DELETE /api/assistant/history` | Legacy active-chat history |
+| `GET/POST /api/assistant/chats` | List / create per-user chats |
+| `GET/POST/DELETE /api/assistant/chats/{id}` | Open / save / delete one chat |
+| `POST /api/assistant/chats/{id}/clear` | Clear one chat's messages |
+| `GET/POST /api/assistant/settings` | Per-user models, skills, MCP servers, terminal preference |
+| `POST /api/assistant/chat` | SSE chat; emits `memory`, `tool_call`, `tool_result` events |
+| `POST /api/assistant/ingest` | Extract + embed documents |
+| `POST /api/assistant/memory/{create,clear,delete,document}` | Manage/reconstruct a granted collection |
+| `GET /api/endpoints` | Per-user dynamic endpoint directory + all-in-one client config |
+| `GET /api/addons/qdrant/client-config`, `/api/addons/terminal/client-config`, `/api/addons/graph/{provider}/client-config` | Per-system copy/download client setup |
 
 ## Auth model
 

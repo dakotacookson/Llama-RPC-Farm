@@ -210,6 +210,22 @@ def defaults() -> dict:
                 "env": {},
             },
         },
+        "terminals": {
+            "open_terminal": {
+                "container": "farm-open-terminal",
+                "image": "ghcr.io/open-webui/open-terminal:latest",
+                "port": 8100,
+                "bind_host": "127.0.0.1",
+                "storage_dir": "",
+                "restart": "unless-stopped",
+                "memory": "2g",
+                "cpus": "1.0",
+                "pids_limit": 256,
+                "allowed_domains": [],
+                "api_key_enc": "",
+                "extra_args": [],
+            },
+        },
         "updates": {"enabled": True, "interval_hours": 24},
     }
 
@@ -251,6 +267,18 @@ def _fill_defaults(data) -> None:
             for k2, v2 in val.items():
                 if k2 not in data[key] or data[key].get(k2) is None:
                     data[key][k2] = v2
+    # terminal provider nested defaults
+    terms = data.get("terminals")
+    if not isinstance(terms, dict):
+        data["terminals"] = {"open_terminal": dict(
+            base["terminals"]["open_terminal"])}
+    else:
+        ot = terms.get("open_terminal")
+        if not isinstance(ot, dict):
+            ot = {}
+        for k, v in base["terminals"]["open_terminal"].items():
+            ot.setdefault(k, v)
+        terms["open_terminal"] = ot
     # list/normalisation guards
     mcp = data.get("mcp")
     if not isinstance(mcp, dict):

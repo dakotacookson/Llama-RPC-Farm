@@ -140,7 +140,9 @@ install.bat           # Windows equivalent (cmd.exe)
   on 127.0.0.1:<rpc port> sends the target RPC port inside TLS.
 - Agent HTTPS/mTLS listener: `:8197`; after certs are installed the farm uses
   HTTPS when machine `agent_tls` is set, and the legacy agent HTTP `:8198`
-  binds loopback on restart.
+  binds loopback on restart. An IP heal reissues/installs the peer cert
+  (`ensure_peer_cert`) before retrying HTTPS; a MAC-only change updates the
+  stored MAC without touching the cert. Duplicate IPs are not a cert problem.
 - Tests: `tests/test_rpc_tls.py`, `tests/test_peer_agent_tls.py`,
   `tests/test_rpc_security_routes.py`, `tests/test_agent_client_tls.py`.
 - Control plane is default-deny: `IpGateMiddleware` returns 401 (close 1008
@@ -177,6 +179,86 @@ install.bat           # Windows equivalent (cmd.exe)
   git-ignored). No external telemetry.
 - The pairing command embeds a unique one-machine token, not the fleet
   token. Treat it as a secret and run it on one host.
+
+## Assistant and Farm Addons tools
+
+- Assistant is per-identity: history + settings live in
+  `config/assistant/<owner>.json` (0600), where owner is
+  `sha256("assistant:" + access_key)[:16]`; a web-login cookie resolves to
+  its mapped key. The file is **AES-GCM encrypted** with an HKDF key derived
+  from the caller's access key + owner, so another key/admin cannot read it;
+  key rotation makes the old store unreadable. Legacy plaintext files are
+  encrypted in place on first authenticated read. Keyless console uses an
+  install-local 0600 fallback secret. The same store holds
+  `conversations[]` + `active_chat` (chat title/messages/pinned docs/timestamps)
+  and settings (models, `skills`, `mcp_servers`, `terminal`). Chat CRUD is
+  `/api/assistant/chats`; the left Assistant sidebar lists/opens/clears/deletes
+  only the caller's chats.
+- **Never flush Assistant settings before the initial GET is applied.**
+  `settingsReady` guards `pagehide`/visibility saves; without it an empty
+  composer overwrote the user's model/tool preferences.
+- Feature flag: `features.assistant` in settings.yaml plus
+  `FARM_ASSISTANT_ENABLED`. Off hides the nav/tab and returns 404 from
+  `/api/assistant/*`; the code default is on.
+- **One native tool loop** feeds the model only the selected Skills context,
+  selected MCP tools, and the optional Terminal tool. MCP calls dispatch via
+  `mcp_manager`; terminal calls via `farm_addons.terminal`. Tool calls/results
+  stream as SSE `tool_call`/`tool_result` events. Emit `: connected` and
+  keepalives before slow model/tool work — buffering the loop caused browser
+  `NetworkError`.
+- Terminal addon (`Farm Addons → Terminals`) is Docker-managed Open Terminal:
+  `farm-open-terminal`, loopback `:8100`, `OPEN_TERMINAL_MULTI_USER=true`.
+  Per-user `X-User-Id` + `X-Session-Id`, per-user Linux account and 0700 home.
+  That is **workspace separation, not hard isolation** (shared kernel/network/
+  process list); use one container per user if users must be isolated.
+  Auto-installs on first Assistant terminal use. Set
+  `terminals.open_terminal.allowed_domains` for an egress allowlist (recreate
+  the container to apply); empty = unrestricted.
+- Keep page-scoped streams page-scoped: pause dashboard stats, Logs WS,
+  Flow visualizer WS/pollers, memory activity polling, downloads polling, and
+  perf/usage timers when their tab is not active or the browser is hidden.
+- Uploaded/pinned doc context is injected once into chat history as a
+  hidden system message; do not reconstruct and re-inject the full doc set
+  on every turn. Use `search_memory` for large documents.
+- Assistant memory retrieval is tool-driven (`search_memory`); do not
+  auto-embed/recall on every chat or pre-warm the embedding model for chat.
+- Persist assistant `reasoning` in chat history (display-only on reload);
+  flush the final SSE buffer after `reader.read()` ends so a last
+  no-trailing-newline delta can never be dropped.
+- Assistant tool loop must remain streaming: forward content deltas live,
+  accumulate tool-call deltas separately, then execute tools and continue.
+- Assistant sends preflight-warm required models (`/api/assistant/warm`)
+  before audio/ingest/recall/chat; keep cold starts behind the gateway lock.
+- Document extraction prefers MarkItDown (`markitdown[all]`) for PDF/DOCX/
+  XLSX/CSV/TSV/HTML/XML/JSON; keep the existing pypdf/python-docx/openpyxl and
+  stdlib CSV-table fallbacks so ingest works without the optional package.
+- Assistant **Artifacts** are files under the sandbox user's `artifacts/`
+  directory, exposed through `/api/addons/terminal/artifacts` (list),
+  `/artifacts/download?path=` and `DELETE /artifacts?path=`. Paths are
+  confined to that directory; the terminal tool/system prompt instruct the
+  model to save user-facing files there. The dynamic system prompt is rebuilt
+  on every chat request from the selected skill/MCP arrays and terminal flag;
+  do not cache it across selection changes. Feature gates come from live
+  config: Artifacts tab + terminal tool only when Open Terminal is installed;
+  Tools tab only when Skills/MCP are available; Memory settings only when
+  Qdrant is available.
+- Assistant activity log: `config/assistant/assistant.log` (0600, rotating
+  2 MB × 3, no prompt/reply content) records chat start/end, memory recall,
+  tool calls/results, ingest request/progress/result, and errors. Cold-load
+  timeouts: embedding read **7200s** (`FARM_RAG_EMBED_TIMEOUT`), tool loop
+  **7200s**; llama-swap health check remains 7200s. Ingest caps at 2000 chunks
+  (`FARM_RAG_MAX_CHUNKS`) and upserts in 64-chunk batches.
+- **Client config is data-driven.** `GET /api/endpoints` builds the per-user
+  system list (models, Qdrant, MCP, Skills, Obsidian, Terminal, Assistant),
+  per-system `config_text`, and the all-in-one AI setup config from live
+  state/grants. The User → Client config UI renders cards from that response;
+  never reintroduce a hardcoded system/endpoint card list.
+- The Assistant Decision mode is removed. The standalone Decision test tab and
+  the legacy `/api/assistant/decide` route remain.
+- Audio in the composer is dictation: record → transcribe → insert into the
+  input (never auto-send). `+` queues images (vision) or documents (memory) as
+  chips; Send performs document ingest and sends the queued image to vision.
+  The old separate Image/Document/Speech buttons are gone.
 
 ## Commands
 
@@ -227,10 +309,14 @@ starts the daemon and `launch --model` warms one model.
 - **Master = the machine running the app.** `local_node.is_local()` decides;
   everything else is a peer. llama-swap runs on the host machine
   (`swap_manager.get_host()`), not necessarily the master role.
-- **Machine identity = MAC, not IP.** DHCP re-leases drift IPs;
-  `rpc_manager._sync_machine_ip()` auto-heals via ARP (only for machines
-  with a stored `mac`, and only after the new IP answers on the agent port). Code that
-  targets peers should tolerate the config IP being stale.
+- **Machine identity = persistent `agent_id`, then NIC MAC; never IP.**
+  The agent reports `agent_id` plus its real best-link NIC MAC in `/info` and
+  the UDP discovery payload. `rpc_manager._sync_machine_ip()` (ARP) and
+  `discovery.reconcile_machine_ips()` (agent UDP, matched by `agent_id` first)
+  heal IP, MAC, and agent_id, reissue the peer cert on an IP move, and repush
+  swap scripts. Duplicate IPs (two different MACs answering one address) are
+  infrastructure conflicts, not healable. Code that targets peers must tolerate
+  a stale config IP.
 - **RPC numbering has ONE source of truth:** `rpc_manager.compute_rpc_map()`
   (and its mirror `_rpc_legend`). Peer order = `--rpc` order; per peer,
   GPUs by index then CPU iff RAM selected. The visualizer resolves
@@ -320,7 +406,10 @@ anything that runs shell commands:
   URL (logs/referrers/history).
 - **Qdrant is proxy-only** (`/api/addons/qdrant/proxy`): exact point-ID activity
   comes from proxy responses/write bodies; direct `:6333` calls are untracked.
-  Qdrant writes bump `data_rev` so open visualizers auto-refresh.
+  Internal `farm_addons.qdrant.request()` re-enters that public endpoint with
+  the caller's auth (point paths only; `track=false` for the visualizer's own
+  projection reads), so app use and external clients share one tracker. Do not
+  add a second internal tracker. Writes bump `data_rev` so open visualizers refresh.
 - **Obsidian activity is a poll watcher** (`obsidian_watch.py`): `workspace.json`
   `lastOpenFiles` = reads, `.md` mtime = writes. It runs only while Obsidian is
   running; `inotify` is not used (does not work on CIFS/SMB).

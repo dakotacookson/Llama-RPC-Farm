@@ -1,10 +1,11 @@
 """Farm Addons: overview, endpoint config, generated SKILL.md + client snippets."""
 import pydantic
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse, Response
 
 import access
-from farm_addons import config, deps, runtimes, updates, backup
+from farm_addons import config, deps, runtimes, updates, backup, compat
 from farm_addons.manager import manager
 
 router = APIRouter()
@@ -36,7 +37,13 @@ async def status(request: Request):
         "tools": sum(len(c.tools) for c in conns),
         "pending_updates": updates.cached(),
         "allowed_hosts": (cfg.get("endpoint") or {}).get("allowed_hosts") or [],
+        "compatibility": compat.matrix(),
     }
+
+
+@router.get("/api/addons/compatibility")
+async def compatibility():
+    return compat.matrix()
 
 
 class EndpointIn(pydantic.BaseModel):
@@ -298,7 +305,7 @@ async def clients(request: Request):
 async def backup_zip(request: Request):
     """Per-user backup bundle: allowed skills + memory + (admin) config."""
     try:
-        data = backup.build(request)
+        data = await run_in_threadpool(backup.build, request)
     except Exception as e:
         raise HTTPException(500, f"backup failed: {e}")
     name = "farm-addons-backup.zip"
@@ -316,9 +323,10 @@ async def backup_restore(request: Request, restore_memory: bool = False,
     if not body:
         raise HTTPException(400, "empty body; POST the backup zip bytes")
     try:
-        result = backup.restore(request, body,
-                                restore_memory=restore_memory,
-                                restore_config=restore_config)
+        result = await run_in_threadpool(
+            backup.restore, request, body,
+            restore_memory=restore_memory,
+            restore_config=restore_config)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:

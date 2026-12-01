@@ -48,13 +48,19 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
 
   ![Cluster dashboard: live per-machine GPU/VRAM/temp status](docs/img/dashboard-2026b.png)
 
-- **Farm Addons: MCP, Skills, Memory** — host MCP servers behind one keyed
-  endpoint, serve Agent Skills to any client from a scoped catalog, and run a
-  RAG/memory stack: Docker-managed Qdrant, an Obsidian graph provider, and a
-  live Points/Brain visualizer. Access is per-key (memory pools, skills scopes,
-  MCP server grants). See [MCP addons](docs/mcp-addons.md),
-  [Skills addons](docs/skills-addons.md), and
-  [Memory addons](docs/memory-addons.md).
+- **Farm Addons: MCP, Skills, Memory, Terminals** — host MCP servers behind
+  one keyed endpoint, serve Agent Skills to any client from a scoped catalog,
+  run a RAG/memory stack (Docker-managed Qdrant, Obsidian graph, live
+  Points/Brain visualizer), and give each user a Docker-managed Open Terminal
+  sandbox. Access is per-key. See [MCP addons](docs/mcp-addons.md),
+  [Skills addons](docs/skills-addons.md), [Memory addons](docs/memory-addons.md),
+  and [Terminals addon](docs/terminals-addons.md).
+
+- **Chat assistant** — one per-user chat across chat, vision, audio dictation,
+  document memory, and tools. Pick which Skills and MCP servers the model may
+  use, optionally enable the per-user terminal sandbox, and watch the tool
+  calls it makes. Settings and history stay scoped to the signed-in user.
+  See [Assistant](docs/assistant.md).
 
 - **Watch the cluster think** — the Flow Visualizer shows real per-tensor
   device assignment straight from llama.cpp's scheduler: which GPU on
@@ -194,8 +200,11 @@ This repo ships an agent playbook (`AGENTS.md`). Tell your coding agent:
 
 Point any OpenAI- or Anthropic-compatible client at the gateway (`:8090`)
 or llama-swap directly (`:8080`). The in-app **Connect** tab generates
-copyable configs and can test the endpoint. Keys, per-user model grants,
-optional daily/weekly/monthly request limits, and client configs:
+copyable configs and can test the endpoint. **User → Client config** shows
+every system that identity can actually use (models, Qdrant proxy, MCP,
+Skills, Obsidian, Terminal, Assistant) with per-system copy/download cards
+and an all-in-one AI setup config. Keys, per-user model grants, optional
+daily/weekly/monthly request limits, and client configs:
 **[docs/access.md](docs/access.md)**.
 
 ```bash
@@ -313,7 +322,7 @@ control over where every layer runs. More:
 | [docs/rpc-model.md](docs/rpc-model.md) | RPC numbering, device tokens, ports, generated scripts |
 | [docs/configuration.md](docs/configuration.md) | Every config file, what owns it — incl. `storage_mode` / model sync and engine selection |
 | [docs/api.md](docs/api.md) | Full HTTP/WebSocket endpoint reference |
-| [docs/assistant.md](docs/assistant.md) | Assistant tab: one per-user chat for chat/vision/audio/memory/decision |
+| [docs/assistant.md](docs/assistant.md) | Chat assistant tab (under User): per-user chat, dictation, memory, selected Skills/MCP tools, optional terminal sandbox |
 | [docs/terminal.md](docs/terminal.md) | Agents tab: embedded OpenCode/Hermes terminal (xterm.js + local PTY) |
 | [docs/distribution.md](docs/distribution.md) | Docker/GHCR, Homebrew, winget, Proxmox, Unraid, CasaOS |
 | [docs/reverse-proxy.md](docs/reverse-proxy.md) | nginx TLS, trusted proxy headers, public exposure rules |

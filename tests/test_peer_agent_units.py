@@ -1183,3 +1183,17 @@ def test_bootstrap_rejects_unsafe_args(tmp_path):
             cfg(tmp_path), "~/llama.cpp", "~/llama.cpp/build",
             "~/llama.cpp/build/bin/llama-server", "b1",
             ["-DCMAKE_C_COMPILER=/bin/sh"])
+
+
+def test_info_reports_nic_mac_and_stable_agent_id(monkeypatch, tmp_path):
+    from llama_peer_agent import processes as p
+    monkeypatch.setattr(p, "link_info", lambda: {
+        "mac": "48:b0:2d:c1:70:bb",
+        "links": [{"mac": "48:b0:2d:c1:70:bb"}]})
+    c = AgentConfig(token="t", state_dir=str(tmp_path))
+    body = p.info(c)
+    assert body["mac"] == "48:b0:2d:c1:70:bb"
+    assert body["agent_id"] and body["agent_id"] == body["machine_id"]
+    assert (tmp_path / "agent.id").read_text().strip() == body["agent_id"]
+    # stable across calls
+    assert p.info(c)["agent_id"] == body["agent_id"]

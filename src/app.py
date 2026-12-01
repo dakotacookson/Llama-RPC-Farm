@@ -18,6 +18,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from runtime_paths import load_runtime_env
 load_runtime_env()
 
+# Server-side Qdrant calls re-enter the PUBLIC proxy endpoint with the
+# caller's auth, so app use and external clients share one path/activity.
+if "PYTEST_CURRENT_TEST" not in os.environ:
+    os.environ.setdefault("FARM_QDRANT_PROXY_URL",
+                          "http://127.0.0.1:" +
+                          str(os.environ.get("FARM_UI_PORT", "8199")))
+
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -74,6 +81,8 @@ from routes.addons_graph import router as addons_graph_router
 from routes.skills_host import router as skills_host_router
 from routes.terminal import router as terminal_router
 from routes.assistant import router as assistant_router
+from routes.endpoints import router as endpoints_router
+from routes.addons_terminal import router as addons_terminal_router
 
 for _router in (flow_router, hf_router, hardware_router, files_router,
                 readiness_router, swap_router, ui_state_router,
@@ -85,7 +94,8 @@ for _router in (flow_router, hf_router, hardware_router, files_router,
                 rpc_security_router, addons_mcp_router,
                 addons_status_router, addons_skills_router,
                 addons_qdrant_router, addons_graph_router, skills_host_router,
-                terminal_router, assistant_router):
+                terminal_router, assistant_router, endpoints_router,
+                addons_terminal_router):
     app.include_router(_router)
 
 
@@ -546,6 +556,14 @@ class IpGateMiddleware:
         self.app = asgi_app
 
     async def __call__(self, scope, receive, send):
+        auth_hdrs = {}
+        for k, v in (scope.get("headers") or []):
+            name = (k.decode("latin-1") if isinstance(k, bytes) else k).lower()
+            if name in ("authorization", "x-api-key", "x-farm-session",
+                        "cookie"):
+                auth_hdrs[name] = (v.decode("latin-1")
+                                   if isinstance(v, bytes) else v)
+        access.set_request_auth(auth_hdrs)
         authed = access.restrict_if_foreign(scope)
         try:
             # Strict auth: every /api and /ws path needs a real credential
@@ -567,6 +585,7 @@ class IpGateMiddleware:
             access.set_view_allow(None)
             access.set_mcp_allow(None)
             access.set_restricted(False)
+            access.reset_request_auth()
 
 app.add_middleware(IpGateMiddleware)
 

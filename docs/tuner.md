@@ -1,5 +1,8 @@
 # Model auto-tune (src/tuner.py)
 
+For the exact stage-by-stage implementation see
+[tuner-internals.md](tuner-internals.md).
+
 ## The flow
 
 ```

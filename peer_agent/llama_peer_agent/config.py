@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 import hashlib
 import os
+import uuid
 import sys
 from pathlib import Path
 
@@ -181,3 +182,31 @@ def ensure_dirs(config: "AgentConfig") -> None:
             path.mkdir(parents=True, exist_ok=True)
         except OSError:
             pass
+
+
+def agent_id(config: "AgentConfig") -> str:
+    """Stable per-install identity that survives IP/MAC changes.
+
+    Persisted under the agent state dir; generated once. This is the
+    identity discovery/healing matches on when a NIC MAC changes.
+    """
+    base = (Path(config.state_dir).expanduser() if config.state_dir
+            else Path.home() / ".cache" / "llama-wrapper")
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        pass
+    p = base / "agent.id"
+    try:
+        val = p.read_text(encoding="utf-8").strip()
+        if len(val) >= 16:
+            return val
+    except OSError:
+        pass
+    val = uuid.uuid4().hex
+    try:
+        p.write_text(val + "\n", encoding="utf-8")
+        os.chmod(p, 0o600)
+    except OSError:
+        pass
+    return val

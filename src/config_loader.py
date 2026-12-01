@@ -198,6 +198,7 @@ MACHINE_DEFAULTS = {
     "password": "",
     "port": 22,
     "mac": "",
+    "agent_id": "",
     "role": "peer",        # "master" | "peer"
     "os": "linux",          # "linux" | "windows" - drives store:// path resolution
     "gpu_vendor": "nvidia", # "nvidia" | "amd" | "cpu" - drives device naming (CUDA0/ROCm0) + smi tool

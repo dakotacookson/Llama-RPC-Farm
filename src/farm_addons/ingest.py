@@ -7,10 +7,13 @@ metadata (dimension/distance/model) is persisted so a later ingest with a
 different embedding model is rejected by the dim guard instead of silently
 corrupting the collection.
 """
+import asyncio
 import datetime
 import hashlib
+import logging
 import os
 import re
+import time
 import uuid
 from urllib.parse import urlparse
 
@@ -19,6 +22,7 @@ import httpx
 from . import config, qdrant
 
 DEFAULT_UPSTREAM = os.environ.get("FARM_RAG_UPSTREAM", "http://127.0.0.1:8080")
+_log = logging.getLogger("llama_farm.assistant")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _EMBED_HINTS = ("embed", "bge", "e5", "gte", "nomic", "minilm", "mxbai",
                 "jina", "voyage", "text-embedding", "embedding")
@@ -57,18 +61,57 @@ async def embedding_models() -> list:
     return out
 
 
-async def embed_texts(model: str, texts: list, batch: int = 32) -> list:
-    vectors = []
-    async with httpx.AsyncClient(timeout=120) as client:
-        for i in range(0, len(texts), batch):
-            chunk = texts[i:i + batch]
+async def _embed_batch(client, model: str, chunk: list,
+                       attempts: int = 8) -> list:
+    """Embed one batch, tolerating a cold-starting llama-swap model.
+
+    An unloaded embedding model is started by llama-swap on first request.
+    That first request can 500/exit while the upstream warms, and NAS-backed
+    weights can take minutes. Retry transient failures instead of failing
+    document ingest.
+    """
+    last = None
+    for attempt in range(attempts):
+        try:
             r = await client.post(_upstream() + "/v1/embeddings",
                                   json={"model": model, "input": chunk})
+            if r.status_code >= 500:
+                last = RuntimeError(
+                    f"embedding upstream {r.status_code}: "
+                    f"{r.text[:300]}")
+                if attempt + 1 < attempts:
+                    await asyncio.sleep(min(3 * (attempt + 1), 20))
+                    continue
+                raise last
             r.raise_for_status()
             data = r.json() or {}
             rows = sorted(data.get("data") or [],
                           key=lambda d: d.get("index", 0))
-            vectors.extend([row.get("embedding") or [] for row in rows])
+            return [row.get("embedding") or [] for row in rows]
+        except (httpx.TimeoutException, httpx.TransportError,
+                httpx.HTTPStatusError) as e:
+            last = e
+            if isinstance(e, httpx.HTTPStatusError) and \
+                    e.response.status_code < 500:
+                raise
+            if attempt + 1 < attempts:
+                await asyncio.sleep(min(3 * (attempt + 1), 20))
+                continue
+            raise
+    raise last or RuntimeError("embedding failed")
+
+
+async def embed_texts(model: str, texts: list, batch: int = 32) -> list:
+    vectors = []
+    # Cold model loads can legitimately take a long time (NAS weights,
+    # CPU-only peers). Keep the request alive instead of cutting at 2 min.
+    timeout = httpx.Timeout(
+        connect=15.0, read=float(os.environ.get(
+            "FARM_RAG_EMBED_TIMEOUT", "7200")), write=120.0, pool=60.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for i in range(0, len(texts), batch):
+            chunk = texts[i:i + batch]
+            vectors.extend(await _embed_batch(client, model, chunk))
     return vectors
 
 
@@ -253,13 +296,22 @@ async def ingest(collection: str, model: str, sources: list,
     if not entries:
         raise ValueError("no text extracted from the provided sources")
 
-    vectors = await embed_texts(model, [_embed_text(e["chunk"]) for e in entries])
-    if not vectors or not vectors[0]:
+    max_chunks = int(os.environ.get("FARM_RAG_MAX_CHUNKS", "2000"))
+    _log.info("ingest_start collection=%s model=%s docs=%d chunks=%d",
+              name, model, len(documents), len(entries))
+    if len(entries) > max_chunks:
+        raise ValueError(
+            f"document produces {len(entries)} chunks, above the "
+            f"{max_chunks}-chunk ingest limit; split the file or raise "
+            "FARM_RAG_MAX_CHUNKS")
+
+    # Probe the model once for the vector dimension, then embed + upsert in
+    # batches so a large document has visible progress and doesn't need all
+    # vectors in memory before the first Qdrant write.
+    probe = await embed_texts(model, [_embed_text(entries[0]["chunk"])])
+    if not probe or not probe[0]:
         raise ValueError("embedding endpoint returned no vectors")
-    dim = len(vectors[0])
-    for vec in vectors:
-        if len(vec) != dim:
-            raise ValueError("embedding endpoint returned inconsistent dims")
+    dim = len(probe[0])
 
     status, existing_dim = _existing_dim(name)
     meta = config.rag_collection_meta().get(name) or {}
@@ -282,7 +334,8 @@ async def ingest(collection: str, model: str, sources: list,
     # Idempotent re-ingest: drop this document's previous chunks so a shorter
     # revision cannot leave orphan tail chunks behind.
     for d in documents:
-        qdrant.request(
+        await asyncio.to_thread(
+            qdrant.request,
             "POST", f"/collections/{name}/points/delete?wait=true",
             {"filter": {"should": [
                 {"key": "doc_id", "match": {"value": d["doc_id"]}},
@@ -291,41 +344,59 @@ async def ingest(collection: str, model: str, sources: list,
 
     ts = datetime.datetime.now(datetime.timezone.utc).isoformat(
         timespec="seconds")
-    points = []
-    for e, vec in zip(entries, vectors):
-        c = e["chunk"]
-        pid = str(uuid.uuid5(uuid.NAMESPACE_URL,
-                             f"{name}:{e['doc_id']}:{c['index']}"))
-        points.append({
-            "id": pid,
-            "vector": vec,
-            "payload": {
-                "text": c["text"],
-                "context": c.get("context") or c["text"],
-                "source": e["source"],
-                "doc_id": e["doc_id"],
-                "content_hash": e["content_hash"],
-                "title": e["title"],
-                "chunk_index": c["index"],
-                "chunk_count": e["chunk_count"],
-                "start": c["start"],
-                "end": c["end"],
-                "headings": c.get("headings") or [],
-                "collection": name,
-                "model": model,
-                "ingested_at": ts,
-            },
-        })
-
     upserted = 0
-    for i in range(0, len(points), max(1, int(upsert_batch))):
-        batch = points[i:i + max(1, int(upsert_batch))]
-        st, body = qdrant.request(
-            "PUT", f"/collections/{name}/points?wait=true", {"points": batch})
+    step = max(1, min(int(upsert_batch or 64), 256))
+    for i in range(0, len(entries), step):
+        batch_entries = entries[i:i + step]
+        _t_batch = time.monotonic()
+        vectors = await embed_texts(
+            model, [_embed_text(e["chunk"]) for e in batch_entries])
+        if len(vectors) != len(batch_entries) or not vectors:
+            raise ValueError("embedding endpoint returned an unexpected "
+                             f"number of vectors ({len(vectors)} for "
+                             f"{len(batch_entries)} chunks)")
+        points = []
+        for e, vec in zip(batch_entries, vectors):
+            if not vec:
+                raise ValueError("embedding endpoint returned an empty vector")
+            if len(vec) != dim:
+                raise ValueError("embedding endpoint returned inconsistent dims")
+            c = e["chunk"]
+            pid = str(uuid.uuid5(uuid.NAMESPACE_URL,
+                                 f"{name}:{e['doc_id']}:{c['index']}"))
+            points.append({
+                "id": pid,
+                "vector": vec,
+                "payload": {
+                    "text": c["text"],
+                    "context": c.get("context") or c["text"],
+                    "source": e["source"],
+                    "doc_id": e["doc_id"],
+                    "content_hash": e["content_hash"],
+                    "title": e["title"],
+                    "chunk_index": c["index"],
+                    "chunk_count": e["chunk_count"],
+                    "start": c["start"],
+                    "end": c["end"],
+                    "headings": c.get("headings") or [],
+                    "collection": name,
+                    "model": model,
+                    "ingested_at": ts,
+                },
+            })
+        st, body = await asyncio.to_thread(
+            qdrant.request,
+            "PUT", f"/collections/{name}/points?wait=true",
+            {"points": points})
         if st not in (200, 201):
             raise ValueError(f"qdrant upsert failed: {body}")
-        upserted += len(batch)
+        upserted += len(points)
+        _log.info("ingest_batch collection=%s %d/%d ms=%d",
+                  name, upserted, len(entries),
+                  int((time.monotonic() - _t_batch) * 1000))
 
+    _log.info("ingest_done collection=%s model=%s chunks=%d upserted=%d",
+              name, model, len(entries), upserted)
     info = {
         "dim": dim,
         "distance": distance,

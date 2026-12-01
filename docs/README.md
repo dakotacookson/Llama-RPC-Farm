@@ -10,7 +10,7 @@ Frontend is vanilla JS; all state lives in `config/*.yaml`.
 | Doc | What it covers |
 |-----|----------------|
 | [quickstart.md](quickstart.md) | One-command solo demo, Docker, starter recipes, endpoints |
-| [assistant.md](assistant.md) | Assistant tab: per-user chat combining chat/vision/audio/memory/decision + skills/MCP context |
+| [assistant.md](assistant.md) | Chat assistant tab (under User): per-user chat with vision/audio dictation/memory + selected Skills/MCP tools + optional terminal sandbox |
 | [setup.md](setup.md) | Full setup & installation guide: prerequisites, vault, machines, stores, llama.cpp build, llama-swap, gateway, client config, troubleshooting |
 | [raspberry-pi.md](raspberry-pi.md) | Raspberry Pi / Linux arm64: Bookworm vs Trixie install routes, agent, CPU-only RPC peers |
 | [jetson.md](jetson.md) | NVIDIA Jetson/Tegra: GPU support by JetPack generation, CPU-only RPC on JetPack 4 (Nano/TX) |
@@ -21,7 +21,7 @@ Frontend is vanilla JS; all state lives in `config/*.yaml`.
 | [testing.md](testing.md) | In-app test bench and the development/e2e test suite |
 | [faq.md](faq.md) | RPC speed, matching GPUs, Windows/macOS, security, common questions |
 | [architecture.md](architecture.md) | Module map, request flow, data flow, what owns what |
-| [api.md](api.md) | Every HTTP + WebSocket endpoint (105 routes), grouped by tab |
+| [api.md](api.md) | HTTP + WebSocket endpoints, grouped by tab |
 | [cli.md](cli.md) | `farmctl`: headless CLI over the same API — status, models, start/stop, launch/unload one model, doctor, snapshot |
 | [terminal.md](terminal.md) | Agents tab: embedded OpenCode/Hermes terminal (xterm.js + local PTY), security, roots, sessions |
 | [configuration.md](configuration.md) | All `config/` files: what each stores, who writes it, safe-to-edit rules |
@@ -31,7 +31,9 @@ Frontend is vanilla JS; all state lives in `config/*.yaml`.
 | [rpc-model.md](rpc-model.md) | RPC numbering, `compute_rpc_map`, device tokens, ports, generated scripts |
 | [visualizer.md](visualizer.md) | Flow visualizer + Live Logs: data sources, sched parsing, attribution policy, priming |
 | [tuner.md](tuner.md) | Auto-tune: math estimate, staged live search, safe defaults |
+| [tuner-internals.md](tuner-internals.md) | Exact tuner phases, stages, constants, ranking, outputs |
 | [memory-addons.md](memory-addons.md) | Memory tab: Qdrant RAG + Obsidian graph providers, memory-pool key grants, Points/Brain visualizer, activity, client configs |
+| [terminals-addons.md](terminals-addons.md) | Terminals addon: Docker-managed Open Terminal, per-user workspaces, install/uninstall, Assistant terminal tool, security/egress |
 | [mcp-addons.md](mcp-addons.md) | MCP host: one keyed `/mcp` endpoint, registry install, runtime detection, Docker dependencies, per-key server grants, client configs |
 | [skills-addons.md](skills-addons.md) | Skills host: central catalog, install/export zip, per-key scopes, derived-token URLs, OpenCode sync |
 | [models-and-variants.md](models-and-variants.md) | Model configs, flags, device_order, variants, serve groups |

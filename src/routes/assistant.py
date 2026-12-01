@@ -9,12 +9,18 @@ import base64
 import hashlib
 import io
 import json
+import logging
 import os
 import re
+import secrets
 import time
 
 import httpx
 import pydantic
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from logging.handlers import RotatingFileHandler
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
@@ -27,7 +33,7 @@ import runtime_paths
 import swap_manager
 from web_shared import (_access_filter_models, _gateway_headers,
                         _gateway_url, _raw_is_private)
-from farm_addons import qdrant, ingest, config as addon_config, skills
+from farm_addons import qdrant, ingest, config as addon_config, skills, terminal
 from farm_addons.manager import manager as mcp_manager
 from routes import skills_host
 
@@ -39,9 +45,38 @@ def _require_enabled():
 
 router = APIRouter(dependencies=[Depends(_require_enabled)])
 
+_ASSISTANT_LOG = os.path.join(runtime_paths.data_dir(), "config",
+                              "assistant", "assistant.log")
+_ALOG = logging.getLogger("llama_farm.assistant")
+if not _ALOG.handlers:
+    try:
+        os.makedirs(os.path.dirname(_ASSISTANT_LOG), exist_ok=True)
+        _h = RotatingFileHandler(_ASSISTANT_LOG, maxBytes=2 * 1024 * 1024,
+                                 backupCount=2, encoding="utf-8")
+        _h.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)s %(message)s"))
+        _ALOG.addHandler(_h)
+        _ALOG.setLevel(logging.INFO)
+        _ALOG.propagate = False
+        try:
+            os.chmod(_ASSISTANT_LOG, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
+def _alog(msg, *args, level=logging.INFO):
+    try:
+        _ALOG.log(level, msg, *args)
+    except Exception:
+        pass
+
+
 _MAX_DOC_BYTES = 8 * 1024 * 1024
 _MAX_DOC_CHARS = 2_000_000
 _MAX_HISTORY = 400
+_MAX_CHATS = 100
 
 
 # ---------------- identity / history ----------------
@@ -88,59 +123,208 @@ def _history_path(owner: str) -> str:
 
 _SETTINGS_KEYS = {
     "chat_model", "vision_model", "audio_model", "embedding_model",
-    "decision_model", "collection", "system_prompt", "temperature",
-    "max_tokens", "use_skills", "use_mcp", "decision_mode",
+    "collection", "system_prompt", "temperature",
+    "max_tokens", "skills", "mcp_servers", "terminal",
 }
 
 
-def _read_store(owner: str) -> dict:
+_ASSISTANT_KDF_SALT = b"llama-rpc-farm/assistant/store/v1"
+
+
+def _store_key(request: Request) -> str:
+    """The caller's access identity for at-rest encryption.
+
+    Bearer key first, then the web-login cookie's mapped key. The key is used
+    only to derive an AES-GCM key for this request and is never persisted.
+    """
     try:
-        with open(_history_path(owner), "r", encoding="utf-8") as f:
-            data = json.load(f)
-        if isinstance(data, dict):
-            return data
-        if isinstance(data, list):
-            return {"messages": data}
+        return (access.request_key(request)
+                or access.request_token_from_scope(request.scope) or "").strip()
     except Exception:
-        pass
-    return {}
+        return ""
 
 
-def _write_store(owner: str, data: dict) -> None:
-    path = _history_path(owner)
-    d = dict(data or {})
-    d["updated"] = time.time()
+def _fallback_secret() -> bytes:
+    """Install-local secret for keyless console history (not for users)."""
+    path = os.path.join(os.path.dirname(_history_path("console")), ".secret")
     try:
-        with open(path, "w", encoding="utf-8") as f:
-            json.dump(d, f)
-        os.chmod(path, 0o600)
-    except Exception:
+        with open(path, "rb") as f:
+            raw = f.read()
+        if len(raw) >= 32:
+            return raw[:32]
+    except OSError:
         pass
+    raw = secrets.token_bytes(32)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+    except OSError:
+        pass
+    return raw
 
 
-def _load_history(owner: str) -> list:
-    msgs = _read_store(owner).get("messages")
-    return msgs if isinstance(msgs, list) else []
+def _encryption_key(owner: str, key: str = "") -> bytes:
+    ikm = (key or "").encode("utf-8") or _fallback_secret()
+    return HKDF(algorithm=hashes.SHA256(), length=32,
+                salt=_ASSISTANT_KDF_SALT,
+                info=("assistant:" + owner).encode("utf-8")).derive(ikm)
 
 
-def _save_history(owner: str, messages: list) -> None:
+def _clean_messages(messages) -> list:
     clean = []
     for m in (messages or [])[:_MAX_HISTORY]:
         if not isinstance(m, dict):
             continue
-        clean.append({"role": str(m.get("role") or "user"),
-                      "content": str(m.get("content") or "")[:200_000]})
-    data = _read_store(owner)
-    data["messages"] = clean
-    _write_store(owner, data)
+        item = {"role": str(m.get("role") or "user"),
+                "content": str(m.get("content") or "")[:200_000]}
+        if item["role"] == "assistant":
+            reasoning = m.get("reasoning")
+            if reasoning:
+                item["reasoning"] = str(reasoning)[:200_000]
+        clean.append(item)
+    return clean
 
 
-def _load_settings(owner: str) -> dict:
-    s = _read_store(owner).get("settings")
+def _derive_title(messages, fallback: str = "New chat") -> str:
+    for m in (messages or []):
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        text = re.sub(r"\s+", " ", str(m.get("content") or "")).strip()
+        if text:
+            return text[:60]
+    return fallback
+
+
+def _normalize_store(data: dict) -> dict:
+    """Upgrade legacy single-history stores to encrypted chat conversations."""
+    if not isinstance(data, dict):
+        return {}
+    convs = data.get("conversations")
+    if not isinstance(convs, list):
+        convs = []
+        legacy = data.pop("messages", None)
+        if isinstance(legacy, list) and legacy:
+            cid = secrets.token_hex(8)
+            now = time.time()
+            convs.append({"id": cid,
+                          "title": _derive_title(legacy),
+                          "messages": _clean_messages(legacy),
+                          "pinned_docs": [],
+                          "created": now, "updated": now})
+            data["active_chat"] = cid
+        data["conversations"] = convs
+    clean = []
+    for c in convs:
+        if not isinstance(c, dict):
+            continue
+        cid = re.sub(r"[^A-Za-z0-9_-]+", "", str(c.get("id") or ""))[:32]
+        if not cid:
+            cid = secrets.token_hex(8)
+        msgs = _clean_messages(c.get("messages"))
+        clean.append({"id": cid,
+                      "title": str(c.get("title") or _derive_title(msgs))[:120],
+                      "messages": msgs,
+                      "pinned_docs": [str(x)[:64] for x in
+                                      (c.get("pinned_docs") or [])[:16]],
+                      "created": float(c.get("created") or time.time()),
+                      "updated": float(c.get("updated") or time.time())})
+    clean.sort(key=lambda c: c["updated"], reverse=True)
+    data["conversations"] = clean[:_MAX_CHATS]
+    ids = [c["id"] for c in data["conversations"]]
+    active = str(data.get("active_chat") or "")
+    data["active_chat"] = active if active in ids else (ids[0] if ids else None)
+    return data
+
+
+def _read_store(owner: str, key: str = "") -> dict:
+    """Read and decrypt one user's store; migrate legacy plaintext on read."""
+    try:
+        with open(_history_path(owner), "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return {}
+    if isinstance(data, list):
+        data = {"messages": data}
+    if not isinstance(data, dict):
+        return {}
+    if data.get("v") == 1 and data.get("ct") and data.get("nonce"):
+        try:
+            nonce = base64.b64decode(data["nonce"])
+            ct = base64.b64decode(data["ct"])
+            plain = AESGCM(_encryption_key(owner, key)).decrypt(nonce, ct, None)
+            decoded = json.loads(plain.decode("utf-8"))
+            return _normalize_store(decoded if isinstance(decoded, dict) else {})
+        except Exception:
+            return {}
+    # Legacy plaintext: normalize + encrypt in place after a successful read.
+    data = _normalize_store(data)
+    try:
+        _write_store(owner, data, key)
+    except Exception:
+        pass
+    return data
+
+
+def _write_store(owner: str, data: dict, key: str = "") -> None:
+    path = _history_path(owner)
+    d = dict(data or {})
+    d["updated"] = time.time()
+    try:
+        plain = json.dumps(d, separators=(",", ":")).encode("utf-8")
+        nonce = secrets.token_bytes(12)
+        ct = AESGCM(_encryption_key(owner, key)).encrypt(nonce, plain, None)
+        envelope = {"v": 1,
+                    "nonce": base64.b64encode(nonce).decode("ascii"),
+                    "ct": base64.b64encode(ct).decode("ascii")}
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(envelope, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _load_history(owner: str, key: str = "") -> list:
+    data = _read_store(owner, key)
+    convs = data.get("conversations") or []
+    active = data.get("active_chat")
+    chat = next((c for c in convs if c.get("id") == active),
+                convs[0] if convs else None)
+    return _clean_messages((chat or {}).get("messages"))
+
+
+def _save_history(owner: str, messages: list, key: str = "") -> None:
+    data = _read_store(owner, key)
+    convs = data.get("conversations") or []
+    active = data.get("active_chat")
+    chat = next((c for c in convs if c.get("id") == active),
+                convs[0] if convs else None)
+    clean = _clean_messages(messages)
+    if chat is None:
+        cid = secrets.token_hex(8)
+        now = time.time()
+        chat = {"id": cid, "title": _derive_title(clean),
+                "messages": clean, "pinned_docs": [],
+                "created": now, "updated": now}
+        convs.insert(0, chat)
+        data["active_chat"] = cid
+    else:
+        chat["messages"] = clean
+        if not chat.get("title") or chat.get("title") == "New chat":
+            chat["title"] = _derive_title(clean)
+        chat["updated"] = time.time()
+    data["conversations"] = convs
+    _write_store(owner, data, key)
+
+
+def _load_settings(owner: str, key: str = "") -> dict:
+    s = _read_store(owner, key).get("settings")
     return s if isinstance(s, dict) else {}
 
 
-def _save_settings(owner: str, settings: dict) -> None:
+def _save_settings(owner: str, settings: dict, key: str = "") -> None:
     clean = {}
     for k in _SETTINGS_KEYS:
         if k not in (settings or {}):
@@ -153,18 +337,171 @@ def _save_settings(owner: str, settings: dict) -> None:
                 clean[k] = float(v) if k == "temperature" else int(v)
             except Exception:
                 pass
-        elif k in ("use_skills", "use_mcp", "decision_mode"):
+        elif k in ("skills", "mcp_servers"):
+            vals = v if isinstance(v, list) else []
+            clean[k] = [str(x)[:160] for x in vals[:200]]
+        elif k == "terminal":
             clean[k] = bool(v)
         elif v is not None:
             clean[k] = str(v)[:200]
-    data = _read_store(owner)
+    data = _read_store(owner, key)
     data["settings"] = clean
-    _write_store(owner, data)
+    _write_store(owner, data, key)
+
+
+def _find_chat(data: dict, chat_id: str):
+    for c in (data.get("conversations") or []):
+        if c.get("id") == chat_id:
+            return c
+    return None
+
+
+def _chat_view(c: dict, active: str = "") -> dict:
+    return {"id": c["id"], "title": c.get("title") or "New chat",
+            "messages": c.get("messages") or [],
+            "pinned_docs": c.get("pinned_docs") or [],
+            "created": c.get("created"), "updated": c.get("updated"),
+            "active": c["id"] == active}
+
+
+def _list_chats(owner: str, key: str = "") -> dict:
+    data = _read_store(owner, key)
+    active = data.get("active_chat") or ""
+    chats = []
+    for c in data.get("conversations") or []:
+        chats.append({"id": c["id"], "title": c.get("title") or "New chat",
+                      "message_count": len(c.get("messages") or []),
+                      "updated": c.get("updated"),
+                      "active": c["id"] == active})
+    return {"active": active, "chats": chats}
+
+
+def _create_chat(owner: str, title: str = "", key: str = "") -> dict:
+    data = _read_store(owner, key)
+    now = time.time()
+    cid = secrets.token_hex(8)
+    chat = {"id": cid, "title": (title or "").strip()[:120] or "New chat",
+            "messages": [], "pinned_docs": [],
+            "created": now, "updated": now}
+    data.setdefault("conversations", [])[:0] = [chat]
+    data["active_chat"] = cid
+    _write_store(owner, data, key)
+    return _chat_view(chat, cid)
+
+
+def _get_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        return None
+    data["active_chat"] = chat_id
+    _write_store(owner, data, key)
+    return _chat_view(chat, chat_id)
+
+
+def _save_chat(owner: str, chat_id: str, messages: list,
+               title: str | None = None, pinned_docs: list | None = None,
+               key: str = "") -> dict | None:
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        return None
+    chat["messages"] = _clean_messages(messages)
+    if title is not None:
+        chat["title"] = str(title or "").strip()[:120] or "New chat"
+    elif not chat.get("title") or chat.get("title") == "New chat":
+        chat["title"] = _derive_title(chat["messages"])
+    if pinned_docs is not None:
+        chat["pinned_docs"] = [str(x)[:64] for x in (pinned_docs or [])[:16]]
+    chat["updated"] = time.time()
+    data["active_chat"] = chat_id
+    _write_store(owner, data, key)
+    return _chat_view(chat, chat_id)
+
+
+def _clear_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        return None
+    chat["messages"] = []
+    chat["pinned_docs"] = []
+    chat["title"] = "New chat"
+    chat["updated"] = time.time()
+    data["active_chat"] = chat_id
+    _write_store(owner, data, key)
+    return _chat_view(chat, chat_id)
+
+
+def _delete_chat(owner: str, chat_id: str, key: str = "") -> bool:
+    data = _read_store(owner, key)
+    convs = data.get("conversations") or []
+    kept = [c for c in convs if c.get("id") != chat_id]
+    if len(kept) == len(convs):
+        return False
+    data["conversations"] = kept
+    if data.get("active_chat") == chat_id:
+        data["active_chat"] = kept[0]["id"] if kept else None
+    _write_store(owner, data, key)
+    return True
+
+
+@router.get("/api/assistant/chats")
+async def list_chats(request: Request):
+    return _list_chats(_owner(request), _store_key(request))
+
+
+class ChatCreateIn(pydantic.BaseModel):
+    title: str = ""
+
+
+@router.post("/api/assistant/chats")
+async def create_chat(k: ChatCreateIn, request: Request):
+    return _create_chat(_owner(request), k.title, _store_key(request))
+
+
+@router.get("/api/assistant/chats/{chat_id}")
+async def get_chat(chat_id: str, request: Request):
+    chat = _get_chat(_owner(request), chat_id, _store_key(request))
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    return chat
+
+
+class ChatSaveIn(pydantic.BaseModel):
+    messages: list = []
+    title: str | None = None
+    pinned_docs: list[str] | None = None
+
+
+@router.post("/api/assistant/chats/{chat_id}")
+async def save_chat(chat_id: str, k: ChatSaveIn, request: Request):
+    chat = _save_chat(_owner(request), chat_id, k.messages, k.title,
+                      k.pinned_docs, _store_key(request))
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    return chat
+
+
+@router.post("/api/assistant/chats/{chat_id}/clear")
+async def clear_chat(chat_id: str, request: Request):
+    chat = _clear_chat(_owner(request), chat_id, _store_key(request))
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    return chat
+
+
+@router.delete("/api/assistant/chats/{chat_id}")
+async def delete_chat(chat_id: str, request: Request):
+    ok = _delete_chat(_owner(request), chat_id, _store_key(request))
+    if not ok:
+        raise HTTPException(404, "chat not found")
+    return {"ok": True, "chats": _list_chats(_owner(request), _store_key(request))}
 
 
 @router.get("/api/assistant/history")
 async def get_history(request: Request):
-    return {"messages": _load_history(_owner(request))}
+    return {"messages": _load_history(_owner(request), _store_key(request))}
 
 
 class HistoryIn(pydantic.BaseModel):
@@ -173,13 +510,13 @@ class HistoryIn(pydantic.BaseModel):
 
 @router.post("/api/assistant/history")
 async def put_history(k: HistoryIn, request: Request):
-    _save_history(_owner(request), k.messages)
+    _save_history(_owner(request), k.messages, _store_key(request))
     return {"ok": True}
 
 
 @router.delete("/api/assistant/history")
 async def clear_history(request: Request):
-    _save_history(_owner(request), [])
+    _save_history(_owner(request), [], _store_key(request))
     return {"ok": True}
 
 
@@ -189,12 +526,12 @@ class SettingsIn(pydantic.BaseModel):
 
 @router.get("/api/assistant/settings")
 async def get_assistant_settings(request: Request):
-    return {"settings": _load_settings(_owner(request))}
+    return {"settings": _load_settings(_owner(request), _store_key(request))}
 
 
 @router.post("/api/assistant/settings")
 async def put_assistant_settings(k: SettingsIn, request: Request):
-    _save_settings(_owner(request), k.settings or {})
+    _save_settings(_owner(request), k.settings or {}, _store_key(request))
     return {"ok": True}
 
 
@@ -265,7 +602,10 @@ def _context(request: Request) -> dict:
                 "namespace": c.namespace,
                 "status": c.status,
                 "tools": [{"name": getattr(t, "name", ""),
-                           "description": (getattr(t, "description", "") or "")[:200]}
+                           "description": (getattr(t, "description", "") or "")[:200],
+                           "inputSchema": (getattr(t, "inputSchema", None)
+                                           or {"type": "object",
+                                               "properties": {}})}
                           for t in (c.tools or [])],
             })
     except Exception:
@@ -283,6 +623,15 @@ def _context(request: Request) -> dict:
         granted = sorted(set(qallow) | {user_coll})
     else:
         granted = sorted(set(colls) | {user_coll})
+    terminal_installed = False
+    terminal_running = False
+    try:
+        tst = terminal.status()
+        tc = tst.get("container") or {}
+        terminal_installed = bool(tc.get("exists"))
+        terminal_running = bool(tc.get("running"))
+    except Exception:
+        pass
     return {"chat": chat, "vision": vision, "audio": audio,
             "embedding": emb, "decision": dec,
             "skills": sk, "mcp": mcp, "collections": colls,
@@ -290,7 +639,9 @@ def _context(request: Request) -> dict:
             "user_collection": user_coll,
             "memory_available": mem_available,
             "memory_reason": mem_reason,
-            "memory_meta": addon_config.rag_collection_meta()}
+            "memory_meta": addon_config.rag_collection_meta(),
+            "terminal_installed": terminal_installed,
+            "terminal_running": terminal_running}
 
 
 @router.get("/api/assistant/config")
@@ -298,20 +649,99 @@ async def assistant_config(request: Request):
     return await run_in_threadpool(_context, request)
 
 
-def _context_prompt(ctx: dict, use_skills: bool, use_mcp: bool) -> str:
+def _context_prompt(ctx: dict, use_skills: bool, use_mcp: bool,
+                    skills_sel=None, mcp_sel=None) -> str:
     lines = []
     if use_skills and ctx.get("skills"):
-        lines.append("Available skills (Agent Skills you may follow):")
-        for s in ctx["skills"]:
-            lines.append(f"- {s['name']}: {s['description']}")
+        sel = set(skills_sel) if skills_sel is not None else None
+        picked = [s for s in ctx["skills"]
+                  if sel is None or s.get("slug") in sel]
+        if picked:
+            lines.append("Available skills (Agent Skills you may follow):")
+            for s in picked:
+                lines.append(f"- {s['name']}: {s['description']}")
     if use_mcp and ctx.get("mcp"):
-        lines.append("Available MCP tools hosted by this farm "
-                     "(namespaced server__tool):")
-        for s in ctx["mcp"]:
-            for t in s["tools"][:60]:
-                desc = f" — {t['description']}" if t.get("description") else ""
-                lines.append(f"- {s['namespace']}__{t['name']}{desc}")
+        sel = set(mcp_sel) if mcp_sel is not None else None
+        picked = [s for s in ctx["mcp"]
+                  if sel is None or s.get("namespace") in sel]
+        if picked:
+            lines.append("Available MCP tools hosted by this farm "
+                         "(namespaced server__tool):")
+            for s in picked:
+                for t in s["tools"][:60]:
+                    desc = (f" — {t['description']}"
+                            if t.get("description") else "")
+                    lines.append(f"- {s['namespace']}__{t['name']}{desc}")
     return "\n".join(lines)
+
+
+DOC_CONTEXT_MARKER = "[farm-doc-context]"
+
+
+def _has_doc_context(messages) -> bool:
+    return bool(_doc_context_ids(messages))
+
+
+def _doc_context_ids(messages) -> set:
+    ids = set()
+    for m in (messages or []):
+        text = str(getattr(m, "content", "") or "")
+        if not text.startswith(DOC_CONTEXT_MARKER):
+            continue
+        first = text.split("\n", 1)[0]
+        tail = first[len(DOC_CONTEXT_MARKER):].strip()
+        ids.update(x.strip() for x in tail.split(",") if x.strip())
+    return ids
+
+
+class DocContextIn(pydantic.BaseModel):
+    collection: str
+    doc_ids: list[str] = []
+
+
+@router.post("/api/assistant/docs/context")
+async def assistant_doc_context(k: DocContextIn, request: Request):
+    """Reconstruct uploaded docs once for insertion into chat history."""
+    _require_collection(request, k.collection)
+    ids = list(dict.fromkeys(str(x)[:64] for x in (k.doc_ids or []) if x))[:8]
+    budget = 40000
+    parts = []
+    used = []
+    for did in ids:
+        try:
+            doc = await ingest.reconstruct(k.collection, did)
+        except Exception:
+            doc = None
+        if not doc or not doc.get("text"):
+            continue
+        text = str(doc["text"])
+        if budget <= 0:
+            break
+        snippet = text[:budget]
+        budget -= len(snippet)
+        title = doc.get("title") or doc.get("source") or did
+        note = "" if len(snippet) == len(text) else \
+            f"\n[truncated: {len(text) - len(snippet)} more chars]"
+        parts.append(f"=== {title} (doc_id {did}) ===\n{snippet}{note}")
+        used.append(did)
+    return {"text": "\n\n".join(parts), "doc_ids": used,
+            "marker": DOC_CONTEXT_MARKER}
+
+
+def _format_memory_hits(hits: list) -> str:
+    if not hits:
+        return "No relevant memory chunks found."
+    lines = []
+    for h in hits:
+        where = str(h.get("source") or "?")
+        if h.get("chunk_index") is not None:
+            where += f" chunk {int(h['chunk_index']) + 1}/{h.get('chunk_count') or '?'}"
+        body = str(h.get("context") or h.get("text") or "")[:2000]
+        line = f"- [{where}] {body}"
+        if h.get("doc_id"):
+            line += f"\n  (doc_id {h['doc_id']})"
+        lines.append(line)
+    return "\n".join(lines)[:12000]
 
 
 async def _recall(collection: str, model: str, query: str, k: int) -> list:
@@ -320,7 +750,8 @@ async def _recall(collection: str, model: str, query: str, k: int) -> list:
     vectors = await ingest.embed_texts(model, [query])
     if not vectors or not vectors[0]:
         return []
-    st, body = qdrant.request(
+    st, body = await run_in_threadpool(
+        qdrant.request,
         "POST", f"/collections/{collection}/points/search",
         {"vector": vectors[0], "limit": max(1, min(int(k or 4), 12)),
          "with_payload": True})
@@ -359,8 +790,10 @@ class ChatIn(pydantic.BaseModel):
     temperature: float | None = None
     max_tokens: int | None = None
     image: str = ""
-    use_skills: bool = True
-    use_mcp: bool = True
+    images: list[str] = []
+    skills: list[str] | None = None
+    mcp_servers: list[str] | None = None
+    terminal_enabled: bool = False
     collection: str = ""
     embedding_model: str = ""
     memory_k: int = 4
@@ -380,43 +813,556 @@ def _check_model(mid: str) -> None:
         raise HTTPException(404, f"model '{mid}' not found")
 
 
-@router.post("/api/assistant/chat")
-async def assistant_chat(c: ChatIn, request: Request):
+def _silent_wav_uri() -> str:
+    import wave
+    b = io.BytesIO()
+    with wave.open(b, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 1600)
+    return "data:audio/wav;base64," + base64.b64encode(b.getvalue()).decode()
+
+
+def _swap_running_models() -> set:
+    try:
+        st = swap_manager.status()
+        if not st.get("running"):
+            return set()
+        import urllib.request
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{st['port']}/running", timeout=5) as r:
+            data = json.loads(r.read() or b"{}")
+        return {str(m.get("model")) for m in (data.get("running") or [])
+                if m.get("model") and m.get("state") == "ready"}
+    except Exception:
+        return set()
+
+
+class WarmIn(pydantic.BaseModel):
+    models: list[str] = []
+
+
+@router.post("/api/assistant/warm")
+async def assistant_warm(w: WarmIn, request: Request):
+    """Wait for the selected Assistant models to be loaded before the UI
+    starts audio transcription, document ingest, memory recall, or chat."""
+    st = swap_manager.status()
+    if not st.get("running"):
+        raise HTTPException(503, "swap not running — Launch All first")
+    models = list(dict.fromkeys(str(m) for m in (w.models or []) if m))
+    for mid in models:
+        _check_model(mid)
+    ready = _swap_running_models()
+    todo = [m for m in models if m not in ready]
+    _alog("warm_start user=%s models=%s ready=%d todo=%d",
+          _login_name(request), ",".join(models), len(ready), len(todo))
+    if not todo:
+        _alog("warm_done models=%s already_ready=1", ",".join(models))
+        return {"ok": True, "models": models, "already_ready": models}
+    ctx = await run_in_threadpool(_context, request)
+    audio = set(ctx.get("audio") or [])
+    emb = set(ctx.get("embedding") or [])
+    dec = set(ctx.get("decision") or [])
+
+    async def warm_one(mid: str):
+        base = mid.split("--")[0]
+        if base in emb:
+            path = "/v1/embeddings"
+            payload = {"model": mid, "input": "warmup"}
+        elif base in audio:
+            path = "/v1/chat/completions"
+            payload = {"model": mid, "max_tokens": 1, "messages": [{
+                "role": "user", "content": [{
+                    "type": "input_audio",
+                    "input_audio": {"data": _silent_wav_uri(), "format": "wav"},
+                }],
+            }]}
+        elif base in dec:
+            path = "/v1/systemone"
+            payload = {"model": mid, "state": "warmup",
+                       "questions": {"route": {"type": "choice",
+                                               "instructions": "Pick one",
+                                               "criteria": {"yes": 1,
+                                                            "no": 2}}}}
+        else:
+            path = "/v1/chat/completions"
+            payload = {"model": mid, "max_tokens": 1,
+                       "messages": [{"role": "user", "content": "hi"}]}
+        timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
+                                pool=60.0)
+        last = ""
+        for attempt in range(3):
+            try:
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    r = await client.post(_gateway_url(path), json=payload,
+                                          headers=_gateway_headers(request))
+            except Exception as e:  # noqa: BLE001
+                last = f"{type(e).__name__}: {e}"
+                _alog("warm_retry model=%s attempt=%d error=%s",
+                      mid, attempt + 1, last[:300], level=logging.WARNING)
+                if attempt < 2:
+                    await asyncio.sleep(1.5 * (attempt + 1))
+                    continue
+                break
+            if r.status_code < 400 or mid in _swap_running_models():
+                _alog("warm_ready model=%s", mid)
+                return mid
+            last = f"HTTP {r.status_code} {r.text[:400]}"
+            if r.status_code in (500, 502, 503) and attempt < 2:
+                _alog("warm_retry model=%s attempt=%d error=%s",
+                      mid, attempt + 1, last[:300], level=logging.WARNING)
+                await asyncio.sleep(1.5 * (attempt + 1))
+                continue
+            break
+        _alog("warm_error model=%s error=%s", mid, last[:500],
+              level=logging.WARNING)
+        raise HTTPException(502, f"warm {mid} failed: {last}")
+
+    results = await asyncio.gather(*(warm_one(m) for m in todo),
+                                   return_exceptions=True)
+    errors = [str(x) for x in results if isinstance(x, Exception)]
+    if errors:
+        _alog("warm_done errors=%s", "; ".join(errors)[:800],
+              level=logging.WARNING)
+        raise HTTPException(502, "; ".join(errors))
+    _alog("warm_done models=%s warmed=%s", ",".join(models),
+          ",".join(todo))
+    return {"ok": True, "models": models, "warmed": todo}
+
+
+def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
+    """Build the assistant system prompt from THIS user's live capabilities.
+
+    Only selected skills/MCP servers and enabled tools are described; no
+    stale catalog text, no claims about addons that are not available.
+    """
+    user = _login_name(request)
+    parts = [
+        f"You are the Llama RPC Farm assistant for {user}.",
+        "Be concise, practical, and honest about what you can access. "
+        "Use a tool only when it is available and genuinely needed.",
+    ]
+    catalog = _context_prompt(ctx, True, True, c.skills, c.mcp_servers)
+    if catalog:
+        parts.append(catalog)
+    if c.collection and c.embedding_model:
+        parts.append(
+            f"Memory is available through the `search_memory` tool for "
+            f"collection '{c.collection}'. Call it only when the request "
+            "actually needs stored documents or prior context; do not assume "
+            "memory contains anything.")
+    if c.pinned_docs:
+        parts.append(
+            "Documents pinned to this conversation are provided below; treat "
+            "them as the user's current working context.")
+    if c.terminal_enabled and ctx.get("terminal_installed"):
+        parts.append(
+            "You have a run_terminal tool. It executes shell commands in the "
+            "user's sandboxed container (never on the farm host). Prefer "
+            "read-only inspection first, avoid destructive commands unless "
+            "the user explicitly asks, and summarize the relevant output "
+            "instead of dumping huge logs. When you create a file the user "
+            "should keep or download, save it under the artifacts/ directory "
+            "and tell them the relative path (it appears in the Artifacts tab).")
+    if ctx.get("vision"):
+        parts.append("An image can be attached to a message; inspect it when "
+                     "the user asks about it.")
+    if (c.system_prompt or "").strip():
+        parts.append("User instructions:\n" + c.system_prompt.strip())
+    return "\n\n".join(parts)
+
+
+_TERMINAL_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "run_terminal",
+        "description": (
+            "Run a shell command in the user's sandboxed terminal container. "
+            "Use this to inspect files, run scripts, install packages, or "
+            "gather information. Commands run in the sandbox, never on the "
+            "farm host. Save user-facing output files under artifacts/."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string",
+                            "description": "Shell command to execute"},
+                "cwd": {"type": "string",
+                        "description": "Optional working directory"},
+            },
+            "required": ["command"],
+        },
+    },
+}
+
+
+_MEMORY_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "search_memory",
+        "description": (
+            "Search the user's RAG memory collection for relevant stored "
+            "documents or prior context. Use only when the user asks about "
+            "stored material, history, files, or facts that may be in memory. "
+            "Do not call this for ordinary conversation."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string",
+                          "description": "What to search memory for"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 12,
+                          "description": "Maximum chunks to return (default 4)"},
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+
+def _ensure_terminal_sync():
+    try:
+        st = terminal.status()
+        if (st.get("container") or {}).get("running"):
+            return ""
+        res = terminal.install()
+        if not res.get("ok"):
+            return str(res.get("error") or res.get("detail") or "install failed")
+        return ""
+    except Exception as e:
+        return str(e)
+
+
+def _terminal_text(out: dict) -> str:
+    r = out.get("result") if isinstance(out, dict) else out
+    if isinstance(r, str):
+        return r[:12000]
+    if not isinstance(r, dict):
+        return str(r)[:12000]
+    lines = []
+    for item in (r.get("output") or []):
+        if isinstance(item, str):
+            lines.append(item)
+        elif isinstance(item, dict):
+            lines.append(str(item.get("data") or item.get("text") or ""))
+    body = "".join(lines)
+    code = r.get("exit_code")
+    status = r.get("status")
+    head = f"[exit {code}]" if code is not None else f"[{status}]"
+    tail = "\n[output truncated]" if r.get("truncated") else ""
+    return (head + "\n" + body + tail)[:12000]
+
+
+def _assistant_tool_specs(ctx, c):
+    tools, dispatch = [], {}
+    if c.terminal_enabled and ctx.get("terminal_installed"):
+        tools.append(_TERMINAL_TOOL)
+        dispatch["run_terminal"] = {"kind": "terminal"}
+    if c.collection and c.embedding_model:
+        tools.append(_MEMORY_TOOL)
+        dispatch["search_memory"] = {
+            "kind": "memory",
+            "collection": c.collection,
+            "model": c.embedding_model,
+        }
+    sel = set(c.mcp_servers) if c.mcp_servers is not None else None
+    for row in (ctx.get("mcp") or []):
+        ns = str(row.get("namespace") or "")
+        if not ns or (sel is not None and ns not in sel):
+            continue
+        conn = mcp_manager.get_by_namespace(ns)
+        if conn is None or getattr(conn, "status", "") != "connected":
+            continue
+        for t in (row.get("tools") or []):
+            tname = str(t.get("name") or "")
+            if not tname:
+                continue
+            fname = f"mcp__{ns}__{tname}"
+            schema = t.get("inputSchema")
+            if not isinstance(schema, dict):
+                schema = {"type": "object", "properties": {}}
+            tools.append({"type": "function", "function": {
+                "name": fname,
+                "description": (t.get("description")
+                                or f"{ns} tool {tname}")[:500],
+                "parameters": schema}})
+            dispatch[fname] = {"kind": "mcp", "server_id": conn.id,
+                               "tool": tname}
+    return tools, dispatch
+
+
+def _mcp_result_text(result) -> str:
+    if result is None:
+        return "[no result]"
+    content = getattr(result, "content", None)
+    if content is None and isinstance(result, dict):
+        content = result.get("content")
+    if content is None:
+        try:
+            return json.dumps(result, default=str)[:12000]
+        except Exception:
+            return str(result)[:12000]
+    parts = []
+    for item in content:
+        if isinstance(item, dict):
+            text = item.get("text")
+        else:
+            text = getattr(item, "text", None)
+        if text:
+            parts.append(str(text))
+        else:
+            try:
+                parts.append(json.dumps(item, default=str))
+            except Exception:
+                parts.append(str(item))
+    return "\n".join(parts)[:12000]
+
+
+async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
+                               dispatch, terminal_enabled):
+    user = _login_name(request)
+    session = "assistant-" + _owner(request)[:16]
+    base = _gateway_url("")
+    convo = list(msgs)
+
+    async def _run(q):
+        final = ""
+        content_streamed = False
+        terminal_err = ""
+        if terminal_enabled:
+            terminal_err = await run_in_threadpool(_ensure_terminal_sync)
+        timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
+                                pool=60.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            for _round in range(6):
+                payload = {"model": c.model, "messages": convo,
+                           "tools": tools, "tool_choice": "auto",
+                           "stream": True}
+                # Leave temperature/max_tokens to the model's own
+                # llama-server launch flags. Assistant never overrides them.
+                content_parts = []
+                calls: dict = {}
+                async def absorb(src):
+                    rc = src.get("reasoning_content")
+                    if rc:
+                        await q.put(("delta", {"reasoning_content": str(rc)}))
+                    cc = src.get("content")
+                    if isinstance(cc, list):
+                        cc = "".join(
+                            str(x.get("text") or "")
+                            if isinstance(x, dict) else str(x)
+                            for x in cc)
+                    if cc:
+                        content_parts.append(str(cc))
+                        nonlocal content_streamed
+                        content_streamed = True
+                        await q.put(("delta", {"content": str(cc)}))
+                    for tc in (src.get("tool_calls") or []):
+                        idx = tc.get("index", 0)
+                        slot = calls.setdefault(
+                            idx, {"id": "", "name": "", "arguments": ""})
+                        if tc.get("id"):
+                            slot["id"] = str(tc["id"])
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            slot["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            slot["arguments"] += str(fn["arguments"])
+
+                async with client.stream(
+                        "POST", base + "/v1/chat/completions",
+                        json=payload, headers=fwd) as r:
+                    if r.status_code != 200:
+                        body = (await r.aread()).decode("utf-8", "replace")
+                        try:
+                            detail = (json.loads(body).get("error") or {}).get(
+                                "message") or body[:500]
+                        except Exception:
+                            detail = body[:500] or str(r.status_code)
+                        final = f"Model call failed: {detail}"
+                        break
+                    ctype = (r.headers.get("content-type") or "").lower()
+                    if "text/event-stream" not in ctype:
+                        # Correct fallback only for a server that ignored
+                        # stream:true and returned one JSON completion.
+                        body = await r.aread()
+                        try:
+                            ev = json.loads(body)
+                            choice = (ev.get("choices") or [{}])[0]
+                            await absorb(choice.get("message") or {})
+                        except Exception as e:  # noqa: BLE001
+                            final = f"Bad non-stream response: {e}"
+                            break
+                    else:
+                        # OpenAI/llama.cpp SSE contract: final text is
+                        # accumulated from choices[0].delta; the terminal
+                        # finish chunk has an empty delta, then [DONE].
+                        async for line in r.aiter_lines():
+                            t = (line or "").strip()
+                            if not t.startswith("data:"):
+                                continue
+                            data = t[5:].strip()
+                            if data == "[DONE]":
+                                break
+                            try:
+                                ev = json.loads(data)
+                            except Exception:
+                                continue
+                            choices = ev.get("choices") or []
+                            if choices:
+                                await absorb(choices[0].get("delta") or {})
+                if not calls:
+                    final = "".join(content_parts)
+                    break
+                ordered = []
+                for idx in sorted(calls):
+                    slot = calls[idx]
+                    ordered.append({
+                        "id": slot.get("id") or f"call_{idx}",
+                        "type": "function",
+                        "function": {"name": slot.get("name") or "",
+                                     "arguments": slot.get("arguments") or "{}"},
+                    })
+                convo.append({"role": "assistant",
+                              "content": "".join(content_parts),
+                              "tool_calls": ordered})
+                for tc in ordered:
+                    fn = tc.get("function") or {}
+                    name = str(fn.get("name") or "")
+                    raw = fn.get("arguments") or "{}"
+                    try:
+                        args = json.loads(raw) if isinstance(raw, str) else raw
+                    except Exception:
+                        args = {}
+                    if not isinstance(args, dict):
+                        args = {}
+                    await q.put(("event", {"tool_call": {
+                        "name": name, "arguments": args}}))
+                    _alog("tool_call name=%s arg_keys=%s", name,
+                          ",".join(sorted(args.keys()))[:200])
+                    spec = dispatch.get(name) or {}
+                    if spec.get("kind") == "terminal":
+                        if terminal_err:
+                            text = f"[error] terminal unavailable: {terminal_err}"
+                        else:
+                            cmd = str(args.get("command") or "").strip()
+                            if not cmd:
+                                text = "[error] missing command"
+                            else:
+                                out = await run_in_threadpool(
+                                    terminal.exec_command, user, cmd,
+                                    str(args.get("cwd") or ""), session, 60)
+                                text = _terminal_text(out)
+                    elif spec.get("kind") == "memory":
+                        query = str(args.get("query") or "").strip()
+                        try:
+                            n = int(args.get("limit") or 4)
+                        except Exception:
+                            n = 4
+                        n = max(1, min(n, 12))
+                        if not query:
+                            text = "[error] missing memory query"
+                        else:
+                            try:
+                                mh = await _recall(spec["collection"],
+                                                   spec["model"], query, n)
+                                text = _format_memory_hits(mh)
+                                _alog("memory_tool collection=%s hits=%d",
+                                      spec["collection"], len(mh))
+                            except Exception as e:  # noqa: BLE001
+                                text = f"[error] memory search failed: {e}"
+                    elif spec.get("kind") == "mcp":
+                        try:
+                            out = await mcp_manager.call_tool(
+                                spec["server_id"], spec["tool"], args)
+                            text = _mcp_result_text(out)
+                        except Exception as e:  # noqa: BLE001
+                            text = f"[error] {e}"
+                    else:
+                        text = f"[error] unknown tool: {name}"
+                    _alog("tool_result name=%s chars=%d",
+                          name, len(text or ""))
+                    await q.put(("event", {"tool_result": {
+                        "name": name, "output": text[:6000]}}))
+                    convo.append({"role": "tool",
+                                  "tool_call_id": tc.get("id") or "call",
+                                  "content": text})
+            else:
+                final = "Stopped after 6 tool rounds."
+        await q.put(("done", (final, content_streamed)))
+
+    async def _stream():
+        yield ": connected\n\n"
+        q: asyncio.Queue = asyncio.Queue()
+        task = asyncio.create_task(_run(q))
+        final = ""
+        content_streamed = False
+        while True:
+            try:
+                kind, payload = await asyncio.wait_for(q.get(), timeout=10.0)
+            except asyncio.TimeoutError:
+                if task.done() and q.empty():
+                    break
+                yield ": keepalive\n\n"
+                continue
+            if kind == "delta":
+                yield "data: " + json.dumps(
+                    {"choices": [{"delta": payload}]}) + "\n\n"
+                continue
+            if kind == "event":
+                yield "data: " + json.dumps(payload) + "\n\n"
+                continue
+            if kind == "done":
+                if isinstance(payload, tuple):
+                    final, content_streamed = payload[0], bool(payload[1])
+                else:
+                    final = payload or ""
+                break
+        if task.done():
+            try:
+                task.result()
+            except Exception as e:  # noqa: BLE001
+                final = f"Tool loop failed: {e}"
+                content_streamed = False
+        if hits:
+            yield "data: " + json.dumps({"memory": hits}) + "\n\n"
+        if final and not content_streamed:
+            yield "data: " + json.dumps(
+                {"choices": [{"delta": {"content": final}}]}) + "\n\n"
+        yield "data: [DONE]\n\n"
+        _alog("chat_done model=%s mode=tools chars=%d", c.model, len(final or ""))
+
+    return StreamingResponse(_stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
+async def _assistant_chat_impl(c: ChatIn, request: Request):
     _check_model(c.model)
     st = swap_manager.status()
     if not st.get("running"):
         raise HTTPException(503, "swap not running — Launch All first")
 
+    _alog("chat_start user=%s model=%s capability=%s msgs=%d images=%d "
+          "skills=%d mcp=%d terminal=%s collection=%s",
+          _login_name(request), c.model, c.capability, len(c.messages),
+          len(c.images or []), len(c.skills or []), len(c.mcp_servers or []),
+          bool(c.terminal_enabled), c.collection)
+    _t_prepare = time.monotonic()
     ctx = await run_in_threadpool(_context, request)
-    system = (c.system_prompt or "").strip()
-    extra = _context_prompt(ctx, c.use_skills, c.use_mcp)
+    system = _dynamic_system_prompt(ctx, c, request)
+    extra = ""
 
     last_user = next((m.content for m in reversed(c.messages)
                       if m.role == "user"), "")
+    # Memory is agentic: no automatic embedding/recall. The model calls the
+    # search_memory tool only when it decides stored context is needed.
     hits = []
-    if c.collection and c.embedding_model and last_user:
-        try:
-            hits = await _recall(c.collection, c.embedding_model, last_user,
-                                 c.memory_k)
-        except Exception:
-            hits = []
-        if hits:
-            def _fmt(i, h):
-                where = h.get("source") or "?"
-                if h.get("chunk_index") is not None:
-                    where += f" chunk {int(h['chunk_index']) + 1}/{h.get('chunk_count') or '?'}"
-                body = (h.get("context") or h.get("text") or "")[:2000]
-                if h.get("context"):
-                    body += "\n(source document available as doc_id " + \
-                        str(h.get("doc_id") or "") + ")"
-                return f"- [{where}] {body}"
-            mem = "\n".join(_fmt(i, h) for i, h in enumerate(hits))
-            extra = (extra + "\n\n" if extra else "") + \
-                "Relevant memory from collection " + c.collection + ":\n" + mem
-    if c.pinned_docs and c.collection:
+    context_ids = _doc_context_ids(c.messages)
+    missing_docs = [d for d in c.pinned_docs if str(d) not in context_ids]
+    if c.pinned_docs and c.collection and missing_docs:
         budget = 40000
         parts = []
-        for did in list(dict.fromkeys(c.pinned_docs))[:4]:
+        for did in list(dict.fromkeys(missing_docs))[:4]:
             try:
                 doc = await ingest.reconstruct(c.collection, str(did))
             except Exception:
@@ -437,29 +1383,36 @@ async def assistant_chat(c: ChatIn, request: Request):
                 "Documents the user uploaded in this conversation. Use them " \
                 "to answer (e.g. summaries):\n" + "\n\n".join(parts)
 
+    if c.pinned_docs and c.collection:
+        _alog("pinned_docs collection=%s docs=%d chars=%d",
+              c.collection, len(parts), sum(len(x) for x in parts))
     if extra:
         system = (system + "\n\n" if system else "") + extra
 
     msgs = ([{"role": "system", "content": system}] if system else [])
     for m in c.messages:
+        if m.role == "assistant" and not str(m.content or "").strip():
+            continue
         msgs.append({"role": m.role, "content": m.content})
-    if c.image:
+    all_images = [str(x) for x in (c.images or []) if str(x).strip()]
+    if c.image and c.image not in all_images:
+        all_images.insert(0, c.image)
+    if all_images:
+        parts = ([{"type": "text", "text": msgs[-1].get("content") or ""}]
+                 if msgs and msgs[-1].get("role") == "user" else [])
+        parts += [{"type": "image_url", "image_url": {"url": url}}
+                  for url in all_images]
         if msgs and msgs[-1].get("role") == "user":
-            msgs[-1] = {"role": "user", "content": [
-                {"type": "text", "text": msgs[-1].get("content") or ""},
-                {"type": "image_url", "image_url": {"url": c.image}}]}
+            msgs[-1] = {"role": "user", "content": parts}
         else:
-            msgs.append({"role": "user", "content": [
-                {"type": "image_url", "image_url": {"url": c.image}}]})
+            msgs.append({"role": "user", "content": parts})
 
     # Temperature / max tokens are intentionally NOT sent: each model's own
     # launch config (its flags) defines them. Sending values here would
     # override per-model selections.
+    # Temperature/max_tokens come from the model's launch config, never
+    # from the Assistant request.
     payload = {"model": c.model, "messages": msgs, "stream": True}
-    if c.temperature is not None:
-        payload["temperature"] = c.temperature
-    if c.max_tokens is not None:
-        payload["max_tokens"] = c.max_tokens
     fwd = {}
     sid = request.cookies.get("farm_session") if request else ""
     if sid:
@@ -467,6 +1420,15 @@ async def assistant_chat(c: ChatIn, request: Request):
     tok = access.request_key(request) if request else ""
     if tok:
         fwd["authorization"] = f"Bearer {tok}"
+
+    tools, dispatch = _assistant_tool_specs(ctx, c)
+    _alog("chat_prepared model=%s tools=%d prepare_ms=%d",
+          c.model, len(tools),
+          int((time.monotonic() - _t_prepare) * 1000))
+    if tools:
+        return await _assistant_tool_chat(
+            msgs, c, request, fwd, hits, tools, dispatch,
+            c.terminal_enabled)
 
     base = _gateway_url("")
 
@@ -523,6 +1485,7 @@ async def assistant_chat(c: ChatIn, request: Request):
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
+            _alog("chat_done model=%s mode=stream", c.model)
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache",
@@ -785,6 +1748,7 @@ class IngestIn(pydantic.BaseModel):
 
 
 _TEXT_EXT = {"txt", "md", "markdown", "rst", "log", "csv", "tsv", "json",
+             "toml", "ini", "cfg",
              "yaml", "yml", "toml", "ini", "cfg", "xml", "html", "htm",
              "py", "js", "ts", "tsx", "jsx", "sh", "css", "sql", "c", "h",
              "cpp", "go", "rs", "java"}
@@ -799,9 +1763,58 @@ def _strip_html(html: str) -> str:
     return re.sub(r"[ \t]+", " ", text)
 
 
+def _csv_to_text(text: str, delimiter: str) -> str:
+    """Stdlib CSV/TSV -> Markdown table; capped so huge files stay sane."""
+    import csv
+    import io as _io
+    try:
+        rows = []
+        for i, row in enumerate(csv.reader(_io.StringIO(text),
+                                           delimiter=delimiter)):
+            if i >= 5000:
+                rows.append(["... truncated ..."])
+                break
+            cells = []
+            for c in row[:100]:
+                c = str(c or "").replace("|", "\\|").replace("\n", " ")
+                cells.append(c[:500])
+            rows.append(cells)
+    except Exception:
+        return text
+    if not rows:
+        return text
+    def line(cells):
+        return "| " + " | ".join(cells) + " |"
+    width = max(len(r) for r in rows)
+    rows = [r + [""] * (width - len(r)) for r in rows]
+    out = [line(rows[0]), "| " + " | ".join(["---"] * width) + " |"]
+    out += [line(r) for r in rows[1:]]
+    return "\n".join(out)
+
+
+def _markitdown_text(data: bytes, ext: str):
+    try:
+        from markitdown import MarkItDown
+        res = MarkItDown().convert_stream(
+            io.BytesIO(data), file_extension="." + ext)
+        text = str(getattr(res, "text_content", "") or "")
+        return text if text.strip() else None
+    except Exception:
+        return None
+
+
 def extract_text(filename: str, data: bytes) -> str:
     """Best-effort text extraction for common document types."""
     ext = (filename.rsplit(".", 1)[-1] if "." in filename else "").lower()
+    if ext in ("pdf", "docx", "pptx", "xlsx", "xlsm", "csv", "tsv",
+               "html", "htm", "xml", "json", "epub", "rtf", "odt",
+               "ods", "odp", "eml", "msg", "ipynb", "zip"):
+        converted = _markitdown_text(data, ext)
+        if converted:
+            return converted
+    if ext in ("csv", "tsv"):
+        text = data.decode("utf-8", "replace")
+        return _csv_to_text(text, "\t" if ext == "tsv" else ",")
     if ext == "pdf":
         try:
             from pypdf import PdfReader
@@ -857,6 +1870,42 @@ def _require_collection(request: Request, name: str,
         raise HTTPException(400, f"collection '{name}' does not exist")
 
 
+@router.post("/api/assistant/chat")
+async def assistant_chat(c: ChatIn, request: Request):
+    """Stream headers immediately; prepare memory/tools with keepalives.
+
+    The preamble can be slow (cold embedding model, Qdrant recall, pinned
+    document reconstruction). Buffering it before the first byte caused
+    browser fetch NetworkError. The inner implementation still returns the
+    normal/tool SSE stream; this wrapper just fronts it.
+    """
+    async def _stream():
+        yield ": connected\n\n"
+        task = asyncio.create_task(_assistant_chat_impl(c, request))
+        resp = None
+        try:
+            while True:
+                try:
+                    resp = await asyncio.wait_for(
+                        asyncio.shield(task), timeout=10.0)
+                    break
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+            async for chunk in resp.body_iterator:
+                yield chunk
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            yield "data: " + json.dumps({"error": str(e)}) + "\n\n"
+            yield "data: [DONE]\n\n"
+        finally:
+            if not task.done():
+                task.cancel()
+    return StreamingResponse(_stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
 @router.post("/api/assistant/ingest")
 async def assistant_ingest(k: IngestIn, request: Request):
     if not k.files:
@@ -886,14 +1935,25 @@ async def assistant_ingest(k: IngestIn, request: Request):
                         "label": f.filename})
     if not sources:
         raise HTTPException(400, "; ".join(errors) or "nothing to ingest")
+    _alog("ingest_request user=%s collection=%s model=%s files=%d errors=%d",
+          _login_name(request), k.collection, k.model, len(sources),
+          len(errors))
+    _t_ingest = time.monotonic()
     try:
         result = await ingest.ingest(k.collection, k.model, sources,
                                      chunk_size=k.chunk_size,
                                      overlap=k.overlap, distance=k.distance)
     except ValueError as e:
+        _alog("ingest_rejected collection=%s error=%s", k.collection,
+              str(e)[:400], level=logging.WARNING)
         raise HTTPException(400, str(e))
     except Exception as e:  # noqa: BLE001
+        _alog("ingest_error collection=%s error=%s", k.collection,
+              str(e)[:400], level=logging.ERROR)
         raise HTTPException(502, f"ingest failed: {e}")
+    _alog("ingest_response collection=%s chunks=%s upserted=%s ms=%d",
+          k.collection, result.get("chunks"), result.get("upserted"),
+          int((time.monotonic() - _t_ingest) * 1000))
     result["errors"] = errors
     return result
 

@@ -110,6 +110,11 @@ _key_name: contextvars.ContextVar = contextvars.ContextVar(
 _key_admin: contextvars.ContextVar = contextvars.ContextVar(
     "access_key_admin", default=False)
 
+# raw auth headers of the current request, for server-side calls that must
+# re-enter the public Qdrant proxy endpoint with the caller's identity.
+_request_auth: contextvars.ContextVar = contextvars.ContextVar(
+    "access_request_auth", default=None)
+
 # strict/unrestricted chip synced from the request's key record (see
 # set_key_unrestricted) — admins_unrestricted legacy path reads it too
 _key_unrestricted: contextvars.ContextVar = contextvars.ContextVar(
@@ -288,6 +293,19 @@ def request_key(request) -> str:
     if not hdr:
         hdr = (request.headers.get("x-api-key") or "").strip()
     return hdr
+
+
+def set_request_auth(headers: dict | None) -> None:
+    _request_auth.set(dict(headers or {}))
+
+
+def request_auth_headers() -> dict:
+    """Auth headers (Authorization / X-Api-Key / cookie) of THIS request."""
+    return dict(_request_auth.get() or {})
+
+
+def reset_request_auth() -> None:
+    _request_auth.set(None)
 
 
 def request_token_from_scope(scope) -> str:

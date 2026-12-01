@@ -1032,22 +1032,41 @@ def _tail_all_rpc_logs(machine, is_win, is_local, use_agent=True):
 
 # ---------------- status ----------------
 def _sync_machine_ip(machine):
-    """IP drift auto-heal: DHCP re-leases change machine IPs; the MAC is
-    the stable identity. If a stored MAC resolves (via ARP) to a different
-    IP than configured, fix the config and return the updated machine.
-    Only touches machines that HAVE a stored mac. Returns machine
-    (possibly the same object) after any fix."""
+    """IP/MAC drift auto-heal.
+
+    Stable identity, in order: the agent's persistent ``agent_id`` (survives
+    NIC MAC changes), then the stored MAC via ARP. Updates the machine's IP,
+    MAC, and (when learned) agent_id; reissues the mTLS cert and repushes
+    swap scripts when the IP moved.
+    """
     import socket
     stored_mac = (machine.get("mac") or "").strip().lower()
-    if not stored_mac or local_node.is_local(machine):
+    stored_agent = str(machine.get("agent_id") or "").strip()
+    if (not stored_mac and not stored_agent) or local_node.is_local(machine):
         return machine
     import discovery
-    current_ip = discovery.resolve_ip_by_mac(stored_mac)
-    if not current_ip or current_ip == machine.get("ip"):
+    current_ip = None
+    current_mac = stored_mac
+    current_agent = stored_agent
+    if stored_mac:
+        current_ip = discovery.resolve_ip_by_mac(stored_mac)
+    if not current_ip and stored_agent:
+        try:
+            found = discovery.discover_agents(include_known=True).get(
+                "results") or []
+            for a in found:
+                if str(a.get("agent_id") or "") == stored_agent:
+                    current_ip = (a.get("ip") or "").strip()
+                    current_mac = (a.get("mac")
+                                   or current_mac).strip().lower()
+                    break
+        except Exception:
+            pass
+    if not current_ip:
         return machine
-    # sanity: the new IP must actually answer on the agent port. With mTLS
-    # the agent listens on the TLS port (8197), not the legacy HTTP port
-    # (8198 which now binds loopback), so probe the right one and fall back.
+    if (current_ip == machine.get("ip")
+            and current_mac == stored_mac):
+        return machine
     ports = []
     if machine.get("agent_tls"):
         ports.append(agent_client.agent_tls_port(machine))
@@ -1064,15 +1083,20 @@ def _sync_machine_ip(machine):
         return machine
     old_ip = machine["ip"]
     machine["ip"] = current_ip
+    machine["mac"] = current_mac
+    if current_agent:
+        machine["agent_id"] = current_agent
     try:
         cfg.machines.update(machine.get("name") or machine.get("id"),
-                            {"ip": current_ip, "mac": stored_mac})
+                            {"ip": current_ip, "mac": current_mac,
+                             **({"agent_id": current_agent}
+                                if current_agent else {})})
     except Exception:
         pass  # best-effort persist; the in-memory fix already helps
     print(f"[ip-sync] {machine.get('name')}: {old_ip} -> {current_ip} "
-          f"(matched stored MAC {stored_mac})")
-    # The peer's mTLS cert SAN is the old IP; re-issue/install for the new
-    # one so generated launcher curls (which verify hostnames) keep working.
+          f"(mac {stored_mac or '-'} -> {current_mac or '-'})")
+    if current_ip == old_ip:
+        return machine
     try:
         import rpc_tls as _tls
         res = _tls.ensure_peer_cert(machine)
@@ -1081,8 +1105,6 @@ def _sync_machine_ip(machine):
                   f"-> {current_ip}")
     except Exception as e:
         print(f"[ip-sync] cert reissue failed for {machine.get('name')}: {e}")
-    # Generated swap scripts/proxies bake the peer IP at push time; refresh
-    # them so a healed IP does not leave models pointing at the old address.
     try:
         import swap_manager as _swap
         _swap.repush_for_ip_change([machine.get("name")], reason="ip-heal")
@@ -1155,6 +1177,14 @@ def machine_status(machine_name, use_agent=True):
             try:
                 import discovery as _disc
                 _disc.reconcile_machine_ips()
+            except Exception:
+                pass
+            try:
+                machine = cfg.machines.require(machine_name)
+                # reconcile() can change the IP; the peer cert SAN must
+                # follow before the HTTPS retry below.
+                import rpc_tls as _tls
+                _tls.ensure_peer_cert(machine)
             except Exception:
                 pass
             try:

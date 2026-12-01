@@ -132,3 +132,15 @@ def test_agent_label_and_no_installer(monkeypatch):
     assert info["installed"] is False
     assert info["install"]["available"] is False
     assert info["install"]["url"]
+
+
+def test_status_reports_posix_only_reason(monkeypatch):
+    monkeypatch.setattr(terminal, "_PTY_OK", False)
+    monkeypatch.setattr(terminal, "_config", lambda: {
+        "enabled": True, "roots": ["/tmp"], "agents": {},
+    })
+    out = terminal._status_payload()
+    assert out["enabled"] is False
+    assert out["pty"] is False
+    assert "POSIX" in out["reason"]
+    assert "Windows" in out["reason"]
