@@ -415,7 +415,9 @@ jobs:
   macos:
     name: Build (macOS)
     needs: prepare
-    runs-on: macos-latest
+    # Pin the arm64 label: macos-latest (macos-26) frequently times out
+    # waiting for a host; macos-15 has better acquisition odds.
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
