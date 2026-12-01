@@ -14338,6 +14338,7 @@ function _vizPalette() {
 }
 
 let _vizActivity = { ids: new Set(), colls: new Set(), at: 0, freshUntil: 0 };
+let _vizRev = 0;
 let _vizActivityTimer = null;
 let _vizDataRev = null;
 let _vizRerenderTimer = null;
@@ -14368,11 +14369,17 @@ async function startVizActivityPolling() {
   const tick = async () => {
     try {
       const r = await api("GET", "/api/addons/qdrant/activity");
-      if ((r.ids || []).length) _vizActivity.ids = new Set(r.ids.map(String));
+      if ((r.ids || []).length) {
+        _vizActivity.ids = new Set(r.ids.map(String));
+        _vizRev++;
+      } else if (_vizActivity.ids.size) {
+        _vizActivity.ids = new Set();
+        _vizRev++;
+      }
       if ((r.collections || []).length) _vizActivity.colls = new Set(r.collections);
       if ((r.ids || []).length || (r.collections || []).length) {
         const age = Math.max(0, (r.now || Date.now()) - r.last);
-        _vizActivity.freshUntil = Date.now() + Math.max(0, 2500 - age);
+        _vizActivity.freshUntil = Date.now() + Math.max(0, 20000 - age);
       } else {
         _vizActivity.freshUntil = 0;
       }
@@ -14445,19 +14452,107 @@ function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks) {
   ctx.globalCompositeOperation = "source-over";
 }
 
+
+function _boltLinks3D(P, act, maxD) {
+  const A = act.length, out = [], seen = new Set();
+  const md2 = maxD * maxD;
+  for (let a = 0; a < A; a++) {
+    const ia = act[a], i3 = ia * 3;
+    let b1 = -1, d1 = Infinity, b2 = -1, d2 = Infinity;
+    for (let b = 0; b < A; b++) {
+      if (b === a) continue;
+      const ib = act[b], j3 = ib * 3;
+      const dx = P[i3] - P[j3], dy = P[i3 + 1] - P[j3 + 1],
+            dz = P[i3 + 2] - P[j3 + 2];
+      const d = dx * dx + dy * dy + dz * dz;
+      if (d < d1) { d2 = d1; b2 = b1; d1 = d; b1 = b; }
+      else if (d < d2) { d2 = d; b2 = b; }
+    }
+    for (const b of [b1, b2]) {
+      if (b < 0) continue;
+      const ib = act[b], j3 = ib * 3;
+      const dx = P[i3] - P[j3], dy = P[i3 + 1] - P[j3 + 1],
+            dz = P[i3 + 2] - P[j3 + 2];
+      if (dx * dx + dy * dy + dz * dz > md2) continue;
+      const key = ia < ib ? ia + "-" + ib : ib + "-" + ia;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push([ia, ib]);
+      if (out.length >= 80) return out;
+    }
+  }
+  return out;
+}
+
+function _drawLightning(ctx, sx, sy, act, links, th, glow, ts) {
+  // Jagged bolts between precomputed active pairs; used by Brain mode.
+  if (!act.length) return;
+  const tt = ts || 0;
+  ctx.globalCompositeOperation = "lighter";
+  ctx.strokeStyle = th.accent;
+  ctx.fillStyle = th.accent;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  for (const [ia, ib] of links) {
+    const dx = sx[ib] - sx[ia], dy = sy[ib] - sy[ia];
+    const len = Math.hypot(dx, dy);
+    if (len < 2) continue;
+    const nx = -dy / len, ny = dx / len;
+    const seed = ((ia * 131 + ib * 17) % 997) / 997;
+    const phase = tt / 150 + seed * 6.2832;
+    const nseg = Math.max(4, Math.min(14, Math.round(len / 24)));
+    const pts = [];
+    for (let k = 0; k <= nseg; k++) {
+      const t = k / nseg;
+      const env = Math.sin(Math.PI * t);  // tapered ends
+      const j = (Math.sin(phase + k * 2.7 + seed * 13) +
+                 0.6 * Math.sin(phase * 1.7 + k * 5.1)) *
+                (2.2 + len * 0.03) * env;
+      pts.push([sx[ia] + dx * t + nx * j, sy[ia] + dy * t + ny * j]);
+    }
+    const stroke = () => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0][0], pts[0][1]);
+      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
+      ctx.stroke();
+    };
+    ctx.globalAlpha = 0.10 * glow;
+    ctx.lineWidth = 5;
+    stroke();
+    ctx.globalAlpha = (0.55 + 0.35 * Math.sin(phase * 2)) * glow;
+    ctx.lineWidth = 1.15;
+    stroke();
+    const t = ((tt / 650 + seed) % 1);
+    const k = Math.min(nseg - 1, Math.floor(t * nseg));
+    const ft = t * nseg - k;
+    const px = pts[k][0] + (pts[k + 1][0] - pts[k][0]) * ft;
+    const py = pts[k][1] + (pts[k + 1][1] - pts[k][1]) * ft;
+    ctx.globalAlpha = 0.9 * glow * (0.35 + 0.65 * Math.sin(Math.PI * t));
+    ctx.beginPath(); ctx.arc(px, py, 1.9, 0, 6.2832); ctx.fill();
+  }
+  for (const i of act) {
+    const ph = (i % 13) * 0.5;
+    const flash = 0.5 + 0.5 * Math.sin(tt / 95 + ph * 4);
+    ctx.globalAlpha = glow * flash * 0.5;
+    ctx.beginPath(); ctx.arc(sx[i], sy[i], 1.4 + 1.3 * flash, 0, 6.2832); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+}
+
 function renderCloud3D(canvasId, points, opts) {
   opts = opts || {};
   const canvas = document.getElementById(canvasId);
   if (!canvas) return;
-  const dpr = window.devicePixelRatio || 1;
+  const N = points.length;
+  if (!N) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   const rect = canvas.getBoundingClientRect();
   const w = rect.width || 800, h = rect.height || 500;
   canvas.width = Math.max(1, Math.floor(w * dpr));
   canvas.height = Math.max(1, Math.floor(h * dpr));
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const N = points.length;
-  if (!N) return;
   const th = _themeVars();
   const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
   mo.observe(document.documentElement,
@@ -14468,6 +14563,7 @@ function renderCloud3D(canvasId, points, opts) {
   const cx = new Float32Array(N), cy = new Float32Array(N), cz = new Float32Array(N);
   const col = new Array(N), lab = new Array(N);
   const idA = new Array(N), collA = new Array(N);
+  const idIndex = new Map();
   for (let i = 0; i < N; i++) {
     const p = points[i];
     tx[i] = p.x; ty[i] = p.y; tz[i] = p.z;
@@ -14479,11 +14575,7 @@ function renderCloud3D(canvasId, points, opts) {
     lab[i] = p.label || "";
     idA[i] = String(p.id != null ? p.id : i);
     collA[i] = p.coll || "";
-  }
-  const groups = new Map();
-  for (let i = 0; i < N; i++) {
-    if (!groups.has(col[i])) groups.set(col[i], []);
-    groups.get(col[i]).push(i);
+    idIndex.set(idA[i], i);
   }
   // semantic kNN edges via 3D grid
   const CELL = 0.16, K = 2, grid = new Map();
@@ -14515,11 +14607,16 @@ function renderCloud3D(canvasId, points, opts) {
   const view = { yaw: 0.6, pitch: -0.22, zoom: 1, hover: null };
   const scale = Math.min(w, h) * 0.55;
   let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
+  let actCache = [], actRev = -1;
   const t0 = performance.now();
   const entrance = opts.entranceMs || 1400;
+  const targetMs = N > 8000 ? 34 : N > 3000 ? 24 : 16;
 
   function frame(ts) {
     if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
+    if (lastT && ts - lastT < targetMs) {
+      raf = requestAnimationFrame(frame); return;
+    }
     const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
     if (auto) view.yaw += dt * 0.00013;
     const elapsed = ts - t0;
@@ -14548,11 +14645,12 @@ function renderCloud3D(canvasId, points, opts) {
     bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
     const ep = Math.max(0, Math.min(1, (elapsed - 250) / 1200));
+    const edgeStep = N > 12000 ? 6 : N > 6000 ? 3 : N > 3000 ? 2 : 1;
     if (edges.length && ep > 0) {
       ctx.strokeStyle = _rgba(th.text2, 0.09 * ep);
       ctx.lineWidth = 0.6;
       ctx.beginPath();
-      for (let e = 0; e < edges.length; e++) {
+      for (let e = 0; e < edges.length; e += edgeStep) {
         const a = edges[e][0], b = edges[e][1];
         ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]);
       }
@@ -14567,23 +14665,38 @@ function renderCloud3D(canvasId, points, opts) {
     const idleCol = _desat(th.accent, 0.72);
     ctx.globalCompositeOperation = "lighter";
     ctx.fillStyle = idleCol;
-    ctx.globalAlpha = 0.045 * ep * (1 - 0.3 * glow);
-    const gr = N > 4000 ? 2.4 : 3.2;
-    ctx.beginPath();
-    for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + gr, syA[i]); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); }
-    ctx.fill();
+    const breath = 0.9 + 0.1 * Math.sin(ts / 650);
+    if (N <= 7000) {
+      ctx.globalAlpha = 0.045 * ep * breath * (1 - 0.3 * glow);
+      const gr = (N > 4000 ? 2.4 : 3.2) * breath;
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + gr, syA[i]); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); }
+      ctx.fill();
+    }
     // solid cores: normal blending keeps the accent hue (no white blowout)
     ctx.globalCompositeOperation = "source-over";
     ctx.fillStyle = idleCol;
     ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.55 * glow);
     const cr = N > 6000 ? 0.9 : 1.4;
-    ctx.beginPath();
-    for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + cr, syA[i]); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); }
-    ctx.fill();
+    if (N > 3500) {
+      for (let i = 0; i < N; i++) {
+        ctx.fillRect(sxA[i] - cr, syA[i] - cr, cr * 2, cr * 2);
+      }
+    } else {
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + cr, syA[i]); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); }
+      ctx.fill();
+    }
     if (hot) {
-      const act = [];
-      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) act.push(i);
-      _drawNeuronFiring(ctx, sxA, syA, act, th, glow, ts, 460, true);
+      if (actRev !== _vizRev) {
+        actRev = _vizRev;
+        actCache = [];
+        for (const id of _vizActivity.ids) {
+          const i = idIndex.get(id);
+          if (i !== undefined) actCache.push(i);
+        }
+      }
+      _drawNeuronFiring(ctx, sxA, syA, actCache, th, glow, ts, 460, false);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
@@ -15057,15 +15170,15 @@ function renderBrain3D(canvasId, points, opts) {
   opts = opts || {};
   const canvas = document.getElementById(canvasId);
   if (!canvas) return;
-  const dpr = window.devicePixelRatio || 1;
+  const N = points.length;
+  if (!N) return;
+  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   const rect = canvas.getBoundingClientRect();
   const w = rect.width || 800, h = rect.height || 500;
   canvas.width = Math.max(1, Math.floor(w * dpr));
   canvas.height = Math.max(1, Math.floor(h * dpr));
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const N = points.length;
-  if (!N) return;
   const th = _themeVars();
   const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
   mo.observe(document.documentElement,
@@ -15075,6 +15188,7 @@ function renderBrain3D(canvasId, points, opts) {
   const segs = mesh.segs, V = mesh.verts;
   const col = new Array(N), lab = new Array(N);
   const idA = new Array(N), collA = new Array(N);
+  const idIndex = new Map();
   const VL = Math.max(1, V.length);
   const vdir = new Array(VL);
   for (let k = 0; k < VL; k++) {
@@ -15129,57 +15243,24 @@ function renderBrain3D(canvasId, points, opts) {
     lab[i] = points[i].label || "";
     idA[i] = String(points[i].id != null ? points[i].id : i);
     collA[i] = points[i].coll || "";
+    idIndex.set(idA[i], i);
   }
-  const groups = new Map();
-  for (let i = 0; i < N; i++) {
-    if (!groups.has(col[i])) groups.set(col[i], []);
-    groups.get(col[i]).push(i);
-  }
-  // semantic kNN edges (3D) via grid
-  const CELL = 0.16, K = 2, grid = new Map();
-  const gkey = (a, b, c) => a + "," + b + "," + c;
-  for (let i = 0; i < N; i++) {
-    const k = gkey(Math.floor(points[i].x / CELL), Math.floor(points[i].y / CELL), Math.floor(points[i].z / CELL));
-    let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
-  }
-  const edges = [], seen = new Set();
-  for (let i = 0; i < N; i++) {
-    const ix = Math.floor(points[i].x / CELL), iy = Math.floor(points[i].y / CELL), iz = Math.floor(points[i].z / CELL);
-    const cand = [];
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-      const a = grid.get(gkey(ix + dx, iy + dy, iz + dz));
-      if (a) for (const j of a) if (j !== i) cand.push(j);
-    }
-    if (cand.length > 12) cand.sort((a, b) => {
-      const da = (points[a].x - points[i].x) ** 2 + (points[a].y - points[i].y) ** 2 + (points[a].z - points[i].z) ** 2;
-      const db = (points[b].x - points[i].x) ** 2 + (points[b].y - points[i].y) ** 2 + (points[b].z - points[i].z) ** 2;
-      return da - db;
-    });
-    for (let k = 0; k < Math.min(K, cand.length); k++) {
-      const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
-      if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
-    }
-  }
-  const edgesS = new Int32Array(edges.length * 2);
-  for (let e = 0; e < edges.length; e++) { edgesS[e * 2] = edges[e][0]; edgesS[e * 2 + 1] = edges[e][1]; }
 
   const sxP = new Float32Array(N), syP = new Float32Array(N), dzP = new Float32Array(N);
   const view = { yaw: 0.7, pitch: -0.18, zoom: 1, hover: null };
   const scale = Math.min(w, h) * 0.33;
   let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
+  let actCache = [], actRev = -1;
+  const buckets = [[], [], []];
   const t0 = performance.now();
   const entrance = opts.entranceMs || 1600;
-
-  function rot(x, y, z, cyaw, syaw, cp, sp) {
-    const x1 = x * cyaw - z * syaw;
-    const z1 = x * syaw + z * cyaw;
-    const y1 = y * cp - z1 * sp;
-    const z2 = y * sp + z1 * cp;
-    return [x1, y1, z2];
-  }
+  const targetMs = N > 8000 ? 34 : N > 3000 ? 24 : 16;
 
   function frame(ts) {
     if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
+    if (lastT && ts - lastT < targetMs) {
+      raf = requestAnimationFrame(frame); return;
+    }
     const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
     if (auto) view.yaw += dt * 0.00012;
     const elapsed = ts - t0;
@@ -15193,17 +15274,23 @@ function renderBrain3D(canvasId, points, opts) {
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
 
     // shell: bucket lines by depth for depth-aware alpha
-    const buckets = [[], [], []];
+    buckets[0].length = 0; buckets[1].length = 0; buckets[2].length = 0;
     for (let s = 0; s < segs.length; s++) {
       const a = segs[s][0], b = segs[s][1];
-      const ra = rot(a.x, a.y, a.z, cyaw, syaw, cp, sp);
-      const rb = rot(b.x, b.y, b.z, cyaw, syaw, cp, sp);
-      const pa = 3.0 / (3.0 + ra[2] * 0.9), pb = 3.0 / (3.0 + rb[2] * 0.9);
-      const ax = w / 2 + ra[0] * scale * view.zoom * pa;
-      const ay = h / 2 - ra[1] * scale * view.zoom * pa;
-      const bx = w / 2 + rb[0] * scale * view.zoom * pb;
-      const by = h / 2 - rb[1] * scale * view.zoom * pb;
-      const d = (ra[2] + rb[2]) / 2;
+      const rax = a.x * cyaw - a.z * syaw;
+      const raz = a.x * syaw + a.z * cyaw;
+      const ray = a.y * cp - raz * sp;
+      const raz2 = a.y * sp + raz * cp;
+      const rbx = b.x * cyaw - b.z * syaw;
+      const rbz = b.x * syaw + b.z * cyaw;
+      const rby = b.y * cp - rbz * sp;
+      const rbz2 = b.y * sp + rbz * cp;
+      const pa = 3.0 / (3.0 + raz2 * 0.9), pb = 3.0 / (3.0 + rbz2 * 0.9);
+      const ax = w / 2 + rax * scale * view.zoom * pa;
+      const ay = h / 2 - ray * scale * view.zoom * pa;
+      const bx = w / 2 + rbx * scale * view.zoom * pb;
+      const by = h / 2 - rby * scale * view.zoom * pb;
+      const d = (raz2 + rbz2) / 2;
       const bi = d < -0.25 ? 0 : d < 0.35 ? 1 : 2;
       buckets[bi].push(ax, ay, bx, by);
     }
@@ -15226,11 +15313,16 @@ function renderBrain3D(canvasId, points, opts) {
       const delay = Math.min(800, i * (800 / Math.max(1, N)));
       const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
       const e = 1 - Math.pow(1 - tt, 3);
-      const r = rot(P[i * 3] * e, P[i * 3 + 1] * e, P[i * 3 + 2] * e, cyaw, syaw, cp, sp);
-      const persp = 3.0 / (3.0 + r[2] * 0.9);
-      sxP[i] = w / 2 + r[0] * scale * view.zoom * persp;
-      syP[i] = h / 2 - r[1] * scale * view.zoom * persp;
-      dzP[i] = r[2];
+      const px0 = P[i * 3] * e, py0 = P[i * 3 + 1] * e,
+            pz0 = P[i * 3 + 2] * e;
+      const x1 = px0 * cyaw - pz0 * syaw;
+      const z1 = px0 * syaw + pz0 * cyaw;
+      const y1 = py0 * cp - z1 * sp;
+      const z2 = py0 * sp + z1 * cp;
+      const persp = 3.0 / (3.0 + z2 * 0.9);
+      sxP[i] = w / 2 + x1 * scale * view.zoom * persp;
+      syP[i] = h / 2 - y1 * scale * view.zoom * persp;
+      dzP[i] = z2;
     }
 
     const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
@@ -15244,42 +15336,52 @@ function renderBrain3D(canvasId, points, opts) {
     const idleCol = _desat(th.accent, 0.72);
     ctx.globalCompositeOperation = "lighter";
     ctx.fillStyle = idleCol;
-    ctx.globalAlpha = 0.045 * ep * pulse * (1 - 0.3 * glow);
-    ctx.beginPath();
-    for (let i = 0; i < N; i++) {
-      const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
-      const gr = 2.0 + 2.4 * (1 - dep);
-      ctx.moveTo(sxP[i] + gr, syP[i]); ctx.arc(sxP[i], syP[i], gr, 0, 6.2832);
+    if (N <= 7000) {
+      ctx.globalAlpha = 0.045 * ep * pulse * (1 - 0.3 * glow);
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) {
+        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+        const gr = 2.0 + 2.4 * (1 - dep);
+        ctx.moveTo(sxP[i] + gr, syP[i]); ctx.arc(sxP[i], syP[i], gr, 0, 6.2832);
+      }
+      ctx.fill();
     }
-    ctx.fill();
     // solid cores: normal blending keeps the accent hue
     ctx.globalCompositeOperation = "source-over";
     ctx.fillStyle = idleCol;
     ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.5 * glow);
-    ctx.beginPath();
-    for (let i = 0; i < N; i++) {
-      const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
-      const cr = 0.8 + 1.1 * (1 - dep);
-      ctx.moveTo(sxP[i] + cr, syP[i]); ctx.arc(sxP[i], syP[i], cr, 0, 6.2832);
-    }
-    ctx.fill();
-    if (hot) {
-      const act = [];
-      for (let i = 0; i < N; i++) if (_isActive(idA[i], collA[i])) act.push(i);
-      const tt = ts || 0;
-      ctx.globalCompositeOperation = "lighter";
-      ctx.fillStyle = th.accent;
-      ctx.globalAlpha = 0.06 * glow;
+    if (N > 3500) {
+      for (let i = 0; i < N; i++) {
+        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+        const cr = 0.8 + 1.1 * (1 - dep);
+        ctx.fillRect(sxP[i] - cr, syP[i] - cr, cr * 2, cr * 2);
+      }
+    } else {
       ctx.beginPath();
-      for (const i of act) {
-        const ph = (i % 17) * 0.37;
-        const rr = 18 * (1 + 0.12 * Math.sin(tt / 340 + ph));
-        ctx.moveTo(sxP[i] + rr, syP[i]); ctx.arc(sxP[i], syP[i], rr, 0, 6.2832);
+      for (let i = 0; i < N; i++) {
+        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+        const cr = 0.8 + 1.1 * (1 - dep);
+        ctx.moveTo(sxP[i] + cr, syP[i]); ctx.arc(sxP[i], syP[i], cr, 0, 6.2832);
       }
       ctx.fill();
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = "source-over";
-      _drawNeuronFiring(ctx, sxP, syP, act, th, glow, ts, 460, false);
+    }
+    if (hot) {
+      if (actRev !== _vizRev) {
+        actRev = _vizRev;
+        actCache = [];
+        for (const id of _vizActivity.ids) {
+          const i = idIndex.get(id);
+          if (i !== undefined) actCache.push(i);
+        }
+      }
+      let act = actCache;
+      if (act.length > 120) {
+        const step = act.length / 120, sampled = [];
+        for (let k = 0; k < 120; k++) sampled.push(act[Math.floor(k * step)]);
+        act = sampled;
+      }
+      const bolts = _boltLinks3D(P, act, 0.55);
+      _drawLightning(ctx, sxP, syP, act, bolts, th, glow, ts);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
