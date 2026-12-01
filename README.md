@@ -313,6 +313,7 @@ control over where every layer runs. More:
 | [docs/rpc-model.md](docs/rpc-model.md) | RPC numbering, device tokens, ports, generated scripts |
 | [docs/configuration.md](docs/configuration.md) | Every config file, what owns it — incl. `storage_mode` / model sync and engine selection |
 | [docs/api.md](docs/api.md) | Full HTTP/WebSocket endpoint reference |
+| [docs/terminal.md](docs/terminal.md) | Agents tab: embedded OpenCode/Hermes terminal (xterm.js + local PTY) |
 | [docs/distribution.md](docs/distribution.md) | Docker/GHCR, Homebrew, winget, Proxmox, Unraid, CasaOS |
 | [docs/reverse-proxy.md](docs/reverse-proxy.md) | nginx TLS, trusted proxy headers, public exposure rules |
 | [docs/public-api.md](docs/public-api.md) | Tailscale or public 443 API setup (one-command nginx installer) |

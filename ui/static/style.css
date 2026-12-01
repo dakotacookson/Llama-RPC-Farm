@@ -6725,3 +6725,9 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .viz-mode-seg .hw-chip { flex:1; justify-content:center; border:0; background:transparent; box-shadow:none; border-radius:8px; padding:6px 10px; }
 .viz-mode-seg .hw-chip:hover { background:var(--hover); }
 .viz-mode-seg .hw-chip.active { background:var(--accent-dim); color:var(--text); box-shadow:none; border:0; }
+
+/* Agent terminal (xterm.js) */
+.terminal-card { padding:0; overflow:hidden; }
+.term-host { height:68vh; min-height:320px; width:100%; background:#0d1117; padding:8px; }
+.term-host .xterm { height:100%; }
+.term-host .xterm-viewport { overflow-y:auto; }
