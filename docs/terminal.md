@@ -129,7 +129,8 @@ full color.
 
 ## Platform
 
-PTY support uses the POSIX `pty` module (Linux/macOS). Windows needs a ConPTY
+PTY support uses the POSIX `pty` module (Linux/macOS). **Windows is not
+supported**; use the Docker-backed Open Terminal addon instead. A ConPTY
 binding (`pywinpty`) and is not enabled yet — the endpoint reports
 "disabled or unavailable" there.
 

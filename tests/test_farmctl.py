@@ -343,3 +343,91 @@ def test_client_builds_fresh_opener_per_request(monkeypatch):
     assert client.get("/a") == {"ok": True}
     assert client.get("/b") == {"ok": True}
     assert len(built) == 2  # no shared opener across (possibly threaded) calls
+
+
+def test_tune_status_start_and_defaults(monkeypatch, capsys):
+    fake, calls = _fake({
+        "/api/models/m1/tune/status": {"state": "done", "ok": True,
+                                        "winner": {"tps": 42}},
+        "/api/models/m1/tune/start": {"state": "running"},
+        "/api/models/m1/tune/defaults": {"saved": "m1"},
+    })
+    monkeypatch.setattr(farmctl.Client, "request", fake)
+    assert farmctl.main(["tune", "m1"]) == 0
+    assert "tune m1: done" in capsys.readouterr().out
+    assert farmctl.main(["tune", "m1", "--start", "--target-tps", "25",
+                         "--keep-mtp"]) == 0
+    start = [c for c in calls if c["path"].endswith("/tune/start")][0]
+    assert start["body"]["target_tps"] == 25
+    assert start["body"]["try_mtp_off"] is False
+    assert farmctl.main(["tune", "m1", "--defaults"]) == 0
+
+
+def test_assistant_config_warm_and_memory(monkeypatch, capsys):
+    fake, calls = _fake({
+        "/api/assistant/config": {"chat": ["m1"]},
+        "/api/assistant/chats": {"chats": []},
+        "/api/assistant/warm": {"ok": True},
+        "/api/assistant/memory/ensure": {"collection": "u-assistant-farm"},
+    })
+    monkeypatch.setattr(farmctl.Client, "request", fake)
+    assert farmctl.main(["assistant", "--config"]) == 0
+    assert "chat" in capsys.readouterr().out
+    assert farmctl.main(["assistant", "--chats"]) == 0
+    assert farmctl.main(["assistant", "--warm", "m1"]) == 0
+    warm = [c for c in calls if c["path"] == "/api/assistant/warm"][0]
+    assert warm["body"] == {"models": ["m1"]}
+    assert farmctl.main(["assistant", "--memory", "ensure"]) == 0
+
+
+def test_terminal_status_and_exec(monkeypatch, capsys):
+    fake, calls = _fake({
+        "/api/addons/terminal/status": {"container": {"running": True}},
+        "/api/addons/terminal/exec": {"status": 200,
+                                       "result": {"output": ["ok\n"]}},
+    })
+    monkeypatch.setattr(farmctl.Client, "request", fake)
+    assert farmctl.main(["terminal"]) == 0
+    assert "running" in capsys.readouterr().out
+    assert farmctl.main(["terminal", "--exec", "pwd", "--cwd", "/tmp",
+                         "--session", "s1"]) == 0
+    ex = [c for c in calls if c["path"].endswith("/terminal/exec")][0]
+    assert ex["body"] == {"command": "pwd", "cwd": "/tmp",
+                          "session_id": "s1", "timeout": 30}
+
+
+def test_addons_compatibility_and_machine_group_actions(monkeypatch, capsys):
+    fake, calls = _fake({
+        "/api/addons/compatibility": {"platform": "linux", "addons": []},
+        "/api/machines": [{"name": "m1"}],
+        "/api/machines/m1": {"remaining": []},
+        "/api/groups": [{"name": "g1"}],
+        "/api/groups/g1": {"remaining": []},
+    })
+    monkeypatch.setattr(farmctl.Client, "request", fake)
+    assert farmctl.main(["addons", "--compatibility"]) == 0
+    assert "linux" in capsys.readouterr().out
+    assert farmctl.main(["machine", "list"]) == 0
+    assert farmctl.main(["machine", "delete", "--name", "m1"]) == 0
+    assert farmctl.main(["groups", "list"]) == 0
+    assert farmctl.main(["groups", "delete", "--name", "g1"]) == 0
+    assert any(c["method"] == "DELETE" and c["path"] == "/api/machines/m1"
+               for c in calls)
+    assert any(c["method"] == "DELETE" and c["path"] == "/api/groups/g1"
+               for c in calls)
+
+
+def test_ask_streams_content(monkeypatch, capsys):
+    class Resp:
+        def __iter__(self):
+            yield b'data: {"choices":[{"delta":{"reasoning_content":"think"}}]}\n'
+            yield b'data: {"choices":[{"delta":{"content":"hello"}}]}\n'
+            yield b'data: [DONE]\n'
+        def close(self):
+            pass
+
+    monkeypatch.setattr(farmctl.Client, "stream", lambda *a, **k: Resp())
+    assert farmctl.main(["ask", "hi", "--model", "m1"]) == 0
+    cap = capsys.readouterr()
+    assert "hello" in cap.out
+    assert "think" in cap.err

@@ -22,7 +22,7 @@ Frontend is vanilla JS; all state lives in `config/*.yaml`.
 | [faq.md](faq.md) | RPC speed, matching GPUs, Windows/macOS, security, common questions |
 | [architecture.md](architecture.md) | Module map, request flow, data flow, what owns what |
 | [api.md](api.md) | HTTP + WebSocket endpoints, grouped by tab |
-| [cli.md](cli.md) | `farmctl`: headless CLI over the same API — status, models, start/stop, launch/unload one model, doctor, snapshot |
+| [cli.md](cli.md) | `farmctl`: headless CLI over the same API — status, models, start/stop, launch/unload, tune, assistant/ask, terminal/addons, machines/groups, doctor, snapshot |
 | [terminal.md](terminal.md) | Agents tab: embedded OpenCode/Hermes terminal (xterm.js + local PTY), security, roots, sessions |
 | [configuration.md](configuration.md) | All `config/` files: what each stores, who writes it, safe-to-edit rules |
 | [secrets.md](secrets.md) | The Fernet vault, agent tokens, `.env` keys, sidecar, injection tests |
@@ -31,11 +31,12 @@ Frontend is vanilla JS; all state lives in `config/*.yaml`.
 | [rpc-model.md](rpc-model.md) | RPC numbering, `compute_rpc_map`, device tokens, ports, generated scripts |
 | [visualizer.md](visualizer.md) | Flow visualizer + Live Logs: data sources, sched parsing, attribution policy, priming |
 | [tuner.md](tuner.md) | Auto-tune: math estimate, staged live search, safe defaults |
-| [tuner-internals.md](tuner-internals.md) | Exact tuner phases, stages, constants, ranking, outputs |
+| [tuner-internals.md](tuner-internals.md) | Exact tuner phases, stages, TPS/PP ranking, constants, outputs |
 | [memory-addons.md](memory-addons.md) | Memory tab: Qdrant RAG + Obsidian graph providers, memory-pool key grants, Points/Brain visualizer, activity, client configs |
-| [terminals-addons.md](terminals-addons.md) | Terminals addon: Docker-managed Open Terminal, per-user workspaces, install/uninstall, Assistant terminal tool, security/egress |
+| [terminals-addons.md](terminals-addons.md) | Terminals addon: Docker-managed Open Terminal, per-user workspaces, install/uninstall, Assistant terminal tool, security/egress; Agent PTY platform limits |
 | [mcp-addons.md](mcp-addons.md) | MCP host: one keyed `/mcp` endpoint, registry install, runtime detection, Docker dependencies, per-key server grants, client configs |
 | [skills-addons.md](skills-addons.md) | Skills host: central catalog, install/export zip, per-key scopes, derived-token URLs, OpenCode sync |
+| [addons-compatibility.md](addons-compatibility.md) | Linux/macOS/Windows and ARM compatibility matrix for each addon |
 | [models-and-variants.md](models-and-variants.md) | Model configs, flags, device_order, variants, serve groups |
 | [model-loading.md](model-loading.md) | **Start here: how a model can load** — single, remote-local, RPC split, load-balanced replicas |
 | [development.md](development.md) | Running, testing, the string-assertion test style, common pitfalls (see also `AGENTS.md`) |

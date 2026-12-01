@@ -273,6 +273,10 @@ install.bat           # Windows equivalent (cmd.exe)
 ./farmctl status                            # CLI over the :8199 API (docs/cli.md)
 ./farmctl models | start | stop             # configs / daemon start (no model load) / daemon stop
 ./farmctl launch --model ID | unload ID     # warm ONE model / free ONE model
+./farmctl tune ID --start --wait            # estimate, benchmark, save winner
+./farmctl assistant --config | ask TEXT --model ID
+./farmctl terminal | addons --compatibility
+./farmctl machine ACTION | groups ACTION
 ./farmctl doctor | snapshot
 ```
 

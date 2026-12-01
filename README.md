@@ -157,6 +157,11 @@ login and include the embedded gateway.
 ./farmctl status                       # headless CLI over the same API
 ./farmctl start                       # start llama-swap (loads on demand)
 ./farmctl launch --model my-model     # warm ONE model
+./farmctl tune my-model --start --wait # estimate, benchmark, save winner
+./farmctl assistant --config          # Assistant models/tools/memory
+./farmctl ask "Summarize this" --model my-model  # stream one reply
+./farmctl terminal --status           # Open Terminal addon
+./farmctl addons --compatibility      # Linux/macOS/Windows/ARM support
 ./farmctl doctor                      # readiness checklist
 ```
 
@@ -322,8 +327,12 @@ control over where every layer runs. More:
 | [docs/rpc-model.md](docs/rpc-model.md) | RPC numbering, device tokens, ports, generated scripts |
 | [docs/configuration.md](docs/configuration.md) | Every config file, what owns it — incl. `storage_mode` / model sync and engine selection |
 | [docs/api.md](docs/api.md) | Full HTTP/WebSocket endpoint reference |
-| [docs/assistant.md](docs/assistant.md) | Chat assistant tab (under User): per-user chat, dictation, memory, selected Skills/MCP tools, optional terminal sandbox |
-| [docs/terminal.md](docs/terminal.md) | Agents tab: embedded OpenCode/Hermes terminal (xterm.js + local PTY) |
+| [docs/assistant.md](docs/assistant.md) | Chat assistant tab (under User): per-user chat, dictation, memory, selected Skills/MCP tools, optional terminal sandbox, agentic memory and document context |
+| [docs/terminal.md](docs/terminal.md) | Agents tab: embedded OpenCode/Hermes terminal (xterm.js + local PTY); POSIX only |
+| [docs/terminals-addons.md](docs/terminals-addons.md) | Open Terminal Docker addon: per-user sandboxes, artifacts, platform limits |
+| [docs/cli.md](docs/cli.md) | `farmctl` commands for tune, assistant/ask, terminal, addons, machines and groups |
+| [docs/addons-compatibility.md](docs/addons-compatibility.md) | Addon support matrix for Linux, macOS, Windows, ARM/Raspberry Pi |
+| [docs/tuner-internals.md](docs/tuner-internals.md) | Exact tuner phases and TPS/PP search stages |
 | [docs/distribution.md](docs/distribution.md) | Docker/GHCR, Homebrew, winget, Proxmox, Unraid, CasaOS |
 | [docs/reverse-proxy.md](docs/reverse-proxy.md) | nginx TLS, trusted proxy headers, public exposure rules |
 | [docs/public-api.md](docs/public-api.md) | Tailscale or public 443 API setup (one-command nginx installer) |

@@ -47,3 +47,22 @@ through the app, and asserts a chat completion through the real `:8090`
 gateway.
 
 More: [development.md](development.md) and [AGENTS.md](../AGENTS.md).
+
+
+## Live model/CLI tests
+
+The `tests/live/` suite is opt-in and skipped by default:
+
+```bash
+FARM_LIVE_TESTS=1 \
+FARM_LIVE_GATEWAY=http://127.0.0.1:8080 \
+FARM_LIVE_APP=http://127.0.0.1:8199 \
+FARM_LIVE_KEY='<farm key>' \
+FARM_LIVE_SMALL_MODEL=qwen3-0-6b-demo \
+.venv/bin/python -m pytest -q tests/live
+```
+
+It covers qwen 4B chat streaming, embeddings, Laya decision, ASR audio,
+Assistant SSE, and `farmctl` tune/assistant/terminal contracts. A real
+small-model tune is separately gated with `FARM_LIVE_TUNE=1` because it
+restarts peers and can take minutes.

@@ -162,3 +162,66 @@ APIs: `/api/machines`, `/api/models?full=1`, `/api/rpc-map`,
 - `farmctl` does not hot-reload anything. After editing `src/*.py`, restart
   the app (`./restart.sh --ui`) before expecting new CLI-facing routes to
   exist.
+
+
+## Tuning
+
+```bash
+./farmctl tune <model>                    # status
+./farmctl tune <model> --estimate         # math-only estimate
+./farmctl tune <model> --defaults         # apply safe defaults
+./farmctl tune <model> --start --wait     # live tune, poll until done
+./farmctl tune <model> --cancel
+./farmctl tune <model> --seed
+./farmctl tune <model> --drift
+```
+
+API: `/api/models/{id}/tune/{estimate,defaults,start,status,cancel,seed,drift}`.
+
+## Assistant
+
+```bash
+./farmctl assistant --config
+./farmctl assistant --chats
+./farmctl assistant --show-chat <id>
+./farmctl assistant --new-chat "Title"
+./farmctl assistant --history
+./farmctl assistant --settings
+./farmctl assistant --warm <model> --warm <model2>
+./farmctl assistant --memory ensure
+./farmctl assistant --memory create --name <collection> --model <embedding-model>
+./farmctl assistant --memory clear --name <collection>
+./farmctl assistant --memory delete --name <collection>
+./farmctl ask "Summarize this" --model <model> [--collection <name> --embedding-model <model>]
+```
+
+`ask` streams content deltas and prints reasoning to stderr.
+
+## Terminal and addons
+
+```bash
+./farmctl terminal
+./farmctl terminal --install
+./farmctl terminal --exec "pwd && ls" --cwd /tmp
+./farmctl terminal --artifacts
+./farmctl terminal --download artifacts/report.pdf --out report.pdf
+./farmctl terminal --delete artifacts/old.txt
+./farmctl terminal --logs --tail 200
+
+./farmctl addons
+./farmctl addons --compatibility
+./farmctl addons --mcp-start <server-id>
+./farmctl addons --mcp-stop <server-id>
+```
+
+## Machines and groups
+
+```bash
+./farmctl machine list
+./farmctl machine detect --name <machine>
+./farmctl machine delete --name <machine>
+./farmctl groups list
+./farmctl groups delete --name <group>
+```
+
+Deleting a machine also removes its name/id from every machine group.
