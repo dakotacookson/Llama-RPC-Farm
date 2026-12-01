@@ -168,7 +168,23 @@ def defaults() -> dict:
             "allowed_origins": [],
             "default_policy": "legacy_all",
         },
-        "mcp": {"servers": []},
+        "mcp": {
+            "servers": [],
+            # "off" | "auto" | "bwrap" | "firejail" — opt-in stdio sandbox.
+            "sandbox": "off",
+            # extra environment variable names to pass to spawned servers
+            # (on top of the always-safe base allowlist; never secrets).
+            "env_allowlist": [],
+            # require an explicit confirmed=true when installing from the
+            # registry (defence against accidental/malicious installs).
+            "require_confirm": False,
+            # registry publisher allowlist (prefix match on registry name,
+            # e.g. "io.github.microsoft"). Empty = no restriction.
+            "allowed_publishers": [],
+            # extra glob-ish tool name patterns treated as destructive, on
+            # top of the upstream's destructiveHint annotations.
+            "destructive_tools": [],
+        },
         "skills": {
             "dir": _default_skills_dir(),
             "sources": [],
@@ -179,6 +195,9 @@ def defaults() -> dict:
             "embed_model": "",
             "embed_dim": 0,
             "collections": [],
+            # per-collection ingest metadata: {name: {dim, distance, model,
+            # count, updated}} so the dim guard can reject mismatched models.
+            "collection_meta": {},
             "qdrant": {
                 "container": "farm-qdrant",
                 "image": "qdrant/qdrant:latest",
@@ -340,3 +359,56 @@ def server_env(server: dict) -> dict:
     if not isinstance(env, dict):
         return {}
     return {k: decrypt_secret(v) for k, v in env.items() if v}
+
+
+# ---------------- MCP safety policy helpers ----------------
+def mcp_section() -> dict:
+    mcp = load().get("mcp") or {}
+    return mcp if isinstance(mcp, dict) else {}
+
+
+def sandbox_default() -> str:
+    return str(mcp_section().get("sandbox") or "off").lower()
+
+
+def sandbox_for(server: dict) -> str:
+    return str((server or {}).get("sandbox") or sandbox_default()).lower()
+
+
+def env_allowlist() -> list:
+    vals = mcp_section().get("env_allowlist") or []
+    return [str(v) for v in vals if str(v).strip()]
+
+
+def require_confirm() -> bool:
+    return bool(mcp_section().get("require_confirm", False))
+
+
+def allowed_publishers() -> list:
+    vals = mcp_section().get("allowed_publishers") or []
+    return [str(v).strip() for v in vals if str(v).strip()]
+
+
+def destructive_patterns() -> list:
+    vals = mcp_section().get("destructive_tools") or []
+    return [str(v).strip() for v in vals if str(v).strip()]
+
+
+def rag_collection_meta() -> dict:
+    rag = load().get("rag") or {}
+    meta = rag.get("collection_meta") if isinstance(rag, dict) else None
+    return meta if isinstance(meta, dict) else {}
+
+
+def set_rag_collection_meta(name: str, info: dict) -> None:
+    data = load()
+    rag = data.get("rag")
+    if not isinstance(rag, dict):
+        rag = {}
+        data["rag"] = rag
+    meta = rag.get("collection_meta")
+    if not isinstance(meta, dict):
+        meta = {}
+    meta[str(name)] = info
+    rag["collection_meta"] = meta
+    save(data)

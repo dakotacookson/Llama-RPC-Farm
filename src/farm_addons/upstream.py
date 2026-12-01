@@ -16,6 +16,49 @@ from mcp.client.stdio import StdioServerParameters, stdio_client
 from mcp.client.streamable_http import streamablehttp_client
 
 
+# Environment variables safe to forward to a spawned MCP server. Everything
+# else (FARM_SECRET_KEY, HF_TOKEN_ENC, agent tokens, access keys, ...) stays
+# in the farm process and is NEVER visible to third-party server code.
+_ENV_ALLOW_EXACT = {
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE",
+    "TMPDIR", "TMP", "TEMP", "PWD", "TERM", "TZ", "HOSTNAME",
+    # Windows essentials
+    "SystemRoot", "SYSTEMROOT", "COMSPEC", "PATHEXT", "WINDIR",
+    "USERPROFILE", "APPDATA", "LOCALAPPDATA", "HOMEDRIVE", "HOMEPATH",
+    "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    # proxy config (needed for servers that fetch through a proxy)
+    "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "ALL_PROXY",
+    "http_proxy", "https_proxy", "no_proxy", "all_proxy",
+}
+_ENV_ALLOW_PREFIX = ("LC_", "XDG_")
+
+
+def sanitized_env(declared=None) -> dict:
+    """Minimal environment for a spawned server: a safe base allowlist plus
+    explicitly configured/declared values only."""
+    out = {}
+    for key, val in os.environ.items():
+        if key in _ENV_ALLOW_EXACT or any(
+                key.startswith(p) for p in _ENV_ALLOW_PREFIX):
+            out[key] = val
+    try:
+        from . import config
+        extra = set(config.env_allowlist())
+    except Exception:
+        extra = set()
+    for key in extra:
+        if key in os.environ:
+            out[key] = os.environ[key]
+    for key, val in (declared or {}).items():
+        if key:
+            out[str(key)] = "" if val is None else str(val)
+    # A server always needs a PATH; fall back to a sane default.
+    out.setdefault("PATH", "/usr/local/bin:/usr/bin:/bin")
+    return out
+
+
+
 class UpstreamConnection:
     def __init__(self, server, launch, env, errlog=None):
         self.server = server
@@ -65,7 +108,7 @@ class UpstreamConnection:
         params = StdioServerParameters(
             command=self.launch["command"],
             args=[str(a) for a in args],
-            env={**os.environ, **self.env},
+            env=sanitized_env(self.env),
             cwd=self.launch.get("cwd") or None,
         )
         if self.errlog:

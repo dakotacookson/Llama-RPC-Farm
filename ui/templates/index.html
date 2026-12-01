@@ -1424,6 +1424,19 @@ technical | bugs, errors, login problems</textarea></label>
             </div>
             <input type="hidden" id="acc-mcp-restrict" value="false">
             <div class="launch-grid" id="acc-mcp-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
+            <details style="margin-top:10px">
+              <summary class="hint" style="cursor:pointer"><i class="fa-solid fa-shield-halved"></i> Tool-level grants & destructive tools</summary>
+              <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap">
+                <label style="flex:1; min-width:220px">Allowed tools
+                  <input id="acc-mcp-tools-allow" placeholder="searxng::* , context7::resolve-library-id" style="width:100%">
+                </label>
+                <label style="flex:1; min-width:220px">Denied tools
+                  <input id="acc-mcp-tools-deny" placeholder="playwright::browser_evaluate" style="width:100%">
+                </label>
+              </div>
+              <p class="hint" style="margin:4px 0 6px">Comma/space-separated patterns: <code>server::tool</code>, <code>server::*</code>, <code>*::tool</code>, or <code>tool</code>. Blank allowed = all tools (minus denied). Deny always wins.</p>
+              <label class="hw-chip" title="Allow tools the upstream marks destructive"><input type="checkbox" id="acc-mcp-destructive" checked><span class="chip-name">Allow destructive tools</span></label>
+            </details>
           </div>
           <div class="card" style="padding:10px; margin-top:6px">
             <h3 style="font-size:0.95em; margin:0 0 6px">Skills this key may load</h3>
@@ -1609,6 +1622,21 @@ technical | bugs, errors, login problems</textarea></label>
         <div id="addons-updates" class="hint" style="margin-top:6px"></div>
       </div>
 
+      <div class="card">
+        <div class="row" style="align-items:center; gap:10px; flex-wrap:wrap">
+          <div style="flex:1; min-width:200px">
+            <h3 style="margin:0"><i class="fa-solid fa-box-archive"></i> Backup &amp; restore</h3>
+            <p class="hint" style="margin:4px 0 0">A bundle scoped to <b>your key</b>: its allowed skills + memory points (+ config for admins). Restore imports skills under your ownership.</p>
+          </div>
+          <button class="small" id="addons-backup-download"><i class="fa-solid fa-download"></i> Download backup</button>
+          <input type="file" id="addons-backup-file" accept=".zip" hidden>
+          <button class="small" id="addons-backup-restore-btn"><i class="fa-solid fa-upload"></i> Restore…</button>
+          <label class="hw-chip" title="Also re-upsert memory points when restoring"><input type="checkbox" id="addons-backup-memory"><span class="chip-name">restore memory</span></label>
+          <label class="hw-chip" title="Admin only: restore addons.yaml from the bundle"><input type="checkbox" id="addons-backup-config"><span class="chip-name">restore config</span></label>
+        </div>
+        <div id="addons-backup-msg" class="hint" style="margin-top:6px"></div>
+      </div>
+
       <div id="addons-runtime-banner" class="addons-banner warn" style="display:none"></div>
 
       <div class="card">
@@ -1694,6 +1722,15 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
               <label class="hw-chip" title="Start this server on hub boot and allow it to be used"><input type="checkbox" id="addons-f-enabled" checked><span class="chip-name">Enabled</span></label>
               <label class="hw-chip" title="Check the registry for newer versions and offer to update"><input type="checkbox" id="addons-f-autoupdate"><span class="chip-name">Auto-update</span></label>
+              <label title="Confine filesystem writes (opt-in; network stays available)">Sandbox
+                <select id="addons-f-sandbox" style="width:auto">
+                  <option value="">default</option>
+                  <option value="off">off</option>
+                  <option value="auto">auto</option>
+                  <option value="bwrap">bubblewrap</option>
+                  <option value="firejail">firejail</option>
+                </select>
+              </label>
             </div>
             <div class="hint" style="margin:8px 0 4px">Server spec (JSON). <code>env</code> values are written to the secrets vault and never echoed back.</div>
             <div id="addons-code" style="height:360px; border:1px solid var(--border-soft); border-radius:6px"></div>
@@ -1965,6 +2002,42 @@ technical | bugs, errors, login problems</textarea></label>
           <button class="small" id="qdrant-create" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-plus"></i> Create</button>
         </div>
         <div id="qdrant-collections" style="margin-top:10px; display:flex; flex-direction:column; gap:6px"></div>
+      </div>
+
+      <div class="card" style="margin-top:12px">
+        <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+          <h3 style="margin:0"><i class="fa-solid fa-file-import"></i> Ingest into a collection</h3>
+          <span class="hint" style="margin-left:auto">chunk → embed (chosen model) → upsert</span>
+        </div>
+        <div class="row" style="gap:8px; margin-top:10px; flex-wrap:wrap; align-items:flex-end">
+          <label style="flex:1; min-width:220px">Embedding model
+            <select id="rag-ingest-model" style="width:100%"><option value="">loading models…</option></select>
+          </label>
+          <label style="flex:1; min-width:180px">Collection
+            <input id="rag-ingest-collection" list="rag-ingest-coll-list" placeholder="existing or new name" style="width:100%">
+            <datalist id="rag-ingest-coll-list"></datalist>
+          </label>
+          <label>Distance
+            <select id="rag-ingest-distance"><option>Cosine</option><option>Euclid</option><option>Dot</option><option>Manhattan</option></select>
+          </label>
+          <label>Chunk <input id="rag-ingest-chunk" type="number" value="900" min="64" style="width:90px"></label>
+          <label>Overlap <input id="rag-ingest-overlap" type="number" value="120" min="0" style="width:90px"></label>
+        </div>
+        <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
+          <label>Source
+            <select id="rag-ingest-source-type">
+              <option value="file">file path (farm box)</option>
+              <option value="url">url</option>
+              <option value="text">paste text</option>
+            </select>
+          </label>
+          <input id="rag-ingest-source-value" placeholder="/path/to/file, https://…, or paste text" style="flex:1; min-width:260px">
+        </div>
+        <div class="row" style="gap:8px; margin-top:8px; align-items:center; flex-wrap:wrap">
+          <button class="small" id="rag-ingest-run" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-bolt"></i> Ingest</button>
+          <span id="rag-ingest-msg" class="hint"></span>
+        </div>
+        <p class="hint" style="margin:6px 0 0">The model list is live from the farm. The collection's vector size is probed from the selected model; a mismatch with an existing collection is rejected instead of corrupting it.</p>
       </div>
 
       </div><!-- /rag-panel-qdrant -->

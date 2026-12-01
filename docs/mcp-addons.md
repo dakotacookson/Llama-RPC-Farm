@@ -105,6 +105,55 @@ enforced per request; the `addons_*` meta-tools and `tools/list` only reveal
 servers the caller may use. Control-plane routes under
 `/api/addons/mcp/*` are admin-only regardless of grants.
 
+### Tool-level grants
+
+A key may also restrict **individual tools** with `mcp_tools` (deny wins):
+
+```yaml
+access_keys:
+  sk-farm-abc:
+    mcp_servers: ["searxng", "context7", "playwright"]
+    mcp_tools:
+      allow: ["searxng::*", "context7::resolve-library-id"]
+      deny:  ["playwright::browser_evaluate"]
+    mcp_destructive: false   # refuse tools marked destructiveHint
+```
+
+Patterns are `<server>::<tool>`, `<server>::*`, `*::<tool>`, `<tool>` or `*`.
+A list form (`mcp_tools: [...]`) is treated as an allowlist. Tools the
+upstream marks `destructiveHint` (or that match `mcp.destructive_tools`
+patterns) are refused unless the key has `mcp_destructive: true` (default for
+legacy keys). Denied calls return a structured MCP error (`isError: true`
+with `{error: {code, message}}`), not fake success content.
+
+## Security hardening
+
+- **Sanitized environment.** Spawned stdio servers get a minimal base env
+  (`PATH`, `HOME`, locale, temp, proxy vars) plus only their declared
+  variables. The farm's own secrets (`FARM_SECRET_KEY`, `HF_TOKEN_ENC`,
+  agent tokens, access keys) are **never** visible to server code. Add extra
+  names via `mcp.env_allowlist` if a server needs them.
+- **Opt-in sandbox.** Set `mcp.sandbox` to `auto`, `bwrap`, or `firejail`, or
+  per-server `sandbox: bwrap`. The sandbox keeps the network (servers need
+  it) but confines filesystem writes to `HOME` + `/tmp` over a read-only root.
+- **Publisher allowlist + confirm.** `mcp.allowed_publishers` (prefix match on
+  `registry_name`, e.g. `io.github.microsoft`) blocks other publishers;
+  `mcp.require_confirm: true` makes registry installs require
+  `confirmed: true` (HTTP 428 otherwise).
+
+## Backup & restore (per key)
+
+```http
+GET  /api/addons/backup.zip            Authorization: Bearer <farm-key>
+POST /api/addons/backup/restore?restore_memory=false&restore_config=false
+```
+
+The bundle is scoped to the calling key: `skills.zip` (only that key's
+allowed skills), `memory/<collection>.jsonl` (only collections it may use),
+and a `manifest.json`. Admins additionally get `addons.yaml` (secrets stay
+Fernet-encrypted). Restore imports skills under the caller's ownership; memory
+re-upsert and config restore are opt-in, and config restore is admin-only.
+
 ## Meta-tools
 
 Every `/mcp` connection exposes three discovery tools before upstream tools:

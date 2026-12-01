@@ -22,6 +22,39 @@ def host_os() -> str:
     return "linux"
 
 
+def sandbox_available() -> dict:
+    return {"bwrap": bool(which("bwrap")),
+            "firejail": bool(which("firejail"))}
+
+
+def _wrap_sandbox(command: str, args: list, sandbox: str):
+    """Wrap a stdio launch in a best-effort sandbox (opt-in).
+
+    Network is intentionally NOT unshared: most MCP servers must reach APIs.
+    Filesystem writes are confined to HOME + /tmp via a read-only root.
+    """
+    want = (sandbox or "off").lower()
+    if want in ("", "off", "none", "0", "false"):
+        return command, list(args)
+    avail = sandbox_available()
+    if want == "auto":
+        want = "bwrap" if avail["bwrap"] else (
+            "firejail" if avail["firejail"] else "off")
+    if want == "bwrap" and avail["bwrap"]:
+        home = os.path.expanduser("~")
+        return "bwrap", [
+            "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+            "--tmpfs", "/tmp", "--bind", home, home,
+            "--unshare-pid", "--die-with-parent", "--new-session",
+            "--", command, *[str(a) for a in args]]
+    if want == "firejail" and avail["firejail"]:
+        return "firejail", [
+            "--quiet", "--private-tmp", "--", command,
+            *[str(a) for a in args]]
+    return command, list(args)
+
+
+
 # label + docs URL per runtime; the install command is chosen per host OS.
 _INSTALL = {
     "npx": {"label": "Node.js (npm/npx)", "url": "https://nodejs.org",
@@ -111,6 +144,7 @@ def detect() -> dict:
             dver = None
     out["docker"] = {"present": bool(docker), "path": docker,
                      "version": dver, "hint": _hint("docker")}
+    out["sandbox"] = sandbox_available()
     out["platform"] = host_os()
     return out
 
@@ -239,6 +273,16 @@ def resolve_launch(server: dict) -> dict:
         # them directly, so launch them through the command interpreter.
         cmd_path = os.environ.get("COMSPEC", "cmd.exe")
         cmd_args = ["/c", path, *cmd_args]
+    sandbox = str(server.get("sandbox") or "").lower()
+    if not sandbox:
+        try:
+            from . import config
+            sandbox = config.sandbox_default()
+        except Exception:
+            sandbox = "off"
+    if sandbox and sandbox not in ("off", "none", "0", "false"):
+        cmd_path, cmd_args = _wrap_sandbox(cmd_path, cmd_args, sandbox)
     return {"ok": True, "runtime": runtime or command, "transport": "stdio",
             "command": cmd_path, "args": cmd_args,
+            "sandbox": sandbox,
             "cwd": server.get("cwd") or None}

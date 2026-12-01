@@ -47,6 +47,35 @@ running** (503 otherwise), enforces the key's collection grants, records
 touched point IDs (and write bodies) for the visualizer, and bumps
 `data_rev` on writes so open visualizers auto-refresh.
 
+## Ingest (build a RAG collection)
+
+Memory → RAG can also **ingest** content into a collection. Pick an embedding
+model from the farm's **dynamic model list** (no hardcoded names), then feed
+files, URLs, or raw text; the farm chunks, embeds through the OpenAI-compatible
+`/v1/embeddings` endpoint, and upserts the vectors into Qdrant.
+
+```http
+GET  /api/addons/rag/embedding-models      # {models:[{id, likely_embedding}]}
+POST /api/addons/rag/ingest
+{
+  "collection": "docs",
+  "model": "nomic-embed-text-v1.5",
+  "sources": [
+    {"type": "file", "path": "/home/zazi/notes.md"},
+    {"type": "url",  "url": "https://example.com/article"},
+    {"type": "text", "text": "...", "label": "pasted"}
+  ],
+  "chunk_size": 900, "overlap": 120, "distance": "Cosine"
+}
+GET  /api/addons/rag/collections/meta       # dim/distance/model/count per collection
+```
+
+- The embedding dimension is discovered by probing the selected model.
+- **Dim guard:** if a collection was created with a different vector size or
+  recorded model, the ingest is rejected instead of corrupting the collection.
+- Per-collection metadata is stored in `config/farm_addons/addons.yaml`
+  (`rag.collection_meta`). Ingest is admin-only.
+
 ## Graph — Obsidian
 
 Provider page: **Memory → Graph**. The provider card opens the detail view.

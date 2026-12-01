@@ -12,6 +12,7 @@ from fastapi.responses import StreamingResponse
 
 import access
 from farm_addons import config, deps, registry, runtimes, updates
+from farm_addons.aggregator import tool_is_destructive
 from farm_addons.manager import manager
 
 router = APIRouter()
@@ -74,6 +75,8 @@ class ServerIn(pydantic.BaseModel):
     enabled: bool | None = None
     version: str | None = None
     auto_update: bool | None = None
+    sandbox: str | None = None
+    confirmed: bool | None = None
     dependencies: list | None = None
     env_schema: list | None = None
 
@@ -87,6 +90,33 @@ def _merge_env(existing: dict, incoming: dict) -> dict:
             continue  # blank keeps the stored secret
         out[k] = config.encrypt_secret(str(v))
     return out
+
+
+def _publisher(registry_name: str) -> str:
+    """Best-effort publisher id from a registry server name (io.github.x/y)."""
+    name = str(registry_name or "").strip()
+    if "/" in name:
+        return name.split("/", 1)[0]
+    return name
+
+
+def _check_install_allowed(data: dict, confirmed) -> None:
+    """Enforce the registry publisher allowlist + confirm-on-install policy."""
+    if str(data.get("source") or "").lower() != "registry":
+        return
+    reg = str(data.get("registry_name") or "")
+    allowed = config.allowed_publishers()
+    if allowed:
+        pub = _publisher(reg)
+        if not any(pub == a or pub.startswith(a + ".") or a in reg
+                   for a in allowed):
+            raise HTTPException(
+                403, f"registry publisher '{pub}' is not on the allowlist "
+                     "(mcp.allowed_publishers)")
+    if config.require_confirm() and not confirmed:
+        raise HTTPException(
+            428, "installation requires explicit confirmation: resend with "
+                 "confirmed=true after reviewing the publisher and package")
 
 
 @router.get("/api/addons/mcp/servers")
@@ -114,6 +144,7 @@ async def get_server(server_id: str):
 async def create_server(k: ServerIn):
     _require_admin()
     data = k.model_dump(exclude_unset=True)
+    _check_install_allowed(data, k.confirmed)
     sid = str(data.get("id") or uuid.uuid4().hex[:12])
     if config.get_server(sid):
         raise HTTPException(409, "server id already exists")
@@ -135,6 +166,7 @@ async def create_server(k: ServerIn):
         "enabled": bool(data.get("enabled", True)),
         "version": data.get("version") or "",
         "auto_update": bool(data.get("auto_update", False)),
+        "sandbox": str(data.get("sandbox") or "").lower(),
         "dependencies": data.get("dependencies") or [],
         "env_schema": data.get("env_schema") or [],
     }
@@ -152,7 +184,7 @@ async def update_server(server_id: str, k: ServerIn):
     data = k.model_dump(exclude_unset=True)
     server = dict(existing)
     for field in ("display_name", "source", "registry_name", "transport",
-                  "runtime", "command", "cwd", "url", "version"):
+                  "runtime", "command", "cwd", "url", "version", "sandbox"):
         if field in data and data[field] is not None:
             server[field] = data[field]
     if "namespace" in data and data["namespace"]:
@@ -265,6 +297,7 @@ async def server_tools(server_id: str):
         "name": t.name,
         "description": (t.description or "")[:500],
         "inputSchema": getattr(t, "inputSchema", {}) or {},
+        "destructive": tool_is_destructive(conn.namespace, t),
     } for t in conn.tools]}
 
 

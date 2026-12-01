@@ -1,10 +1,10 @@
 """Farm Addons: overview, endpoint config, generated SKILL.md + client snippets."""
 import pydantic
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import PlainTextResponse, Response
 
 import access
-from farm_addons import config, deps, runtimes, updates
+from farm_addons import config, deps, runtimes, updates, backup
 from farm_addons.manager import manager
 
 router = APIRouter()
@@ -292,3 +292,35 @@ async def clients(request: Request):
     return {"url": url,
             "note": "Older opencode uses a flat mcp.<name> object (no \"servers\" wrapper).",
             "clients": _client_snippets(url)}
+
+
+@router.get("/api/addons/backup.zip")
+async def backup_zip(request: Request):
+    """Per-user backup bundle: allowed skills + memory + (admin) config."""
+    try:
+        data = backup.build(request)
+    except Exception as e:
+        raise HTTPException(500, f"backup failed: {e}")
+    name = "farm-addons-backup.zip"
+    return Response(content=data, media_type="application/zip",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{name}"'})
+
+
+@router.post("/api/addons/backup/restore")
+async def backup_restore(request: Request, restore_memory: bool = False,
+                         restore_config: bool = False):
+    """Restore a bundle. Skills import under the caller's ownership; memory
+    and config restore only when explicitly requested (config = admin only)."""
+    body = await request.body()
+    if not body:
+        raise HTTPException(400, "empty body; POST the backup zip bytes")
+    try:
+        result = backup.restore(request, body,
+                                restore_memory=restore_memory,
+                                restore_config=restore_config)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(500, f"restore failed: {e}")
+    return {"ok": True, **result}
