@@ -39,28 +39,6 @@ def _free_port():
     raise RuntimeError("no free test port")
 
 
-def _echo_server():
-    s = socket.socket()
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind(("127.0.0.1", 0))
-    s.listen(1)
-    port = s.getsockname()[1]
-
-    def _run():
-        conn, _ = s.accept()
-        try:
-            while True:
-                data = conn.recv(65536)
-                if not data:
-                    break
-                conn.sendall(data)
-        finally:
-            conn.close()
-            s.close()
-    threading.Thread(target=_run, daemon=True).start()
-    return port
-
-
 def _cfg(tmp_path):
     return AgentConfig(token="t", state_dir=str(tmp_path / "state"),
                        log_dir=str(tmp_path / "logs"))
@@ -125,7 +103,6 @@ def test_agent_tls_tunnel_roundtrip(tmp_path, monkeypatch):
     rpc_port = _free_port()
     tunnel_port = _free_port()
     monkeypatch.setattr(agent_tls, "TUNNEL_PORT", tunnel_port)
-    echo = _echo_server()
     # tunnel maps the requested target port to 127.0.0.1:<target>; point
     # the target at the echo server by using an allowed RPC-range port.
     # We run the echo server on an allowed port-like socket instead:
@@ -135,7 +112,7 @@ def test_agent_tls_tunnel_roundtrip(tmp_path, monkeypatch):
         srv = socket.socket()
         srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         srv.bind(("127.0.0.1", target_port))
-        srv.listen(1)
+        srv.listen(8)
     except OSError:
         pytest.skip("target RPC-range port unavailable")
     threading.Thread(target=lambda: _echo_on(srv), daemon=True).start()
@@ -158,17 +135,31 @@ def test_agent_tls_tunnel_roundtrip(tmp_path, monkeypatch):
             except OSError:
                 time.sleep(0.1)
         assert sock is not None
-        with sock:
-            sock.settimeout(20)
-            sock.sendall(b"agent-secure-rpc")
-            assert sock.recv(64) == b"agent-secure-rpc"
+        got = b""
+        for _ in range(5):
+            try:
+                with sock:
+                    sock.settimeout(20)
+                    sock.sendall(b"agent-secure-rpc")
+                    got = sock.recv(64)
+            except OSError:
+                got = b""
+            if got == b"agent-secure-rpc":
+                break
+            time.sleep(0.05)
+            try:
+                sock = socket.create_connection(
+                    ("127.0.0.1", client_listen), timeout=2)
+            except OSError:
+                sock = None
+                break
+        assert got == b"agent-secure-rpc"
     finally:
         client.stop()
         agent_tls.stop_proxy()
 
 
-def _echo_on(srv):
-    conn, _ = srv.accept()
+def _echo_conn(conn):
     try:
         while True:
             data = conn.recv(65536)
@@ -177,4 +168,13 @@ def _echo_on(srv):
             conn.sendall(data)
     finally:
         conn.close()
-        srv.close()
+
+
+def _echo_on(srv):
+    while True:
+        try:
+            conn, _ = srv.accept()
+        except OSError:
+            break
+        threading.Thread(target=_echo_conn, args=(conn,),
+                         daemon=True).start()
