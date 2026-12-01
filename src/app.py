@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 import config_loader as cfg
+import features
 import hf_downloader
 import local_node
 import reaper
@@ -608,7 +609,8 @@ async def index(request: Request):
     # element IDs used to silently break every button below the mismatch.
     # (app.js itself is versioned via ?v=mtime.)
     resp = templates.TemplateResponse(
-        request, "index.html", {"asset_v": _asset_version()})
+        request, "index.html", {"asset_v": _asset_version(),
+                                "assistant_enabled": features.assistant_enabled()})
     resp.headers["Cache-Control"] = "no-store, max-age=0"
     return resp
 
