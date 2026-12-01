@@ -10105,7 +10105,7 @@ function startWaveRenderer(canvasId, alphaScale, requireVisualizerTab) {
   let raf = 0;
   const frame = (t) => {
     if (!cv._wavesStarted) { raf = 0; return; }
-    raf = _vizNext(canvas, frame);
+    raf = requestAnimationFrame(frame);
     if (t - last < minInterval) return;
     last = t;
     tick(t);
@@ -10115,7 +10115,7 @@ function startWaveRenderer(canvasId, alphaScale, requireVisualizerTab) {
     cancelAnimationFrame(raf);
     raf = 0;
   };
-  raf = _vizNext(canvas, frame);
+  raf = requestAnimationFrame(frame);
   return raf;
 }
 function startFlowWaves() {
@@ -10908,7 +10908,7 @@ function startParticleBackdrop(mode) {
   const minInterval = 1000 / 30;
   const frame = (t) => {
     if (!cv._wavesStarted) { raf = 0; return; }
-    raf = _vizNext(canvas, frame);
+    raf = requestAnimationFrame(frame);
     if (t - last < minInterval) return;
     last = t;
     draw(t);
@@ -10919,7 +10919,7 @@ function startParticleBackdrop(mode) {
     raf = 0;
     window.removeEventListener("resize", resize);
   };
-  raf = _vizNext(canvas, frame);
+  raf = requestAnimationFrame(frame);
   return raf;
 }
 
@@ -11934,7 +11934,7 @@ async function loadDecodeSpeed() {
    GPUs/CPU/RAM. /api/swap/activity and /api/swap/performance read those
    (scoped keys see only their granted models); peers' GPUs come from the
    farm's own /api/stats. One chart per measure, no dual axes. */
-let smTimer = null, smBusy = false;
+var smTimer = null, smBusy = false;
 const smNum = (v) => (v == null ? "–" : Number(v).toLocaleString());
 function smTime(iso) {
   const d = new Date(iso);
