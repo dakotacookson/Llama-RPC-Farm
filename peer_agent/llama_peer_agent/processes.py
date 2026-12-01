@@ -15,6 +15,7 @@ from pathlib import Path
 from . import files
 from . import tls
 from .config import AgentConfig
+from .netinfo import link_info
 from .platform_info import board_model, tegra_gpu_unsupported_reason
 
 _PORT_RE = re.compile(r"(?:^|\s)(?:-p|--port)\s+(\d+)(?:\s|$)")
