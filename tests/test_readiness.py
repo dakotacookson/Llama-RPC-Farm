@@ -186,6 +186,12 @@ def test_delete_machine_clears_vault_agent_token(monkeypatch):
     monkeypatch.setattr(app_module.cfg.machines, "get",
                         lambda n: {"id": "m1", "name": "node1"})
     monkeypatch.setattr(app_module.cfg.machines, "delete", lambda n: [])
+    groups = [{"id": "g1", "name": "g1", "machines": ["node1", "other"]},
+              {"id": "g2", "name": "g2", "machines": ["m1"]}]
+    updates = []
+    monkeypatch.setattr(app_module.cfg.groups, "all", lambda: groups)
+    monkeypatch.setattr(app_module.cfg.groups, "update",
+                        lambda key, val: updates.append((key, val)))
     monkeypatch.setattr(secrets_vault, "set_machine_agent_token",
                         lambda ident, tok: calls.append(("tok", ident, tok)))
     monkeypatch.setattr(secrets_vault, "delete_env_value",
@@ -196,6 +202,10 @@ def test_delete_machine_clears_vault_agent_token(monkeypatch):
     ids = {c[1] for c in calls if c[0] == "tok"}
     assert {"m1", "node1"} <= ids
     assert all(c[2] == "" for c in calls if c[0] == "tok")
+    assert updates == [
+        ("g1", {"machines": ["other"]}),
+        ("g2", {"machines": []}),
+    ]
 
 
 def test_rotate_machine_token_keeps_new_on_success(monkeypatch):
