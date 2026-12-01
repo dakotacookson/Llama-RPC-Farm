@@ -376,6 +376,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     }
     if (btn.dataset.tab === "dljobs") loadDownloads();
     if (btn.dataset.tab === "chat") loadChat();
+    if (btn.dataset.tab === "assistant") loadAssistant();
     if (btn.dataset.tab === "connect") loadConnect();
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
@@ -16236,3 +16237,382 @@ function _applyAdminTabs(me) {
 if (window.__me) _applyAdminTabs(window.__me);
 api("GET", "/api/auth/me").then(_applyAdminTabs).catch(() => {});
 
+
+/* ---------------- Assistant (per-user multi-modal chat) ---------------- */
+const _asst = { cfg: null, history: [], image: null, audio: null, docs: [],
+  busy: false, loaded: false, streaming: false };
+
+function assistantMd(src) {
+  try {
+    if (window.marked) {
+      const html = window.marked.parse(String(src || ""), { breaks: true, gfm: true });
+      return window.DOMPurify ? window.DOMPurify.sanitize(html) : html;
+    }
+  } catch (_) {}
+  return (typeof chatMd === "function") ? chatMd(src) : escHtml(src || "");
+}
+
+function _asstSetStatus(msg, cls) {
+  const el = $("#asst-status");
+  if (!el) return;
+  el.textContent = msg;
+  el.className = "serving-ind" + (cls ? " " + cls : "");
+}
+
+function _asstFillSelect(id, list, withNone) {
+  const sel = $(id);
+  if (!sel) return;
+  const cur = sel.value;
+  const opts = [];
+  if (withNone) opts.push('<option value="">(none)</option>');
+  (list || []).forEach(v => opts.push(`<option value="${escHtml(v)}">${escHtml(v)}</option>`));
+  sel.innerHTML = opts.join("") || '<option value="">(none)</option>';
+  if (cur && (list || []).includes(cur)) sel.value = cur;
+  else if (!withNone && (list || []).length) sel.value = list[0];
+}
+
+function _asstRenderConfig() {
+  const c = _asst.cfg || {};
+  _asstFillSelect("#asst-chat", c.chat, false);
+  _asstFillSelect("#asst-vision", c.vision, true);
+  _asstFillSelect("#asst-audio", c.audio, true);
+  _asstFillSelect("#asst-embed", c.embedding, true);
+  _asstFillSelect("#asst-decision", c.decision, true);
+  const colls = (c.collections || []);
+  const csel = $("#asst-collection");
+  if (csel) {
+    const cur = csel.value;
+    csel.innerHTML = '<option value="">(none)</option>' +
+      colls.map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join("");
+    if (cur && colls.includes(cur)) csel.value = cur;
+  }
+  const sk = $("#asst-skills");
+  if (sk) sk.innerHTML = (c.skills || []).length
+    ? "<b>Skills:</b> " + (c.skills || []).slice(0, 20).map(s => `<span class="badge">${escHtml(s.name)}</span>`).join(" ")
+    : "No skills available for this key.";
+  const mc = $("#asst-mcp");
+  if (mc) mc.innerHTML = (c.mcp || []).length
+    ? "<b>MCP:</b> " + (c.mcp || []).map(s => `<span class="badge">${escHtml(s.namespace)} (${(s.tools || []).length})</span>`).join(" ")
+    : "No MCP servers available for this key.";
+}
+
+function _asstAddMessage(role, text) {
+  const log = $("#asst-log");
+  if (!log) return null;
+  const div = document.createElement("div");
+  div.className = `chat-msg chat-${role}`;
+  div.innerHTML = role === "user"
+    ? `<div>${escHtml(text).replace(/\n/g, "<br>")}</div>`
+    : assistantMd(text);
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  return div;
+}
+
+function _asstRenderHistory() {
+  const log = $("#asst-log");
+  if (!log) return;
+  log.innerHTML = "";
+  if (!_asst.history.length) {
+    log.innerHTML = '<p class="hint">Ask anything. Attach an image for vision, audio to transcribe, or pick a memory collection to recall documents.</p>';
+    return;
+  }
+  _asst.history.forEach(m => _asstAddMessage(m.role === "assistant" ? "assistant" : "user", m.content));
+}
+
+async function _asstSaveHistory() {
+  try { await api("POST", "/api/assistant/history", { messages: _asst.history }); } catch (_) {}
+}
+
+async function loadAssistant() {
+  if (!_asst.loaded) {
+    _asst.loaded = true;
+    try {
+      const h = await api("GET", "/api/assistant/history");
+      _asst.history = h.messages || [];
+    } catch (_) { _asst.history = []; }
+    _asstRenderHistory();
+  }
+  try {
+    _asst.cfg = await api("GET", "/api/assistant/config");
+    _asstRenderConfig();
+    _asstSetStatus("ready", "status-ok");
+  } catch (e) {
+    _asstSetStatus("error", "status-bad");
+  }
+}
+
+function _asstRenderAttachments() {
+  const host = $("#asst-attachments");
+  const mode = $("#asst-mode");
+  if (!host) return;
+  host.innerHTML = "";
+  if (_asst.image) {
+    const chip = document.createElement("span");
+    chip.className = "asst-chip";
+    chip.innerHTML = `<img src="${_asst.image}" alt=""> image <button class="small" data-rm="image"><i class="fa-solid fa-xmark"></i></button>`;
+    host.appendChild(chip);
+  }
+  if (_asst.audio) {
+    const chip = document.createElement("span");
+    chip.className = "asst-chip";
+    chip.textContent = "audio";
+    const b = document.createElement("button");
+    b.className = "small"; b.innerHTML = '<i class="fa-solid fa-xmark"></i>';
+    b.onclick = () => { _asst.audio = null; _asstRenderAttachments(); };
+    chip.appendChild(b);
+    host.appendChild(chip);
+  }
+  host.querySelectorAll('[data-rm="image"]').forEach(b => {
+    b.onclick = () => { _asst.image = null; _asstRenderAttachments(); };
+  });
+  if (mode) mode.textContent = _asst.image ? "vision" : (_asst.audio ? "audio → text" : "");
+}
+
+function _fileDataUrl(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result || ""));
+    r.onerror = rej;
+    r.readAsDataURL(file);
+  });
+}
+function _fileB64(file) {
+  return _fileDataUrl(file).then(u => u.split(",", 2)[1] || "");
+}
+
+async function _asstTranscribe(dataUri, model) {
+  const r = await api("POST", "/api/audio", { model, audio: dataUri, language: "English" });
+  return String((r?.choices?.[0]?.message?.content) || "").trim();
+}
+
+async function asstSend() {
+  if (_asst.busy) return;
+  const input = $("#asst-input");
+  let text = (input?.value || "").trim();
+  const chatModel = $("#asst-chat")?.value || "";
+  const visionModel = $("#asst-vision")?.value || "";
+  const audioModel = $("#asst-audio")?.value || "";
+  if (_asst.audio) {
+    if (!audioModel) { toast("Pick an audio model to transcribe", "bad"); return; }
+    _asstSetStatus("transcribing…", "status-warn");
+    try {
+      const transcript = await _asstTranscribe(_asst.audio, audioModel);
+      text = (transcript || "").trim();
+    } catch (e) {
+      toast("transcription failed: " + e.message, "bad");
+      _asstSetStatus("ready", "status-ok");
+      return;
+    }
+  }
+  if (!text && !_asst.image) { toast("Type a message, attach an image, or record audio", "bad"); return; }
+  const capability = _asst.image ? "vision" : "chat";
+  const model = _asst.image ? (visionModel || chatModel) : chatModel;
+  if (!model) { toast("Pick a chat model", "bad"); return; }
+
+  _asst.busy = true;
+  const sendBtn = $("#asst-send"); if (sendBtn) sendBtn.disabled = true;
+  const userText = text || (capability === "vision" ? "[image]" : "");
+  _asst.history.push({ role: "user", content: userText });
+  _asstRenderHistory();
+  _asstSaveHistory();
+  if (input) input.value = "";
+  const image = _asst.image;
+  _asst.audio = null; _asst.image = null; _asstRenderAttachments();
+
+  const holder = document.createElement("div");
+  holder.className = "chat-msg chat-assistant";
+  holder.innerHTML = '<p class="hint">⏳ thinking…</p>';
+  $("#asst-log").appendChild(holder);
+  $("#asst-log").scrollTop = $("#asst-log").scrollHeight;
+
+  const body = {
+    model, capability,
+    messages: _asst.history.map(m => ({ role: m.role, content: m.content })),
+    system_prompt: $("#asst-system")?.value || "",
+    temperature: parseFloat($("#asst-temp")?.value) || 0.7,
+    max_tokens: parseInt($("#asst-max")?.value, 10) || 1024,
+    image: image || "",
+    use_skills: $("#asst-use-skills")?.checked !== false,
+    use_mcp: $("#asst-use-mcp")?.checked !== false,
+    collection: $("#asst-collection")?.value || "",
+    embedding_model: $("#asst-embed")?.value || "",
+    memory_k: 4,
+  };
+
+  _asstSetStatus("generating…", "status-warn");
+  let full = "", reasoning = "";
+  const t0 = performance.now();
+  try {
+    const res = await fetch("/api/assistant/chat", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(d.detail || res.statusText);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    const render = () => {
+      holder.innerHTML = reasoning
+        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details><div class="chat-answer">${assistantMd(full || "…")}</div>`
+        : assistantMd(full || "…");
+      $("#asst-log").scrollTop = $("#asst-log").scrollHeight;
+    };
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n"); buf = lines.pop();
+      for (const ln of lines) {
+        const t = ln.trim();
+        if (!t.startsWith("data:")) continue;
+        const payload = t.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        let ev; try { ev = JSON.parse(payload); } catch (_) { continue; }
+        if (ev.error) throw new Error(ev.error);
+        const d = (ev.choices && ev.choices[0] && ev.choices[0].delta) || {};
+        if (d.reasoning_content) reasoning += d.reasoning_content;
+        if (d.content) full += d.content;
+        if (d.content || d.reasoning_content) render();
+      }
+    }
+    if (!full && !reasoning) full = "[no output]";
+    holder.innerHTML = reasoning
+      ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details><div class="chat-answer">${assistantMd(full)}</div>`
+      : assistantMd(full);
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    const meta = document.createElement("div");
+    meta.className = "chat-meta";
+    meta.textContent = `${model} · ${secs}s`;
+    holder.appendChild(meta);
+    _asst.history.push({ role: "assistant", content: full });
+    _asstSaveHistory();
+    _asstSetStatus("ready", "status-ok");
+  } catch (e) {
+    holder.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    _asstSetStatus("error", "status-bad");
+    toast(e.message, "bad");
+  } finally {
+    _asst.busy = false;
+    if (sendBtn) sendBtn.disabled = false;
+  }
+}
+
+async function asstIngest() {
+  const sel = $("#asst-collection")?.value || "";
+  const model = $("#asst-embed")?.value || "";
+  const msg = $("#asst-ingest-msg");
+  if (!sel) { toast("Pick a collection", "bad"); return; }
+  if (!model) { toast("Pick an embedding model", "bad"); return; }
+  if (!_asst.docs.length) { toast("Add documents first", "bad"); return; }
+  if (msg) msg.textContent = "reading files…";
+  try {
+    const files = [];
+    for (const f of _asst.docs) {
+      files.push({ filename: f.name, data_b64: await _fileB64(f) });
+    }
+    if (msg) msg.textContent = "ingesting…";
+    const r = await api("POST", "/api/assistant/ingest", {
+      collection: sel, model, files,
+    });
+    if (msg) msg.textContent = `Ingested ${r.upserted} chunks (dim ${r.dim}) into ${r.collection}.` +
+      ((r.errors || []).length ? " Warnings: " + r.errors.join("; ") : "");
+    _asst.docs = [];
+    toast("Ingested " + r.upserted + " chunks", "ok");
+  } catch (e) {
+    if (msg) msg.textContent = "failed: " + e.message;
+    toast(e.message, "bad");
+  }
+}
+
+async function asstDecision() {
+  const model = $("#asst-decision")?.value || "";
+  const state = ($("#asst-dec-state")?.value || "").trim();
+  const q = ($("#asst-dec-q")?.value || "").trim();
+  const out = $("#asst-dec-out");
+  if (!model) { toast("Pick a decision model", "bad"); return; }
+  if (!state || !q) { toast("State and question are required", "bad"); return; }
+  const criteria = {};
+  for (const line of ($("#asst-dec-opts")?.value || "").split("\n")) {
+    const s = line.trim(); if (!s) continue;
+    const i = s.indexOf("|");
+    criteria[i > 0 ? s.slice(0, i).trim() : s] = i > 0 ? (s.slice(i + 1).trim() || null) : null;
+  }
+  if (Object.keys(criteria).length < 2) { toast("Need at least 2 options", "bad"); return; }
+  if (out) out.textContent = "asking…";
+  try {
+    const r = await api("POST", "/api/assistant/decision", {
+      model, state, questions: { route: { type: "choice", instructions: q, criteria } },
+    });
+    let html = "";
+    for (const [qid, ans] of Object.entries(r.answers || {})) {
+      if (ans.type === "choice") {
+        const rows = Object.entries(ans.probabilities || {}).sort((a, b) => b[1] - a[1])
+          .map(([k, p]) => `<tr><td>${escHtml(k)}</td><td>${(p * 100).toFixed(1)}%</td></tr>`).join("");
+        html += `<div><b>${escHtml(qid)} → ${escHtml(ans.choice)}</b> (${(ans.confidence * 100).toFixed(1)}%)</div><table class="gpu-table"><tbody>${rows}</tbody></table>`;
+      }
+    }
+    if (out) out.innerHTML = html || "no answers";
+  } catch (e) {
+    if (out) out.textContent = e.message;
+    toast(e.message, "bad");
+  }
+}
+
+on("#asst-send", "click", asstSend);
+on("#asst-input", "keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); asstSend(); }
+});
+on("#asst-new", "click", async () => {
+  _asst.history = [];
+  try { await api("DELETE", "/api/assistant/history"); } catch (_) {}
+  _asstRenderHistory();
+  toast("New chat", "ok");
+});
+on("#asst-image-btn", "click", () => $("#asst-image-file")?.click());
+on("#asst-image-file", "change", async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  _asst.image = await _fileDataUrl(f);
+  _asstRenderAttachments();
+  e.target.value = "";
+});
+on("#asst-audio-btn", "click", () => $("#asst-audio-file")?.click());
+on("#asst-audio-file", "change", async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  _asst.audio = await _fileDataUrl(f);
+  _asstRenderAttachments();
+  e.target.value = "";
+});
+on("#asst-docs-btn", "click", () => $("#asst-docs")?.click());
+on("#asst-docs", "change", (e) => {
+  _asst.docs = Array.from(e.target.files || []);
+  const msg = $("#asst-ingest-msg");
+  if (msg) msg.textContent = _asst.docs.length
+    ? `${_asst.docs.length} file(s) ready — click Ingest.`
+    : "No files selected.";
+});
+on("#asst-ingest", "click", asstIngest);
+on("#asst-dec-run", "click", asstDecision);
+
+/* Assistant settings modal */
+function _asstOpenSettings() { $("#asst-settings-modal")?.classList.remove("hidden"); }
+function _asstCloseSettings() { $("#asst-settings-modal")?.classList.add("hidden"); }
+function _asstSelectSection(sec) {
+  document.querySelectorAll("[data-asst-sec]").forEach(b =>
+    b.classList.toggle("active", b.dataset.asstSec === sec));
+  document.querySelectorAll("[data-asst-panel]").forEach(p => {
+    p.hidden = p.dataset.asstPanel !== sec;
+  });
+}
+on("#asst-settings-btn", "click", _asstOpenSettings);
+on("#asst-settings-close", "click", _asstCloseSettings);
+on("#asst-settings-done", "click", _asstCloseSettings);
+on("#asst-settings-backdrop", "click", _asstCloseSettings);
+document.querySelectorAll("[data-asst-sec]").forEach(b => {
+  b.onclick = () => _asstSelectSection(b.dataset.asstSec);
+});

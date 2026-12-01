@@ -72,6 +72,7 @@ from routes.addons_qdrant import router as addons_qdrant_router
 from routes.addons_graph import router as addons_graph_router
 from routes.skills_host import router as skills_host_router
 from routes.terminal import router as terminal_router
+from routes.assistant import router as assistant_router
 
 for _router in (flow_router, hf_router, hardware_router, files_router,
                 readiness_router, swap_router, ui_state_router,
@@ -83,7 +84,7 @@ for _router in (flow_router, hf_router, hardware_router, files_router,
                 rpc_security_router, addons_mcp_router,
                 addons_status_router, addons_skills_router,
                 addons_qdrant_router, addons_graph_router, skills_host_router,
-                terminal_router):
+                terminal_router, assistant_router):
     app.include_router(_router)
 
 
