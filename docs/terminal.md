@@ -40,6 +40,26 @@ After it finishes, click **Refresh** and then **Connect**. Existing running
 sessions are listed under **Running sessions** with **Attach** (reattach to a
 live TUI instead of spawning another) and **Kill**.
 
+Other popular agent CLIs are exposed as **connect-only** options — they appear
+in the picker with a docs link but **no Install button** (the farm never
+installs them for you). Install whichever you want yourself, then Refresh:
+
+| Agent | Command | Docs |
+|-------|---------|------|
+| OpenClaw | `openclaw` | https://docs.openclaw.ai/install |
+| Pi | `pi` | https://pi.dev/docs/latest/usage |
+| Claude Code | `claude` | https://docs.anthropic.com/en/docs/claude-code/setup |
+| Codex CLI | `codex` | https://github.com/openai/codex |
+| Gemini CLI | `gemini` | https://github.com/google-gemini/gemini-cli |
+| Aider | `aider` | https://aider.chat/docs/install.html |
+| Goose | `goose session` | https://block.github.io/goose/docs/getting-started/installation |
+| Crush | `crush` | https://github.com/charmbracelet/crush |
+| Amp | `amp` | https://ampcode.com |
+| Qwen Code | `qwen` | https://github.com/QwenLM/qwen-code |
+| Cursor Agent | `cursor-agent` | https://cursor.com/cli |
+
+Override any command under `terminal.agents`.
+
 Override an installer or add one for a custom agent in
 `config/settings.yaml` (each command is an argv list; keep it a trusted,
 server-side value):

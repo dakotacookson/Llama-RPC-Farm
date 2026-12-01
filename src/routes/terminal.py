@@ -36,10 +36,39 @@ DEFAULT_AGENTS = {
     "opencode": ["opencode"],
     # bare `hermes` opens the web dashboard; `hermes chat` is the TUI
     "hermes": ["hermes", "chat"],
+    # ---- connect-only options (no auto-install; users install these) ----
+    "openclaw": ["openclaw"],
+    "pi": ["pi"],
+    "claude": ["claude"],
+    "codex": ["codex"],
+    "gemini": ["gemini"],
+    "aider": ["aider"],
+    "goose": ["goose", "session"],
+    "crush": ["crush"],
+    "amp": ["amp"],
+    "qwen": ["qwen"],
+    "cursor-agent": ["cursor-agent"],
 }
 
-# Official installers (server-side allowlist; never user-supplied). Buttons in
-# the UI run these in a PTY when an agent is missing.
+DEFAULT_LABELS = {
+    "opencode": "OpenCode",
+    "hermes": "Hermes Agent",
+    "openclaw": "OpenClaw",
+    "pi": "Pi",
+    "claude": "Claude Code",
+    "codex": "Codex CLI",
+    "gemini": "Gemini CLI",
+    "aider": "Aider",
+    "goose": "Goose",
+    "crush": "Crush",
+    "amp": "Amp",
+    "qwen": "Qwen Code",
+    "cursor-agent": "Cursor Agent",
+}
+
+# Installers run ONLY for the entries below that have a `command`; the rest
+# are connect-only (a docs link, no Install button). Buttons in the UI run
+# these server-side allowlisted commands in a PTY when an agent is missing.
 DEFAULT_INSTALL = {
     "opencode": {
         "label": "OpenCode",
@@ -57,6 +86,32 @@ DEFAULT_INSTALL = {
                     "curl -fsSL https://hermes-agent.nousresearch.com/install.sh | bash"],
         "config_dirs": ["~/.hermes"],
     },
+    # connect-only: docs links, deliberately NO command (no auto-install)
+    "openclaw": {"label": "OpenClaw", "url": "https://docs.openclaw.ai/install",
+                 "hint": "Install OpenClaw yourself, then Refresh"},
+    "pi": {"label": "Pi", "url": "https://pi.dev/docs/latest/usage",
+           "hint": "Install Pi yourself, then Refresh"},
+    "claude": {"label": "Claude Code",
+               "url": "https://docs.anthropic.com/en/docs/claude-code/setup",
+               "hint": "Install Claude Code yourself, then Refresh"},
+    "codex": {"label": "Codex CLI", "url": "https://github.com/openai/codex",
+              "hint": "Install Codex CLI yourself, then Refresh"},
+    "gemini": {"label": "Gemini CLI",
+               "url": "https://github.com/google-gemini/gemini-cli",
+               "hint": "Install Gemini CLI yourself, then Refresh"},
+    "aider": {"label": "Aider", "url": "https://aider.chat/docs/install.html",
+              "hint": "Install Aider yourself, then Refresh"},
+    "goose": {"label": "Goose",
+              "url": "https://block.github.io/goose/docs/getting-started/installation",
+              "hint": "Install Goose yourself, then Refresh"},
+    "crush": {"label": "Crush", "url": "https://github.com/charmbracelet/crush",
+              "hint": "Install Crush yourself, then Refresh"},
+    "amp": {"label": "Amp", "url": "https://ampcode.com",
+            "hint": "Install Amp yourself, then Refresh"},
+    "qwen": {"label": "Qwen Code", "url": "https://github.com/QwenLM/qwen-code",
+             "hint": "Install Qwen Code yourself, then Refresh"},
+    "cursor-agent": {"label": "Cursor Agent", "url": "https://cursor.com/cli",
+                     "hint": "Install Cursor Agent yourself, then Refresh"},
 }
 _BUFFER_MAX = 256 * 1024
 _IDLE_DEFAULT = 3600
@@ -113,7 +168,7 @@ def _agent_info(agent: str, cfg: dict) -> dict:
     configured = any(os.path.isdir(os.path.expanduser(str(d))) for d in dirs)
     return {
         "id": agent,
-        "label": inst.get("label") or agent,
+        "label": inst.get("label") or DEFAULT_LABELS.get(agent) or agent,
         "installed": bool(exe),
         "path": exe or "",
         "configured": configured,
@@ -232,6 +287,15 @@ class PtySession:
         except Exception:
             self.ws = None
 
+    async def _notify_exit(self):
+        ws = self.ws
+        if ws is None:
+            return
+        try:
+            await ws.send_json({"type": "exited"})
+        except Exception:
+            pass
+
     async def attach(self, ws):
         self.ws = ws
         self.last_active = time.time()
@@ -272,6 +336,11 @@ class PtySession:
             os.close(self.master)
         except Exception:
             pass
+        if self.ws is not None:
+            try:
+                self.loop.create_task(self._notify_exit())
+            except Exception:
+                pass
 
     def kill(self):
         self._close()

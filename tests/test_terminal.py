@@ -108,3 +108,27 @@ def test_agent_info_marks_missing_but_installable(monkeypatch):
     assert info["installed"] is False
     assert info["install"]["available"] is True
     assert "opencode.ai" in info["install"]["url"]
+
+
+def test_popular_agents_present_connect_only(monkeypatch):
+    monkeypatch.setattr(terminal, "_settings", lambda: {})
+    cfg = terminal._config()
+    for a in ("openclaw", "pi", "claude", "codex", "gemini", "aider",
+              "goose", "crush", "amp", "qwen", "cursor-agent"):
+        assert a in cfg["agents"]
+        # connect-only: a docs link but no auto-install command
+        assert not cfg["install"][a].get("command")
+        assert cfg["install"][a]["url"]
+    # the two with official installers keep them
+    assert cfg["install"]["opencode"].get("command")
+    assert cfg["install"]["hermes"].get("command")
+
+
+def test_agent_label_and_no_installer(monkeypatch):
+    monkeypatch.setattr(terminal, "_settings", lambda: {})
+    monkeypatch.setattr(terminal, "_find_exe", lambda name: None)
+    info = terminal._agent_info("pi", terminal._config())
+    assert info["label"] == "Pi"
+    assert info["installed"] is False
+    assert info["install"]["available"] is False
+    assert info["install"]["url"]
