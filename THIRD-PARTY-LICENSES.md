@@ -21,13 +21,13 @@ closed-source wrapper product, provided you keep the notices below.
 | uvicorn, jinja2, httpx, websockets, starlette | BSD-3-Clause (jinja2: BSD-3-Clause; others BSD/MIT-family) | respective PyPI/GitHub pages | Normal pip dependencies. |
 | uv installer (astral-sh/uv, fetched by `install.sh` if needed) | MIT / Apache-2.0 | https://github.com/astral-sh/uv | Downloaded at install time only. |
 | Google Fonts: Inter + JetBrains Mono (loaded via fonts.googleapis.com in `ui/templates/index.html`) | SIL Open Font License 1.1 | https://fonts.google.com | Remote stylesheet link only. Commercial use allowed. |
-| Font Awesome Free 6.5.2 (loaded via cdnjs in `ui/templates/index.html`) | Icons: CC BY 4.0 · Fonts: SIL OFL 1.1 · Code: MIT — Copyright FortAwesome | https://fontawesome.com/license/free | Remote CSS link only. Commercial use allowed **with attribution** (see below). |
 
 ## Vendored code (copied into this repo)
 
 | Component | License | Source | What we do |
 |-----------|---------|--------|------------|
 | Ace editor 1.36.5 (`ace.min.js`, modes, theme, searchbox, worker-json) | BSD-3-Clause — Copyright (c) 2010, Ajax.org B.V. | https://github.com/ajaxorg/ace | Vendored under `ui/static/vendor/ace/` so the Farm Addons MCP config editor works offline on a LAN. Copyright + permission notice preserved. |
+| Font Awesome Free 6.5.2 (CSS + webfonts) | Icons: CC BY 4.0 · Fonts: SIL OFL 1.1 · Code: MIT — Copyright FortAwesome | https://fontawesome.com/license/free | Vendored under `ui/static/vendor/fontawesome/` so icons render on LAN clients without internet/CDN access. License text in `LICENSE.txt`; attribution required (see below). |
 | xterm.js + addon-fit (`@xterm/xterm`, `@xterm/addon-fit`) | MIT License — Copyright (c) 2014-2024 The xterm.js authors | https://github.com/xtermjs/xterm.js | Vendored under `ui/static/vendor/xterm/` for the agent terminal. MIT notice preserved. |
 | marked v12 | MIT License — Copyright (c) 2011-2024, Christopher Jeffrey | https://github.com/markedjs/marked | Vendored under `ui/static/vendor/marked/` for Assistant markdown rendering. MIT notice preserved. |
 | DOMPurify v3 | Apache License 2.0 / Mozilla Public License 2.0 — Copyright Cure53 and other contributors | https://github.com/cure53/DOMPurify | Vendored under `ui/static/vendor/dompurify/` to sanitize rendered markdown. Notices preserved. |
