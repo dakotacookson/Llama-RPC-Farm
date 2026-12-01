@@ -14516,11 +14516,11 @@ function _drawLightning(ctx, sx, sy, act, links, th, glow, ts) {
       for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
       ctx.stroke();
     };
-    ctx.globalAlpha = 0.10 * glow;
-    ctx.lineWidth = 5;
+    ctx.globalAlpha = 0.16 * glow;
+    ctx.lineWidth = 6;
     stroke();
-    ctx.globalAlpha = (0.55 + 0.35 * Math.sin(phase * 2)) * glow;
-    ctx.lineWidth = 1.15;
+    ctx.globalAlpha = (0.7 + 0.3 * Math.sin(phase * 2)) * glow;
+    ctx.lineWidth = 1.5;
     stroke();
     const t = ((tt / 650 + seed) % 1);
     const k = Math.min(nseg - 1, Math.floor(t * nseg));
@@ -15399,7 +15399,7 @@ function renderBrain3D(canvasId, points, opts) {
         for (let k = 0; k < 120; k++) sampled.push(act[Math.floor(k * step)]);
         act = sampled;
       }
-      const bolts = _boltLinks3D(P, act, 0.55);
+      const bolts = _boltLinks3D(P, act, 2.5);
       _drawLightning(ctx, sxP, syP, act, bolts, th, glow, ts);
     }
     ctx.globalAlpha = 1;
