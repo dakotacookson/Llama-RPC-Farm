@@ -8,6 +8,7 @@ import sys
 import time
 
 from .platform_info import tegra_gpu_unsupported_reason
+from .netinfo import link_info
 
 _NVIDIA = ("nvidia-smi", "--query-gpu=index,name,utilization.gpu,"
            "memory.used,memory.total,temperature.gpu,compute_cap,uuid",
@@ -398,7 +399,13 @@ def _windows():
 
 def collect() -> dict:
     if os.name == "nt":
-        return _windows()
-    if sys.platform == "darwin":
-        return _macos()
-    return _linux()
+        data = _windows()
+    elif sys.platform == "darwin":
+        data = _macos()
+    else:
+        data = _linux()
+    try:
+        data["network"] = link_info()
+    except Exception:
+        pass
+    return data

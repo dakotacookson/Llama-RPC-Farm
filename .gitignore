@@ -95,6 +95,7 @@ peer_agent/llama_peer_agent/build_info.py
 
 # Farm Addons runtime state (MCP servers, encrypted env, skills, logs)
 config/farm_addons/
+config/assistant/
 generated/farm_addons/
 generated/qdrant/
 

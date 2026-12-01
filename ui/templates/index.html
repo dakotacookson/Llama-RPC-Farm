@@ -27,6 +27,11 @@
       <div class="nav-sec">
         <button data-tab="dashboard" class="active" title="Dashboard"><i class="fa-solid fa-gauge-high"></i><span>Dashboard</span></button>
       </div>
+      <div class="nav-sec nav-sec-tab">
+        <button type="button" data-tab="assistant" class="nav-collapse-btn" title="Assistant — chat, vision, audio, memory, decisions">
+          <span class="nav-label"><i class="fa-solid fa-wand-magic-sparkles nav-sec-icon"></i> Assistant</span>
+        </button>
+      </div>
       <div class="nav-sec collapsible" data-nav-open="1">
         <button type="button" class="nav-collapse-btn" aria-expanded="true">
           <span class="nav-label"><i class="fa-solid fa-user nav-sec-icon"></i> User</span>
@@ -2099,6 +2104,101 @@ technical | bugs, errors, login problems</textarea></label>
       </div>
     </section>
 
+    <section id="tab-assistant" class="tab">
+      <div class="asst-header">
+        <div class="addon-hero-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+        <div style="flex:1; min-width:200px">
+          <h2 style="margin:0; font-size:1.3em">Assistant</h2>
+          <div class="hint" style="margin-top:2px">One chat for chat, vision, audio, document memory, and decisions — scoped to your key.</div>
+        </div>
+        <span id="asst-status" class="serving-ind">idle</span>
+        <button class="small" id="asst-settings-btn" title="Assistant settings"><i class="fa-solid fa-gear"></i> Settings</button>
+        <button class="small" id="asst-new"><i class="fa-solid fa-plus"></i> New chat</button>
+      </div>
+
+      <div class="asst-wrap">
+        <div class="card asst-main">
+          <div id="asst-log" class="asst-log"></div>
+          <div id="asst-attachments" class="asst-attachments"></div>
+          <div class="asst-composer">
+            <textarea id="asst-input" rows="3" placeholder="Message… (Enter to send, Shift+Enter for a new line)"></textarea>
+            <div class="row asst-actions">
+              <input type="file" id="asst-image-file" accept="image/*" hidden>
+              <button class="small" id="asst-image-btn"><i class="fa-solid fa-image"></i> Image</button>
+              <button class="small" id="asst-audio-btn"><i class="fa-solid fa-microphone"></i> Audio</button>
+              <input type="file" id="asst-doc-file" multiple hidden accept=".txt,.md,.markdown,.csv,.tsv,.json,.yaml,.yml,.xml,.html,.htm,.pdf,.docx,.xlsx,.py,.js,.ts,.rs,.go,.java,.sql,.log">
+              <button class="small" id="asst-doc-btn"><i class="fa-solid fa-file-arrow-up"></i> Document</button>
+              <button class="small" id="asst-dec-toggle" title="Send the next message to the decision model (the chat model structures it first)"><i class="fa-solid fa-scale-balanced"></i> Decision</button>
+              <span id="asst-mode" class="hint"></span>
+              <span style="flex:1"></span>
+              <button class="small" id="asst-send" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-paper-plane"></i> Send</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="asst-settings-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="asst-settings-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="asst-settings-title" style="max-width:900px; width:min(96vw,900px)">
+          <div class="modal-header">
+            <h3 id="asst-settings-title"><i class="fa-solid fa-gear"></i> Assistant settings</h3>
+            <button class="small" id="asst-settings-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          <div class="modal-body">
+            <div class="asst-settings-grid">
+              <nav class="asst-settings-nav">
+                <button type="button" class="hw-chip active" data-asst-sec="models"><i class="fa-solid fa-microchip"></i> Models</button>
+                <button type="button" class="hw-chip" data-asst-sec="context"><i class="fa-solid fa-puzzle-piece"></i> Context</button>
+                <button type="button" class="hw-chip" data-asst-sec="memory"><i class="fa-solid fa-brain"></i> Memory</button>
+                <button type="button" class="hw-chip" data-asst-sec="generation"><i class="fa-solid fa-sliders"></i> Generation</button>
+              </nav>
+              <div class="asst-settings-panels">
+                <div class="asst-sec active" data-asst-panel="models">
+                  <h3>Models</h3>
+                  <p class="hint">Pick which farm model each capability uses. Lists are scoped to your key.</p>
+                  <label>Chat <select id="asst-chat"></select></label>
+                  <label>Vision <select id="asst-vision"></select></label>
+                  <label>Audio (transcription) <select id="asst-audio"></select></label>
+                  <label>Embedding (memory) <select id="asst-embed"></select></label>
+                  <label>Decision <select id="asst-decision"></select></label>
+                </div>
+                <div class="asst-sec" data-asst-panel="context" hidden>
+                  <h3>Context</h3>
+                  <p class="hint">Tell the model what Skills and MCP tools your key can use.</p>
+                  <label class="hw-chip" title="Tell the model about your skills"><input type="checkbox" id="asst-use-skills" checked><span class="chip-name">Use skills</span></label>
+                  <label class="hw-chip" title="Tell the model about your MCP tools"><input type="checkbox" id="asst-use-mcp" checked><span class="chip-name">Use MCP catalog</span></label>
+                  <div id="asst-skills" class="hint" style="margin-top:10px"></div>
+                  <div id="asst-mcp" class="hint" style="margin-top:4px"></div>
+                </div>
+                <div class="asst-sec" data-asst-panel="memory" hidden>
+                  <h3>Memory</h3>
+                  <div id="asst-memory-status" class="hint" style="margin-bottom:8px">checking…</div>
+                  <label>Collection <select id="asst-collection"><option value="">(none)</option></select></label>
+                  <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
+                    <input id="asst-new-collection" placeholder="new collection name" style="flex:1; min-width:140px">
+                    <button class="small" id="asst-create-collection"><i class="fa-solid fa-plus"></i> Create</button>
+                  </div>
+                  <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
+                    <button class="small danger" id="asst-clear-memory"><i class="fa-solid fa-eraser"></i> Clear collection</button>
+                    <button class="small danger" id="asst-delete-memory"><i class="fa-solid fa-trash"></i> Delete collection</button>
+                  </div>
+                  <div class="hint" style="margin-top:6px">Documents are uploaded from the chat composer. Memory is always on: matching chunks from the selected collection are recalled automatically. <b>Clear</b> removes all points; <b>Delete</b> drops and recreates the collection.</div>
+                </div>
+                <div class="asst-sec" data-asst-panel="generation" hidden>
+                  <h3>Generation</h3>
+                  <label>System prompt <textarea id="asst-system" rows="4" placeholder="Optional instructions…"></textarea></label>
+                  <p class="hint" style="margin-top:8px">Temperature and max tokens come from each model's own config — the Assistant does not override them.</p>
+                </div>
+              </div>
+            </div>
+          </div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="asst-settings-done" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)">Done</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section id="tab-terminal" class="tab">
       <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
         <div class="addon-hero-icon"><i class="fa-solid fa-window-restore"></i></div>
@@ -2266,6 +2366,8 @@ technical | bugs, errors, login problems</textarea></label>
   <script src="/static/vendor/ace/theme-monokai.min.js?v={{ asset_v }}"></script>
   <script src="/static/vendor/xterm/xterm.js?v={{ asset_v }}"></script>
   <script src="/static/vendor/xterm/addon-fit.js?v={{ asset_v }}"></script>
+  <script src="/static/vendor/marked/marked.min.js?v={{ asset_v }}"></script>
+  <script src="/static/vendor/dompurify/purify.min.js?v={{ asset_v }}"></script>
   <script src="/static/app.js?v={{ asset_v }}"></script>
   <script>
   (() => {

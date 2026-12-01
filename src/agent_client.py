@@ -120,6 +120,29 @@ def _ssl_context():
         raise AgentError(f"agent TLS context unavailable: {e}") from e
 
 
+def _slow_factor(machine) -> float:
+    """Wireless peers are far slower/lossier; be more patient with them."""
+    try:
+        d = (machine or {}).get("detected") or {}
+        link = d.get("link_type") or (d.get("network") or {}).get("type")
+        if link == "wifi":
+            return 2.5
+    except Exception:
+        pass
+    return 1.0
+
+
+def _scaled_timeout(machine, timeout: float) -> float:
+    try:
+        timeout = float(timeout)
+    except (TypeError, ValueError):
+        return timeout
+    f = _slow_factor(machine)
+    if f <= 1.0:
+        return timeout
+    return max(timeout, min(timeout * f, 180.0))
+
+
 def _open(req, timeout, machine):
     if _agent_uses_tls(machine):
         ctx = _ssl_context()
@@ -152,7 +175,7 @@ def _request(machine, method: str, path: str, body=None, timeout=6.0,
     req = urllib.request.Request(_base(machine) + path, data=data,
                                  method=method, headers=headers)
     try:
-        with _open(req, timeout, machine) as resp:
+        with _open(req, _scaled_timeout(machine, timeout), machine) as resp:
             raw = resp.read(1_048_576)
             return json.loads(raw.decode("utf-8") or "{}")
     except urllib.error.HTTPError as e:
@@ -180,7 +203,7 @@ def pair(machine, token, timeout=8.0) -> dict:
         headers={"Content-Type": "application/json",
                  "Accept": "application/json"})
     try:
-        with _open(req, timeout, machine) as resp:
+        with _open(req, _scaled_timeout(machine, timeout), machine) as resp:
             return json.loads(resp.read().decode("utf-8") or "{}")
     except urllib.error.HTTPError as e:
         try:
@@ -246,7 +269,7 @@ def speedtest(machine, mb=50, timeout=120.0):
     start = _time.monotonic()
     total = 0
     try:
-        with _open(req, timeout, machine) as resp:
+        with _open(req, _scaled_timeout(machine, timeout), machine) as resp:
             while True:
                 chunk = resp.read(1024 * 1024)
                 if not chunk:
@@ -366,7 +389,7 @@ def file_read_stream(machine, path, timeout=3600.0):
         _base(machine) + f"/files/read?{query}",
         headers={"Authorization": f"Bearer {token}"})
     try:
-        return _open(req, timeout, machine)
+        return _open(req, _scaled_timeout(machine, timeout), machine)
     except urllib.error.HTTPError as e:
         try:
             detail = e.read(1000).decode("utf-8", "replace")
@@ -402,7 +425,7 @@ def file_write_stream(machine, path, fileobj, size, mode=None,
                  "Content-Length": str(length),
                  "Accept": "application/json"})
     try:
-        with _open(req, timeout, machine) as resp:
+        with _open(req, _scaled_timeout(machine, timeout), machine) as resp:
             raw = resp.read(1_048_576)
             return json.loads(raw.decode("utf-8") or "{}")
     except urllib.error.HTTPError as e:

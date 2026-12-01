@@ -491,6 +491,11 @@ async def detect_hardware(name: str):
         "cores": stats["cores"],
         "ram_total_gb": _ram_gb(stats["ram_total_gb"]),
     })
+    net = stats.get("network")
+    if isinstance(net, dict) and net:
+        detected["network"] = net
+        if net.get("type"):
+            detected["link_type"] = net.get("type")
     arch, board = _detect_arch_board(machine)
     if arch:
         detected["arch"] = arch

@@ -293,7 +293,9 @@ async def save_model(m: ModelConfigIn, request: Request):
                     if ((v.get("label") or "").strip() not in posted
                         and f"{mid}--{(v.get('label') or '').strip()}"
                         not in allow)]
-            m.variants = list(m.variants or []) + kept
+            combined = list(m.variants or []) + kept
+            m.variants = [v if isinstance(v, VariantIn) else VariantIn(**v)
+                          for v in combined]
     # optional group affinity: must exist if set
     if m.group:
         g = cfg.groups.get(m.group)

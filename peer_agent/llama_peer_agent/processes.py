@@ -754,6 +754,7 @@ def info(config: AgentConfig) -> dict:
         "model_roots": list(config.model_roots),
         "rpc_available": bool(rpc_binary(config)),
         "llama_available": bool(llama_binary(config)),
+        "network": link_info(),
     }
 
 

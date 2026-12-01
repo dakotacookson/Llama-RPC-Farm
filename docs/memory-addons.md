@@ -76,6 +76,32 @@ GET  /api/addons/rag/collections/meta       # dim/distance/model/count per colle
 - Per-collection metadata is stored in `config/farm_addons/addons.yaml`
   (`rag.collection_meta`). Ingest is admin-only.
 
+### Chunk schema & full-document reconstruction
+
+Ingest follows the usual Qdrant RAG best practices: chunks are self-describing
+**chunk sets** that carry their hierarchy, and the embedded text includes the
+heading path (not just the payload):
+
+- Each chunk point payload has: `text`, `context` (previous+current+next
+  window, so retrieval can return a wider passage), `source`, `title`,
+  `doc_id`, `content_hash`, `chunk_index`, `chunk_count`, `start`, `end`,
+  `headings` (heading lineage), `collection`, `model`.
+- Chunks cover the whole document (with overlap) and are written with
+  **deterministic point IDs**; re-ingesting a document first deletes its old
+  `doc_id` chunks, so revisions can't leave stale tail chunks.
+- Retrieval returns the small chunk plus its `context` and `doc_id`.
+- **Reconstruct the full document** from its chunks (offsets de-duplicate the
+  overlap):
+
+```http
+POST /api/assistant/memory/document
+Authorization: Bearer <farm-key>
+{"collection": "docs", "doc_id": "<payload doc_id>"}
+```
+
+Tables are embedded as text; PDFs/DOCX/XLSX are extracted to text before
+chunking (never raw bytes).
+
 ## Graph — Obsidian
 
 Provider page: **Memory → Graph**. The provider card opens the detail view.

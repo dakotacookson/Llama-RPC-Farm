@@ -97,6 +97,71 @@ def chunk_text(text: str, size: int = 900, overlap: int = 120) -> list:
     return chunks
 
 
+_HEADING_RE = re.compile(r"^(#{1,6})\s+(.+?)\s*#*\s*$", re.M)
+
+
+def _headings(text: str):
+    return [(m.start(), len(m.group(1)), m.group(2).strip())
+            for m in _HEADING_RE.finditer(text)]
+
+
+def _lineage(headings, pos: int):
+    stack = []
+    for hpos, level, title in headings:
+        if hpos > pos:
+            break
+        while stack and stack[-1][0] >= level:
+            stack.pop()
+        stack.append((level, title))
+    return [t for _lvl, t in stack]
+
+
+def chunk_document(text: str, size: int = 900, overlap: int = 120) -> list:
+    """Chunk a document for RAG, keeping offsets, heading lineage, and a
+    parent context window. Chunks cover the whole text (with overlap) so the
+    original can be reconstructed from them."""
+    text = re.sub(r"\r\n?", "\n", text or "")
+    if not text.strip():
+        return []
+    size = max(64, int(size))
+    overlap = max(0, min(int(overlap), size // 2))
+    heads = _headings(text)
+    chunks, start, idx, n = [], 0, 0, len(text)
+    while start < n:
+        end = min(n, start + size)
+        if end < n:
+            for sep in ("\n\n", "\n", ". ", " "):
+                cut = text.rfind(sep, start + size // 2, end)
+                if cut != -1:
+                    end = cut + len(sep)
+                    break
+        piece = text[start:end]
+        if piece.strip():
+            chunks.append({"text": piece, "start": start, "end": end,
+                           "index": idx, "headings": _lineage(heads, start)})
+            idx += 1
+        if end >= n:
+            break
+        start = max(end - overlap, start + 1)
+    # parent context = previous + current + next chunk (retrieve small, return
+    # a wider window to the model)
+    for i, c in enumerate(chunks):
+        a = chunks[max(0, i - 1)]["start"]
+        b = chunks[min(len(chunks) - 1, i + 1)]["end"]
+        c["context"] = text[a:b]
+    return chunks
+
+
+def _embed_text(chunk: dict) -> str:
+    """Embed the heading lineage with the chunk (best practice: put the
+    hierarchy in the embedded text, not only in payload)."""
+    lineage = chunk.get("headings") or []
+    if lineage:
+        return " > ".join(lineage) + "\n\n" + chunk.get("text", "")
+    return chunk.get("text", "")
+
+
+
 def _strip_html(html: str) -> str:
     html = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", html)
     text = re.sub(r"(?s)<[^>]+>", " ", html)
@@ -170,14 +235,25 @@ async def ingest(collection: str, model: str, sources: list,
             raise ValueError("each source must be an object")
         docs.extend(await _read_source(src))
 
-    chunks = []  # (label, chunk_index, text)
+    documents, entries = [], []
     for label, text in docs:
-        for i, piece in enumerate(chunk_text(text, chunk_size, overlap)):
-            chunks.append((label, i, piece))
-    if not chunks:
+        doc_id = hashlib.sha256(f"{name}:{label}".encode()).hexdigest()[:16]
+        content_hash = hashlib.sha256((text or "").encode()).hexdigest()[:16]
+        cs = chunk_document(text, chunk_size, overlap)
+        if not cs:
+            continue
+        title = (cs[0]["headings"][0] if cs[0]["headings"]
+                 else (os.path.basename(label) or label))[:300]
+        documents.append({"doc_id": doc_id, "source": label, "title": title,
+                          "chunks": len(cs), "content_hash": content_hash})
+        for c in cs:
+            entries.append({"doc_id": doc_id, "source": label,
+                            "content_hash": content_hash, "title": title,
+                            "chunk_count": len(cs), "chunk": c})
+    if not entries:
         raise ValueError("no text extracted from the provided sources")
 
-    vectors = await embed_texts(model, [c[2] for c in chunks])
+    vectors = await embed_texts(model, [_embed_text(e["chunk"]) for e in entries])
     if not vectors or not vectors[0]:
         raise ValueError("embedding endpoint returned no vectors")
     dim = len(vectors[0])
@@ -198,22 +274,47 @@ async def ingest(collection: str, model: str, sources: list,
 
     if status == 404 or existing_dim is None:
         if status not in (404, 0) and existing_dim is None:
-            # couldn't introspect an existing collection; refuse to clobber
             raise ValueError(f"cannot introspect existing collection '{name}'")
         cstatus, cbody = qdrant.create_collection(name, dim, distance)
         if cstatus not in (200, 201):
             raise ValueError(f"failed to create collection: {cbody}")
 
+    # Idempotent re-ingest: drop this document's previous chunks so a shorter
+    # revision cannot leave orphan tail chunks behind.
+    for d in documents:
+        qdrant.request(
+            "POST", f"/collections/{name}/points/delete?wait=true",
+            {"filter": {"should": [
+                {"key": "doc_id", "match": {"value": d["doc_id"]}},
+                # also clears legacy chunks (older schema had no doc_id)
+                {"key": "source", "match": {"value": d["source"]}}]}})
+
+    ts = datetime.datetime.now(datetime.timezone.utc).isoformat(
+        timespec="seconds")
     points = []
-    for (label, idx, text), vec in zip(chunks, vectors):
+    for e, vec in zip(entries, vectors):
+        c = e["chunk"]
         pid = str(uuid.uuid5(uuid.NAMESPACE_URL,
-                             f"{name}:{label}:{idx}:"
-                             + hashlib.sha1(text.encode()).hexdigest()[:12]))
+                             f"{name}:{e['doc_id']}:{c['index']}"))
         points.append({
             "id": pid,
             "vector": vec,
-            "payload": {"text": text, "source": label, "chunk": idx,
-                        "collection": name, "model": model},
+            "payload": {
+                "text": c["text"],
+                "context": c.get("context") or c["text"],
+                "source": e["source"],
+                "doc_id": e["doc_id"],
+                "content_hash": e["content_hash"],
+                "title": e["title"],
+                "chunk_index": c["index"],
+                "chunk_count": e["chunk_count"],
+                "start": c["start"],
+                "end": c["end"],
+                "headings": c.get("headings") or [],
+                "collection": name,
+                "model": model,
+                "ingested_at": ts,
+            },
         })
 
     upserted = 0
@@ -238,5 +339,48 @@ async def ingest(collection: str, model: str, sources: list,
     except Exception:
         pass
     return {"collection": name, "model": model, "dim": dim,
-            "distance": distance, "chunks": len(chunks),
-            "upserted": upserted, "sources": len(docs), **info}
+            "distance": distance, "chunks": len(entries),
+            "upserted": upserted, "sources": len(docs),
+            "documents": documents, **info}
+
+
+async def reconstruct(collection: str, doc_id: str):
+    """Rebuild a full document from its stored chunks (ordered by chunk_index,
+    de-duplicating the overlap via start offsets)."""
+    name = _valid_name(collection)
+    points, offset = [], None
+    while True:
+        body = {"limit": 1000, "with_payload": True, "with_vector": False,
+                "filter": {"must": [
+                    {"key": "doc_id", "match": {"value": doc_id}}]}}
+        if offset is not None:
+            body["offset"] = offset
+        st, data = qdrant.request(
+            "POST", f"/collections/{name}/points/scroll", body)
+        if st != 200 or not isinstance(data, dict):
+            raise ValueError(f"scroll failed: {data}")
+        result = data.get("result") or {}
+        batch = result.get("points") or []
+        points.extend(batch)
+        offset = result.get("next_page_offset")
+        if not batch or offset is None:
+            break
+    if not points:
+        return None
+    points.sort(key=lambda p: (p.get("payload") or {}).get("chunk_index", 0))
+    meta, out = {}, ""
+    for p in points:
+        c = p.get("payload") or {}
+        if not meta:
+            meta = {k: c.get(k) for k in ("source", "doc_id", "title",
+                                          "content_hash", "chunk_count",
+                                          "collection", "model", "headings")}
+        s = int(c.get("start") or 0)
+        piece = c.get("text") or ""
+        if s >= len(out):
+            out += " " * (s - len(out)) + piece
+        else:
+            overlap = len(out) - s
+            if overlap < len(piece):
+                out += piece[overlap:]
+    return {**meta, "text": out, "chunks": len(points)}

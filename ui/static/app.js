@@ -376,6 +376,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     }
     if (btn.dataset.tab === "dljobs") loadDownloads();
     if (btn.dataset.tab === "chat") loadChat();
+    if (btn.dataset.tab === "assistant") loadAssistant();
     if (btn.dataset.tab === "connect") loadConnect();
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
@@ -1294,6 +1295,7 @@ function statCardHTML(m) {
             <span class="machine-name-row">
               <span class="card-name">${escHtml(m.name)}</span>
               ${m.is_master ? '<span class="badge badge-master">master</span>' : ""}
+              ${m.link_type === "wifi" ? `<span class="badge" title="Wi-Fi link${(m.network && m.network.signal_dbm) ? ` · ${m.network.signal_dbm} dBm` : ""}${(m.network && m.network.speed_mbps) ? ` · ${m.network.speed_mbps} Mbps` : ""} — slower/lossier">wifi</span>` : ""}
             </span>
             <span class="machine-state-row">
               <span class="status-dot ${online ? "on" : "off"}"></span>
@@ -16236,3 +16238,734 @@ function _applyAdminTabs(me) {
 if (window.__me) _applyAdminTabs(window.__me);
 api("GET", "/api/auth/me").then(_applyAdminTabs).catch(() => {});
 
+
+/* ---------------- Assistant (per-user multi-modal chat) ---------------- */
+const _asst = { cfg: null, history: [], image: null, audio: null, docs: [],
+  busy: false, loaded: false, streaming: false, decMode: false,
+  rec: null, recChunks: [], recStream: null, recording: false, ensured: false,
+  pinnedDocs: [] };
+
+function assistantMd(src) {
+  try {
+    if (window.marked) {
+      const html = window.marked.parse(String(src || ""), { breaks: true, gfm: true });
+      return window.DOMPurify ? window.DOMPurify.sanitize(html) : html;
+    }
+  } catch (_) {}
+  return (typeof chatMd === "function") ? chatMd(src) : escHtml(src || "");
+}
+
+function _asstSetStatus(msg, cls) {
+  const el = $("#asst-status");
+  if (!el) return;
+  el.textContent = msg;
+  el.className = "serving-ind" + (cls ? " " + cls : "");
+}
+
+function _asstFillSelect(id, list, withNone) {
+  const sel = $(id);
+  if (!sel) return;
+  const cur = sel.value;
+  const opts = [];
+  if (withNone) opts.push('<option value="">(none)</option>');
+  (list || []).forEach(v => opts.push(`<option value="${escHtml(v)}">${escHtml(v)}</option>`));
+  sel.innerHTML = opts.join("") || '<option value="">(none)</option>';
+  if (cur && (list || []).includes(cur)) sel.value = cur;
+  else if (!withNone && (list || []).length) sel.value = list[0];
+}
+
+function _asstRenderConfig() {
+  const c = _asst.cfg || {};
+  _asstFillSelect("#asst-chat", c.chat, false);
+  const chatSel = $("#asst-chat");
+  if (chatSel) {
+    const visSet = new Set(c.vision || []);
+    chatSel.querySelectorAll("option").forEach(o => {
+      if (visSet.has(o.value)) o.textContent = o.value + " · vision";
+    });
+  }
+  _asstFillSelect("#asst-vision", c.vision, true);
+  _asstFillSelect("#asst-audio", c.audio, true);
+  _asstFillSelect("#asst-embed", c.embedding, true);
+  _asstFillSelect("#asst-decision", c.decision, true);
+  const colls = Array.from(new Set([...(c.collections || []), ...(c.collections_granted || [])]));
+  const csel = $("#asst-collection");
+  if (csel) {
+    const cur = csel.value;
+    csel.innerHTML = '<option value="">(none)</option>' +
+      colls.map(n => `<option value="${escHtml(n)}">${escHtml(n)}</option>`).join("");
+    if (cur && colls.includes(cur)) csel.value = cur;
+  }
+  const sk = $("#asst-skills");
+  if (sk) sk.innerHTML = (c.skills || []).length
+    ? "<b>Skills:</b> " + (c.skills || []).slice(0, 20).map(s => `<span class="badge">${escHtml(s.name)}</span>`).join(" ")
+    : "No skills available for this key.";
+  const mc = $("#asst-mcp");
+  if (mc) mc.innerHTML = (c.mcp || []).length
+    ? "<b>MCP:</b> " + (c.mcp || []).map(s => `<span class="badge">${escHtml(s.namespace)} (${(s.tools || []).length})</span>`).join(" ")
+    : "No MCP servers available for this key.";
+  _asstUpdateMemoryUi();
+  _asstUpdateActions();
+}
+
+function _asstUpdateMemoryUi() {
+  const c = _asst.cfg || {};
+  const el = $("#asst-memory-status");
+  if (!el) return;
+  if (!c.memory_available) {
+    el.innerHTML = `<span class="status-bad">Memory disabled</span> — ${escHtml(c.memory_reason || "Qdrant is not available")}. Install/start Qdrant in the Memory tab.`;
+  } else if (!(c.embedding || []).length) {
+    el.innerHTML = `<span class="status-warn">Memory needs an embedding model</span> — pick one in Settings → Models.`;
+  } else {
+    const coll = $("#asst-collection")?.value || "";
+    el.innerHTML = coll ? `Memory on — recalling from <b>${escHtml(coll)}</b>.` : "Memory on — pick a collection to recall documents.";
+  }
+}
+
+function _asstUpdateActions() {
+  const c = _asst.cfg || {};
+  const set = (id, ok, why) => {
+    const b = $(id); if (!b) return;
+    b.disabled = !ok;
+    b.title = ok ? "" : why;
+  };
+  set("#asst-image-btn", !!(c.vision && c.vision.length), "No vision model available — configure one in Settings → Models");
+  set("#asst-audio-btn", !!(c.audio && c.audio.length), "No audio model available — configure one in Settings → Models");
+  set("#asst-dec-toggle", !!(c.decision && c.decision.length), "No decision model available — configure one in Settings → Models");
+  set("#asst-doc-btn", !!(c.memory_available && (c.embedding || []).length), "Memory is disabled or no embedding model — configure in Settings");
+  if (!(c.decision && c.decision.length) && _asst.decMode) {
+    _asst.decMode = false;
+    $("#asst-dec-toggle")?.classList.remove("active");
+  }
+}
+
+function _asstAddMessage(role, text) {
+  const log = $("#asst-log");
+  if (!log) return null;
+  const div = document.createElement("div");
+  div.className = `chat-msg chat-${role}`;
+  div.innerHTML = role === "user"
+    ? `<div>${escHtml(text).replace(/\n/g, "<br>")}</div>`
+    : assistantMd(text);
+  log.appendChild(div);
+  log.scrollTop = log.scrollHeight;
+  return div;
+}
+
+function _asstRenderHistory() {
+  const log = $("#asst-log");
+  if (!log) return;
+  log.innerHTML = "";
+  if (!_asst.history.length) {
+    log.innerHTML = '<p class="hint">Ask anything. Attach an image for vision, audio to transcribe, or pick a memory collection to recall documents.</p>';
+    return;
+  }
+  _asst.history.forEach(m => _asstAddMessage(m.role === "assistant" ? "assistant" : "user", m.content));
+}
+
+async function _asstSaveHistory() {
+  try { await api("POST", "/api/assistant/history", { messages: _asst.history }); } catch (_) {}
+}
+
+async function loadAssistant() {
+  if (!_asst.loaded) {
+    _asst.loaded = true;
+    try {
+      const h = await api("GET", "/api/assistant/history");
+      _asst.history = h.messages || [];
+    } catch (_) { _asst.history = []; }
+    _asstRenderHistory();
+  }
+  try {
+    _asst.cfg = await api("GET", "/api/assistant/config");
+    _asstRenderConfig();
+    await _asstLoadSettings();
+    _asstSetStatus("ready", "status-ok");
+    _asstEnsureCollection();
+  } catch (e) {
+    _asstSetStatus("error", "status-bad");
+  }
+}
+
+async function _asstEnsureCollection() {
+  if (_asst.ensured) return;
+  const c = _asst.cfg || {};
+  if (!c.memory_available) return;
+  try {
+    const e = await api("POST", "/api/assistant/memory/ensure", {});
+    if (!e || !e.collection) return;
+    _asst.ensured = true;
+    const known = (c.collections || []).includes(e.collection);
+    if (e.created || !known) {
+      _asst.cfg = await api("GET", "/api/assistant/config");
+      _asstRenderConfig();
+    }
+    const sel = $("#asst-collection");
+    if (sel && !sel.value) { sel.value = e.collection; _asstUpdateMemoryUi(); }
+    if (e.created) toast(`Created your memory collection ${e.collection}`, "ok");
+  } catch (_) { /* retry next open */ }
+}
+
+function _asstRenderAttachments() {
+  const host = $("#asst-attachments");
+  const mode = $("#asst-mode");
+  if (!host) return;
+  host.innerHTML = "";
+  if (_asst.image) {
+    const chip = document.createElement("span");
+    chip.className = "asst-chip";
+    chip.innerHTML = `<img src="${_asst.image}" alt=""> image <button class="small" data-rm="image"><i class="fa-solid fa-xmark"></i></button>`;
+    host.appendChild(chip);
+  }
+  if (_asst.audio) {
+    const chip = document.createElement("span");
+    chip.className = "asst-chip";
+    chip.textContent = "audio";
+    const b = document.createElement("button");
+    b.className = "small"; b.innerHTML = '<i class="fa-solid fa-xmark"></i>';
+    b.onclick = () => { _asst.audio = null; _asstRenderAttachments(); };
+    chip.appendChild(b);
+    host.appendChild(chip);
+  }
+  if (_asst.docs && _asst.docs.length) {
+    const chip = document.createElement("span");
+    chip.className = "asst-chip";
+    chip.textContent = `${_asst.docs.length} document(s): ` + _asst.docs.map(f => f.name).join(", ").slice(0, 90);
+    const b = document.createElement("button");
+    b.className = "small"; b.innerHTML = '<i class="fa-solid fa-xmark"></i>';
+    b.onclick = () => { _asst.docs = []; _asstRenderAttachments(); };
+    chip.appendChild(b);
+    host.appendChild(chip);
+  }
+  (function () {
+    for (const d of (_asst.pinnedDocs || [])) {
+      const chip = document.createElement("span");
+      chip.className = "asst-chip";
+      chip.innerHTML = `<i class="fa-solid fa-file-lines"></i> ${escHtml(d.title || d.doc_id)}`;
+      const b = document.createElement("button");
+      b.className = "small"; b.title = "Remove from this chat's context";
+      b.innerHTML = '<i class="fa-solid fa-xmark"></i>';
+      b.onclick = () => {
+        _asst.pinnedDocs = _asst.pinnedDocs.filter(x => x !== d);
+        _asstRenderAttachments();
+      };
+      chip.appendChild(b);
+      host.appendChild(chip);
+    }
+  })();
+  host.querySelectorAll('[data-rm="image"]').forEach(b => {
+    b.onclick = () => { _asst.image = null; _asstRenderAttachments(); };
+  });
+  if (mode) mode.textContent = _asst.image ? "vision" : (_asst.audio ? "audio → text" : (_asst.decMode ? "decision" : ""));
+}
+
+function _fileDataUrl(file) {
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onload = () => res(String(r.result || ""));
+    r.onerror = rej;
+    r.readAsDataURL(file);
+  });
+}
+function _fileB64(file) {
+  return _fileDataUrl(file).then(u => u.split(",", 2)[1] || "");
+}
+
+async function _asstTranscribe(dataUri, model) {
+  const r = await api("POST", "/api/audio", { model, audio: dataUri, language: "English" });
+  return String((r?.choices?.[0]?.message?.content) || "").trim();
+}
+
+async function asstSend() {
+  if (_asst.busy) return;
+  const input = $("#asst-input");
+  let text = (input?.value || "").trim();
+  const chatModel = $("#asst-chat")?.value || "";
+  const visionModel = $("#asst-vision")?.value || "";
+  const audioModel = $("#asst-audio")?.value || "";
+  if (_asst.audio) {
+    if (!audioModel) { toast("Pick an audio model to transcribe", "bad"); return; }
+    _asstSetStatus("transcribing…", "status-warn");
+    try {
+      const transcript = await _asstTranscribe(_asst.audio, audioModel);
+      text = (transcript || "").trim();
+    } catch (e) {
+      toast("transcription failed: " + e.message, "bad");
+      _asstSetStatus("ready", "status-ok");
+      return;
+    }
+  }
+  if (!text && !_asst.image) { toast("Type a message, attach an image, or record audio", "bad"); return; }
+  if (_asst.decMode) { return asstDecide(text); }
+  const capability = _asst.image ? "vision" : "chat";
+  const model = _asst.image ? (visionModel || chatModel) : chatModel;
+  if (!model) { toast("Pick a chat model", "bad"); return; }
+  const memColl = $("#asst-collection")?.value || "";
+  const memEmbed = $("#asst-embed")?.value || "";
+
+  _asst.busy = true;
+  const sendBtn = $("#asst-send"); if (sendBtn) sendBtn.disabled = true;
+  const userText = text || (capability === "vision" ? "[image]" : "");
+  _asst.history.push({ role: "user", content: userText });
+  _asstRenderHistory();
+  _asstSaveHistory();
+  if (input) input.value = "";
+  const image = _asst.image;
+  _asst.audio = null; _asst.image = null; _asstRenderAttachments();
+
+  const holder = document.createElement("div");
+  holder.className = "chat-msg chat-assistant";
+  holder.innerHTML = '<p class="hint">⏳ thinking…</p>';
+  $("#asst-log").appendChild(holder);
+  $("#asst-log").scrollTop = $("#asst-log").scrollHeight;
+
+  const body = {
+    model, capability,
+    messages: _asst.history.map(m => ({ role: m.role, content: m.content })),
+    system_prompt: $("#asst-system")?.value || "",
+    image: image || "",
+    use_skills: $("#asst-use-skills")?.checked !== false,
+    use_mcp: $("#asst-use-mcp")?.checked !== false,
+    collection: memColl,
+    embedding_model: memEmbed,
+    memory_k: 4,
+    pinned_docs: (_asst.pinnedDocs || []).map(d => d.doc_id),
+  };
+
+  _asstSetStatus("generating…", "status-warn");
+  let full = "", reasoning = "";
+  const t0 = performance.now();
+  try {
+    const res = await fetch("/api/assistant/chat", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(d.detail || res.statusText);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    let recalled = [];
+    const memHtml = () => recalled.length
+      ? `<details class="hint" style="margin-bottom:6px"><summary>Recalled ${recalled.length} chunk(s)</summary>${recalled.map(h => {
+          let where = h.source || "";
+          if (h.chunk_index != null) where += ` · chunk ${h.chunk_index + 1}/${h.chunk_count || "?"}`;
+          if (h.headings && h.headings.length) where += " · " + h.headings.join(" › ");
+          const body = String(h.context || h.text || "").slice(0, 700);
+          const doc = h.doc_id ? ` <span class="hint">(doc ${escHtml(h.doc_id)})</span>` : "";
+          return `<div style="margin:2px 0"><b>${escHtml(where)}</b> — ${escHtml(body)}${doc}</div>`;
+        }).join("")}</details>`
+      : "";
+    const render = () => {
+      holder.innerHTML = memHtml() + (reasoning
+        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details><div class="chat-answer">${assistantMd(full || "…")}</div>`
+        : assistantMd(full || "…"));
+      $("#asst-log").scrollTop = $("#asst-log").scrollHeight;
+    };
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n"); buf = lines.pop();
+      for (const ln of lines) {
+        const t = ln.trim();
+        if (!t.startsWith("data:")) continue;
+        const payload = t.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        let ev; try { ev = JSON.parse(payload); } catch (_) { continue; }
+        if (ev.error) throw new Error(ev.error);
+        if (Array.isArray(ev.memory)) { recalled = ev.memory; render(); continue; }
+        const d = (ev.choices && ev.choices[0] && ev.choices[0].delta) || {};
+        if (d.reasoning_content) reasoning += d.reasoning_content;
+        if (d.content) full += d.content;
+        if (d.content || d.reasoning_content) render();
+      }
+    }
+    if (!full && !reasoning) full = "[no output]";
+    holder.innerHTML = memHtml() + (reasoning
+      ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details><div class="chat-answer">${assistantMd(full)}</div>`
+      : assistantMd(full));
+    const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    const meta = document.createElement("div");
+    meta.className = "chat-meta";
+    meta.textContent = `${model} · ${secs}s`;
+    holder.appendChild(meta);
+    _asst.history.push({ role: "assistant", content: full });
+    _asstSaveHistory();
+    _asstSetStatus("ready", "status-ok");
+  } catch (e) {
+    holder.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    _asstSetStatus("error", "status-bad");
+    toast(e.message, "bad");
+  } finally {
+    _asst.busy = false;
+    if (sendBtn) sendBtn.disabled = false;
+  }
+}
+
+async function _asstIngestDocs() {
+  if (!_asst.docs.length) return null;
+  const c = _asst.cfg || {};
+  if (!c.memory_available) throw new Error("Memory is disabled — " + (c.memory_reason || "Qdrant not available"));
+  const sel = $("#asst-collection")?.value || "";
+  const model = $("#asst-embed")?.value || "";
+  if (!sel) throw new Error("Pick a memory collection in Settings → Memory");
+  if (!model) throw new Error("Pick an embedding model in Settings → Models");
+  _asstSetStatus("ingesting documents…", "status-warn");
+  const files = [];
+  for (const f of _asst.docs) files.push({ filename: f.name, data_b64: await _fileB64(f) });
+  const r = await api("POST", "/api/assistant/ingest", { collection: sel, model, files });
+  _asst.docs = [];
+  for (const d of (r.documents || [])) {
+    if (!d || !d.doc_id) continue;
+    if (!_asst.pinnedDocs.some(x => x.doc_id === d.doc_id)) {
+      _asst.pinnedDocs.push({
+        doc_id: d.doc_id,
+        title: d.title || d.source || d.doc_id,
+        chunks: d.chunks || 0,
+      });
+    }
+  }
+  _asstRenderAttachments();
+  _asstSetStatus("ready", "status-ok");
+  toast(`Ingested ${r.upserted} chunks into ${r.collection} — added to this chat's context`, "ok");
+  if ((r.documents || []).length) {
+    _asstAddMessage("assistant",
+      "📄 **Added to this chat's context:** " +
+      (r.documents || []).map(d => d.title || d.source || d.doc_id).join(", ") +
+      ". Ask me anything about it (e.g. \"summarize this\").");
+  }
+  return r;
+}
+
+on("#asst-send", "click", asstSend);
+on("#asst-input", "keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); asstSend(); }
+});
+on("#asst-new", "click", async () => {
+  _asst.history = [];
+  _asst.pinnedDocs = [];
+  _asstRenderAttachments();
+  try { await api("DELETE", "/api/assistant/history"); } catch (_) {}
+  _asstRenderHistory();
+  toast("New chat", "ok");
+});
+on("#asst-image-btn", "click", () => $("#asst-image-file")?.click());
+on("#asst-image-file", "change", async (e) => {
+  const f = e.target.files && e.target.files[0];
+  if (!f) return;
+  _asst.image = await _fileDataUrl(f);
+  _asstRenderAttachments();
+  e.target.value = "";
+});
+on("#asst-audio-btn", "click", async () => {
+  const btn = $("#asst-audio-btn");
+  if (_asst.recording && _asst.rec) { _asst.rec.stop(); return; }
+  if (!navigator.mediaDevices?.getUserMedia) {
+    toast("Microphone API unavailable — open the dashboard via localhost/HTTPS, or use the Audio test tab", "bad");
+    return;
+  }
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+    });
+  } catch (e) {
+    const why = e?.name === "NotAllowedError" ? "denied (see the browser prompt / padlock)"
+      : e?.name === "NotFoundError" ? "no microphone found"
+      : e?.name === "NotReadableError" ? "mic busy (another app holds it)"
+      : (e?.message || "unavailable");
+    toast("Microphone " + why, "bad");
+    return;
+  }
+  _asst.recStream = stream;
+  _asst.recChunks = [];
+  const isFF = /firefox/i.test(navigator.userAgent);
+  const prefs = isFF
+    ? ["audio/ogg;codecs=opus", "audio/ogg", "audio/webm;codecs=opus", "audio/webm", "audio/mp4"]
+    : ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
+  const mime = prefs.find(t => { try { return MediaRecorder.isTypeSupported(t); } catch (_) { return false; } }) || "";
+  const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+  _asst.rec = rec;
+  rec.ondataavailable = (e) => { if (e.data.size) _asst.recChunks.push(e.data); };
+  rec.onstop = async () => {
+    const blob = new Blob(_asst.recChunks, { type: rec.mimeType || mime || "audio/webm" });
+    _asst.recChunks = [];
+    if (_asst.recStream) { _asst.recStream.getTracks().forEach(t => t.stop()); _asst.recStream = null; }
+    _asst.rec = null; _asst.recording = false;
+    if (btn) { btn.classList.remove("active"); btn.innerHTML = '<i class="fa-solid fa-microphone"></i> Audio'; }
+    try {
+      let payload = blob;
+      // llama.cpp's ASR decoder only reads WAV/MP3/FLAC → re-encode in-browser
+      if (!/^audio\/(wav|x-wav|wave|mpeg|mp3|flac)/i.test(blob.type)) {
+        const ab = await blob.arrayBuffer();
+        const acx = new (window.AudioContext || window.webkitAudioContext)();
+        const buf = await acx.decodeAudioData(ab);
+        payload = await audioBufferToWav(buf, 16000);
+        try { await acx.close(); } catch (_) {}
+      }
+      _asst.audio = await _fileDataUrl(payload);
+      _asstRenderAttachments();
+      toast("Audio recorded — it will be transcribed when you send", "ok");
+    } catch (e) {
+      toast("Could not convert recording to WAV: " + (e.message || e), "bad");
+    }
+  };
+  rec.start(250);
+  _asst.recording = true;
+  if (btn) { btn.classList.add("active"); btn.innerHTML = '<i class="fa-solid fa-stop"></i> Stop'; }
+  toast("Recording… click Stop when done", "ok");
+});
+on("#asst-doc-btn", "click", () => $("#asst-doc-file")?.click());
+on("#asst-doc-file", "change", async (e) => {
+  _asst.docs = Array.from(e.target.files || []);
+  e.target.value = "";
+  try { await _asstIngestDocs(); }
+  catch (err) { toast(err.message, "bad"); }
+});
+on("#asst-collection", "change", _asstUpdateMemoryUi);
+on("#asst-create-collection", "click", async () => {
+  const name = ($("#asst-new-collection")?.value || "").trim();
+  const model = $("#asst-embed")?.value || "";
+  if (!name) { toast("Collection name required", "bad"); return; }
+  if (!model) { toast("Pick an embedding model", "bad"); return; }
+  try {
+    const r = await api("POST", "/api/assistant/memory/create", { name, model });
+    toast(r.created ? `Created ${name} (dim ${r.dim})` : `${name} already exists`, "ok");
+    $("#asst-new-collection").value = "";
+    await loadAssistant();
+  } catch (e) { toast(e.message, "bad"); }
+});
+on("#asst-clear-memory", "click", async () => {
+  const name = $("#asst-collection")?.value || "";
+  if (!name) { toast("Pick a collection", "bad"); return; }
+  if (!confirm(`Clear all points in "${name}"? This cannot be undone.`)) return;
+  try { const r = await api("POST", "/api/assistant/memory/clear", { name }); toast(`Cleared ${r.deleted} points`, "ok"); }
+  catch (e) { toast(e.message, "bad"); }
+});
+on("#asst-delete-memory", "click", async () => {
+  const name = $("#asst-collection")?.value || "";
+  if (!name) { toast("Pick a collection", "bad"); return; }
+  if (!confirm(`Delete collection "${name}"? It will be recreated empty.`)) return;
+  try { const r = await api("POST", "/api/assistant/memory/delete", { name }); toast(r.recreated ? "Collection reset" : "Collection deleted", "ok"); }
+  catch (e) { toast(e.message, "bad"); }
+});
+
+/* Assistant settings modal */
+function _asstOpenSettings() { $("#asst-settings-modal")?.classList.remove("hidden"); }
+function _asstCloseSettings() { $("#asst-settings-modal")?.classList.add("hidden"); }
+function _asstSelectSection(sec) {
+  document.querySelectorAll("[data-asst-sec]").forEach(b =>
+    b.classList.toggle("active", b.dataset.asstSec === sec));
+  document.querySelectorAll("[data-asst-panel]").forEach(p => {
+    p.hidden = p.dataset.asstPanel !== sec;
+  });
+}
+on("#asst-settings-btn", "click", _asstOpenSettings);
+on("#asst-settings-close", "click", _asstCloseSettings);
+on("#asst-settings-done", "click", _asstCloseSettings);
+on("#asst-settings-backdrop", "click", _asstCloseSettings);
+document.querySelectorAll("[data-asst-sec]").forEach(b => {
+  b.onclick = () => _asstSelectSection(b.dataset.asstSec);
+});
+
+/* Integrated decision: chat model structures the request, decision model answers */
+function _decisionAnswersHtml(dec) {
+  let html = "";
+  for (const [qid, ans] of Object.entries((dec && dec.answers) || {})) {
+    if (ans.type !== "choice") continue;
+    const rows = Object.entries(ans.probabilities || {})
+      .sort((a, b) => b[1] - a[1])
+      .map(([k, p]) => `<tr><td>${escHtml(k)}${k === ans.choice ? ' <span class="badge">top</span>' : ""}</td><td>${(p * 100).toFixed(1)}%</td></tr>`)
+      .join("");
+    html += `<h4 style="margin:8px 0 4px">${escHtml(qid)} → <strong>${escHtml(ans.choice)}</strong> <span class="hint">(${(ans.confidence * 100).toFixed(1)}%)</span></h4>` +
+      `<table class="gpu-table"><tbody>${rows}</tbody></table>`;
+  }
+  return html || '<p class="status-warn">no answers</p>';
+}
+
+async function asstDecide(text) {
+  const chatModel = $("#asst-chat")?.value || "";
+  const decModel = $("#asst-decision")?.value || "";
+  if (!chatModel) { toast("Pick a chat model (used to structure the decision)", "bad"); return; }
+  if (!decModel) { toast("Pick a decision model in Settings → Models", "bad"); return; }
+  if (!text) { toast("Describe the decision you need", "bad"); return; }
+  _asst.busy = true;
+  const sendBtn = $("#asst-send"); if (sendBtn) sendBtn.disabled = true;
+  _asst.history.push({ role: "user", content: text });
+  _asstRenderHistory(); _asstSaveHistory();
+  const input = $("#asst-input"); if (input) input.value = "";
+  _asst.audio = null; _asst.image = null; _asstRenderAttachments();
+  const log = $("#asst-log");
+  const holder = document.createElement("div");
+  holder.className = "chat-msg chat-assistant";
+  holder.innerHTML = '<p class="hint">🧭 preparing decision input…</p>';
+  log.appendChild(holder); log.scrollTop = log.scrollHeight;
+  _asstSetStatus("decision…", "status-warn");
+
+  let decInfo = null, full = "";
+  const render = () => {
+    let html = "";
+    if (decInfo) {
+      const prep = decInfo.prepared || {};
+      html += `<div class="hint">Prepared by <b>${escHtml(decInfo.chat_model || chatModel)}</b> for <b>${escHtml(decInfo.decision_model || decModel)}</b></div>`;
+      if (prep.state) html += `<p><b>State:</b> ${escHtml(prep.state)}</p>`;
+      for (const [qid, q] of Object.entries(prep.questions || {})) {
+        html += `<p><b>${escHtml(qid)}:</b> ${escHtml(q.instructions || "")}</p>`;
+      }
+      html += _decisionAnswersHtml(decInfo);
+      html += `<details class="hint" style="margin-top:6px"><summary>decision input</summary><pre class="chat-code">${escHtml(JSON.stringify(prep, null, 2))}</pre></details>`;
+      html += `<div class="chat-answer" style="margin-top:8px">${full ? assistantMd(full) : '<span class="hint">thinking…</span>'}</div>`;
+    } else {
+      html = '<p class="hint">🧭 preparing decision input…</p>';
+    }
+    holder.innerHTML = html;
+    log.scrollTop = log.scrollHeight;
+  };
+
+  try {
+    const res = await fetch("/api/assistant/decide", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        chat_model: chatModel, decision_model: decModel,
+        messages: _asst.history.map(m => ({ role: m.role, content: m.content })),
+        system_prompt: $("#asst-system")?.value || "",
+      }),
+    });
+    if (!res.ok) {
+      const d = await res.json().catch(() => ({ detail: res.statusText }));
+      throw new Error(d.detail || res.statusText);
+    }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n"); buf = lines.pop();
+      for (const ln of lines) {
+        const t = ln.trim();
+        if (!t.startsWith("data:")) continue;
+        const payload = t.slice(5).trim();
+        if (payload === "[DONE]") continue;
+        let ev; try { ev = JSON.parse(payload); } catch (_) { continue; }
+        if (ev.error) throw new Error(typeof ev.error === "string" ? ev.error : JSON.stringify(ev.error));
+        if (ev.decision) { decInfo = ev.decision; render(); continue; }
+        const d = (ev.choices && ev.choices[0] && ev.choices[0].delta) || {};
+        if (d.content) { full += d.content; render(); }
+      }
+    }
+    if (!full) full = "_(the model returned no explanation)_";
+    render();
+    let summary = "Decision";
+    if (decInfo) {
+      for (const [qid, ans] of Object.entries(decInfo.answers || {})) {
+        if (ans.type === "choice") summary += ` ${qid}: ${ans.choice} (${(ans.confidence * 100).toFixed(1)}%)`;
+      }
+    }
+    summary += ". " + full;
+    _asst.history.push({ role: "assistant", content: summary.slice(0, 20000) });
+    _asstSaveHistory();
+    _asstSetStatus("ready", "status-ok");
+  } catch (e) {
+    holder.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    _asstSetStatus("error", "status-bad");
+    toast(e.message, "bad");
+  } finally {
+    _asst.busy = false;
+    if (sendBtn) sendBtn.disabled = false;
+  }
+}
+
+on("#asst-dec-toggle", "click", () => {
+  _asst.decMode = !_asst.decMode;
+  const b = $("#asst-dec-toggle");
+  if (b) b.classList.toggle("active", _asst.decMode);
+  _asstRenderAttachments();
+  _asstScheduleSave(true);
+  toast(_asst.decMode ? "Decision mode on — next message is structured then sent to the decision model" : "Decision mode off", "ok");
+});
+
+
+/* Assistant settings persistence (per user) */
+let _asstSaveTimer = null;
+
+function _asstCollectSettings() {
+  const v = (id) => $(id)?.value;
+  return {
+    chat_model: v("#asst-chat") || "",
+    vision_model: v("#asst-vision") || "",
+    audio_model: v("#asst-audio") || "",
+    embedding_model: v("#asst-embed") || "",
+    decision_model: v("#asst-decision") || "",
+    collection: v("#asst-collection") || "",
+    system_prompt: v("#asst-system") || "",
+    use_skills: $("#asst-use-skills")?.checked !== false,
+    use_mcp: $("#asst-use-mcp")?.checked !== false,
+    decision_mode: !!_asst.decMode,
+  };
+}
+
+function _asstApplySettings(s) {
+  if (!s) return;
+  const setSel = (id, val) => {
+    const el = $(id);
+    if (!el || val == null || val === "") return;
+    if ([...el.options].some(o => o.value === val)) el.value = val;
+  };
+  setSel("#asst-chat", s.chat_model);
+  setSel("#asst-vision", s.vision_model);
+  setSel("#asst-audio", s.audio_model);
+  setSel("#asst-embed", s.embedding_model);
+  setSel("#asst-decision", s.decision_model);
+  setSel("#asst-collection", s.collection);
+  if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
+  if (s.use_skills != null && $("#asst-use-skills")) $("#asst-use-skills").checked = !!s.use_skills;
+  if (s.use_mcp != null && $("#asst-use-mcp")) $("#asst-use-mcp").checked = !!s.use_mcp;
+  if (s.decision_mode != null) {
+    _asst.decMode = !!s.decision_mode;
+    $("#asst-dec-toggle")?.classList.toggle("active", _asst.decMode);
+  }
+  _asstUpdateMemoryUi();
+}
+
+function _asstDoSaveSettings(keepalive) {
+  try {
+    return fetch("/api/assistant/settings", {
+      method: "POST", keepalive: !!keepalive, credentials: "include",
+      headers: _addonsAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ settings: _asstCollectSettings() }),
+    }).catch(() => {});
+  } catch (_) { return Promise.resolve(); }
+}
+
+function _asstScheduleSave(immediate) {
+  clearTimeout(_asstSaveTimer);
+  if (immediate) { _asstDoSaveSettings(false); return; }
+  _asstSaveTimer = setTimeout(() => _asstDoSaveSettings(false), 300);
+}
+
+function _asstFlushSettings() {
+  clearTimeout(_asstSaveTimer);
+  _asstDoSaveSettings(true);
+}
+
+async function _asstLoadSettings() {
+  try {
+    const r = await api("GET", "/api/assistant/settings");
+    _asstApplySettings(r.settings || {});
+  } catch (_) {}
+}
+
+["#asst-chat", "#asst-vision", "#asst-audio", "#asst-embed", "#asst-decision",
+ "#asst-collection", "#asst-use-skills", "#asst-use-mcp"].forEach(sel => {
+  on(sel, "change", () => _asstScheduleSave(true));
+});
+on("#asst-system", "input", () => _asstScheduleSave(false));
+window.addEventListener("pagehide", _asstFlushSettings);
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") _asstFlushSettings();
+});

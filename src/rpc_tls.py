@@ -188,6 +188,43 @@ def cert_bundle(machine):
             "ca": ca.decode("utf-8", "replace")}
 
 
+def _peer_cert_ip_set(name):
+    crt, _key = _cert_paths(f"llama-rpc-peer-{name}")
+    try:
+        from cryptography import x509
+        with open(crt, "rb") as f:
+            cert = x509.load_pem_x509_certificate(f.read())
+        san = cert.extensions.get_extension_for_class(
+            x509.SubjectAlternativeName).value
+        return {str(ip) for ip in san.get_values_for_type(x509.IPAddress)}
+    except Exception:
+        return set()
+
+
+def ensure_peer_cert(machine):
+    """Self-heal the peer mTLS certificate after an IP change.
+
+    The peer cert's SAN is the machine IP; DHCP drift makes it invalid.
+    Re-issue + install + restart HTTPS when the SAN no longer matches.
+    No-op for plain-HTTP agents or when mTLS is off.
+    """
+    if not enabled() or not machine.get("agent_tls"):
+        return {"ok": True, "skipped": True}
+    ip = str(machine.get("ip") or "").strip()
+    name = machine.get("name") or machine.get("id") or "peer"
+    if not ip:
+        return {"ok": False, "error": "machine has no ip"}
+    if ip in _peer_cert_ip_set(name):
+        return {"ok": True, "unchanged": True, "ip": ip}
+    bundle = cert_bundle(machine)
+    import agent_client
+    agent_client.tls_install(machine, bundle["cert"], bundle["key"],
+                             bundle["ca"])
+    started = agent_client.tls_https_start(machine)
+    return {"ok": bool(started.get("running")), "reissued": True, "ip": ip,
+            "https": started}
+
+
 def server_context(machine_name):
     from cryptography import x509  # noqa: F401  (import check)
     crt, key = _cert_paths(f"llama-rpc-peer-{machine_name}")

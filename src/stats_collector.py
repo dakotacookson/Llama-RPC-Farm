@@ -417,6 +417,9 @@ def machine_stats_light(machine):
             "arch": det.get("arch") or "",
             "cpu_only": bool(det.get("cpu_only")),
             "gpu_unsupported": det.get("gpu_unsupported") or "",
+            "link_type": (det.get("link_type")
+                          or (det.get("network") or {}).get("type") or ""),
+            "network": s.get("network") or det.get("network") or {},
             "rdma": bool(machine.get("rdma")),
             "rdma_cm": bool(machine.get("rdma_cm")),
             "transport": "agent",
@@ -451,6 +454,10 @@ def machine_stats(machine):
             "cpu_only": bool(det.get("cpu_only") or s.get("cpu_only")),
             "gpu_unsupported": (det.get("gpu_unsupported")
                                 or s.get("gpu_unsupported") or ""),
+            "link_type": (s.get("network", {}).get("type")
+                          or det.get("link_type")
+                          or (det.get("network") or {}).get("type") or ""),
+            "network": s.get("network") or det.get("network") or {},
             "transport": "agent",
             "connection": "local" if is_local else "agent"}
 
