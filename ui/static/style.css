@@ -7245,6 +7245,13 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .asst-fs-caret { font-size: .7em; transition: transform .15s ease; flex: 0 0 12px; }
 .asst-fs-row.open .asst-fs-caret { transform: rotate(90deg); }
 .asst-fs-row > span:not(.asst-fs-size) { overflow: hidden; text-overflow: ellipsis; }
+.asst-fs-use {
+  margin-left: 6px; padding: 2px 6px; border: 1px solid var(--border-soft);
+  border-radius: 5px; color: var(--accent); font-size: .72em; font-weight: 600;
+  opacity: 0; transition: opacity .12s ease, background .12s ease;
+}
+.asst-fs-row:hover .asst-fs-use { opacity: 1; }
+.asst-fs-use:hover { background: var(--accent-dim); }
 .asst-fs-size { margin-left: auto; color: var(--muted); font-size: .72em; flex: 0 0 auto; }
 .asst-fs-kids { border-left: 1px solid var(--border-soft); margin-left: 14px; }
 .asst-fs-preview { margin-top: 10px; border-top: 1px solid var(--border-soft); padding-top: 8px; }

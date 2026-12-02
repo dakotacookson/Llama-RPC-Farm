@@ -17509,8 +17509,15 @@ async function _asstLoadPluginCatalog() {
     const p = await api("GET", "/api/assistant/desktop/plugin-catalog");
     _asst.pluginTools = Array.isArray(p.tools) ? p.tools : [];
     _asst.pluginPlugins = Array.isArray(p.plugins) ? p.plugins : [];
-    _asstRenderTools();
-    _asstUpdateFeatureGates();
+    const sig = JSON.stringify({
+      tools: _asst.pluginTools.map(t => [t.id, t.tool]),
+      plugins: _asst.pluginPlugins.map(p => [p.id, p.name]),
+    });
+    if (sig !== _asstPluginCatalogSig) {
+      _asstPluginCatalogSig = sig;
+      _asstRenderTools();
+      _asstUpdateFeatureGates();
+    }
   } catch (_) {
     _asst.pluginTools = [];
     _asst.pluginPlugins = [];
@@ -17518,6 +17525,9 @@ async function _asstLoadPluginCatalog() {
     _asstUpdateFeatureGates();
   }
 }
+
+let _asstHarnessCardsSig = "";
+let _asstPluginCatalogSig = "";
 
 function _asstRenderDesktopState(c) {
   const desktop = $("#asst-desktop-agent");
@@ -17527,7 +17537,12 @@ function _asstRenderDesktopState(c) {
   const sel = c.desktop_agent_selected || "";
   const noneSel = c.desktop_agent_selected === "none" ||
     !c.desktop_agent_connected;
-  if (host) {
+  const sig = JSON.stringify({
+    sel, noneSel,
+    list: list.map(h => [h.id, h.name, h.workspace, h.connected]),
+  });
+  if (host && sig !== _asstHarnessCardsSig) {
+    _asstHarnessCardsSig = sig;
     const none = `<div class="asst-harness-card${noneSel ? " sel" : ""}" data-harness-id="none" role="button" tabindex="0">
       <div class="hn"><span class="asst-harness-dot live"></span>None — use Open Terminal</div>
       <div class="hd">farm Docker sandbox</div></div>`;
@@ -17719,7 +17734,13 @@ async function _asstFsDirRow(path, label, depth, open = false) {
   row.style.paddingLeft = (6 + depth * 16) + "px";
   row.innerHTML = `<i class="fa-solid fa-chevron-right asst-fs-caret"></i>` +
     `<i class="fa-solid fa-folder asst-fs-icon"></i>` +
-    `<span>${escHtml(label || path || "Workspace")}</span>`;
+    `<span>${escHtml(label || path || "Workspace")}</span>` +
+    `<span class="asst-fs-use" title="Use this folder as the workspace" role="button"><i class="fa-solid fa-check"></i> Use</span>`;
+  row.querySelector(".asst-fs-use")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    _asstDesktopSetWorkspace(path);
+  });
   const kids = document.createElement("div");
   kids.className = "asst-fs-kids";
   kids.hidden = true;
@@ -17761,6 +17782,27 @@ async function _asstFsDirRow(path, label, depth, open = false) {
     await load();
   }
   return wrap;
+}
+
+async function _asstDesktopSetWorkspace(path) {
+  try {
+    const r = await api("POST", "/api/assistant/desktop/workspace",
+      { path: String(path || "") });
+    const next = String(r.workspace || path || "");
+    if (_asst.cfg) {
+      _asst.cfg.desktop_agent_workspace = next;
+      const hint = $("#asst-desktop-agent-hint");
+      if (hint) hint.textContent = next
+        ? "Workspace: " + next
+        : "Using the companion home folder.";
+    }
+    $("#asst-fs-modal")?.remove();
+    if (_asst.chatId) _asstSaveHistory();
+    toast("Workspace changed", "ok");
+    _asstRefreshHarnessState();
+  } catch (e) {
+    toast("Could not change workspace: " + (e.message || e), "bad");
+  }
 }
 
 function _asstFsFileRow(x, depth) {
