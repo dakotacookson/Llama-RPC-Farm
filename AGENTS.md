@@ -70,6 +70,7 @@ Multi-step work should be delegated to the matching role in `agents/team/`.
 - `farmctl-cli` → `src/farmctl.py`, `docs/cli.md`
 - `docs-site-sync` → docs index + mandatory docs/farmctl/site sync
 - `public-site` → sibling `/home/zazi/llama-rpc-farm-site`
+- `companion-apps` → sibling `/home/zazi/llama-farm-chat-companion` (desktop Electron + Android WebView, native terminal harness)
 - `testing-verification` → `tests/`, exact-string asserts, syntax gates
 
 ### Delegate to the agent team (`agents/team/`)
@@ -136,6 +137,32 @@ runs llama-swap + llama-server, peers run `ggml-rpc-server` or native
 data dir for packaged builds); engine/agent installs use standard user
 locations.
 
+## Companion apps (sibling repo)
+
+`/home/zazi/llama-farm-chat-companion` is the private repo for the **Llama Farm
+Chat Companion** clients:
+
+- `desktop/` — Electron (Windows/Linux/macOS, incl. Linux ARM64 / Raspberry Pi).
+  Single-window shell: local connection screen then the farm Assistant; Chat /
+  Theme toolbar; farm theme settings via the menu; native terminal harness.
+- `android/` — Kotlin WebView (universal APK; no native shell harness). URL +
+  API key or web login; same Assistant framing/menu.
+- `.github/workflows/` — Android APK + desktop installers (incl. linux-arm64).
+  Tags publish GitHub Release assets.
+
+**Update the companion when a change affects the Assistant UI/auth, terminal
+behavior, themes, endpoints, or framing.** Keep its README and AGENTS.md in
+sync; commit/push that repo separately (it is private and builds in CI).
+
+**Native terminal harness contract:** the desktop companion sets
+`farm_companion=1` for the farm origin and long-polls
+`/api/assistant/companion/harness/{poll,result}`. The farm routes `run_terminal`
+for companion sessions (main chat + sub-agents) to that harness instead of Open
+Terminal. Broker: `src/companion_harness.py`; detection/routing in
+`routes/assistant.py` (`_is_companion`, `_assistant_tool_specs`,
+`_execute_tool_text`). Do not route companion sessions to Open Terminal while
+the harness is active; keep job/result and cookie contracts compatible.
+
 ## CLI, docs, and public-site sync (required)
 
 Every user-facing change must leave the CLI, docs, and public site in sync:
@@ -151,7 +178,11 @@ Every user-facing change must leave the CLI, docs, and public site in sync:
    `/home/zazi/llama-rpc-farm-site` repo for user-facing changes:
    `index.html`, `docs.html` navigation, and `README.md` as applicable. Commit
    and push that repo separately; it deploys via GitHub Pages.
-4. **Verify:** run the relevant tests plus `python -m py_compile` and
+4. **Companion apps:** for Assistant/terminal/theme/framing changes, update
+   `/home/zazi/llama-farm-chat-companion` (`desktop/`, `android/`, README,
+   AGENTS.md). Commit and push that private repo separately; CI builds the APK
+   and desktop installers.
+5. **Verify:** run the relevant tests plus `python -m py_compile` and
    `node --check ui/static/app.js` before publishing.
 
 Do not consider a feature complete while only the dashboard/backend changed.
