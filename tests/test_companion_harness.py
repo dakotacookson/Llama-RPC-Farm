@@ -1,0 +1,55 @@
+"""Companion terminal harness broker + companion tool routing."""
+import asyncio
+import types
+
+import companion_harness as ch
+from routes import assistant
+
+
+def test_harness_roundtrip():
+    async def run():
+        owner = "harness-roundtrip"
+        r = await ch.enqueue(owner, "echo hi", timeout=1)
+        assert r["ok"] is False and "not connected" in r["error"]
+
+        poll_task = asyncio.create_task(ch.poll(owner, timeout=2))
+        await asyncio.sleep(0.02)
+        job_task = asyncio.create_task(ch.enqueue(owner, "echo hi", timeout=5))
+        job = await poll_task
+        assert job and job["command"] == "echo hi"
+        assert ch.submit(owner, job["id"], 0, "hi")
+        res = await asyncio.wait_for(job_task, 2)
+        assert res["ok"] and res["output"] == "hi"
+
+    asyncio.run(run())
+
+
+def test_harness_results_are_owner_scoped():
+    async def run():
+        owner, other = "harness-owner-a", "harness-owner-b"
+        poll_task = asyncio.create_task(ch.poll(owner, timeout=2))
+        await asyncio.sleep(0.02)
+        job_task = asyncio.create_task(ch.enqueue(owner, "x", timeout=5))
+        job = await poll_task
+        assert not ch.submit(other, job["id"], 0, "no")
+        assert ch.submit(owner, job["id"], 0, "yes")
+        res = await asyncio.wait_for(job_task, 2)
+        assert res["output"] == "yes"
+
+    asyncio.run(run())
+
+
+def test_companion_gets_terminal_without_open_terminal():
+    c = types.SimpleNamespace(terminal_enabled=True, collection="",
+                              embedding_model="", mcp_servers=[])
+    ctx = {"terminal_installed": False, "mcp": []}
+    normal, _ = assistant._assistant_tool_specs(ctx, c)
+    comp, _ = assistant._assistant_tool_specs(ctx, c, companion=True)
+    assert "run_terminal" not in {t["function"]["name"] for t in normal}
+    assert "run_terminal" in {t["function"]["name"] for t in comp}
+
+
+def test_harness_routes_registered():
+    paths = [getattr(r, "path", "") for r in assistant.router.routes]
+    assert "/api/assistant/companion/harness/poll" in paths
+    assert "/api/assistant/companion/harness/result" in paths
