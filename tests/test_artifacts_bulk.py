@@ -72,9 +72,9 @@ def test_artifact_delete_has_no_confirm():
 
 def test_artifacts_bulk_ui_and_css():
     tpl = _src(os.path.join("ui", "templates", "index.html"))
-    assert 'id="asst-artifacts-all"' in tpl
+    assert 'id="asst-artifacts-select-all"' in tpl
+    assert 'id="asst-artifacts-select-toggle"' in tpl
     assert 'id="asst-artifacts-download"' in tpl
     assert 'id="asst-artifacts-delete"' in tpl
     css = _src(os.path.join("ui", "static", "style.css"))
     assert ".asst-artifact.selected" in css
-    assert ".asst-artifact-all.active" in css

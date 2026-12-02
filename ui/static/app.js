@@ -1087,6 +1087,55 @@ function accessLoadIntoEditor(k) {
   toast(accessEditingMasked ? `editing key ${k.name}` : "new key: pick models, then Generate", "ok");
 }
 
+const _ACC_STEPS = ["basic", "models", "tools", "memory"];
+let _accStep = "basic";
+
+function _accOpenEditor(title) {
+  const card = $("#acc-editor-card");
+  const body = $("#acc-key-modal-body");
+  if (!card || !body) return;
+  if (card.parentElement !== body) body.appendChild(card);
+  card.hidden = false;
+  const actions = card.querySelector(".actions");
+  if (actions) actions.style.display = "none";
+  $("#acc-key-modal-title").innerHTML =
+    `<i class="fa-solid fa-key"></i> ${escHtml(title || "Edit key")}`;
+  $("#acc-key-modal")?.classList.remove("hidden");
+  $("#acc-key-modal")?.setAttribute("aria-hidden", "false");
+  _accShowStep("basic");
+  setTimeout(() => $("#acc-vw-name")?.focus(), 0);
+}
+
+function _accCloseEditor() {
+  const m = $("#acc-key-modal");
+  if (!m) return;
+  m.classList.add("hidden");
+  m.setAttribute("aria-hidden", "true");
+}
+
+function _accShowStep(step) {
+  _accStep = _ACC_STEPS.includes(step) ? step : "basic";
+  const show = {
+    basic: ["#acc-basic-fields"],
+    models: ["#acc-models-card"],
+    tools: ["#acc-mcp-card", "#acc-skills-card", "#acc-plugins-card"],
+    memory: ["#acc-memory-card"],
+  }[_accStep];
+  const all = ["#acc-basic-fields", "#acc-models-card",
+    "#acc-mcp-card", "#acc-skills-card", "#acc-plugins-card", "#acc-memory-card"];
+  all.forEach((sel) => { const el = $(sel); if (el) el.hidden = true; });
+  show.forEach((sel) => { const el = $(sel); if (el) el.hidden = false; });
+  document.querySelectorAll("#acc-key-steps [data-acc-step]").forEach((b) =>
+    b.classList.toggle("active", b.dataset.accStep === _accStep));
+  const i = _ACC_STEPS.indexOf(_accStep);
+  const prev = $("#acc-key-prev"), next = $("#acc-key-next");
+  if (prev) prev.disabled = i <= 0;
+  if (next) {
+    next.disabled = i >= _ACC_STEPS.length - 1;
+    next.textContent = i >= _ACC_STEPS.length - 1 ? "Done" : "Next";
+  }
+}
+
 /* key editor chip pairs — Admin/User + Unrestricted/Strict, the 2x2
    identity grid; hidden inputs carry the state for save */
 function syncKeyEditorChips() {
@@ -1249,6 +1298,23 @@ function renderAccessModelGrid(models, selectedTokens) {
   });
 }
 
+on("#acc-key-new", "click", () => {
+  accessLoadIntoEditor({});
+  _accOpenEditor("New key");
+});
+on("#acc-key-modal-close", "click", _accCloseEditor);
+on("#acc-key-modal-backdrop", "click", _accCloseEditor);
+on("#acc-key-prev", "click", () => {
+  const i = _ACC_STEPS.indexOf(_accStep);
+  if (i > 0) _accShowStep(_ACC_STEPS[i - 1]);
+});
+on("#acc-key-next", "click", () => {
+  const i = _ACC_STEPS.indexOf(_accStep);
+  if (i < _ACC_STEPS.length - 1) _accShowStep(_ACC_STEPS[i + 1]);
+});
+on("#acc-key-save", "click", () => $("#acc-key-generate")?.click());
+document.querySelectorAll("#acc-key-steps [data-acc-step]").forEach((b) =>
+  b.addEventListener("click", () => _accShowStep(b.dataset.accStep)));
 on("#acc-key-generate", "click", async () => {
   const name = $("#acc-vw-name").value.trim();
   const models = [...accessModelSel];

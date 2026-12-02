@@ -324,7 +324,15 @@ def hf_token_set():
 
 
 # ---------------- Ollama Cloud (Assistant-only provider) ----------------
-def get_ollama_api_key():
+def _ollama_user_env(owner):
+    safe = re.sub(r"[^A-Z0-9]+", "_", str(owner or "").upper()).strip("_")
+    return f"OLLAMA_USER_{safe}_API_KEY_ENC"
+
+
+def get_ollama_api_key(owner=""):
+    if owner:
+        enc = (os.environ.get(_ollama_user_env(owner)) or "").strip()
+        return decrypt_value(enc) if enc else ""
     v = (os.environ.get("OLLAMA_API_KEY") or "").strip()
     if v and not v.startswith("gAAAAA"):
         return v  # operator-provided plaintext env wins
@@ -334,15 +342,16 @@ def get_ollama_api_key():
     return ""
 
 
-def set_ollama_api_key(plain):
+def set_ollama_api_key(plain, owner=""):
+    key = _ollama_user_env(owner) if owner else "OLLAMA_API_KEY_ENC"
     if plain and plain.strip():
-        set_env_value("OLLAMA_API_KEY_ENC", encrypt_value(plain.strip()))
+        set_env_value(key, encrypt_value(plain.strip()))
     else:
-        delete_env_value("OLLAMA_API_KEY_ENC")
+        delete_env_value(key)
 
 
-def ollama_api_key_set():
-    return bool(get_ollama_api_key().strip())
+def ollama_api_key_set(owner=""):
+    return bool(get_ollama_api_key(owner).strip())
 
 
 # ---------------- farm web logins (users -> api key identity) -------------

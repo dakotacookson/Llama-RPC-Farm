@@ -176,17 +176,21 @@ def _control_identity() -> bool:
             or access.is_admin(None))
 
 
-def _cloud_models_cached() -> list:
+def _cloud_models_cached(owner: str = "") -> list:
     try:
         d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        vals = d.get("ollama_models") if isinstance(d, dict) else []
+        if owner:
+            ent = (d.get("ollama_user_models") or {}).get(owner) or {}
+            vals = ent.get("models") or []
+        else:
+            vals = d.get("ollama_models") if isinstance(d, dict) else []
         return [str(x)[:160] for x in (vals or [])
                 if str(x).strip()][:200]
     except Exception:
         return []
 
 
-def _save_cloud_models(models) -> None:
+def _save_cloud_models(models, owner: str = "") -> None:
     names, caps = [], {}
     for m in (models or []):
         if isinstance(m, dict):
@@ -207,8 +211,15 @@ def _save_cloud_models(models) -> None:
         d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
         if not isinstance(d, dict):
             d = {}
-        d["ollama_models"] = names[:200]
-        d["ollama_model_caps"] = caps
+        if owner:
+            users = d.get("ollama_user_models")
+            if not isinstance(users, dict):
+                users = {}
+            users[owner] = {"models": names[:200], "caps": caps}
+            d["ollama_user_models"] = users
+        else:
+            d["ollama_models"] = names[:200]
+            d["ollama_model_caps"] = caps
         _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
     except Exception:
         pass
@@ -265,8 +276,8 @@ def _context_from_show(data: dict) -> int:
     return 0
 
 
-async def _refresh_cloud_contexts(names: list[str]) -> dict:
-    key = secrets_vault.get_ollama_api_key()
+async def _refresh_cloud_contexts(names: list[str], owner: str = "") -> dict:
+    key = secrets_vault.get_ollama_api_key(owner)
     if not key or not names:
         return {}
     headers = {"Authorization": f"Bearer {key}"}
@@ -298,18 +309,22 @@ async def _refresh_cloud_contexts(names: list[str]) -> dict:
     return out
 
 
-def _cloud_model_caps(name: str) -> list:
+def _cloud_model_caps(name: str, owner: str = "") -> list:
     try:
         d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        caps = d.get("ollama_model_caps") if isinstance(d, dict) else {}
+        if owner:
+            ent = (d.get("ollama_user_models") or {}).get(owner) or {}
+            caps = ent.get("caps") or {}
+        else:
+            caps = d.get("ollama_model_caps") if isinstance(d, dict) else {}
         v = caps.get(name) if isinstance(caps, dict) else None
         return [str(x) for x in v] if isinstance(v, list) else []
     except Exception:
         return []
 
 
-def _cloud_supports(name: str, capability: str) -> bool:
-    caps = _cloud_model_caps(name)
+def _cloud_supports(name: str, capability: str, owner: str = "") -> bool:
+    caps = _cloud_model_caps(name, owner)
     if caps:
         return capability in caps
     # Older caches stored names only; fall back to the name heuristic.
@@ -318,27 +333,24 @@ def _cloud_supports(name: str, capability: str) -> bool:
     return False
 
 
-def _cloud_model_allowed(mid: str) -> bool:
-    if _control_identity():
-        return True
-    allow = access.view_allow()
-    return allow is None or mid in allow
+def _cloud_model_allowed(mid: str, owner: str = "") -> bool:
+    return bool(secrets_vault.ollama_api_key_set(owner))
 
 
-def _cloud_model_known(mid: str) -> bool:
+def _cloud_model_known(mid: str, owner: str = "") -> bool:
     if not mid.startswith("ollama:"):
         return bool(assistant_agents.model_config(mid))
-    if not secrets_vault.ollama_api_key_set():
+    if not secrets_vault.ollama_api_key_set(owner):
         return False
-    return (mid.split("ollama:", 1)[1] in _cloud_models_cached()
-            and _cloud_model_allowed(mid))
+    return (mid.split("ollama:", 1)[1] in _cloud_models_cached(owner)
+            and _cloud_model_allowed(mid, owner))
 
 
-def _check_cloud_model(mid: str) -> None:
+def _check_cloud_model(mid: str, owner: str = "") -> None:
     if not mid.startswith("ollama:"):
         _check_model(mid)
         return
-    if not _cloud_model_known(mid):
+    if not _cloud_model_known(mid, owner):
         raise HTTPException(404, f"model '{mid}' not found")
 
 
@@ -1682,9 +1694,10 @@ async def assistant_cloud_models(k: CloudModelsIn, request: Request):
     """
     if not _control_identity():
         raise HTTPException(404, "not found")
+    owner = _owner(request)
     api_key = str(k.api_key or "").strip()
     if not api_key:
-        api_key = secrets_vault.get_ollama_api_key()
+        api_key = secrets_vault.get_ollama_api_key(owner)
     if not api_key:
         raise HTTPException(400, "Ollama Cloud API key is required")
     url = OLLAMA_CLOUD_BASE + "/api/tags"
@@ -1715,10 +1728,10 @@ async def assistant_cloud_models(k: CloudModelsIn, request: Request):
         meta.append({"name": name,
                      "capabilities": [str(x) for x in
                                       (m.get("capabilities") or [])]})
-    secrets_vault.set_ollama_api_key(api_key)
-    _save_cloud_models(meta)
+    secrets_vault.set_ollama_api_key(api_key, owner)
+    _save_cloud_models(meta, owner)
     _invalidate_config_cache()
-    asyncio.create_task(_refresh_cloud_contexts(models))
+    asyncio.create_task(_refresh_cloud_contexts(models, owner))
     if k.concurrency is not None:
         _save_cloud_concurrency(k.concurrency)
     _CLOUD_STATUS.update(ts=0.0, data={})
@@ -1736,8 +1749,9 @@ async def assistant_cloud_clear(request: Request):
     """Admin: remove the Ollama Cloud key and cached model list."""
     if not _control_identity():
         raise HTTPException(404, "not found")
-    secrets_vault.set_ollama_api_key("")
-    _save_cloud_models([])
+    owner = _owner(request)
+    secrets_vault.set_ollama_api_key("", owner)
+    _save_cloud_models([], owner)
     _CLOUD_STATUS.update(ts=0.0, data={})
     return {"ok": True, "key_set": False}
 
@@ -1773,7 +1787,7 @@ async def assistant_cloud_status(request: Request):
     """
     if not _control_identity():
         raise HTTPException(404, "not found")
-    api_key = secrets_vault.get_ollama_api_key()
+    api_key = secrets_vault.get_ollama_api_key(_owner(request))
     if not api_key:
         return {"configured": False}
     now = time.time()
@@ -1867,6 +1881,7 @@ def _memory_state():
 
 
 def _context(request: Request) -> dict:
+    owner = _owner(request)
     try:
         engine = engine_registry.get_engine()
         models = cfg.list_models()
@@ -1904,14 +1919,12 @@ def _context(request: Request) -> dict:
     # like farm models. They are only exposed to the Assistant/companion
     # chat picker, never to other farm features.
     try:
-        if secrets_vault.ollama_api_key_set():
-            for raw in _cloud_models_cached():
+        if secrets_vault.ollama_api_key_set(owner):
+            for raw in _cloud_models_cached(owner):
                 mid = "ollama:" + raw
-                if not _cloud_model_allowed(mid):
-                    continue
                 if mid not in chat:
                     chat.append(mid)
-                if _cloud_supports(raw, "vision") and mid not in vision:
+                if _cloud_supports(raw, "vision", owner) and mid not in vision:
                     vision.append(mid)
     except Exception:
         pass
@@ -1984,7 +1997,7 @@ def _context(request: Request) -> dict:
             "terminal_installed": terminal_installed,
             "terminal_running": terminal_running,
             "cloud_admin": _control_identity(),
-            "cloud_configured": secrets_vault.ollama_api_key_set(),
+            "cloud_configured": secrets_vault.ollama_api_key_set(owner),
             "cloud_concurrency": assistant_agents.cloud_concurrency(),
             "cloud_contexts": assistant_agents.cloud_contexts(),
             **_desktop_agent_state(request),
@@ -3891,13 +3904,14 @@ def _model_retry_nudge(msg: str) -> str:
             "arguments short.")
 
 
-def _resolve_agent_model(requested: str, default: str) -> tuple:
+def _resolve_agent_model(requested: str, default: str,
+                         owner: str = "") -> tuple:
     """Return (model, warning). Unknown overrides fall back to the chat model
     instead of launching an agent against a hallucinated id."""
     req = str(requested or "").strip()
 
     def _known(mid):
-        return _cloud_model_known(mid) if str(mid).startswith("ollama:") \
+        return _cloud_model_known(mid, owner) if str(mid).startswith("ollama:") \
             else bool(assistant_agents.model_config(mid))
 
     if req and _known(req):
@@ -3997,7 +4011,7 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
         base = provider["base_url"]
         headers = {"authorization": f"Bearer {provider['api_key']}"}
     elif cloud:
-        ck = secrets_vault.get_ollama_api_key()
+        ck = secrets_vault.get_ollama_api_key(_owner(request))
         base = OLLAMA_CLOUD_BASE
         headers = {"authorization": f"Bearer {ck}"} if ck else {}
     else:
@@ -4212,7 +4226,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
             if not task:
                 continue
             model, warn = _resolve_agent_model(
-                str(t.get("model") or default_model), default_model)
+                str(t.get("model") or default_model), default_model, owner)
             if not model:
                 errors.append(warn or "no valid model")
                 continue
@@ -4221,7 +4235,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
                 # bad override so the orchestrator can correct itself.
                 errors.append(warn)
             try:
-                _check_cloud_model(model)
+                _check_cloud_model(model, owner)
             except Exception as e:  # noqa: BLE001
                 errors.append(f"{model}: {e}")
                 continue
@@ -4633,14 +4647,15 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     provider_model = provider["model"] if provider else ""
     cloud = not provider and c.model.startswith("ollama:")
     cloud_model = c.model.split("ollama:", 1)[1] if cloud else ""
-    cloud_key = secrets_vault.get_ollama_api_key()
+    owner = _owner(request)
+    cloud_key = secrets_vault.get_ollama_api_key(owner)
     if provider:
         if not provider_base:
             raise HTTPException(400, "provider base URL is not configured")
     elif cloud:
         if not cloud_model:
             raise HTTPException(400, "cloud model is required")
-        _check_cloud_model(c.model)
+        _check_cloud_model(c.model, owner)
         if not cloud_key:
             raise HTTPException(
                 400, "Ollama Cloud is not configured by the farm admin")

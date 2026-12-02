@@ -434,16 +434,17 @@ def test_model_context_cloud_uses_provider_budget():
             == assistant.OLLAMA_CLOUD_CONTEXT)
 
 
-def test_cloud_models_are_gated_like_farm_models(monkeypatch):
-    monkeypatch.setattr(assistant, "_control_identity", lambda: False)
-    monkeypatch.setattr(assistant.access, "gate_open", lambda: False)
-    monkeypatch.setattr(assistant.access, "view_allow",
-                        lambda: {"ollama:gpt-oss:120b"})
-    assert assistant._cloud_model_allowed("ollama:gpt-oss:120b")
-    assert not assistant._cloud_model_allowed("ollama:other:70b")
-    import pytest
-    with pytest.raises(assistant.HTTPException):
-        assistant._check_cloud_model("ollama:other:70b")
+def test_cloud_models_are_gated_by_user_key(monkeypatch):
+    monkeypatch.setattr(assistant._control_identity, "__call__", lambda: False)
+    monkeypatch.setattr(assistant.secrets_vault, "ollama_api_key_set",
+                        lambda owner="": True)
+    monkeypatch.setattr(assistant, "_cloud_models_cached",
+                        lambda owner="": ["gpt-oss:120b"])
+    assert assistant._cloud_model_allowed("ollama:gpt-oss:120b", "owner")
+    assert not assistant._cloud_model_known("ollama:other:70b", "owner")
+    monkeypatch.setattr(assistant.secrets_vault, "ollama_api_key_set",
+                        lambda owner="": False)
+    assert not assistant._cloud_model_allowed("ollama:gpt-oss:120b", "owner")
 
 
 def test_cloud_balance_summary_parses_plans():
