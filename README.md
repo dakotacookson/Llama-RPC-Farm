@@ -30,6 +30,9 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
 · [Quick start](#quick-start) · [Documentation](#documentation) ·
 [Discussions](https://github.com/dakotacookson/Llama-RPC-Farm/discussions)
 
+**Companion apps:** [Android + desktop clients for the Assistant](https://github.com/dakotacookson/llama-farm-chat-companion)
+· [Companion releases](https://github.com/dakotacookson/llama-farm-chat-companion/releases)
+
 ## What it does
 
 - **Pool machines into one cluster** — pick which GPUs (and RAM) each box
@@ -60,7 +63,8 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
   document memory, and tools. Pick which Skills and MCP servers the model may
   use, optionally enable the per-user terminal sandbox, and watch the tool
   calls it makes. Settings and history stay scoped to the signed-in user.
-  See [Assistant](docs/assistant.md).
+  See [Assistant](docs/assistant.md) and the
+  [Android/desktop companion apps](https://github.com/dakotacookson/llama-farm-chat-companion).
 
   <p align="center">
     <img src="docs/img/assistant-chat.png" alt="Chat assistant with tools, memory, and sub-agents" width="90%">
