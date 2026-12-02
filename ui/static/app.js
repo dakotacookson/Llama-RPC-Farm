@@ -19197,6 +19197,22 @@ async function _asstLoadChats() {
 }
 
 async function _asstNewChat() {
+  // If there is no chat history at all, New chat creates the first one.
+  if (!_asst.chatId && !(_asst.chatList || []).length) {
+    try {
+      const c = await api("POST", "/api/assistant/chats", { title: "" });
+      _asst.chatId = c.id;
+      _asst.chatList = [c];
+      _asst.history = [];
+      _asst.pinnedDocs = [];
+      _asstRenderHistory();
+      _asstRenderChatList();
+      return;
+    } catch (e) {
+      toast("Could not create chat: " + (e.message || e), "bad");
+      return;
+    }
+  }
   _asst.chatId = null;
   _asst.history = [];
   _asst.pinnedDocs = [];
