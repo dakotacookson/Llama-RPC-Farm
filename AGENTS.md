@@ -2,6 +2,94 @@
 
 Guidance for AI coding agents working in this repo. Only non-obvious, verified facts.
 
+## Area skills & agent team — USE THESE
+
+This file is the general map. Every codebase area has a deep **editing skill**
+at `agents/<area>/SKILL.md` with its ownership map, invariants, recipes, and
+verification. **Do not start an edit in an area
+without first reading its skill** — it supersedes the general notes here.
+Multi-step work should be delegated to the matching role in `agents/team/`.
+
+- Index + build status: `agents/README.md`
+- New skill: copy `agents/_template/TEMPLATE.md` → `agents/<area>/SKILL.md`
+- Team activation + workflows: `agents/team/README.md`
+
+### Load the skill for the area you touch
+
+**Backend core**
+- `app-runtime` → `src/app.py`, startup, gateway takeover, flags
+- `config-settings` → `settings_store`/`settings_persister`/`config_loader`, YAML write boundary
+- `secrets-vault` → `secrets_vault`, `machine_tokens`, vault/sidecar, injection
+- `access-auth` → `access.py`, auth/views, API keys, grants, default-deny gate
+- `fleet-machines` → machine identity/MAC, discovery, hardware, groups
+- `models-catalog` → model YAMLs, variants, GGUF, `store://`, placement, `/api/rpc-map`
+- `model-sync` → `storage_mode` shared vs sync, agent file transfer
+- `stats-telemetry` → `stats_collector`/`stats_history`/`usage_collector`, captures
+- `onboarding-quickstart` → recipes, setup wizard, pairing, `quickstart.py`
+- `hf-downloads` → `hf_browse`/`hf_downloader`/`hf_icons`
+- `realtime-streams` → `routes/flow.py`, swap log tailing → WS
+
+**HTTP routes / API**
+- `http-api-contract` → `web_shared.py`, route conventions, API/CLI contracts
+- `inference-test-api` → `routes/chat.py`, `routes/inference.py`
+- `client-config-endpoints` → `routes/endpoints.py` (data-driven cards)
+
+**Serving & engines**
+- `rpc-cluster` → `rpc_manager`, `rpc_tls`, `reaper`, ports/numbering/scripts
+- `swap-daemon` → `swap_manager`, `swap_apply`, config gen/push/lifecycle
+- `swap-gateway` → `swap_gateway.py` (`:8090`), views/keys, quotas, rewrite
+- `engine-registry` → `engine_registry`/`engine_manifest` (the engine seam)
+- `tuner` → `tuner.py`, `placement.py`
+- `load-balance` → `load_balance.py`, replica branches
+- `engines-installer` → `llamacpp_installer`, `swap_installer`, `installer/`
+
+**Farm Addons**
+- `addons-core` → `farm_addons/config`/`scoping`/`compat`/`backup`
+- `addons-mcp` → MCP host/manager/upstream/registry/aggregator
+- `addons-skills` → skills store/index/host, derived-token URLs
+- `addons-memory` → Qdrant RAG, Obsidian, graph/viz/activity
+- `addons-terminal` → Open Terminal sandbox + admin PTY
+- `assistant` → `routes/assistant.py`, tool loop, per-identity store
+
+**Frontend / UI**
+- `themes` → theme tokens, built-in + custom themes
+- `ui-shell` → nav, `app.js` core/api/auth, settings/access/client-config
+- `ui-dashboard-fleet` → dashboard cards, machines, groups, stats
+- `ui-model-editor` → model wizard, flag triple-view, variants, device chips
+- `ui-downloads-hf` → downloads, HF browser, file picker
+- `ui-launch-servegroups` → launch, serve groups, metrics, perf
+- `ui-visualizer-logs` → flow visualizer, sched WS, live logs, backdrops
+- `ui-addons` → MCP/Skills/Memory/Terminal tabs
+- `ui-assistant` → assistant + test tabs
+
+**Infra / cross-cutting**
+- `installer-bootstrap` → `install.sh`/`.bat`, `bootstrap.py`, `installer/`, roles
+- `peer-agent` → `peer_agent/` typed transport, TLS, files, process lifecycle
+- `packaging-release` → PyInstaller, installers, CI, Docker/GHCR
+- `deploy-ops` → run/restart, nginx/443, remote install, docker
+- `farmctl-cli` → `src/farmctl.py`, `docs/cli.md`
+- `docs-site-sync` → docs index + mandatory docs/farmctl/site sync
+- `public-site` → sibling `/home/zazi/llama-rpc-farm-site`
+- `testing-verification` → `tests/`, exact-string asserts, syntax gates
+
+### Delegate to the agent team (`agents/team/`)
+
+| Role | File | Use when |
+|---|---|---|
+| Tech Lead (primary) | `agents/team/tech-lead.md` | Default for any multi-step task: plan, route, integrate, verify, sync |
+| Architect | `agents/team/architect.md` | New subsystem, boundaries, topology, migration design |
+| Backend Engineer | `agents/team/backend-engineer.md` | `src/`, routes, serving/engines, addons, `peer_agent` |
+| Frontend Engineer | `agents/team/frontend-engineer.md` | `ui/` (`index.html`, `app.js`, `style.css`, tabs, themes) |
+| Security Reviewer | `agents/team/security-reviewer.md` | Security pass (read-only): auth, secrets, injection, proxy, TLS |
+| QA Engineer | `agents/team/qa-engineer.md` | Tests, fixtures, exact-string asserts, syntax gates |
+| Code Reviewer | `agents/team/code-reviewer.md` | Maintainability/abstraction review (read-only) |
+| DevOps & Release | `agents/team/devops-release.md` | Packaging, CI, Docker, deploy, restart semantics |
+| Docs & Site Writer | `agents/team/docs-site-writer.md` | Docs, root README, `farmctl` docs, public site |
+
+Workflow: identify the files → load the matching area skill(s) → read the code →
+make the change → run the skill's Verify gates → sync docs/`farmctl`/site. Do
+not call a change done while only one layer moved.
+
 ## Pre-publication checklist (BEFORE making this repo public)
 
 Run ALL of these against every commit reachable from `main`

@@ -72,6 +72,7 @@ config/runtime.env
 # agent worktrees — never part of the project
 .worktrees/
 
+
 # internal QA agent state — private working notes, never public
 .qe/
 qe-result.json

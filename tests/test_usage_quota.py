@@ -43,7 +43,10 @@ def test_quota_counts_current_windows_and_blocks(monkeypatch):
 
 
 def test_quota_cache_rolls_to_new_day(monkeypatch):
-    now = time.time()
+    # Pin to midday so `now - 10s` can never cross local midnight (the
+    # un-pinned version failed when run within 10s after 00:00).
+    now = dt.datetime.now().replace(
+        day=15, hour=12, minute=0, second=0, microsecond=0).timestamp()
     rows = [_row(now - 10)]
     monkeypatch.setattr(uc, "_iter_rows", lambda name: iter(rows))
     uc.reset_quota_cache()
