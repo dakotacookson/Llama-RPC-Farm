@@ -7355,8 +7355,8 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
     display:grid;
     grid-template-columns:auto minmax(0,1fr) auto;
     grid-template-areas:
-      "menu title status"
-      ".    .     settings";
+      "menu title    title"
+      ".    status   settings";
     align-items:center;
     column-gap:8px; row-gap:6px;
   }
