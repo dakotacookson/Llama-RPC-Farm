@@ -660,3 +660,25 @@ def test_mcp_resource_prompt_tools_are_selected_only():
     assert {"mcp_list_resources", "mcp_read_resource",
             "mcp_list_prompts", "mcp_get_prompt"} <= names
     assert dispatch["mcp_read_resource"]["servers"] == ["docs"]
+
+
+def test_command_shell_blocks_desktop_only(monkeypatch):
+    import asyncio
+
+    async def fake_enqueue(owner, job, timeout):
+        return {"ok": True, "output": "blocked-output"}
+
+    class Req:
+        pass
+    monkeypatch.setattr(assistant, "_is_companion", lambda req: True)
+    monkeypatch.setattr(assistant.companion_harness, "connected", lambda o: True)
+    monkeypatch.setattr(assistant.companion_harness, "workspace",
+                        lambda o: "/work")
+    monkeypatch.setattr(assistant.companion_harness, "enqueue_job", fake_enqueue)
+    out = asyncio.run(assistant._expand_command_shells(
+        "before !`git status` after", "o", Req()))
+    assert "blocked-output" in out and "before" in out and "after" in out
+    monkeypatch.setattr(assistant, "_is_companion", lambda req: False)
+    out = asyncio.run(assistant._expand_command_shells(
+        "x !`git status`", "o", Req()))
+    assert "skipped" in out

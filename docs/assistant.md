@@ -255,6 +255,12 @@ Reads are cached briefly and refreshed per turn. Web and Android sessions do
 not discover local project files.
 
 ## Desktop agent profiles and commands (companion only)
+### Command shell blocks
+
+Desktop commands may include ``!`command` `` blocks. They run on the selected
+desktop harness in the workspace before the prompt is sent; web sessions skip
+them. Background command subagents are not enabled yet.
+
 
 Desktop sessions can select an agent profile (Build, Plan, Explore, Review,
 or a custom profile) from **Assistant Settings → Models**. Profiles add a

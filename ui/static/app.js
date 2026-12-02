@@ -16980,6 +16980,7 @@ function _asstRenderConfig() {
   if (c.desktop_agent) {
     _asstLoadAgentProfiles();
     _asstLoadCommands();
+    _asstLoadCustomEditors();
   }
   const chatSel = $("#asst-chat");
   if (chatSel) {
@@ -17130,6 +17131,32 @@ async function _asstDesktopRead(path) {
   } catch (e) { _asstDesktopPanel("Read failed: " + escHtml(e.message)); }
 }
 
+async function _asstLoadCustomEditors() {
+  try {
+    const a = await api("GET", "/api/assistant/agent-profiles?custom=1");
+    const ag = $("#asst-custom-agents");
+    if (ag) ag.value = JSON.stringify(a.profiles || [], null, 2);
+    const c = await api("GET", "/api/assistant/commands?custom=1");
+    const cm = $("#asst-custom-commands");
+    if (cm) cm.value = JSON.stringify(c.commands || [], null, 2);
+  } catch (_) {}
+}
+
+async function _asstSaveCustom(kind) {
+  const id = kind === "agents" ? "#asst-custom-agents" : "#asst-custom-commands";
+  try {
+    const data = JSON.parse($(id).value || "[]");
+    if (!Array.isArray(data)) throw new Error("JSON must be an array");
+    await api("PUT", kind === "agents"
+      ? "/api/assistant/agent-profiles" : "/api/assistant/commands",
+      kind === "agents" ? { profiles: data } : { commands: data });
+    await _asstLoadAgentProfiles();
+    await _asstLoadCommands();
+    await _asstLoadCustomEditors();
+    toast("Saved " + kind, "ok");
+  } catch (e) { toast("Save failed: " + (e.message || e), "bad"); }
+}
+
 async function _asstLoadPermissions() {
   const host = $("#asst-perm-rules");
   if (!host) return;
@@ -17142,6 +17169,8 @@ async function _asstLoadPermissions() {
   } catch (_) {}
 }
 
+on("#asst-custom-agents-save", "click", () => _asstSaveCustom("agents"));
+on("#asst-custom-commands-save", "click", () => _asstSaveCustom("commands"));
 on("#asst-git-status", "click", _asstDesktopGitStatus);
 on("#asst-git-diff", "click", _asstDesktopGitDiff);
 on("#asst-fs-root", "click", () => _asstDesktopBrowse(""));

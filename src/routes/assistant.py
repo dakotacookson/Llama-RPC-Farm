@@ -514,6 +514,31 @@ async def _desktop_plugin_tools(owner: str) -> list:
     return tools
 
 
+async def _expand_command_shells(text: str, owner: str, request) -> str:
+    """Run `!`cmd`` blocks for commands on the desktop harness only."""
+    import re
+    raw = str(text or "")
+    blocks = list(re.finditer(r"!`([^`]+)`", raw))
+    if not blocks:
+        return raw
+    if not _is_companion(request) or not companion_harness.connected(owner):
+        return re.sub(r"!`([^`]+)`",
+                      "[command block skipped: desktop harness required]", raw)
+    ws = companion_harness.workspace(owner)
+    if not ws:
+        return re.sub(r"!`([^`]+)`",
+                      "[command block skipped: workspace not set]", raw)
+    out = raw
+    for m in blocks:
+        cmd = m.group(1)
+        res = await companion_harness.enqueue_job(
+            owner, {"kind": "terminal", "command": cmd, "cwd": ws}, 90)
+        text_out = str(res.get("output") or "") if res.get("ok") else (
+            "[command failed: " + str(res.get("error") or "unknown") + "]")
+        out = out.replace(m.group(0), text_out, 1)
+    return out
+
+
 def _settings_subscribe(owner: str) -> asyncio.Queue:
     return assistant_events.subscribe(owner)
 
@@ -1175,8 +1200,11 @@ class ProfileIn(pydantic.BaseModel):
 
 
 @router.get("/api/assistant/agent-profiles")
-async def list_agent_profiles(request: Request):
-    return {"profiles": _agent_profiles(_owner(request), _store_key(request))}
+async def list_agent_profiles(request: Request, custom: bool = False):
+    owner = _owner(request)
+    key = _store_key(request)
+    return {"profiles": (_load_agent_profiles(owner, key) if custom
+                         else _agent_profiles(owner, key))}
 
 
 @router.post("/api/assistant/agent-profiles")
@@ -1208,13 +1236,39 @@ async def delete_agent_profile(agent_id: str, request: Request):
     return {"ok": True, "profiles": _agent_profiles(owner, key)}
 
 
+class AgentProfilesBulkIn(pydantic.BaseModel):
+    profiles: list = []
+
+
+@router.put("/api/assistant/agent-profiles")
+async def replace_agent_profiles(k: AgentProfilesBulkIn, request: Request):
+    vals = []
+    for p in (k.profiles or []):
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or "").strip()[:80]
+        if not pid:
+            continue
+        p = dict(p)
+        p["id"] = pid
+        p["name"] = str(p.get("name") or pid)[:120]
+        p["permissions"] = p.get("permissions") if isinstance(
+            p.get("permissions"), list) else []
+        vals.append(p)
+    _save_agent_profiles(_owner(request), _store_key(request), vals)
+    return {"ok": True}
+
+
 class CommandIn(pydantic.BaseModel):
     command: dict = {}
 
 
 @router.get("/api/assistant/commands")
-async def list_commands(request: Request):
-    return {"commands": _commands(_owner(request), _store_key(request))}
+async def list_commands(request: Request, custom: bool = False):
+    owner = _owner(request)
+    key = _store_key(request)
+    return {"commands": (_load_commands(owner, key) if custom
+                         else _commands(owner, key))}
 
 
 @router.post("/api/assistant/commands")
@@ -4033,7 +4087,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
             expanded, cmd = _expand_command(str(last.content or ""), owner,
                                             store_key)
             if cmd is not None:
-                last.content = expanded
+                last.content = await _expand_command_shells(
+                    expanded, owner, request)
                 if cmd.get("agent"):
                     c.agent = str(cmd["agent"])
                 if cmd.get("model"):
@@ -4677,6 +4732,28 @@ async def assistant_answer(k: AnswerIn, request: Request):
     fut.set_result({"answers": answers})
     _alog("ask_user_answered id=%s answers=%d",
           k.question_id, len(answers))
+    return {"ok": True}
+
+
+class CommandsBulkIn(pydantic.BaseModel):
+    commands: list = []
+
+
+@router.put("/api/assistant/commands")
+async def replace_commands(k: CommandsBulkIn, request: Request):
+    vals = []
+    for c in (k.commands or []):
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or "").strip().lstrip("/")[:80]
+        tpl = str(c.get("template") or "").strip()
+        if not name or not tpl:
+            continue
+        c = dict(c)
+        c["name"] = name
+        c["template"] = tpl[:8000]
+        vals.append(c)
+    _save_commands(_owner(request), _store_key(request), vals)
     return {"ok": True}
 
 
