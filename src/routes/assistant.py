@@ -190,6 +190,26 @@ def _cloud_models_cached(owner: str = "") -> list:
         return []
 
 
+def _migrate_legacy_cloud(owner: str) -> None:
+    """Move the old farm-wide Ollama key/model cache to the admin identity."""
+    try:
+        if not owner or secrets_vault.get_ollama_api_key(owner):
+            return
+        if not _control_identity():
+            return
+        legacy = secrets_vault.get_ollama_api_key("")
+        if not legacy:
+            return
+        secrets_vault.set_ollama_api_key(legacy, owner)
+        names = _cloud_models_cached("")
+        if names:
+            _save_cloud_models([
+                {"name": n, "capabilities": _cloud_model_caps(n, "")}
+                for n in names], owner)
+    except Exception:
+        pass
+
+
 def _save_cloud_models(models, owner: str = "") -> None:
     names, caps = [], {}
     for m in (models or []):
@@ -1695,6 +1715,7 @@ async def assistant_cloud_models(k: CloudModelsIn, request: Request):
     if not _control_identity():
         raise HTTPException(404, "not found")
     owner = _owner(request)
+    _migrate_legacy_cloud(owner)
     api_key = str(k.api_key or "").strip()
     if not api_key:
         api_key = secrets_vault.get_ollama_api_key(owner)
@@ -1752,6 +1773,9 @@ async def assistant_cloud_clear(request: Request):
     owner = _owner(request)
     secrets_vault.set_ollama_api_key("", owner)
     _save_cloud_models([], owner)
+    if _control_identity():
+        secrets_vault.set_ollama_api_key("", "")
+        _save_cloud_models([], "")
     _CLOUD_STATUS.update(ts=0.0, data={})
     return {"ok": True, "key_set": False}
 
@@ -1787,6 +1811,7 @@ async def assistant_cloud_status(request: Request):
     """
     if not _control_identity():
         raise HTTPException(404, "not found")
+    _migrate_legacy_cloud(_owner(request))
     api_key = secrets_vault.get_ollama_api_key(_owner(request))
     if not api_key:
         return {"configured": False}
@@ -1882,6 +1907,7 @@ def _memory_state():
 
 def _context(request: Request) -> dict:
     owner = _owner(request)
+    _migrate_legacy_cloud(owner)
     try:
         engine = engine_registry.get_engine()
         models = cfg.list_models()
@@ -4648,6 +4674,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     cloud = not provider and c.model.startswith("ollama:")
     cloud_model = c.model.split("ollama:", 1)[1] if cloud else ""
     owner = _owner(request)
+    _migrate_legacy_cloud(owner)
     cloud_key = secrets_vault.get_ollama_api_key(owner)
     if provider:
         if not provider_base:
