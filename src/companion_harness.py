@@ -60,20 +60,21 @@ async def poll(owner: str, timeout: float = 25.0, workspace=None):
     return job
 
 
-async def enqueue(owner: str, command: str, cwd: str = "",
-                  timeout: int = 60) -> dict:
+async def enqueue_job(owner: str, job: dict, timeout: int = 60) -> dict:
     if not connected(owner):
         return {"ok": False,
-                "error": ("Companion terminal harness is not connected. "
+                "error": ("Companion harness is not connected. "
                           "Open the companion app with the harness enabled.")}
     st = _state(owner)
     job_id = uuid.uuid4().hex
     fut = asyncio.get_running_loop().create_future()
     _RESULTS[job_id] = (owner, fut)
-    job = {"id": job_id, "command": str(command)[:20000],
-           "cwd": str(cwd or "")[:1000], "timeout": max(1, int(timeout))}
+    payload = dict(job or {})
+    payload["id"] = job_id
+    payload["workspace"] = workspace(owner)
+    payload["timeout"] = max(1, int(timeout))
     try:
-        st["queue"].put_nowait(job)
+        st["queue"].put_nowait(payload)
     except asyncio.QueueFull:
         _RESULTS.pop(job_id, None)
         return {"ok": False, "error": "Companion harness queue is full"}
@@ -86,7 +87,16 @@ async def enqueue(owner: str, command: str, cwd: str = "",
     return res
 
 
-def submit(owner: str, job_id: str, exit_code: int, output: str) -> bool:
+async def enqueue(owner: str, command: str, cwd: str = "",
+                  timeout: int = 60) -> dict:
+    return await enqueue_job(owner, {
+        "kind": "terminal", "command": str(command)[:20000],
+        "cwd": str(cwd or "")[:1000],
+    }, timeout)
+
+
+def submit(owner: str, job_id: str, exit_code: int, output: str,
+           data=None) -> bool:
     ent = _RESULTS.get(job_id)
     if not ent:
         return False
@@ -98,5 +108,6 @@ def submit(owner: str, job_id: str, exit_code: int, output: str) -> bool:
             "ok": True,
             "exit_code": int(exit_code or 0),
             "output": str(output or "")[:MAX_OUTPUT],
+            "data": data,
         })
     return True

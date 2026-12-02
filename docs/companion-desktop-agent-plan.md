@@ -131,14 +131,14 @@ Acceptance: no behavior change unless the flag is true; all existing tests pass.
 
 ## Phase 1 — Workspace and code tools
 
-- [ ] Companion: folder picker, persisted workspace root, change-workspace.
-- [ ] Harness: typed `fs_list`, `fs_read`, `fs_stat`, `fs_glob`, `fs_grep`,
+- [x] Companion: folder picker, persisted workspace root, change-workspace.
+- [x] Harness: typed `fs_list`, `fs_read`, `fs_stat`, `fs_glob`, `fs_grep`,
       `fs_write`, `fs_edit`, `fs_patch` jobs; chunked results; path sandbox.
-- [ ] Assistant tools: `read`, `list_dir`, `glob`, `grep`, `edit`, `write`,
+- [x] Assistant tools: `read`, `list_dir`, `glob`, `grep`, `edit`, `write`,
       `patch`; binary/size limits; diff output.
-- [ ] Workspace boundary enforcement and symlink/escape protection.
-- [ ] UI: show selected workspace, file tool traces/diffs, no controls when off.
-- [ ] Tests: traversal, symlinks, large files, binary, CRLF, patch apply,
+- [x] Workspace boundary enforcement and symlink/escape protection.
+- [x] UI: show selected workspace, file tool traces/diffs, no controls when off.
+- [x] Tests: traversal, symlinks, large files, binary, CRLF, patch apply,
       harness timeout/cancel.
 
 Acceptance: model can inspect and change a local workspace without shell;
