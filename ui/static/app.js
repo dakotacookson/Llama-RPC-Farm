@@ -18922,7 +18922,7 @@ async function loadAssistant() {
     await _asstLoadSettings();
     _asstStartSettingsStream();
     if (!_asst.harnessTimer) {
-      _asst.harnessTimer = setInterval(_asstRefreshHarnessState, 5000);
+      _asst.harnessTimer = setInterval(_asstRefreshHarnessState, 3000);
     }
     await _asstEnsureDocContext();
     _asstSetStatus("ready", "status-ok");
