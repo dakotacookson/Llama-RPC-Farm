@@ -7351,5 +7351,17 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
     opacity:1; pointer-events:auto;
   }
   #tab-assistant .asst-header .addon-hero-icon { display:none; }
-  #tab-assistant #asst-side-toggle { order:-1; }
+  #tab-assistant .asst-header {
+    display:grid;
+    grid-template-columns:auto minmax(0,1fr) auto;
+    grid-template-areas:
+      "menu title status"
+      ".    .     settings";
+    align-items:center;
+    column-gap:8px; row-gap:6px;
+  }
+  #tab-assistant #asst-side-toggle { grid-area:menu; }
+  #tab-assistant .asst-head-copy { grid-area:title; min-width:0 !important; }
+  #tab-assistant #asst-status { grid-area:status; justify-self:end; }
+  #tab-assistant #asst-settings-btn { grid-area:settings; justify-self:end; }
 }
