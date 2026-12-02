@@ -19388,6 +19388,23 @@ async function _asstRefreshChatList() {
   } catch (_) {}
 }
 
+async function _asstRestoreChatDesktop(c) {
+  if (!(_asst.cfg || {}).desktop_agent_connected) return;
+  const hid = String(c.harness_id || "");
+  const ws = String(c.workspace || "");
+  try {
+    if (hid) {
+      await api("POST", "/api/assistant/companion/harnesses/select", { id: hid });
+      _asst.cfg.desktop_agent_selected = hid;
+    }
+    await api("POST", "/api/assistant/companion/workspace",
+      { workspace: ws, harness_id: hid });
+    _asst.cfg.desktop_agent_workspace = ws;
+    const hint = $("#asst-desktop-agent-hint");
+    if (hint && ws) hint.textContent = "Workspace: " + ws;
+  } catch (_) {}
+}
+
 async function _asstSelectChat(id) {
   if (!id) return;
   try {
@@ -19395,6 +19412,7 @@ async function _asstSelectChat(id) {
     _asst.chatId = c.id;
     _asst.history = c.messages || [];
     _asst.pinnedDocs = c.pinned_docs || [];
+    await _asstRestoreChatDesktop(c);
     await _asstEnsureDocContext();
     _asstRenderHistory();
     _asstRenderAttachments();
@@ -19568,6 +19586,8 @@ async function _asstSaveHistory() {
         ...(m.reasoning ? { reasoning: m.reasoning } : {}),
       })),
       pinned_docs: (_asst.pinnedDocs || []).map(d => d.doc_id),
+      workspace: String((_asst.cfg || {}).desktop_agent_workspace || ""),
+      harness_id: String((_asst.cfg || {}).desktop_agent_selected || ""),
     });
     _asstRefreshChatList();
   } catch (_) {}
