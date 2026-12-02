@@ -47,3 +47,23 @@ def test_plugin_zip_install(monkeypatch, tmp_path):
     out = plugins_store.install_zip(buf.getvalue())
     assert out["id"] == "demo"
     assert plugins_store.bundle()[0]["id"] == "demo"
+
+
+def test_opencode_package_zip_install(monkeypatch, tmp_path):
+    import io
+    import json
+    import zipfile
+    monkeypatch.setenv("FARM_ADDONS_CONFIG_DIR", str(tmp_path))
+    from farm_addons import plugins_store
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("pkg/package.json", json.dumps({
+            "name": "opencode-demo", "main": "dist/index.js",
+            "keywords": ["opencode-plugin"],
+        }))
+        zf.writestr("pkg/dist/index.js", "module.exports = { setup() {} };")
+    out = plugins_store.install_zip(buf.getvalue())
+    assert out["id"] == "opencode-demo"
+    m = plugins_store.list_plugins(include_code=True)[0]
+    assert m["code"].startswith("module.exports")
+    assert m["format"] == "opencode"
