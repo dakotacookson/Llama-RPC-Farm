@@ -623,6 +623,12 @@ def test_desktop_plugin_tools_and_permission():
     assert "plugin_acme_greet" in names
     assert dispatch["plugin_acme_greet"]["kind"] == "plugin"
     assert assistant._permission_effect("plugin", "acme:greet", []) == "ask"
+    c.plugin_tools = []
+    tools2, _ = assistant._assistant_tool_specs(ctx, c)
+    assert "plugin_acme_greet" not in {t["function"]["name"] for t in tools2}
+    c.plugin_tools = ["acme:greet"]
+    tools3, _ = assistant._assistant_tool_specs(ctx, c)
+    assert "plugin_acme_greet" in {t["function"]["name"] for t in tools3}
 
 
 def test_skill_tool_specs_and_loading(monkeypatch, tmp_path):

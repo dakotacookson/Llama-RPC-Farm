@@ -135,7 +135,7 @@ def _history_path(owner: str) -> str:
 _SETTINGS_KEYS = {
     "chat_model", "vision_model", "audio_model", "embedding_model",
     "collection", "system_prompt", "temperature",
-    "max_tokens", "skills", "mcp_servers", "terminal",
+    "max_tokens", "skills", "mcp_servers", "plugin_tools", "terminal",
     "context_compact_percent", "agent_profile", "bypass_permissions",
 }
 
@@ -994,9 +994,9 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
                 clean[k] = max(50, min(100, int(v)))
             except Exception:
                 pass
-        elif k in ("skills", "mcp_servers"):
+        elif k in ("skills", "mcp_servers", "plugin_tools"):
             vals = v if isinstance(v, list) else []
-            clean[k] = [str(x)[:160] for x in vals[:200]]
+            clean[k] = [str(x)[:200] for x in vals[:200]]
         elif k in ("terminal", "bypass_permissions"):
             clean[k] = bool(v)
         elif v is not None:
@@ -2033,6 +2033,7 @@ class ChatIn(pydantic.BaseModel):
     images: list[str] = []
     skills: list[str] | None = None
     mcp_servers: list[str] | None = None
+    plugin_tools: list[str] | None = None
     terminal_enabled: bool = False
     collection: str = ""
     embedding_model: str = ""
@@ -3349,12 +3350,16 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                 "description": f"{desc} Workspace: {ws}",
                 "parameters": schema}})
             dispatch[name] = {"kind": "fs", "op": name}
+        plugin_sel = (set(c.plugin_tools)
+                      if getattr(c, "plugin_tools", None) is not None else None)
         for pt in (ctx.get("desktop_plugin_tools") or []):
             pid = re.sub(r"[^A-Za-z0-9_-]+", "_",
                          str(pt.get("id") or ""))[:40]
             tname = re.sub(r"[^A-Za-z0-9_-]+", "_",
                            str(pt.get("tool") or ""))[:60]
             if not pid or not tname:
+                continue
+            if plugin_sel is not None and (pid + ":" + tname) not in plugin_sel:
                 continue
             full = "plugin_" + pid + "_" + tname
             schema = pt.get("input_schema")
@@ -5008,6 +5013,7 @@ def _require_collection(request: Request, name: str,
 class PromptIn(pydantic.BaseModel):
     skills: list[str] | None = None
     mcp_servers: list[str] | None = None
+    plugin_tools: list[str] | None = None
     terminal_enabled: bool = False
     collection: str = ""
     embedding_model: str = ""

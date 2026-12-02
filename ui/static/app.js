@@ -13982,6 +13982,8 @@ function renderAddonsSkills(list) {
 }
 
 let _addonsPluginCatalog = [];
+let _addonsPluginsInstalled = [];
+let _addonsPluginInstalling = new Set();
 
 function renderAddonsPlugins(list) {
   const host = $("#addons-plugins-list");
@@ -17198,6 +17200,7 @@ const _asst = { cfg: null, history: [], images: [], audio: null, docs: [],
   busy: false, loaded: false, streaming: false,
   rec: null, recChunks: [], recStream: null, recording: false, ensured: false,
   settingsReady: false, pinnedDocs: [], skillsSel: null, mcpSel: null,
+  pluginSel: null, pluginTools: [], pluginPlugins: [],
   clientId: _assistantClientId,
   settingsStream: null, commands: [], outbox: [],
   drawerPushed: false,
@@ -17347,20 +17350,25 @@ function _asstRenderConfig() {
 }
 
 async function _asstLoadPluginCatalog() {
-  if (!(_asst.cfg || {}).desktop_agent_connected) return;
+  if (!(_asst.cfg || {}).desktop_agent_connected) {
+    _asst.pluginTools = [];
+    _asst.pluginPlugins = [];
+    _asstRenderTools();
+    _asstUpdateFeatureGates();
+    return;
+  }
   try {
     const p = await api("GET", "/api/assistant/desktop/plugin-catalog");
-    const dir = $("#asst-plugin-dir");
-    if (dir) dir.textContent = p.dir ? "Plugin folder: " + p.dir : "";
-    const host = $("#asst-plugin-list");
-    if (!host) return;
-    const list = p.plugins || [];
-    host.innerHTML = list.length ? list.map(x =>
-      `<div><b>${escHtml(x.name || x.id)}</b> · ${x.tools || 0} tools · ` +
-      `${x.commands || 0} commands · ${x.agents || 0} agents · ` +
-      `${x.providers || 0} providers</div>`).join("")
-      : "No plugins loaded. Add a folder under the plugin directory, then Reload plugins in the companion menu.";
-  } catch (_) {}
+    _asst.pluginTools = Array.isArray(p.tools) ? p.tools : [];
+    _asst.pluginPlugins = Array.isArray(p.plugins) ? p.plugins : [];
+    _asstRenderTools();
+    _asstUpdateFeatureGates();
+  } catch (_) {
+    _asst.pluginTools = [];
+    _asst.pluginPlugins = [];
+    _asstRenderTools();
+    _asstUpdateFeatureGates();
+  }
 }
 
 function _asstRenderDesktopState(c) {
@@ -17677,11 +17685,19 @@ function _asstSelectedMcp() {
   return all.filter(n => _asst.mcpSel.has(n));
 }
 
+function _asstSelectedPluginTools() {
+  const all = (_asst.pluginTools || []).map((t) =>
+    String(t.id || "") + ":" + String(t.tool || "")).filter(Boolean);
+  if (_asst.pluginSel === null) return all;
+  return all.filter((k) => _asst.pluginSel.has(k));
+}
+
 function _asstUpdateFeatureGates() {
   const c = _asst.cfg || {};
   const toolsBtn = document.querySelector('[data-asst-side="tools"]');
   const artsBtn = document.querySelector('[data-asst-side="artifacts"]');
-  const hasTools = !!((c.skills || []).length || (c.mcp || []).length);
+  const hasTools = !!((c.skills || []).length || (c.mcp || []).length ||
+    (_asst.pluginTools || []).length);
   const hasTerminal = !!c.terminal_installed;
   if (toolsBtn) toolsBtn.hidden = !hasTools;
   if (artsBtn) artsBtn.hidden = !hasTerminal;
@@ -17797,6 +17813,36 @@ function _asstRenderTools() {
       });
     });
   }
+  const plHost = $("#asst-plugins-pick");
+  if (plHost) {
+    const tools = _asst.pluginTools || [];
+    const plCount = $("#asst-plugins-count");
+    if (plCount) plCount.textContent = String(tools.length);
+    const names = new Map((_asst.pluginPlugins || []).map((p) =>
+      [String(p.id || ""), String(p.name || p.id || "")]));
+    if (!tools.length) {
+      plHost.innerHTML = '<span class="hint">No plugin tools loaded. Connect a companion with plugins enabled.</span>';
+    } else {
+      plHost.innerHTML = tools.map((t) => {
+        const pid = String(t.id || "");
+        const tool = String(t.tool || "");
+        const key = pid + ":" + tool;
+        const on = _asst.pluginSel === null || _asst.pluginSel.has(key);
+        const pname = names.get(pid) || pid;
+        return `<label class="asst-tool" title="${escHtml(t.description || tool)}">
+          <input type="checkbox" data-asst-plugin-tool="${escHtml(key)}" ${on ? "checked" : ""}>
+          <span class="asst-tool-body"><span class="asst-tool-name">${escHtml(pname)} · ${escHtml(tool)}</span><span class="asst-tool-desc">${escHtml(t.description || "")}</span></span>
+        </label>`;
+      }).join("");
+      plHost.querySelectorAll("[data-asst-plugin-tool]").forEach((cb) => {
+        cb.addEventListener("change", () => {
+          _asst.pluginSel = new Set([...plHost.querySelectorAll("[data-asst-plugin-tool]:checked")].map((x) => x.dataset.asstPluginTool));
+          _asstUpdateContextSummary();
+          _asstScheduleSave(true);
+        });
+      });
+    }
+  }
   _asstUpdateContextSummary();
 }
 
@@ -17805,6 +17851,7 @@ document.querySelectorAll("[data-asst-tools-all]").forEach(b => {
     e.preventDefault(); e.stopPropagation();
     const c = _asst.cfg || {};
     if (b.dataset.asstToolsAll === "skills") _asst.skillsSel = new Set((c.skills || []).map(s => s.slug));
+    else if (b.dataset.asstToolsAll === "plugins") _asst.pluginSel = new Set((_asst.pluginTools || []).map(t => String(t.id || "") + ":" + String(t.tool || "")));
     else _asst.mcpSel = new Set((c.mcp || []).map(s => s.namespace));
     _asstRenderTools();
     _asstScheduleSave(true);
@@ -17814,6 +17861,7 @@ document.querySelectorAll("[data-asst-tools-none]").forEach(b => {
   b.addEventListener("click", (e) => {
     e.preventDefault(); e.stopPropagation();
     if (b.dataset.asstToolsNone === "skills") _asst.skillsSel = new Set();
+    else if (b.dataset.asstToolsNone === "plugins") _asst.pluginSel = new Set();
     else _asst.mcpSel = new Set();
     _asstRenderTools();
     _asstScheduleSave(true);
@@ -19578,6 +19626,7 @@ async function asstSend() {
     images,
     skills: _asstSelectedSkills(),
     mcp_servers: _asstSelectedMcp(),
+    plugin_tools: _asstSelectedPluginTools(),
     terminal_enabled: !!$("#asst-terminal-toggle")?.checked,
     collection: memColl,
     embedding_model: memEmbed,
@@ -20184,6 +20233,7 @@ function _asstCollectSettings() {
     system_prompt: v("#asst-system") || "",
     skills: _asstSelectedSkills(),
     mcp_servers: _asstSelectedMcp(),
+    plugin_tools: _asstSelectedPluginTools(),
     terminal: !!$("#asst-terminal-toggle")?.checked,
     bypass_permissions: !!$("#asst-bypass-perms")?.checked,
     context_compact_percent: Number($("#asst-compact-pct")?.value || 90) || 90,
@@ -20207,6 +20257,7 @@ function _asstApplySettings(s) {
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
   if (Array.isArray(s.mcp_servers)) _asst.mcpSel = new Set(s.mcp_servers);
+  if (Array.isArray(s.plugin_tools)) _asst.pluginSel = new Set(s.plugin_tools);
   if (s.terminal != null && $("#asst-terminal-toggle")) $("#asst-terminal-toggle").checked = !!s.terminal;
   if (s.bypass_permissions != null && $("#asst-bypass-perms")) $("#asst-bypass-perms").checked = !!s.bypass_permissions;
   if (s.context_compact_percent != null && $("#asst-compact-pct")) {
@@ -20226,6 +20277,7 @@ async function _asstFetchSystemPrompt(extra) {
   const r = await api("POST", "/api/assistant/system-prompt", {
     skills: _asstSelectedSkills(),
     mcp_servers: _asstSelectedMcp(),
+    plugin_tools: _asstSelectedPluginTools(),
     terminal_enabled: !!$("#asst-terminal-toggle")?.checked,
     collection: $("#asst-collection")?.value || "",
     embedding_model: $("#asst-embed")?.value || "",
