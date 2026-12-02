@@ -728,3 +728,24 @@ def test_mcp_prompts_become_commands():
         "/docs:find hello", "p", "", extra=cmds)
     assert cmd["mcp"]["name"] == "find"
     assert cmd["_args"] == ["hello"]
+
+
+def test_custom_provider_store_and_resolution(monkeypatch, tmp_path):
+    monkeypatch.setattr(assistant.runtime_paths, "data_dir",
+                        lambda: str(tmp_path))
+    assistant._save_providers("prov-owner", "", [{
+        "id": "acme", "name": "Acme", "base_url": "https://api.acme.test/v1",
+        "api_key": "secret", "models": ["m1"], "context": 65536,
+    }])
+    p = assistant._provider_for_model("prov-owner", "", "prov:acme:m1")
+    assert p and p["base_url"] == "https://api.acme.test/v1"
+    assert p["model"] == "m1" and p["api_key"] == "secret"
+    pub = assistant._public_providers("prov-owner", "")
+    assert pub[0]["api_key_set"] is True and "api_key" not in pub[0]
+    # Blank key on save preserves the existing secret.
+    assistant._save_providers("prov-owner", "", [{
+        "id": "acme", "base_url": "https://api.acme.test/v1",
+        "models": ["m1"],
+    }])
+    assert assistant._provider_for_model(
+        "prov-owner", "", "prov:acme:m1")["api_key"] == "secret"

@@ -552,6 +552,78 @@ async def _render_mcp_prompt(cmd: dict, args: list) -> str:
     return "\n\n".join(parts)[:20000] or "[empty MCP prompt]"
 
 
+def _load_providers(owner: str, key: str = "") -> list:
+    data = _read_store(owner, key)
+    vals = data.get("providers")
+    return [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
+
+
+def _save_providers(owner: str, key: str, vals: list) -> None:
+    prev = {str(p.get("id")): p for p in _load_providers(owner, key)}
+    clean = []
+    for p in (vals or []):
+        if not isinstance(p, dict):
+            continue
+        pid = re.sub(r"[^A-Za-z0-9_-]+", "-", str(p.get("id") or ""))[:60]
+        base = str(p.get("base_url") or "").strip().rstrip("/")
+        models = [str(m)[:120] for m in (p.get("models") or []) if str(m).strip()]
+        if not pid or not base.startswith(("http://", "https://")) or not models:
+            continue
+        clean.append({
+            "id": pid,
+            "name": str(p.get("name") or pid)[:120],
+            "base_url": base[:500],
+            "api_key": (str(p.get("api_key") or "")[:500] or
+                        str((prev.get(pid) or {}).get("api_key") or "")[:500]),
+            "models": models[:100],
+            "context": max(1024, min(1048576,
+                int(p.get("context") or 32768))),
+        })
+    data = _read_store(owner, key)
+    data["providers"] = clean
+    _write_store(owner, data, key)
+
+
+def _public_providers(owner: str, key: str = "") -> list:
+    out = []
+    for p in _load_providers(owner, key):
+        q = dict(p)
+        q["api_key_set"] = bool(q.pop("api_key", ""))
+        out.append(q)
+    return out
+
+
+def _provider_for_model(owner: str, key: str, model_id: str,
+                        extra=None):
+    mid = str(model_id or "")
+    if not mid.startswith("prov:"):
+        return None
+    parts = mid.split(":", 2)
+    if len(parts) != 3:
+        return None
+    pid, model = parts[1], parts[2]
+    for p in list(_load_providers(owner, key)) + list(extra or []):
+        if str(p.get("id")) != pid:
+            continue
+        if model not in (p.get("models") or []):
+            continue
+        return {"id": pid, "model": model,
+                "base_url": str(p.get("base_url") or "").rstrip("/"),
+                "api_key": str(p.get("api_key") or ""),
+                "context": int(p.get("context") or 32768)}
+    return None
+
+
+def _merge_provider_models(ctx: dict, providers) -> None:
+    chat = ctx.setdefault("chat", [])
+    for p in (providers or []):
+        pid = str(p.get("id") or "")
+        for m in (p.get("models") or []):
+            mid = "prov:" + pid + ":" + str(m)
+            if mid not in chat:
+                chat.append(mid)
+
+
 _PLUGIN_TOOLS_CACHE: dict = {}
 
 
@@ -566,11 +638,12 @@ async def _desktop_plugin_catalog(owner: str) -> dict:
         owner, {"kind": "fs", "op": "plugin_catalog", "args": {}}, 30)
     data = res.get("data") if res.get("ok") else None
     if not isinstance(data, dict):
-        data = {"tools": [], "commands": [], "agents": []}
+        data = {"tools": [], "commands": [], "agents": [], "providers": []}
     data = {
         "tools": data.get("tools") if isinstance(data.get("tools"), list) else [],
         "commands": data.get("commands") if isinstance(data.get("commands"), list) else [],
         "agents": data.get("agents") if isinstance(data.get("agents"), list) else [],
+        "providers": data.get("providers") if isinstance(data.get("providers"), list) else [],
     }
     _PLUGIN_TOOLS_CACHE[owner] = {"ts": now, "catalog": data}
     return data
@@ -1419,6 +1492,24 @@ async def clear_assistant_permissions(request: Request):
     return {"ok": True}
 
 
+class ProvidersIn(pydantic.BaseModel):
+    providers: list = []
+
+
+@router.get("/api/assistant/providers")
+async def list_assistant_providers(request: Request):
+    return {"providers": _public_providers(_owner(request),
+                                           _store_key(request))}
+
+
+@router.put("/api/assistant/providers")
+async def put_assistant_providers(k: ProvidersIn, request: Request):
+    _save_providers(_owner(request), _store_key(request), k.providers or [])
+    return {"ok": True,
+            "providers": _public_providers(_owner(request),
+                                           _store_key(request))}
+
+
 class CloudModelsIn(pydantic.BaseModel):
     api_key: str = ""
     concurrency: int | None = None
@@ -1643,6 +1734,12 @@ def _context(request: Request) -> dict:
         if vid not in exclude and vid not in chat:
             chat.append(vid)
 
+    try:
+        _merge_provider_models(
+            {"chat": chat}, _load_providers(_owner(request),
+                                            _store_key(request)))
+    except Exception:
+        pass
     # Ollama Cloud models are admin-configured and granted per user exactly
     # like farm models. They are only exposed to the Assistant/companion
     # chat picker, never to other farm features.
@@ -1734,7 +1831,12 @@ def _context(request: Request) -> dict:
 
 @router.get("/api/assistant/config")
 async def assistant_config(request: Request):
-    return await run_in_threadpool(_context, request)
+    ctx = await run_in_threadpool(_context, request)
+    if _is_companion(request):
+        cat = await _desktop_plugin_catalog(_owner(request))
+        _merge_provider_models(ctx, cat.get("providers") or [])
+        ctx["desktop_plugin_tools"] = cat.get("tools") or []
+    return ctx
 
 
 def _context_prompt(ctx: dict, use_skills: bool, use_mcp: bool,
@@ -1972,8 +2074,9 @@ async def assistant_warm(w: WarmIn, request: Request):
     """Wait for the selected Assistant models to be loaded before the UI
     starts audio transcription, document ingest, memory recall, or chat."""
     models = list(dict.fromkeys(str(m) for m in (w.models or []) if m))
-    cloud = [m for m in models if m.startswith("ollama:")]
-    models = [m for m in models if not m.startswith("ollama:")]
+    cloud = [m for m in models if m.startswith(("ollama:", "prov:"))]
+    models = [m for m in models
+              if not m.startswith(("ollama:", "prov:"))]
     if not models:
         # Cloud-only chats need no local llama-swap model.
         return {"ok": True, "models": cloud,
@@ -2074,6 +2177,8 @@ def _model_context_tokens(model_id: str) -> int:
     """
     if str(model_id or "").startswith("ollama:"):
         return OLLAMA_CLOUD_CONTEXT
+    if str(model_id or "").startswith("prov:"):
+        return 32768
     try:
         # resolve base OR `mid--variant` ids from the effective config map
         m = assistant_agents.model_config(model_id) or cfg.get_model(model_id) or {}
@@ -3666,9 +3771,15 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     """Background sub-agent: own context, own tool loop, concise report."""
     aid = agent["id"]
     model = agent.get("model") or c.model
-    cloud = str(model).startswith("ollama:")
-    payload_model = model.split("ollama:", 1)[1] if cloud else model
-    if cloud:
+    provider = _provider_for_model(
+        agent.get("owner") or "", agent.get("store_key") or "", model)
+    cloud = (not provider) and str(model).startswith("ollama:")
+    payload_model = (provider["model"] if provider else
+                     (model.split("ollama:", 1)[1] if cloud else model))
+    if provider:
+        base = provider["base_url"]
+        headers = {"authorization": f"Bearer {provider['api_key']}"}
+    elif cloud:
         ck = secrets_vault.get_ollama_api_key()
         base = OLLAMA_CLOUD_BASE
         headers = {"authorization": f"Bearer {ck}"} if ck else {}
@@ -4242,10 +4353,19 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         if companion_mode else None)
     if profile and profile.get("model"):
         c.model = str(profile["model"])
-    cloud = c.model.startswith("ollama:")
+    provider = _provider_for_model(
+        owner, store_key, c.model,
+        extra=plugin_catalog.get("providers") or [])
+    provider_base = provider["base_url"] if provider else ""
+    provider_key = provider["api_key"] if provider else ""
+    provider_model = provider["model"] if provider else ""
+    cloud = not provider and c.model.startswith("ollama:")
     cloud_model = c.model.split("ollama:", 1)[1] if cloud else ""
     cloud_key = secrets_vault.get_ollama_api_key()
-    if cloud:
+    if provider:
+        if not provider_base:
+            raise HTTPException(400, "provider base URL is not configured")
+    elif cloud:
         if not cloud_model:
             raise HTTPException(400, "cloud model is required")
         _check_cloud_model(c.model)
@@ -4266,6 +4386,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     _t_prepare = time.monotonic()
     if ctx.get("desktop_agent_connected"):
         ctx["desktop_plugin_tools"] = (plugin_catalog.get("tools") or [])
+        _merge_provider_models(ctx, plugin_catalog.get("providers") or [])
     system = _dynamic_system_prompt(ctx, c, request)
     if profile and str(profile.get("system") or "").strip():
         system = ((system + "\n\n") if system else "") + (
@@ -4365,9 +4486,11 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
             raise HTTPException(403, str(tr.get("reason") or "blocked by plugin"))
         if isinstance(tr.get("messages"), list):
             msgs = tr["messages"]
-    payload = {"model": cloud_model or c.model, "messages": msgs,
-               "stream": True}
-    if cloud:
+    payload = {"model": provider_model or cloud_model or c.model,
+               "messages": msgs, "stream": True}
+    if provider:
+        fwd = {"authorization": f"Bearer {provider_key}"}
+    elif cloud:
         # Direct Ollama Cloud call: the farm cookie/key must not be forwarded.
         fwd = {"authorization": f"Bearer {cloud_key}"}
     else:
@@ -4388,13 +4511,15 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         return await _assistant_tool_chat(
             msgs, c, request, fwd, hits, tools, dispatch,
             c.terminal_enabled, ctx, companion=companion,
-            base_url=(OLLAMA_CLOUD_BASE if cloud else ""),
-            model_id=(cloud_model or c.model),
+            base_url=(provider_base if provider else
+                      (OLLAMA_CLOUD_BASE if cloud else "")),
+            model_id=(provider_model or cloud_model or c.model),
             agent_rules=(profile or {}).get("permissions") or [],
             max_rounds=int((profile or {}).get("steps") or 10),
             plugin_owner=owner)
 
-    base = OLLAMA_CLOUD_BASE if cloud else _gateway_url("")
+    base = (provider_base if provider else
+            (OLLAMA_CLOUD_BASE if cloud else _gateway_url("")))
 
     async def gen():
         q: asyncio.Queue = asyncio.Queue(maxsize=256)

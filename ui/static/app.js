@@ -16981,6 +16981,7 @@ function _asstRenderConfig() {
     _asstLoadAgentProfiles();
     _asstLoadCommands();
     _asstLoadCustomEditors();
+    _asstLoadProviders();
   }
   const chatSel = $("#asst-chat");
   if (chatSel) {
@@ -17131,6 +17132,27 @@ async function _asstDesktopRead(path) {
   } catch (e) { _asstDesktopPanel("Read failed: " + escHtml(e.message)); }
 }
 
+async function _asstLoadProviders() {
+  const el = $("#asst-providers");
+  if (!el) return;
+  try {
+    const r = await api("GET", "/api/assistant/providers");
+    el.value = JSON.stringify(r.providers || [], null, 2);
+  } catch (_) {}
+}
+
+async function _asstSaveProviders() {
+  try {
+    const data = JSON.parse($("#asst-providers")?.value || "[]");
+    if (!Array.isArray(data)) throw new Error("JSON must be an array");
+    await api("PUT", "/api/assistant/providers", { providers: data });
+    _asst.cfg = await api("GET", "/api/assistant/config");
+    _asstRenderConfig();
+    await _asstLoadProviders();
+    toast("Providers saved", "ok");
+  } catch (e) { toast("Provider save failed: " + (e.message || e), "bad"); }
+}
+
 async function _asstLoadCustomEditors() {
   try {
     const a = await api("GET", "/api/assistant/agent-profiles?custom=1");
@@ -17169,6 +17191,7 @@ async function _asstLoadPermissions() {
   } catch (_) {}
 }
 
+on("#asst-providers-save", "click", _asstSaveProviders);
 on("#asst-custom-agents-save", "click", () => _asstSaveCustom("agents"));
 on("#asst-custom-commands-save", "click", () => _asstSaveCustom("commands"));
 on("#asst-git-status", "click", _asstDesktopGitStatus);
