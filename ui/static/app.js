@@ -6397,7 +6397,7 @@ on("#set-rpc-security", "click", async (e) => {
   const box = $("#set-rpc-security-result");
   const on = btn.dataset.enabled === "1";
   const action = on ? "disable" : "enable";
-  if (!confirm(`${action} secure transport? ${on ? "This switches RPC back to plain TCP; agent HTTPS remains until reverted on the peers." : "Every peer must be online and updated; certs + agent HTTPS will be installed."}`)) return;
+  if (!await uiConfirm(`${action} secure transport? ${on ? "This switches RPC back to plain TCP; agent HTTPS remains until reverted on the peers." : "Every peer must be online and updated; certs + agent HTTPS will be installed."}`)) return;
   btn.disabled = true;
   if (box) { box.style.display = ""; box.innerHTML = '<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Working…</p>'; }
   try {
@@ -12942,7 +12942,7 @@ async function addonsServerAction(action, id) {
     return;
   }
   if (action === "delete") {
-    if (!confirm(`Delete MCP server '${s ? (s.display_name || s.namespace) : id}'? This stops it and removes its config.`)) return;
+    if (!await uiConfirm(`Delete MCP server '${s ? (s.display_name || s.namespace) : id}'? This stops it and removes its config.`)) return;
     try { await api("DELETE", `/api/addons/mcp/servers/${encodeURIComponent(id)}`); toast("deleted", "ok"); loadAddonsMcp(); }
     catch (e) { toast(e.message, "bad"); }
     return;
@@ -13493,7 +13493,7 @@ async function addonsSaveEditor() {
   const spec = _addonsReadSpec();
   if (!spec) return;
   if (!_addonsEditingId && spec.source === "registry") {
-    const ok = confirm(
+    const ok = await uiConfirm(
       `Install "${spec.registry_name || spec.namespace}" from the registry?\n\n` +
       "MCP servers run code on this farm box as the farm user. Only install " +
       "publishers you trust.");
@@ -13977,7 +13977,7 @@ function renderAddonsSkills(list) {
   });
   host.querySelectorAll("[data-skill-del]").forEach(b => {
     b.onclick = async () => {
-      if (!confirm(`Delete skill '${b.dataset.skillDel}'?`)) return;
+      if (!await uiConfirm(`Delete skill '${b.dataset.skillDel}'?`)) return;
       try {
         await api("DELETE", `/api/addons/skills/${encodeURIComponent(b.dataset.skillDel)}`);
         toast("deleted", "ok"); loadAddonsSkills();
@@ -14423,11 +14423,11 @@ on("#addons-plugins-reg-results", "click", (ev) => {
   if (b) addonsPluginInstall({ package: b.dataset.pluginCatalogInstall },
                               b.dataset.pluginCatalogInstall);
 });
-on("#addons-plugins-list", "click", (ev) => {
+on("#addons-plugins-list", "click", async (ev) => {
   const b = ev.target.closest("[data-plugin-uninstall]");
   if (b) {
     const id = b.dataset.pluginUninstall;
-    if (!confirm(`Uninstall plugin '${id}'?`)) return;
+    if (!await uiConfirm(`Uninstall plugin '${id}'?`)) return;
     api("DELETE", "/api/addons/plugins/" + encodeURIComponent(id))
       .then(() => { toast("plugin uninstalled", "ok"); loadAddonsPlugins(); })
       .catch((e) => toast(e.message || "uninstall failed", "bad"));
@@ -14611,7 +14611,7 @@ on("#addons-skill-view-download", "click", () => {
 });
 on("#addons-skill-view-delete", "click", async () => {
   if (!_addonsSkillViewSlug) return;
-  if (!confirm(`Delete skill '${_addonsSkillViewSlug}'?`)) return;
+  if (!await uiConfirm(`Delete skill '${_addonsSkillViewSlug}'?`)) return;
   try {
     await api("DELETE", `/api/addons/skills/${encodeURIComponent(_addonsSkillViewSlug)}`);
     $("#addons-skill-view-modal")?.classList.add("hidden");
@@ -14851,7 +14851,7 @@ on("#qdrant-clients-btn", "click", async () => {
   } catch (e) { toast(e.message, "bad"); }
 });
 on("#qdrant-uninstall", "click", async () => {
-  if (!confirm("Uninstall Qdrant (remove container)? Data on the storage path is preserved.")) return;
+  if (!await uiConfirm("Uninstall Qdrant (remove container)? Data on the storage path is preserved.")) return;
   try {
     const r = await api("POST", "/api/addons/qdrant/uninstall");
     toast(r.ok ? "Qdrant uninstalled (data kept)" : "Uninstall failed", r.ok ? "ok" : "bad");
@@ -15209,7 +15209,7 @@ async function openGraphProvider(id) {
     host.querySelectorAll("[data-graph-act]").forEach(b => {
       b.onclick = async () => {
         const act = b.dataset.graphAct;
-        if (act === "uninstall" && !confirm("Uninstall Obsidian (remove app files)? The vault is preserved.")) return;
+        if (act === "uninstall" && !await uiConfirm("Uninstall Obsidian (remove app files)? The vault is preserved.")) return;
         try {
           const r = await api("POST", `/api/addons/graph/${enc}/${act}`);
           toast(`${act}: ${r.ok ? "ok" : (r.error || "failed")}`, r.ok ? "ok" : "bad");
@@ -16637,7 +16637,7 @@ async function loadQdrantCollections() {
     host.querySelectorAll("[data-qdrant-del]").forEach(b => {
       b.addEventListener("click", async () => {
         const name = b.dataset.qdrantDel;
-        if (!confirm(`Delete collection "${name}"? This cannot be undone.`)) return;
+        if (!await uiConfirm(`Delete collection "${name}"? This cannot be undone.`)) return;
         try {
           await api("DELETE", `/api/addons/qdrant/collections/${encodeURIComponent(name)}`);
           toast("Deleted", "ok"); loadQdrantCollections();
@@ -16692,7 +16692,7 @@ on("#qdrant-cfg-save", "click", async () => {
 });
 
 on("#qdrant-recreate", "click", async () => {
-  if (!confirm("Recreate the Qdrant container with the saved config? Data on the storage bind is preserved.")) return;
+  if (!await uiConfirm("Recreate the Qdrant container with the saved config? Data on the storage bind is preserved.")) return;
   try {
     const r = await api("POST", "/api/addons/qdrant/recreate");
     toast(r.ok ? "Recreated" : "Recreate failed", r.ok ? "ok" : "bad");
@@ -17188,9 +17188,9 @@ async function _termAddonAction(path, body) {
 on("#term-addon-install", "click", () => _termAddonAction("/api/addons/terminal/install"));
 on("#term-addon-stop", "click", () => _termAddonAction("/api/addons/terminal/stop"));
 on("#term-addon-restart", "click", () => _termAddonAction("/api/addons/terminal/restart"));
-on("#term-addon-uninstall", "click", () => {
+on("#term-addon-uninstall", "click", async () => {
   const purge = !!$("#term-addon-purge")?.checked;
-  if (!confirm(purge ? "Uninstall and DELETE all sandbox home data?" : "Uninstall the terminal container? Home data is kept.")) return;
+  if (!await uiConfirm(purge ? "Uninstall and DELETE all sandbox home data?" : "Uninstall the terminal container? Home data is kept.")) return;
   _termAddonAction("/api/addons/terminal/uninstall?purge=" + (purge ? "true" : "false"));
 });
 
@@ -19152,7 +19152,7 @@ async function _asstExportSelectedChats() {
 async function _asstDeleteSelectedChats() {
   const ids = [..._asstChatSel];
   if (!ids.length) return;
-  if (!confirm(`Delete ${ids.length} chat${ids.length === 1 ? "" : "s"}?`)) return;
+  if (!await uiConfirm(`Delete ${ids.length} chat${ids.length === 1 ? "" : "s"}?`)) return;
   let last = null;
   for (const id of ids) {
     try {
@@ -20430,14 +20430,14 @@ on("#asst-create-collection", "click", async () => {
 on("#asst-clear-memory", "click", async () => {
   const name = $("#asst-collection")?.value || "";
   if (!name) { toast("Pick a collection", "bad"); return; }
-  if (!confirm(`Clear all points in "${name}"? This cannot be undone.`)) return;
+  if (!await uiConfirm(`Clear all points in "${name}"? This cannot be undone.`)) return;
   try { const r = await api("POST", "/api/assistant/memory/clear", { name }); toast(`Cleared ${r.deleted} points`, "ok"); }
   catch (e) { toast(e.message, "bad"); }
 });
 on("#asst-delete-memory", "click", async () => {
   const name = $("#asst-collection")?.value || "";
   if (!name) { toast("Pick a collection", "bad"); return; }
-  if (!confirm(`Delete collection "${name}"? It will be recreated empty.`)) return;
+  if (!await uiConfirm(`Delete collection "${name}"? It will be recreated empty.`)) return;
   try { const r = await api("POST", "/api/assistant/memory/delete", { name }); toast(r.recreated ? "Collection reset" : "Collection deleted", "ok"); }
   catch (e) { toast(e.message, "bad"); }
 });
