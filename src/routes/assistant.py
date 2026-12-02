@@ -5414,6 +5414,28 @@ async def desktop_file(request: Request, path: str):
     return await _desktop_read_job(request, "read", {"path": path})
 
 
+class DesktopWorkspaceIn(pydantic.BaseModel):
+    path: str = ""
+
+
+@router.post("/api/assistant/desktop/workspace")
+async def desktop_set_workspace(k: DesktopWorkspaceIn, request: Request):
+    owner = _owner(request)
+    if not companion_harness.connected(owner):
+        raise HTTPException(400, "desktop harness is not connected")
+    res = await companion_harness.enqueue_job(
+        owner, {"kind": "fs", "op": "set_workspace",
+                "args": {"path": k.path}}, 15)
+    if not res.get("ok"):
+        raise HTTPException(502, str(res.get("error") or "workspace switch failed"))
+    data = res.get("data") or {}
+    path = str(data.get("workspace") or k.path or "")
+    hid = companion_harness.selected(owner) or "default"
+    companion_harness.set_workspace(owner, path, hid, lock=True)
+    assistant_events.publish(owner, {"type": "desktop_harnesses"})
+    return {"ok": True, "workspace": path}
+
+
 @router.get("/api/assistant/desktop/artifacts")
 async def desktop_artifacts(request: Request):
     owner = _owner(request)
