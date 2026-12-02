@@ -16872,6 +16872,9 @@ const _asst = { cfg: null, history: [], images: [], audio: null, docs: [],
   busy: false, loaded: false, streaming: false,
   rec: null, recChunks: [], recStream: null, recording: false, ensured: false,
   settingsReady: false, pinnedDocs: [], skillsSel: null, mcpSel: null,
+  clientId: (crypto.randomUUID ? crypto.randomUUID()
+    : (Math.random().toString(36).slice(2) + Date.now().toString(36))),
+  settingsStream: null,
   drawerPushed: false,
   chatId: null, chatList: [], chatFilter: "", abort: null,
   stopRequested: false, requestActive: false };
@@ -18567,6 +18570,7 @@ async function loadAssistant() {
     _asst.cfg = await api("GET", "/api/assistant/config");
     _asstRenderConfig();
     await _asstLoadSettings();
+    _asstStartSettingsStream();
     await _asstEnsureDocContext();
     _asstSetStatus("ready", "status-ok");
     _asstSetLoading(false);
@@ -19463,6 +19467,7 @@ function _asstApplySettings(s) {
   _asstRenderTools();
   _asstUpdateFeatureGates();
   _asstUpdateMemoryUi();
+  _asstUpdateContextBudget();
 }
 
 let _asstSpEl = null;
@@ -19533,7 +19538,10 @@ function _asstDoSaveSettings(keepalive) {
     return fetch("/api/assistant/settings", {
       method: "POST", keepalive: !!keepalive, credentials: "include",
       headers: _addonsAuthHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ settings: _asstCollectSettings() }),
+      body: JSON.stringify({
+        settings: _asstCollectSettings(),
+        client_id: _asst.clientId,
+      }),
     }).catch(() => {});
   } catch (_) { return Promise.resolve(); }
 }
@@ -19547,6 +19555,23 @@ function _asstScheduleSave(immediate) {
 function _asstFlushSettings() {
   clearTimeout(_asstSaveTimer);
   _asstDoSaveSettings(true);
+}
+
+function _asstStartSettingsStream() {
+  if (_asst.settingsStream || !window.EventSource) return;
+  try {
+    const es = new EventSource("/api/assistant/settings/stream");
+    es.onmessage = (ev) => {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (!msg || !msg.settings) return;
+        if (msg.client_id && msg.client_id === _asst.clientId) return;
+        _asstApplySettings(msg.settings);
+        _asst.settingsReady = true;
+      } catch (_) {}
+    };
+    _asst.settingsStream = es;
+  } catch (_) {}
 }
 
 async function _asstLoadSettings() {
