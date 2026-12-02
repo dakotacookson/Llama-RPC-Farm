@@ -254,6 +254,17 @@ workspace (root plus nested directories) and adds them to the system prompt.
 Reads are cached briefly and refreshed per turn. Web and Android sessions do
 not discover local project files.
 
+## Desktop agent profiles and commands (companion only)
+
+Desktop sessions can select an agent profile (Build, Plan, Explore, Review,
+or a custom profile) from **Assistant Settings → Models**. Profiles add a
+system prompt, optional model, step budget, and ordered permission rules;
+`spawn_agents` tasks can request a profile by name.
+
+Slash commands are owner-scoped (`/review`, `/explain`, or custom): the last
+user message is expanded with `$ARGUMENTS` / positional arguments before the
+turn starts. The composer shows a command menu on desktop.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,

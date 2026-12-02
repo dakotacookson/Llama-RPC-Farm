@@ -7369,3 +7369,18 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
   #tab-assistant #asst-status { grid-area:status; justify-self:end; }
   #tab-assistant #asst-settings-btn { grid-area:settings; justify-self:end; }
 }
+
+.asst-composer { position:relative; }
+.asst-command-menu {
+  position:absolute; left:14px; right:14px; bottom:64px; z-index:30;
+  max-height:220px; overflow:auto; padding:4px;
+  background:var(--surface); border:1px solid var(--border-strong);
+  border-radius:10px; box-shadow:var(--shadow);
+}
+.asst-command-menu button {
+  display:block; width:100%; text-align:left; background:none; border:0;
+  color:var(--text); padding:7px 9px; border-radius:7px; cursor:pointer;
+  font:inherit; font-size:.82em;
+}
+.asst-command-menu button:hover { background:var(--hover); }
+.asst-command-menu small { color:var(--muted); display:block; font-size:.9em; }

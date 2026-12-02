@@ -16877,7 +16877,7 @@ const _asst = { cfg: null, history: [], images: [], audio: null, docs: [],
   rec: null, recChunks: [], recStream: null, recording: false, ensured: false,
   settingsReady: false, pinnedDocs: [], skillsSel: null, mcpSel: null,
   clientId: _assistantClientId,
-  settingsStream: null,
+  settingsStream: null, commands: [],
   drawerPushed: false,
   chatId: null, chatList: [], chatFilter: "", abort: null,
   stopRequested: false, requestActive: false };
@@ -16975,6 +16975,12 @@ function _asstFillModelSelect(id, list, withNone) {
 function _asstRenderConfig() {
   const c = _asst.cfg || {};
   _asstFillModelSelect("#asst-chat", c.chat);
+  const agentLabel = $("#asst-agent-label");
+  if (agentLabel) agentLabel.hidden = !c.desktop_agent;
+  if (c.desktop_agent) {
+    _asstLoadAgentProfiles();
+    _asstLoadCommands();
+  }
   const chatSel = $("#asst-chat");
   if (chatSel) {
     const visSet = new Set(c.vision || []);
@@ -17086,6 +17092,50 @@ on("#asst-perm-clear", "click", async () => {
     toast("Saved approvals cleared", "ok");
   } catch (e) { toast("Could not clear approvals: " + e.message, "bad"); }
 });
+
+async function _asstLoadAgentProfiles() {
+  const sel = $("#asst-agent");
+  if (!sel) return;
+  try {
+    const r = await api("GET", "/api/assistant/agent-profiles");
+    const cur = sel.value || _asst.agentProfile || "";
+    const profiles = r.profiles || [];
+    sel.innerHTML = profiles.map(p =>
+      `<option value="${escHtml(p.id)}">${escHtml(p.name || p.id)}</option>`).join("");
+    if (cur && profiles.some(p => p.id === cur)) sel.value = cur;
+  } catch (_) {}
+}
+
+async function _asstLoadCommands() {
+  try {
+    const r = await api("GET", "/api/assistant/commands");
+    _asst.commands = r.commands || [];
+  } catch (_) { _asst.commands = []; }
+}
+
+function _asstCommandMenu() {
+  const menu = $("#asst-command-menu");
+  const input = $("#asst-input");
+  if (!menu || !input || !(_asst.cfg || {}).desktop_agent) return;
+  const val = String(input.value || "");
+  if (!val.startsWith("/") || val.includes(" ")) { menu.hidden = true; return; }
+  const q = val.slice(1).toLowerCase();
+  const rows = (_asst.commands || []).filter(c =>
+    !q || String(c.name || "").toLowerCase().includes(q));
+  if (!rows.length) { menu.hidden = true; return; }
+  menu.innerHTML = rows.slice(0, 12).map(c =>
+    `<button type="button" data-cmd="${escHtml(c.name)}">/${escHtml(c.name)}` +
+    `<small>${escHtml(c.description || "")}</small></button>`).join("");
+  menu.querySelectorAll("[data-cmd]").forEach(b => {
+    b.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      input.value = "/" + b.dataset.cmd + " ";
+      input.focus();
+      menu.hidden = true;
+    });
+  });
+  menu.hidden = false;
+}
 
 function _asstSelectedSkills() {
   const all = ((_asst.cfg || {}).skills || []).map(s => s.slug).filter(Boolean);
@@ -18893,6 +18943,7 @@ async function asstSend() {
 
   const body = {
     model, capability,
+    agent: $("#asst-agent")?.value || "",
     messages: _asst.history
       .filter(m => m.role !== "assistant" || String(m.content || "").trim())
       .map(m => ({ role: m.role, content: m.content })),
@@ -19301,7 +19352,8 @@ on("#asst-chat-search", "input", () => {
   _asst.chatFilter = ($("#asst-chat-search")?.value || "").trim();
   _asstRenderChatList();
 });
-on("#asst-input", "input", _asstAutoGrow);
+on("#asst-input", "input", () => { _asstAutoGrow(); _asstCommandMenu(); });
+on("#asst-input", "blur", () => setTimeout(() => { $("#asst-command-menu")?.setAttribute("hidden", ""); }, 120));
 on("#asst-new", "click", _asstNewChat);
 document.querySelectorAll("[data-asst-side]").forEach(b => {
   b.addEventListener("click", () => _asstSideTab(b.dataset.asstSide));
@@ -19486,6 +19538,7 @@ function _asstCollectSettings() {
   const v = (id) => $(id)?.value;
   return {
     chat_model: v("#asst-chat") || "",
+    agent_profile: v("#asst-agent") || "",
     vision_model: v("#asst-vision") || "",
     audio_model: v("#asst-audio") || "",
     embedding_model: v("#asst-embed") || "",
@@ -19506,6 +19559,8 @@ function _asstApplySettings(s) {
     if ([...el.options].some(o => o.value === val)) el.value = val;
   };
   setSel("#asst-chat", s.chat_model);
+  _asst.agentProfile = s.agent_profile || "";
+  setSel("#asst-agent", s.agent_profile);
   setSel("#asst-vision", s.vision_model);
   setSel("#asst-audio", s.audio_model);
   setSel("#asst-embed", s.embedding_model);
