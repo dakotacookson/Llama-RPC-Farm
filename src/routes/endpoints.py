@@ -196,12 +196,11 @@ def _plugins(base):
                  if p.get("enabled") is not False]
     except Exception:
         items = []
-    if not items:
-        return None
     packages = [str(p.get("package")) for p in items if p.get("package")]
     return {
         "id": "plugins", "name": "Desktop plugins", "icon": "fa-plug-circle-check",
-        "description": f"{len(items)} plugin(s) synced by the companion",
+        "description": (f"{len(items)} plugin(s) synced by the companion"
+                        if items else "No plugins installed yet"),
         "plugins": [{"id": p.get("id"), "name": p.get("name"),
                      "version": p.get("version") or "",
                      "package": p.get("package") or ""} for p in items],
