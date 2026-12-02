@@ -7057,6 +7057,46 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .asst-tool-trace > summary:hover { color:var(--text); }
 .asst-tool-trace-row { padding:6px 9px; border-top:1px solid var(--border-soft); }
 .asst-tool-trace-row code { font-size:.92em; color:var(--accent); overflow-wrap:anywhere; }
+/* Assistant panes/cards/modals/composer */
+.asst-side-pane:not([hidden]) { animation: asstPaneIn .18s ease-out; }
+@keyframes asstPaneIn {
+  from { opacity: 0; transform: translateY(3px); }
+  to { opacity: 1; transform: none; }
+}
+.modal:not(.hidden) .modal-backdrop { animation: asstFadeIn .18s ease-out; }
+.modal:not(.hidden) .modal-dialog { animation: asstModalIn .2s cubic-bezier(.2, .8, .2, 1); }
+.modal.modal-closing .modal-dialog { animation: asstModalOut .16s ease-in forwards; }
+.modal.modal-closing .modal-backdrop { animation: asstFadeOut .16s ease-in forwards; }
+@keyframes asstModalIn { from { opacity: 0; transform: translateY(10px) scale(.985); } to { opacity: 1; transform: none; } }
+@keyframes asstModalOut { to { opacity: 0; transform: translateY(6px) scale(.99); } }
+@keyframes asstFadeIn { from { opacity: 0; } to { opacity: 1; } }
+@keyframes asstFadeOut { to { opacity: 0; } }
+.asst-artifact, .asst-agent, .asst-harness-card { animation: asstCardIn .2s ease-out; }
+@keyframes asstCardIn { from { opacity: 0; transform: translateY(4px); } to { opacity: 1; transform: none; } }
+.asst-chip { animation: asstChipIn .18s ease-out; }
+@keyframes asstChipIn { from { opacity: 0; transform: scale(.96); } to { opacity: 1; transform: none; } }
+.asst-tool-trace[open] > div { animation: details-open .2s cubic-bezier(.2, 0, 0, 1); }
+#asst-send, #asst-stop-btn, #asst-audio-btn, #asst-plus-btn { transition: transform .12s ease, opacity .12s ease; }
+#asst-send:active, #asst-stop-btn:active, #asst-audio-btn:active, #asst-plus-btn:active { transform: scale(.92); }
+#asst-stop-btn:not([hidden]) { animation: asstStopPulse 1.3s ease-in-out infinite; }
+@keyframes asstStopPulse {
+  0%, 100% { box-shadow: 0 0 0 0 transparent; }
+  50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--bad) 22%, transparent); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .asst-side-pane:not([hidden]), .modal:not(.hidden) .modal-backdrop,
+  .modal:not(.hidden) .modal-dialog, .asst-artifact, .asst-agent,
+  .asst-harness-card, .asst-chip, .asst-tool-trace[open] > div,
+  #asst-stop-btn:not([hidden]) { animation: none !important; }
+}
+.asst-tool-trace.asst-trace-in {
+  animation: asstTraceIn .3s cubic-bezier(.2, .8, .2, 1);
+  transform-origin: top left;
+}
+@keyframes asstTraceIn {
+  from { opacity: 0; transform: translateY(-7px) scale(.985); }
+  to { opacity: 1; transform: none; }
+}
 .asst-tool-trace.active {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--border-soft));
   box-shadow: 0 0 0 1px var(--accent-dim), 0 8px 24px rgba(0,0,0,.16);
@@ -7086,7 +7126,8 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 @keyframes asstMsgIn { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:none; } }
 .asst-msg-in { animation: asstMsgIn .24s ease-out; }
 @media (prefers-reduced-motion: reduce) {
-  .asst-tool-trace-row.running, .asst-msg-in { animation:none; }
+  .asst-tool-trace-row.running, .asst-msg-in,
+  .asst-tool-trace.asst-trace-in { animation:none; }
 }
 .asst-tool-trace pre { margin:5px 0 0; padding:7px 8px; background:var(--bg); border-radius:6px; max-height:220px; overflow:auto; white-space:pre-wrap; color:var(--text-2); }
 
