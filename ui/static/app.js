@@ -19611,11 +19611,14 @@ async function _asstRestoreChatDesktop(c) {
       await api("POST", "/api/assistant/companion/harnesses/select", { id: hid });
       _asst.cfg.desktop_agent_selected = hid;
     }
-    await api("POST", "/api/assistant/companion/workspace",
+    const r = await api("POST", "/api/assistant/companion/workspace",
       { workspace: ws, harness_id: hid });
-    _asst.cfg.desktop_agent_workspace = ws;
+    const next = String((r && r.workspace) || ws || "");
+    _asst.cfg.desktop_agent_workspace = next;
     const hint = $("#asst-desktop-agent-hint");
-    if (hint && ws) hint.textContent = "Workspace: " + ws;
+    if (hint) hint.textContent = next
+      ? "Workspace: " + next
+      : "Using the companion home folder.";
   } catch (_) {}
 }
 
