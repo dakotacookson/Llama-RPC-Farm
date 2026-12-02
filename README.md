@@ -62,6 +62,14 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
   calls it makes. Settings and history stay scoped to the signed-in user.
   See [Assistant](docs/assistant.md).
 
+  <p align="center">
+    <img src="docs/img/assistant-chat.png" alt="Chat assistant with tools, memory, and sub-agents" width="49%">
+    <img src="docs/img/assistant-tools.png" alt="Assistant Tools panel with Skills and MCP servers" width="49%">
+  </p>
+  <p align="center">
+    <img src="docs/img/assistant-cloud.png" alt="Assistant settings: optional Ollama Cloud provider" width="70%">
+  </p>
+
 - **Watch the cluster think** — the Flow Visualizer shows real per-tensor
   device assignment straight from llama.cpp's scheduler: which GPU on
   which machine is handling what, live, as models run. Pulsing GPUs are
