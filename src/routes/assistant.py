@@ -28,6 +28,7 @@ from fastapi.responses import StreamingResponse
 
 import access
 import assistant_agents
+import assistant_events
 import companion_harness
 import config_loader as cfg
 import engine_registry
@@ -255,33 +256,17 @@ def _check_cloud_model(mid: str) -> None:
         raise HTTPException(404, f"model '{mid}' not found")
 
 
-# Owner-scoped settings fanout so multiple open Assistant clients stay in
-# sync instantly after a model/skill/MCP/settings change.
-_SETTINGS_SUBS: dict = {}
-
-
 def _settings_subscribe(owner: str) -> asyncio.Queue:
-    q: asyncio.Queue = asyncio.Queue(maxsize=50)
-    _SETTINGS_SUBS.setdefault(owner, set()).add(q)
-    return q
+    return assistant_events.subscribe(owner)
 
 
 def _settings_unsubscribe(owner: str, q: asyncio.Queue) -> None:
-    subs = _SETTINGS_SUBS.get(owner)
-    if not subs:
-        return
-    subs.discard(q)
-    if not subs:
-        _SETTINGS_SUBS.pop(owner, None)
+    assistant_events.unsubscribe(owner, q)
 
 
 def _settings_publish(owner: str, settings: dict, client_id: str = "") -> None:
-    msg = {"settings": settings, "client_id": client_id}
-    for q in list(_SETTINGS_SUBS.get(owner) or []):
-        try:
-            q.put_nowait(msg)
-        except Exception:
-            pass
+    assistant_events.publish(owner, {
+        "type": "settings", "settings": settings, "client_id": client_id})
 
 
 _ASSISTANT_KDF_SALT = b"llama-rpc-farm/assistant/store/v1"
@@ -631,7 +616,13 @@ class ChatCreateIn(pydantic.BaseModel):
 
 @router.post("/api/assistant/chats")
 async def create_chat(k: ChatCreateIn, request: Request):
-    return _create_chat(_owner(request), k.title, _store_key(request))
+    owner = _owner(request)
+    chat = _create_chat(owner, k.title, _store_key(request))
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "created",
+        "chat_id": chat.get("id") or "",
+        "client_id": assistant_events.client_id(request)})
+    return chat
 
 
 @router.get("/api/assistant/chats/{chat_id}")
@@ -650,10 +641,14 @@ class ChatSaveIn(pydantic.BaseModel):
 
 @router.post("/api/assistant/chats/{chat_id}")
 async def save_chat(chat_id: str, k: ChatSaveIn, request: Request):
-    chat = _save_chat(_owner(request), chat_id, k.messages, k.title,
+    owner = _owner(request)
+    chat = _save_chat(owner, chat_id, k.messages, k.title,
                       k.pinned_docs, _store_key(request))
     if chat is None:
         raise HTTPException(404, "chat not found")
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "saved", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
     return chat
 
 
@@ -666,6 +661,9 @@ async def clear_chat(chat_id: str, request: Request):
         raise HTTPException(404, "chat not found")
     assistant_agents.purge_chat(owner, chat_id)
     _purge_chat_records(owner, key, chat_id)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "cleared", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
     return chat
 
 
@@ -678,6 +676,9 @@ async def delete_chat(chat_id: str, request: Request):
         raise HTTPException(404, "chat not found")
     assistant_agents.purge_chat(owner, chat_id)
     _purge_chat_records(owner, key, chat_id)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "deleted", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
     return {"ok": True, "chats": _list_chats(owner, key)}
 
 
@@ -692,13 +693,21 @@ class HistoryIn(pydantic.BaseModel):
 
 @router.post("/api/assistant/history")
 async def put_history(k: HistoryIn, request: Request):
-    _save_history(_owner(request), k.messages, _store_key(request))
+    owner = _owner(request)
+    _save_history(owner, k.messages, _store_key(request))
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "saved", "chat_id": "",
+        "client_id": assistant_events.client_id(request)})
     return {"ok": True}
 
 
 @router.delete("/api/assistant/history")
 async def clear_history(request: Request):
-    _save_history(_owner(request), [], _store_key(request))
+    owner = _owner(request)
+    _save_history(owner, [], _store_key(request))
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "cleared", "chat_id": "",
+        "client_id": assistant_events.client_id(request)})
     return {"ok": True}
 
 
@@ -2543,12 +2552,18 @@ async def _execute_tool_text(name, args, spec, user, session,
             out = str(res.get("output") or "")
             code = res.get("exit_code")
             head = f"[exit {code}]\n" if code is not None else ""
+            if owner:
+                assistant_events.publish(owner, {"type": "artifacts",
+                                                 "action": "changed"})
             return (head + out)[:12000]
         if terminal_err:
             return f"[error] terminal unavailable: {terminal_err}"
         out = await run_in_threadpool(
             terminal.exec_command, user, cmd,
             str(args.get("cwd") or ""), session, 60)
+        if owner:
+            assistant_events.publish(owner, {"type": "artifacts",
+                                             "action": "changed"})
         return _terminal_text(out)
     if kind == "memory_save":
         content = str(args.get("content") or "").strip()

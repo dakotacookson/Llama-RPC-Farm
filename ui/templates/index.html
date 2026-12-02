@@ -2233,6 +2233,10 @@ technical | bugs, errors, login problems</textarea></label>
               </summary>
               <div id="asst-mcp-pick" class="asst-tool-list"><span class="hint">…</span></div>
             </details>
+            <label class="asst-tool" style="margin:2px 0 6px" title="Runs commands in this user's sandbox container.">
+              <input type="checkbox" id="asst-terminal-toggle">
+              <span class="asst-tool-body"><span class="asst-tool-name">Terminal sandbox <i class="fa-solid fa-terminal" style="font-size:10px;color:var(--muted)"></i></span><span class="asst-tool-desc">Let the model run shell commands in your per-user sandbox.</span></span>
+            </label>
           </div>
           <div class="asst-side-pane" id="asst-side-artifacts" role="tabpanel" hidden>
             <div class="asst-side-toolbar">
@@ -2248,10 +2252,6 @@ technical | bugs, errors, login problems</textarea></label>
                 <button type="button" class="small danger" id="asst-artifacts-delete" title="Delete selected" disabled><i class="fa-solid fa-trash"></i> Delete</button>
               </span>
             </div>
-            <label class="asst-tool" style="margin:2px 0 6px" title="Runs commands in this user's sandbox container.">
-              <input type="checkbox" id="asst-terminal-toggle">
-              <span class="asst-tool-body"><span class="asst-tool-name">Terminal sandbox <i class="fa-solid fa-terminal" style="font-size:10px;color:var(--muted)"></i></span><span class="asst-tool-desc">Let the model run shell commands in your per-user sandbox.</span></span>
-            </label>
             <div id="asst-artifacts-list" class="asst-artifact-list"><span class="hint">Loading…</span></div>
           </div>
           <div class="asst-side-pane" id="asst-side-agents" role="tabpanel" hidden>

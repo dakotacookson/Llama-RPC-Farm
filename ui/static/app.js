@@ -17,6 +17,8 @@ console.log("[ui] app.js loaded");
    token). Keys scope model visibility server-side; loopback console
    needs none. */
 let _accessKey = null;
+const _assistantClientId = (crypto.randomUUID ? crypto.randomUUID()
+  : (Math.random().toString(36).slice(2) + Date.now().toString(36)));
 let _farmSession = null;
 try {
   _accessKey = localStorage.getItem("farm-access-key") || null;
@@ -66,6 +68,7 @@ async function api(method, url, body, signal) {
                  headers: { "Content-Type": "application/json" } };
   if (_accessKey) opts.headers["Authorization"] = `Bearer ${_accessKey}`;
   if (_farmSession) opts.headers["X-Farm-Session"] = _farmSession;
+  opts.headers["X-Assistant-Client"] = _assistantClientId;
   if (body !== undefined) opts.body = JSON.stringify(body);
   if (signal) opts.signal = signal;
   const res = await fetch(url, opts);
@@ -13515,6 +13518,7 @@ function _addonsAuthHeaders(extra) {
   const h = Object.assign({}, extra || {});
   if (_accessKey) h["Authorization"] = `Bearer ${_accessKey}`;
   if (_farmSession) h["X-Farm-Session"] = _farmSession;
+  h["X-Assistant-Client"] = _assistantClientId;
   return h;
 }
 
@@ -16872,8 +16876,7 @@ const _asst = { cfg: null, history: [], images: [], audio: null, docs: [],
   busy: false, loaded: false, streaming: false,
   rec: null, recChunks: [], recStream: null, recording: false, ensured: false,
   settingsReady: false, pinnedDocs: [], skillsSel: null, mcpSel: null,
-  clientId: (crypto.randomUUID ? crypto.randomUUID()
-    : (Math.random().toString(36).slice(2) + Date.now().toString(36))),
+  clientId: _assistantClientId,
   settingsStream: null,
   drawerPushed: false,
   chatId: null, chatList: [], chatFilter: "", abort: null,
@@ -19564,10 +19567,38 @@ function _asstStartSettingsStream() {
     es.onmessage = (ev) => {
       try {
         const msg = JSON.parse(ev.data);
-        if (!msg || !msg.settings) return;
-        if (msg.client_id && msg.client_id === _asst.clientId) return;
-        _asstApplySettings(msg.settings);
-        _asst.settingsReady = true;
+        if (!msg) return;
+        const mine = msg.client_id && msg.client_id === _asst.clientId;
+        if (msg.type === "settings" && msg.settings) {
+          if (mine) return;
+          _asstApplySettings(msg.settings);
+          _asst.settingsReady = true;
+          return;
+        }
+        if (msg.type === "theme") {
+          if (mine) return;
+          api("GET", "/api/settings").then((s) => {
+            appSettings = s;
+            applyServerUiSettings(s);
+          }).catch(() => {});
+          return;
+        }
+        if (msg.type === "chats") {
+          if (mine) return;
+          _asstRefreshChatList();
+          if (msg.chat_id && msg.chat_id === _asst.chatId) {
+            if (msg.action === "deleted") _asstLoadChats();
+            else if (msg.action === "cleared") _asstSelectChat(msg.chat_id);
+            else if (msg.action === "saved" &&
+                     !_asst.busy && !_asst.streaming) {
+              _asstSelectChat(msg.chat_id);
+            }
+          }
+          return;
+        }
+        if (msg.type === "artifacts") {
+          if (!$("#asst-side-artifacts")?.hidden) _asstLoadArtifacts();
+        }
       } catch (_) {}
     };
     _asst.settingsStream = es;

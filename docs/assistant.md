@@ -214,7 +214,7 @@ spawns more agents. The main chat folds their reports into one answer.
 - The dynamic system prompt states the slot count, sub-agent ceiling, and
   per-slot context budget so the model can size the delegation.
 
-## Live settings sync
+## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,
 or system-prompt change saves to the encrypted owner store and is immediately
@@ -222,6 +222,15 @@ broadcast over `/api/assistant/settings/stream` to every other open Assistant
 client for that owner (web tab, companion, phone). The originating client
 ignores its own event via a per-page `client_id`; other clients apply the new
 settings without a reload.
+
+The same owner-scoped stream also carries:
+
+- **Chats** — create, save, clear, and delete. Other clients refresh the chat
+  list; the active chat reloads if it changed.
+- **Artifacts** — terminal commands and artifact deletes trigger an artifacts
+  refresh in any client with the Artifacts pane open.
+- **Theme** — `/api/settings` theme writes notify other clients, which re-read
+  their identity-scoped settings and apply the theme immediately.
 
 ## Per-user context and persistence
 

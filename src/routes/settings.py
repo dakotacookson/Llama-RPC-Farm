@@ -224,6 +224,9 @@ async def save_settings(s: AppSettingsIn, r: Request):
     current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
     engine_changed = False
     update = s.model_dump()
+    theme_event = any(update.get(k) is not None for k in
+                      ("theme_family", "theme_mode", "ribbon_mode",
+                       "ribbon_random"))
     ms_enabled = update.pop("model_sync_enabled", None)
     ms_dir = update.pop("model_sync_default_dir", None)
     storage_mode = update.pop("storage_mode", None)
@@ -327,6 +330,12 @@ async def save_settings(s: AppSettingsIn, r: Request):
     out["hf_token_set"] = _vault.hf_token_set()
     out["farm_agent_token_set"] = _vault.farm_agent_token_set()
     out["ollama_api_key_set"] = _vault.ollama_api_key_set()
+    if theme_event:
+        import assistant_events
+        assistant_events.publish(
+            assistant_events.owner_for_request(r),
+            {"type": "theme",
+             "client_id": assistant_events.client_id(r)})
     if engine_changed:
         # Engine flip: the running daemons still serve the OLD engine's
         # configs/scripts. Full restart (same as /api/restart) — but the
