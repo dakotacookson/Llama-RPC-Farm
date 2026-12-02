@@ -28,12 +28,14 @@ def test_assistant_reasoning_opens_by_default():
     assert '<details class="chat-reasoning"><summary>' not in js
 
 
-def test_tool_trace_is_patched_only_when_it_changes():
-    """Streaming tokens must not rebuild the tool trace every frame (flashing).
-    Only a changed toolTrace signature should replace the trace markup."""
+def test_tool_trace_is_incremental():
+    """Streaming tokens and new tool events must patch the persistent trace,
+    not replace its markup wholesale (which flashed)."""
     js = _appjs()
     tail = js[js.index("streamSkel"):]
     fn = tail.split("const doRender = () => {", 1)[1].split("\n    };", 1)[0]
-    assert "const ts = traceSig();" in fn
-    assert "if (ts !== lastTraceSig)" in fn
-    assert "s.trace.innerHTML = toolHtml()" in fn
+    assert "patchTrace(s);" in fn
+    assert "s.trace.innerHTML = toolHtml()" not in fn
+    assert "const patchTrace = (s) =>" in js
+    assert "rec.sig" in js
+    assert "asst-tool-trace-row asst-row-in" in js

@@ -7032,6 +7032,9 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 
 /* Assistant tool trace */
 .asst-tool-trace { margin-bottom:8px; border:1px solid var(--border-soft); border-radius:9px; background:var(--inset); font-size:.82em; }
+@keyframes asstRowIn { from { opacity:0; transform:translateY(-3px); } to { opacity:1; transform:none; } }
+.asst-tool-trace-row.asst-row-in { animation: asstRowIn .22s ease-out; }
+@media (prefers-reduced-motion: reduce) { .asst-tool-trace-row.asst-row-in { animation:none; } }
 .asst-tool-trace > summary { cursor:pointer; padding:6px 9px; color:var(--muted); font-weight:600; }
 .asst-tool-trace > summary:hover { color:var(--text); }
 .asst-tool-trace-row { padding:6px 9px; border-top:1px solid var(--border-soft); }
