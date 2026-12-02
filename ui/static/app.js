@@ -18659,11 +18659,10 @@ async function asstSend() {
     let buf = "";
     let recalled = [];
     let toolTrace = [];
-    let lastTraceSig = "", lastMemSig = "", lastReasonSig = "";
-    const traceSig = () => toolTrace.map(t =>
-      `${t.name}|${t.output == null ? "" : String(t.output).slice(0, 200)}`).join("~");
+    let lastMemSig = "", lastReasonSig = "";
     const memSig = () => recalled.map(h =>
       `${h.source || ""}|${h.chunk_index ?? ""}|${String(h.text || h.context || "").slice(0, 80)}`).join("~");
+    // Fallback only when no render skeleton exists yet.
     const toolHtml = () => !toolTrace.length ? "" :
       `<details class="asst-tool-trace" open><summary><i class="fa-solid fa-terminal"></i> ${toolTrace.length} tool call${toolTrace.length === 1 ? "" : "s"}</summary>` +
       toolTrace.map(t => `<div class="asst-tool-trace-row"><div><b>${escHtml(t.name)}</b>` +
@@ -18680,6 +18679,77 @@ async function asstSend() {
           return `<div style="margin:2px 0"><b>${escHtml(where)}</b> — ${escHtml(body)}${doc}</div>`;
         }).join("")}</details>`
       : "";
+    // Incremental tool trace: one persistent <details>, rows appended/updated
+    // in place. Replacing the whole trace on each tool event caused flashes.
+    const patchTrace = (s) => {
+      if (!s) return;
+      const host = s.trace;
+      if (!toolTrace.length) {
+        if (host._details) { host._details.remove(); host._details = null; host._rows = []; }
+        return;
+      }
+      if (!host._details) {
+        const details = document.createElement("details");
+        details.className = "asst-tool-trace";
+        details.open = true;
+        const summary = document.createElement("summary");
+        summary.innerHTML = '<i class="fa-solid fa-terminal"></i> <span class="asst-tool-count"></span>';
+        const rows = document.createElement("div");
+        details.append(summary, rows);
+        host.append(details);
+        host._details = details;
+        host._rows = [];
+        host._count = summary.querySelector(".asst-tool-count");
+        host._rowHost = rows;
+      }
+      host._count.textContent =
+        `${toolTrace.length} tool call${toolTrace.length === 1 ? "" : "s"}`;
+      for (let i = 0; i < toolTrace.length; i++) {
+        const t = toolTrace[i];
+        let rec = host._rows[i];
+        if (!rec) {
+          const row = document.createElement("div");
+          row.className = "asst-tool-trace-row asst-row-in";
+          const head = document.createElement("div");
+          const b = document.createElement("b");
+          b.textContent = t.name || "tool";
+          head.appendChild(b);
+          if (t.args && Object.keys(t.args).length) {
+            head.appendChild(document.createTextNode(" "));
+            const code = document.createElement("code");
+            code.textContent = JSON.stringify(t.args);
+            head.appendChild(code);
+          }
+          const out = document.createElement("div");
+          out.className = "asst-tool-out";
+          row.append(head, out);
+          host._rowHost.appendChild(row);
+          rec = { el: row, out, sig: null };
+          host._rows.push(rec);
+          setTimeout(() => row.classList.remove("asst-row-in"), 320);
+        }
+        const sig = t.output == null ? "running" : String(t.output);
+        if (rec.sig !== sig) {
+          rec.sig = sig;
+          rec.out.innerHTML = "";
+          if (t.output == null) {
+            const hint = document.createElement("div");
+            hint.className = "hint";
+            hint.textContent = "running…";
+            rec.out.appendChild(hint);
+          } else {
+            const pre = document.createElement("pre");
+            pre.textContent = String(t.output).slice(0, 4000);
+            rec.out.appendChild(pre);
+          }
+        }
+      }
+      for (let i = toolTrace.length; i < host._rows.length; i++) {
+        host._rows[i]?.el?.remove();
+      }
+      host._rows.length = toolTrace.length;
+    };
+
     // One persistent skeleton per reply: rebuilding innerHTML on every token
     // reset CSS animations and flickered. The markdown block stays mounted and
     // only its inner HTML changes; updates are coalesced to one per frame.
@@ -18711,8 +18781,7 @@ async function asstSend() {
       const logEl = $("#asst-log");
       const stick = _asstNearBottom(logEl);
       const s = ensureSkel();
-      const ts = traceSig();
-      if (ts !== lastTraceSig) { lastTraceSig = ts; s.trace.innerHTML = toolHtml(); }
+      patchTrace(s);
       const ms = memSig();
       if (ms !== lastMemSig) { lastMemSig = ms; s.mem.innerHTML = memHtml(); }
       if (reasoning) {
@@ -18803,7 +18872,7 @@ async function asstSend() {
     if (!full && !reasoning) full = "[no output]";
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     if (streamSkel) {
-      streamSkel.trace.innerHTML = toolHtml();
+      patchTrace(streamSkel);
       streamSkel.mem.innerHTML = memHtml();
       if (reasoning) {
         streamSkel.reason.hidden = false;
