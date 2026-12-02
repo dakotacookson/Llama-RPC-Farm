@@ -67,3 +67,17 @@ def test_opencode_package_zip_install(monkeypatch, tmp_path):
     m = plugins_store.list_plugins(include_code=True)[0]
     assert m["code"].startswith("module.exports")
     assert m["format"] == "opencode"
+
+
+def test_plugin_install_path_and_bundle_files(monkeypatch, tmp_path):
+    import json
+    monkeypatch.setenv("FARM_ADDONS_CONFIG_DIR", str(tmp_path / "cfg"))
+    from farm_addons import plugins_store
+    src = tmp_path / "pkg"
+    src.mkdir()
+    (src / "plugin.json").write_text(json.dumps({"id": "pathplug", "name": "Path", "format": "opencode"}))
+    (src / "index.js").write_text("module.exports = { setup() {} };")
+    out = plugins_store.install_path(str(src))
+    assert out["id"] == "pathplug"
+    bundled = plugins_store.bundle()[0]
+    assert any(f["path"] == "index.js" for f in bundled.get("files", []))
