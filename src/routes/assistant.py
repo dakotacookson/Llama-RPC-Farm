@@ -1628,6 +1628,7 @@ def _context(request: Request) -> dict:
             mcp.append({
                 "namespace": c.namespace,
                 "status": c.status,
+                "instructions": str(getattr(c, "instructions", "") or "")[:8000],
                 "tools": [{"name": getattr(t, "name", ""),
                            "description": (getattr(t, "description", "") or "")[:200],
                            "inputSchema": (getattr(t, "inputSchema", None)
@@ -1701,6 +1702,10 @@ def _context_prompt(ctx: dict, use_skills: bool, use_mcp: bool,
             lines.append("Available MCP tools hosted by this farm "
                          "(namespaced server__tool):")
             for s in picked:
+                if s.get("instructions"):
+                    lines.append(
+                        f"MCP server {s['namespace']} instructions:\n"
+                        + str(s["instructions"]))
                 for t in s["tools"][:60]:
                     desc = (f" — {t['description']}"
                             if t.get("description") else "")

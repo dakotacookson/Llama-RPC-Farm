@@ -334,6 +334,12 @@ Desktop plugins receive `chat_created`, `chat_saved`, `chat_cleared`,
 events through the `session` hook. Events are fire-and-forget and never block
 the chat response.
 
+## MCP instructions
+
+Connected MCP servers’ initialization instructions are included in the
+Assistant prompt for selected servers. MCP resources/prompts are available as
+tools; prompt-as-slash-command, elicitation, and OAuth UI remain open.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,

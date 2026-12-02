@@ -707,3 +707,11 @@ def test_desktop_plugin_transform(monkeypatch):
     out = asyncio.run(assistant._desktop_plugin_transform(
         "o", "prompt", {"system": "base"}))
     assert out["system"] == "changed"
+
+
+def test_mcp_instructions_are_in_prompt():
+    ctx = {"skills": [], "mcp": [{
+        "namespace": "docs", "instructions": "Search before creating.",
+        "tools": [{"name": "find", "description": "find"}]}]}
+    out = assistant._context_prompt(ctx, False, True)
+    assert "Search before creating" in out

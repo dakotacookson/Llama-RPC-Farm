@@ -68,6 +68,7 @@ class UpstreamConnection:
         self.tools = []
         self.resources = []
         self.prompts = []
+        self.instructions = ""
         self.status = "starting"
         self.error = ""
         self._queue = asyncio.Queue()
@@ -124,7 +125,12 @@ class UpstreamConnection:
                 read, write = await self._build_transport(stack)
                 session = await stack.enter_async_context(
                     ClientSession(read, write))
-                await session.initialize()
+                init = await session.initialize()
+                try:
+                    self.instructions = str(
+                        getattr(init, "instructions", "") or "")[:8000]
+                except Exception:
+                    self.instructions = ""
                 self.tools = list((await session.list_tools()).tools or [])
                 self.resources, self.prompts = await self._load_extras(session)
                 self.status = "connected"
