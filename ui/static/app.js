@@ -18990,6 +18990,7 @@ function _asstRenderAutomations() {
       <div class="hint">${escHtml(j.cron || "")} · next ${escHtml(_asstAutoFmt(j.next_run))} · last ${escHtml(_asstAutoFmt(j.last_run))}${j.last_status ? " · " + escHtml(j.last_status) : ""}</div>
       ${j.command ? `<div class="hint"><code>${escHtml(j.command.slice(0, 240))}</code></div>` : ""}
       ${j.prompt ? `<div class="hint">${escHtml(j.prompt.slice(0, 240))}</div>` : ""}
+      ${j.last_output ? `<details class="hint" style="margin-top:4px"><summary>Last output</summary><pre style="max-height:180px;overflow:auto;white-space:pre-wrap">${escHtml(String(j.last_output).slice(0, 4000))}</pre></details>` : ""}
     </div>`).join("");
   host.querySelectorAll("[data-auto-edit]").forEach(b => b.onclick = () =>
     _asstAutoOpen(_asstAutoJobs.find(j => j.id === b.dataset.autoEdit)));
