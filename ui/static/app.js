@@ -17195,6 +17195,12 @@ async function _asstLoadAgentProfiles() {
     const r = await api("GET", "/api/assistant/agent-profiles");
     const cur = sel.value || _asst.agentProfile || "";
     const profiles = r.profiles || [];
+    if ((_asst.cfg || {}).desktop_agent) {
+      try {
+        const p = await api("GET", "/api/assistant/desktop/plugin-catalog");
+        profiles.push(...(p.agents || []));
+      } catch (_) {}
+    }
     sel.innerHTML = profiles.map(p =>
       `<option value="${escHtml(p.id)}">${escHtml(p.name || p.id)}</option>`).join("");
     if (cur && profiles.some(p => p.id === cur)) sel.value = cur;
@@ -17204,7 +17210,14 @@ async function _asstLoadAgentProfiles() {
 async function _asstLoadCommands() {
   try {
     const r = await api("GET", "/api/assistant/commands");
-    _asst.commands = r.commands || [];
+    let rows = r.commands || [];
+    if ((_asst.cfg || {}).desktop_agent) {
+      try {
+        const p = await api("GET", "/api/assistant/desktop/plugin-catalog");
+        rows = rows.concat(p.commands || []);
+      } catch (_) {}
+    }
+    _asst.commands = rows;
   } catch (_) { _asst.commands = []; }
 }
 

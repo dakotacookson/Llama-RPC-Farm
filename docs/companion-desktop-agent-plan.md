@@ -212,7 +212,8 @@ Acceptance: desktop agent can review changes and isolate work without unsafe git
 
 - [x] Plugin package format and manifest; allowlisted locations only.
 - [ ] Hooks: prompt, model request, tool pre/post, permission, session events.
-- [x] Custom tools/commands/agents/providers registration.
+- [x] Custom tools/commands/agents registration.
+- [ ] Plugin-provided providers.
 - [x] Timeout/error isolation; disable switch.
 - [ ] Sandboxing (plugins are trusted local Node code).
 - [x] Tests: hook order, failure isolation, no access when feature disabled.
