@@ -14051,6 +14051,7 @@ async function loadAddonsPlugins() {
 }
 
 let _addonsPluginFilter = "";
+let _addonsPluginCompat = "";
 let _addonsPluginPage = 1;
 let _addonsPluginPageSize = 20;
 
@@ -14077,7 +14078,15 @@ function renderAddonsPluginFilters() {
     `<div class="addons-filter-chips"><span class="addons-filter-label"><i class="fa-solid fa-download"></i> Install</span>` +
       `<span class="filter-seg">${chip("", "any")}${chip("__npm", "npm", npmCount)}${chip("__source", "source only", srcCount)}</span></div>` +
     `<div class="addons-filter-chips"><span class="addons-filter-label"><i class="fa-solid fa-tags"></i> Tag</span>` +
-      `<span class="filter-seg">${chip("", "all")}${tags.map((t) => chip(t, t, counts.get(t))).join("")}</span></div>`;
+      `<span class="filter-seg">${chip("", "all")}${tags.map((t) => chip(t, t, counts.get(t))).join("")}</span></div>` +
+    `<div class="addons-filter-chips"><span class="addons-filter-label"><i class="fa-solid fa-circle-check"></i> Compatibility</span>` +
+      `<span class="filter-seg">` +
+      ["", "likely", "partial", "unsupported"].map((v) => {
+        const label = v || "any";
+        const n = v ? (_addonsPluginCatalog || []).filter((x) => x.compat === v).length : undefined;
+        const active = _addonsPluginCompat === v ? " active" : "";
+        return `<button type="button" class="hw-chip${active}" data-plugin-compat="${v}">${label}${n === undefined ? "" : ` <span class="hint">${n}</span>`}</button>`;
+      }).join("") + `</span></div>`;
 }
 
 async function loadAddonsPluginCatalog(force) {
@@ -14099,9 +14108,11 @@ function renderAddonsPluginCatalog() {
   if (!host) return;
   const q = ($("#addons-plugins-reg-q")?.value || "").toLowerCase().trim();
   const filter = _addonsPluginFilter;
+  const compat = _addonsPluginCompat;
   const rows = (_addonsPluginCatalog || []).filter((x) => {
     if (q && !(x.name + " " + x.description + " " + (x.tags || []).join(" "))
         .toLowerCase().includes(q)) return false;
+    if (compat && x.compat !== compat) return false;
     if (filter === "__npm" && !x.npm) return false;
     if (filter === "__source" && x.npm) return false;
     if (filter && !["__npm", "__source"].includes(filter) &&
@@ -14150,6 +14161,7 @@ function renderAddonsPluginCatalog() {
         <b>${escHtml(x.name)}</b>
         <span class="hint">${escHtml(x.id)}</span>
         ${badges}
+        <span class="serving-ind" title="${escHtml(x.compat_reason || "")}" style="color:${x.compat === "likely" ? "var(--ok)" : x.compat === "partial" ? "var(--warn)" : "var(--bad)"}">${escHtml(x.compat || "likely")}</span>
         <span style="flex:1"></span>
         ${install}
         ${x.repo ? `<a class="small" href="${escHtml(x.repo)}" target="_blank" rel="noopener">open</a>` : ""}
@@ -14371,6 +14383,14 @@ on("#addons-plugins-install-npm", "click", () => {
 });
 on("#addons-plugins-reg-refresh", "click", () => { _addonsPluginPage = 1; loadAddonsPluginCatalog(true); });
 on("#addons-plugins-reg-filters", "click", (ev) => {
+  const c = ev.target.closest("[data-plugin-compat]");
+  if (c) {
+    _addonsPluginCompat = c.dataset.pluginCompat || "";
+    _addonsPluginPage = 1;
+    renderAddonsPluginFilters();
+    renderAddonsPluginCatalog();
+    return;
+  }
   const b = ev.target.closest("[data-plugin-filter]");
   if (!b) return;
   _addonsPluginFilter = b.dataset.pluginFilter || "";
