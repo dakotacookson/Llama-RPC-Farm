@@ -5261,6 +5261,32 @@ async def desktop_file(request: Request, path: str):
     return await _desktop_read_job(request, "read", {"path": path})
 
 
+@router.get("/api/assistant/desktop/artifacts")
+async def desktop_artifacts(request: Request):
+    owner = _owner(request)
+    if not companion_harness.connected(owner):
+        return {"artifacts": []}
+    if not companion_harness.workspace(owner):
+        return {"artifacts": []}
+    data = await _desktop_read_job(request, "artifacts_list", {})
+    rows = []
+    for e in ((data or {}).get("entries") or []):
+        if not isinstance(e, dict) or not e.get("path"):
+            continue
+        rows.append({"path": str(e["path"]), "size": int(e.get("size") or 0),
+                     "modified": float(e.get("mtime") or 0) / 1000.0,
+                     "source": "desktop"})
+    return {"artifacts": rows}
+
+
+@router.delete("/api/assistant/desktop/artifacts")
+async def desktop_artifact_delete(request: Request, path: str = ""):
+    if not path:
+        raise HTTPException(400, "path is required")
+    await _desktop_read_job(request, "delete_path", {"path": path})
+    return {"ok": True}
+
+
 @router.get("/api/assistant/desktop/git/status")
 async def desktop_git_status(request: Request):
     return await _desktop_read_job(request, "vcs_status", {})

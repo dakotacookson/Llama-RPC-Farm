@@ -18395,6 +18395,7 @@ function _asstFmtBytes(n) {
 
 let _asstArtifactRows = [];
 let _asstArtifactSel = new Set();
+let _asstArtifactSource = new Map();
 
 function _asstArtifactUpdateBulk() {
   const total = _asstArtifactRows.length;
@@ -18451,13 +18452,23 @@ async function _asstLoadArtifacts() {
   if (!host) return;
   host.innerHTML = '<span class="hint">Loading…</span>';
   try {
-    const r = await api("GET", "/api/addons/terminal/artifacts");
-    const rows = r.artifacts || [];
+    const termP = api("GET", "/api/addons/terminal/artifacts")
+      .then(r => r.artifacts || []).catch(() => []);
+    const deskP = (_asst.cfg || {}).desktop_agent_connected
+      ? api("GET", "/api/assistant/desktop/artifacts")
+          .then(r => r.artifacts || []).catch(() => [])
+      : Promise.resolve([]);
+    const [term, desk] = await Promise.all([termP, deskP]);
+    const rows = [
+      ...term.map(a => Object.assign({}, a, { source: "terminal" })),
+      ...desk.map(a => Object.assign({}, a, { source: "desktop" })),
+    ];
     _asstArtifactRows = rows;
+    _asstArtifactSource = new Map(rows.map(a => [a.path, a.source || "terminal"]));
     const live = new Set(rows.map(a => a.path));
     [..._asstArtifactSel].forEach(p => { if (!live.has(p)) _asstArtifactSel.delete(p); });
     if (!rows.length) {
-      host.innerHTML = '<span class="hint">No artifacts yet. Ask the assistant to save a file under <code>~/artifacts</code>.</span>';
+      host.innerHTML = '<span class="hint">No artifacts yet. Ask the assistant to save a file under <code>artifacts/</code>.</span>';
       _asstArtifactUpdateBulk();
       return;
     }
@@ -18467,7 +18478,7 @@ async function _asstLoadArtifacts() {
       <div class="asst-artifact selectable${sel ? " selected" : ""}" data-artifact-row="${escHtml(a.path)}" role="checkbox" aria-checked="${sel ? "true" : "false"}" tabindex="0">
         <div class="asst-artifact-main">
           <div class="asst-artifact-name">${escHtml(a.path)}</div>
-          <div class="asst-artifact-meta">${_asstFmtBytes(a.size)} · ${_asstChatAgo(a.modified)}</div>
+          <div class="asst-artifact-meta">${_asstFmtBytes(a.size)} · ${_asstChatAgo(a.modified)} · ${a.source === "desktop" ? "companion" : "sandbox"}</div>
         </div>
         <div class="asst-artifact-actions">
           <button type="button" data-artifact-dl="${escHtml(a.path)}" title="Download"><i class="fa-solid fa-download"></i></button>
@@ -18501,6 +18512,21 @@ async function _asstLoadArtifacts() {
 
 async function _asstDownloadArtifact(path) {
   try {
+    const source = _asstArtifactSource.get(path) || "terminal";
+    if (source === "desktop") {
+      const f = await api("GET", "/api/assistant/desktop/file?path=" +
+        encodeURIComponent(path));
+      let bytes;
+      if (f.encoding === "base64") {
+        const bin = atob(String(f.content || ""));
+        bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      } else {
+        bytes = new TextEncoder().encode(String(f.content || ""));
+      }
+      _asstArtifactSaveBlob(new Blob([bytes]), String(path).split("/").pop() || "artifact");
+      return;
+    }
     const url = "/api/addons/terminal/artifacts/download?path=" + encodeURIComponent(path);
     const r = await fetch(url, { headers: _addonsAuthHeaders(), credentials: "include", cache: "no-store" });
     if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
@@ -18514,6 +18540,10 @@ async function _asstDownloadSelectedArtifacts() {
   const paths = _asstArtifactSelectedPaths();
   if (!paths.length) return;
   if (paths.length === 1) return _asstDownloadArtifact(paths[0]);
+  if (paths.some(p => (_asstArtifactSource.get(p) || "terminal") === "desktop")) {
+    for (const p of paths) await _asstDownloadArtifact(p);
+    return;
+  }
   try {
     const r = await fetch("/api/addons/terminal/artifacts/zip", {
       method: "POST",
@@ -18533,7 +18563,10 @@ async function _asstDeleteArtifacts(paths) {
   let ok = 0, fail = 0;
   for (const p of paths) {
     try {
-      const url = "/api/addons/terminal/artifacts?path=" + encodeURIComponent(p);
+      const source = _asstArtifactSource.get(p) || "terminal";
+      const url = source === "desktop"
+        ? "/api/assistant/desktop/artifacts?path=" + encodeURIComponent(p)
+        : "/api/addons/terminal/artifacts?path=" + encodeURIComponent(p);
       const r = await fetch(url, { method: "DELETE", headers: _addonsAuthHeaders(), credentials: "include", cache: "no-store" });
       if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
       ok++;
