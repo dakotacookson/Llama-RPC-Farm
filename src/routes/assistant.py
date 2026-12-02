@@ -5239,6 +5239,19 @@ async def assistant_harness_poll(request: Request, timeout: int = 25,
             "selected": companion_harness.selected(owner)}
 
 
+class HarnessDisconnectIn(pydantic.BaseModel):
+    id: str = ""
+
+
+@router.post("/api/assistant/companion/harness/disconnect")
+async def assistant_harness_disconnect(k: HarnessDisconnectIn,
+                                       request: Request):
+    owner = _owner(request)
+    companion_harness.remove(owner, k.id)
+    assistant_events.publish(owner, {"type": "desktop_harnesses"})
+    return {"ok": True}
+
+
 @router.get("/api/assistant/companion/harnesses")
 async def assistant_harnesses(request: Request):
     return {"harnesses": companion_harness.harnesses(_owner(request)),
