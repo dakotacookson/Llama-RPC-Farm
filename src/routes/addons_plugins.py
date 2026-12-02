@@ -91,7 +91,11 @@ async def download_plugin(plugin_id: str, request: Request):
 
 @router.get("/api/addons/plugins/bundle")
 async def plugin_bundle(request: Request):
-    return {"plugins": plugins_store.bundle()}
+    items = plugins_store.bundle()
+    allow = access.request_plugins_allow(request)
+    if allow is not None:
+        items = [p for p in items if str(p.get("id") or "") in allow]
+    return {"plugins": items}
 
 
 class PluginIn(pydantic.BaseModel):

@@ -218,6 +218,13 @@ def access_keys():
             if isinstance(skills, str):
                 skills = [skills]
             skills_set = {str(s).strip() for s in skills if str(s).strip()}
+        plugins = ent.get("plugins")
+        if plugins is None:
+            plugins_set = None
+        else:
+            if isinstance(plugins, str):
+                plugins = [plugins]
+            plugins_set = {str(x).strip() for x in plugins if str(x).strip()}
         memory_pools = ent.get("memory_pools")
         mem = {}
         mem_all = False
@@ -269,6 +276,7 @@ def access_keys():
                     "mcp_tools": mcp_tools,
                     "mcp_destructive": mcp_destructive,
                     "skills": skills_set,
+                    "plugins": plugins_set,
                     "memory": mem,
                     "memory_pools": pools_out,
                     "memory_all": mem_all,
@@ -412,6 +420,23 @@ def request_skills_allow(request):
     if rec.get("admin"):
         return None
     return rec.get("skills")  # None = all, set = allowlist
+
+
+def request_plugins_allow(request):
+    """Desktop-plugin allowlist for THIS request's key.
+
+    None = all plugins (console/admin); a set = exact plugin IDs.
+    """
+    tok = (request_key(request)
+           or request_token_from_scope(request.scope) or "").strip()
+    if not tok:
+        return None
+    rec = key_record(tok)
+    if not rec:
+        return set()
+    if rec.get("admin"):
+        return None
+    return rec.get("plugins")
 
 
 def request_memory_allow(request, provider):

@@ -1509,6 +1509,16 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="launch-grid" id="acc-skills-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
           </div>
           <div class="card" style="padding:10px; margin-top:6px">
+            <h3 style="font-size:0.95em; margin:0 0 6px">Plugins this key may use</h3>
+            <p class="hint" style="margin:0 0 6px">Which farm-managed companion plugins this key can load. “All plugins” ignores the list below.</p>
+            <div class="chip-group" id="chips-plugins-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
+              <button type="button" class="hw-chip active" data-value="all" title="Every enabled plugin"><i class="fa-solid fa-lock-open"></i> All plugins</button>
+              <button type="button" class="hw-chip" data-value="selected" title="Only the plugins selected below"><i class="fa-solid fa-lock"></i> Selected only</button>
+            </div>
+            <input type="hidden" id="acc-plugins-restrict" value="false">
+            <div class="launch-grid" id="acc-plugins-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
+          </div>
+          <div class="card" style="padding:10px; margin-top:6px">
             <h3 style="font-size:0.95em; margin:0 0 6px">Memory pools this key may use</h3>
             <p class="hint" style="margin:0 0 6px">All pools grants every memory source; Selected only lets you pick specific Qdrant collections and/or the Obsidian vault.</p>
             <div class="chip-group" id="chips-memory-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">

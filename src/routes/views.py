@@ -56,6 +56,8 @@ async def list_views(r: Request):
          "mcp_destructive": e.get("mcp_destructive", True),
          "skills": (sorted(e["skills"])
                     if e.get("skills") is not None else None),
+         "plugins": (sorted(e["plugins"])
+                     if e.get("plugins") is not None else None),
          "qdrant": (sorted(e["qdrant"])
                     if e.get("qdrant") is not None else None),
          "memory": {p: (None if v is None else sorted(v))
@@ -131,6 +133,7 @@ class KeyIn(pydantic.BaseModel):
     mcp_tools: dict | list | None = None  # {allow:[],deny:[]} or allowlist
     mcp_destructive: bool | None = None   # None = default (allowed)
     skills: list[str] | None = None       # None = legacy (all skills)
+    plugins: list[str] | None = None      # None = all plugins
     qdrant: list[str] | None = None       # legacy single-provider grant
     memory: dict[str, list[str]] | None = None  # legacy per-provider grants
     memory_pools: list[str] | None = None  # ["*"] or ["qdrant:<c>", "obsidian:<v>"]
@@ -170,6 +173,8 @@ async def key_generate(k: KeyIn, r: Request):
             ent["mcp_destructive"] = bool(k.mcp_destructive)
     if k.skills is not None:
         ent["skills"] = [s.strip() for s in k.skills if s.strip()]
+    if k.plugins is not None:
+        ent["plugins"] = [s.strip() for s in k.plugins if s.strip()]
     mem = {}
     if isinstance(k.memory, dict):
         for prov, vals in k.memory.items():
@@ -221,6 +226,8 @@ async def key_update(token_masked: str, k: KeyIn, r: Request):
             new_ent["mcp_servers"] = [s.strip() for s in k.mcp_servers if s.strip()]
         if k.skills is not None:
             new_ent["skills"] = [s.strip() for s in k.skills if s.strip()]
+        if k.plugins is not None:
+            new_ent["plugins"] = [s.strip() for s in k.plugins if s.strip()]
         if "mcp_tools" in k.model_fields_set:
             if k.mcp_tools is None:
                 new_ent.pop("mcp_tools", None)
