@@ -1101,6 +1101,21 @@ def _find_chat(data: dict, chat_id: str):
     return None
 
 
+def _delete_chats(owner: str, ids: list, key: str = "") -> list:
+    data = _read_store(owner, key)
+    wanted = {str(x) for x in (ids or [])}
+    convs = data.get("conversations") or []
+    removed = [c["id"] for c in convs if c["id"] in wanted]
+    kept = [c for c in convs if c["id"] not in wanted]
+    if not removed:
+        return []
+    data["conversations"] = kept
+    if data.get("active_chat") in wanted:
+        data["active_chat"] = kept[0]["id"] if kept else None
+    _write_store(owner, data, key)
+    return removed
+
+
 def _chat_view(c: dict, active: str = "") -> dict:
     return {"id": c["id"], "title": c.get("title") or "New chat",
             "messages": c.get("messages") or [],
@@ -1220,6 +1235,25 @@ async def create_chat(k: ChatCreateIn, request: Request):
     _desktop_session_event(owner, "chat_created",
                            {"chat_id": chat.get("id") or ""})
     return chat
+
+
+class ChatsDeleteIn(pydantic.BaseModel):
+    ids: list[str] = []
+
+
+@router.post("/api/assistant/chats/bulk-delete")
+async def delete_chats_bulk(k: ChatsDeleteIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    removed = _delete_chats(owner, k.ids[:500], key)
+    for cid in removed:
+        assistant_agents.purge_chat(owner, cid)
+        _purge_chat_records(owner, key, cid)
+        _desktop_session_event(owner, "chat_deleted", {"chat_id": cid})
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "deleted",
+        "client_id": assistant_events.client_id(request)})
+    return {"ok": True, "deleted": removed, "chats": _list_chats(owner, key)}
 
 
 class RevertIn(pydantic.BaseModel):
