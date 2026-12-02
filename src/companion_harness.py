@@ -119,8 +119,12 @@ def connected(owner: str, harness_id: str | None = None) -> bool:
     return _active_harness(owner, harness_id) is not None
 
 
-def set_workspace(owner: str, workspace, harness_id: str = DEFAULT_ID) -> None:
-    _harness(owner, harness_id)["workspace"] = str(workspace or "")[:2000]
+def set_workspace(owner: str, workspace, harness_id: str = DEFAULT_ID,
+                  lock: bool | None = None) -> None:
+    h = _harness(owner, harness_id)
+    h["workspace"] = str(workspace or "")[:2000]
+    if lock is not None:
+        h["workspace_locked"] = bool(lock)
 
 
 def workspace(owner: str, harness_id: str | None = None) -> str:
@@ -138,7 +142,7 @@ async def poll(owner: str, timeout: float = 25.0, workspace=None,
     h["polling_until"] = time.time() + max(1.0, timeout) + 2.0
     if harness_name:
         h["name"] = str(harness_name)[:120]
-    if workspace is not None:
+    if workspace is not None and not h.get("workspace_locked"):
         set_workspace(owner, workspace, hid)
     if not st.get("selected"):
         st["selected"] = hid
@@ -178,7 +182,7 @@ def connect_ws(owner: str, harness_id: str, name: str = "",
     h["last_poll"] = time.time()
     if name:
         h["name"] = str(name)[:120]
-    if workspace is not None:
+    if workspace is not None and not h.get("workspace_locked"):
         h["workspace"] = str(workspace or "")[:2000]
     st = _owner_state(owner)
     if not st.get("selected"):

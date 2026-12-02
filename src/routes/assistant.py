@@ -1090,6 +1090,8 @@ def _chat_view(c: dict, active: str = "") -> dict:
     return {"id": c["id"], "title": c.get("title") or "New chat",
             "messages": c.get("messages") or [],
             "pinned_docs": c.get("pinned_docs") or [],
+            "workspace": str(c.get("workspace") or ""),
+            "harness_id": str(c.get("harness_id") or ""),
             "created": c.get("created"), "updated": c.get("updated"),
             "archived": bool(c.get("archived")),
             "active": c["id"] == active}
@@ -1133,7 +1135,8 @@ def _get_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
 
 def _save_chat(owner: str, chat_id: str, messages: list,
                title: str | None = None, pinned_docs: list | None = None,
-               key: str = "") -> dict | None:
+               key: str = "", workspace: str | None = None,
+               harness_id: str | None = None) -> dict | None:
     data = _read_store(owner, key)
     chat = _find_chat(data, chat_id)
     if chat is None:
@@ -1145,6 +1148,10 @@ def _save_chat(owner: str, chat_id: str, messages: list,
         chat["title"] = _derive_title(chat["messages"])
     if pinned_docs is not None:
         chat["pinned_docs"] = [str(x)[:64] for x in (pinned_docs or [])[:16]]
+    if workspace is not None:
+        chat["workspace"] = str(workspace or "")[:2000]
+    if harness_id is not None:
+        chat["harness_id"] = str(harness_id or "")[:120]
     chat["updated"] = time.time()
     data["active_chat"] = chat_id
     _write_store(owner, data, key)
@@ -1338,13 +1345,16 @@ class ChatSaveIn(pydantic.BaseModel):
     messages: list = []
     title: str | None = None
     pinned_docs: list[str] | None = None
+    workspace: str | None = None
+    harness_id: str | None = None
 
 
 @router.post("/api/assistant/chats/{chat_id}")
 async def save_chat(chat_id: str, k: ChatSaveIn, request: Request):
     owner = _owner(request)
     chat = _save_chat(owner, chat_id, k.messages, k.title,
-                      k.pinned_docs, _store_key(request))
+                      k.pinned_docs, _store_key(request),
+                      workspace=k.workspace, harness_id=k.harness_id)
     if chat is None:
         raise HTTPException(404, "chat not found")
     assistant_events.publish(owner, {
@@ -5210,6 +5220,21 @@ async def replace_commands(k: CommandsBulkIn, request: Request):
         vals.append(c)
     _save_commands(_owner(request), _store_key(request), vals)
     return {"ok": True}
+
+
+class WorkspaceIn(pydantic.BaseModel):
+    workspace: str = ""
+    harness_id: str = ""
+
+
+@router.post("/api/assistant/companion/workspace")
+async def assistant_workspace(k: WorkspaceIn, request: Request):
+    owner = _owner(request)
+    hid = k.harness_id or companion_harness.selected(owner) or "default"
+    companion_harness.set_workspace(owner, k.workspace, hid,
+                                    lock=bool(k.workspace))
+    assistant_events.publish(owner, {"type": "desktop_harnesses"})
+    return {"ok": True, "workspace": companion_harness.workspace(owner, hid)}
 
 
 class HarnessResultIn(pydantic.BaseModel):
