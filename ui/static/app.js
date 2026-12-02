@@ -776,6 +776,18 @@ document.querySelectorAll("#user-subtabs [data-utab]").forEach(b => {
   b.addEventListener("click", () => userSubTab(b.dataset.utab));
 });
 
+on("#user-pair-qr", "click", async () => {
+  const box = $("#user-pair-box");
+  try {
+    const r = await api("POST", "/api/companion/pair", {});
+    $("#user-pair-img").src = `/api/companion/pair/${encodeURIComponent(r.code)}/qr.svg`;
+    $("#user-pair-link").textContent = r.pair_url || "";
+    $("#user-pair-open").href = r.pair_url || "#";
+    box.hidden = false;
+  } catch (e) {
+    toast("Could not create pairing QR: " + (e.message || e), "bad");
+  }
+});
 on("#user-logout", "click", doLogout);
 
 /* ---------------- access (per-IP model visibility) ----------------
@@ -17010,6 +17022,12 @@ function _asstRenderConfig() {
   _asstUpdateActions();
   _asstUpdateFeatureGates();
   _asstUpdateContextBudget();
+  const desktopTab = $("#asst-side-desktop-tab");
+  if (desktopTab) desktopTab.hidden = !c.desktop_agent;
+  if (!c.desktop_agent && $("#asst-side-desktop") &&
+      !$("#asst-side-desktop").hidden) {
+    _asstSideTab("chats");
+  }
   const desktop = $("#asst-desktop-agent");
   if (desktop) {
     desktop.hidden = !c.desktop_agent;
@@ -17022,6 +17040,11 @@ function _asstRenderConfig() {
         : "Desktop harness disconnected; reopen the companion with the harness enabled.";
       if (c.desktop_agent_connected) _asstLoadPermissions();
     }
+    const noWs = !c.desktop_agent_workspace;
+    ["#asst-git-status", "#asst-git-diff", "#asst-fs-root"].forEach(sel => {
+      const b = $(sel);
+      if (b) b.disabled = noWs;
+    });
   }
   const cloudSec = document.querySelector('[data-asst-sec="cloud"]');
   const cloudPanel = document.querySelector('[data-asst-panel="cloud"]');
@@ -17786,6 +17809,8 @@ function _asstSideTab(name) {
   if (arts) arts.hidden = name !== "artifacts";
   const agents = $("#asst-side-agents");
   if (agents) agents.hidden = name !== "agents";
+  const desktop = $("#asst-side-desktop");
+  if (desktop) desktop.hidden = name !== "desktop";
   if (name === "artifacts") _asstLoadArtifacts();
   if (name === "agents") {
     _asstLoadAgents();
@@ -17861,7 +17886,7 @@ function _asstInitSide() {
     const saved = localStorage.getItem(_asstSideStorageKey());
     if (saved !== null) collapsed = saved === "1";
   } catch (_) {}
-  _asstSideTab(["chats", "tools", "artifacts", "agents"].includes(tab) ? tab : "chats");
+  _asstSideTab(["chats", "tools", "artifacts", "agents", "desktop"].includes(tab) ? tab : "chats");
   _asstSetSideCollapsed(collapsed);
   _asstSyncMobileChrome();
 }

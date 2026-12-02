@@ -1192,6 +1192,16 @@ technical | bugs, errors, login problems</textarea></label>
           <button class="small danger" id="user-logout"><i class="fa-solid fa-right-from-bracket"></i> Log out</button>
         </div>
       </div>
+      <div class="card" id="user-companion-card" style="margin-top:12px">
+        <h3 style="margin:0 0 4px"><i class="fa-solid fa-mobile-screen"></i> Companion app</h3>
+        <p class="hint" style="margin:0 0 8px">Scan with a phone to open the Android/desktop companion, or use the link on this machine. The code expires in 5 minutes and works once.</p>
+        <button type="button" class="small" id="user-pair-qr"><i class="fa-solid fa-qrcode"></i> Show pairing QR</button>
+        <div id="user-pair-box" hidden style="margin-top:10px">
+          <img id="user-pair-img" alt="Companion pairing QR" style="width:220px;height:220px;background:#fff;padding:8px;border-radius:10px">
+          <div class="hint" id="user-pair-link" style="margin-top:6px"></div>
+          <a class="small" id="user-pair-open" href="#" target="_blank" rel="noreferrer">Open companion link</a>
+        </div>
+      </div>
       <!-- my api key: compact strip INSIDE the hero card -->
       <div id="acc-my-key-card" hidden style="margin-top:10px; display:flex; align-items:center; gap:10px; flex-wrap:wrap">
         <span class="hint"><i class="fa-solid fa-key"></i> API key:</span>
@@ -2203,6 +2213,7 @@ technical | bugs, errors, login problems</textarea></label>
             <button type="button" data-asst-side="tools" role="tab" title="Tools"><i class="fa-solid fa-toolbox"></i><span class="asst-side-tab-label">Tools</span></button>
             <button type="button" data-asst-side="artifacts" role="tab" title="Artifacts"><i class="fa-solid fa-folder-open"></i><span class="asst-side-tab-label">Artifacts</span></button>
             <button type="button" data-asst-side="agents" role="tab" title="Sub-agents"><i class="fa-solid fa-diagram-project"></i><span class="asst-side-tab-label">Agents</span></button>
+            <button type="button" id="asst-side-desktop-tab" data-asst-side="desktop" role="tab" title="Desktop agent" hidden><i class="fa-solid fa-desktop"></i><span class="asst-side-tab-label">Desktop</span></button>
             <button type="button" class="asst-side-collapse" id="asst-side-collapse" title="Collapse panel" aria-label="Collapse panel"><i class="fa-solid fa-angles-left"></i></button>
           </div>
           <div class="asst-side-pane" id="asst-side-chats" role="tabpanel">
@@ -2247,7 +2258,29 @@ technical | bugs, errors, login problems</textarea></label>
                 </label>
               </div>
             </details>
-            <details id="asst-desktop-agent" class="asst-tool-group" hidden>
+
+                <button type="button" class="small danger" id="asst-perm-clear"><i class="fa-solid fa-eraser"></i> Clear approvals</button>
+              </div>
+            </details>
+          </div>
+          <div class="asst-side-pane" id="asst-side-artifacts" role="tabpanel" hidden>
+            <div class="asst-side-toolbar">
+              <span class="hint">Files created in your sandbox</span>
+              <button type="button" class="asst-tool-act" id="asst-artifacts-refresh" title="Refresh artifacts"><i class="fa-solid fa-rotate"></i></button>
+            </div>
+            <p class="hint" style="margin:0">Artifacts live in <code>~/artifacts</code>. Ask the assistant to create or save files there.</p>
+            <div class="asst-artifact-bulk" id="asst-artifacts-bulk" hidden>
+              <button type="button" class="asst-artifact-all" id="asst-artifacts-all" aria-pressed="false">All</button>
+              <span class="hint" id="asst-artifacts-selcount">0 selected</span>
+              <span class="asst-artifact-bulk-actions">
+                <button type="button" class="small" id="asst-artifacts-download" title="Download selected" disabled><i class="fa-solid fa-download"></i> Download</button>
+                <button type="button" class="small danger" id="asst-artifacts-delete" title="Delete selected" disabled><i class="fa-solid fa-trash"></i> Delete</button>
+              </span>
+            </div>
+            <div id="asst-artifacts-list" class="asst-artifact-list"><span class="hint">Loading…</span></div>
+          </div>
+          <div class="asst-side-pane" id="asst-side-desktop" role="tabpanel" hidden>
+            <details id="asst-desktop-agent" class="asst-tool-group" open>
               <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Desktop agent</b></summary>
               <div class="asst-tool-list">
                 <span id="asst-desktop-agent-hint" class="hint">Desktop harness unavailable.</span>
@@ -2270,25 +2303,6 @@ technical | bugs, errors, login problems</textarea></label>
                   </label>
                   <button type="button" class="small" id="asst-custom-commands-save">Save commands</button>
                 </details>
-                <button type="button" class="small danger" id="asst-perm-clear"><i class="fa-solid fa-eraser"></i> Clear approvals</button>
-              </div>
-            </details>
-          </div>
-          <div class="asst-side-pane" id="asst-side-artifacts" role="tabpanel" hidden>
-            <div class="asst-side-toolbar">
-              <span class="hint">Files created in your sandbox</span>
-              <button type="button" class="asst-tool-act" id="asst-artifacts-refresh" title="Refresh artifacts"><i class="fa-solid fa-rotate"></i></button>
-            </div>
-            <p class="hint" style="margin:0">Artifacts live in <code>~/artifacts</code>. Ask the assistant to create or save files there.</p>
-            <div class="asst-artifact-bulk" id="asst-artifacts-bulk" hidden>
-              <button type="button" class="asst-artifact-all" id="asst-artifacts-all" aria-pressed="false">All</button>
-              <span class="hint" id="asst-artifacts-selcount">0 selected</span>
-              <span class="asst-artifact-bulk-actions">
-                <button type="button" class="small" id="asst-artifacts-download" title="Download selected" disabled><i class="fa-solid fa-download"></i> Download</button>
-                <button type="button" class="small danger" id="asst-artifacts-delete" title="Delete selected" disabled><i class="fa-solid fa-trash"></i> Delete</button>
-              </span>
-            </div>
-            <div id="asst-artifacts-list" class="asst-artifact-list"><span class="hint">Loading…</span></div>
           </div>
           <div class="asst-side-pane" id="asst-side-agents" role="tabpanel" hidden>
             <div class="asst-side-toolbar">
