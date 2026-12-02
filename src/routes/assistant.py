@@ -1833,9 +1833,14 @@ def _context(request: Request) -> dict:
 async def assistant_config(request: Request):
     ctx = await run_in_threadpool(_context, request)
     if _is_companion(request):
-        cat = await _desktop_plugin_catalog(_owner(request))
+        owner = _owner(request)
+        cat = await _desktop_plugin_catalog(owner)
         _merge_provider_models(ctx, cat.get("providers") or [])
         ctx["desktop_plugin_tools"] = cat.get("tools") or []
+        tr = await _desktop_plugin_transform(
+            owner, "models", {"models": ctx.get("chat") or []})
+        if isinstance(tr.get("models"), list):
+            ctx["chat"] = tr["models"]
     return ctx
 
 
@@ -4330,6 +4335,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     ctx = await run_in_threadpool(_context, request)
     mcp_cmds = _mcp_prompt_commands(
         ctx, c.mcp_servers if c.mcp_servers is not None else None)
+    cmd = None
     if companion_mode and c.messages:
         last = c.messages[-1]
         if getattr(last, "role", "") == "user":
@@ -4347,6 +4353,34 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                     c.agent = str(cmd["agent"])
                 if cmd.get("model"):
                     c.model = str(cmd["model"])
+    if cmd and cmd.get("subagent"):
+        fwd = {}
+        sid = request.cookies.get("farm_session") if request else ""
+        if sid:
+            fwd["cookie"] = "farm_session=" + sid
+        tok = access.request_key(request) if request else ""
+        if tok:
+            fwd["authorization"] = "Bearer " + tok
+        task = str(c.messages[-1].content or "") if c.messages else ""
+        a = assistant_agents.create(
+            owner, store_key, str(cmd.get("name") or "command"),
+            c.model, task, parent_chat=c.chat_id or "")
+        assistant_agents.spawn(
+            a, lambda ag, ctx=ctx: _run_subagent(
+                ag, ctx, c, fwd, _login_name(request),
+                "assistant-" + owner[:16], True))
+
+        async def _bg_stream():
+            msg = ("Started background command: " + str(a["id"]) +
+                   ". Watch the Agents tab for its report.")
+            yield "data: " + json.dumps(
+                {"choices": [{"delta": {"content": msg}}]}) + "\n\n"
+            yield "data: [DONE]\n\n"
+        return StreamingResponse(_bg_stream(),
+                                 media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache",
+                                          "X-Accel-Buffering": "no"})
+
     profile = (_agent_profile(
         owner, store_key, c.agent or str(settings.get("agent_profile") or ""),
         extra=plugin_catalog.get("agents") or [])
