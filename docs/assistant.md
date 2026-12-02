@@ -265,6 +265,12 @@ Slash commands are owner-scoped (`/review`, `/explain`, or custom): the last
 user message is expanded with `$ARGUMENTS` / positional arguments before the
 turn starts. The composer shows a command menu on desktop.
 
+## Chat sessions (desktop agent and web)
+
+Chats can be forked (full history or a message boundary), exported/imported as
+JSON, archived, and counted with session stats. Fork/import publish live chat
+events. Imported messages are cleaned and capped like normal history.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,

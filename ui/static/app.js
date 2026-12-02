@@ -18582,6 +18582,45 @@ async function _asstUndoChat() {
   } catch (e) { toast("Could not revert: " + (e.message || e), "bad"); }
 }
 
+async function _asstForkChat() {
+  if (!_asst.chatId) return;
+  try {
+    const c = await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}/fork`, {});
+    await _asstRefreshChatList();
+    await _asstSelectChat(c.id);
+    toast("Forked chat", "ok");
+  } catch (e) { toast("Could not fork: " + (e.message || e), "bad"); }
+}
+
+async function _asstExportChat() {
+  if (!_asst.chatId) return;
+  try {
+    const data = await api("GET", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}/export`);
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = (data.title || "chat").replace(/[^a-z0-9._ -]+/gi, "_") + ".json";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  } catch (e) { toast("Could not export: " + (e.message || e), "bad"); }
+}
+
+async function _asstImportChat(file) {
+  if (!file) return;
+  try {
+    const data = JSON.parse(await file.text());
+    const c = await api("POST", "/api/assistant/chats/import", {
+      version: data.version || 1,
+      title: data.title || file.name.replace(/\.json$/i, ""),
+      messages: data.messages || [],
+      pinned_docs: data.pinned_docs || [],
+    });
+    await _asstRefreshChatList();
+    await _asstSelectChat(c.id);
+    toast("Chat imported", "ok");
+  } catch (e) { toast("Could not import: " + (e.message || e), "bad"); }
+}
+
 async function _asstClearChat() {
   if (!_asst.chatId) return;
   try {
@@ -19377,6 +19416,14 @@ on("#asst-artifacts-all", "click", () => {
 on("#asst-artifacts-download", "click", _asstDownloadSelectedArtifacts);
 on("#asst-artifacts-delete", "click", () => _asstDeleteArtifacts(_asstArtifactSelectedPaths()));
 on("#asst-chat-undo", "click", _asstUndoChat);
+on("#asst-chat-fork", "click", _asstForkChat);
+on("#asst-chat-export", "click", _asstExportChat);
+on("#asst-chat-import", "click", () => $("#asst-chat-import-file")?.click());
+on("#asst-chat-import-file", "change", (e) => {
+  const f = e.target.files && e.target.files[0];
+  e.target.value = "";
+  _asstImportChat(f);
+});
 on("#asst-chat-clear", "click", _asstClearChat);
 on("#asst-chat-delete", "click", () => _asstDeleteChat());
 on("#asst-plus-btn", "click", () => $("#asst-plus-file")?.click());

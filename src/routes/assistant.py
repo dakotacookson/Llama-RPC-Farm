@@ -777,6 +777,7 @@ def _chat_view(c: dict, active: str = "") -> dict:
             "messages": c.get("messages") or [],
             "pinned_docs": c.get("pinned_docs") or [],
             "created": c.get("created"), "updated": c.get("updated"),
+            "archived": bool(c.get("archived")),
             "active": c["id"] == active}
 
 
@@ -788,6 +789,7 @@ def _list_chats(owner: str, key: str = "") -> dict:
         chats.append({"id": c["id"], "title": c.get("title") or "New chat",
                       "message_count": len(c.get("messages") or []),
                       "updated": c.get("updated"),
+                      "archived": bool(c.get("archived")),
                       "active": c["id"] == active})
     return {"active": active, "chats": chats}
 
@@ -899,6 +901,102 @@ async def revert_chat(chat_id: str, k: RevertIn, request: Request):
     keep = max(0, min(len(msgs), int(k.index or 0)))
     chat["messages"] = msgs[:keep]
     chat["updated"] = time.time()
+    _write_store(owner, data, key)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "saved", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
+    return _chat_view(chat, chat_id)
+
+
+@router.get("/api/assistant/chats/stats")
+async def chat_stats(request: Request):
+    data = _read_store(_owner(request), _store_key(request))
+    convs = data.get("conversations") or []
+    return {"chats": len(convs),
+            "archived": sum(1 for c in convs if c.get("archived")),
+            "messages": sum(len(c.get("messages") or []) for c in convs)}
+
+
+@router.get("/api/assistant/chats/{chat_id}/export")
+async def export_chat(chat_id: str, request: Request):
+    chat = _get_chat(_owner(request), chat_id, _store_key(request))
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    return {"version": 1, "title": chat.get("title") or "New chat",
+            "messages": chat.get("messages") or [],
+            "pinned_docs": chat.get("pinned_docs") or []}
+
+
+class ForkIn(pydantic.BaseModel):
+    index: int | None = None
+
+
+@router.post("/api/assistant/chats/{chat_id}/fork")
+async def fork_chat(chat_id: str, k: ForkIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    data = _read_store(owner, key)
+    src = _find_chat(data, chat_id)
+    if src is None:
+        raise HTTPException(404, "chat not found")
+    msgs = list(src.get("messages") or [])
+    if k.index is not None:
+        msgs = msgs[:max(0, min(len(msgs), int(k.index)))]
+    now = time.time()
+    cid = secrets.token_hex(8)
+    chat = {"id": cid, "title": ("Fork: " + (src.get("title") or "chat"))[:120],
+            "messages": msgs, "pinned_docs": list(src.get("pinned_docs") or []),
+            "created": now, "updated": now}
+    data.setdefault("conversations", [])[:0] = [chat]
+    data["active_chat"] = cid
+    _write_store(owner, data, key)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "created", "chat_id": cid,
+        "client_id": assistant_events.client_id(request)})
+    return _chat_view(chat, cid)
+
+
+class ImportChatIn(pydantic.BaseModel):
+    version: int = 1
+    title: str = "Imported chat"
+    messages: list = []
+    pinned_docs: list = []
+
+
+@router.post("/api/assistant/chats/import")
+async def import_chat(k: ImportChatIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    msgs = _clean_messages(k.messages)
+    data = _read_store(owner, key)
+    now = time.time()
+    cid = secrets.token_hex(8)
+    chat = {"id": cid, "title": str(k.title or "Imported chat")[:120],
+            "messages": msgs,
+            "pinned_docs": [str(x)[:200] for x in (k.pinned_docs or [])][:100],
+            "created": now, "updated": now}
+    data.setdefault("conversations", [])[:0] = [chat]
+    data["active_chat"] = cid
+    _write_store(owner, data, key)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "created", "chat_id": cid,
+        "client_id": assistant_events.client_id(request)})
+    return _chat_view(chat, cid)
+
+
+class ArchiveIn(pydantic.BaseModel):
+    archived: bool = True
+
+
+@router.post("/api/assistant/chats/{chat_id}/archive")
+async def archive_chat(chat_id: str, k: ArchiveIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    chat["archived"] = bool(k.archived)
     _write_store(owner, data, key)
     assistant_events.publish(owner, {
         "type": "chats", "action": "saved", "chat_id": chat_id,

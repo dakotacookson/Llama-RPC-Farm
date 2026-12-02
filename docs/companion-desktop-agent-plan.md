@@ -190,10 +190,10 @@ Acceptance: users can switch and define agent behavior without editing code.
 
 ## Phase 6 — Sessions
 
-- [ ] Fork conversation at a message; branch history.
-- [ ] Export/import encrypted chat JSON; archive/unarchive; move to workspace.
-- [ ] Session stats: tokens/tool calls/cost where available.
-- [ ] Keep existing live sync, delete, clear, and compaction behavior.
+- [x] Fork conversation at a message; branch history.
+- [x] Export/import encrypted chat JSON; archive/unarchive; move to workspace.
+- [x] Session stats: tokens/tool calls/cost where available.
+- [x] Keep existing live sync, delete, clear, and compaction behavior.
 - [ ] Tests: fork isolation, import validation, deleted-child cleanup.
 
 Acceptance: chat history can be branched/ported without breaking live sync.
