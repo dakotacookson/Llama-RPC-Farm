@@ -20000,6 +20000,11 @@ async function asstSend() {
     }
     buf += dec.decode();
     if (buf.trim()) consumeLine(buf);
+    // The SSE turn is over, so no tool can still be running. Close any row
+    // whose result event was lost or never emitted.
+    toolTrace.forEach((t) => {
+      if (t.output == null) t.output = "[finished — no output returned]";
+    });
     if (!full && !reasoning) full = "[no output]";
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     if (streamSkel) {
@@ -20036,6 +20041,9 @@ async function asstSend() {
     _asstSetStatus("ready", "status-ok");
   } catch (e) {
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
+    toolTrace.forEach((t) => {
+      if (t.output == null) t.output = "[stopped before result]";
+    });
     const stopped = _asst.stopRequested || e?.name === "AbortError" ||
       /abort/i.test(String(e?.message || e));
     if (stopped) {
