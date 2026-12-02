@@ -97,6 +97,23 @@ def is_cloud_model(model_id: str) -> bool:
     return str(model_id or "").startswith("ollama:")
 
 
+def cloud_contexts() -> dict:
+    try:
+        import settings_store
+        from settings_store import _load_settings_yaml_preserving
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE) or {}
+        vals = d.get("ollama_model_contexts") or {}
+        return {str(k): int(v) for k, v in vals.items()
+                if str(k).strip() and int(v) > 0}
+    except Exception:
+        return {}
+
+
+def cloud_context(model_id: str) -> int:
+    name = str(model_id or "").split("ollama:", 1)[-1]
+    return int(cloud_contexts().get(name) or OLLAMA_CLOUD_CONTEXT)
+
+
 def cloud_concurrency() -> int:
     """Admin-set Ollama Cloud concurrent request limit (plan-based).
 
@@ -146,7 +163,7 @@ def subagent_capacity(model_id: str) -> int:
 
 def _ctx_total(model_id: str) -> int:
     if is_cloud_model(model_id):
-        return OLLAMA_CLOUD_CONTEXT * cloud_concurrency()
+        return cloud_context(model_id) * cloud_concurrency()
     m = _models().get(str(model_id or ""))
     if not m:
         return 0
@@ -202,7 +219,7 @@ def context_per_slot(model_id: str) -> int:
     shrink per-slot context; raising parallel does.
     """
     if is_cloud_model(model_id):
-        return OLLAMA_CLOUD_CONTEXT
+        return cloud_context(model_id)
     ctx = _ctx_total(model_id)
     if ctx <= 0:
         return 0

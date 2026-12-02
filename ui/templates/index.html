@@ -2502,7 +2502,7 @@ technical | bugs, errors, login problems</textarea></label>
                   <label style="margin-top:8px">Concurrent cloud requests
                     <input type="number" id="asst-cloud-concurrency" min="1" max="64" step="1" value="3" style="width:90px">
                   </label>
-                  <p class="hint">Ollama does not expose your plan limit through the API: use <b>3</b> for Pay as you go/Pro, <b>10</b> for Max/Team. One slot is reserved for the main chat; the rest can run sub-agents.</p>
+                  <p class="hint">Ollama does not expose your plan limit through the API: use <b>3</b> for Pay as you go/Pro, <b>10</b> for Max/Team. One slot is reserved for the main chat; the rest can run sub-agents. Each request gets the model's full context length, fetched from Ollama; the current values are shown above.</p>
                   <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap; align-items:center">
                     <button type="button" class="small" id="asst-cloud-save"><i class="fa-solid fa-cloud-arrow-up"></i> Save &amp; load models</button>
                     <button type="button" class="small danger" id="asst-cloud-clear">Clear</button>

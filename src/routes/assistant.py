@@ -214,6 +214,75 @@ def _save_cloud_concurrency(n) -> None:
         pass
 
 
+def _save_cloud_contexts(vals: dict) -> None:
+    try:
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        if not isinstance(d, dict):
+            d = {}
+        clean = {}
+        for k, v in (vals or {}).items():
+            try:
+                n = int(v)
+            except Exception:
+                continue
+            if n > 0:
+                clean[str(k)[:160]] = n
+        d["ollama_model_contexts"] = clean
+        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+    except Exception:
+        pass
+
+
+def _context_from_show(data: dict) -> int:
+    info = data.get("model_info") if isinstance(data, dict) else {}
+    if isinstance(info, dict):
+        for k, v in info.items():
+            if "context_length" in str(k).lower():
+                try:
+                    n = int(v)
+                    if n > 0:
+                        return n
+                except Exception:
+                    pass
+    params = str((data or {}).get("parameters") or "")
+    for line in params.splitlines():
+        if line.strip().startswith("num_ctx"):
+            try:
+                return int(line.split()[-1])
+            except Exception:
+                pass
+    return 0
+
+
+async def _refresh_cloud_contexts(names: list[str]) -> dict:
+    key = secrets_vault.get_ollama_api_key()
+    if not key or not names:
+        return {}
+    headers = {"Authorization": f"Bearer {key}"}
+    out = {}
+
+    async def one(client, name):
+        try:
+            r = await client.post(OLLAMA_CLOUD_BASE + "/api/show",
+                                  json={"model": name}, headers=headers)
+            if r.status_code == 200:
+                n = _context_from_show(r.json())
+                if n > 0:
+                    out[name] = n
+        except Exception:
+            pass
+
+    try:
+        timeout = httpx.Timeout(12.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            await asyncio.gather(*(one(client, n) for n in names[:40]))
+    except Exception:
+        pass
+    if out:
+        _save_cloud_contexts(out)
+    return out
+
+
 def _cloud_model_caps(name: str) -> list:
     try:
         d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
@@ -1570,6 +1639,7 @@ async def assistant_cloud_models(k: CloudModelsIn, request: Request):
                                       (m.get("capabilities") or [])]})
     secrets_vault.set_ollama_api_key(api_key)
     _save_cloud_models(meta)
+    await _refresh_cloud_contexts(models)
     if k.concurrency is not None:
         _save_cloud_concurrency(k.concurrency)
     _CLOUD_STATUS.update(ts=0.0, data={})
@@ -1837,6 +1907,7 @@ def _context(request: Request) -> dict:
             "cloud_admin": _control_identity(),
             "cloud_configured": secrets_vault.ollama_api_key_set(),
             "cloud_concurrency": assistant_agents.cloud_concurrency(),
+            "cloud_contexts": assistant_agents.cloud_contexts(),
             **_desktop_agent_state(request),
             "desktop_agent_harnesses": companion_harness.harnesses(
                 _owner(request)),
