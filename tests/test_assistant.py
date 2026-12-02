@@ -279,7 +279,8 @@ def test_prompt_defaults_to_rendering_in_chat(monkeypatch):
     assert "render it directly in the chat reply by default" in out
     assert "Do NOT write it to a file" in out
     # formatting guidance: markdown, language-tagged code, mermaid
-    assert "Markdown is optional" in out
+    assert "short paragraphs" in out
+    assert "Markdown is encouraged" in out
     assert "fenced blocks WITH a language tag" in out
     assert "```mermaid" in out
     # general uncertainty guidance, not just the render/file case
