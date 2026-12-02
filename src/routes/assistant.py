@@ -2355,6 +2355,10 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "`ask_user` so the user gets the modal. If your next step depends on "
         "the user's answer, make the tool call and wait for it; do not start "
         "writing the answer first.",
+        "There is no fixed tool-round limit. After every tool result, decide "
+        "whether another tool call is needed and continue until the request is "
+        "actually complete. Do not stop with a plan or summary while steps "
+        "remain; only stop when no further action is needed.",
         "Do not ask for the sake of asking, when the request is already "
         "unambiguous, or when the answer would not change what you do; but "
         "when a wrong assumption would waste the user's time, ask first.",
@@ -3834,7 +3838,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
         terminal_err = await run_in_threadpool(_ensure_terminal_sync)
     timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0, pool=60.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
-        for _round in range(10):
+        rounds = 0
+        while True:
             if agent["cancel"].is_set():
                 raise asyncio.CancelledError()
             payload = {"model": payload_model, "messages": convo,
@@ -3924,9 +3929,10 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                 raise last_err
             if not calls:
                 if (agent.get("board_dir") and not agent.get("_plan_posted")
-                        and _round == 0):
+                        and rounds == 0):
                     convo.append({"role": "user",
                                   "content": _board_nudge(agent)})
+                    rounds += 1
                     continue
                 text = (text or "").strip()
                 if not text:
@@ -3982,11 +3988,9 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                               "tool_call_id": tc.get("id") or "call",
                               "content": text_out})
             if (agent.get("board_dir") and not agent.get("_plan_posted")
-                    and _round == 0):
+                    and rounds == 0):
                 convo.append({"role": "user", "content": _board_nudge(agent)})
-    assistant_agents.set_result(
-        aid, _agent_fallback_result(
-            agent, "Stopped after 10 tool rounds without a final answer."))
+            rounds += 1
 
 
 async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
@@ -4109,7 +4113,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
 async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                dispatch, terminal_enabled, ctx=None,
                                companion=False, base_url="", model_id="",
-                               agent_rules=None, max_rounds=10,
+                               agent_rules=None, max_rounds=0,
                                plugin_owner=""):
     user = _login_name(request)
     session = "assistant-" + _owner(request)[:16]
@@ -4130,7 +4134,12 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
                                 pool=60.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
-            for _round in range(max(1, min(30, int(max_rounds or 10)))):
+            rounds = 0
+            while True:
+                if max_rounds and rounds >= int(max_rounds):
+                    final = f"Stopped after {max_rounds} tool rounds."
+                    break
+                rounds += 1
                 if plugin_owner and companion_harness.connected(plugin_owner):
                     tr = await _desktop_plugin_transform(
                         plugin_owner, "modelRequest",
@@ -4298,8 +4307,6 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     convo.append({"role": "tool",
                                   "tool_call_id": tc.get("id") or "call",
                                   "content": text})
-            else:
-                final = f"Stopped after {max_rounds} tool rounds."
         await q.put(("done", (final, content_streamed)))
 
     async def _stream():
@@ -4579,7 +4586,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                       (OLLAMA_CLOUD_BASE if cloud else "")),
             model_id=(provider_model or cloud_model or c.model),
             agent_rules=(profile or {}).get("permissions") or [],
-            max_rounds=int((profile or {}).get("steps") or 30),
+            max_rounds=int((profile or {}).get("steps") or 0),
             plugin_owner=owner)
 
     base = (provider_base if provider else
