@@ -7754,7 +7754,8 @@ function chatAdd(role, text) {
   const log = $("#chat-log");
   if (!log) return null;
   const div = document.createElement("div");
-  div.className = `chat-msg chat-${role}`;
+  div.className = `chat-msg chat-${role} asst-msg-in`;
+  setTimeout(() => div.classList.remove("asst-msg-in"), 260);
   div.innerHTML = role === "user" ? `<div>${escHtml(text)}</div>` : mdBlockHtml(text);
   log.appendChild(div);
   if (role !== "user") renderMermaidIn(div);
@@ -8953,6 +8954,10 @@ async function loadOllamaStatus() {
       bits.push(_asstFmtTokens((u.input_tokens || 0) +
         (u.output_tokens || 0)) + " tokens");
     }
+    const ctxs = (_asst.cfg || {}).cloud_contexts || {};
+    const ctxBits = Object.entries(ctxs).slice(0, 4).map(([name, n]) =>
+      name + " " + _asstFmtTokens(Number(n) || 0));
+    if (ctxBits.length) bits.push("ctx: " + ctxBits.join(", "));
     el.textContent = bits.join(" · ");
   } catch (e) {
     el.textContent = "";
@@ -19756,13 +19761,17 @@ async function asstSend() {
       }
       host._count.textContent =
         `${toolTrace.length} tool call${toolTrace.length === 1 ? "" : "s"}`;
+      host._details.classList.toggle(
+        "active", toolTrace.some((t) => t.output == null));
       for (let i = 0; i < toolTrace.length; i++) {
         const t = toolTrace[i];
         let rec = host._rows[i];
         if (!rec) {
           const row = document.createElement("div");
-          row.className = "asst-tool-trace-row asst-row-in";
+          row.className = "asst-tool-trace-row asst-row-in" +
+            (t.name === "run_terminal" ? " tool-terminal" : "");
           const head = document.createElement("div");
+          head.className = "asst-tool-head";
           const b = document.createElement("b");
           b.textContent = t.name || "tool";
           head.appendChild(b);
@@ -19772,26 +19781,39 @@ async function asstSend() {
             code.textContent = JSON.stringify(t.args);
             head.appendChild(code);
           }
+          const state = document.createElement("span");
+          state.className = "asst-tool-state";
+          head.appendChild(state);
           const out = document.createElement("div");
           out.className = "asst-tool-out";
           row.append(head, out);
           host._rowHost.appendChild(row);
-          rec = { el: row, out, sig: null };
+          rec = { el: row, out, state, sig: null };
           host._rows.push(rec);
           setTimeout(() => row.classList.remove("asst-row-in"), 320);
         }
         const sig = t.output == null ? "running" : String(t.output);
         if (rec.sig !== sig) {
           rec.sig = sig;
+          const running = t.output == null;
+          const text = running ? "" : String(t.output);
+          const failed = !running && /^\[error\]|^\[exit [1-9]/i.test(text.trim());
+          rec.el.classList.toggle("running", running);
+          rec.el.classList.toggle("done", !running);
+          rec.el.classList.toggle("failed", failed);
+          rec.state.innerHTML = running
+            ? '<i class="fa-solid fa-circle-notch fa-spin"></i>'
+            : (failed ? '<i class="fa-solid fa-circle-xmark"></i>'
+                      : '<i class="fa-solid fa-circle-check"></i>');
           rec.out.innerHTML = "";
-          if (t.output == null) {
+          if (running) {
             const hint = document.createElement("div");
-            hint.className = "hint";
+            hint.className = "hint asst-tool-running";
             hint.textContent = "running…";
             rec.out.appendChild(hint);
           } else {
             const pre = document.createElement("pre");
-            pre.textContent = String(t.output).slice(0, 4000);
+            pre.textContent = text.slice(0, 4000);
             rec.out.appendChild(pre);
           }
         }

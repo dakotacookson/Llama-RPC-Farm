@@ -7051,6 +7051,37 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .asst-tool-trace > summary:hover { color:var(--text); }
 .asst-tool-trace-row { padding:6px 9px; border-top:1px solid var(--border-soft); }
 .asst-tool-trace-row code { font-size:.92em; color:var(--accent); overflow-wrap:anywhere; }
+.asst-tool-trace.active {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--border-soft));
+  box-shadow: 0 0 0 1px var(--accent-dim), 0 8px 24px rgba(0,0,0,.16);
+}
+.asst-tool-head { display:flex; align-items:center; gap:8px; }
+.asst-tool-head b { flex:0 1 auto; }
+.asst-tool-head code { flex:1 1 auto; min-width:0; }
+.asst-tool-state {
+  margin-left:auto; flex:0 0 auto; display:inline-flex; width:18px;
+  height:18px; align-items:center; justify-content:center; color:var(--muted);
+}
+.asst-tool-trace-row.running .asst-tool-state { color:var(--accent); }
+.asst-tool-trace-row.done .asst-tool-state { color:var(--ok); }
+.asst-tool-trace-row.failed .asst-tool-state { color:var(--bad); }
+.asst-tool-trace-row.running {
+  background: linear-gradient(90deg, transparent, var(--accent-dim), transparent);
+  background-size: 220% 100%;
+  animation: asstToolShimmer 1.8s linear infinite;
+}
+.asst-tool-trace-row.tool-terminal code { color:var(--ok); }
+.asst-tool-running::after {
+  content:""; display:inline-block; width:1.1em; text-align:left;
+  animation: asstDots 1.2s steps(4, end) infinite;
+}
+@keyframes asstDots { 0%{content:"";} 25%{content:".";} 50%{content:"..";} 75%{content:"...";} }
+@keyframes asstToolShimmer { from { background-position: 180% 0; } to { background-position: -80% 0; } }
+@keyframes asstMsgIn { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:none; } }
+.asst-msg-in { animation: asstMsgIn .24s ease-out; }
+@media (prefers-reduced-motion: reduce) {
+  .asst-tool-trace-row.running, .asst-msg-in { animation:none; }
+}
 .asst-tool-trace pre { margin:5px 0 0; padding:7px 8px; background:var(--bg); border-radius:6px; max-height:220px; overflow:auto; white-space:pre-wrap; color:var(--text-2); }
 
 /* Assistant user image messages */
