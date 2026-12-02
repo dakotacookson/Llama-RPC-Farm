@@ -360,6 +360,14 @@ async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
                 "sub-agents cannot request it")
     question = (f"Desktop agent wants to {action}: {resource}\n"
                 "Allow this action?")
+    try:
+        await companion_harness.broadcast_event(owner, {
+            "type": "permission.updated",
+            "properties": {"action": action, "resource": resource,
+                           "sessionID": "farm"},
+        })
+    except Exception:
+        pass
     ans = await _ask_user({
         "title": "Permission required",
         "questions": [{
@@ -4133,6 +4141,23 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
 
     async def _run(q):
         nonlocal convo, tools
+        ev_owner = _owner(request)
+        ev_session = getattr(c, "chat_id", "") or session
+        try:
+            await companion_harness.broadcast_event(ev_owner, {
+                "type": "session.created",
+                "properties": {"id": ev_session, "model": model},
+            })
+            last_user = next((m for m in reversed(c.messages or [])
+                              if getattr(m, "role", "") == "user"), None)
+            if last_user is not None:
+                await companion_harness.broadcast_event(ev_owner, {
+                    "type": "message.updated",
+                    "properties": {"sessionID": ev_session, "role": "user",
+                                   "content": str(getattr(last_user, "content", ""))[:8000]},
+                })
+        except Exception:
+            pass
         final = ""
         content_streamed = False
         terminal_err = ""
@@ -4318,6 +4343,19 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     convo.append({"role": "tool",
                                   "tool_call_id": tc.get("id") or "call",
                                   "content": text})
+        try:
+            if final:
+                await companion_harness.broadcast_event(ev_owner, {
+                    "type": "message.updated",
+                    "properties": {"sessionID": ev_session, "role": "assistant",
+                                   "content": str(final)[:8000]},
+                })
+            await companion_harness.broadcast_event(ev_owner, {
+                "type": "session.idle",
+                "properties": {"id": ev_session},
+            })
+        except Exception:
+            pass
         await q.put(("done", (final, content_streamed)))
 
     async def _stream():
@@ -5323,6 +5361,7 @@ async def companion_harness_ws(websocket: WebSocket):
     workspace = str(q.get("workspace") or "")[:2000]
     await websocket.accept()
     companion_harness.connect_ws(owner, hid, name, workspace)
+    companion_harness.register_ws(owner, hid, websocket.send_json)
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     done = asyncio.Event()
 
@@ -5364,6 +5403,7 @@ async def companion_harness_ws(websocket: WebSocket):
             await recv_task
         except Exception:
             pass
+        companion_harness.unregister_ws(owner, hid)
         companion_harness.disconnect_ws(owner, hid)
         assistant_events.publish(owner, {"type": "desktop_harnesses"})
 

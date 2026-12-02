@@ -12,6 +12,7 @@ import uuid
 
 _STATE: dict = {}
 _RESULTS: dict = {}
+_WS_SENDERS: dict = {}
 
 CONNECTED_WINDOW = 8.0
 MAX_QUEUE = 100
@@ -150,6 +151,24 @@ async def poll(owner: str, timeout: float = 25.0, workspace=None,
     h["polling_until"] = 0.0
     h["last_poll"] = time.time()
     return job
+
+
+def register_ws(owner: str, harness_id: str, sender) -> None:
+    _WS_SENDERS[(owner, str(harness_id))] = sender
+
+
+def unregister_ws(owner: str, harness_id: str) -> None:
+    _WS_SENDERS.pop((owner, str(harness_id)), None)
+
+
+async def broadcast_event(owner: str, event: dict) -> None:
+    for (own, _hid), sender in list(_WS_SENDERS.items()):
+        if own != owner:
+            continue
+        try:
+            await sender({"type": "event", "event": event})
+        except Exception:
+            pass
 
 
 def connect_ws(owner: str, harness_id: str, name: str = "",
