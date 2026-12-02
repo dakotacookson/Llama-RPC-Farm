@@ -19635,6 +19635,33 @@ async function loadAssistant() {
   }
 }
 
+window.farmCompanionResume = async function () {
+  try { if (typeof _asstRefreshChatList === "function") _asstRefreshChatList(); } catch (_) {}
+  try { if (typeof _asstRefreshHarnessState === "function") _asstRefreshHarnessState(); } catch (_) {}
+  try {
+    if (!_asst.busy && _asst.chatId && !($("#asst-input")?.value || "").trim()) {
+      const c = await api("GET", "/api/assistant/chats/" +
+        encodeURIComponent(_asst.chatId));
+      const next = JSON.stringify(c.messages || []);
+      if (next !== JSON.stringify(_asst.history || [])) {
+        _asst.history = c.messages || [];
+        _asst.pinnedDocs = c.pinned_docs || [];
+        _asstRenderHistory();
+        _asstRenderAttachments();
+      }
+    }
+  } catch (_) {}
+  try { if (typeof _asstLoadTodos === "function") _asstLoadTodos(); } catch (_) {}
+  try {
+    if (!$("#asst-side-artifacts")?.hidden &&
+        typeof _asstLoadArtifacts === "function") _asstLoadArtifacts();
+  } catch (_) {}
+  try {
+    if (!$("#asst-side-agents")?.hidden &&
+        typeof _asstLoadAgents === "function") _asstLoadAgents();
+  } catch (_) {}
+};
+
 async function _asstEnsureCollection() {
   if (_asst.ensured) return;
   const c = _asst.cfg || {};
