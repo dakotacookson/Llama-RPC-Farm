@@ -2306,19 +2306,25 @@ technical | bugs, errors, login problems</textarea></label>
           <div class="asst-side-pane" id="asst-side-tools" role="tabpanel" hidden>
             <p class="hint" style="margin:0 0 6px">Only checked tools are offered to the model in this conversation.</p>
             <div id="asst-context-summary" class="hint" aria-live="polite" style="margin:0 0 10px; padding:6px 8px; border-radius:7px; background:var(--inset)"></div>
-            <details class="asst-tool-group" open>
+            <details class="asst-tool-group">
               <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Skills <span class="badge" id="asst-skills-count">0</span></b>
                 <span class="asst-side-actions"><button type="button" class="asst-tool-act" data-asst-tools-all="skills">All</button><button type="button" class="asst-tool-act" data-asst-tools-none="skills">None</button></span>
               </summary>
               <div id="asst-skills-pick" class="asst-tool-list"><span class="hint">…</span></div>
             </details>
-            <details class="asst-tool-group" open>
+            <details class="asst-tool-group">
               <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>MCP servers <span class="badge" id="asst-mcp-count">0</span></b>
                 <span class="asst-side-actions"><button type="button" class="asst-tool-act" data-asst-tools-all="mcp">All</button><button type="button" class="asst-tool-act" data-asst-tools-none="mcp">None</button></span>
               </summary>
               <div id="asst-mcp-pick" class="asst-tool-list"><span class="hint">…</span></div>
             </details>
-            <details class="asst-tool-group" open>
+            <details class="asst-tool-group">
+              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Plugins <span class="badge" id="asst-plugins-count">0</span></b>
+                <span class="asst-side-actions"><button type="button" class="asst-tool-act" data-asst-tools-all="plugins">All</button><button type="button" class="asst-tool-act" data-asst-tools-none="plugins">None</button></span>
+              </summary>
+              <div id="asst-plugins-pick" class="asst-tool-list"><span class="hint">No plugin tools loaded.</span></div>
+            </details>
+            <details class="asst-tool-group">
               <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Backend</b></summary>
               <div class="asst-tool-list">
                 <label class="asst-tool" title="Runs commands in this user's sandbox container.">
@@ -2345,7 +2351,7 @@ technical | bugs, errors, login problems</textarea></label>
             <div id="asst-artifacts-list" class="asst-artifact-list"><span class="hint">Loading…</span></div>
           </div>
           <div class="asst-side-pane" id="asst-side-desktop" role="tabpanel" hidden>
-            <details id="asst-desktop-agent" class="asst-tool-group" open>
+            <details id="asst-desktop-agent" class="asst-tool-group">
               <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Desktop agent</b></summary>
               <div class="asst-tool-list">
                 <div id="asst-harness-cards" class="asst-harness-cards"></div>
@@ -2356,11 +2362,6 @@ technical | bugs, errors, login problems</textarea></label>
                   <button type="button" class="small" id="asst-fs-root"><i class="fa-solid fa-folder-tree"></i> Browse</button>
                 </div>
                 <div id="asst-desktop-panel" class="hint" style="margin-top:8px"></div>
-                <details class="asst-tool-group">
-                  <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Plugins</b></summary>
-                  <div id="asst-plugin-dir" class="hint"></div>
-                  <div id="asst-plugin-list" class="hint">No plugins loaded.</div>
-                </details>
               </div>
             </details>
           </div>
