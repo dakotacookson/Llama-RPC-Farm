@@ -2233,10 +2233,15 @@ technical | bugs, errors, login problems</textarea></label>
               </summary>
               <div id="asst-mcp-pick" class="asst-tool-list"><span class="hint">…</span></div>
             </details>
-            <label class="asst-tool" style="margin:2px 0 6px" title="Runs commands in this user's sandbox container.">
-              <input type="checkbox" id="asst-terminal-toggle">
-              <span class="asst-tool-body"><span class="asst-tool-name">Terminal sandbox <i class="fa-solid fa-terminal" style="font-size:10px;color:var(--muted)"></i></span><span class="asst-tool-desc">Let the model run shell commands in your per-user sandbox.</span></span>
-            </label>
+            <details class="asst-tool-group" open>
+              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Backend</b></summary>
+              <div class="asst-tool-list">
+                <label class="asst-tool" title="Runs commands in this user's sandbox container.">
+                  <input type="checkbox" id="asst-terminal-toggle">
+                  <span class="asst-tool-body"><span class="asst-tool-name">Terminal sandbox <i class="fa-solid fa-terminal" style="font-size:10px;color:var(--muted)"></i></span><span class="asst-tool-desc">Let the model run shell commands in your per-user sandbox.</span></span>
+                </label>
+              </div>
+            </details>
           </div>
           <div class="asst-side-pane" id="asst-side-artifacts" role="tabpanel" hidden>
             <div class="asst-side-toolbar">
