@@ -1670,6 +1670,14 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "wants a bundle), tell them the relative path (it appears in the "
             "Artifacts tab), and still show the relevant result or a short "
             "summary inline.")
+    if ctx.get("desktop_agent_connected"):
+        ws = ctx.get("desktop_agent_workspace") or "(workspace not set)"
+        parts.append(
+            "Desktop agent mode. Your local workspace is: " + ws + ". "
+            "Prefer read/list_dir/glob/grep before changing code. Use "
+            "edit/write/patch for file changes and report the paths and a "
+            "short diff. Never invent file contents; read first. run_terminal "
+            "is still available when a command is genuinely needed.")
     if ctx.get("vision"):
         parts.append("An image can be attached to a message; inspect it when "
                      "the user asks about it.")
@@ -2477,6 +2485,54 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
     if c.terminal_enabled and (companion or ctx.get("terminal_installed")):
         tools.append(_TERMINAL_TOOL)
         dispatch["run_terminal"] = {"kind": "terminal"}
+    if ctx.get("desktop_agent_connected"):
+        ws = ctx.get("desktop_agent_workspace") or "(not set)"
+        fs_tools = [
+            ("read", "Read a UTF-8 or binary file from the desktop workspace.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string", "description": "Workspace-relative path"}},
+              "required": ["path"]}),
+            ("list_dir", "List files and directories in the desktop workspace.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string", "description": "Workspace-relative directory (empty = root)"},
+                 "limit": {"type": "integer", "minimum": 1, "maximum": 2000}},
+              "required": []}),
+            ("glob", "Find files by glob pattern in the desktop workspace.",
+             {"type": "object", "properties": {
+                 "pattern": {"type": "string"},
+                 "limit": {"type": "integer", "minimum": 1, "maximum": 5000}},
+              "required": ["pattern"]}),
+            ("grep", "Search text files in the desktop workspace.",
+             {"type": "object", "properties": {
+                 "pattern": {"type": "string"},
+                 "glob": {"type": "string"},
+                 "ignore_case": {"type": "boolean"},
+                 "limit": {"type": "integer", "minimum": 1, "maximum": 1000}},
+              "required": ["pattern"]}),
+            ("write", "Write a file in the desktop workspace (creates parents).",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"},
+                 "content": {"type": "string"},
+                 "mkdir": {"type": "boolean"}},
+              "required": ["path", "content"]}),
+            ("edit", "Replace text in a desktop workspace file.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"},
+                 "old_text": {"type": "string"},
+                 "new_text": {"type": "string"},
+                 "replace_all": {"type": "boolean"}},
+              "required": ["path", "old_text", "new_text"]}),
+            ("patch", "Apply a unified diff to desktop workspace files.",
+             {"type": "object", "properties": {
+                 "patch": {"type": "string", "description": "Unified diff text"}},
+              "required": ["patch"]}),
+        ]
+        for name, desc, schema in fs_tools:
+            tools.append({"type": "function", "function": {
+                "name": name,
+                "description": f"{desc} Workspace: {ws}",
+                "parameters": schema}})
+            dispatch[name] = {"kind": "fs", "op": name}
     if c.collection and c.embedding_model:
         tools.append(_MEMORY_TOOL)
         dispatch["search_memory"] = {
@@ -2553,6 +2609,24 @@ async def _execute_tool_text(name, args, spec, user, session,
     Shared by the main chat tool loop and sub-agents so both use identical
     terminal/memory/MCP behavior."""
     kind = spec.get("kind")
+    if kind == "fs":
+        if not owner:
+            return "[error] desktop workspace is not available"
+        if not companion_harness.workspace(owner):
+            return ("[error] desktop workspace is not set. "
+                    "Choose a workspace in the desktop companion setup.")
+        res = await companion_harness.enqueue_job(
+            owner, {"kind": "fs", "op": spec.get("op"), "args": args}, 90)
+        if not res.get("ok"):
+            return "[error] " + str(res.get("error") or "desktop file job failed")
+        data = res.get("data")
+        if isinstance(data, dict) and data.get("error"):
+            return "[error] " + str(data.get("error"))
+        try:
+            text = json.dumps(data, ensure_ascii=False)
+        except Exception:
+            text = str(data)
+        return text[:12000]
     if kind == "terminal":
         cmd = str(args.get("command") or "").strip()
         if not cmd:
@@ -3872,6 +3946,7 @@ class HarnessResultIn(pydantic.BaseModel):
     id: str
     exit_code: int = 0
     output: str = ""
+    data: dict | list | None = None
 
 
 @router.post("/api/assistant/companion/harness/poll")
@@ -3887,7 +3962,8 @@ async def assistant_harness_poll(request: Request, timeout: int = 25,
 
 @router.post("/api/assistant/companion/harness/result")
 async def assistant_harness_result(k: HarnessResultIn, request: Request):
-    ok = companion_harness.submit(_owner(request), k.id, k.exit_code, k.output)
+    ok = companion_harness.submit(_owner(request), k.id, k.exit_code,
+                                  k.output, k.data)
     if not ok:
         raise HTTPException(404, "job not found or expired")
     return {"ok": True}

@@ -214,6 +214,21 @@ spawns more agents. The main chat folds their reports into one answer.
 - The dynamic system prompt states the slot count, sub-agent ceiling, and
   per-slot context budget so the model can size the delegation.
 
+## Desktop agent workspace (companion only)
+
+When the desktop companion is connected with a workspace, the Assistant gets a
+gated code toolset: `read`, `list_dir`, `glob`, `grep`, `write`, `edit`, and
+`patch`. These tools run only on the companion machine, are confined to the
+selected workspace, and are omitted entirely for the web Assistant and Android.
+
+- `/api/assistant/config` exposes `desktop_agent`, `desktop_agent_connected`,
+  and `desktop_agent_workspace`.
+- Harness polls carry the workspace root; filesystem jobs run in the companion
+  and return structured data.
+- The dynamic prompt tells the model to inspect before editing and report paths
+  and diffs.
+- Terminal remains available when enabled; file tools are preferred for code.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,

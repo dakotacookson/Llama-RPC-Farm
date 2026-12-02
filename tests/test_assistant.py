@@ -520,3 +520,36 @@ def test_desktop_agent_state_requires_flag_and_connection(monkeypatch):
     st = assistant._desktop_agent_state(object())
     assert not st["desktop_agent"] and not st["desktop_agent_connected"]
     assert st["desktop_agent_workspace"] == ""
+
+
+def test_desktop_agent_tools_are_gated():
+    import types
+    c = types.SimpleNamespace(
+        collection="", embedding_model="", terminal_enabled=False,
+        mcp_servers=[])
+    base_ctx = {"terminal_installed": False, "mcp": []}
+    tools, _ = assistant._assistant_tool_specs(base_ctx, c)
+    names = {t["function"]["name"] for t in tools}
+    assert "read" not in names and "edit" not in names
+    ctx = dict(base_ctx, desktop_agent_connected=True,
+               desktop_agent_workspace="/work/example")
+    tools, dispatch = assistant._assistant_tool_specs(ctx, c)
+    names = {t["function"]["name"] for t in tools}
+    assert {"read", "list_dir", "glob", "grep", "write", "edit", "patch"} <= names
+    assert dispatch["read"]["kind"] == "fs"
+
+
+def test_desktop_fs_tool_dispatches_to_harness(monkeypatch):
+    import asyncio
+
+    async def fake_enqueue(owner, job, timeout):
+        assert owner == "o" and job["kind"] == "fs" and job["op"] == "read"
+        return {"ok": True, "data": {"content": "hello"}}
+
+    monkeypatch.setattr(assistant.companion_harness, "workspace",
+                        lambda owner: "/work/example")
+    monkeypatch.setattr(assistant.companion_harness, "enqueue_job", fake_enqueue)
+    out = asyncio.run(assistant._execute_tool_text(
+        "read", {"path": "a.txt"}, {"kind": "fs", "op": "read"},
+        "u", "s", owner="o"))
+    assert "hello" in out
