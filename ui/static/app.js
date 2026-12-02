@@ -19111,11 +19111,6 @@ function _asstChatBulkRender() {
     : '<i class="fa-solid fa-square-check"></i> Select';
   const count = $("#asst-chat-bulk-count");
   if (count) count.textContent = `${n} selected`;
-  const all = $("#asst-chat-bulk-all");
-  if (all) {
-    all.textContent = "Select all";
-    all.disabled = !_asstVisibleChatIds.size;
-  }
   const exp = $("#asst-chat-export");
   const del = $("#asst-chat-delete");
   if (exp) {
@@ -20300,7 +20295,6 @@ on("#asst-chat-select-toggle", "click", () => {
   _asstRenderChatList();
 });
 on("#asst-chat-select-all", "click", _asstSelectAllVisibleChats);
-on("#asst-chat-bulk-all", "click", _asstSelectAllVisibleChats);
 
 on("#asst-chat-refresh", "click", _asstRefreshChatList);
 on("#asst-artifacts-refresh", "click", _asstLoadArtifacts);
