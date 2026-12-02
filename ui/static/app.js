@@ -17012,6 +17012,7 @@ function _asstRenderConfig() {
            ? "Workspace: " + c.desktop_agent_workspace
            : "Harness connected — choose a workspace in the desktop companion.")
         : "Desktop harness disconnected; reopen the companion with the harness enabled.";
+      if (c.desktop_agent_connected) _asstLoadPermissions();
     }
   }
   const cloudSec = document.querySelector('[data-asst-sec="cloud"]');
@@ -17065,6 +17066,26 @@ async function _asstLoadCloudAdminStatus() {
     el.textContent = "";
   }
 }
+
+async function _asstLoadPermissions() {
+  const host = $("#asst-perm-rules");
+  if (!host) return;
+  try {
+    const r = await api("GET", "/api/assistant/permissions");
+    const rules = r.rules || [];
+    host.textContent = rules.length
+      ? rules.map(x => `${x.effect}: ${x.action} ${x.resource}`).join("\n")
+      : "No saved approvals.";
+  } catch (_) {}
+}
+
+on("#asst-perm-clear", "click", async () => {
+  try {
+    await api("DELETE", "/api/assistant/permissions");
+    await _asstLoadPermissions();
+    toast("Saved approvals cleared", "ok");
+  } catch (e) { toast("Could not clear approvals: " + e.message, "bad"); }
+});
 
 function _asstSelectedSkills() {
   const all = ((_asst.cfg || {}).skills || []).map(s => s.slug).filter(Boolean);
