@@ -358,6 +358,14 @@ tool calls directly to that endpoint. Trusted desktop plugins may also register
 providers; those appear only while the harness is connected. Provider/model
 transform hooks remain future work.
 
+## Companion pairing QR
+
+The User tab can create a single-use, 5-minute pairing code and render a QR
+for it. Scanning opens `/companion/pair`, which tries the
+`llamafarm-companion://` deep link and otherwise offers the companion
+download. The companion exchanges the code once for the farm URL and API key;
+the code is then invalidated.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,

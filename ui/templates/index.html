@@ -1192,6 +1192,16 @@ technical | bugs, errors, login problems</textarea></label>
           <button class="small danger" id="user-logout"><i class="fa-solid fa-right-from-bracket"></i> Log out</button>
         </div>
       </div>
+      <div class="card" id="user-companion-card" style="margin-top:12px">
+        <h3 style="margin:0 0 4px"><i class="fa-solid fa-mobile-screen"></i> Companion app</h3>
+        <p class="hint" style="margin:0 0 8px">Scan with a phone to open the Android/desktop companion, or use the link on this machine. The code expires in 5 minutes and works once.</p>
+        <button type="button" class="small" id="user-pair-qr"><i class="fa-solid fa-qrcode"></i> Show pairing QR</button>
+        <div id="user-pair-box" hidden style="margin-top:10px">
+          <img id="user-pair-img" alt="Companion pairing QR" style="width:220px;height:220px;background:#fff;padding:8px;border-radius:10px">
+          <div class="hint" id="user-pair-link" style="margin-top:6px"></div>
+          <a class="small" id="user-pair-open" href="#" target="_blank" rel="noreferrer">Open companion link</a>
+        </div>
+      </div>
       <!-- my api key: compact strip INSIDE the hero card -->
       <div id="acc-my-key-card" hidden style="margin-top:10px; display:flex; align-items:center; gap:10px; flex-wrap:wrap">
         <span class="hint"><i class="fa-solid fa-key"></i> API key:</span>

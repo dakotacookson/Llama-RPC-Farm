@@ -25,7 +25,7 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from logging.handlers import RotatingFileHandler
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 import access
 import assistant_agents
@@ -5127,6 +5127,88 @@ async def desktop_git_diff(request: Request, path: str = "",
                            staged: bool = False):
     return await _desktop_read_job(
         request, "vcs_diff", {"path": path, "staged": staged})
+
+
+_PAIR_CODES: dict = {}
+
+
+def _pair_cleanup():
+    now = time.time()
+    for code, ent in list(_PAIR_CODES.items()):
+        if float(ent.get("expires") or 0) < now:
+            _PAIR_CODES.pop(code, None)
+
+
+@router.post("/api/companion/pair")
+async def companion_pair_create(request: Request):
+    _pair_cleanup()
+    key = (access.request_token_from_scope(request.scope)
+           or access.request_key(request) or "").strip()
+    if not key:
+        raise HTTPException(400, "An API-key identity is required for pairing")
+    code = secrets.token_urlsafe(24)
+    base = str(request.base_url).rstrip("/")
+    _PAIR_CODES[code] = {"key": key, "expires": time.time() + 300,
+                         "base": base}
+    return {"code": code, "expires_in": 300, "url": base,
+            "pair_url": base + "/companion/pair?code=" + code}
+
+
+class PairExchangeIn(pydantic.BaseModel):
+    code: str = ""
+
+
+@router.post("/api/companion/pair/exchange")
+async def companion_pair_exchange(k: PairExchangeIn):
+    _pair_cleanup()
+    ent = _PAIR_CODES.pop(str(k.code or ""), None)
+    if not ent:
+        raise HTTPException(404, "pairing code expired or already used")
+    return {"url": ent["base"], "key": ent["key"]}
+
+
+@router.get("/api/companion/pair/{code}/qr.svg")
+async def companion_pair_qr(code: str):
+    _pair_cleanup()
+    if code not in _PAIR_CODES:
+        raise HTTPException(404, "pairing code expired")
+    import qrcode
+    import qrcode.image.svg
+    base = _PAIR_CODES[code]["base"]
+    url = base + "/companion/pair?code=" + code
+    img = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage)
+    buf = io.BytesIO()
+    img.save(buf)
+    return Response(content=buf.getvalue(), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-store"})
+
+
+@router.get("/companion/pair")
+async def companion_pair_page(code: str = ""):
+    import html
+    safe = html.escape(str(code or ""))
+    deep = "llamafarm-companion://connect?pair=" + safe
+    # The deep link is completed with the farm base by JS after load.
+    return HTMLResponse("""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect companion</title>
+<style>body{font:16px system-ui;background:#11151c;color:#e2e8f3;padding:24px;text-align:center}
+a,button{display:block;margin:10px auto;padding:12px 16px;border-radius:10px;
+background:#23324a;color:#e2e8f3;text-decoration:none;border:0;font:inherit;max-width:320px}
+small{color:#7b87a3}</style></head><body>
+<h2>Opening the companion…</h2>
+<p>If nothing happens, install the app or open it manually.</p>
+<a id="open" href="#">Open companion</a>
+<a href="https://github.com/dakotacookson/llama-farm-chat-companion/releases/latest">Download Android / desktop</a>
+<p><small>Pairing code expires in 5 minutes and works once.</small></p>
+<script>
+var code = %s;
+var base = location.origin;
+var link = "llamafarm-companion://connect?url=" + encodeURIComponent(base)
+  + "&pair=" + encodeURIComponent(code);
+document.getElementById("open").href = link;
+setTimeout(function(){ location.href = link; }, 250);
+</script></body></html>""" % json.dumps(str(code or "")))
 
 
 @router.post("/api/assistant/companion/harness/poll")

@@ -250,7 +250,7 @@ every prompt.
 - [x] Android share sheet and download notifications.
 - ~~Background task status~~ — cancelled: notifications cover completion.
 - [x] Deep-link pairing and connection diagnostics.
-- ~~QR image generation~~ — cancelled: deep links cover pairing.
+- [x] QR image generation and deep-link pairing.
 - [x] Basic accessibility labels; themes/reduced motion already supported by the farm UI.
 - ~~Full Playwright smoke suite~~ — cancelled: CI + tools/smoke.sh cover the build.
 
