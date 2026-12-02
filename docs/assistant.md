@@ -344,6 +344,12 @@ MCP prompts are exposed as slash commands using `<namespace>:<prompt>` with
 positional arguments filling the prompt’s declared argument names. They appear
 in the composer command menu while the server is connected.
 
+## Offline message queue
+
+When the browser is offline, Assistant text messages are queued locally and a
+banner offers Send/Clear. Queued messages are not sent automatically; the user
+flushes them when back online. Attachments are not queued yet.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,

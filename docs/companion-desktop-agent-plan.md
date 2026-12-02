@@ -246,7 +246,7 @@ every prompt.
 - [ ] Open-in-editor actions.
 - [x] Open workspace folder action.
 - [x] Long-running task notifications.
-- [ ] Offline queue.
+- [x] Offline queue (text messages).
 - [x] Android share sheet and download notifications.
 - [ ] Background task status.
 - [ ] Pairing QR/deep links; connection diagnostics.

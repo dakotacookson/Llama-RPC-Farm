@@ -7384,3 +7384,13 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 }
 .asst-command-menu button:hover { background:var(--hover); }
 .asst-command-menu small { color:var(--muted); display:block; font-size:.9em; }
+
+.asst-outbox {
+  margin:0 14px 6px; padding:7px 9px; border:1px solid var(--warn);
+  border-radius:8px; background:var(--warn-dim, rgba(255,190,80,.12));
+  color:var(--warn); font-size:.78em; display:flex; gap:8px;
+  align-items:center; justify-content:space-between;
+}
+.asst-outbox button { background:none; border:1px solid currentColor;
+  color:inherit; border-radius:6px; padding:3px 7px; cursor:pointer;
+  font:inherit; }
