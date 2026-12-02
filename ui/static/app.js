@@ -19085,6 +19085,50 @@ function _asstChatAgo(ts) {
 }
 
 let _asstKnownChatIds = null;
+let _asstChatSel = new Set();
+
+function _asstChatBulkRender() {
+  const bar = $("#asst-chat-bulk");
+  if (!bar) return;
+  const n = _asstChatSel.size;
+  bar.hidden = n === 0;
+  const count = $("#asst-chat-bulk-count");
+  if (count) count.textContent = `${n} selected`;
+  const all = $("#asst-chat-bulk-all");
+  if (all) {
+    const total = (_asst.chatList || []).length;
+    all.textContent = n && n === total ? "None" : "Select all";
+  }
+}
+
+async function _asstDeleteSelectedChats() {
+  const ids = [..._asstChatSel];
+  if (!ids.length) return;
+  if (!confirm(`Delete ${ids.length} chat${ids.length === 1 ? "" : "s"}?`)) return;
+  let last = null;
+  for (const id of ids) {
+    try {
+      last = await api("DELETE", `/api/assistant/chats/${encodeURIComponent(id)}`);
+    } catch (_) {}
+  }
+  _asstChatSel.clear();
+  if (last) {
+    _asst.chatList = (last.chats && last.chats.chats) || [];
+    const active = last.chats && last.chats.active;
+    if (active) await _asstSelectChat(active);
+    else {
+      _asst.chatId = null;
+      _asst.history = [];
+      _asst.pinnedDocs = [];
+      _asstTodos = [];
+      _asstRenderTodos();
+      _asstRenderHistory();
+      _asstRenderAttachments();
+    }
+  }
+  _asstRenderChatList();
+  toast(`${ids.length} chat${ids.length === 1 ? "" : "s"} deleted`, "ok");
+}
 
 function _asstAnimateChatOut(id) {
   return new Promise((resolve) => {
@@ -19117,11 +19161,14 @@ function _asstRenderChatList() {
   }
   const prev = _asstKnownChatIds;
   const next = new Set(rows.map(c => c.id));
+  _asstChatSel = new Set([..._asstChatSel].filter(id => next.has(id)));
   host.innerHTML = rows.map(c => {
     const enter = (prev && !prev.has(c.id)) ? " asst-chat-item-enter" : "";
     const active = c.id === _asst.chatId ? " active" : "";
+    const sel = _asstChatSel.has(c.id) ? " selected" : "";
     return `
-    <div class="asst-chat-item${active}${enter}" data-chat-id="${escHtml(c.id)}">
+    <div class="asst-chat-item${active}${enter}${sel}" data-chat-id="${escHtml(c.id)}">
+      <input type="checkbox" class="asst-chat-check" data-chat-select="${escHtml(c.id)}" ${_asstChatSel.has(c.id) ? "checked" : ""} aria-label="Select chat">
       <div class="asst-chat-item-main">
         <div class="asst-chat-item-title">${escHtml(c.title || "New chat")}</div>
         <div class="asst-chat-item-meta">${c.message_count || 0} msg · ${_asstChatAgo(c.updated)}</div>
@@ -19132,10 +19179,22 @@ function _asstRenderChatList() {
   _asstKnownChatIds = next;
   host.querySelectorAll("[data-chat-id]").forEach(el => {
     el.addEventListener("click", (e) => {
-      if (e.target.closest("[data-chat-del]")) return;
+      if (e.target.closest("[data-chat-del]") ||
+          e.target.closest("[data-chat-select]")) return;
       _asstSelectChat(el.dataset.chatId);
     });
   });
+  host.querySelectorAll("[data-chat-select]").forEach(cb => {
+    cb.addEventListener("click", (e) => e.stopPropagation());
+    cb.addEventListener("change", () => {
+      const id = cb.dataset.chatSelect;
+      if (cb.checked) _asstChatSel.add(id);
+      else _asstChatSel.delete(id);
+      cb.closest(".asst-chat-item")?.classList.toggle("selected", cb.checked);
+      _asstChatBulkRender();
+    });
+  });
+  _asstChatBulkRender();
   host.querySelectorAll("[data-chat-del]").forEach(b => {
     b.addEventListener("click", (e) => {
       e.preventDefault();
@@ -20184,6 +20243,17 @@ on("#asst-side-collapse", "click", () => _asstSetSideCollapsed(!$("#asst-wrap")?
 on("#asst-side-toggle", "click", () => _asstSetSideCollapsed(!$("#asst-wrap")?.classList.contains("side-collapsed")));
 _asstInitSide();
 on("#asst-chat-new", "click", _asstNewChat);
+on("#asst-chat-bulk-all", "click", () => {
+  const total = (_asst.chatList || []).length;
+  if (_asstChatSel.size && _asstChatSel.size === total) _asstChatSel.clear();
+  else _asstChatSel = new Set((_asst.chatList || []).map(c => c.id));
+  _asstRenderChatList();
+});
+on("#asst-chat-bulk-none", "click", () => {
+  _asstChatSel.clear();
+  _asstRenderChatList();
+});
+on("#asst-chat-bulk-delete", "click", _asstDeleteSelectedChats);
 on("#asst-chat-refresh", "click", _asstRefreshChatList);
 on("#asst-artifacts-refresh", "click", _asstLoadArtifacts);
 on("#asst-artifacts-all", "click", () => {
