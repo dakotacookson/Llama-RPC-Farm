@@ -60,7 +60,10 @@ def selected(owner: str) -> str:
 
 def select(owner: str, harness_id: str) -> bool:
     st = _owner_state(owner)
-    hid = str(harness_id or "")
+    hid = str(harness_id or "").strip()
+    if hid in ("", "none"):
+        st["selected"] = "none"
+        return True
     if hid not in st["harnesses"]:
         return False
     st["selected"] = hid
@@ -73,13 +76,22 @@ def _active_harness(owner: str, harness_id: str | None = None):
         h = st["harnesses"].get(str(harness_id))
         return h if _connected_at(h) else None
     sel = st.get("selected") or ""
-    h = st["harnesses"].get(sel) if sel else None
-    if _connected_at(h):
-        return h
+    if sel == "none":
+        return None
+    if sel:
+        h = st["harnesses"].get(sel)
+        if _connected_at(h):
+            return h
+        # A selected desktop went offline; do not silently route to another.
+        return None
     for h in st["harnesses"].values():
         if _connected_at(h):
             return h
     return None
+
+
+def active(owner: str, harness_id: str | None = None):
+    return _active_harness(owner, harness_id)
 
 
 def connected(owner: str, harness_id: str | None = None) -> bool:

@@ -767,12 +767,13 @@ async def _desktop_project_context(owner: str) -> list:
 def _desktop_agent_state(request: Request) -> dict:
     """Desktop-agent capabilities: same companion flag as the terminal harness."""
     owner = _owner(request)
-    connected = companion_harness.connected(owner)
+    active = companion_harness.active(owner)
+    connected = active is not None
     return {
         "desktop_agent": connected,
         "desktop_agent_connected": connected,
-        "desktop_agent_workspace": (companion_harness.workspace(owner)
-                                    if connected else ""),
+        "desktop_agent_workspace": (str(active.get("workspace") or "")
+                                    if active else ""),
     }
 
 def _store_key(request: Request) -> str:

@@ -511,15 +511,13 @@ def test_companion_harness_workspace_roundtrip():
 
 def test_desktop_agent_state_requires_connection(monkeypatch):
     monkeypatch.setattr(assistant, "_owner", lambda request: "o")
-    monkeypatch.setattr(assistant.companion_harness, "connected",
-                        lambda owner: True)
-    monkeypatch.setattr(assistant.companion_harness, "workspace",
-                        lambda owner: "/work/example")
+    monkeypatch.setattr(assistant.companion_harness, "active",
+                        lambda owner: {"workspace": "/work/example"})
     st = assistant._desktop_agent_state(object())
     assert st["desktop_agent"] and st["desktop_agent_connected"]
     assert st["desktop_agent_workspace"] == "/work/example"
-    monkeypatch.setattr(assistant.companion_harness, "connected",
-                        lambda owner: False)
+    monkeypatch.setattr(assistant.companion_harness, "active",
+                        lambda owner: None)
     st = assistant._desktop_agent_state(object())
     assert not st["desktop_agent"] and not st["desktop_agent_connected"]
     assert st["desktop_agent_workspace"] == ""
@@ -766,3 +764,17 @@ def test_multiple_harnesses_selection():
     assert selected("multi-test") == "rig-b"
     assert workspace("multi-test") == "/work/b"
     assert len(harnesses("multi-test")) == 2
+
+
+def test_select_none_disables_harness_routing():
+    import time
+    from companion_harness import (_harness, select, selected, active,
+                                   connected, set_workspace)
+    h = _harness("none-test", "rig")
+    h["last_poll"] = time.time()
+    set_workspace("none-test", "/work", "rig")
+    assert connected("none-test")
+    assert select("none-test", "none")
+    assert selected("none-test") == "none"
+    assert not connected("none-test")
+    assert active("none-test") is None
