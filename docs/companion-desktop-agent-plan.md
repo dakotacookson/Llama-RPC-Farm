@@ -237,12 +237,15 @@ every prompt.
 
 ## Phase 10 — Companion UI and polish
 
-- [ ] Native permission approvals and diff viewer (desktop).
-- [ ] File/project browser; open-in-editor actions.
+- [x] Diff viewer (desktop).
+- [x] Permission approvals via the shared modal.
+- [x] File/project browser.
+- [ ] Open-in-editor actions.
 - [x] Open workspace folder action.
 - [x] Long-running task notifications.
 - [ ] Offline queue.
-- [ ] Android share sheet, download notifications, background task status.
+- [x] Android share sheet and download notifications.
+- [ ] Background task status.
 - [ ] Pairing QR/deep links; connection diagnostics.
 - [ ] Accessibility, dark/light themes, reduced motion.
 - [ ] Playwright desktop+mobile and Android smoke tests.

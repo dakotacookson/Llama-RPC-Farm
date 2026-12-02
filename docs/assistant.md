@@ -295,6 +295,12 @@ expose `mcp_list_resources` / `mcp_read_resource` and
 servers. Elicitation, OAuth management, and provider transforms remain future
 work.
 
+## Desktop workspace browser and diffs
+
+The Desktop agent tools panel includes read-only git status, unified diff, and
+a workspace file browser/file viewer. These call gated desktop endpoints and
+never expose files outside the selected workspace.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,

@@ -4687,6 +4687,46 @@ class HarnessResultIn(pydantic.BaseModel):
     data: dict | list | None = None
 
 
+async def _desktop_read_job(request: Request, op: str, args: dict):
+    owner = _owner(request)
+    if not _is_companion(request) or not companion_harness.connected(owner):
+        raise HTTPException(400, "desktop harness is not connected")
+    if not companion_harness.workspace(owner):
+        raise HTTPException(400, "desktop workspace is not set")
+    res = await companion_harness.enqueue_job(
+        owner, {"kind": "fs", "op": op, "args": args}, 60)
+    if not res.get("ok"):
+        raise HTTPException(502, str(res.get("error") or "desktop job failed"))
+    data = res.get("data")
+    if isinstance(data, dict) and data.get("error"):
+        raise HTTPException(400, str(data["error"]))
+    return data
+
+
+@router.get("/api/assistant/desktop/fs")
+async def desktop_fs(request: Request, path: str = ""):
+    return await _desktop_read_job(request, "list_dir", {"path": path})
+
+
+@router.get("/api/assistant/desktop/file")
+async def desktop_file(request: Request, path: str):
+    if not path:
+        raise HTTPException(400, "path is required")
+    return await _desktop_read_job(request, "read", {"path": path})
+
+
+@router.get("/api/assistant/desktop/git/status")
+async def desktop_git_status(request: Request):
+    return await _desktop_read_job(request, "vcs_status", {})
+
+
+@router.get("/api/assistant/desktop/git/diff")
+async def desktop_git_diff(request: Request, path: str = "",
+                           staged: bool = False):
+    return await _desktop_read_job(
+        request, "vcs_diff", {"path": path, "staged": staged})
+
+
 @router.post("/api/assistant/companion/harness/poll")
 async def assistant_harness_poll(request: Request, timeout: int = 25,
                                  workspace: str | None = None):

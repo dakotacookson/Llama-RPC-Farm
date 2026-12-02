@@ -17073,6 +17073,63 @@ async function _asstLoadCloudAdminStatus() {
   }
 }
 
+function _asstDesktopPanel(html) {
+  const el = $("#asst-desktop-panel");
+  if (el) el.innerHTML = html;
+}
+
+async function _asstDesktopGitStatus() {
+  _asstDesktopPanel("Loading git status…");
+  try {
+    const d = await api("GET", "/api/assistant/desktop/git/status");
+    const files = d.files || [];
+    _asstDesktopPanel(
+      `<b>Branch:</b> ${escHtml(d.branch || "(detached)")}` +
+      (files.length ? "<br>" + files.map(f =>
+        `<code>${escHtml(f.status)}</code> ${escHtml(f.path)}`).join("<br>")
+        : "<br>No changes."));
+  } catch (e) { _asstDesktopPanel("Git status failed: " + escHtml(e.message)); }
+}
+
+async function _asstDesktopGitDiff() {
+  _asstDesktopPanel("Loading diff…");
+  try {
+    const d = await api("GET", "/api/assistant/desktop/git/diff");
+    _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(d.diff || "(no diff)")}</pre>`);
+  } catch (e) { _asstDesktopPanel("Git diff failed: " + escHtml(e.message)); }
+}
+
+async function _asstDesktopBrowse(path) {
+  _asstDesktopPanel("Loading…");
+  try {
+    const d = await api("GET", "/api/assistant/desktop/fs?path=" + encodeURIComponent(path || ""));
+    const entries = d.entries || [];
+    const parent = String(path || "").split("/").filter(Boolean).slice(0, -1).join("/");
+    const rows = entries.map(x => {
+      const name = escHtml(x.name);
+      return x.type === "dir"
+        ? `<button type="button" class="small" data-asst-browse="${escHtml(x.path)}"><i class="fa-solid fa-folder"></i> ${name}</button>`
+        : `<button type="button" class="small" data-asst-file="${escHtml(x.path)}"><i class="fa-solid fa-file"></i> ${name}</button>`;
+    }).join(" ");
+    _asstDesktopPanel(
+      `<div style="margin-bottom:6px">` +
+      `<button type="button" class="small" data-asst-browse="${escHtml(parent)}"><i class="fa-solid fa-arrow-up"></i> Up</button> ` +
+      `<code>${escHtml("/" + (path || ""))}</code></div>` +
+      `<div style="display:flex;flex-wrap:wrap;gap:4px">${rows || "Empty folder."}</div>`);
+  } catch (e) { _asstDesktopPanel("Browse failed: " + escHtml(e.message)); }
+}
+
+async function _asstDesktopRead(path) {
+  _asstDesktopPanel("Loading file…");
+  try {
+    const d = await api("GET", "/api/assistant/desktop/file?path=" + encodeURIComponent(path));
+    const text = d.encoding === "base64" ? "(binary file)" : (d.content || "");
+    _asstDesktopPanel(
+      `<div><code>${escHtml(path)}</code> · ${d.size} bytes${d.truncated ? " (truncated)" : ""}</div>` +
+      `<pre style="max-height:260px;overflow:auto;white-space:pre-wrap">${escHtml(text)}</pre>`);
+  } catch (e) { _asstDesktopPanel("Read failed: " + escHtml(e.message)); }
+}
+
 async function _asstLoadPermissions() {
   const host = $("#asst-perm-rules");
   if (!host) return;
@@ -17085,6 +17142,15 @@ async function _asstLoadPermissions() {
   } catch (_) {}
 }
 
+on("#asst-git-status", "click", _asstDesktopGitStatus);
+on("#asst-git-diff", "click", _asstDesktopGitDiff);
+on("#asst-fs-root", "click", () => _asstDesktopBrowse(""));
+on("#asst-desktop-panel", "click", (e) => {
+  const dir = e.target.closest("[data-asst-browse]");
+  if (dir) { _asstDesktopBrowse(dir.dataset.asstBrowse); return; }
+  const file = e.target.closest("[data-asst-file]");
+  if (file) _asstDesktopRead(file.dataset.asstFile);
+});
 on("#asst-perm-clear", "click", async () => {
   try {
     await api("DELETE", "/api/assistant/permissions");
