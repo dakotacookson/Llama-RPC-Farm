@@ -4288,6 +4288,12 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                             slot["name"] += str(fn["name"])
                         if fn.get("arguments"):
                             slot["arguments"] += str(fn["arguments"])
+                        await q.put(("event", {"tool_call_delta": {
+                            "index": idx,
+                            "id": slot.get("id") or "",
+                            "name": slot.get("name") or "",
+                            "arguments": slot.get("arguments") or "",
+                        }}))
 
                 async with client.stream(
                         "POST", base + "/v1/chat/completions",
@@ -4357,7 +4363,9 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     if not isinstance(args, dict):
                         args = {}
                     await q.put(("event", {"tool_call": {
-                        "name": name, "arguments": args}}))
+                        "name": name, "arguments": args,
+                        "id": tc.get("id") or "",
+                        "index": idx}}))
                     _alog("tool_call name=%s arg_keys=%s", name,
                           ",".join(sorted(args.keys()))[:200])
                     spec = dispatch.get(name) or {}

@@ -19792,10 +19792,12 @@ async function asstSend() {
           const b = document.createElement("b");
           b.textContent = t.name || "tool";
           head.appendChild(b);
-          if (t.args && Object.keys(t.args).length) {
+          const argText = t.rawArgs || (t.args && Object.keys(t.args).length
+            ? JSON.stringify(t.args) : "");
+          if (argText) {
             head.appendChild(document.createTextNode(" "));
             const code = document.createElement("code");
-            code.textContent = JSON.stringify(t.args);
+            code.textContent = argText;
             head.appendChild(code);
           }
           const state = document.createElement("span");
@@ -19805,7 +19807,8 @@ async function asstSend() {
           out.className = "asst-tool-out";
           row.append(head, out);
           host._rowHost.appendChild(row);
-          rec = { el: row, out, state, sig: null };
+          rec = { el: row, out, state, code: head.querySelector("code"),
+                  argSig: argText, sig: null };
           host._rows.push(rec);
           setTimeout(() => row.classList.remove("asst-row-in"), 320);
         }
@@ -19833,6 +19836,19 @@ async function asstSend() {
             pre.textContent = text.slice(0, 4000);
             rec.out.appendChild(pre);
           }
+        }
+        const nextArg = t.rawArgs || (t.args && Object.keys(t.args).length
+          ? JSON.stringify(t.args) : "");
+        if (rec.argSig !== nextArg) {
+          rec.argSig = nextArg;
+          if (!rec.code && nextArg) {
+            const code = document.createElement("code");
+            rec.el.querySelector(".asst-tool-head")?.appendChild(
+              document.createTextNode(" "));
+            rec.el.querySelector(".asst-tool-head")?.appendChild(code);
+            rec.code = code;
+          }
+          if (rec.code) rec.code.textContent = nextArg;
         }
       }
       for (let i = toolTrace.length; i < host._rows.length; i++) {
@@ -19923,10 +19939,34 @@ async function asstSend() {
         return;
       }
       if (Array.isArray(ev.memory)) { recalled = ev.memory; render(); return; }
+      if (ev.tool_call_delta) {
+        const d = ev.tool_call_delta;
+        let row = toolTrace.find(t => t.output == null &&
+          ((d.id && t.streamId === d.id) ||
+           (d.index != null && t.streamIndex === d.index)));
+        if (!row) {
+          row = { name: d.name || "tool", args: {}, rawArgs: "",
+                  output: null, streamId: d.id || "", streamIndex: d.index };
+          toolTrace.push(row);
+        }
+        if (d.name) row.name = d.name;
+        if (d.id) row.streamId = d.id;
+        row.rawArgs = d.arguments || "";
+        render(); return;
+      }
       if (ev.tool_call) {
-        toolTrace.push({ name: ev.tool_call.name || "tool",
-                         args: ev.tool_call.arguments || {},
-                         output: null });
+        const tc = ev.tool_call;
+        let row = toolTrace.find(t => t.output == null &&
+          ((tc.id && t.streamId === tc.id) ||
+           (tc.index != null && t.streamIndex === tc.index)));
+        if (!row) {
+          row = { name: tc.name || "tool", args: {}, rawArgs: "",
+                  output: null, streamId: tc.id || "", streamIndex: tc.index };
+          toolTrace.push(row);
+        }
+        row.name = tc.name || row.name;
+        row.args = tc.arguments || {};
+        row.rawArgs = "";
         render(); return;
       }
       if (ev.tool_result) {
