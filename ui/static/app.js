@@ -7761,10 +7761,54 @@ async function sendChat() {
   const t0 = performance.now();
   let ttft = null, nTok = 0, full = "", reasoning = "", timings = null;
   const holder = chatAdd("assistant", "");
-  holder.innerHTML = `<details class="chat-reasoning" hidden><summary>Thinking…</summary><div class="chat-reasoning-body"></div></details><div class="chat-answer"><p class="hint">⏳ Loading <code>${escHtml(model)}</code>… (first load can take a while)</p></div>`;
-  const rBox = holder.querySelector(".chat-reasoning");
-  const rBody = holder.querySelector(".chat-reasoning-body");
-  const aBox = holder.querySelector(".chat-answer");
+  // Persistent skeleton: rebuilding innerHTML on every token reset animations,
+  // selection and scroll. Only these two markdown blocks are patched (RAF).
+  holder.innerHTML = "";
+  const rBox = document.createElement("details");
+  rBox.className = "chat-reasoning";
+  rBox.hidden = true;
+  rBox.innerHTML = '<summary>Thinking…</summary><div class="chat-reasoning-body"></div>';
+  const rMd = document.createElement("div");
+  rMd.className = "md-block";
+  rBox.querySelector(".chat-reasoning-body").appendChild(rMd);
+  const aBox = document.createElement("div");
+  aBox.className = "chat-answer";
+  const hint = document.createElement("p");
+  hint.className = "hint";
+  hint.innerHTML = `⏳ Loading <code>${escHtml(model)}</code>… (first load can take a while)`;
+  const aMd = document.createElement("div");
+  aMd.className = "md-block";
+  aBox.append(hint, aMd);
+  holder.append(rBox, aBox);
+  let renderRaf = 0;
+  const doRender = () => {
+    renderRaf = 0;
+    if (reasoning) {
+      rBox.hidden = false;
+      rMd.innerHTML = renderMarkdown(reasoning);
+    }
+    if (full) {
+      aMd.classList.add("asst-streaming");
+      aMd.innerHTML = renderMarkdown(full);
+      if (hint.parentNode) hint.remove();
+    }
+    chatScroll();
+  };
+  const render = () => {
+    if (!renderRaf) renderRaf = requestAnimationFrame(doRender);
+  };
+  const finalize = () => {
+    if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
+    aMd.classList.remove("asst-streaming");
+    if (full) {
+      aMd.innerHTML = renderMarkdown(full);
+      if (hint.parentNode) hint.remove();
+    }
+    if (reasoning) {
+      rBox.hidden = false;
+      rMd.innerHTML = renderMarkdown(reasoning);
+    }
+  };
   chatAbort = new AbortController();
   try {
     const res = await fetch("/api/chat", {
@@ -7807,18 +7851,12 @@ async function sendChat() {
         if (!delta && !rDelta) continue;
         if (ttft === null) ttft = (performance.now() - t0) / 1000;
         nTok++;
-        if (rDelta) {
-          reasoning += rDelta;
-          rBox.hidden = false;
-          rBody.innerHTML = assistantMd(reasoning);
-        }
-        if (delta) {
-          full += delta;
-          aBox.innerHTML = mdBlockHtml(full);
-        }
-        chatScroll();
+        if (rDelta) reasoning += rDelta;
+        if (delta) full += delta;
+        if (delta || rDelta) render();
       }
     }
+    finalize();
     if (ttft === null) {
       aBox.innerHTML = `<p class="status-bad">No output from \`${escHtml(model)}\` — check the Launch tab / swap log for load errors.</p>`;
       chatAbort = null;
@@ -7857,10 +7895,10 @@ async function sendChat() {
     renderMermaidIn(holder);
     chatScroll();
   } catch (e) {
+    finalize();
     if (e.name === "AbortError") {
       if (full) {
         chatHistory.push({ role: "assistant", content: full + " …(stopped)" });
-        aBox.innerHTML = mdBlockHtml(full);
         renderMermaidIn(holder);
       } else if (reasoning) {
         aBox.innerHTML = `<p class="status-bad">Stopped before the final answer.</p>`;

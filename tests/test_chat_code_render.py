@@ -74,3 +74,14 @@ def test_plain_chat_tab_uses_full_markdown():
     fn = js.split("function chatAdd", 1)[1].split("\nfunction ", 1)[0]
     assert "mdBlockHtml(text)" in fn
     assert "chatMd(text)" not in fn
+
+
+def test_chat_tab_streams_without_rebuilding_innerhtml():
+    """The Chat tab patches a persistent .md-block via RAF; it must not rebuild
+    the whole answer element on every token (that caused flicker)."""
+    js = _src(os.path.join("ui", "static", "app.js"))
+    fn = js.split("async function sendChat", 1)[1].split('on("#chat-send"', 1)[0]
+    assert "requestAnimationFrame(doRender)" in fn
+    assert "aMd.innerHTML = renderMarkdown(full)" in fn
+    assert "rMd.innerHTML = renderMarkdown(reasoning)" in fn
+    assert "aBox.innerHTML = mdBlockHtml(full)" not in fn
