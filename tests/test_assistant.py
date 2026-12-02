@@ -425,3 +425,9 @@ def test_prompt_requires_folding_agent_reports(monkeypatch):
         {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
     assert "fold every sub-agent report" in out
     assert "Never end a turn empty" in out
+
+
+def test_looks_like_question():
+    assert assistant._looks_like_question("Which theme should I use?")
+    assert assistant._looks_like_question("What is Larys? Is it X? Is it Y?")
+    assert not assistant._looks_like_question("Here is your completed file.")

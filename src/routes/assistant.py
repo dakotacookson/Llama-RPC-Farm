@@ -1990,6 +1990,17 @@ def _normalize_ask_questions(args: dict) -> list:
     return items
 
 
+def _looks_like_question(text: str) -> bool:
+    """Heuristic: the model asked the user something in prose."""
+    t = str(text or "").strip()
+    if not t:
+        return False
+    tail = t[-700:]
+    if tail.rstrip().endswith("?"):
+        return True
+    return len(t) < 1500 and t.count("?") >= 2
+
+
 async def _ask_user(args: dict, user: str, q) -> str:
     questions = _normalize_ask_questions(args)
     if not questions:
@@ -2627,6 +2638,9 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         final = ""
         content_streamed = False
         terminal_err = ""
+        ask_used = False
+        has_ask = "ask_user" in dispatch
+        coerced_questions = 0
         if terminal_enabled and not companion:
             terminal_err = await run_in_threadpool(_ensure_terminal_sync)
         timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
@@ -2711,6 +2725,23 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                 await absorb(choices[0].get("delta") or {})
                 if not calls:
                     final = "".join(content_parts)
+                    # If the model answers a clarification request in prose
+                    # instead of calling ask_user, put it through the modal
+                    # and continue with the user's answer. Bounded.
+                    if (has_ask and not ask_used and coerced_questions < 2
+                            and _looks_like_question(final)):
+                        coerced_questions += 1
+                        answer = await _ask_user({
+                            "question": final.strip()[:2000],
+                            "header": "Clarification",
+                            "allow_custom": True,
+                        }, user, q)
+                        convo.append({"role": "assistant", "content": final})
+                        convo.append({
+                            "role": "user",
+                            "content": ("The user answered your clarifying "
+                                        "question: " + answer)})
+                        continue
                     break
                 ordered = []
                 for idx in sorted(calls):
@@ -2740,6 +2771,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                           ",".join(sorted(args.keys()))[:200])
                     spec = dispatch.get(name) or {}
                     if spec.get("kind") == "ask_user":
+                        ask_used = True
                         text = await _ask_user(args, user, q)
                     elif spec.get("kind") == "todos":
                         todos = _normalize_todos(args)
