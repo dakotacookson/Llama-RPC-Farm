@@ -19866,6 +19866,7 @@ function _asstCollectSettings() {
     skills: _asstSelectedSkills(),
     mcp_servers: _asstSelectedMcp(),
     terminal: !!$("#asst-terminal-toggle")?.checked,
+    bypass_permissions: !!$("#asst-bypass-perms")?.checked,
     context_compact_percent: Number($("#asst-compact-pct")?.value || 90) || 90,
   };
 }
@@ -19888,6 +19889,7 @@ function _asstApplySettings(s) {
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
   if (Array.isArray(s.mcp_servers)) _asst.mcpSel = new Set(s.mcp_servers);
   if (s.terminal != null && $("#asst-terminal-toggle")) $("#asst-terminal-toggle").checked = !!s.terminal;
+  if (s.bypass_permissions != null && $("#asst-bypass-perms")) $("#asst-bypass-perms").checked = !!s.bypass_permissions;
   if (s.context_compact_percent != null && $("#asst-compact-pct")) {
     $("#asst-compact-pct").value = String(s.context_compact_percent);
   }
@@ -20050,6 +20052,7 @@ async function _asstLoadSettings() {
   });
 });
 on("#asst-terminal-toggle", "change", () => { _asstUpdateContextSummary(); _asstScheduleSave(true); });
+on("#asst-bypass-perms", "change", () => _asstScheduleSave(true));
 on("#asst-compact-pct", "change", () => { _asstScheduleSave(true); _asstUpdateContextBudget(); });
 on("#asst-system", "input", () => _asstScheduleSave(false));
 on("#asst-system-expand", "click", _asstOpenSystemPrompt);

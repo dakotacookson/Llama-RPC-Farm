@@ -2401,6 +2401,10 @@ technical | bugs, errors, login problems</textarea></label>
                 <div class="asst-sec" data-asst-panel="desktop" hidden>
                   <h3>Desktop permissions &amp; custom agents</h3>
                   <p class="hint">Approvals and custom profiles/commands apply to desktop-agent sessions only.</p>
+                  <label class="asst-tool" style="margin:8px 0; border:1px solid var(--bad); border-radius:8px; padding:8px; background:var(--bad-dim, rgba(255,99,99,.08));">
+                    <input type="checkbox" id="asst-bypass-perms">
+                    <span class="asst-tool-body"><span class="asst-tool-name" style="color:var(--bad)">Full bypass — trust every tool action</span><span class="asst-tool-desc">Skip all desktop permission approvals, including edits, shell, plugins, skills, and MCP resources. Only enable on a machine and account you fully trust.</span></span>
+                  </label>
                   <div class="hint" style="margin-top:8px">Saved approvals</div>
                   <div id="asst-perm-rules" class="hint">No saved approvals.</div>
                   <button type="button" class="small danger" id="asst-perm-clear"><i class="fa-solid fa-eraser"></i> Clear approvals</button>
