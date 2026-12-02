@@ -856,3 +856,16 @@ def test_desktop_plugin_catalog_works_without_workspace(monkeypatch):
     assistant._PLUGIN_TOOLS_CACHE.pop("plug-owner", None)
     cat = asyncio.run(assistant._desktop_plugin_catalog("plug-owner"))
     assert cat["plugins"][0]["id"] == "p"
+
+
+def test_assistant_config_does_not_block_on_companion_catalog(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(assistant, "_owner", lambda request: "cfg-owner")
+    monkeypatch.setattr(assistant, "_context", lambda request: {"chat": []})
+    monkeypatch.setattr(assistant.companion_harness, "connected", lambda owner: True)
+    async def boom(owner):
+        raise AssertionError("config must not enqueue plugin catalog")
+    monkeypatch.setattr(assistant, "_desktop_plugin_catalog", boom)
+    assistant._PLUGIN_TOOLS_CACHE.pop("cfg-owner", None)
+    out = asyncio.run(assistant.assistant_config(object()))
+    assert out["chat"] == []
