@@ -692,3 +692,18 @@ def test_plugin_commands_and_agents_merge():
     agents = [{"id": "plugin-demo-helper", "name": "Helper", "system": "Help"}]
     prof = assistant._agent_profile("p", "", "plugin-demo-helper", extra=agents)
     assert prof and prof["name"] == "Helper"
+
+
+def test_desktop_plugin_transform(monkeypatch):
+    import asyncio
+
+    async def fake_enqueue(owner, job, timeout):
+        assert job["op"] == "plugin_transform"
+        return {"ok": True, "data": {"allow": True, "system": "changed"}}
+
+    monkeypatch.setattr(assistant.companion_harness, "workspace",
+                        lambda o: "/work")
+    monkeypatch.setattr(assistant.companion_harness, "enqueue_job", fake_enqueue)
+    out = asyncio.run(assistant._desktop_plugin_transform(
+        "o", "prompt", {"system": "base"}))
+    assert out["system"] == "changed"

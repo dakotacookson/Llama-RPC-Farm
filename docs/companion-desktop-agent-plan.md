@@ -211,7 +211,8 @@ Acceptance: desktop agent can review changes and isolate work without unsafe git
 ## Phase 8 — Plugins and hooks (desktop only)
 
 - [x] Plugin package format and manifest; allowlisted locations only.
-- [ ] Hooks: prompt, model request, tool pre/post, permission, session events.
+- [x] Prompt, model-request, permission, and tool pre/post hooks.
+- [ ] Session-event plugin hooks.
 - [x] Custom tools/commands/agents registration.
 - [ ] Plugin-provided providers.
 - [x] Timeout/error isolation; disable switch.
