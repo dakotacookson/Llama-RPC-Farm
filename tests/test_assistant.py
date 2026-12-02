@@ -494,4 +494,5 @@ def test_settings_fanout_is_owner_scoped():
     assert msg["settings"]["chat_model"] == "m"
     assert msg["client_id"] == "client-1"
     assistant._settings_unsubscribe(owner, q)
-    assert owner not in assistant._SETTINGS_SUBS
+    import assistant_events
+    assert owner not in assistant_events._SUBS

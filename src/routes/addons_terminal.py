@@ -5,6 +5,7 @@ from fastapi.responses import Response
 from fastapi.concurrency import run_in_threadpool
 
 import access
+import assistant_events
 from farm_addons import terminal
 
 router = APIRouter()
@@ -115,6 +116,8 @@ async def terminal_exec(k: ExecIn, request: Request):
     out = await run_in_threadpool(
         terminal.exec_command, _user_id(request), cmd, k.cwd,
         k.session_id, k.timeout)
+    assistant_events.publish(assistant_events.owner_for_request(request),
+                             {"type": "artifacts", "action": "changed"})
     return {"user": _user_id(request), **out}
 
 
@@ -175,10 +178,13 @@ async def terminal_artifacts_zip(body: ArtifactZipIn, request: Request):
 @router.delete("/api/addons/terminal/artifacts")
 async def terminal_artifact_delete(request: Request, path: str):
     try:
-        return await run_in_threadpool(
+        out = await run_in_threadpool(
             terminal.artifact_delete, _user_id(request), path)
     except ValueError as e:
         raise HTTPException(400, str(e))
+    assistant_events.publish(assistant_events.owner_for_request(request),
+                             {"type": "artifacts", "action": "changed"})
+    return out
 
 
 @router.get("/api/addons/terminal/client-config")
