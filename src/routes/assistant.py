@@ -746,6 +746,25 @@ async def _desktop_plugin_catalog(owner: str) -> dict:
     return data
 
 
+def _filter_plugin_catalog(data: dict, allow) -> dict:
+    if allow is None:
+        return data
+    allowed = set(str(x) for x in (allow or []))
+    def pid(x): return str((x or {}).get("id") or "")
+    out = dict(data or {})
+    out["tools"] = [x for x in (data.get("tools") or []) if pid(x) in allowed]
+    out["commands"] = [x for x in (data.get("commands") or [])
+                       if str(x.get("plugin") or "") in allowed]
+    out["agents"] = [x for x in (data.get("agents") or [])
+                     if str(x.get("plugin") or "") in allowed]
+    out["plugins"] = [x for x in (data.get("plugins") or []) if pid(x) in allowed]
+    out["providers"] = [
+        x for x in (data.get("providers") or [])
+        if any(str(x.get("id") or "").startswith("plugin-" + a + "-")
+               for a in allowed)]
+    return out
+
+
 async def _desktop_plugin_tools(owner: str) -> list:
     return (await _desktop_plugin_catalog(owner)).get("tools", [])
 
@@ -1979,7 +1998,9 @@ def _context(request: Request) -> dict:
                  "package": p.get("package") or "",
                  "format": p.get("format") or "farm"}
                 for p in plugins_store.list_plugins()
-                if p.get("enabled") is not False]}
+                if p.get("enabled") is not False and
+                (access.request_plugins_allow(request) is None or
+                 str(p.get("id")) in access.request_plugins_allow(request))]}
 
 
 @router.get("/api/assistant/config")
@@ -1995,6 +2016,7 @@ async def assistant_config(request: Request):
         # fetches the plugin catalog separately; use it here only if warm.
         cat = (_PLUGIN_TOOLS_CACHE.get(owner) or {}).get("catalog") or {}
         if cat:
+            cat = _filter_plugin_catalog(cat, access.request_plugins_allow(request))
             _merge_provider_models(ctx, cat.get("providers") or [])
             ctx["desktop_plugin_tools"] = cat.get("tools") or []
     _ASSISTANT_CONFIG_CACHE[owner] = (now, copy.deepcopy(ctx))
@@ -4546,6 +4568,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     companion_mode = companion_harness.connected(owner)
     plugin_catalog = (await _desktop_plugin_catalog(owner)
                       if companion_mode else {})
+    plugin_catalog = _filter_plugin_catalog(
+        plugin_catalog, access.request_plugins_allow(request))
     ctx = await run_in_threadpool(_context, request)
     mcp_cmds = _mcp_prompt_commands(
         ctx, c.mcp_servers if c.mcp_servers is not None else None)
@@ -5331,7 +5355,9 @@ async def list_mcp_prompts(request: Request):
 async def desktop_plugin_catalog(request: Request):
     if not companion_harness.connected(_owner(request)):
         raise HTTPException(400, "desktop harness is not connected")
-    return await _desktop_plugin_catalog(_owner(request))
+    data = await _desktop_plugin_catalog(_owner(request))
+    return _filter_plugin_catalog(
+        data, access.request_plugins_allow(request))
 
 
 @router.get("/api/assistant/desktop/fs")

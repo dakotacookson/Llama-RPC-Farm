@@ -907,6 +907,8 @@ async function loadAccess() {
     .catch(() => ({ servers: [] }))).servers || [];
   accessSkills = (await api("GET", "/api/addons/skills")
     .catch(() => ({ skills: [] }))).skills || [];
+  accessPlugins = (await api("GET", "/api/addons/plugins")
+    .catch(() => ({ plugins: [] }))).plugins || [];
   accessQdrant = (await api("GET", "/api/addons/qdrant/collections")
     .catch(() => ({ collections: [] }))).collections || [];
   accessMemoryPools = (accessQdrant || []).map(n => ({
@@ -930,6 +932,8 @@ let accessMcpServers = [];
 let accessMcpSel = new Set();
 let accessSkills = [];
 let accessSkillsSel = new Set();
+let accessPlugins = [];
+let accessPluginsSel = new Set();
 let accessQdrant = [];
 let accessQdrantSel = new Set();
 let accessMemoryPools = [];
@@ -967,6 +971,7 @@ async function renderAccessKeys(keys) {
           ? (btn.dataset.kMcp || "").split(",").filter(Boolean) : null,
         skills: btn.dataset.kSkillsRestrict === "1"
           ? (btn.dataset.kSkills || "").split(",").filter(Boolean) : null,
+        plugins: (accessKeysByMask[btn.dataset.kId] || {}).plugins,
         qdrant: btn.dataset.kQdrantRestrict === "1"
           ? (btn.dataset.kQdrant || "").split(",").filter(Boolean) : null,
         mcp_tools: (accessKeysByMask[btn.dataset.kId] || {}).mcp_tools || null,
@@ -1064,6 +1069,11 @@ function accessLoadIntoEditor(k) {
   accessSkillsSel = new Set(k.skills || []);
   renderAccessSkillsGrid(accessSkills, k.skills || []);
   syncSkillsAccessChips();
+  const prestrict = $("#acc-plugins-restrict");
+  if (prestrict) prestrict.value = k.plugins != null ? "true" : "false";
+  accessPluginsSel = new Set(k.plugins || []);
+  renderAccessPluginsGrid(accessPlugins, k.plugins || []);
+  syncPluginsAccessChips();
   const qAll = !k.qdrant || k.qdrant.includes("*");
   const poolsAll = !k.pools || k.pools.includes("*");
   const memRestrict = $("#acc-memory-restrict");
@@ -1117,6 +1127,18 @@ function syncSkillsAccessChips() {
   }
 }
 
+function syncPluginsAccessChips() {
+  const restricted = $("#acc-plugins-restrict")?.value === "true";
+  document.querySelectorAll("#chips-plugins-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-plugins-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
 function syncQdrantAccessChips() {
   const restricted = $("#acc-qdrant-restrict")?.value === "true";
   document.querySelectorAll("#chips-qdrant-access .hw-chip").forEach(b =>
@@ -1156,6 +1178,13 @@ function wireKeyEditorChips() {
       const el = $("#acc-skills-restrict");
       if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
       syncSkillsAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-plugins-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-plugins-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncPluginsAccessChips();
     });
   });
   document.querySelectorAll("#chips-memory-access .hw-chip").forEach(b => {
@@ -1233,13 +1262,14 @@ on("#acc-key-generate", "click", async () => {
   const mcp_servers = $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null;
   const { mcp_tools, mcp_destructive } = _readAccessTools();
   const skills = $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null;
+  const plugins = $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null;
   const memory_pools = $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"];
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, mcp_tools, mcp_destructive, skills, memory_pools, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, models, mcp_servers, mcp_tools, mcp_destructive, skills, plugins, memory_pools, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, mcp_tools, mcp_destructive, skills, memory_pools, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, models, mcp_servers, mcp_tools, mcp_destructive, skills, plugins, memory_pools, admin, unrestricted, limits });
       // the ONE time the raw token is shown — modal with copy button
       $("#acc-new-token").textContent = r.token;
       $("#acc-token-modal").classList.remove("hidden");
@@ -13796,6 +13826,30 @@ function renderAccessSkillsGrid(items, selected) {
       const cb = card.querySelector("input");
       if (cb.checked) { accessSkillsSel.delete(slug); cb.checked = false; card.classList.remove("sel"); }
       else { accessSkillsSel.add(slug); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
+function renderAccessPluginsGrid(items, selected) {
+  const grid = $("#acc-plugins-grid");
+  if (!grid) return;
+  accessPluginsSel = new Set(selected || []);
+  grid.innerHTML = (items || []).map(p => {
+    const id = String(p.id || "");
+    const on = accessPluginsSel.has(id);
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-plugin="${escHtml(id)}" title="${escHtml(p.name || id)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-plug chip-icon"></i>
+      <span class="chip-name">${escHtml(p.name || id)}</span>
+      <span class="chip-sub">${escHtml(id)}${p.version ? " · " + escHtml(p.version) : ""}</span>
+    </div>`;
+  }).join("") || '<span class="hint">no plugins installed yet — add one on Farm Addons → Plugins</span>';
+  grid.querySelectorAll("[data-acc-plugin]").forEach(card => {
+    card.onclick = () => {
+      const id = card.dataset.accPlugin;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessPluginsSel.delete(id); cb.checked = false; card.classList.remove("sel"); }
+      else { accessPluginsSel.add(id); cb.checked = true; card.classList.add("sel"); }
     };
   });
 }
