@@ -90,8 +90,33 @@ def invalidate_capacity() -> None:
     _CAP_CACHE["models"] = {}
 
 
+OLLAMA_CLOUD_CONTEXT = 32768
+
+
+def is_cloud_model(model_id: str) -> bool:
+    return str(model_id or "").startswith("ollama:")
+
+
+def cloud_concurrency() -> int:
+    """Admin-set Ollama Cloud concurrent request limit (plan-based).
+
+    Ollama does not expose the plan's concurrency through the API; Pay as you
+    go/Pro is 3 and Max/Team is 10, so this is a stored setting.
+    """
+    try:
+        import settings_store
+        from settings_store import _load_settings_yaml_preserving
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE) or {}
+        n = int(d.get("ollama_concurrency") or 3)
+        return max(1, min(64, n))
+    except Exception:
+        return 3
+
+
 def capacity_for_model(model_id: str) -> int:
     """Total inference slots exposed by this model (replicas x parallel)."""
+    if is_cloud_model(model_id):
+        return cloud_concurrency()
     m = _models().get(str(model_id or ""))
     if not m:
         return 0
@@ -120,6 +145,8 @@ def subagent_capacity(model_id: str) -> int:
 
 
 def _ctx_total(model_id: str) -> int:
+    if is_cloud_model(model_id):
+        return OLLAMA_CLOUD_CONTEXT * cloud_concurrency()
     m = _models().get(str(model_id or ""))
     if not m:
         return 0
@@ -137,6 +164,8 @@ def _ctx_total(model_id: str) -> int:
 
 
 def _parallel(model_id: str) -> int:
+    if is_cloud_model(model_id):
+        return cloud_concurrency()
     m = _models().get(str(model_id or ""))
     if not m:
         return 1
@@ -151,6 +180,8 @@ def _parallel(model_id: str) -> int:
 
 
 def _replicas(model_id: str) -> int:
+    if is_cloud_model(model_id):
+        return 1
     m = _models().get(str(model_id or ""))
     if not m or not m.get("load_balance"):
         return 1
@@ -170,6 +201,8 @@ def context_per_slot(model_id: str) -> int:
     adds independent replicas (each with its own full ctx-size), so it does NOT
     shrink per-slot context; raising parallel does.
     """
+    if is_cloud_model(model_id):
+        return OLLAMA_CLOUD_CONTEXT
     ctx = _ctx_total(model_id)
     if ctx <= 0:
         return 0
@@ -510,6 +543,20 @@ def cancel(agent_id: str) -> bool:
     if task is not None:
         task.cancel()
     return True
+
+
+def cancel_all(owner: str, parent_chat: str | None = None) -> int:
+    """Cancel every active agent for an owner (optionally one chat)."""
+    n = 0
+    for a in list(AGENTS.values()):
+        if a.get("owner") != owner:
+            continue
+        if parent_chat is not None and \
+                (a.get("parent_chat") or "") != (parent_chat or ""):
+            continue
+        if cancel(a.get("id")):
+            n += 1
+    return n
 
 
 async def wait(agent_ids: list, timeout: float = 300.0) -> list:

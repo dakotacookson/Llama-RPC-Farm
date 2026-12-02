@@ -323,6 +323,28 @@ def hf_token_set():
     return bool(get_hf_token().strip())
 
 
+# ---------------- Ollama Cloud (Assistant-only provider) ----------------
+def get_ollama_api_key():
+    v = (os.environ.get("OLLAMA_API_KEY") or "").strip()
+    if v and not v.startswith("gAAAAA"):
+        return v  # operator-provided plaintext env wins
+    enc = (os.environ.get("OLLAMA_API_KEY_ENC") or "").strip()
+    if enc:
+        return decrypt_value(enc)
+    return ""
+
+
+def set_ollama_api_key(plain):
+    if plain and plain.strip():
+        set_env_value("OLLAMA_API_KEY_ENC", encrypt_value(plain.strip()))
+    else:
+        delete_env_value("OLLAMA_API_KEY_ENC")
+
+
+def ollama_api_key_set():
+    return bool(get_ollama_api_key().strip())
+
+
 # ---------------- farm web logins (users -> api key identity) -------------
 # LOGIN_<NAME>_PASS     salted SHA-256 hash (hash_password) of the web
 #                       login password for farm user <NAME>

@@ -8794,6 +8794,20 @@ async function loadSettings() {
         ? "Token saved — gated models will use it. Paste a new one to replace."
         : "Not set — gated downloads will 401.";
     }
+    const okey = $("#set-ollama-key");
+    if (okey) okey.value = "";
+    const ohint = $("#set-ollama-hint");
+    if (ohint) {
+      const n = Array.isArray(s.ollama_models) ? s.ollama_models.length : 0;
+      ohint.textContent = s.ollama_api_key_set
+        ? `Key saved${n ? ` — ${n} cloud model(s) loaded` : " — load models to refresh"}.`
+        : "Not configured — the Assistant stays on local models.";
+    }
+    if (s.ollama_api_key_set) loadOllamaStatus();
+    else {
+      const ou = $("#set-ollama-usage");
+      if (ou) ou.textContent = "";
+    }
     appSettings = s;
     applyEngineHints(s);
     applyServerUiSettings(s);
@@ -8894,6 +8908,81 @@ on("#set-hf-token-clear", "click", async (e) => {
     const hint = $("#set-hf-token-hint");
     if (hint) hint.textContent = "Not set — gated downloads will 401.";
     toast(saved.hf_token_set ? "HF token cleared" : "No token was saved", saved.hf_token_set ? "warn" : "ok");
+  } catch (err) { toast(err.message, "bad"); }
+  btn.disabled = false;
+});
+
+async function loadOllamaStatus() {
+  const el = $("#set-ollama-usage");
+  if (!el) return;
+  try {
+    const s = await api("GET", "/api/assistant/cloud/status");
+    if (!s.configured) { el.textContent = ""; return; }
+    if (s.error) { el.textContent = "Ollama Cloud: " + s.error; return; }
+    const b = s.balance || {}, u = s.usage_24h || {};
+    const usd = (n) => "$" + Number(n || 0).toFixed(2);
+    const bits = [];
+    if (b.included_usd != null) {
+      bits.push("Included " + usd(b.included_usd) +
+        (b.allowance_usd != null ? " / " + usd(b.allowance_usd) : ""));
+    }
+    if (b.session_percent != null) bits.push(`Session ${b.session_percent}%`);
+    if (b.weekly_percent != null) bits.push(`Weekly ${b.weekly_percent}%`);
+    if (b.purchased_usd != null) bits.push("Purchased " + usd(b.purchased_usd));
+    if (u.requests != null) {
+      bits.push(`24h: ${u.requests} req · $` +
+        Number(u.usd || 0).toFixed(4));
+    }
+    if (u.input_tokens != null || u.output_tokens != null) {
+      bits.push(_asstFmtTokens((u.input_tokens || 0) +
+        (u.output_tokens || 0)) + " tokens");
+    }
+    el.textContent = bits.join(" · ");
+  } catch (e) {
+    el.textContent = "";
+  }
+}
+
+on("#set-ollama-save", "click", async (e) => {
+  const btn = e.currentTarget;
+  const inp = $("#set-ollama-key");
+  const key = (inp?.value || "").trim();
+  if (!key && !(_asst.cfg || {}).cloud_configured) {
+    toast("Paste an Ollama Cloud API key first", "warn"); return;
+  }
+  btn.disabled = true;
+  const hint = $("#set-ollama-hint");
+  if (hint) hint.textContent = "Testing Ollama Cloud…";
+  try {
+    const conc = Number($("#asst-cloud-concurrency")?.value || 3) || 3;
+    const r = await api("POST", "/api/assistant/cloud/models",
+      { api_key: key, concurrency: conc });
+    if (inp) inp.value = "";
+    const s = await api("GET", "/api/settings");
+    appSettings = s;
+    if (hint) {
+      hint.textContent = `Key saved — ${r.models.length} cloud model(s) loaded.`;
+    }
+    loadOllamaStatus();
+    toast(`Ollama Cloud ready (${r.models.length} models)`, "ok");
+  } catch (err) {
+    if (hint) hint.textContent = "Ollama Cloud: " + err.message;
+    toast(err.message, "bad");
+  }
+  btn.disabled = false;
+});
+
+on("#set-ollama-clear", "click", async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    await api("DELETE", "/api/assistant/cloud/models");
+    const hint = $("#set-ollama-hint");
+    if (hint) hint.textContent =
+      "Not configured — the Assistant stays on local models.";
+    const usage = $("#set-ollama-usage");
+    if (usage) usage.textContent = "";
+    toast("Ollama Cloud key cleared", "warn");
   } catch (err) { toast(err.message, "bad"); }
   btn.disabled = false;
 });
@@ -16850,19 +16939,49 @@ function _asstFillSelect(id, list, withNone) {
   else if (!withNone && (list || []).length) sel.value = list[0];
 }
 
+function _asstFillModelSelect(id, list, withNone) {
+  const sel = $(id);
+  if (!sel) return;
+  const cur = sel.value;
+  const all = list || [];
+  const local = all.filter(v => !v.startsWith("ollama:"));
+  const cloud = all.filter(v => v.startsWith("ollama:"));
+  const opt = (v, label) =>
+    `<option value="${escHtml(v)}">${escHtml(label || v)}</option>`;
+  const parts = [];
+  if (withNone) parts.push('<option value="">(none)</option>');
+  if (local.length) {
+    parts.push('<optgroup label="Local">' +
+      local.map(v => opt(v)).join("") + "</optgroup>");
+  }
+  if (cloud.length) {
+    parts.push('<optgroup label="Cloud">' +
+      cloud.map(v => opt(v, v.slice("ollama:".length))).join("") +
+      "</optgroup>");
+  }
+  sel.innerHTML = parts.join("") || '<option value="">(none)</option>';
+  if (cur && all.includes(cur)) sel.value = cur;
+  else if (withNone) sel.value = "";
+  else sel.value = local[0] || cloud[0] || "";
+}
+
 function _asstRenderConfig() {
   const c = _asst.cfg || {};
-  _asstFillSelect("#asst-chat", c.chat, false);
+  _asstFillModelSelect("#asst-chat", c.chat);
   const chatSel = $("#asst-chat");
   if (chatSel) {
     const visSet = new Set(c.vision || []);
     chatSel.querySelectorAll("option").forEach(o => {
-      if (visSet.has(o.value)) o.textContent = o.value + " · vision";
+      if (visSet.has(o.value)) {
+        const label = o.value.startsWith("ollama:")
+          ? o.value.slice("ollama:".length) : o.value;
+        o.textContent = label + " · vision";
+      }
     });
   }
-  _asstFillSelect("#asst-vision", c.vision, true);
-  _asstFillSelect("#asst-audio", c.audio, true);
-  _asstFillSelect("#asst-embed", c.embedding, true);
+  _asstFillModelSelect("#asst-vision", c.vision, true);
+  _asstFillModelSelect("#asst-audio", c.audio, true);
+  _asstFillModelSelect("#asst-embed", c.embedding, true);
   const colls = Array.from(new Set([...(c.collections || []), ...(c.collections_granted || [])]));
   const csel = $("#asst-collection");
   if (csel) {
@@ -16876,6 +16995,56 @@ function _asstRenderConfig() {
   _asstUpdateActions();
   _asstUpdateFeatureGates();
   _asstUpdateContextBudget();
+  const cloudSec = document.querySelector('[data-asst-sec="cloud"]');
+  const cloudPanel = document.querySelector('[data-asst-panel="cloud"]');
+  const admin = !!c.cloud_admin;
+  if (cloudSec) cloudSec.hidden = !admin;
+  if (cloudPanel && !admin) cloudPanel.hidden = true;
+  const conc = $("#asst-cloud-concurrency");
+  if (conc && c.cloud_concurrency) conc.value = c.cloud_concurrency;
+  if (admin) _asstRenderCloudAdmin(!!c.cloud_configured);
+}
+
+function _asstRenderCloudAdmin(configured) {
+  const hint = $("#asst-cloud-hint");
+  if (!hint) return;
+  hint.textContent = configured
+    ? "Key saved in the vault — cloud models are available to grant in Access."
+    : "Not configured — the Assistant stays on local models.";
+  const usage = $("#asst-cloud-usage");
+  if (configured) _asstLoadCloudAdminStatus();
+  else if (usage) usage.textContent = "";
+}
+
+async function _asstLoadCloudAdminStatus() {
+  const el = $("#asst-cloud-usage");
+  if (!el) return;
+  try {
+    const s = await api("GET", "/api/assistant/cloud/status");
+    if (!s.configured) { el.textContent = ""; return; }
+    if (s.error) { el.textContent = "Ollama Cloud: " + s.error; return; }
+    const b = s.balance || {}, u = s.usage_24h || {};
+    const usd = (n) => "$" + Number(n || 0).toFixed(2);
+    const bits = [];
+    if (b.included_usd != null) {
+      bits.push("Included " + usd(b.included_usd) +
+        (b.allowance_usd != null ? " / " + usd(b.allowance_usd) : ""));
+    }
+    if (b.session_percent != null) bits.push(`Session ${b.session_percent}%`);
+    if (b.weekly_percent != null) bits.push(`Weekly ${b.weekly_percent}%`);
+    if (b.purchased_usd != null) bits.push("Purchased " + usd(b.purchased_usd));
+    if (u.requests != null) {
+      bits.push(`24h: ${u.requests} req · $` +
+        Number(u.usd || 0).toFixed(4));
+    }
+    if (u.input_tokens != null || u.output_tokens != null) {
+      bits.push(_asstFmtTokens((u.input_tokens || 0) +
+        (u.output_tokens || 0)) + " tokens");
+    }
+    el.textContent = bits.join(" · ");
+  } catch (_) {
+    el.textContent = "";
+  }
 }
 
 function _asstSelectedSkills() {
@@ -16934,6 +17103,10 @@ async function _asstUpdateContextBudget() {
   const model = $("#asst-chat")?.value || "";
   if (!model) {
     el.textContent = "Pick a chat model to see its context budget.";
+    return;
+  }
+  if (model.startsWith("ollama:")) {
+    el.innerHTML = "Ollama Cloud model — provider context, auto-compacting at ~32k tokens.";
     return;
   }
   try {
@@ -19011,6 +19184,15 @@ on("#asst-stop-btn", "click", () => {
   _asst.stopRequested = true;
   _asstAskClose();
   try { _asst.abort?.abort(); } catch (_) {}
+  // Also cancel sub-agents and close their upstream Ollama streams. Ollama
+  // has no cancel API, so aborting each request is the terminate signal.
+  try {
+    fetch("/api/assistant/stop", {
+      method: "POST", credentials: "include", keepalive: true,
+      headers: _addonsAuthHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ chat_id: _asst.chatId || "" }),
+    }).catch(() => {});
+  } catch (_) {}
   toast("Stopping…", "ok");
 });
 on("#asst-chat-search", "input", () => {
@@ -19340,6 +19522,41 @@ on("#asst-terminal-toggle", "change", () => { _asstUpdateContextSummary(); _asst
 on("#asst-compact-pct", "change", () => { _asstScheduleSave(true); _asstUpdateContextBudget(); });
 on("#asst-system", "input", () => _asstScheduleSave(false));
 on("#asst-system-expand", "click", _asstOpenSystemPrompt);
+on("#asst-cloud-save", "click", async (e) => {
+  const btn = e.currentTarget;
+  const inp = $("#asst-cloud-key");
+  const key = (inp?.value || "").trim();
+  if (!key) { toast("Paste an Ollama Cloud API key first", "warn"); return; }
+  btn.disabled = true;
+  const hint = $("#asst-cloud-hint");
+  if (hint) hint.textContent = "Testing Ollama Cloud…";
+  try {
+    const r = await api("POST", "/api/assistant/cloud/models",
+      { api_key: key });
+    if (inp) inp.value = "";
+    _asst.cfg = await api("GET", "/api/assistant/config");
+    _asstRenderConfig();
+    if (hint) {
+      hint.textContent = `Key saved — ${r.models.length} cloud model(s). Grant them in Access.`;
+    }
+    toast(`Ollama Cloud ready (${r.models.length} models)`, "ok");
+  } catch (err) {
+    if (hint) hint.textContent = "Ollama Cloud: " + err.message;
+    toast(err.message, "bad");
+  }
+  btn.disabled = false;
+});
+on("#asst-cloud-clear", "click", async (e) => {
+  const btn = e.currentTarget;
+  btn.disabled = true;
+  try {
+    await api("DELETE", "/api/assistant/cloud/models");
+    _asst.cfg = await api("GET", "/api/assistant/config");
+    _asstRenderConfig();
+    toast("Ollama Cloud key cleared", "warn");
+  } catch (err) { toast(err.message, "bad"); }
+  btn.disabled = false;
+});
 window.addEventListener("pagehide", _asstFlushSettings);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") _asstFlushSettings();
