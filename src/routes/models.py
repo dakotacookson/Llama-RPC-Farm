@@ -132,26 +132,6 @@ async def list_saved_models(full: bool = False):
                     tags.append("chat")
             d["model_tags"] = tags
             out.append(d)
-        # Ollama Cloud is Assistant-only, but its models must be grantable in
-        # the access-key grid exactly like farm models.
-        try:
-            import secrets_vault as _vault
-            if _vault.ollama_api_key_set():
-                from routes.assistant import _cloud_models_cached
-                for raw in _cloud_models_cached():
-                    mid = "ollama:" + raw
-                    if any(m.get("model_id") == mid for m in out):
-                        continue
-                    out.append({
-                        "model_id": mid,
-                        "name": "Ollama Cloud · " + raw,
-                        "base_path": "ollama-cloud",
-                        "variants": [],
-                        "model_tags": ["chat"],
-                        "ollama_cloud": True,
-                    })
-        except Exception:
-            pass
         return out
     try:
         engine = engine_registry.get_engine()
