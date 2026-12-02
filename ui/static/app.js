@@ -19763,8 +19763,9 @@ async function asstSend() {
       }
       if (!host._details) {
         const details = document.createElement("details");
-        details.className = "asst-tool-trace";
+        details.className = "asst-tool-trace asst-trace-in";
         details.open = true;
+        setTimeout(() => details.classList.remove("asst-trace-in"), 320);
         const summary = document.createElement("summary");
         summary.innerHTML = '<i class="fa-solid fa-terminal"></i> <span class="asst-tool-count"></span>';
         const rows = document.createElement("div");
@@ -20275,16 +20276,20 @@ function _asstOpenSettings() {
   _asstSettingsTrigger = document.activeElement;
   const m = $("#asst-settings-modal");
   if (!m) return;
-  m.classList.remove("hidden");
+  m.classList.remove("hidden", "modal-closing");
   m.setAttribute("aria-hidden", "false");
   setTimeout(() => $("#asst-settings-close")?.focus(), 0);
 }
 function _asstCloseSettings() {
   const m = $("#asst-settings-modal");
   if (!m) return;
-  m.classList.add("hidden");
+  m.classList.add("modal-closing");
   m.setAttribute("aria-hidden", "true");
-  try { _asstSettingsTrigger?.focus?.(); } catch (_) {}
+  setTimeout(() => {
+    m.classList.add("hidden");
+    m.classList.remove("modal-closing");
+    try { _asstSettingsTrigger?.focus?.(); } catch (_) {}
+  }, 160);
 }
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("#asst-settings-modal")?.classList.contains("hidden")) {
