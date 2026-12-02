@@ -1,13 +1,8 @@
-"""Companion terminal harness broker.
+"""Companion harness broker (multi-machine).
 
-The desktop companion app long-polls the farm for terminal jobs and executes
-them on the user's own machine, returning stdout/stderr. When the companion
-registers this harness, the farm uses it instead of the Docker Open Terminal
-sandbox for that user's Assistant sessions.
-
-Owner = the assistant identity (same hash used by routes/assistant._owner).
-Jobs are scoped to the owner that polled; results cannot resolve another
-owner's job. A harness is considered connected only while it polls recently.
+Each desktop companion registers a stable harness id while polling. Jobs route
+to the user's selected harness, falling back to any connected harness. A
+harness is connected only while it polls recently.
 """
 from __future__ import annotations
 
@@ -15,66 +10,130 @@ import asyncio
 import time
 import uuid
 
-_QUEUES: dict = {}
 _STATE: dict = {}
-# job_id -> (owner, asyncio.Future)
 _RESULTS: dict = {}
 
 CONNECTED_WINDOW = 45.0
 MAX_QUEUE = 100
 MAX_OUTPUT = 20000
+DEFAULT_ID = "default"
 
 
-def _state(owner: str) -> dict:
+def _owner_state(owner: str) -> dict:
     st = _STATE.get(owner)
     if st is None:
-        st = {"queue": asyncio.Queue(maxsize=MAX_QUEUE), "last_poll": 0.0}
+        st = {"harnesses": {}, "selected": ""}
         _STATE[owner] = st
     return st
 
 
-def set_workspace(owner: str, workspace) -> None:
-    _state(owner)["workspace"] = str(workspace or "")[:2000]
+def _harness(owner: str, harness_id: str | None = None) -> dict:
+    st = _owner_state(owner)
+    hid = str(harness_id or st.get("selected") or DEFAULT_ID)
+    h = st["harnesses"].get(hid)
+    if h is None:
+        h = {"queue": asyncio.Queue(maxsize=MAX_QUEUE),
+             "last_poll": 0.0, "workspace": "", "name": hid}
+        st["harnesses"][hid] = h
+    return h
 
 
-def workspace(owner: str) -> str:
-    st = _STATE.get(owner)
-    return str(st.get("workspace") or "") if st else ""
+def _connected_at(h: dict) -> bool:
+    return bool(h and (time.time() - float(h.get("last_poll") or 0))
+                < CONNECTED_WINDOW)
 
 
-def connected(owner: str) -> bool:
-    st = _STATE.get(owner)
-    return bool(st and (time.time() - float(st.get("last_poll") or 0)) < CONNECTED_WINDOW)
+def harnesses(owner: str) -> list:
+    st = _STATE.get(owner) or {}
+    out = []
+    for hid, h in (st.get("harnesses") or {}).items():
+        out.append({"id": hid, "name": h.get("name") or hid,
+                    "workspace": str(h.get("workspace") or ""),
+                    "connected": _connected_at(h),
+                    "selected": hid == (st.get("selected") or "")})
+    return out
 
 
-async def poll(owner: str, timeout: float = 25.0, workspace=None):
-    st = _state(owner)
-    st["last_poll"] = time.time()
+def selected(owner: str) -> str:
+    return str((_STATE.get(owner) or {}).get("selected") or "")
+
+
+def select(owner: str, harness_id: str) -> bool:
+    st = _owner_state(owner)
+    hid = str(harness_id or "")
+    if hid not in st["harnesses"]:
+        return False
+    st["selected"] = hid
+    return True
+
+
+def _active_harness(owner: str, harness_id: str | None = None):
+    st = _owner_state(owner)
+    if harness_id:
+        h = st["harnesses"].get(str(harness_id))
+        return h if _connected_at(h) else None
+    sel = st.get("selected") or ""
+    h = st["harnesses"].get(sel) if sel else None
+    if _connected_at(h):
+        return h
+    for h in st["harnesses"].values():
+        if _connected_at(h):
+            return h
+    return None
+
+
+def connected(owner: str, harness_id: str | None = None) -> bool:
+    return _active_harness(owner, harness_id) is not None
+
+
+def set_workspace(owner: str, workspace, harness_id: str = DEFAULT_ID) -> None:
+    _harness(owner, harness_id)["workspace"] = str(workspace or "")[:2000]
+
+
+def workspace(owner: str, harness_id: str | None = None) -> str:
+    h = _active_harness(owner, harness_id)
+    return str(h.get("workspace") or "") if h else ""
+
+
+async def poll(owner: str, timeout: float = 25.0, workspace=None,
+               harness_id: str | None = None,
+               harness_name: str | None = None):
+    hid = str(harness_id or DEFAULT_ID)[:120]
+    st = _owner_state(owner)
+    h = _harness(owner, hid)
+    h["last_poll"] = time.time()
+    if harness_name:
+        h["name"] = str(harness_name)[:120]
     if workspace is not None:
-        set_workspace(owner, workspace)
+        set_workspace(owner, workspace, hid)
+    if not st.get("selected"):
+        st["selected"] = hid
     try:
-        job = await asyncio.wait_for(st["queue"].get(), timeout=max(1.0, timeout))
+        job = await asyncio.wait_for(h["queue"].get(), timeout=max(1.0, timeout))
     except asyncio.TimeoutError:
         return None
-    st["last_poll"] = time.time()
+    h["last_poll"] = time.time()
     return job
 
 
-async def enqueue_job(owner: str, job: dict, timeout: int = 60) -> dict:
-    if not connected(owner):
+async def enqueue_job(owner: str, job: dict, timeout: int = 60,
+                      harness_id: str | None = None) -> dict:
+    h = _active_harness(owner, harness_id)
+    if h is None:
         return {"ok": False,
                 "error": ("Companion harness is not connected. "
                           "Open the companion app with the harness enabled.")}
-    st = _state(owner)
     job_id = uuid.uuid4().hex
     fut = asyncio.get_running_loop().create_future()
     _RESULTS[job_id] = (owner, fut)
     payload = dict(job or {})
     payload["id"] = job_id
-    payload["workspace"] = workspace(owner)
+    ws = str(h.get("workspace") or "")
+    if not payload.get("workspace"):
+        payload["workspace"] = ws
     payload["timeout"] = max(1, int(timeout))
     try:
-        st["queue"].put_nowait(payload)
+        h["queue"].put_nowait(payload)
     except asyncio.QueueFull:
         _RESULTS.pop(job_id, None)
         return {"ok": False, "error": "Companion harness queue is full"}
@@ -88,11 +147,11 @@ async def enqueue_job(owner: str, job: dict, timeout: int = 60) -> dict:
 
 
 async def enqueue(owner: str, command: str, cwd: str = "",
-                  timeout: int = 60) -> dict:
+                  timeout: int = 60, harness_id: str | None = None) -> dict:
     return await enqueue_job(owner, {
         "kind": "terminal", "command": str(command)[:20000],
         "cwd": str(cwd or "")[:1000],
-    }, timeout)
+    }, timeout, harness_id=harness_id)
 
 
 def submit(owner: str, job_id: str, exit_code: int, output: str,
