@@ -279,6 +279,13 @@ Desktop-agent sessions can inspect git with `git_status`, `git_diff`, and
 main workspace, and create/remove go through the desktop permission policy.
 No git command auto-pushes.
 
+## Desktop plugins (companion only)
+
+The desktop companion can load trusted local plugins that add namespaced tools
+and `beforeChange` / `afterChange` / `beforeCommand` / `afterCommand` hooks.
+Plugin tools are offered only in desktop-agent mode and use the normal approval
+policy. Plugins run as local Node code with companion privileges.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,

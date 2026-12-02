@@ -605,3 +605,20 @@ def test_agent_profile_permission_overrides_saved_allow():
     agent = [{"action": "edit", "resource": "*", "effect": "deny"}]
     assert assistant._permission_effect(
         "edit", "src/a.py", saved + agent) == "deny"
+
+
+def test_desktop_plugin_tools_and_permission():
+    import types
+    c = types.SimpleNamespace(collection="", embedding_model="",
+                              terminal_enabled=False, mcp_servers=[])
+    ctx = {"terminal_installed": False, "mcp": [],
+           "desktop_agent_connected": True,
+           "desktop_plugin_tools": [{
+               "id": "acme", "tool": "greet",
+               "description": "Greet", "input_schema": {
+                   "type": "object", "properties": {}}}]}
+    tools, dispatch = assistant._assistant_tool_specs(ctx, c)
+    names = {t["function"]["name"] for t in tools}
+    assert "plugin_acme_greet" in names
+    assert dispatch["plugin_acme_greet"]["kind"] == "plugin"
+    assert assistant._permission_effect("plugin", "acme:greet", []) == "ask"
