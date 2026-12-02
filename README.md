@@ -67,6 +67,10 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
     <img src="docs/img/assistant-tools.png" alt="Assistant Tools panel with Skills and MCP servers" width="49%">
   </p>
   <p align="center">
+    <img src="docs/img/assistant-skills.png" alt="Assistant Skills picker" width="49%">
+    <img src="docs/img/assistant-agents.png" alt="Assistant Agents panel with sub-agent cards" width="49%">
+  </p>
+  <p align="center">
     <img src="docs/img/assistant-cloud.png" alt="Assistant settings: optional Ollama Cloud provider" width="70%">
   </p>
 
