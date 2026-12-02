@@ -8,6 +8,7 @@ import asyncio
 import base64
 import hashlib
 import io
+import fnmatch
 import json
 import logging
 import os
@@ -254,6 +255,111 @@ def _check_cloud_model(mid: str) -> None:
         return
     if not _cloud_model_known(mid):
         raise HTTPException(404, f"model '{mid}' not found")
+
+
+_DEFAULT_PERMISSIONS = [
+    {"action": "*", "resource": "*", "effect": "allow"},
+    {"action": "edit", "resource": "*", "effect": "ask"},
+    {"action": "shell", "resource": "*", "effect": "ask"},
+]
+
+
+def _load_permissions(owner: str, key: str = "") -> list:
+    data = _read_store(owner, key)
+    rules = data.get("permissions")
+    return [r for r in rules if isinstance(r, dict)] if isinstance(rules, list) else []
+
+
+def _save_permissions(owner: str, key: str, rules: list) -> None:
+    data = _read_store(owner, key)
+    data["permissions"] = rules[-500:]
+    _write_store(owner, data, key)
+
+
+def _permission_action_resource(name: str, args: dict, spec: dict):
+    kind = spec.get("kind")
+    args = args if isinstance(args, dict) else {}
+    if kind == "fs":
+        op = str(spec.get("op") or name)
+        path = str(args.get("path") or "").strip()
+        if op in ("write", "edit"):
+            return "edit", path or "*"
+        if op == "patch":
+            return "edit", "*"
+        pattern = str(args.get("pattern") or "").strip()
+        return "read", path or pattern or "*"
+    if kind == "terminal":
+        return "shell", str(args.get("command") or "").strip()
+    return "", ""
+
+
+def _permission_effect(action: str, resource: str, rules: list) -> str:
+    effect = "ask"
+    for r in list(_DEFAULT_PERMISSIONS) + list(rules or []):
+        ra = str((r or {}).get("action") or "")
+        rr = str((r or {}).get("resource") or "*")
+        if ra != "*" and ra != action:
+            continue
+        if fnmatch.fnmatchcase(resource, rr):
+            effect = str((r or {}).get("effect") or "ask")
+    return effect if effect in ("allow", "ask", "deny") else "ask"
+
+
+def _permission_saved_pattern(action: str, resource: str) -> str:
+    if action == "shell":
+        parts = resource.split()
+        return (parts[0] + " *") if len(parts) > 1 else (resource or "*")
+    return resource or "*"
+
+
+async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
+                           key: str, user: str, q) -> str:
+    action, resource = _permission_action_resource(name, args, spec)
+    if not action:
+        return ""
+    rules = _load_permissions(owner, key)
+    effect = _permission_effect(action, resource, rules)
+    if effect == "allow":
+        return ""
+    if effect == "deny":
+        return (f"[denied] {action} on '{resource}' is blocked by the "
+                "desktop permission policy")
+    if q is None:
+        return (f"[denied] {action} on '{resource}' requires approval; "
+                "sub-agents cannot request it")
+    question = (f"Desktop agent wants to {action}: {resource}\n"
+                "Allow this action?")
+    ans = await _ask_user({
+        "title": "Permission required",
+        "questions": [{
+            "header": "Permission",
+            "question": question,
+            "options": [
+                {"label": "Allow once", "value": "once"},
+                {"label": "Allow always", "value": "always"},
+                {"label": "Reject", "value": "reject"},
+            ],
+            "allow_custom": False,
+            "multi_select": False,
+        }],
+    }, user, q)
+    low = str(ans or "").lower()
+    if "always" in low and "reject" not in low:
+        pattern = _permission_saved_pattern(action, resource)
+        if not any(str(r.get("action")) == action
+                   and str(r.get("resource")) == pattern
+                   and str(r.get("effect")) == "allow" for r in rules):
+            rules.append({"action": action, "resource": pattern,
+                          "effect": "allow"})
+            _save_permissions(owner, key, rules)
+        _alog("permission_always owner=%s action=%s resource=%s",
+              owner, action, pattern)
+        return ""
+    if "allow once" in low or ("allow" in low and "reject" not in low):
+        return ""
+    _alog("permission_denied owner=%s action=%s resource=%s",
+          owner, action, resource)
+    return f"[denied] user rejected {action} on '{resource}'"
 
 
 def _settings_subscribe(owner: str) -> asyncio.Queue:
@@ -763,6 +869,17 @@ async def put_assistant_settings(k: SettingsIn, request: Request):
     _save_settings(owner, k.settings or {}, store_key)
     _settings_publish(owner, _load_settings(owner, store_key),
                       str(k.client_id or ""))
+    return {"ok": True}
+
+
+@router.get("/api/assistant/permissions")
+async def get_assistant_permissions(request: Request):
+    return {"rules": _load_permissions(_owner(request), _store_key(request))}
+
+
+@router.delete("/api/assistant/permissions")
+async def clear_assistant_permissions(request: Request):
+    _save_permissions(_owner(request), _store_key(request), [])
     return {"ok": True}
 
 
@@ -2603,12 +2720,18 @@ def _mcp_result_text(result) -> str:
 
 
 async def _execute_tool_text(name, args, spec, user, session,
-                             terminal_err="", owner="", companion=False) -> str:
+                             terminal_err="", owner="", companion=False,
+                             permission_q=None, store_key="") -> str:
     """Execute a non-ask/non-agent tool and return its text result.
 
     Shared by the main chat tool loop and sub-agents so both use identical
     terminal/memory/MCP behavior."""
     kind = spec.get("kind")
+    if kind in ("fs", "terminal") and (kind == "fs" or companion):
+        denied = await _permission_gate(
+            name, args, spec, owner, store_key, user, permission_q)
+        if denied:
+            return denied
     if kind == "fs":
         if not owner:
             return "[error] desktop workspace is not available"
@@ -2971,7 +3094,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                 else:
                     text_out = await _execute_tool_text(
                         name, args, spec, user, session, terminal_err,
-                        owner=agent.get("owner") or "", companion=companion)
+                        owner=agent.get("owner") or "", companion=companion,
+                        store_key=agent.get("store_key") or "")
                 assistant_agents.add_step(aid, "tool_result", name, text_out)
                 convo.append({"role": "tool",
                               "tool_call_id": tc.get("id") or "call",
@@ -3261,7 +3385,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     else:
                         text = await _execute_tool_text(
                             name, args, spec, user, session, terminal_err,
-                            owner=_owner(request), companion=companion)
+                            owner=_owner(request), companion=companion,
+                            permission_q=q, store_key=_store_key(request))
                     _alog("tool_result name=%s chars=%d",
                           name, len(text or ""))
                     await q.put(("event", {"tool_result": {

@@ -229,6 +229,16 @@ selected workspace, and are omitted entirely for the web Assistant and Android.
   and diffs.
 - Terminal remains available when enabled; file tools are preferred for code.
 
+## Desktop agent permissions (companion only)
+
+Desktop file and terminal tools evaluate an ordered allow/ask/deny policy.
+Defaults allow reads, while edits and shell commands ask. The approval modal
+offers **Allow once**, **Always allow**, and **Reject**; “always” saves a
+project-scoped pattern (exact path or command prefix). Saved approvals are
+owner-scoped and can be listed/cleared from **Tools → Desktop agent**.
+
+Web Assistant and Android keep their existing terminal/MCP gates.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,

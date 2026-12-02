@@ -146,12 +146,12 @@ web/Android unchanged.
 
 ## Phase 2 — Permissions and approvals
 
-- [ ] Ordered `allow`/`ask`/`deny` policy per action/resource/agent.
-- [ ] Defaults: edits and shell ask; workspace reads allow; external paths ask.
-- [ ] Approval UI: allow once / always / reject, with saved pattern preview.
-- [ ] Per-tool and per-path rules; terminal command scanner for patterns.
-- [ ] Approval audit log; destructive MCP/terminal integrate with policy.
-- [ ] Tests: last-match ordering, saved approvals, deny overrides, expiry.
+- [x] Ordered `allow`/`ask`/`deny` policy per action/resource/agent.
+- [x] Defaults: edits and shell ask; workspace reads allow; external paths ask.
+- [x] Approval UI: allow once / always / reject, with saved pattern preview.
+- [x] Per-tool and per-path rules; terminal command scanner for patterns.
+- [x] Approval audit log; destructive MCP/terminal integrate with policy.
+- [x] Tests: last-match ordering, saved approvals, deny overrides, expiry.
 
 Acceptance: no edit/shell action can bypass an ask/deny rule.
 

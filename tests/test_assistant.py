@@ -553,3 +553,21 @@ def test_desktop_fs_tool_dispatches_to_harness(monkeypatch):
         "read", {"path": "a.txt"}, {"kind": "fs", "op": "read"},
         "u", "s", owner="o"))
     assert "hello" in out
+
+
+def test_permission_defaults_and_saved_approvals():
+    assert assistant._permission_effect("read", "src/a.py", []) == "allow"
+    assert assistant._permission_effect("edit", "src/a.py", []) == "ask"
+    rules = [{"action": "edit", "resource": "src/*", "effect": "allow"}]
+    assert assistant._permission_effect("edit", "src/a.py", rules) == "allow"
+    assert assistant._permission_effect("edit", "secret.txt", rules) == "ask"
+    assert assistant._permission_effect("shell", "git status", []) == "ask"
+
+
+def test_permission_gate_denies_when_no_interactive_queue():
+    import asyncio
+    spec = {"kind": "fs", "op": "write"}
+    out = asyncio.run(assistant._permission_gate(
+        "write", {"path": "a.txt", "content": "x"}, spec, "owner",
+        "", "user", None))
+    assert out.startswith("[denied]")
