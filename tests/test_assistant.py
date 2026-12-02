@@ -210,3 +210,218 @@ def test_doc_context_marker_survives_history_cleaning():
     }])
     assert out[0]["role"] == "system"
     assert out[0]["content"].startswith("[farm-doc-context]")
+
+
+def test_context_compaction_keeps_newest_and_system():
+    msgs = [{"role": "system", "content": "system"}]
+    msgs += [{"role": "user", "content": f"message {i} " + "x" * 200}
+             for i in range(10)]
+    out, dropped = assistant._compact_messages(msgs, 512, 90)
+    assert dropped > 0
+    assert out[0]["role"] == "system"
+    assert any("context compacted" in str(m.get("content", ""))
+               for m in out if m["role"] == "system")
+    assert any(str(m.get("content", "")).startswith("message 9")
+               for m in out if m["role"] == "user")
+
+
+def test_model_context_uses_launch_flags(monkeypatch):
+    import types
+    monkeypatch.setattr(assistant.cfg, "get_model",
+                        lambda mid: types.SimpleNamespace(
+                            flags={"ctx-size": 12345}))
+    assert assistant._model_context_tokens("m") == 12345
+
+
+def test_tool_specs_expose_save_memory():
+    import types
+    c = types.SimpleNamespace(
+        collection="farms", embedding_model="nomic", terminal_enabled=False,
+        mcp_servers=[])
+    tools, dispatch = assistant._assistant_tool_specs(
+        {"terminal_installed": False, "mcp": []}, c)
+    names = {t["function"]["name"] for t in tools}
+    assert {"search_memory", "save_memory"} <= names
+    assert dispatch["save_memory"]["kind"] == "memory_save"
+
+
+def test_save_memory_embeds_and_upserts(monkeypatch):
+    import asyncio
+
+    async def fake_embed(model, texts):
+        return [[0.1, 0.2, 0.3]]
+
+    calls = []
+    def fake_qdrant(method, path, body):
+        calls.append((method, path, body))
+        return 200, {"ok": True}
+
+    monkeypatch.setattr(assistant.ingest, "embed_texts", fake_embed)
+    monkeypatch.setattr(assistant.qdrant, "request", fake_qdrant)
+    out = asyncio.run(assistant._save_memory(
+        "farms", "nomic", "remember this", "A title"))
+    assert "Saved memory" in out
+    assert calls[0][0] == "PUT"
+    assert calls[0][1].endswith("/points?wait=true")
+    assert calls[0][2]["points"][0]["payload"]["title"] == "A title"
+
+
+def test_prompt_defaults_to_rendering_in_chat(monkeypatch):
+    """Content asked to be 'shown' is rendered in the reply, not written to a
+    file; the model should rather ask than guess when it is unsure."""
+    import types
+    monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
+    c = types.SimpleNamespace(
+        collection="", embedding_model="", skills=[], mcp_servers=[],
+        pinned_docs=[], terminal_enabled=False, system_prompt="")
+    out = assistant._dynamic_system_prompt(
+        {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
+    assert "render it directly in the chat reply by default" in out
+    assert "Do NOT write it to a file" in out
+    # formatting guidance: markdown, language-tagged code, mermaid
+    assert "Format replies as Markdown" in out
+    assert "fenced blocks WITH a language tag" in out
+    assert "```mermaid" in out
+    # general uncertainty guidance, not just the render/file case
+    assert "ask the user instead of guessing" in out
+    assert "not a special case" in out
+    assert "ask_user" in out
+    assert "batch several independent questions" in out
+    assert "Tool and delegation decision policy" in out
+    assert "4-15x the tokens" in out
+    assert "rate your confidence" in out
+    assert "BELOW 0.8" in out
+    assert "0.8 or higher" in out
+    assert "MUST call the `ask_user` tool" in out
+    assert "Never end a reply with a question" in out
+
+
+def test_terminal_tool_description_prefers_inline_content():
+    desc = assistant._TERMINAL_TOOL["function"]["description"]
+    assert "render it in the chat reply" in desc
+    assert "Only write files" in desc
+
+
+def test_terminal_prompt_covers_real_tasks_and_installs(monkeypatch):
+    """With the terminal enabled, the model should run real work (coding, math,
+    conversions, zips) and install missing packages instead of refusing."""
+    import types
+    monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
+    c = types.SimpleNamespace(
+        collection="", embedding_model="", skills=[], mcp_servers=[],
+        pinned_docs=[], terminal_enabled=True, system_prompt="")
+    out = assistant._dynamic_system_prompt(
+        {"skills": [], "mcp": [], "terminal_installed": True}, c, None)
+    assert "Use it proactively" in out
+    assert "install it instead of refusing" in out
+    assert "converting files" in out
+    assert "zipping artifacts" in out
+    assert "pip3 install --user" in out
+
+
+def test_terminal_tool_description_mentions_installing():
+    desc = assistant._TERMINAL_TOOL["function"]["description"]
+    assert "install it" in desc
+    assert "file conversion" in desc
+
+
+def test_context_budget_splits_by_parallel(monkeypatch):
+    """llama.cpp --parallel N splits ctx-size across slots; compaction must use
+    the per-slot budget, not the headline context size."""
+    monkeypatch.setattr(assistant.cfg, "get_model",
+                        lambda mid: {"flags": {"ctx-size": 131072,
+                                               "parallel": 2}})
+    assert assistant._model_context_tokens("m") == 65536
+
+
+def test_context_budget_load_balanced_uses_per_replica_cap(monkeypatch):
+    monkeypatch.setattr(assistant.cfg, "get_model",
+                        lambda mid: {"load_balance": True,
+                                     "lb_max_inflight": 2,
+                                     "flags": {"ctx-size": 131072,
+                                               "parallel": 1}})
+    assert assistant._model_context_tokens("m") == 65536
+
+
+def test_ids_with_variants_expands_granted_variants():
+    from routes.assistant import _ids_with_variants
+    models = [{"model_id": "base", "variants": [
+        {"label": "fast"}, {"label": "rpc"}]}]
+    assert _ids_with_variants(models) == ["base", "base--fast", "base--rpc"]
+
+
+def test_retryable_model_errors_detected():
+    for msg in ("model call failed (500): ... Failed to parse tool call arguments as JSON",
+                "model call failed (503): temporarily unavailable",
+                "connection timeout"):
+        assert assistant._is_model_retryable(msg)
+    assert not assistant._is_model_retryable("model not found")
+
+
+def test_resolve_agent_model_falls_back_to_chat_model(monkeypatch):
+    monkeypatch.setattr(assistant.assistant_agents, "model_config",
+                        lambda m: {"model_id": m} if m in ("good", "chat") else None)
+    assert assistant._resolve_agent_model("good", "chat") == ("good", "")
+    model, warn = assistant._resolve_agent_model("gpt-5.1", "chat")
+    assert model == "chat" and "not found" in warn
+    model, warn = assistant._resolve_agent_model("", "chat")
+    assert model == "chat" and warn == ""
+
+
+def test_normalize_todos_statuses_and_cap():
+    todos = assistant._normalize_todos({"todos": [
+        {"content": "one", "status": "in_progress", "priority": "high"},
+        {"content": "", "status": "pending"},
+        {"content": "two", "status": "bogus"},
+        "not a dict",
+    ]})
+    assert [t["content"] for t in todos] == ["one", "two"]
+    assert todos[0]["status"] == "in_progress"
+    assert todos[1]["status"] == "pending"
+    assert "priority" not in todos[1]
+
+
+def test_master_todos_store_roundtrip(monkeypatch):
+    store = {}
+    monkeypatch.setattr(assistant, "_read_store", lambda o, k="": dict(store))
+    def write(o, d, k=""):
+        store.clear(); store.update(d)
+    monkeypatch.setattr(assistant, "_write_store", write)
+    todos = [{"content": "step", "status": "pending"}]
+    assistant._set_master_todos("owner", "key", "chat1", todos)
+    assert assistant._load_master_todos("owner", "key", "chat1") == todos
+    assert assistant._load_master_todos("owner", "key", "other") == []
+
+
+def test_todo_tool_is_available_to_master_and_subagents():
+    import types
+    c = types.SimpleNamespace(terminal_enabled=False, collection="",
+                              embedding_model="", mcp_servers=[])
+    ctx = {"terminal_installed": False, "mcp": []}
+    main, _ = assistant._assistant_tool_specs(ctx, c)
+    sub, _ = assistant._assistant_tool_specs(ctx, c, allow_agents=False,
+                                            for_subagent=True)
+    assert "update_todos" in {t["function"]["name"] for t in main}
+    assert "update_todos" in {t["function"]["name"] for t in sub}
+
+
+def test_agent_fallback_result_never_empty():
+    out = assistant._agent_fallback_result({
+        "todos": [{"content": "step one", "status": "completed"}],
+        "steps": [{"kind": "tool_result", "name": "run_terminal",
+                   "text": "file created"}],
+    })
+    assert "step one" in out and "file created" in out
+    assert assistant._agent_fallback_result({})
+
+
+def test_prompt_requires_folding_agent_reports(monkeypatch):
+    import types
+    monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
+    c = types.SimpleNamespace(
+        collection="", embedding_model="", skills=[], mcp_servers=[],
+        pinned_docs=[], terminal_enabled=False, system_prompt="")
+    out = assistant._dynamic_system_prompt(
+        {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
+    assert "fold every sub-agent report" in out
+    assert "Never end a turn empty" in out

@@ -94,6 +94,14 @@ happened — the visualizer showed aibox3 while only aibox1 served).
 Variant save diffs against the primary's flags so untouched prefilled
 values stay inherited (`variantModalSave`).
 
+**Load balancing is per variant.** The Additional config editor has its own
+`load_balance`, `lb_strategy`, `lb_keep_warm`, and `lb_max_inflight` controls;
+a variant never inherits the primary's LB flag. An opted-in variant expands to
+one full replica per selected machine (`model--label__lb-<machine>`) and is
+exposed at `:8090` as `model--label`, with its own gateway catalog entry.
+Capacity/context math uses the variant's `lb_max_inflight` and its own
+`ctx-size / parallel` (the same rule as the primary).
+
 ## Load-balanced replicas
 
 Enable **load balance across selected machines** in the model editor. The

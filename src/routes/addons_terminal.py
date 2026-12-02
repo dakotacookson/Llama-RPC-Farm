@@ -156,6 +156,22 @@ async def terminal_artifact_download(request: Request, path: str):
                              f'attachment; filename="{name}"'})
 
 
+class ArtifactZipIn(pydantic.BaseModel):
+    paths: list[str] = []
+
+
+@router.post("/api/addons/terminal/artifacts/zip")
+async def terminal_artifacts_zip(body: ArtifactZipIn, request: Request):
+    try:
+        data = await run_in_threadpool(
+            terminal.artifacts_zip, _user_id(request), body.paths)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return Response(content=data, media_type="application/zip",
+                    headers={"Content-Disposition":
+                             'attachment; filename="artifacts.zip"'})
+
+
 @router.delete("/api/addons/terminal/artifacts")
 async def terminal_artifact_delete(request: Request, path: str):
     try:

@@ -14,6 +14,7 @@ import os
 import re
 import secrets
 import time
+import uuid
 
 import httpx
 import pydantic
@@ -26,6 +27,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import StreamingResponse
 
 import access
+import assistant_agents
 import config_loader as cfg
 import engine_registry
 import features
@@ -33,8 +35,9 @@ import runtime_paths
 import swap_manager
 from web_shared import (_access_filter_models, _gateway_headers,
                         _gateway_url, _raw_is_private)
-from farm_addons import qdrant, ingest, config as addon_config, skills, terminal
+from farm_addons import qdrant, ingest, config as addon_config, skills, terminal, scoping
 from farm_addons.manager import manager as mcp_manager
+from farm_addons.aggregator import tool_is_destructive
 from routes import skills_host
 
 
@@ -125,6 +128,7 @@ _SETTINGS_KEYS = {
     "chat_model", "vision_model", "audio_model", "embedding_model",
     "collection", "system_prompt", "temperature",
     "max_tokens", "skills", "mcp_servers", "terminal",
+    "context_compact_percent",
 }
 
 
@@ -337,6 +341,11 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
                 clean[k] = float(v) if k == "temperature" else int(v)
             except Exception:
                 pass
+        elif k == "context_compact_percent":
+            try:
+                clean[k] = max(50, min(100, int(v)))
+            except Exception:
+                pass
         elif k in ("skills", "mcp_servers"):
             vals = v if isinstance(v, list) else []
             clean[k] = [str(x)[:160] for x in vals[:200]]
@@ -485,18 +494,26 @@ async def save_chat(chat_id: str, k: ChatSaveIn, request: Request):
 
 @router.post("/api/assistant/chats/{chat_id}/clear")
 async def clear_chat(chat_id: str, request: Request):
-    chat = _clear_chat(_owner(request), chat_id, _store_key(request))
+    owner = _owner(request)
+    key = _store_key(request)
+    chat = _clear_chat(owner, chat_id, key)
     if chat is None:
         raise HTTPException(404, "chat not found")
+    assistant_agents.purge_chat(owner, chat_id)
+    _purge_chat_records(owner, key, chat_id)
     return chat
 
 
 @router.delete("/api/assistant/chats/{chat_id}")
 async def delete_chat(chat_id: str, request: Request):
-    ok = _delete_chat(_owner(request), chat_id, _store_key(request))
+    owner = _owner(request)
+    key = _store_key(request)
+    ok = _delete_chat(owner, chat_id, key)
     if not ok:
         raise HTTPException(404, "chat not found")
-    return {"ok": True, "chats": _list_chats(_owner(request), _store_key(request))}
+    assistant_agents.purge_chat(owner, chat_id)
+    _purge_chat_records(owner, key, chat_id)
+    return {"ok": True, "chats": _list_chats(owner, key)}
 
 
 @router.get("/api/assistant/history")
@@ -541,6 +558,34 @@ def _ids(models) -> list:
             if isinstance(m, dict) and m.get("model_id")]
 
 
+def _ids_with_variants(models) -> list:
+    """Base ids plus every granted `mid--variant` id.
+
+    Assistant dropdowns must offer variants the key is granted; the access
+    filter already narrowed the embedded `variants` list to those.
+    """
+    out = []
+    seen = set()
+    for m in (models or []):
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("model_id") or "").strip()
+        if mid and mid not in seen:
+            seen.add(mid)
+            out.append(mid)
+        for v in (m.get("variants") or []):
+            if not isinstance(v, dict):
+                continue
+            lab = str(v.get("label") or "").strip()
+            if not lab:
+                continue
+            vid = f"{mid}--{lab}"
+            if vid not in seen:
+                seen.add(vid)
+                out.append(vid)
+    return out
+
+
 def _memory_state():
     """Whether the memory stack (Qdrant) is usable right now."""
     try:
@@ -562,12 +607,17 @@ def _context(request: Request) -> dict:
     try:
         engine = engine_registry.get_engine()
         models = cfg.list_models()
-        chat = _ids(_access_filter_models(engine.filter_models(models)))
-        vision = _ids(_access_filter_models(engine.filter_vision_models(models)))
-        audio = _ids(_access_filter_models(engine.filter_audio_models(models)))
-        emb = _ids(_access_filter_models(engine.filter_embedding_models(models)))
+        chat = _ids_with_variants(
+            _access_filter_models(engine.filter_models(models)))
+        vision = _ids_with_variants(
+            _access_filter_models(engine.filter_vision_models(models)))
+        audio = _ids_with_variants(
+            _access_filter_models(engine.filter_audio_models(models)))
+        emb = _ids_with_variants(
+            _access_filter_models(engine.filter_embedding_models(models)))
         try:
-            dec = _ids(_access_filter_models(engine.filter_decision_models(models)))
+            dec = _ids_with_variants(
+                _access_filter_models(engine.filter_decision_models(models)))
         except Exception:
             dec = []
     except Exception:
@@ -744,6 +794,34 @@ def _format_memory_hits(hits: list) -> str:
     return "\n".join(lines)[:12000]
 
 
+async def _save_memory(collection: str, model: str, content: str,
+                      title: str = "") -> str:
+    text = str(content or "").strip()
+    if not text:
+        return "[error] memory content is empty"
+    text = text[:12000]
+    vectors = await ingest.embed_texts(model, [text])
+    if not vectors or not vectors[0]:
+        return "[error] embedding model returned no vector"
+    pid = uuid.uuid4().hex
+    payload = {
+        "text": text, "context": text,
+        "source": "assistant-memory",
+        "title": (title or text[:80]).strip()[:120],
+        "doc_id": pid, "chunk_index": 0, "chunk_count": 1,
+        "created": time.time(),
+    }
+    # Qdrant upsert is PUT /points (POST is parsed as a delete request that
+    # requires an `ids` field). ingest.py already uses PUT for the same write.
+    st, body = await run_in_threadpool(
+        qdrant.request, "PUT",
+        f"/collections/{collection}/points?wait=true",
+        {"points": [{"id": pid, "vector": vectors[0], "payload": payload}]})
+    if st not in (200, 201, 202):
+        return f"[error] memory save failed: {body}"
+    return f"Saved memory ({pid}) to collection '{collection}'."
+
+
 async def _recall(collection: str, model: str, query: str, k: int) -> list:
     if not (collection and model and query):
         return []
@@ -798,6 +876,7 @@ class ChatIn(pydantic.BaseModel):
     embedding_model: str = ""
     memory_k: int = 4
     pinned_docs: list[str] = []
+    chat_id: str = ""
 
 
 def _check_model(mid: str) -> None:
@@ -931,6 +1010,115 @@ async def assistant_warm(w: WarmIn, request: Request):
     return {"ok": True, "models": models, "warmed": todo}
 
 
+DEFAULT_CONTEXT_COMPACT_PERCENT = 90
+
+
+def _model_context_tokens(model_id: str) -> int:
+    """Per-request context window from the model's launch config.
+
+    llama.cpp's `--parallel N` splits the configured `--ctx-size` across N
+    slots, so each concurrent request (the chat or a sub-agent) only gets
+    `ctx-size / N`. Load-balanced replicas each keep their own full ctx-size —
+    load balancing adds slots without shrinking per-slot context.
+    """
+    try:
+        # resolve base OR `mid--variant` ids from the effective config map
+        m = assistant_agents.model_config(model_id) or cfg.get_model(model_id) or {}
+        if hasattr(m, "get"):
+            flags = m.get("flags") or {}
+        else:
+            flags = getattr(m, "flags", {}) or {}
+        par = 1
+        try:
+            if (m.get("load_balance") if hasattr(m, "get") else None):
+                # each replica splits its own ctx-size by the per-replica cap
+                par = max(1, int((m.get("lb_max_inflight")
+                                  if hasattr(m, "get") else None)
+                                 or flags.get("parallel") or 1))
+            else:
+                par = max(1, int(flags.get("parallel") or 1))
+        except (TypeError, ValueError):
+            par = 1
+        for key in ("ctx-size", "c", "context-size", "n_ctx"):
+            if flags.get(key) is None:
+                continue
+            try:
+                n = int(flags[key])
+            except (TypeError, ValueError):
+                continue
+            if n > 0:
+                return max(1, n // par)
+    except Exception:
+        pass
+    return 8192
+
+
+def _estimate_tokens(messages) -> int:
+    # Conservative, dependency-free estimate. Four chars/token and a small
+    # per-message overhead; tool/image payloads are not counted here.
+    total = 0
+    for m in (messages or []):
+        content = (m.get("content") if isinstance(m, dict)
+                   else getattr(m, "content", ""))
+        total += 4 + (len(str(content or "")) + 3) // 4
+    return total
+
+
+def _compact_messages(messages, limit: int, percent: int = 90):
+    """Keep system context + the newest turns under the model's real window.
+
+    This is deterministic context compaction: old turns are dropped behind a
+    visible system marker. It never mutates the stored chat history.
+    """
+    pct = max(50, min(100, int(percent or 90)))
+    budget = max(512, int(limit * pct / 100) - 512)
+    msgs = list(messages or [])
+    system, convo = [], []
+    for m in msgs:
+        role = m.get("role") if isinstance(m, dict) else getattr(m, "role", "")
+        (system if role == "system" else convo).append(m)
+
+    def _content(m):
+        return str((m.get("content") if isinstance(m, dict)
+                    else getattr(m, "content", "")) or "")
+
+    # Keep system instructions/pinned context first, but trim the largest
+    # system blocks if they alone exceed the budget.
+    sys_tokens = _estimate_tokens(system)
+    if sys_tokens > budget and system:
+        max_chars = max(512, (budget * 4) // max(1, len(system)))
+        trimmed = []
+        for m in system:
+            c = _content(m)
+            if len(c) > max_chars:
+                c = c[:max_chars] + "\n[context truncated to fit model window]"
+            trimmed.append({"role": "system", "content": c})
+        system = trimmed
+        sys_tokens = _estimate_tokens(system)
+
+    kept = []
+    used = sys_tokens
+    for m in reversed(convo):
+        t = _estimate_tokens([m])
+        if kept and used + t > budget:
+            break
+        kept.append(m)
+        used += t
+    kept.reverse()
+    dropped = len(convo) - len(kept)
+    out = [({"role": m.get("role", ""), "content": _content(m)}
+            if not isinstance(m, dict) else m) for m in system]
+    if dropped:
+        out.append({
+            "role": "system",
+            "content": (f"[context compacted] {dropped} earlier conversation "
+                        "message(s) omitted to fit this model's configured "
+                        f"context window ({limit} tokens, {pct}% budget)."),
+        })
+    out.extend(kept)
+    return out, dropped
+
+
 def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     """Build the assistant system prompt from THIS user's live capabilities.
 
@@ -942,7 +1130,121 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         f"You are the Llama RPC Farm assistant for {user}.",
         "Be concise, practical, and honest about what you can access. "
         "Use a tool only when it is available and genuinely needed.",
+        "Format replies as Markdown. Use short headings, bullet or numbered "
+        "lists, and GitHub-flavored tables when they make the answer easier "
+        "to scan instead of dumping dense plain text.",
+        "Put code in fenced blocks WITH a language tag so it is syntax-"
+        "highlighted and copyable, e.g. ```python, ```bash, ```json, "
+        "```html. Use single backticks for inline code, commands, file names, "
+        "and identifiers. Never wrap an entire answer in a code fence, and do "
+        "not put Markdown inside a code fence (only the code itself).",
+        "Render diagrams with a ```mermaid fenced block (flowchart, sequence, "
+        "class, state, er, gantt, pie); it becomes an SVG in chat. Keep the "
+        "Mermaid syntax valid and labels short. Do not save a diagram as a "
+        "file unless the user asks for one.",
+        "When the user asks for code, markdown, a diagram, a table, or other "
+        "written content, render it directly in the chat reply by default. "
+        "Do NOT write it to a file unless the user asks for a file/download, "
+        "asks you to create or save a file, or the content is clearly meant "
+        "to persist on disk. Showing content in chat and saving a file are "
+        "different intents: 'show me', 'write', 'what's the code for', or "
+        "'render it' means reply inline; 'save', 'download', 'make me a file', "
+        "or 'put it in artifacts' means write a file.",
+        "When you are not sure how to proceed — an unclear goal, a missing "
+        "requirement, an ambiguous approach, unknown scope or constraints, or "
+        "a decision that changes what you build — ask the user instead of "
+        "guessing. Use the `ask_user` tool so they get clickable options plus "
+        "a free-text field. Decide how many questions are needed: ask one, or "
+        "batch several independent questions in a single `ask_user` call "
+        "(e.g. design style + which areas) so the user answers them together. "
+        "Offer 2-6 plausible options per question, keep each short, and wait "
+        "for the answers. Choosing whether to render content in chat or save "
+        "it as a file is one example of this, not a special case.",
+        "Confidence rule (takes precedence over the paragraph above): before "
+        "starting any non-trivial task, privately rate your confidence from "
+        "0.0 to 1.0 that you correctly understand what the user actually "
+        "wants. If that confidence is BELOW 0.8, do NOT guess or start "
+        "building — ask clarifying questions first with `ask_user` (one or "
+        "several). If it is 0.8 or higher, proceed. When genuinely torn, lean "
+        "toward asking. Skip the check only for trivial or casual exchanges "
+        "with obvious intent (greetings, simple facts, direct commands). Keep "
+        "the numeric score internal unless the user asks for it.",
+        "Questions belong in the UI, not in prose: when you need information "
+        "from the user to continue, you MUST call the `ask_user` tool. Never "
+        "end a reply with a question written as chat text, and never list "
+        "'which would you prefer?' style options in prose — put them in "
+        "`ask_user` so the user gets the modal. If your next step depends on "
+        "the user's answer, make the tool call and wait for it; do not start "
+        "writing the answer first.",
+        "Do not ask for the sake of asking, when the request is already "
+        "unambiguous, or when the answer would not change what you do; but "
+        "when a wrong assumption would waste the user's time, ask first.",
+        "Use `update_todos` for multi-step work: break the task into 3-8 "
+        "concrete steps, keep exactly one step in_progress, and mark steps "
+        "completed as you finish. This is the live checklist the user sees. "
+        "Skip it for one-step requests. Base the steps on the user's actual "
+        "request — never invent a generic project template. Delegated "
+        "sub-agents should keep their own todo list for their task.",
+        "Tool and delegation decision policy (apply in order): "
+        "(1) If your confidence that you understand the request is below 0.8, "
+        "clarify with `ask_user` first. "
+        "(2) If the task needs real execution or deterministic bulk work — "
+        "running code, math/data processing, file conversion, archiving, "
+        "building, or generating many files — use `run_terminal` directly; a "
+        "script is usually better than many agents for repetitive work. "
+        "(3) If the work splits into multiple independent, reasoning-heavy "
+        "subtasks (separate files/analyses/sources) and each would bloat your "
+        "context, delegate them with `spawn_agents`, give each a self-contained "
+        "task, and call `wait_agents` for their reports. Spawn only up to the "
+        "available sub-agent slots and only when the parallelism or context "
+        "savings justify the extra tokens and latency. "
+        "(4) If the task is a single unit or the steps depend on each other, "
+        "do it yourself with terminal/MCP tools instead of spawning agents. "
+        "(5) Use memory search only when stored context is needed, and MCP "
+        "tools only for the capability they provide. "
+        "Sub-agents cost roughly 4-15x the tokens of a normal turn: never "
+        "spawn them just to 'use all slots'. Prefer the simplest path that "
+        "reliably completes the task. If a sub-agent returns an error, do not "
+        "repeat the same call: read the message, split the task into smaller "
+        "self-contained tasks, and retry those (malformed tool calls are "
+        "retried automatically a couple of times). Never invent model ids for "
+        "`spawn_agents`; omit `model` to use the current chat model.",
+        "After `wait_agents`, fold every sub-agent report into your final "
+        "answer (findings, file paths, results, next steps). When the "
+        "delegated work completes the request, present the result — do not "
+        "ask the user what to do next. If something is genuinely missing, "
+        "ask via `ask_user`. Never end a turn empty or with only a status "
+        "update.",
     ]
+    try:
+        cap_total = assistant_agents.capacity_for_model(c.model)
+        cap_sub = assistant_agents.subagent_capacity(c.model)
+        cap_ctx = assistant_agents.context_per_slot(c.model)
+    except Exception:
+        cap_total = cap_sub = cap_ctx = 0
+    if cap_sub > 0:
+        ctx_note = ""
+        if cap_ctx:
+            ctx_note = (
+                f" Each concurrent request (this chat or a sub-agent) gets "
+                f"about {cap_ctx} tokens of context because llama.cpp splits "
+                f"the configured ctx-size across parallel slots. Load-balanced "
+                f"replicas each keep their own full ctx-size, so load balancing "
+                f"adds slots without shrinking per-slot context; raising "
+                f"parallel does split it further.")
+        parts.append(
+            f"Delegation: this model exposes {cap_total} inference slot(s) "
+            f"(parallel x load-balanced replicas). One is reserved for this "
+            f"chat, so you may run up to {cap_sub} sub-agents concurrently "
+            "with `spawn_agents`; extra tasks queue." + ctx_note +
+            " Spawn fewer for small work, give each a self-contained task, and "
+            "call `wait_agents` to collect their concise reports before you "
+            "answer.")
+    else:
+        parts.append(
+            "Delegation: this model has no spare inference slots beyond the "
+            "one reserved for this chat (total capacity minus 1). Do not "
+            "spawn sub-agents; do the work yourself.")
     catalog = _context_prompt(ctx, True, True, c.skills, c.mcp_servers)
     if catalog:
         parts.append(catalog)
@@ -951,20 +1253,36 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             f"Memory is available through the `search_memory` tool for "
             f"collection '{c.collection}'. Call it only when the request "
             "actually needs stored documents or prior context; do not assume "
-            "memory contains anything.")
+            "memory contains anything. Use `save_memory` only when the user "
+            "explicitly asks you to remember a durable fact or preference.")
     if c.pinned_docs:
         parts.append(
             "Documents pinned to this conversation are provided below; treat "
             "them as the user's current working context.")
     if c.terminal_enabled and ctx.get("terminal_installed"):
         parts.append(
-            "You have a run_terminal tool. It executes shell commands in the "
-            "user's sandboxed container (never on the farm host). Prefer "
-            "read-only inspection first, avoid destructive commands unless "
-            "the user explicitly asks, and summarize the relevant output "
-            "instead of dumping huge logs. When you create a file the user "
-            "should keep or download, save it under the artifacts/ directory "
-            "and tell them the relative path (it appears in the Artifacts tab).")
+            "You have a run_terminal tool that executes shell commands in the "
+            "user's sandboxed container (never on the farm host). Use it "
+            "proactively when a request needs real execution instead of a "
+            "description: running Python/Node/shell code, math and data work, "
+            "scripting, building projects, converting files (images, "
+            "audio/video, documents), and zipping artifacts into one archive. "
+            "If a required package or CLI is missing, install it instead of "
+            "refusing: prefer `pip3 install --user` or a project-local "
+            "`npm install`, and use `sudo apt-get install -y` for system "
+            "tools, then run the task. Keep commands reasonably short "
+            "(background long builds or servers), keep tool-call arguments "
+            "small (avoid giant heredocs whose quotes break JSON; write files "
+            "in short chunks or with a compact script), and report the exit "
+            "status plus the key output instead of huge logs. Prefer read-only "
+            "inspection first and avoid destructive commands unless the user "
+            "explicitly asks. Only write a file when the user wants one to "
+            "keep or download — for content they merely asked to see, render "
+            "it in the chat reply instead. When you create files, save them "
+            "under artifacts/ (zipping several into one archive when the user "
+            "wants a bundle), tell them the relative path (it appears in the "
+            "Artifacts tab), and still show the relevant result or a short "
+            "summary inline.")
     if ctx.get("vision"):
         parts.append("An image can be attached to a message; inspect it when "
                      "the user asks about it.")
@@ -979,9 +1297,14 @@ _TERMINAL_TOOL = {
         "name": "run_terminal",
         "description": (
             "Run a shell command in the user's sandboxed terminal container. "
-            "Use this to inspect files, run scripts, install packages, or "
-            "gather information. Commands run in the sandbox, never on the "
-            "farm host. Save user-facing output files under artifacts/."),
+            "Use it for real execution: Python/Node/shell scripts, math and "
+            "data tasks, file conversion, building projects, and zipping "
+            "artifacts. If a needed package or tool is missing, install it "
+            "(pip3 install --user, npm install, or sudo apt-get install -y) "
+            "and continue. Commands run in the sandbox, never on the farm "
+            "host. Only write files the user asked to keep or download "
+            "(under artifacts/); for content the user just wants to see, "
+            "render it in the chat reply instead of only writing a file."),
         "parameters": {
             "type": "object",
             "properties": {
@@ -1019,6 +1342,371 @@ _MEMORY_TOOL = {
 }
 
 
+_MEMORY_SAVE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "save_memory",
+        "description": (
+            "Save a durable fact or preference the user explicitly asked you "
+            "to remember. Do not save ordinary chat, secrets, or credentials "
+            "unless the user explicitly asks. Use search_memory before saving "
+            "when unsure whether it already exists."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string",
+                            "description": "The memory text to save"},
+                "title": {"type": "string",
+                          "description": "Short title (optional)"},
+            },
+            "required": ["content"],
+        },
+    },
+}
+
+
+_TODOS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "update_todos",
+        "description": (
+            "Create or replace the task todo list for multi-step work. Break "
+            "the task into 3-8 concrete steps, keep exactly one in_progress, "
+            "and update statuses as you go. Use it for big tasks; skip it for "
+            "one-step requests. This is the only way to maintain the visible "
+            "todo list."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "todos": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "content": {"type": "string"},
+                            "status": {"type": "string",
+                                       "enum": ["pending", "in_progress",
+                                                "completed", "cancelled"]},
+                            "priority": {"type": "string",
+                                         "enum": ["high", "medium", "low"]},
+                        },
+                        "required": ["content", "status"],
+                    },
+                },
+                "explanation": {"type": "string"},
+            },
+            "required": ["todos"],
+        },
+    },
+}
+
+_TODO_STATUSES = ("pending", "in_progress", "completed", "cancelled")
+
+
+def _normalize_todos(args: dict) -> list:
+    out = []
+    raw = args.get("todos")
+    if not isinstance(raw, list):
+        return out
+    for t in raw[:50]:
+        if not isinstance(t, dict):
+            continue
+        content = str(t.get("content") or "").strip()
+        if not content:
+            continue
+        status = str(t.get("status") or "pending").strip().lower()
+        if status not in _TODO_STATUSES:
+            status = "pending"
+        priority = str(t.get("priority") or "").strip().lower()
+        item = {"content": content[:500], "status": status}
+        if priority in ("high", "medium", "low"):
+            item["priority"] = priority
+        out.append(item)
+    return out
+
+
+def _todo_summary(todos: list) -> str:
+    if not todos:
+        return "Todo list cleared."
+    done = sum(1 for t in todos if t["status"] == "completed")
+    lines = [f"Todo list updated ({done}/{len(todos)} completed):"]
+    for t in todos:
+        lines.append(f"- [{t['status']}] {t['content']}")
+    return "\n".join(lines)[:4000]
+
+
+def _set_master_todos(owner: str, key: str, chat_id: str, todos: list) -> None:
+    try:
+        data = _read_store(owner, key)
+        cur = data.get("todos")
+        if not isinstance(cur, dict):
+            cur = {}
+        cur[chat_id or ""] = todos
+        if len(cur) > 50:
+            for k in list(cur)[:-50]:
+                cur.pop(k, None)
+        data["todos"] = cur
+        _write_store(owner, data, key)
+    except Exception:
+        pass
+
+
+def _load_master_todos(owner: str, key: str, chat_id: str) -> list:
+    try:
+        data = _read_store(owner, key)
+        cur = data.get("todos")
+        if isinstance(cur, dict):
+            val = cur.get(chat_id or "")
+            return val if isinstance(val, list) else []
+    except Exception:
+        pass
+    return []
+
+
+_SPAWN_AGENTS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spawn_agents",
+        "description": (
+            "Delegate one or more independent subtasks to background "
+            "sub-agents. Each gets a fresh context and its own tool loop, then "
+            "returns a concise report. Use it for parallelizable work (research, "
+            "several files, separate analyses) and for keeping your own context "
+            "lean. The number you can run at once is capped by the model's "
+            "spare inference slots; extra tasks queue. Sub-agents cannot ask "
+            "the user questions. Call wait_agents when you need their results "
+            "before answering. Omit `model` to use the current chat model; if "
+            "you set one it MUST be an existing configured model id — never "
+            "invent names. If a sub-agent fails, read the error, split the "
+            "work into smaller tasks, and retry."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tasks": {
+                    "type": "array",
+                    "description": "Subtasks to run, each with a self-contained task description",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "task": {"type": "string"},
+                            "name": {"type": "string",
+                                     "description": "Short label"},
+                            "model": {"type": "string",
+                                      "description": "Optional model override"},
+                        },
+                        "required": ["task"],
+                    },
+                },
+                "model": {"type": "string",
+                          "description": "Default model for tasks without one"},
+                "wait": {"type": "boolean",
+                         "description": "Wait for completion before returning"},
+                "timeout_seconds": {"type": "integer"},
+            },
+            "required": ["tasks"],
+        },
+    },
+}
+
+_WAIT_AGENTS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "wait_agents",
+        "description": (
+            "Wait for spawned sub-agents to finish (optionally a specific id "
+            "list; omit to wait for all of yours) and return their reports."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ids": {"type": "array", "items": {"type": "string"}},
+                "timeout_seconds": {"type": "integer"},
+            },
+        },
+    },
+}
+
+_CANCEL_AGENT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "cancel_agent",
+        "description": "Cancel a running sub-agent by id.",
+        "parameters": {
+            "type": "object",
+            "properties": {"id": {"type": "string"}},
+            "required": ["id"],
+        },
+    },
+}
+
+
+_ASK_USER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "ask_user",
+        "description": (
+            "Ask the user a clarifying question and wait for their answer "
+            "before continuing. Use whenever you are unsure how to proceed: "
+            "an unclear goal, missing requirement, ambiguous approach, "
+            "unknown scope/constraints, or a choice that changes what you "
+            "build. You may ask one or several questions in a single call: "
+            "use the `questions` array to batch independent details (for "
+            "example design style + target areas) so the user answers them in "
+            "one form. Give 2-6 plausible options per question and allow a "
+            "free-text answer. Before starting non-trivial work, if your "
+            "confidence that you understand the user's intent is below 0.8, "
+            "ask here before proceeding; at 0.8 or higher, proceed. This is "
+            "the only channel for questions to the user: never ask questions "
+            "in the reply text. Skip it only for trivial/casual requests with "
+            "obvious intent."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string",
+                          "description": "Optional form title"},
+                "questions": {
+                    "type": "array",
+                    "description": (
+                        "One or more questions to ask in a single form. Use "
+                        "several when you need multiple details (e.g. design "
+                        "style + which areas). The user answers each."),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string"},
+                            "header": {"type": "string",
+                                       "description": "Short label (<= 30 chars)"},
+                            "options": {
+                                "type": "array",
+                                "description": "Up to 6 short choices",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "label": {"type": "string"},
+                                        "description": {"type": "string"},
+                                    },
+                                    "required": ["label"],
+                                },
+                            },
+                            "allow_custom": {"type": "boolean"},
+                            "multi_select": {"type": "boolean"},
+                        },
+                        "required": ["question"],
+                    },
+                },
+                "question": {"type": "string",
+                             "description": "Single question (legacy shorthand)"},
+                "header": {"type": "string"},
+                "options": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": {"type": "string"},
+                            "description": {"type": "string"},
+                        },
+                        "required": ["label"],
+                    },
+                },
+                "allow_custom": {"type": "boolean"},
+                "multi_select": {"type": "boolean"},
+            },
+        },
+    },
+}
+
+# question_id -> {"future": asyncio.Future, "user": str, "created": float}
+_ASK_PENDING: dict = {}
+
+
+def _normalize_ask_options(raw) -> list:
+    opts = []
+    if not isinstance(raw, list):
+        return opts
+    for o in raw[:6]:
+        if isinstance(o, dict):
+            label = str(o.get("label") or o.get("value") or o.get("text")
+                        or "").strip()
+            desc = str(o.get("description") or "").strip()
+        else:
+            label, desc = str(o or "").strip(), ""
+        if label:
+            opts.append({"label": label[:200], "description": desc[:300]})
+    return opts
+
+
+def _normalize_ask_question(o) -> dict | None:
+    if not isinstance(o, dict):
+        return None
+    question = str(o.get("question") or o.get("prompt") or "").strip()
+    if not question:
+        return None
+    return {
+        "header": (str(o.get("header") or "").strip() or "Question")[:60],
+        "question": question[:2000],
+        "options": _normalize_ask_options(o.get("options")),
+        "allow_custom": bool(o.get("allow_custom", True)),
+        "multi_select": bool(o.get("multi_select", False)),
+    }
+
+
+def _normalize_ask_questions(args: dict) -> list:
+    items = []
+    raw = args.get("questions")
+    if isinstance(raw, list):
+        for o in raw[:8]:
+            nq = _normalize_ask_question(o)
+            if nq:
+                items.append(nq)
+    if not items:
+        nq = _normalize_ask_question(args)
+        if nq:
+            items.append(nq)
+    return items
+
+
+async def _ask_user(args: dict, user: str, q) -> str:
+    questions = _normalize_ask_questions(args)
+    if not questions:
+        return "[error] missing question"
+    qid = uuid.uuid4().hex
+    fut = asyncio.get_running_loop().create_future()
+    _ASK_PENDING[qid] = {"future": fut, "user": user, "created": time.time()}
+    await q.put(("event", {"ask_user": {
+        "id": qid,
+        "title": str(args.get("title") or "").strip()[:120],
+        "questions": questions,
+    }}))
+    _alog("ask_user id=%s questions=%d", qid, len(questions))
+    try:
+        ans = await asyncio.wait_for(fut, timeout=900)
+    except asyncio.TimeoutError:
+        return ("[no answer] the user did not respond. Do not repeat the "
+                "same question unless it is still necessary.")
+    finally:
+        _ASK_PENDING.pop(qid, None)
+    answers = ans.get("answers") if isinstance(ans, dict) else None
+    if not isinstance(answers, list):
+        # legacy single-answer shape
+        answers = [{"selected": (ans or {}).get("selected") or [],
+                    "custom": (ans or {}).get("custom") or ""}]
+    lines = []
+    for i, qd in enumerate(questions):
+        a = answers[i] if i < len(answers) and isinstance(answers[i], dict) else {}
+        selected = a.get("selected") or []
+        if not isinstance(selected, list):
+            selected = [str(selected)]
+        selected = [str(s).strip() for s in selected if str(s).strip()]
+        custom = str(a.get("custom") or "").strip()
+        bits = []
+        if selected:
+            bits.append("selected: " + ", ".join(selected))
+        if custom:
+            bits.append("own answer: " + custom)
+        lines.append(f"Q{i + 1}: {qd['question']}\nA{i + 1}: "
+                     + ("; ".join(bits) if bits else "(skipped)"))
+    return "\n".join(lines)
+
+
 def _ensure_terminal_sync():
     try:
         st = terminal.status()
@@ -1052,8 +1740,21 @@ def _terminal_text(out: dict) -> str:
     return (head + "\n" + body + tail)[:12000]
 
 
-def _assistant_tool_specs(ctx, c):
+def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False):
     tools, dispatch = [], {}
+    # Main chat only: structured clarifying questions. Sub-agents must never
+    # talk to the user, so they get no ask_user tool.
+    tools.append(_TODOS_TOOL)
+    dispatch["update_todos"] = {"kind": "todos"}
+    if not for_subagent:
+        tools.append(_ASK_USER_TOOL)
+        dispatch["ask_user"] = {"kind": "ask_user"}
+    if allow_agents and not for_subagent:
+        for spec, name in ((_SPAWN_AGENTS_TOOL, "spawn_agents"),
+                           (_WAIT_AGENTS_TOOL, "wait_agents"),
+                           (_CANCEL_AGENT_TOOL, "cancel_agent")):
+            tools.append(spec)
+            dispatch[name] = {"kind": "agents", "tool": name}
     if c.terminal_enabled and ctx.get("terminal_installed"):
         tools.append(_TERMINAL_TOOL)
         dispatch["run_terminal"] = {"kind": "terminal"}
@@ -1061,6 +1762,12 @@ def _assistant_tool_specs(ctx, c):
         tools.append(_MEMORY_TOOL)
         dispatch["search_memory"] = {
             "kind": "memory",
+            "collection": c.collection,
+            "model": c.embedding_model,
+        }
+        tools.append(_MEMORY_SAVE_TOOL)
+        dispatch["save_memory"] = {
+            "kind": "memory_save",
             "collection": c.collection,
             "model": c.embedding_model,
         }
@@ -1076,6 +1783,8 @@ def _assistant_tool_specs(ctx, c):
             tname = str(t.get("name") or "")
             if not tname:
                 continue
+            if not scoping.tool_allowed(ns, tname):
+                continue
             fname = f"mcp__{ns}__{tname}"
             schema = t.get("inputSchema")
             if not isinstance(schema, dict):
@@ -1086,7 +1795,8 @@ def _assistant_tool_specs(ctx, c):
                                 or f"{ns} tool {tname}")[:500],
                 "parameters": schema}})
             dispatch[fname] = {"kind": "mcp", "server_id": conn.id,
-                               "tool": tname}
+                               "tool": tname,
+                               "destructive": tool_is_destructive(ns, tname)}
     return tools, dispatch
 
 
@@ -1117,8 +1827,398 @@ def _mcp_result_text(result) -> str:
     return "\n".join(parts)[:12000]
 
 
+async def _execute_tool_text(name, args, spec, user, session,
+                             terminal_err="") -> str:
+    """Execute a non-ask/non-agent tool and return its text result.
+
+    Shared by the main chat tool loop and sub-agents so both use identical
+    terminal/memory/MCP behavior."""
+    kind = spec.get("kind")
+    if kind == "terminal":
+        if terminal_err:
+            return f"[error] terminal unavailable: {terminal_err}"
+        cmd = str(args.get("command") or "").strip()
+        if not cmd:
+            return "[error] missing command"
+        out = await run_in_threadpool(
+            terminal.exec_command, user, cmd,
+            str(args.get("cwd") or ""), session, 60)
+        return _terminal_text(out)
+    if kind == "memory_save":
+        content = str(args.get("content") or "").strip()
+        title = str(args.get("title") or "").strip()
+        if not content:
+            return "[error] missing memory content"
+        try:
+            text = await _save_memory(spec["collection"], spec["model"],
+                                      content, title)
+            _alog("memory_saved collection=%s chars=%d",
+                  spec["collection"], len(content))
+            return text
+        except Exception as e:  # noqa: BLE001
+            return f"[error] memory save failed: {e}"
+    if kind == "memory":
+        query = str(args.get("query") or "").strip()
+        try:
+            n = int(args.get("limit") or 4)
+        except Exception:
+            n = 4
+        n = max(1, min(n, 12))
+        if not query:
+            return "[error] missing memory query"
+        try:
+            mh = await _recall(spec["collection"], spec["model"], query, n)
+            _alog("memory_tool collection=%s hits=%d",
+                  spec["collection"], len(mh))
+            return _format_memory_hits(mh)
+        except Exception as e:  # noqa: BLE001
+            return f"[error] memory search failed: {e}"
+    if kind == "mcp":
+        if spec.get("destructive") and not scoping.destructive_allowed():
+            return "[error] destructive tool is not permitted for this key"
+        try:
+            out = await mcp_manager.call_tool(
+                spec["server_id"], spec["tool"], args)
+            return _mcp_result_text(out)
+        except Exception as e:  # noqa: BLE001
+            return f"[error] {e}"
+    return f"[error] unknown tool: {name}"
+
+
+def _is_model_retryable(msg: str) -> bool:
+    m = str(msg).lower()
+    return any(s in m for s in (
+        "parse tool call", "parse_error", "invalid string", "failed to parse",
+        "(429", " 429", "(500", " 500", "(502", " 502", "(503", " 503",
+        "(504", " 504", "timeout", "connection", "temporarily"))
+
+
+def _model_retry_nudge(msg: str) -> str:
+    m = str(msg).lower()
+    if any(s in m for s in ("parse tool call", "parse_error", "invalid string",
+                            "failed to parse")):
+        return ("[retry] Your previous response was rejected: a tool call's "
+                "arguments were not valid JSON. This is usually caused by "
+                "large multi-line shell commands or heredocs with quotes. "
+                "Retry now with small tool arguments: no big heredocs, write "
+                "files in short chunks or with a compact script, and split "
+                "the task if needed.")
+    return ("[retry] The model call failed transiently. Retry the same step; "
+            "if the task is large, split it into smaller steps and keep tool "
+            "arguments short.")
+
+
+def _resolve_agent_model(requested: str, default: str) -> tuple:
+    """Return (model, warning). Unknown overrides fall back to the chat model
+    instead of launching an agent against a hallucinated id."""
+    req = str(requested or "").strip()
+    if req and assistant_agents.model_config(req):
+        return req, ""
+    if req:
+        if assistant_agents.model_config(default):
+            return default, f"model '{req}' not found; used '{default}'"
+        return "", f"model '{req}' not found"
+    return str(default or "").strip(), ""
+
+
+def _agent_fallback_result(agent: dict, note: str = "") -> str:
+    """Never finish an agent with an empty report: summarize what it did."""
+    parts = []
+    if note:
+        parts.append(note)
+    todos = [t for t in (agent.get("todos") or []) if isinstance(t, dict)]
+    if todos:
+        parts.append("Todo status:\n" + "\n".join(
+            f"- [{t.get('status') or 'pending'}] {t.get('content') or ''}"
+            for t in todos[-10:]))
+    results = [s for s in (agent.get("steps") or [])
+               if isinstance(s, dict) and s.get("kind") == "tool_result"]
+    if results:
+        last = results[-1]
+        parts.append(f"Last tool output ({last.get('name') or 'tool'}):\n"
+                     + str(last.get("text") or "")[:1800])
+    if not parts:
+        parts.append("Task completed, but the agent returned no final text.")
+    return "\n\n".join(parts)
+
+
+def _agent_report(a: dict) -> str:
+    st = a.get("status")
+    head = f"[{a.get('id')}] {a.get('name')} ({a.get('model')}) — {st}"
+    if st == "done":
+        return head + "\n" + ((a.get("result") or "(no result)")[:12000])
+    if st == "error":
+        return head + "\nERROR: " + (a.get("error") or "")[:4000]
+    return head + "\n(still running)"
+
+
+def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
+    parts = [
+        "You are a sub-agent of the Llama RPC Farm assistant. Work on ONE "
+        "delegated task and return a concise report to the parent agent. You "
+        "never talk to the user and never ask questions. Use only the tools "
+        "provided. Keep the final answer information-dense: findings, code, "
+        "file paths, decisions, and exactly what the parent needs. If you are "
+        "blocked, say precisely what is missing.",
+        "Delegated task:\n" + (agent.get("task") or ""),
+        "For multi-step work, create and update your own todo list with "
+        "`update_todos` (3-8 concrete steps for THIS delegated task, one "
+        "in_progress at a time). Do not use a generic project template.",
+    ]
+    if c.terminal_enabled and ctx.get("terminal_installed"):
+        parts.append(
+            "You have run_terminal in the user's sandbox. Use it for real "
+            "execution and install missing tools if needed. Keep tool-call "
+            "arguments small: avoid huge multi-line heredocs (their quotes "
+            "can break JSON); write files in short chunks or with a compact "
+            "script, and split large tasks. Files the parent may need should "
+            "be written under artifacts/; report their paths.")
+    if c.collection and c.embedding_model:
+        parts.append("You may use search_memory for stored context.")
+    return "\n\n".join(parts)
+
+
+async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
+                        user: str, session: str) -> None:
+    """Background sub-agent: own context, own tool loop, concise report."""
+    aid = agent["id"]
+    model = agent.get("model") or c.model
+    tools, dispatch = _assistant_tool_specs(
+        ctx, c, allow_agents=False, for_subagent=True)
+    convo = [{"role": "system", "content": _agent_system_prompt(agent, ctx, c)},
+             {"role": "user", "content": agent.get("task") or ""}]
+    terminal_err = ""
+    if c.terminal_enabled and ctx.get("terminal_installed"):
+        terminal_err = await run_in_threadpool(_ensure_terminal_sync)
+    timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0, pool=60.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        for _round in range(10):
+            if agent["cancel"].is_set():
+                raise asyncio.CancelledError()
+            payload = {"model": model, "messages": convo, "stream": True}
+            if tools:
+                payload["tools"] = tools
+                payload["tool_choice"] = "auto"
+            text, reasoning, calls = "", "", {}
+            last_err = None
+            for attempt in range(3):
+                if agent["cancel"].is_set():
+                    raise asyncio.CancelledError()
+                content_parts, reasoning_parts, calls = [], [], {}
+
+                async def absorb(src):
+                    rc = src.get("reasoning_content")
+                    if rc:
+                        reasoning_parts.append(str(rc))
+                        assistant_agents.append_live(aid, str(rc), True)
+                    cc = src.get("content")
+                    if isinstance(cc, list):
+                        cc = "".join(str((x or {}).get("text") or "")
+                                     if isinstance(x, dict) else str(x) for x in cc)
+                    if cc:
+                        content_parts.append(str(cc))
+                        assistant_agents.append_live(aid, str(cc), False)
+                    for tc in (src.get("tool_calls") or []):
+                        idx = tc.get("index", 0)
+                        slot = calls.setdefault(
+                            idx, {"id": "", "name": "", "arguments": ""})
+                        if tc.get("id"):
+                            slot["id"] = str(tc["id"])
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            slot["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            slot["arguments"] += str(fn["arguments"])
+
+                try:
+                    async with client.stream(
+                            "POST", _gateway_url("") + "/v1/chat/completions",
+                            json=payload, headers=fwd) as r:
+                        if r.status_code != 200:
+                            body = (await r.aread()).decode("utf-8", "replace")
+                            raise RuntimeError(
+                                f"model call failed ({r.status_code}): {body[:500]}")
+                        ctype = (r.headers.get("content-type") or "").lower()
+                        if "text/event-stream" not in ctype:
+                            ev = json.loads(await r.aread())
+                            choice = (ev.get("choices") or [{}])[0]
+                            await absorb(choice.get("message") or {})
+                        else:
+                            async for line in r.aiter_lines():
+                                t = (line or "").strip()
+                                if not t.startswith("data:"):
+                                    continue
+                                data = t[5:].strip()
+                                if data == "[DONE]":
+                                    break
+                                try:
+                                    ev = json.loads(data)
+                                except Exception:
+                                    continue
+                                ch = ev.get("choices") or []
+                                if ch:
+                                    await absorb(ch[0].get("delta") or {})
+                    text = "".join(content_parts)
+                    reasoning = "".join(reasoning_parts)
+                    last_err = None
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    last_err = e
+                    msg = str(e)
+                    assistant_agents.reset_live(aid)
+                    if attempt < 2 and _is_model_retryable(msg):
+                        assistant_agents.add_step(
+                            aid, "retry", "model",
+                            f"attempt {attempt + 1} failed: {msg[:400]}")
+                        convo.append({"role": "user",
+                                      "content": _model_retry_nudge(msg)})
+                        await asyncio.sleep(0.8 * (attempt + 1))
+                        continue
+                    raise
+            if last_err is not None:
+                raise last_err
+            if not calls:
+                text = (text or "").strip()
+                if not text:
+                    text = _agent_fallback_result(agent)
+                assistant_agents.add_message(aid, "assistant", text, reasoning)
+                assistant_agents.set_result(aid, text)
+                return
+            ordered = [{
+                "id": s.get("id") or f"call_{i}",
+                "type": "function",
+                "function": {"name": s.get("name") or "",
+                             "arguments": s.get("arguments") or "{}"},
+            } for i, s in sorted(calls.items())]
+            convo.append({"role": "assistant", "content": text,
+                          "tool_calls": ordered})
+            assistant_agents.add_message(aid, "assistant", text, reasoning,
+                                         ordered)
+            for tc in ordered:
+                if agent["cancel"].is_set():
+                    raise asyncio.CancelledError()
+                fn = tc.get("function") or {}
+                name = str(fn.get("name") or "")
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except Exception:
+                    args = {}
+                if not isinstance(args, dict):
+                    args = {}
+                assistant_agents.add_step(aid, "tool_call", name,
+                                          json.dumps(args)[:1000])
+                spec = dispatch.get(name) or {}
+                if spec.get("kind") == "todos":
+                    todos = _normalize_todos(args)
+                    assistant_agents.set_todos(aid, todos)
+                    text_out = _todo_summary(todos)
+                else:
+                    text_out = await _execute_tool_text(
+                        name, args, spec, user, session, terminal_err)
+                assistant_agents.add_step(aid, "tool_result", name, text_out)
+                convo.append({"role": "tool",
+                              "tool_call_id": tc.get("id") or "call",
+                              "content": text_out})
+    assistant_agents.set_result(
+        aid, _agent_fallback_result(
+            agent, "Stopped after 10 tool rounds without a final answer."))
+
+
+async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
+                             user, session) -> str:
+    owner = _owner(request)
+    key = _store_key(request)
+    if tool == "spawn_agents":
+        tasks = args.get("tasks")
+        if not isinstance(tasks, list) or not tasks:
+            return "[error] spawn_agents needs a non-empty tasks array"
+        tasks = tasks[:assistant_agents.MAX_TASKS_PER_SPAWN]
+        default_model = str(args.get("model") or c.model or "").strip()
+        existing = assistant_agents.active_ids(owner)
+        if len(existing) >= assistant_agents.MAX_AGENTS_PER_OWNER:
+            return (f"[error] agent limit reached "
+                    f"({assistant_agents.MAX_AGENTS_PER_OWNER} active)")
+        created, errors = [], []
+        for t in tasks:
+            if isinstance(t, str):
+                t = {"task": t}
+            if not isinstance(t, dict):
+                continue
+            task = str(t.get("task") or "").strip()
+            if not task:
+                continue
+            model, warn = _resolve_agent_model(
+                str(t.get("model") or default_model), default_model)
+            if not model:
+                errors.append(warn or "no valid model")
+                continue
+            if warn:
+                # keep the task running on the chat model, but surface the
+                # bad override so the orchestrator can correct itself.
+                errors.append(warn)
+            try:
+                _check_model(model)
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{model}: {e}")
+                continue
+            if assistant_agents.subagent_capacity(model) <= 0:
+                errors.append(f"{model}: no spare inference slots for sub-agents")
+                continue
+            a = assistant_agents.create(
+                owner, key, str(t.get("name") or task)[:80], model, task,
+                parent_chat=getattr(c, "chat_id", "") or "")
+            assistant_agents.spawn(
+                a, lambda ag, ctx=ctx: _run_subagent(
+                    ag, ctx, c, fwd, user, session))
+            created.append(a)
+        if not created:
+            extra = ("\n" + "\n".join(errors)) if errors else ""
+            return "[error] no agents started" + extra
+        ids = [a["id"] for a in created]
+        if args.get("wait"):
+            timeout = float(args.get("timeout_seconds") or 300)
+            res = await assistant_agents.wait(ids, timeout)
+            extra = ("\n\n" + "\n".join(errors)) if errors else ""
+            return "\n\n".join(_agent_report(a) for a in res) + extra
+        lines = ["started %d sub-agent(s): %s" % (
+            len(created),
+            ", ".join(f"{a['id']} ({a['name']}, {a['model']})"
+                      for a in created))]
+        models = sorted({a["model"] for a in created})
+        lines.append("sub-agent capacity: " + ", ".join(
+            f"{m}={assistant_agents.subagent_capacity(m)}"
+            + (f" (~{assistant_agents.context_per_slot(m)} tokens each)"
+               if assistant_agents.context_per_slot(m) else "")
+            for m in models))
+        lines.append("Call wait_agents with these ids (or none to wait for "
+                     "all) when you need their results.")
+        if errors:
+            lines.append("skipped: " + "; ".join(errors))
+        return "\n".join(lines)
+    if tool == "wait_agents":
+        ids = args.get("ids")
+        if not isinstance(ids, list) or not ids:
+            ids = assistant_agents.active_ids(owner)
+        ids = [str(x) for x in ids][:64]
+        timeout = float(args.get("timeout_seconds") or 300)
+        res = await assistant_agents.wait(ids, timeout)
+        if not res:
+            return "No matching sub-agents."
+        return "\n\n".join(_agent_report(a) for a in res)
+    if tool == "cancel_agent":
+        aid = str(args.get("id") or "")
+        a = assistant_agents.get(aid)
+        if not a or a.get("owner") != owner:
+            return "[error] agent not found"
+        assistant_agents.cancel(aid)
+        return f"cancelled {aid}"
+    return "[error] unknown agent tool"
+
+
 async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
-                               dispatch, terminal_enabled):
+                               dispatch, terminal_enabled, ctx=None):
     user = _login_name(request)
     session = "assistant-" + _owner(request)[:16]
     base = _gateway_url("")
@@ -1133,7 +2233,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
                                 pool=60.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
-            for _round in range(6):
+            for _round in range(10):
                 payload = {"model": c.model, "messages": convo,
                            "tools": tools, "tool_choice": "auto",
                            "stream": True}
@@ -1240,45 +2340,23 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     _alog("tool_call name=%s arg_keys=%s", name,
                           ",".join(sorted(args.keys()))[:200])
                     spec = dispatch.get(name) or {}
-                    if spec.get("kind") == "terminal":
-                        if terminal_err:
-                            text = f"[error] terminal unavailable: {terminal_err}"
-                        else:
-                            cmd = str(args.get("command") or "").strip()
-                            if not cmd:
-                                text = "[error] missing command"
-                            else:
-                                out = await run_in_threadpool(
-                                    terminal.exec_command, user, cmd,
-                                    str(args.get("cwd") or ""), session, 60)
-                                text = _terminal_text(out)
-                    elif spec.get("kind") == "memory":
-                        query = str(args.get("query") or "").strip()
-                        try:
-                            n = int(args.get("limit") or 4)
-                        except Exception:
-                            n = 4
-                        n = max(1, min(n, 12))
-                        if not query:
-                            text = "[error] missing memory query"
-                        else:
-                            try:
-                                mh = await _recall(spec["collection"],
-                                                   spec["model"], query, n)
-                                text = _format_memory_hits(mh)
-                                _alog("memory_tool collection=%s hits=%d",
-                                      spec["collection"], len(mh))
-                            except Exception as e:  # noqa: BLE001
-                                text = f"[error] memory search failed: {e}"
-                    elif spec.get("kind") == "mcp":
-                        try:
-                            out = await mcp_manager.call_tool(
-                                spec["server_id"], spec["tool"], args)
-                            text = _mcp_result_text(out)
-                        except Exception as e:  # noqa: BLE001
-                            text = f"[error] {e}"
+                    if spec.get("kind") == "ask_user":
+                        text = await _ask_user(args, user, q)
+                    elif spec.get("kind") == "todos":
+                        todos = _normalize_todos(args)
+                        chat_id = getattr(c, "chat_id", "") or ""
+                        _set_master_todos(_owner(request), _store_key(request),
+                                          chat_id, todos)
+                        await q.put(("event", {"todos": {
+                            "chat_id": chat_id, "todos": todos}}))
+                        text = _todo_summary(todos)
+                    elif spec.get("kind") == "agents":
+                        text = await _handle_agent_tool(
+                            spec.get("tool"), args, ctx or {}, c, request,
+                            fwd, user, session)
                     else:
-                        text = f"[error] unknown tool: {name}"
+                        text = await _execute_tool_text(
+                            name, args, spec, user, session, terminal_err)
                     _alog("tool_result name=%s chars=%d",
                           name, len(text or ""))
                     await q.put(("event", {"tool_result": {
@@ -1287,7 +2365,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                   "tool_call_id": tc.get("id") or "call",
                                   "content": text})
             else:
-                final = "Stopped after 6 tool rounds."
+                final = "Stopped after 10 tool rounds."
         await q.put(("done", (final, content_streamed)))
 
     async def _stream():
@@ -1394,6 +2472,17 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         if m.role == "assistant" and not str(m.content or "").strip():
             continue
         msgs.append({"role": m.role, "content": m.content})
+    try:
+        _settings = _load_settings(_owner(request), _store_key(request))
+        _pct = int(_settings.get("context_compact_percent") or 90)
+    except Exception:
+        _pct = 90
+    _ctx_limit = _model_context_tokens(c.model)
+    _before = len(msgs)
+    msgs, _dropped = _compact_messages(msgs, _ctx_limit, _pct)
+    if _dropped:
+        _alog("chat_compact model=%s context=%d pct=%d dropped=%d",
+              c.model, _ctx_limit, _pct, _dropped)
     all_images = [str(x) for x in (c.images or []) if str(x).strip()]
     if c.image and c.image not in all_images:
         all_images.insert(0, c.image)
@@ -1428,7 +2517,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     if tools:
         return await _assistant_tool_chat(
             msgs, c, request, fwd, hits, tools, dispatch,
-            c.terminal_enabled)
+            c.terminal_enabled, ctx)
 
     base = _gateway_url("")
 
@@ -1870,6 +2959,58 @@ def _require_collection(request: Request, name: str,
         raise HTTPException(400, f"collection '{name}' does not exist")
 
 
+class PromptIn(pydantic.BaseModel):
+    skills: list[str] | None = None
+    mcp_servers: list[str] | None = None
+    terminal_enabled: bool = False
+    collection: str = ""
+    embedding_model: str = ""
+    pinned_docs: list[str] = []
+    system_prompt: str = ""
+
+
+@router.post("/api/assistant/system-prompt")
+async def assistant_system_prompt_preview(k: PromptIn, request: Request):
+    """Return the assembled dynamic system prompt for the caller's current
+    capabilities + their extra instructions (settings preview)."""
+    ctx = await run_in_threadpool(_context, request)
+    return {"prompt": _dynamic_system_prompt(ctx, k, request)}
+
+
+class AnswerItem(pydantic.BaseModel):
+    selected: list[str] = []
+    custom: str = ""
+
+
+class AnswerIn(pydantic.BaseModel):
+    question_id: str
+    # one entry per question in the form; legacy single answers still work
+    answers: list[AnswerItem] = []
+    selected: list[str] = []
+    custom: str = ""
+
+
+@router.post("/api/assistant/answer")
+async def assistant_answer(k: AnswerIn, request: Request):
+    """Resolve a pending ask_user question (single or multi-question form)."""
+    entry = _ASK_PENDING.get(k.question_id)
+    if not entry:
+        raise HTTPException(404, "question expired or unknown")
+    who = _login_name(request)
+    if entry.get("user") and who and entry["user"] != who:
+        raise HTTPException(403, "not your question")
+    fut = entry.get("future")
+    if fut is None or fut.done():
+        raise HTTPException(409, "already answered")
+    answers = [{"selected": a.selected, "custom": a.custom} for a in k.answers]
+    if not answers:
+        answers = [{"selected": k.selected, "custom": k.custom}]
+    fut.set_result({"answers": answers})
+    _alog("ask_user_answered id=%s answers=%d",
+          k.question_id, len(answers))
+    return {"ok": True}
+
+
 @router.post("/api/assistant/chat")
 async def assistant_chat(c: ChatIn, request: Request):
     """Stream headers immediately; prepare memory/tools with keepalives.
@@ -1904,6 +3045,156 @@ async def assistant_chat(c: ChatIn, request: Request):
     return StreamingResponse(_stream(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache",
                                       "X-Accel-Buffering": "no"})
+
+
+# ---------------- sub-agents ----------------
+def _persisted_agents(owner: str, key: str) -> list:
+    try:
+        data = _read_store(owner, key)
+    except Exception:
+        return []
+    arr = data.get("agents")
+    return [a for a in arr if isinstance(a, dict)] if isinstance(arr, list) else []
+
+
+def _purge_chat_records(owner: str, key: str, chat_id: str) -> None:
+    """Drop persisted agent transcripts + master todos for a deleted/cleared
+    chat so its run cards cannot reappear."""
+    try:
+        data = _read_store(owner, key)
+        arr = data.get("agents")
+        if isinstance(arr, list):
+            data["agents"] = [
+                a for a in arr
+                if not (isinstance(a, dict)
+                        and (a.get("parent_chat") or "") == (chat_id or ""))]
+        todos = data.get("todos")
+        if isinstance(todos, dict):
+            todos.pop(chat_id or "", None)
+            data["todos"] = todos
+        _write_store(owner, data, key)
+    except Exception:
+        pass
+
+
+def _persist_agent(owner: str, key: str, agent: dict) -> None:
+    if not owner:
+        return
+    try:
+        data = _read_store(owner, key)
+    except Exception:
+        data = {}
+    arr = [a for a in (data.get("agents") or [])
+           if isinstance(a, dict) and a.get("id") != agent.get("id")]
+    arr.insert(0, agent)
+    data["agents"] = arr[:40]
+    try:
+        _write_store(owner, data, key)
+    except Exception:
+        pass
+
+
+assistant_agents.set_persister(_persist_agent)
+
+
+@router.get("/api/assistant/todos")
+async def assistant_todos(request: Request, chat_id: str = ""):
+    return {"chat_id": chat_id,
+            "todos": _load_master_todos(_owner(request), _store_key(request),
+                                        chat_id)}
+
+
+@router.get("/api/assistant/agents")
+async def assistant_agents_list(request: Request, model: str = "",
+                               chat_id: str | None = None):
+    owner = _owner(request)
+    key = _store_key(request)
+    merged = {a.get("id"): a for a in _persisted_agents(owner, key)
+              if a.get("id")}
+    for a in assistant_agents.list_for(owner):
+        merged[a["id"]] = a
+    items = sorted(merged.values(), key=lambda x: x.get("created") or 0,
+                   reverse=True)[:60]
+    if chat_id is not None:
+        items = [a for a in items
+                 if (a.get("parent_chat") or "") == (chat_id or "")]
+    if model:
+        # "all agents for this model" (active + finished)
+        items = [a for a in items if a.get("model") == model]
+    cap = assistant_agents.capacity_snapshot(model) if model else None
+    return {"agents": items, "capacity": cap}
+
+
+@router.get("/api/assistant/agents/stream")
+async def assistant_agents_stream(request: Request,
+                                  chat_id: str | None = None):
+    """SSE: initial snapshot, then live agent/step/delta events for this owner
+    (optionally scoped to one chat)."""
+    owner = _owner(request)
+    q = assistant_agents.subscribe(owner)
+
+    def _scoped(list_):
+        if chat_id is None:
+            return list_
+        cid = chat_id or ""
+        return [a for a in list_ if (a.get("parent_chat") or "") == cid]
+
+    def _keep(ev):
+        if chat_id is None:
+            return True
+        if ev.get("type") == "agent":
+            return (ev.get("agent") or {}).get("parent_chat", "") == (chat_id or "")
+        if ev.get("type") in ("agent_delta", "agent_step"):
+            return (ev.get("chat_id") or "") == (chat_id or "")
+        return True
+
+    async def gen():
+        try:
+            yield "data: " + json.dumps(
+                {"type": "agents",
+                 "agents": _scoped(assistant_agents.list_for(owner))}) + "\n\n"
+            while True:
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=15.0)
+                    if ev.get("type") == "agents" and chat_id is not None:
+                        ev = dict(ev)
+                        ev["agents"] = _scoped(ev.get("agents") or [])
+                    if not _keep(ev):
+                        continue
+                    yield "data: " + json.dumps(ev) + "\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            raise
+        finally:
+            assistant_agents.unsubscribe(owner, q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
+@router.get("/api/assistant/agents/{agent_id}")
+async def assistant_agent_detail(agent_id: str, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    a = assistant_agents.get(agent_id)
+    if a is not None and a.get("owner") == owner:
+        return {"agent": assistant_agents.detail(a)}
+    for x in _persisted_agents(owner, key):
+        if x.get("id") == agent_id:
+            return {"agent": x}
+    raise HTTPException(404, "agent not found")
+
+
+@router.post("/api/assistant/agents/{agent_id}/cancel")
+async def assistant_agent_cancel(agent_id: str, request: Request):
+    owner = _owner(request)
+    a = assistant_agents.get(agent_id)
+    if not a or a.get("owner") != owner:
+        raise HTTPException(404, "agent not found")
+    assistant_agents.cancel(agent_id)
+    return {"ok": True}
 
 
 @router.post("/api/assistant/ingest")

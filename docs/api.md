@@ -247,7 +247,9 @@ the caller's auth.
 | `GET /api/addons/terminal/user/output` / `POST /api/addons/terminal/user/input` | Read/send the caller's active shell |
 | `GET /api/addons/terminal/artifacts` | List the caller's sandbox artifacts |
 | `GET /api/addons/terminal/artifacts/download?path=` | Download an artifact |
+| `POST /api/addons/terminal/artifacts/zip` | Zip selected artifacts (`{"paths": [...]}`) into one download |
 | `DELETE /api/addons/terminal/artifacts?path=` | Delete an artifact |
+| `POST /api/assistant/answer` | Resolve a pending `ask_user` form (`{"question_id", "answers": [{"selected", "custom"}]}`; legacy single `selected`/`custom` still accepted) |
 | `GET /api/addons/terminal/client-config` | Sandbox client setup text |
 | `GET /api/addons/compatibility` | Addon support matrix for host OS/arch (Docker and ARM gates) |
 
@@ -264,7 +266,13 @@ and should use the Docker-backed Open Terminal addon.
 | `GET/POST/DELETE /api/assistant/chats/{id}` | Open / save / delete one chat |
 | `POST /api/assistant/chats/{id}/clear` | Clear one chat's messages |
 | `GET/POST /api/assistant/settings` | Per-user models, skills, MCP servers, terminal preference |
-| `POST /api/assistant/chat` | SSE chat; emits `memory`, `tool_call`, `tool_result`, content/reasoning deltas |
+| `POST /api/assistant/system-prompt` | Preview the assembled dynamic system prompt for current capabilities + extra instructions |
+| `GET /api/assistant/todos?chat_id=` | Master todo list for a chat |
+| `GET /api/assistant/agents` | List the caller's sub-agents + capacity (optional `?model=`) |
+| `GET /api/assistant/agents/stream` | SSE: live sub-agent status/step/delta events |
+| `GET /api/assistant/agents/{id}` | Sub-agent detail/transcript |
+| `POST /api/assistant/agents/{id}/cancel` | Cancel a running sub-agent |
+| `POST /api/assistant/chat` | SSE chat; emits `memory`, `ask_user`, `tool_call`, `tool_result`, content/reasoning deltas |
 | `POST /api/assistant/warm` | Wait for selected models to be ready before a turn |
 | `POST /api/assistant/docs/context` | Reconstruct pinned docs once for hidden chat-history context |
 | `POST /api/assistant/ingest` | Extract + embed documents |

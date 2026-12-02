@@ -1,0 +1,207 @@
+"""Sub-agents: capacity/context math, registry, tool scoping, UI contract."""
+import asyncio
+import os
+import types
+
+import assistant_agents as aa
+from routes import assistant
+
+HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _src(rel):
+    with open(os.path.join(HERE, rel), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_capacity_and_context_math(monkeypatch):
+    monkeypatch.setattr(aa, "_models", lambda: {
+        "one": {"flags": {"parallel": 1, "ctx-size": 32768}},
+        "two": {"flags": {"parallel": 2, "ctx-size": 32768}},
+        "lb": {"model_id": "lb", "load_balance": True, "lb_max_inflight": 5,
+               "flags": {"parallel": 5, "ctx-size": 131072},
+               "device_order": "m1-CUDA0,m2-CUDA0"},
+    })
+    assert aa.capacity_for_model("one") == 1
+    assert aa.subagent_capacity("one") == 0          # main reserves the only slot
+    assert aa.capacity_for_model("two") == 2
+    assert aa.subagent_capacity("two") == 1
+    # LB to 2 machines x 5 slots = 10 -> 9 sub-agents, 128k/5 per slot
+    assert aa.capacity_for_model("lb") == 10
+    assert aa.subagent_capacity("lb") == 9
+    assert aa.context_per_slot("two") == 16384
+    assert aa.context_per_slot("lb") == 131072 // 5
+    snap = aa.capacity_snapshot("lb")
+    assert snap["context_per_slot"] == 131072 // 5
+    assert snap["context_total"] == 131072
+    assert snap["parallel"] == 5
+    assert snap["replicas"] == 2
+
+
+def test_registry_spawn_runs_and_reports(monkeypatch):
+    monkeypatch.setattr(aa, "_models", lambda: {
+        "m": {"flags": {"parallel": 2, "ctx-size": 32768}}})
+    aa.purge_owner("owner-test")
+    a = aa.create("owner-test", "key", "probe", "m", "do the thing")
+
+    async def runner(agent):
+        aa.add_step(agent["id"], "tool_call", "x", "")
+        aa.set_result(agent["id"], "report")
+
+    async def run():
+        aa.spawn(a, runner)
+        await asyncio.wait_for(a["done_event"].wait(), 3)
+
+    asyncio.run(run())
+    assert a["status"] == "done"
+    assert a["result"] == "report"
+    assert aa.list_for("owner-test")[0]["id"] == a["id"]
+    aa.purge_owner("owner-test")
+
+
+def test_subagent_tools_exclude_ask_and_spawn():
+    c = types.SimpleNamespace(terminal_enabled=False, collection="",
+                              embedding_model="", mcp_servers=[])
+    ctx = {"terminal_installed": False, "mcp": []}
+    main_tools, _ = assistant._assistant_tool_specs(ctx, c)
+    sub_tools, _ = assistant._assistant_tool_specs(
+        ctx, c, allow_agents=False, for_subagent=True)
+    main = {t["function"]["name"] for t in main_tools}
+    sub = {t["function"]["name"] for t in sub_tools}
+    assert "ask_user" in main and "spawn_agents" in main
+    assert "ask_user" not in sub and "spawn_agents" not in sub
+
+
+def test_agents_routes_registered():
+    paths = [getattr(r, "path", "") for r in assistant.router.routes]
+    assert "/api/assistant/agents" in paths
+    assert "/api/assistant/agents/stream" in paths
+    assert "/api/assistant/agents/{agent_id}" in paths
+    assert "/api/assistant/agents/{agent_id}/cancel" in paths
+
+
+def test_frontend_agents_ui_contract():
+    js = _src(os.path.join("ui", "static", "app.js"))
+    for s in ("_asstOpenAgent", "_asstRenderAgents", "_asstLoadAgents",
+              "_asstRenderAgentSlots", "_asstFmtTokens", "_asstUpdateContextBudget",
+              "_asstPatchAgentCard",
+              "/api/assistant/agents/stream", "spawn_agents"):
+        assert s in js
+    tpl = _src(os.path.join("ui", "templates", "index.html"))
+    assert 'id="asst-side-agents"' in tpl
+    css = _src(os.path.join("ui", "static", "style.css"))
+    assert ".asst-agent-status" in css
+    assert ".agent-modal" in css
+    assert ".asst-slot.active" in css
+    assert ".asst-agent-ctxbar" in css
+    assert ".asst-ctx-budget" in css
+
+
+def test_variant_capacity_and_context(monkeypatch):
+    monkeypatch.setattr(aa, "_models", lambda: {
+        "base": {"model_id": "base", "flags": {"parallel": 1, "ctx-size": 8192}},
+        "base--fast": {"model_id": "base--fast", "load_balance": True,
+                       "lb_max_inflight": 2,
+                       "flags": {"parallel": 2, "ctx-size": 131072},
+                       "device_order": "m1-CUDA0,m2-CUDA0"},
+    })
+    assert aa.capacity_for_model("base--fast") == 4
+    assert aa.subagent_capacity("base--fast") == 3
+    assert aa.context_per_slot("base--fast") == 65536
+    assert aa.model_config("base--fast")["load_balance"] is True
+
+
+def test_lb_catalog_includes_variants(monkeypatch):
+    import config_loader as cfg
+    import load_balance as lb
+    monkeypatch.setattr(cfg, "list_models", lambda: [{
+        "model_id": "base",
+        "flags": {"parallel": 1, "ctx-size": 8192},
+        "variants": [
+            {"label": "fast", "load_balance": True,
+             "device_order": "m1-CUDA0,m2-CUDA0", "lb_max_inflight": 3,
+             "flags": {"parallel": 3}},
+            {"label": "plain", "load_balance": False,
+             "device_order": "m1-CUDA0"},
+        ],
+    }])
+    lb.invalidate()
+    assert lb.replica_keys("base--fast") == ["base--fast__lb-m1",
+                                             "base--fast__lb-m2"]
+    # LB is opt-in per variant, never inherited
+    assert lb.replica_keys("base--plain") == []
+
+
+def test_variant_in_accepts_lb_fields():
+    from routes.models import VariantIn
+    v = VariantIn(label="x", load_balance=True, lb_strategy="round_robin",
+                  lb_keep_warm=False, lb_max_inflight=4)
+    assert v.load_balance is True
+    assert v.lb_strategy == "round_robin"
+    assert v.lb_keep_warm is False
+    assert v.lb_max_inflight == 4
+
+
+def test_variant_lb_ui_contract():
+    tpl = _src(os.path.join("ui", "templates", "index.html"))
+    for s in ("v-lb", "v-lb-strategy", "v-lb-max", "v-chip-lb"):
+        assert s in tpl
+    js = _src(os.path.join("ui", "static", "app.js"))
+    assert "load_balance: vLb" in js
+    assert "lb_max_inflight: vLb" in js
+
+
+def test_agent_public_includes_todo_counts(monkeypatch):
+    monkeypatch.setattr(aa, "_models", lambda: {
+        "m": {"flags": {"parallel": 2, "ctx-size": 32768}}})
+    aa.purge_owner("todo-owner")
+    a = aa.create("todo-owner", "k", "t", "m", "task")
+    aa.set_todos(a["id"], [
+        {"content": "a", "status": "completed"},
+        {"content": "b", "status": "pending"},
+    ])
+    summary = aa.list_for("todo-owner")[0]
+    assert summary["todo_total"] == 2
+    assert summary["todo_done"] == 1
+    assert len(aa.detail(a)["todos"]) == 2
+    aa.purge_owner("todo-owner")
+
+
+def test_todo_ui_contract():
+    js = _src(os.path.join("ui", "static", "app.js"))
+    for s in ("_asstRenderTodos", "_asstLoadTodos", "update_todos", "asst-todos"):
+        assert s in js
+    tpl = _src(os.path.join("ui", "templates", "index.html"))
+    assert 'id="asst-todos"' in tpl
+    css = _src(os.path.join("ui", "static", "style.css"))
+    assert ".asst-todo.completed" in css
+    assert ".agent-todos" in css
+
+
+def test_purge_chat_removes_only_that_chats_agents(monkeypatch):
+    monkeypatch.setattr(aa, "_models", lambda: {
+        "m": {"flags": {"parallel": 2}}})
+    aa.purge_owner("purge-owner")
+    a = aa.create("purge-owner", "k", "t", "m", "task", parent_chat="chat1")
+    b = aa.create("purge-owner", "k", "t2", "m", "task", parent_chat="chat2")
+    removed = aa.purge_chat("purge-owner", "chat1")
+    assert a["id"] in removed
+    assert aa.get(a["id"]) is None
+    assert aa.get(b["id"]) is not None
+    aa.purge_owner("purge-owner")
+
+
+def test_agent_parent_chat_in_summary(monkeypatch):
+    monkeypatch.setattr(aa, "_models", lambda: {
+        "m": {"flags": {"parallel": 2}}})
+    aa.purge_owner("chat-owner")
+    a = aa.create("chat-owner", "k", "t", "m", "task", parent_chat="c9")
+    assert aa.list_for("chat-owner")[0]["parent_chat"] == "c9"
+    aa.purge_owner("chat-owner")
+
+
+def test_chat_scoping_frontend_contract():
+    js = _src(os.path.join("ui", "static", "app.js"))
+    assert "_asstAgentVisible" in js
+    assert "chat_id=" in js
+    assert "assistant_agents.purge_chat" in _src(os.path.join("src", "routes", "assistant.py"))

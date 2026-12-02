@@ -1392,6 +1392,7 @@ def launch_plan(config_path=None, host_name=None):
         if not _lb_primary:
             _process_one(model, mid, mid, is_variant=False)
         # variant deployments (if any) — each gets its own swap entry, inheriting base_path/name
+        import load_balance as _lb
         for var in (model.get("variants") or []):
             label = (var.get("label") or "").strip()
             if not label:
@@ -1404,9 +1405,13 @@ def launch_plan(config_path=None, host_name=None):
             for k in ("servers", "group", "device_order", "device_order_policy",
                       "tensor_split_mode", "tensor_split", "fit_margin", "fit_ram_allow",
                       "expose", "pinned", "ttl",
-                      "launch_mode", "launch_mode_local_port"):
+                      "launch_mode", "launch_mode_local_port",
+                      "lb_strategy", "lb_keep_warm", "lb_max_inflight"):
                 if k in var and var[k] is not None:
                     merged[k] = var[k]
+            # Load balancing is per-variant: a variant never inherits the
+            # primary's load_balance flag — it opts in explicitly.
+            merged["load_balance"] = bool(var.get("load_balance"))
             # llama_bin: if variant specifies non-empty, use it, else keep primary
             if var.get("llama_bin") is not None and (var.get("llama_bin") or "").strip():
                 merged["llama_bin"] = var["llama_bin"]
@@ -1423,6 +1428,38 @@ def launch_plan(config_path=None, host_name=None):
             var_mid = f"{mid}--{label}"
             # sanitize var_mid for script filename (filesystem safe)
             safe_mid = "".join(c if c.isalnum() or c in "-_." else "-" for c in var_mid)
+            if merged["load_balance"]:
+                try:
+                    cap = max(1, int(merged.get("lb_max_inflight")
+                                     or (merged.get("flags") or {}).get("parallel")
+                                     or 1))
+                except (TypeError, ValueError):
+                    cap = 1
+                merged.setdefault("flags", {})["parallel"] = cap
+                lb_model = dict(merged)
+                lb_model["model_id"] = var_mid
+                groups = _lb.groups_for_model(lb_model)
+                if groups:
+                    for g in groups:
+                        rep = dict(merged)
+                        rep["servers"] = [g["machine"]]
+                        rep["device_order"] = g["device_order"]
+                        rep["launch_mode"] = "local"
+                        if merged.get("lb_keep_warm", True):
+                            rep["pinned"] = True
+                            rep["ttl"] = 0
+                        rep["model_id"] = g["key"]
+                        rep["_variant_label"] = label
+                        rep["name"] = ((model.get("name") or mid)
+                                       + f" [{g['machine']}] {label}")
+                        _process_one(
+                            rep, g["key"],
+                            f"{mid} variant {label} replica {g['machine']}",
+                            is_variant=False)
+                    continue
+                warnings.append(
+                    f"{mid} variant {label}: load_balance enabled but no "
+                    "device_order chips selected; using one deployment")
             _process_one(merged, safe_mid, f"{mid} variant {label}", is_variant=True)
     doc = {
         "healthCheckTimeout": 7200,
@@ -1477,14 +1514,23 @@ def launch_plan(config_path=None, host_name=None):
         # to the model as a whole.
         lb_keys = {}
         for m in cfg.list_models():
-            if not m.get("load_balance"):
-                continue
-            public = (m.get("model_id") or "").strip()
-            keys = [e["key"] for e in entries
-                    if str(e.get("key") or "").startswith(
-                        public + "__lb-")]
-            if keys:
-                lb_keys[public] = keys
+            publics = []
+            if m.get("load_balance"):
+                publics.append((m.get("model_id") or "").strip())
+            # per-variant load balancing: each opted-in variant is its own
+            # logical public model with its own replica key set.
+            for var in (m.get("variants") or []):
+                label = str(var.get("label") or "").strip()
+                if var.get("load_balance") and label:
+                    publics.append(f"{m.get('model_id')}--{label}")
+            for public in publics:
+                if not public:
+                    continue
+                keys = [e["key"] for e in entries
+                        if str(e.get("key") or "").startswith(
+                            public + "__lb-")]
+                if keys:
+                    lb_keys[public] = keys
         claimed = {}
         swap_groups_out = {}
         for sg in cfg.swap_groups.all():

@@ -139,9 +139,19 @@ def _require_admin():
 def _allow(request):
     """None = all collections; a set (possibly empty) = allowlist."""
     try:
-        return access.request_qdrant_allow(request)
+        allow = access.request_qdrant_allow(request)
     except Exception:
-        return set()
+        allow = set()
+    if allow is not None:
+        # Every identity implicitly owns its Assistant memory collection,
+        # even without an explicit qdrant/memory_pools grant.
+        try:
+            from routes.assistant import _user_collection
+            allow = set(allow)
+            allow.add(_user_collection(request))
+        except Exception:
+            pass
+    return allow
 
 
 def _collection_from_path(path: str):

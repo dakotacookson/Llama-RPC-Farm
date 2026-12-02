@@ -77,7 +77,6 @@
         </button>
         <div class="nav-sec-body">
         <button data-tab="launch" title="Launch"><i class="fa-solid fa-rocket"></i><span>Launch</span></button>
-        <button data-tab="connect" title="Connect a client"><i class="fa-solid fa-plug"></i><span>Connect</span></button>
         <button data-tab="servegroups" title="Serve Groups"><i class="fa-solid fa-object-group"></i><span>Serve Groups</span></button>
         <button data-tab="swapmetrics" title="Requests served through llama-swap"><i class="fa-solid fa-list-check"></i><span>Activity</span></button>
         <button data-tab="perf" title="GPU, CPU and RAM history of every machine"><i class="fa-solid fa-chart-line"></i><span>Performance</span></button></div>
@@ -100,7 +99,7 @@
         </button>
         <div class="nav-sec-body">
         <button data-tab="logs" title="Live Logs"><i class="fa-solid fa-terminal"></i><span>Logs</span></button>
-        <button data-tab="terminal" id="tab-btn-terminal" hidden title="Run OpenCode or Hermes in an embedded terminal (admin only)"><i class="fa-solid fa-window-restore"></i><span>Agents</span></button>
+        <button data-tab="terminal" id="tab-btn-terminal" hidden title="Run OpenCode or Hermes in an embedded code terminal (admin only)"><i class="fa-solid fa-window-restore"></i><span>Code Terminals</span></button>
         <button data-tab="settings" title="Settings"><i class="fa-solid fa-gear"></i><span>Settings</span></button>
         <button data-tab="access" title="Access" id="tab-btn-access" hidden><i class="fa-solid fa-user-shield"></i><span>Access</span></button></div>
       </div>
@@ -811,22 +810,6 @@
       </div>
     </section>
     <!-- Chat -->
-    <section id="tab-connect" class="tab">
-      <h2>Connect a client</h2>
-      <p class="hint">Copy a ready-to-paste config for the tools you already use. Every snippet uses the same farm access key and model grants.</p>
-      <div class="card" style="margin-bottom:14px">
-        <div class="row" style="align-items:center">
-          <label>Model
-            <select id="connect-model"><option value="">(loading…)</option></select>
-          </label>
-          <button type="button" class="small" id="connect-test">Test endpoint</button>
-          <span id="connect-test-status" class="hint">Checks the gateway and sends a tiny completion.</span>
-        </div>
-        <p class="hint" id="connect-key-note" style="margin:8px 0 0"></p>
-        <p class="hint" id="connect-kind-note" style="margin:4px 0 0"></p>
-      </div>
-      <div class="launch-grid" id="connect-clients"><p class="hint">Loading client configs…</p></div>
-    </section>
 
     <section id="tab-chat" class="tab">
       <h2>Chat Test <span id="chat-status" class="serving-ind">…</span></h2>
@@ -1130,6 +1113,7 @@ technical | bugs, errors, login problems</textarea></label>
   <div class="row" style="align-items:center; margin-bottom:10px">
     <div class="seg-ctl" id="endpoints-subtabs" role="group" aria-label="Client config view">
       <button type="button" data-etab="single" class="active"><i class="fa-solid fa-layer-group"></i> Single systems</button>
+      <button type="button" data-etab="connect"><i class="fa-solid fa-plug"></i> Connect</button>
       <button type="button" data-etab="all"><i class="fa-solid fa-robot"></i> All in one</button>
     </div>
     <button type="button" class="small" id="endpoints-refresh" style="margin-left:auto"><i class="fa-solid fa-rotate"></i> Refresh</button>
@@ -1143,10 +1127,26 @@ technical | bugs, errors, login problems</textarea></label>
       <div style="width:46px;height:46px;border-radius:12px;display:flex;align-items:center;justify-content:center;font-size:20px;background:var(--accent-dim);color:var(--accent)"><i class="fa-solid fa-robot"></i></div>
       <div style="flex:1;min-width:240px">
         <h3 style="margin:0">All-in-one AI setup config</h3>
-        <p class="hint" style="margin:4px 0 0">Every configured system, model, collection, MCP namespace, skill, endpoint, and guardrail in one copy/downloadable config for opencode, hermes, or another agent.</p>
+        <p class="hint" style="margin:4px 0 0">Every configured system, model, collection, MCP namespace, skill, endpoint, guardrail, and the Connect client profiles in one copy/downloadable config for opencode, hermes, or another agent.</p>
       </div>
       <span class="hint" style="color:var(--accent);font-weight:600">Click to open →</span>
     </div>
+  </div>
+  <div id="endpoints-pane-connect" hidden>
+  <h2>Connect a client</h2>
+        <p class="hint">Copy a ready-to-paste config for the tools you already use. Every snippet uses the same farm access key and model grants.</p>
+        <div class="card" style="margin-bottom:14px">
+          <div class="row" style="align-items:center">
+            <label>Model
+              <select id="connect-model"><option value="">(loading…)</option></select>
+            </label>
+            <button type="button" class="small" id="connect-test">Test endpoint</button>
+            <span id="connect-test-status" class="hint">Checks the gateway and sends a tiny completion.</span>
+          </div>
+          <p class="hint" id="connect-key-note" style="margin:8px 0 0"></p>
+          <p class="hint" id="connect-kind-note" style="margin:4px 0 0"></p>
+        </div>
+        <div class="launch-grid" id="connect-clients"><p class="hint">Loading client configs…</p></div>
   </div>
   <div id="endpoints-modal" class="modal hidden" aria-hidden="true">
     <div class="modal-backdrop" id="endpoints-modal-backdrop"></div>
@@ -1935,7 +1935,7 @@ technical | bugs, errors, login problems</textarea></label>
         <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
           <div class="modal-header"><h3 id="addons-skill-view-title"><i class="fa-solid fa-book"></i> Skill</h3>
             <button class="small" id="addons-skill-view-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
-          <div class="modal-body"><pre class="log-box" id="addons-skill-view-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre></div>
+          <div class="modal-body"><div class="log-box" id="addons-skill-view-out" style="max-height:60vh; overflow:auto"></div></div>
           <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
             <button type="button" class="small" id="addons-skill-view-copy">Copy</button>
             <button type="button" class="small" id="addons-skill-view-download">Download</button>
@@ -2200,6 +2200,7 @@ technical | bugs, errors, login problems</textarea></label>
             <button type="button" class="active" data-asst-side="chats" role="tab" title="Chats"><i class="fa-solid fa-comments"></i><span class="asst-side-tab-label">Chats</span></button>
             <button type="button" data-asst-side="tools" role="tab" title="Tools"><i class="fa-solid fa-toolbox"></i><span class="asst-side-tab-label">Tools</span></button>
             <button type="button" data-asst-side="artifacts" role="tab" title="Artifacts"><i class="fa-solid fa-folder-open"></i><span class="asst-side-tab-label">Artifacts</span></button>
+            <button type="button" data-asst-side="agents" role="tab" title="Sub-agents"><i class="fa-solid fa-diagram-project"></i><span class="asst-side-tab-label">Agents</span></button>
             <button type="button" class="asst-side-collapse" id="asst-side-collapse" title="Collapse panel" aria-label="Collapse panel"><i class="fa-solid fa-angles-left"></i></button>
           </div>
           <div class="asst-side-pane" id="asst-side-chats" role="tabpanel">
@@ -2237,24 +2238,49 @@ technical | bugs, errors, login problems</textarea></label>
               <button type="button" class="asst-tool-act" id="asst-artifacts-refresh" title="Refresh artifacts"><i class="fa-solid fa-rotate"></i></button>
             </div>
             <p class="hint" style="margin:0">Artifacts live in <code>~/artifacts</code>. Ask the assistant to create or save files there.</p>
+            <div class="asst-artifact-bulk" id="asst-artifacts-bulk" hidden>
+              <button type="button" class="asst-artifact-all" id="asst-artifacts-all" aria-pressed="false">All</button>
+              <span class="hint" id="asst-artifacts-selcount">0 selected</span>
+              <span class="asst-artifact-bulk-actions">
+                <button type="button" class="small" id="asst-artifacts-download" title="Download selected" disabled><i class="fa-solid fa-download"></i> Download</button>
+                <button type="button" class="small danger" id="asst-artifacts-delete" title="Delete selected" disabled><i class="fa-solid fa-trash"></i> Delete</button>
+              </span>
+            </div>
             <label class="asst-tool" style="margin:2px 0 6px" title="Runs commands in this user's sandbox container.">
               <input type="checkbox" id="asst-terminal-toggle">
               <span class="asst-tool-body"><span class="asst-tool-name">Terminal sandbox <i class="fa-solid fa-terminal" style="font-size:10px;color:var(--muted)"></i></span><span class="asst-tool-desc">Let the model run shell commands in your per-user sandbox.</span></span>
             </label>
             <div id="asst-artifacts-list" class="asst-artifact-list"><span class="hint">Loading…</span></div>
           </div>
+          <div class="asst-side-pane" id="asst-side-agents" role="tabpanel" hidden>
+            <div class="asst-side-toolbar">
+              <span class="hint" id="asst-agents-cap">Sub-agents</span>
+              <button type="button" class="asst-tool-act" id="asst-agents-refresh" title="Refresh agents"><i class="fa-solid fa-rotate"></i></button>
+            </div>
+            <div class="asst-agents-context" id="asst-agents-context"></div>
+            <div class="asst-agents-slots" id="asst-agents-slots"></div>
+            <p class="hint" style="margin:0">Each slot is one inference slot for this model. Main is reserved for chat; sub-agent slots idle/running. Click an agent to watch it live.</p>
+            <div id="asst-agents-list" class="asst-agent-list"><span class="hint">Loading…</span></div>
+          </div>
         </aside>
         <div class="asst-main">
           <div id="asst-log" class="asst-log" role="log" aria-live="polite" aria-relevant="additions text"></div>
+          <div id="asst-todos" class="asst-todos" hidden>
+            <div class="asst-todos-head">
+              <span class="asst-todos-title"><i class="fa-solid fa-list-check"></i> Tasks</span>
+              <span id="asst-todos-count" class="hint"></span>
+            </div>
+            <div id="asst-todos-list" class="asst-todos-list"></div>
+          </div>
           <div id="asst-attachments" class="asst-attachments"></div>
           <div class="asst-composer">
             <div class="asst-composer-row">
-              <button type="button" class="asst-icon-btn" id="asst-plus-btn" title="Queue an image or document"><i class="fa-solid fa-plus"></i></button>
+              <button type="button" class="asst-icon-btn" id="asst-plus-btn" aria-label="Queue an image or document" title="Queue an image or document"><i class="fa-solid fa-plus"></i></button>
               <input type="file" id="asst-plus-file" multiple hidden accept="image/*,.txt,.md,.markdown,.rst,.csv,.tsv,.json,.yaml,.yml,.toml,.ini,.cfg,.xml,.html,.htm,.pdf,.docx,.pptx,.xlsx,.epub,.rtf,.odt,.ods,.odp,.eml,.ipynb,.zip,.py,.js,.ts,.rs,.go,.java,.sql,.log">
-              <textarea id="asst-input" rows="2" placeholder="Message… (Enter to send, Shift+Enter for a new line)"></textarea>
-              <button type="button" class="asst-icon-btn" id="asst-audio-btn" title="Voice input — records, transcribes, and puts the text in the box"><i class="fa-solid fa-microphone"></i></button>
+              <textarea id="asst-input" rows="2" aria-label="Message" placeholder="Message… (Enter to send, Shift+Enter for a new line)"></textarea>
+              <button type="button" class="asst-icon-btn" id="asst-audio-btn" aria-label="Voice input" title="Voice input — records, transcribes, and puts the text in the box"><i class="fa-solid fa-microphone"></i></button>
               <button type="button" class="asst-icon-btn asst-stop-btn" id="asst-stop-btn" title="Stop generating" aria-label="Stop generating" hidden><i class="fa-solid fa-square"></i></button>
-              <button type="button" class="asst-icon-btn asst-send-btn" id="asst-send" title="Send"><i class="fa-solid fa-paper-plane"></i></button>
+              <button type="button" class="asst-icon-btn asst-send-btn" id="asst-send" aria-label="Send message" title="Send"><i class="fa-solid fa-paper-plane"></i></button>
             </div>
             <div class="row asst-actions">
               <span id="asst-mode" class="hint"></span>
@@ -2299,7 +2325,12 @@ technical | bugs, errors, login problems</textarea></label>
                 </div>
                 <div class="asst-sec" data-asst-panel="context" hidden>
                   <h3>Context</h3>
-                  <p class="hint">Pick which Skills and MCP servers are offered to the model in the <b>Tools</b> sidebar on the right. Only selected entries are included in the model context.</p>
+                  <p class="hint">Pick which Skills and MCP servers are offered to the model in the <b>Tools</b> sidebar on the left. Only selected entries are included in the model context.</p>
+                  <label>Auto-compact at
+                    <input type="number" id="asst-compact-pct" min="50" max="100" step="5" value="90" style="width:90px"> %
+                  </label>
+                  <p class="hint">Budget comes from the selected chat model's configured <code>ctx-size</code>, split across its parallel slots. Older turns are compacted when the estimated prompt exceeds this percentage.</p>
+                  <div id="asst-context-budget" class="asst-ctx-budget hint">Loading context budget…</div>
                 </div>
                 <div class="asst-sec" data-asst-panel="memory" hidden>
                   <h3>Memory</h3>
@@ -2317,8 +2348,11 @@ technical | bugs, errors, login problems</textarea></label>
                 </div>
                 <div class="asst-sec" data-asst-panel="generation" hidden>
                   <h3>Generation</h3>
-                  <label>System prompt <textarea id="asst-system" rows="4" placeholder="Optional instructions…"></textarea></label>
-                  <p class="hint" style="margin-top:8px">Temperature and max tokens come from each model's own config — the Assistant does not override them.</p>
+                  <label>Your additions to the system prompt <textarea id="asst-system" rows="4" placeholder="Optional extra instructions…"></textarea></label>
+                  <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
+                    <button type="button" class="small" id="asst-system-expand"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> View full prompt &amp; expand</button>
+                  </div>
+                  <p class="hint" style="margin-top:8px">Your text is appended to the farm's dynamic system prompt (capabilities, rendering rules, and ask-when-unsure guidance). Temperature and max tokens come from each model's own config — the Assistant does not override them.</p>
                 </div>
               </div>
             </div>
@@ -2335,7 +2369,7 @@ technical | bugs, errors, login problems</textarea></label>
       <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
         <div class="addon-hero-icon"><i class="fa-solid fa-window-restore"></i></div>
         <div style="flex:1; min-width:200px">
-          <h2 style="margin:0; font-size:1.3em">Agents</h2>
+          <h2 style="margin:0; font-size:1.3em">Code Terminals</h2>
           <div class="hint" style="margin-top:2px">Run OpenCode, Hermes, and other agent CLIs in embedded terminals (xterm.js + real PTY). Admin only.</div>
         </div>
         <span id="term-status" class="serving-ind">idle</span>
@@ -2445,6 +2479,19 @@ technical | bugs, errors, login problems</textarea></label>
               <input type="checkbox" class="v-pinned" hidden>
               <label>TTL <input class="v-ttl" type="number" placeholder="inherit" style="width:110px"></label>
             </div>
+            <div class="hint" data-variant-lcpp style="font-weight:600; margin:10px 0 6px"><i class="fa-solid fa-scale-balanced"></i> Load balancing <small>(this config only)</small></div>
+            <div class="row" data-variant-lcpp style="align-items:center; gap:8px; flex-wrap:wrap">
+              <button type="button" class="hw-chip v-chip-lb" data-checked="false"><i class="fa-solid fa-scale-balanced"></i> load balance</button>
+              <input type="checkbox" class="v-lb" hidden>
+              <button type="button" class="hw-chip v-chip-lb-keep active" data-checked="true"><i class="fa-solid fa-thumbtack"></i> keep loaded</button>
+              <input type="checkbox" class="v-lb-keep" hidden checked>
+              <select class="v-lb-strategy" title="Replica selection strategy">
+                <option value="least_inflight">Least in-flight</option>
+                <option value="round_robin">Round robin</option>
+              </select>
+              <label>Max in-flight / replica <input class="v-lb-max" type="number" min="1" value="1" style="width:90px"></label>
+            </div>
+            <p class="hint" data-variant-lcpp style="margin:2px 0 8px">One full copy per selected machine for this config. Per-replica concurrency is Max in-flight (which also splits context across slots).</p>
             <div class="card" data-variant-lcpp style="padding:10px; background:var(--inset)">
               <div class="hint" style="font-weight:600; margin-bottom:6px">Flags override</div>
               <div class="row" style="gap:12px; align-items:flex-end; flex-wrap:wrap">
@@ -2500,6 +2547,7 @@ technical | bugs, errors, login problems</textarea></label>
   <script src="/static/vendor/xterm/addon-fit.js?v={{ asset_v }}"></script>
   <script src="/static/vendor/marked/marked.min.js?v={{ asset_v }}"></script>
   <script src="/static/vendor/dompurify/purify.min.js?v={{ asset_v }}"></script>
+  <script src="/static/vendor/highlight/highlight.min.js?v={{ asset_v }}"></script>
   <script src="/static/app.js?v={{ asset_v }}"></script>
   <script>
   (() => {
