@@ -11,7 +11,7 @@ import swap_manager
 
 
 def _host(name="aibox1", os="linux", **kw):
-    h = {"name": name, "ip": "127.0.0.1", "username": "zazi",
+    h = {"name": name, "ip": "127.0.0.1", "username": "farmuser",
          "password": "p", "os": os, "gpu_vendor": "nvidia"}
     h.update(kw)
     return h

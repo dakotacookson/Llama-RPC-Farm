@@ -61,7 +61,7 @@ POST /api/addons/rag/ingest
   "collection": "docs",
   "model": "nomic-embed-text-v1.5",
   "sources": [
-    {"type": "file", "path": "/home/zazi/notes.md"},
+    {"type": "file", "path": "/home/farmuser/notes.md"},
     {"type": "url",  "url": "https://example.com/article"},
     {"type": "text", "text": "...", "label": "pasted"}
   ],

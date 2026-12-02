@@ -358,7 +358,7 @@ async def save_model(m: ModelConfigIn, request: Request):
     # variant list it was SHOWN — and for a scoped key that list is
     # narrowed to their grants (config_loader._filtered_variants). Saving
     # it back verbatim would silently DELETE ungranted variants from the
-    # config (observed shape: the zazi key editing dad's model wipes
+    # config (observed shape: the farmuser key editing dad's model wipes
     # --dad). Rule: a scoped (restricted) editor keeps on-disk variants
     # their token does not cover, posted entries replace granted ones.
     # Gate-open editors (operator console / unrestricted) keep the old

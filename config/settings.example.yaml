@@ -50,7 +50,7 @@ access_keys:
       theme_family: nord
       theme_mode: dark
   sk-REPLACE-ME:
-    name: zazi
+    name: farm-admin
     models:
     - my-model-128k
     - Huihui-Qwen3.6-35B-A3B-Q4_K-128k

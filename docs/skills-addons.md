@@ -144,7 +144,7 @@ mode `0600`) as a slug -> key-fingerprint mapping. Raw keys are never stored.
 The farm ships a read-only skill that documents this API. It is rendered per
 request with:
 
-- the farm's LAN URL (for example `http://10.0.0.104:8199`; override with
+- the farm's LAN URL (for example `http://192.0.2.10:8199`; override with
   `FARM_PUBLIC_URL`),
 - the caller's own access key.
 

@@ -696,7 +696,7 @@ def _filtered_variants(data):
     any granted mid--variant token (a granted variant rides inside its
     config) — but the embedded `variants:` list itself was returned
     whole, so a key granted only the BASE still saw the full variant
-    family (observed: Dad's `--dad` variants visible to the zazi key on
+    family (observed: Dad's `--dad` variants visible to the farmuser key on
     the Launch grid). Scoping never widens: variants are separate
     grants, matched EXACTLY (mid--label). Gate-open callers (trusted
     console / unrestricted chip) keep every variant. Gate errors keep

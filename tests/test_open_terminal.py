@@ -70,7 +70,7 @@ def test_install_builds_locked_down_multiuser_container(monkeypatch, tmp_path):
 
 
 def test_username_is_safe_and_bounded():
-    assert terminal.username("Zazi User!") == "u-zazi-user"
+    assert terminal.username("Farm User!") == "u-farm-user"
     assert terminal.username("") == "u-user"
     assert len(terminal.username("x" * 100)) <= 30
 
