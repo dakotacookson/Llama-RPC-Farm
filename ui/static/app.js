@@ -17444,20 +17444,36 @@ function _asstRenderDesktopState(c) {
 async function _asstSelectHarness(id) {
   try {
     await api("POST", "/api/assistant/companion/harnesses/select", { id });
+    const cfg = _asst.cfg || {};
+    const list = cfg.desktop_agent_harnesses || [];
+    const h = list.find(x => x.id === id);
+    cfg.desktop_agent_selected = id;
+    cfg.desktop_agent_connected = id !== "none" && !!(h && h.connected);
+    cfg.desktop_agent_workspace = h ? (h.workspace || "") : "";
+    _asstRenderDesktopState(cfg);
     if (id !== "none") {
       const t = $("#asst-terminal-toggle");
       if (t && !t.checked) { t.checked = true; _asstScheduleSave(true); }
     }
-    await _asstRefreshHarnessState();
     toast(id === "none" ? "Using Open Terminal" : "Desktop selected", "ok");
+    if (_asst.chatId) _asstSaveHistory();
+    _asstRefreshHarnessState();
   } catch (e) { toast("Could not select desktop: " + (e.message || e), "bad"); }
 }
 
 async function _asstRefreshHarnessState() {
   if (!_asst.loaded) return;
   try {
-    _asst.cfg = await api("GET", "/api/assistant/config");
-    _asstRenderDesktopState(_asst.cfg);
+    const r = await api("GET", "/api/assistant/companion/harnesses");
+    const cfg = _asst.cfg || {};
+    cfg.desktop_agent_harnesses = r.harnesses || [];
+    cfg.desktop_agent_selected = r.selected || "";
+    const h = cfg.desktop_agent_harnesses.find(
+      x => x.id === cfg.desktop_agent_selected);
+    cfg.desktop_agent_connected = cfg.desktop_agent_selected !== "none" &&
+      !!(h && h.connected);
+    cfg.desktop_agent_workspace = h ? (h.workspace || "") : "";
+    _asstRenderDesktopState(cfg);
   } catch (_) {}
 }
 
