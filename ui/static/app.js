@@ -14032,6 +14032,7 @@ async function loadAddonsPlugins() {
   try {
     const p = await api("GET", "/api/addons/plugins");
     const list = p.plugins || [];
+    _addonsPluginsInstalled = list;
     const status = $("#addons-plugins-status");
     if (status) status.textContent = `${list.length} installed`;
     const dir = $("#addons-plugins-dir");
@@ -14128,9 +14129,20 @@ function renderAddonsPluginCatalog() {
   host.innerHTML = pageRows.map((x) => {
     const badges = [x.npm ? "npm" : "", ...(x.tags || [])].filter(Boolean)
       .slice(0, 5).map((t) => `<span class="serving-ind">${escHtml(t)}</span>`).join(" ");
-    const install = x.npm
-      ? `<button class="small" data-plugin-catalog-install="${escHtml(x.npm)}"><i class="fa-solid fa-download"></i> Install</button>`
-      : '<span class="hint">no npm package</span>';
+    const pkgs = new Set(_addonsPluginsInstalled.map((p) =>
+      String(p.package || "").toLowerCase()));
+    const ids = new Set(_addonsPluginsInstalled.map((p) =>
+      String(p.id || "").toLowerCase()));
+    const installed = x.npm && (pkgs.has(String(x.npm).toLowerCase()) ||
+      ids.has(String(x.id || "").toLowerCase()));
+    const busy = x.npm && _addonsPluginInstalling.has(x.npm);
+    const install = installed
+      ? '<span class="serving-ind"><i class="fa-solid fa-circle-check"></i> installed</span>'
+      : (x.npm
+        ? `<button class="small" data-plugin-catalog-install="${escHtml(x.npm)}" ${busy ? "disabled" : ""}>` +
+          (busy ? '<i class="fa-solid fa-spinner fa-spin"></i> Installing…'
+                : '<i class="fa-solid fa-download"></i> Install') + '</button>'
+        : '<span class="hint">no npm package</span>');
     return `<div class="server-chip" style="display:block; margin-bottom:6px; padding:8px 10px">
       <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
         <b>${escHtml(x.name)}</b>
@@ -14169,12 +14181,22 @@ function renderAddonsPluginPager(pages) {
 
 async function addonsPluginInstall(payload, label) {
   const msg = $("#addons-plugins-msg");
-  if (msg) msg.textContent = "Installing " + (label || "plugin") + "…";
+  const pkg = payload.package || "";
+  if (pkg) _addonsPluginInstalling.add(pkg);
+  if (msg) msg.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Installing ' +
+    escHtml(label || "plugin") + '…';
+  renderAddonsPluginCatalog();
   try {
     await api("POST", "/api/addons/plugins/install", payload);
-    if (msg) msg.textContent = "Installed " + (label || "plugin") + ".";
+    if (msg) msg.innerHTML = '<i class="fa-solid fa-circle-check"></i> Installed ' +
+      escHtml(label || "plugin") + '.';
     await loadAddonsPlugins();
-  } catch (e) { if (msg) msg.textContent = "Install failed: " + (e.message || e); }
+  } catch (e) {
+    if (msg) msg.textContent = "Install failed: " + (e.message || e);
+  } finally {
+    if (pkg) _addonsPluginInstalling.delete(pkg);
+    renderAddonsPluginCatalog();
+  }
 }
 
 async function addonsPluginClients() {
