@@ -167,11 +167,11 @@ Acceptance: every agent file change is reversible without git.
 
 ## Phase 4 — Project context (`AGENTS.md`)
 
-- [ ] Harness discovers `AGENTS.md` from workspace to root; nearest-first.
-- [ ] Cache by content hash; inject updates at the next model turn.
-- [ ] Per-chat project selection; show active instruction sources.
-- [ ] Configurable extra instruction files/URLs.
-- [ ] Tests: nested discovery, updates, missing files, workspace escape.
+- [x] Harness discovers `AGENTS.md` from workspace to root; nearest-first.
+- [x] Cache by content hash; inject updates at the next model turn.
+- [x] Per-chat project selection; show active instruction sources.
+- [x] Configurable extra instruction files/URLs.
+- [x] Tests: nested discovery, updates, missing files, workspace escape.
 
 Acceptance: the desktop agent follows repo-specific instructions.
 

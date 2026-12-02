@@ -571,3 +571,20 @@ def test_permission_gate_denies_when_no_interactive_queue():
         "write", {"path": "a.txt", "content": "x"}, spec, "owner",
         "", "user", None))
     assert out.startswith("[denied]")
+
+
+def test_desktop_project_context_reads_agents_md(monkeypatch):
+    import asyncio
+
+    async def fake_enqueue(owner, job, timeout):
+        assert job["op"] == "project_context"
+        return {"ok": True, "data": {"files": [
+            {"path": "AGENTS.md", "text": "Run tests."}]}}
+
+    monkeypatch.setattr(assistant.companion_harness, "workspace",
+                        lambda owner: "/work/project")
+    monkeypatch.setattr(assistant.companion_harness, "enqueue_job", fake_enqueue)
+    assistant._PROJECT_CTX_CACHE.pop("ctx-owner", None)
+    files = asyncio.run(assistant._desktop_project_context("ctx-owner"))
+    assert files[0]["path"] == "AGENTS.md"
+    assert "Run tests" in files[0]["text"]
