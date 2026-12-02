@@ -18552,6 +18552,7 @@ function _asstDeleteArtifact(path) {
 
 /* ---------------- Master todo list (update_todos tool) ---------------- */
 let _asstTodos = [];
+let _asstTodosHideTimer = null;
 
 function _asstRenderTodos() {
   const box = $("#asst-todos");
@@ -18565,8 +18566,14 @@ function _asstRenderTodos() {
     if (count) count.textContent = "";
     return;
   }
+  if (_asstTodosHideTimer) {
+    clearTimeout(_asstTodosHideTimer);
+    _asstTodosHideTimer = null;
+  }
   box.hidden = false;
+  box.classList.remove("all-done");
   const done = todos.filter(t => t.status === "completed").length;
+  const allDone = todos.every(t => t.status === "completed" || t.status === "cancelled");
   if (count) count.textContent = `${done}/${todos.length} done`;
   list.innerHTML = todos.map(t => {
     const st = t.status || "pending";
@@ -18575,6 +18582,15 @@ function _asstRenderTodos() {
       : st === "cancelled" ? "fa-circle-xmark" : "fa-circle";
     return `<div class="asst-todo ${escHtml(st)}"><i class="fa-solid ${icon}"></i><span>${escHtml(t.content || "")}</span></div>`;
   }).join("");
+  if (allDone) {
+    box.classList.add("all-done");
+    _asstTodosHideTimer = setTimeout(() => {
+      box.hidden = true;
+      list.innerHTML = "";
+      if (count) count.textContent = "";
+      _asstTodosHideTimer = null;
+    }, 1800);
+  }
 }
 
 async function _asstLoadTodos() {

@@ -6959,6 +6959,12 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .asst-todo.in_progress i { color:var(--accent); }
 .asst-todo.cancelled i { color:var(--bad); }
 .asst-todo.pending i { color:var(--muted); }
+.asst-todos.all-done { animation: asstTodosDone .45s ease-out; }
+@keyframes asstTodosDone {
+  0% { opacity:1; }
+  60% { opacity:1; border-color: color-mix(in srgb, var(--ok) 45%, var(--border-soft)); }
+  100% { opacity:.7; }
+}
 .asst-agent-result {
   font-size:.7em; color:var(--text-2); line-height:1.35; margin-top:2px;
   padding-top:4px; border-top:1px solid var(--border-soft);
