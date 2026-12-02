@@ -19570,7 +19570,7 @@ function _asstStartSettingsStream() {
         if (!msg) return;
         const mine = msg.client_id && msg.client_id === _asst.clientId;
         if (msg.type === "settings" && msg.settings) {
-          if (mine) return;
+          if (mine || !_asst.loaded) return;
           _asstApplySettings(msg.settings);
           _asst.settingsReady = true;
           return;
@@ -19584,7 +19584,7 @@ function _asstStartSettingsStream() {
           return;
         }
         if (msg.type === "chats") {
-          if (mine) return;
+          if (mine || !_asst.loaded) return;
           _asstRefreshChatList();
           if (msg.chat_id && msg.chat_id === _asst.chatId) {
             if (msg.action === "deleted") _asstLoadChats();
@@ -19597,7 +19597,9 @@ function _asstStartSettingsStream() {
           return;
         }
         if (msg.type === "artifacts") {
-          if (!$("#asst-side-artifacts")?.hidden) _asstLoadArtifacts();
+          if (_asst.loaded && !$("#asst-side-artifacts")?.hidden) {
+            _asstLoadArtifacts();
+          }
         }
       } catch (_) {}
     };
@@ -19699,3 +19701,5 @@ window.addEventListener("pagehide", _asstFlushSettings);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") _asstFlushSettings();
 });
+// Theme sync must work even when the Assistant tab has not been opened yet.
+setTimeout(_asstStartSettingsStream, 1200);
