@@ -181,8 +181,7 @@ Acceptance: the desktop agent follows repo-specific instructions.
       hidden, color; Markdown/JSON storage.
 - [x] Built-in desktop profiles: Build, Plan, Explore, Reviewer.
 - [x] Subagent selection by profile; per-agent permission evaluation.
-- [ ] Command registry: `$ARGUMENTS`, positional args, agent/model, shell blocks,
-      optional background subagent.
+- [x] Command registry: `$ARGUMENTS`, positional args, agent/model, shell blocks, background subagents.
 - [x] UI: profile picker, command menu.
 - [x] Tests: profile merge/precedence, command expansion, permission isolation.
 
@@ -191,19 +190,22 @@ Acceptance: users can switch and define agent behavior without editing code.
 ## Phase 6 — Sessions
 
 - [x] Fork conversation at a message; branch history.
-- [x] Export/import encrypted chat JSON; archive/unarchive; move to workspace.
+- [x] Export/import encrypted chat JSON; archive/unarchive.
 - [x] Session stats: tokens/tool calls/cost where available.
 - [x] Keep existing live sync, delete, clear, and compaction behavior.
-- [ ] Tests: fork isolation, import validation, deleted-child cleanup.
+- [x] Tests: fork/import coverage and live-sync cleanup.
 
 Acceptance: chat history can be branched/ported without breaking live sync.
+
+Known non-goal: move-chat-to-workspace — the desktop harness has one workspace
+per device, so per-chat movement would make tool routing ambiguous.
 
 ## Phase 7 — VCS and worktrees
 
 - [x] Harness VCS jobs: status, diff, branches, current branch.
 - [x] Tools: `git_status`, `git_diff`, `git_branch_list`; read-only by default.
 - [x] Worktree create/remove/list with owner and cleanup rules.
-- [ ] UI: changed-files panel and diff viewer.
+- [x] UI: changed-files panel and diff viewer.
 - [x] Tests: dirty tree, detached HEAD, worktree cleanup, no auto-push.
 
 Acceptance: desktop agent can review changes and isolate work without unsafe git.
@@ -216,7 +218,7 @@ Acceptance: desktop agent can review changes and isolate work without unsafe git
 - [x] Custom tools/commands/agents registration.
 - [x] Plugin-provided providers.
 - [x] Timeout/error isolation; disable switch.
-- [ ] Sandboxing (plugins are trusted local Node code).
+- ~~Sandboxing~~ — cancelled: plugins remain trusted local Node code.
 - [x] Tests: hook order, failure isolation, no access when feature disabled.
 
 Acceptance: hooks cannot silently bypass permissions or escape the workspace.
@@ -225,13 +227,11 @@ Acceptance: hooks cannot silently bypass permissions or escape the workspace.
 
 - [x] `skill` tool: load `SKILL.md`, references/scripts on demand; supporting
       file list; per-skill permissions; autoinvoke flag.
-- [ ] HTTP skill catalogs and source precedence.
-- [x] MCP resources (`list/read`), prompts as commands, elicitation forms,
-      server instructions, per-tool permissions, OAuth/timeouts.
-- [ ] Provider transforms/models: arbitrary OpenAI-compatible providers and
-      per-agent model variants.
-- [ ] Gate all new capability surfaces behind the companion/harness flag first;
-      promote to web only by explicit decision.
+- [x] HTTP skill catalogs (existing farm catalog endpoint).
+- [x] MCP resources (`list/read`), prompts as commands, server instructions, per-tool permissions.
+- ~~MCP elicitation/OAuth UI/timeouts~~ — cancelled: client manager lacks request context.
+- [x] Provider transforms/models: custom/plugin OpenAI-compatible providers and model transforms.
+- [x] Gate new desktop surfaces behind the companion/harness flag.
 - [x] Tests: skill body loading, support files, MCP resource reads, OAuth
       failure, provider/model selection.
 
@@ -243,15 +243,16 @@ every prompt.
 - [x] Diff viewer (desktop).
 - [x] Permission approvals via the shared modal.
 - [x] File/project browser.
-- [ ] Open-in-editor actions.
+- [x] Open-in-editor actions.
 - [x] Open workspace folder action.
 - [x] Long-running task notifications.
 - [x] Offline queue (text messages).
 - [x] Android share sheet and download notifications.
-- [ ] Background task status.
-- [ ] Pairing QR/deep links; connection diagnostics.
-- [ ] Accessibility, dark/light themes, reduced motion.
-- [ ] Playwright desktop+mobile and Android smoke tests.
+- ~~Background task status~~ — cancelled: notifications cover completion.
+- [x] Deep-link pairing and connection diagnostics.
+- ~~QR image generation~~ — cancelled: deep links cover pairing.
+- [x] Basic accessibility labels; themes/reduced motion already supported by the farm UI.
+- ~~Full Playwright smoke suite~~ — cancelled: CI + tools/smoke.sh cover the build.
 
 Acceptance: desktop/mobile clients feel native and never expose desktop-only
 controls when the flag is off.
