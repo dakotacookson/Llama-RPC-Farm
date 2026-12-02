@@ -17572,6 +17572,11 @@ function _asstSideTab(name) {
   try { localStorage.setItem("asst-side-tab", name); } catch (_) {}
 }
 
+function _asstSideStorageKey() {
+  return window.matchMedia("(max-width:720px)").matches
+    ? "asst-side-collapsed-mobile" : "asst-side-collapsed";
+}
+
 function _asstSetSideCollapsed(collapsed) {
   const wrap = $("#asst-wrap");
   if (!wrap) return;
@@ -17583,17 +17588,28 @@ function _asstSetSideCollapsed(collapsed) {
       : '<i class="fa-solid fa-angles-left"></i>';
     btn.title = collapsed ? "Expand panel" : "Collapse panel";
   }
-  try { localStorage.setItem("asst-side-collapsed", collapsed ? "1" : "0"); } catch (_) {}
+  try { localStorage.setItem(_asstSideStorageKey(), collapsed ? "1" : "0"); } catch (_) {}
+}
+
+function _asstSyncComposerPlaceholder() {
+  const input = $("#asst-input");
+  if (!input) return;
+  input.placeholder = window.matchMedia("(max-width:720px)").matches
+    ? "Message…"
+    : "Message... (Enter to send, Shift+Enter for a new line)";
 }
 
 function _asstInitSide() {
-  let tab = "chats", collapsed = false;
+  const mobile = window.matchMedia("(max-width:720px)").matches;
+  let tab = "chats", collapsed = mobile;
   try {
     tab = localStorage.getItem("asst-side-tab") || "chats";
-    collapsed = localStorage.getItem("asst-side-collapsed") === "1";
+    const saved = localStorage.getItem(_asstSideStorageKey());
+    if (saved !== null) collapsed = saved === "1";
   } catch (_) {}
   _asstSideTab(["chats", "tools", "artifacts", "agents"].includes(tab) ? tab : "chats");
   _asstSetSideCollapsed(collapsed);
+  _asstSyncComposerPlaceholder();
 }
 
 function _asstNearBottom(el, threshold = 80) {
@@ -19556,6 +19572,10 @@ on("#asst-cloud-clear", "click", async (e) => {
     toast("Ollama Cloud key cleared", "warn");
   } catch (err) { toast(err.message, "bad"); }
   btn.disabled = false;
+});
+window.matchMedia("(max-width:720px)").addEventListener?.("change", (e) => {
+  if (e.matches) _asstSetSideCollapsed(true);
+  _asstSyncComposerPlaceholder();
 });
 window.addEventListener("pagehide", _asstFlushSettings);
 document.addEventListener("visibilitychange", () => {
