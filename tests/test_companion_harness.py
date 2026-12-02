@@ -53,3 +53,38 @@ def test_harness_routes_registered():
     paths = [getattr(r, "path", "") for r in assistant.router.routes]
     assert "/api/assistant/companion/harness/poll" in paths
     assert "/api/assistant/companion/harness/result" in paths
+
+
+def test_harness_output_is_capped():
+    async def run():
+        owner = "harness-cap"
+        poll_task = asyncio.create_task(ch.poll(owner, timeout=2))
+        await asyncio.sleep(0.02)
+        job_task = asyncio.create_task(ch.enqueue(owner, "x", timeout=5))
+        job = await poll_task
+        ch.submit(owner, job["id"], 0, "x" * (ch.MAX_OUTPUT + 500))
+        res = await asyncio.wait_for(job_task, 2)
+        assert len(res["output"]) == ch.MAX_OUTPUT
+    asyncio.run(run())
+
+
+def test_harness_disconnect_and_invalid_selection():
+    import time
+    owner = "harness-remove"
+    h = ch._harness(owner, "rig")
+    h["last_poll"] = time.time()
+    assert ch.select(owner, "rig")
+    assert ch.remove(owner, "rig")
+    assert ch.selected(owner) == "none"
+    assert not ch.select(owner, "missing")
+
+
+def test_harness_queue_full():
+    import time
+    owner = "harness-full"
+    h = ch._harness(owner, "rig")
+    h["last_poll"] = time.time()
+    while not h["queue"].full():
+        h["queue"].put_nowait({"id": "filler"})
+    out = asyncio.run(ch.enqueue(owner, "x", timeout=2))
+    assert out["ok"] is False and "queue is full" in out["error"]

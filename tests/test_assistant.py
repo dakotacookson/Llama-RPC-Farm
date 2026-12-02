@@ -843,3 +843,16 @@ def test_plugin_tool_call_dispatches(monkeypatch):
         "plugin_acme_greet", {"name": "Ada"}, spec, "u", "s", owner="o",
         companion=True))
     assert out == "plugin-ok"
+
+
+def test_desktop_plugin_catalog_works_without_workspace(monkeypatch):
+    import asyncio
+
+    async def fake_enqueue(owner, job, timeout):
+        assert job["op"] == "plugin_catalog"
+        return {"ok": True, "data": {"tools": [], "plugins": [{"id": "p"}]}}
+
+    monkeypatch.setattr(assistant.companion_harness, "enqueue_job", fake_enqueue)
+    assistant._PLUGIN_TOOLS_CACHE.pop("plug-owner", None)
+    cat = asyncio.run(assistant._desktop_plugin_catalog("plug-owner"))
+    assert cat["plugins"][0]["id"] == "p"
