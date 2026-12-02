@@ -14048,6 +14048,8 @@ async function loadAddonsPlugins() {
 }
 
 let _addonsPluginFilter = "";
+let _addonsPluginPage = 1;
+let _addonsPluginPageSize = 20;
 
 function renderAddonsPluginFilters() {
   const host = $("#addons-plugins-reg-filters");
@@ -14081,6 +14083,7 @@ async function loadAddonsPluginCatalog(force) {
   try {
     const r = await api("GET", "/api/addons/plugins/catalog" + (force ? "?refresh=1" : ""));
     _addonsPluginCatalog = r.plugins || [];
+    _addonsPluginPage = 1;
     renderAddonsPluginFilters();
     renderAddonsPluginCatalog();
   } catch (e) {
@@ -14102,15 +14105,27 @@ function renderAddonsPluginCatalog() {
         !(x.tags || []).includes(filter)) return false;
     return true;
   });
+  const size = _addonsPluginPageSize;
+  const pages = Math.max(1, Math.ceil(rows.length / size));
+  if (_addonsPluginPage > pages) _addonsPluginPage = pages;
+  const startIdx = (Math.max(1, _addonsPluginPage) - 1) * size;
+  const pageRows = rows.slice(startIdx, startIdx + size);
   const count = $("#addons-plugins-reg-count");
-  if (count) count.textContent = `${rows.length} of ${_addonsPluginCatalog.length} plugins`;
+  if (count) {
+    const start = rows.length ? startIdx + 1 : 0;
+    const end = rows.length ? Math.min(startIdx + size, rows.length) : 0;
+    count.textContent = rows.length
+      ? `${start.toLocaleString()}–${end.toLocaleString()} of ${rows.length.toLocaleString()} plugins`
+      : "0 plugins";
+  }
   const stats = $("#addons-plugins-stats");
   if (stats) {
     const stat = stats.querySelector(".mem-stat:last-child .v");
     if (stat) stat.textContent = _addonsPluginCatalog.length;
   }
+  renderAddonsPluginPager(pages);
   if (!rows.length) { host.innerHTML = '<span class="hint">no matching plugins</span>'; return; }
-  host.innerHTML = rows.slice(0, 300).map((x) => {
+  host.innerHTML = pageRows.map((x) => {
     const badges = [x.npm ? "npm" : "", ...(x.tags || [])].filter(Boolean)
       .slice(0, 5).map((t) => `<span class="serving-ind">${escHtml(t)}</span>`).join(" ");
     const install = x.npm
@@ -14128,6 +14143,28 @@ function renderAddonsPluginCatalog() {
       <div class="hint" style="margin-top:4px">${escHtml((x.tagline || x.description || "").slice(0, 300))}</div>
     </div>`;
   }).join("");
+}
+
+function renderAddonsPluginPager(pages) {
+  const host = $("#addons-plugins-reg-pager");
+  if (!host) return;
+  const cur = _addonsPluginPage;
+  const nums = [];
+  const push = (n) => { if (!nums.includes(n)) nums.push(n); };
+  push(1);
+  for (let n = cur - 2; n <= cur + 2; n++) if (n >= 1 && n <= pages) push(n);
+  push(pages);
+  nums.sort((a, b) => a - b);
+  const bits = [];
+  bits.push(`<button class="small" data-plugin-page="${cur - 1}" ${cur <= 1 ? "disabled" : ""}>Prev</button>`);
+  let prev = 0;
+  for (const n of nums) {
+    if (prev && n - prev > 1) bits.push('<span class="hint">…</span>');
+    bits.push(`<button class="small" data-plugin-page="${n}" ${n === cur ? 'style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)"' : ""}>${n.toLocaleString()}</button>`);
+    prev = n;
+  }
+  bits.push(`<button class="small" data-plugin-page="${cur + 1}" ${cur >= pages ? "disabled" : ""}>Next</button>`);
+  host.innerHTML = pages > 1 ? bits.join("") : "";
 }
 
 async function addonsPluginInstall(payload, label) {
@@ -14308,15 +14345,29 @@ on("#addons-plugins-install-npm", "click", () => {
   const pkg = ($("#addons-plugins-npm")?.value || "").trim();
   if (pkg) addonsPluginInstall({ package: pkg }, pkg);
 });
-on("#addons-plugins-reg-refresh", "click", () => loadAddonsPluginCatalog(true));
+on("#addons-plugins-reg-refresh", "click", () => { _addonsPluginPage = 1; loadAddonsPluginCatalog(true); });
 on("#addons-plugins-reg-filters", "click", (ev) => {
   const b = ev.target.closest("[data-plugin-filter]");
   if (!b) return;
   _addonsPluginFilter = b.dataset.pluginFilter || "";
+  _addonsPluginPage = 1;
   renderAddonsPluginFilters();
   renderAddonsPluginCatalog();
 });
-on("#addons-plugins-reg-q", "input", renderAddonsPluginCatalog);
+on("#addons-plugins-reg-q", "input", () => { _addonsPluginPage = 1; renderAddonsPluginCatalog(); });
+on("#addons-plugins-reg-pagesize", "change", () => {
+  _addonsPluginPageSize = Number($("#addons-plugins-reg-pagesize")?.value) || 20;
+  _addonsPluginPage = 1;
+  renderAddonsPluginCatalog();
+});
+on("#addons-plugins-reg-pager", "click", (ev) => {
+  const b = ev.target.closest("[data-plugin-page]");
+  if (!b || b.disabled) return;
+  const n = Number(b.dataset.pluginPage);
+  if (!n || n < 1) return;
+  _addonsPluginPage = n;
+  renderAddonsPluginCatalog();
+});
 on("#addons-plugins-reg-results", "click", (ev) => {
   const b = ev.target.closest("[data-plugin-catalog-install]");
   if (b) addonsPluginInstall({ package: b.dataset.pluginCatalogInstall },

@@ -2011,11 +2011,13 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px">
           <input id="addons-plugins-reg-q" placeholder="Search all plugins by name, description or tag" style="flex:1; min-width:240px">
+          <label class="auto-refresh">Per page <select id="addons-plugins-reg-pagesize"><option>20</option><option>50</option><option>100</option></select></label>
           <span id="addons-plugins-reg-count" class="hint"></span>
         </div>
         <div class="hint" style="margin-top:2px">Curated from awesome-opencode. Catalog presence does not guarantee compatibility; review the source before installing.</div>
         <div class="addons-filter-bar" id="addons-plugins-reg-filters" style="margin-top:8px"></div>
         <div id="addons-plugins-reg-results" style="margin-top:6px"><span class="hint">loading catalog…</span></div>
+        <div id="addons-plugins-reg-pager" class="row" style="gap:4px; flex-wrap:wrap; margin-top:8px"></div>
       </div>
 
       <div class="card">
