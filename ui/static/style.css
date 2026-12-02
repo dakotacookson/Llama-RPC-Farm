@@ -7353,15 +7353,19 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
   #tab-assistant .asst-header .addon-hero-icon { display:none; }
   #tab-assistant .asst-header {
     display:grid;
-    grid-template-columns:auto minmax(0,1fr) auto;
-    grid-template-areas:
-      "menu title status"
-      ".    .     settings";
+    grid-template-columns:auto minmax(0,1fr) auto auto;
+    grid-template-areas:"menu title status settings";
     align-items:center;
-    column-gap:8px; row-gap:6px;
+    column-gap:6px; row-gap:0;
   }
   #tab-assistant #asst-side-toggle { grid-area:menu; }
   #tab-assistant .asst-head-copy { grid-area:title; min-width:0 !important; }
+  #tab-assistant .asst-head-copy h2 {
+    font-size:1.05em; white-space:nowrap; overflow:hidden;
+    text-overflow:ellipsis;
+  }
+  #tab-assistant #asst-status { font-size:11px; padding-left:7px; padding-right:7px; }
+  #tab-assistant #asst-settings-btn { padding-left:8px; padding-right:8px; }
   #tab-assistant #asst-status { grid-area:status; justify-self:end; }
   #tab-assistant #asst-settings-btn { grid-area:settings; justify-self:end; }
 }
