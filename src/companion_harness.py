@@ -42,6 +42,8 @@ def _connected_at(h: dict) -> bool:
     now = time.time()
     if not h:
         return False
+    if h.get("ws_connected"):
+        return True
     if float(h.get("polling_until") or 0) > now:
         return True
     return (now - float(h.get("last_poll") or 0)) < CONNECTED_WINDOW
@@ -146,6 +148,41 @@ async def poll(owner: str, timeout: float = 25.0, workspace=None,
         h["last_poll"] = time.time()
         return None
     h["polling_until"] = 0.0
+    h["last_poll"] = time.time()
+    return job
+
+
+def connect_ws(owner: str, harness_id: str, name: str = "",
+               workspace: str = "") -> None:
+    h = _harness(owner, harness_id)
+    h["ws_connected"] = True
+    h["last_poll"] = time.time()
+    if name:
+        h["name"] = str(name)[:120]
+    if workspace is not None:
+        h["workspace"] = str(workspace or "")[:2000]
+    st = _owner_state(owner)
+    if not st.get("selected"):
+        st["selected"] = str(harness_id)
+
+
+def disconnect_ws(owner: str, harness_id: str) -> None:
+    h = _harness(owner, harness_id)
+    h["ws_connected"] = False
+    h["last_poll"] = time.time()
+
+
+def touch_ws(owner: str, harness_id: str) -> None:
+    h = _harness(owner, harness_id)
+    h["last_poll"] = time.time()
+
+
+async def next_ws_job(owner: str, harness_id: str, timeout: float = 20.0):
+    h = _harness(owner, harness_id)
+    try:
+        job = await asyncio.wait_for(h["queue"].get(), timeout=max(1.0, timeout))
+    except asyncio.TimeoutError:
+        return None
     h["last_poll"] = time.time()
     return job
 

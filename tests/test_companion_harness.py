@@ -53,6 +53,7 @@ def test_harness_routes_registered():
     paths = [getattr(r, "path", "") for r in assistant.router.routes]
     assert "/api/assistant/companion/harness/poll" in paths
     assert "/api/assistant/companion/harness/result" in paths
+    assert "/api/assistant/companion/harness/ws" in paths
 
 
 def test_harness_output_is_capped():
@@ -99,3 +100,22 @@ def test_harness_stays_connected_during_long_poll():
     assert ch.connected(owner)
     h["polling_until"] = 0.0
     assert not ch.connected(owner)
+
+
+def test_websocket_harness_presence_and_job():
+    async def run():
+        owner = "harness-ws"
+        ch.connect_ws(owner, "ws-rig", "rig", "/work")
+        assert ch.connected(owner)
+        task = asyncio.create_task(ch.enqueue(owner, "echo ws", timeout=5))
+        await asyncio.sleep(0.02)
+        job = await ch.next_ws_job(owner, "ws-rig", 2)
+        assert job and job["command"] == "echo ws"
+        ch.submit(owner, job["id"], 0, "ws-ok")
+        res = await asyncio.wait_for(task, 2)
+        assert res["output"] == "ws-ok"
+        ch.disconnect_ws(owner, "ws-rig")
+        h = ch._harness(owner, "ws-rig")
+        h["last_poll"] = 0
+        assert not ch.connected(owner)
+    asyncio.run(run())
