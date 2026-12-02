@@ -638,7 +638,7 @@ async def _desktop_plugin_catalog(owner: str) -> dict:
     if cached and now - cached.get("ts", 0) < 10:
         return cached.get("catalog") or {"tools": [], "commands": [], "agents": []}
     res = await companion_harness.enqueue_job(
-        owner, {"kind": "fs", "op": "plugin_catalog", "args": {}}, 30)
+        owner, {"kind": "fs", "op": "plugin_catalog", "args": {}}, 8)
     data = res.get("data") if res.get("ok") else None
     if not isinstance(data, dict):
         data = {"tools": [], "commands": [], "agents": [], "providers": []}
@@ -684,7 +684,7 @@ async def _desktop_plugin_transform(owner: str, stage: str,
                                     payload: dict) -> dict:
     res = await companion_harness.enqueue_job(
         owner, {"kind": "fs", "op": "plugin_transform",
-                "args": {"stage": stage, "payload": payload}}, 30)
+                "args": {"stage": stage, "payload": payload}}, 8)
     if not res.get("ok") or not isinstance(res.get("data"), dict):
         return dict(payload or {}, allow=True)
     return res["data"]
@@ -1848,13 +1848,12 @@ async def assistant_config(request: Request):
     ctx = await run_in_threadpool(_context, request)
     if companion_harness.connected(_owner(request)):
         owner = _owner(request)
-        cat = await _desktop_plugin_catalog(owner)
-        _merge_provider_models(ctx, cat.get("providers") or [])
-        ctx["desktop_plugin_tools"] = cat.get("tools") or []
-        tr = await _desktop_plugin_transform(
-            owner, "models", {"models": ctx.get("chat") or []})
-        if isinstance(tr.get("models"), list):
-            ctx["chat"] = tr["models"]
+        # Never block first paint on a companion round-trip. The Tools tab
+        # fetches the plugin catalog separately; use it here only if warm.
+        cat = (_PLUGIN_TOOLS_CACHE.get(owner) or {}).get("catalog") or {}
+        if cat:
+            _merge_provider_models(ctx, cat.get("providers") or [])
+            ctx["desktop_plugin_tools"] = cat.get("tools") or []
     return ctx
 
 
