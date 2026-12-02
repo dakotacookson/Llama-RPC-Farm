@@ -19428,11 +19428,11 @@ async function _asstSelectChat(id) {
     _asst.chatId = c.id;
     _asst.history = c.messages || [];
     _asst.pinnedDocs = c.pinned_docs || [];
-    await _asstRestoreChatDesktop(c);
-    await _asstEnsureDocContext();
     _asstRenderHistory();
     _asstRenderAttachments();
     _asstRenderChatList();
+    _asstRestoreChatDesktop(c);
+    await _asstEnsureDocContext();
     _asstLoadTodos();
     _asstAgentClose();
     _asstAgentRows = [];
