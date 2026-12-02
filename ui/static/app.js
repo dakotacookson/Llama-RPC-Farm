@@ -17221,6 +17221,7 @@ const _asst = { cfg: null, history: [], images: [], audio: null, docs: [],
   busy: false, loaded: false, streaming: false,
   rec: null, recChunks: [], recStream: null, recording: false, ensured: false,
   settingsReady: false, pinnedDocs: [], skillsSel: null, mcpSel: null,
+  followStream: true,
   pluginSel: null, pluginTools: [], pluginPlugins: [], farmPlugins: [],
   clientId: _assistantClientId,
   settingsStream: null, commands: [], outbox: [],
@@ -19657,6 +19658,7 @@ async function asstSend() {
   if (input) { input.value = ""; _asstAutoGrow(); }
   _asst.audio = null; _asst.images = []; _asstRenderAttachments();
 
+  _asst.followStream = true;
   const holder = document.createElement("div");
   holder.className = "chat-msg chat-assistant";
   _asstStartThinking();
@@ -19829,7 +19831,7 @@ async function asstSend() {
     const doRender = () => {
       renderRaf = 0;
       const logEl = $("#asst-log");
-      const stick = _asstNearBottom(logEl);
+      const stick = _asst.followStream !== false;
       const s = ensureSkel();
       patchTrace(s);
       const ms = memSig();
@@ -20473,6 +20475,10 @@ async function _asstLoadSettings() {
 on("#asst-terminal-toggle", "change", () => { _asstUpdateContextSummary(); _asstScheduleSave(true); });
 on("#asst-bypass-perms", "change", () => { _asstFlushSettings(); });
 on("#asst-compact-pct", "change", () => { _asstScheduleSave(true); _asstUpdateContextBudget(); });
+on("#asst-log", "scroll", () => {
+  const el = $("#asst-log");
+  _asst.followStream = _asstNearBottom(el, 32);
+});
 on("#asst-system", "input", () => _asstScheduleSave(false));
 on("#asst-system-expand", "click", _asstOpenSystemPrompt);
 on("#asst-cloud-save", "click", async (e) => {
