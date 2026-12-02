@@ -391,6 +391,30 @@ def _is_companion(request: Request) -> bool:
         return False
 
 
+_PROJECT_CTX_CACHE: dict = {}
+
+
+async def _desktop_project_context(owner: str) -> list:
+    """Read AGENTS.md files from the companion workspace (cached briefly)."""
+    ws = companion_harness.workspace(owner)
+    if not ws:
+        return []
+    now = time.time()
+    cached = _PROJECT_CTX_CACHE.get(owner)
+    if cached and cached.get("workspace") == ws and now - cached.get("ts", 0) < 10:
+        return cached.get("files") or []
+    res = await companion_harness.enqueue_job(
+        owner, {"kind": "fs", "op": "project_context", "args": {}}, 30)
+    files = []
+    if res.get("ok") and isinstance(res.get("data"), dict):
+        for f in (res["data"].get("files") or []):
+            if isinstance(f, dict) and f.get("path") and f.get("text"):
+                files.append({"path": str(f["path"]),
+                              "text": str(f["text"])[:60000]})
+    _PROJECT_CTX_CACHE[owner] = {"ts": now, "workspace": ws, "files": files}
+    return files
+
+
 def _desktop_agent_state(request: Request) -> dict:
     """Desktop-agent capabilities: same companion flag as the terminal harness."""
     owner = _owner(request)
@@ -3509,6 +3533,20 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     _t_prepare = time.monotonic()
     ctx = await run_in_threadpool(_context, request)
     system = _dynamic_system_prompt(ctx, c, request)
+    if ctx.get("desktop_agent_connected"):
+        project = await _desktop_project_context(_owner(request))
+        if project:
+            budget = 40000
+            chunks = ["Project instruction files from the desktop workspace:"]
+            for f in project:
+                text = f["text"]
+                if budget <= 0:
+                    break
+                text = text[:budget]
+                budget -= len(text)
+                chunks.append(f"=== {f['path']} ===\n{text}")
+            if len(chunks) > 1:
+                system = (system + "\n\n" if system else "") + "\n\n".join(chunks)
     extra = ""
 
     last_user = next((m.content for m in reversed(c.messages)

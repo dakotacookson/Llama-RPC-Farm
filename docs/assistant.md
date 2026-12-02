@@ -247,6 +247,13 @@ runs. The Assistant can list and restore snapshots with `list_snapshots` and
 Chats also support **Undo last turn** (`POST /api/assistant/chats/{id}/revert`)
 to drop the latest user/assistant exchange and continue from a clean boundary.
 
+## Desktop project instructions (companion only)
+
+In desktop-agent mode the Assistant reads `AGENTS.md` files from the selected
+workspace (root plus nested directories) and adds them to the system prompt.
+Reads are cached briefly and refreshed per turn. Web and Android sessions do
+not discover local project files.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,
