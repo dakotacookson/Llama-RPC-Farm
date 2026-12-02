@@ -102,6 +102,10 @@ minutes between streamed chunks (prefill, RPC backends, memory pressure).
 | `models` | **Exact grants**: `mid` (base model) or `mid--variant`. A bare mid grants only the base entry, not its variants |
 | `admin` | Opens control surfaces (Access tab and admin APIs) |
 | `admin_unrestricted` / `unrestricted` | When off, an admin keeps control surfaces but their **model visibility stays scoped** to the key's grants |
+| `skills` | All skills (absent) or exact skill slugs |
+| `plugins` | All desktop plugins (absent) or exact farm plugin IDs |
+| `mcp_servers` / `mcp_tools` | MCP server/tool allowlists; `null` = all |
+| `memory_pools` | `["*"]` or exact `provider:name` pools |
 | `limits` | Optional `{day, week, month}` generation-request caps; missing or `0` = unlimited |
 | `ui` | Per-key theme state |
 
@@ -212,3 +216,32 @@ token (not the API key); revoking the key invalidates it.
 
 MCP and Memory client configs never put keys in URLs; they use `Authorization`
 headers.
+
+
+## Desktop plugin grants
+
+The key editor now includes **Plugins this key may use** with **All plugins**
+or **Selected only**. Grants are enforced in:
+
+- `GET /api/addons/plugins/bundle` (companion sync)
+- the Assistant desktop plugin catalog
+- plugin tools, commands, agents, and providers
+- the installed-plugin fallback shown in Tools
+
+Plugins are farm-managed and global; grants control which ones each key sees.
+
+## Ollama Cloud keys are per identity
+
+Ollama Cloud keys are stored per access-key identity, not farm-wide. Each key
+gets its own model list and context lengths from Ollama. Cloud models are not
+included in the general model grant grid; another key cannot use them even if
+granted model access. The legacy farm-wide key is auto-migrated to the admin
+identity on first use. The Cloud concurrency setting still reserves one slot
+for the main chat; every concurrent request gets the model's full context.
+
+## Key editor modal
+
+The key editor is a paginated modal: **Basics → Models → Tools → Memory**.
+Selections are retained across steps and one **Save key** applies the whole
+set. Destructive actions use the farm's in-app confirmation dialog; native
+browser `confirm()` is not used.
