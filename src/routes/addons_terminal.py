@@ -87,6 +87,16 @@ async def terminal_restart(request: Request):
     return await run_in_threadpool(terminal.restart)
 
 
+@router.post("/api/addons/terminal/recreate")
+async def terminal_recreate(request: Request):
+    _require_admin()
+    removed = await run_in_threadpool(terminal.remove, False)
+    if not removed.get("ok"):
+        return {"ok": False, "removed": removed,
+                "error": removed.get("error") or "container remove failed"}
+    return await run_in_threadpool(terminal.install)
+
+
 @router.post("/api/addons/terminal/uninstall")
 async def terminal_uninstall(request: Request, purge: bool = False):
     _require_admin()

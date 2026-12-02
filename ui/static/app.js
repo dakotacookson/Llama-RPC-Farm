@@ -17269,6 +17269,13 @@ async function loadTerminalAddon() {
   const docker = $("#term-addon-docker");
   try {
     const s = await api("GET", "/api/addons/terminal/status");
+    if (_adminTabs) {
+      try {
+        const cfg = await api("GET", "/api/addons/terminal/config");
+        const inp = $("#term-addon-storage");
+        if (inp && !inp.value) inp.value = cfg.storage_dir || "";
+      } catch (_) {}
+    }
     const c = s.container || {};
     if (st) {
       st.textContent = c.running ? (s.healthy ? "running" : "starting") : (c.exists ? "stopped" : "not installed");
@@ -17305,6 +17312,20 @@ async function _termAddonAction(path, body) {
   loadTerminalAddon();
 }
 
+on("#term-addon-save-storage", "click", async () => {
+  const input = $("#term-addon-storage");
+  const storage_dir = (input?.value || "").trim();
+  if (!storage_dir) { toast("Enter a host storage path", "bad"); return; }
+  try {
+    await api("PATCH", "/api/addons/terminal/config", { storage_dir });
+    toast("Storage saved — recreate the container to apply", "ok");
+    loadTerminalAddon();
+  } catch (e) { toast("Save failed: " + (e.message || e), "bad"); }
+});
+on("#term-addon-recreate", "click", async () => {
+  if (!await uiConfirm("Recreate the Open Terminal container with the saved config? Running commands will stop; existing storage data is kept.")) return;
+  _termAddonAction("/api/addons/terminal/recreate");
+});
 on("#term-addon-install", "click", () => _termAddonAction("/api/addons/terminal/install"));
 on("#term-addon-stop", "click", () => _termAddonAction("/api/addons/terminal/stop"));
 on("#term-addon-restart", "click", () => _termAddonAction("/api/addons/terminal/restart"));

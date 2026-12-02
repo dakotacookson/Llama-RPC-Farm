@@ -2280,6 +2280,14 @@ technical | bugs, errors, login problems</textarea></label>
       <button type="button" class="small danger" id="term-addon-uninstall"><i class="fa-solid fa-trash"></i> Uninstall</button>
     </div>
     <div id="term-addon-docker" class="hint" style="margin-top:8px"></div>
+    <div class="row" style="gap:8px; align-items:flex-end; margin-top:10px; flex-wrap:wrap">
+      <label class="wide" style="flex:1; min-width:280px">Storage directory (host path mounted at <code>/home</code>)
+        <input id="term-addon-storage" placeholder="/mnt/nas/open-terminal or //10.0.0.75/share/...">
+      </label>
+      <button type="button" class="small" id="term-addon-save-storage"><i class="fa-solid fa-floppy-disk"></i> Save storage</button>
+      <button type="button" class="small" id="term-addon-recreate"><i class="fa-solid fa-rotate"></i> Recreate to apply</button>
+    </div>
+    <div class="hint" style="margin-top:4px">Admin only. Use a path already mounted on the farm host (NAS mount, bind mount, etc.). The new path applies when the container is recreated; existing data stays at the old path. Restart alone does not change Docker mounts.</div>
     <div class="hint" style="margin-top:6px"><b>Isolation note:</b> per-user Linux accounts and 0700 homes separate workspaces, but users share the container kernel, network, and process list. Use one container per user if users must be isolated from each other.</div>
     <pre id="term-addon-out" class="log-box" style="margin-top:10px; max-height:180px; overflow:auto; display:none; white-space:pre-wrap"></pre>
   </div>
