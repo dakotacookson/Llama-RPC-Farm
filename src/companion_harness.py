@@ -13,7 +13,7 @@ import uuid
 _STATE: dict = {}
 _RESULTS: dict = {}
 
-CONNECTED_WINDOW = 25.0
+CONNECTED_WINDOW = 8.0
 MAX_QUEUE = 100
 MAX_OUTPUT = 20000
 DEFAULT_ID = "default"
