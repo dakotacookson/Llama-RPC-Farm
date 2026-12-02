@@ -7182,6 +7182,11 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .asst-chat-item-del { background:none; border:0; color:var(--muted); cursor:pointer; padding:1px 3px; border-radius:4px; opacity:0; }
 .asst-chat-item:hover .asst-chat-item-del { opacity:1; }
 .asst-chat-item-del:hover { color:var(--bad); background:var(--bad-dim, rgba(255,99,99,.12)); }
+.asst-chat-new-btn {
+  width: 100%; justify-content: center; margin: 8px 0 0;
+  padding: 9px 10px; flex: 0 0 auto;
+}
+.asst-chat-new-btn:hover { border-color: var(--accent); color: var(--accent); }
 .asst-chat-foot { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:4px; border-top:1px solid var(--border-soft); padding-top:8px; flex:0 0 auto; }
 .asst-chat-foot .small { width:100%; justify-content:center; }
 
