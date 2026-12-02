@@ -1,6 +1,7 @@
 """Farm-managed desktop plugin catalog."""
 import json
 import os
+from pathlib import Path
 import re
 
 from . import config
@@ -68,6 +69,37 @@ def save_plugin(pid: str, manifest: dict, code: str) -> dict:
     with open(os.path.join(d, "index.js"), "w", encoding="utf-8") as f:
         f.write(str(code or "")[:600000])
     return {"id": pid, "name": m["name"]}
+
+
+def install_zip(data: bytes) -> dict:
+    import io
+    import zipfile
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        names = [n for n in zf.namelist() if n.endswith("/plugin.json") or n == "plugin.json"]
+        if not names:
+            raise ValueError("zip has no plugin.json")
+        names.sort(key=len)
+        mpath = names[0]
+        base = mpath[:-len("plugin.json")].rstrip("/")
+        if base:
+            try:
+                manifest = json.loads(zf.read(mpath))
+            except Exception as e:
+                raise ValueError("invalid plugin.json: " + str(e))
+            ipath = (base + "/index.js").lstrip("/")
+            if ipath not in zf.namelist():
+                raise ValueError("zip has no index.js next to plugin.json")
+            code = zf.read(ipath).decode("utf-8", "replace")
+        else:
+            try:
+                manifest = json.loads(zf.read("plugin.json"))
+            except Exception as e:
+                raise ValueError("invalid plugin.json: " + str(e))
+            if "index.js" not in zf.namelist():
+                raise ValueError("zip has no index.js")
+            code = zf.read("index.js").decode("utf-8", "replace")
+    pid = str(manifest.get("id") or "").strip() or Path(mpath).parent.name or ""
+    return save_plugin(pid, manifest, code)
 
 
 def delete_plugin(pid: str) -> bool:

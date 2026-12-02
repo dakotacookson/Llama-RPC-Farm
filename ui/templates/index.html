@@ -1988,6 +1988,11 @@ technical | bugs, errors, login problems</textarea></label>
         <p class="hint">Farm-managed plugin store. Companions sync this folder on connect; they no longer use a personal plugin folder.</p>
         <div id="addons-plugins-dir" class="hint" style="margin-bottom:6px"></div>
         <div id="addons-plugins-list" class="hint">Loading…</div>
+        <div class="row" style="gap:6px; margin-top:10px; flex-wrap:wrap">
+          <input type="file" id="addons-plugins-file" accept=".zip,application/zip" style="flex:1;min-width:220px">
+          <button type="button" class="small" id="addons-plugins-upload"><i class="fa-solid fa-upload"></i> Upload plugin .zip</button>
+          <span id="addons-plugins-msg" class="hint"></span>
+        </div>
       </div>
       <div class="card" style="margin-top:12px">
         <h3 style="margin-top:0">Shared slash commands</h3>
