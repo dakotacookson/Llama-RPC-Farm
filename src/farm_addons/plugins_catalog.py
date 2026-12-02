@@ -15,7 +15,7 @@ _TTL = 86400
 
 
 def _cache_path() -> str:
-    return os.path.join(config.config_dir(), "plugins_catalog.json")
+    return os.path.join(config.config_dir(), "plugins_catalog_v2.json")
 
 
 def _npm_name(entry: dict):
@@ -31,9 +31,40 @@ def _npm_name(entry: dict):
     return m.group(1) if m else ""
 
 
+_UNSUPPORTED = (
+    "tui", "terminal ui", "opentui", "tmux", "canvas", "plannotator",
+    "oauth", "auth", "login", "language server", "lsp", "command-only",
+    "commands only", "gui", "vscode", "neovim",
+)
+_PARTIAL = (
+    "event", "notification", "session", "sessions", "background", "worktree",
+    "tracking", "telemetry", "provider auth", "command", "commands",
+)
+
+
+def _compat(entry: dict) -> tuple[str, str]:
+    text = " ".join([
+        str(entry.get("displayName") or ""),
+        str(entry.get("tagline") or ""),
+        str(entry.get("description") or ""),
+        " ".join(str(x) for x in (entry.get("tags") or [])),
+        str(entry.get("installation") or ""),
+    ]).lower()
+    for word in _UNSUPPORTED:
+        if word in text:
+            return "unsupported", f"needs {word}"
+    for word in _PARTIAL:
+        if word in text:
+            return "partial", f"uses {word}"
+    return "likely", "basic tools/hooks"
+
+
 def _norm(entry: dict) -> dict:
+    compat, reason = _compat(entry)
     return {
         "id": str(entry.get("productId") or "")[:120],
+        "compat": compat,
+        "compat_reason": reason,
         "name": str(entry.get("displayName") or entry.get("productId") or "")[:160],
         "description": str(entry.get("description") or entry.get("tagline") or "")[:1200],
         "tagline": str(entry.get("tagline") or "")[:300],
