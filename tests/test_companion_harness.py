@@ -88,3 +88,14 @@ def test_harness_queue_full():
         h["queue"].put_nowait({"id": "filler"})
     out = asyncio.run(ch.enqueue(owner, "x", timeout=2))
     assert out["ok"] is False and "queue is full" in out["error"]
+
+
+def test_harness_stays_connected_during_long_poll():
+    import time
+    owner = "harness-longpoll"
+    h = ch._harness(owner, "rig")
+    h["last_poll"] = time.time() - (ch.CONNECTED_WINDOW + 5)
+    h["polling_until"] = time.time() + 5
+    assert ch.connected(owner)
+    h["polling_until"] = 0.0
+    assert not ch.connected(owner)
