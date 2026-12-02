@@ -119,3 +119,18 @@ def test_websocket_harness_presence_and_job():
         h["last_poll"] = 0
         assert not ch.connected(owner)
     asyncio.run(run())
+
+
+def test_websocket_event_broadcast():
+    async def run():
+        owner = "harness-events"
+        seen = []
+        async def sender(msg): seen.append(msg)
+        ch.connect_ws(owner, "ws-event", "rig", "")
+        ch.register_ws(owner, "ws-event", sender)
+        await ch.broadcast_event(owner, {"type": "session.idle", "properties": {"id": "c"}})
+        assert seen[0]["type"] == "event"
+        assert seen[0]["event"]["type"] == "session.idle"
+        ch.unregister_ws(owner, "ws-event")
+        ch.disconnect_ws(owner, "ws-event")
+    asyncio.run(run())
