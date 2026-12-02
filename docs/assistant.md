@@ -214,6 +214,15 @@ spawns more agents. The main chat folds their reports into one answer.
 - The dynamic system prompt states the slot count, sub-agent ceiling, and
   per-slot context budget so the model can size the delegation.
 
+## Live settings sync
+
+Settings are per owner, not per tab. A model, skill, MCP, terminal, context,
+or system-prompt change saves to the encrypted owner store and is immediately
+broadcast over `/api/assistant/settings/stream` to every other open Assistant
+client for that owner (web tab, companion, phone). The originating client
+ignores its own event via a per-page `client_id`; other clients apply the new
+settings without a reload.
+
 ## Per-user context and persistence
 
 Multiple chats are kept per user in the left side panel's **Chats** tab:
@@ -255,6 +264,7 @@ workspaces across keys.
 | POST | `/api/assistant/chats/{id}/clear` | Clear a chat's messages |
 | GET/POST/DELETE | `/api/assistant/history` | Legacy active-chat alias |
 | GET/POST | `/api/assistant/settings` | Per-owner Assistant settings (including tool selections) |
+| GET | `/api/assistant/settings/stream` | Owner-scoped SSE: settings changes pushed to every open Assistant client |
 | POST | `/api/assistant/chat` | Streaming chat (SSE; `memory`, `tool_call`, `tool_result` events) |
 | POST | `/api/assistant/stop` | Cancel sub-agents + close upstream streams for a chat |
 | POST/DELETE | `/api/assistant/cloud/models` | Admin: save/refresh or clear Ollama Cloud key + model cache |

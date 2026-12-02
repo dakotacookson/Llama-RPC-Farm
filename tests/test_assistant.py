@@ -484,3 +484,14 @@ def test_cloud_subagent_capacity_uses_plan_setting(monkeypatch):
     assert capacity_for_model("ollama:kimi-k3") == 10
     assert subagent_capacity("ollama:kimi-k3") == 9
     assert context_per_slot("ollama:kimi-k3") == OLLAMA_CLOUD_CONTEXT
+
+
+def test_settings_fanout_is_owner_scoped():
+    owner = "settings-sync-test"
+    q = assistant._settings_subscribe(owner)
+    assistant._settings_publish(owner, {"chat_model": "m"}, "client-1")
+    msg = q.get_nowait()
+    assert msg["settings"]["chat_model"] == "m"
+    assert msg["client_id"] == "client-1"
+    assistant._settings_unsubscribe(owner, q)
+    assert owner not in assistant._SETTINGS_SUBS

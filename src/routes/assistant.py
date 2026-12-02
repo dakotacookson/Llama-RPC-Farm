@@ -255,6 +255,35 @@ def _check_cloud_model(mid: str) -> None:
         raise HTTPException(404, f"model '{mid}' not found")
 
 
+# Owner-scoped settings fanout so multiple open Assistant clients stay in
+# sync instantly after a model/skill/MCP/settings change.
+_SETTINGS_SUBS: dict = {}
+
+
+def _settings_subscribe(owner: str) -> asyncio.Queue:
+    q: asyncio.Queue = asyncio.Queue(maxsize=50)
+    _SETTINGS_SUBS.setdefault(owner, set()).add(q)
+    return q
+
+
+def _settings_unsubscribe(owner: str, q: asyncio.Queue) -> None:
+    subs = _SETTINGS_SUBS.get(owner)
+    if not subs:
+        return
+    subs.discard(q)
+    if not subs:
+        _SETTINGS_SUBS.pop(owner, None)
+
+
+def _settings_publish(owner: str, settings: dict, client_id: str = "") -> None:
+    msg = {"settings": settings, "client_id": client_id}
+    for q in list(_SETTINGS_SUBS.get(owner) or []):
+        try:
+            q.put_nowait(msg)
+        except Exception:
+            pass
+
+
 _ASSISTANT_KDF_SALT = b"llama-rpc-farm/assistant/store/v1"
 
 
@@ -675,6 +704,7 @@ async def clear_history(request: Request):
 
 class SettingsIn(pydantic.BaseModel):
     settings: dict = {}
+    client_id: str = ""
 
 
 @router.get("/api/assistant/settings")
@@ -682,9 +712,36 @@ async def get_assistant_settings(request: Request):
     return {"settings": _load_settings(_owner(request), _store_key(request))}
 
 
+@router.get("/api/assistant/settings/stream")
+async def assistant_settings_stream(request: Request):
+    owner = _owner(request)
+
+    async def gen():
+        q = _settings_subscribe(owner)
+        try:
+            yield ": connected\n\n"
+            while True:
+                try:
+                    msg = await asyncio.wait_for(q.get(), timeout=20.0)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                yield "data: " + json.dumps(msg) + "\n\n"
+        finally:
+            _settings_unsubscribe(owner, q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
 @router.post("/api/assistant/settings")
 async def put_assistant_settings(k: SettingsIn, request: Request):
-    _save_settings(_owner(request), k.settings or {}, _store_key(request))
+    owner = _owner(request)
+    store_key = _store_key(request)
+    _save_settings(owner, k.settings or {}, store_key)
+    _settings_publish(owner, _load_settings(owner, store_key),
+                      str(k.client_id or ""))
     return {"ok": True}
 
 
