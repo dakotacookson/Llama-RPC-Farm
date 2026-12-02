@@ -34,8 +34,8 @@ def test_user_extra_instructions_are_appended(monkeypatch):
         {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
     assert "User instructions:\nALWAYS ANSWER IN PIRATE SPEAK" in out
     # and the dynamic base is still there, before the user's add-on
-    assert "Format replies as Markdown" in out
-    assert out.index("Format replies as Markdown") < out.index("PIRATE")
+    assert "Markdown is encouraged" in out
+    assert out.index("Markdown is encouraged") < out.index("PIRATE")
 
 
 def test_frontend_prompt_inspector_contract():
