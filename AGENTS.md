@@ -155,8 +155,9 @@ behavior, themes, endpoints, or framing.** Keep its README and AGENTS.md in
 sync; commit/push that repo separately (it is private and builds in CI).
 
 **Native terminal harness contract:** the desktop companion sets
-`farm_companion=1` for the farm origin and long-polls
-`/api/assistant/companion/harness/{poll,result}`. The farm routes `run_terminal`
+`farm_companion=1` for the farm origin and uses the persistent WebSocket
+`/api/assistant/companion/harness/ws` (HTTP `{poll,result}` remains fallback).
+The farm routes `run_terminal`
 for companion sessions (main chat + sub-agents) to that harness instead of Open
 Terminal. Broker: `src/companion_harness.py`; detection/routing in
 `routes/assistant.py` (`_is_companion`, `_assistant_tool_specs`,
@@ -620,3 +621,39 @@ anything that runs shell commands:
 - Current `_peer_server_groups` returns ONE `"all"` group per peer (GPUs +
   CPU when RAM is selected). Older docs/comments describing separate GPU and
   CPU groups are stale.
+## 2026-12-02 companion/plugin/cloud/UI update
+
+- **Harness transport:** WebSocket is the primary companion channel
+  (`/api/assistant/companion/harness/ws`) with HTTP long-poll fallback. Presence
+  now stays live through long polls (`polling_until`) and plugin events are
+  pushed over the socket. Keep both transports compatible.
+- **Per-chat desktop context:** chat records store `workspace` and `harness_id`;
+  opening a chat restores them and locks the harness workspace for that chat.
+  Companion defaults to home when unset and exposes a menu workspace switcher.
+- **Plugin pipeline:** Farm Addons stores zip/URL/path/npm plugins. Companions
+  install declared deps locally with `--ignore-scripts`, skip `@opencode-ai/sdk`
+  and `@opencode-ai/plugin` deps, and use adapter shims (OpenCode runtime is not
+  required). Function-style plugins, commands, session IDs, core events, toasts,
+  tool hooks, and worktree events are supported; TUI/full runtime is not.
+- **Plugin grants:** access keys have `plugins: null | [ids]`. Enforcement is in
+  `addons_plugins.plugin_bundle`, `_filter_plugin_catalog`, Assistant config, and
+  the installed-plugin fallback. The Access editor is a paginated modal
+  (Basics/Models/Tools/Memory) and uses in-app confirmations, not native
+  `window.confirm()`.
+- **Ollama Cloud:** keys/model lists/context are per access-key identity;
+  legacy global key migrates to the admin identity. Cloud models are excluded
+  from the general model grant grid. Context comes from Ollama `/api/show`;
+  concurrency reserves one slot for chat, each request gets full model context.
+- **Assistant behavior:** full-width vertical messages; Markdown is optional and
+  structured short paragraphs/lists are preferred; ask_user always offers 2+
+  choices plus free text; prose offers are not auto-modalized; tool rounds are
+  uncapped by default; tool-call arguments stream live.
+- **Artifacts:** merge sandbox + companion workspace artifacts; companion list
+  cached; desktop batch delete and ZIP; bulk UI uses Select/All mode.
+- **Chats:** New chat always creates history; deleting does not auto-create;
+  selection mode uses top Select/All and shared Export/Delete.
+- **Performance:** assistant config cached ~2.5s; cloud contexts refresh in
+  background; chat open and harness switching avoid full-config waits.
+- **Android companion:** resume hook refreshes chats/messages/harness/tasks/
+  artifacts/agents; first message save completes before generation so
+  backgrounding cannot lose the chat. Bulk chat delete is one request.

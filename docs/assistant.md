@@ -319,13 +319,6 @@ Full internal event streams, TUI/terminal-UI, OAuth/provider-login, LSP/editor
 integrations, and plugins requiring the full OpenCode runtime are not supported.
 Catalog entries are not guaranteed to work, and installing OpenCode separately
 does not extend the companion adapter.
-Farm admins install desktop plugins in **Farm Addons → Plugins**. Connected
-companions sync the farm catalog and load the code locally; personal plugin
-folders are no longer used. Plugins can add namespaced tools, commands, agents,
-providers, and `beforeChange` / `afterChange` / `beforeCommand` /
-`afterCommand` hooks.
-Plugin tools are offered only in desktop-agent mode and use the normal approval
-policy. Plugins run as local Node code with companion privileges.
 
 ## Progressive Skills and MCP resources
 
@@ -353,14 +346,15 @@ after `timeout_ms` (default 60 seconds). No sandbox is claimed.
 Trusted desktop plugins can register commands (namespaced `plugin-<id>-<name>`)
 and agent profiles in addition to tools. They appear in the desktop command
 menu/profile picker only while the harness is connected; permissions still
-apply. Plugin-provided inference providers remain future work.
+apply. Plugin-provided inference providers are supported through the
+OpenAI-compatible provider transform.
 
 ## Desktop plugin transforms
 
 Trusted desktop plugins can transform prompts and model requests, and can veto
 tool permissions. Prompt/model transforms run through the harness before model
 calls; a permission hook denial is reported to the model as a denied tool.
-Session-event hooks remain future work.
+Context/prompt session hooks and the core event bridge are supported.
 
 ## Desktop plugin session events
 
@@ -514,3 +508,47 @@ browser localStorage.
 - Uploaded documents are embedded immediately and pinned to the chat for
   `summarize this` style questions; **New chat** clears pins (vectors remain
   in the collection).
+
+
+## 2026-12-02 compatibility and transport update
+
+- **Harness transport:** WebSocket is primary (`/api/assistant/companion/harness/ws`);
+  HTTP long-poll remains as fallback. Presence survives long polls, and plugin
+  lifecycle events are pushed over the same socket.
+- **Per-chat desktop context:** chats save the selected harness + workspace and
+  restore them on open. The companion defaults to the user home when no
+  workspace is chosen; the menu can change workspace while connected.
+- **Plugin installs:** Farm Addons accepts zip, URL/path, and npm packages.
+  Companions fetch package source, install dependencies locally with npm, and
+  use `@opencode-ai/plugin` + `@opencode-ai/sdk` shims. OpenCode itself is not
+  required. Catalog compatibility is classified as likely/partial/unsupported;
+  unsupported entries are hidden.
+- **Plugin access:** access keys now have an All/Selected plugin grant. The
+  companion bundle, plugin catalog, tools, commands, agents, providers, and the
+  installed-plugin fallback are filtered by that grant.
+- **OpenCode adapter:** supports function-style plugins, commands, real chat
+  session IDs, tools, agents, providers, storage, context/prompt hooks,
+  `tool.execute.before/after`, core session/message/permission/file events,
+  native toast notifications, and worktree lifecycle events. Full TUI/runtime,
+  OAuth/provider-login, LSP/editor integrations, and full internal event streams
+  are not supported.
+- **Artifacts:** Artifacts merges the Open Terminal sandbox with the connected
+  companion workspace (`artifacts/`), supports source labels, batched desktop
+  delete, and a single ZIP for desktop multi-download.
+- **Ollama Cloud:** API keys, model lists, and context lengths are per access-key
+  identity. Cloud models are not part of the general model-grant grid; legacy
+  farm-wide keys migrate to the admin identity. Context is fetched from
+  Ollama `/api/show`; concurrency still reserves one slot for chat.
+- **Assistant UX:** full-width vertical messages; Markdown only when useful;
+  structured short paragraphs/lists for multi-part answers; ask_user always has
+  2+ options plus free text; prose offers are no longer auto-modalized; no fixed
+  tool-round cap by default; tool calls stream arguments live.
+- **Access editor:** the key editor is a paginated modal (Basics, Models, Tools,
+  Memory) with one save action. Destructive actions use the in-app confirmation
+  dialog, never `window.confirm`.
+- **Performance:** assistant config is cached ~2.5s; cloud context refresh is
+  backgrounded; companion artifact lists are cached briefly; chat open/harness
+  switching avoid full-config waits.
+- **Android:** resumes refresh chats/current messages/harness/tasks/artifacts/
+  agents; initial message save completes before generation so backgrounding does
+  not lose the chat.

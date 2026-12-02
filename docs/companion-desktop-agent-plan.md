@@ -274,3 +274,19 @@ controls when the flag is off.
 - Approval state: per user vs per workspace; how to revoke.
 - Harness result size limits and streaming format.
 - Plugin sandbox: local process vs restricted JS runtime.
+
+## Status update — 2026-12-02
+
+Implemented beyond the original phases:
+
+- WebSocket harness channel with HTTP fallback and event push.
+- Per-chat harness/workspace save and restore.
+- Companion workspace defaulting to home, plus connected-state workspace menu.
+- Farm-managed OpenCode-style plugins with local npm install, SDK/plugin shims,
+  commands, session IDs, core events, toasts, tool hooks, and worktree events.
+- Per-key plugin grants and plugin catalog compatibility filters.
+- Companion workspace artifacts in the Artifacts tab with batch delete/ZIP.
+- Android resume refresh and safer first-message persistence.
+- Ollama Cloud keys/models/context scoped per access-key identity.
+- Assistant formatting/ask-user/tool-loop/streaming and chat/artifact selection
+  UX updates.
