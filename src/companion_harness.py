@@ -39,8 +39,12 @@ def _harness(owner: str, harness_id: str | None = None) -> dict:
 
 
 def _connected_at(h: dict) -> bool:
-    return bool(h and (time.time() - float(h.get("last_poll") or 0))
-                < CONNECTED_WINDOW)
+    now = time.time()
+    if not h:
+        return False
+    if float(h.get("polling_until") or 0) > now:
+        return True
+    return (now - float(h.get("last_poll") or 0)) < CONNECTED_WINDOW
 
 
 def harnesses(owner: str, include_offline: bool = False) -> list:
@@ -128,6 +132,7 @@ async def poll(owner: str, timeout: float = 25.0, workspace=None,
     st = _owner_state(owner)
     h = _harness(owner, hid)
     h["last_poll"] = time.time()
+    h["polling_until"] = time.time() + max(1.0, timeout) + 2.0
     if harness_name:
         h["name"] = str(harness_name)[:120]
     if workspace is not None:
@@ -137,7 +142,10 @@ async def poll(owner: str, timeout: float = 25.0, workspace=None,
     try:
         job = await asyncio.wait_for(h["queue"].get(), timeout=max(1.0, timeout))
     except asyncio.TimeoutError:
+        h["polling_until"] = 0.0
+        h["last_poll"] = time.time()
         return None
+    h["polling_until"] = 0.0
     h["last_poll"] = time.time()
     return job
 
