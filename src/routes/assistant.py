@@ -5222,9 +5222,12 @@ async def assistant_harness_poll(request: Request, timeout: int = 25,
                                  harness_name: str | None = None):
     """Long-poll for a job from one desktop companion harness."""
     owner = _owner(request)
+    name = str(harness_name or "").strip()
+    if not name or name.lower() in ("default", "unknown", "companion"):
+        name = (request.client.host if request.client else "") or "Companion"
     job = await companion_harness.poll(
         owner, max(5, min(int(timeout), 50)), workspace,
-        harness_id=harness_id, harness_name=harness_name)
+        harness_id=harness_id, harness_name=name)
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     return {"job": job, "connected": companion_harness.connected(owner),
             "workspace": companion_harness.workspace(owner),
