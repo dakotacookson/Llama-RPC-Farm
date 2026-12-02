@@ -310,8 +310,9 @@ Farm admins install desktop plugins in **Farm Addons → Plugins** by uploading 
 zip, installing from a URL/path, or installing an npm package from the
 OpenCode catalog (built from awesome-opencode). Zips can use the simple
 `plugin.json` + `index.js` format or an OpenCode-style package (`package.json` +
-`main` exporting `setup(ctx)`). npm installs run with `--ignore-scripts` and
-bundle dependencies for companions. OpenCode compatibility covers a subset:
+`main` exporting `setup(ctx)`). npm catalog installs fetch the package on the
+farm, then the companion runs `npm install --ignore-scripts` locally so native
+dependencies match its OS/CPU. OpenCode compatibility covers a subset:
 tools, agents, providers, context/prompt hooks, and storage; OpenCode
 commands/events are not supported, and catalog entries are not guaranteed to
 work.

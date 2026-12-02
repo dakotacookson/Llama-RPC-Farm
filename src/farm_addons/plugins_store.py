@@ -48,6 +48,7 @@ def list_plugins(include_code: bool = False) -> list:
             "main": str(manifest.get("main") or "index.js")[:120],
             "type": str(manifest.get("type") or "")[:20],
             "package": str(manifest.get("package") or "")[:160],
+            "npm_install": bool(manifest.get("npm_install")),
             "plugins_dir": root,
         }
         if include_code:
@@ -171,31 +172,30 @@ def install_npm(spec: str) -> dict:
     tmp = tempfile.mkdtemp(prefix="farm-plugin-")
     try:
         r = subprocess.run(
-            ["npm", "install", "--prefix", tmp, "--ignore-scripts",
-             "--no-audit", "--no-fund", "--omit=dev", spec],
+            ["npm", "pack", spec, "--pack-destination", tmp,
+             "--ignore-scripts", "--json"],
             capture_output=True, text=True, timeout=240)
         if r.returncode != 0:
-            raise ValueError("npm install failed: " + (r.stderr or r.stdout)[-600:])
-        if spec.startswith("@"):
-            pkg = spec.split("@", 1)[1].rsplit("@", 1)[0]
-        else:
-            pkg = spec.split("@", 1)[0]
-        src = os.path.join(tmp, "node_modules", pkg)
+            raise ValueError("npm pack failed: " + (r.stderr or r.stdout)[-600:])
+        archives = [f for f in os.listdir(tmp) if f.endswith(".tgz")]
+        if not archives:
+            raise ValueError("npm pack produced no archive")
+        import tarfile
+        with tarfile.open(os.path.join(tmp, archives[0]), "r:gz") as tf:
+            tf.extractall(tmp, filter="data")
+        src = os.path.join(tmp, "package")
         if not os.path.isdir(src):
-            raise ValueError("package not found after install")
+            raise ValueError("package archive is malformed")
         try:
             meta = json.load(open(os.path.join(src, "package.json"), encoding="utf-8"))
         except Exception:
             meta = {}
-        pid = str(meta.get("name") or pkg).replace("@", "").replace("/", "-")
+        pid = str(meta.get("name") or archives[0][:-4]).replace("@", "").replace("/", "-")
         pid = _safe(pid)
         dest = os.path.join(plugins_dir(), pid)
         if os.path.isdir(dest):
             shutil.rmtree(dest)
         shutil.copytree(src, dest)
-        modules = os.path.join(tmp, "node_modules")
-        if os.path.isdir(modules):
-            shutil.copytree(modules, os.path.join(dest, "node_modules"))
         manifest = {
             "id": pid,
             "name": str(meta.get("name") or pid)[:120],
@@ -204,6 +204,7 @@ def install_npm(spec: str) -> dict:
             "main": str(meta.get("main") or "index.js")[:120],
             "type": str(meta.get("type") or "")[:20],
             "package": str(meta.get("name") or pkg)[:160],
+            "npm_install": True,
             "enabled": True,
             "timeout_ms": 60000,
         }
