@@ -33,14 +33,25 @@ def _state(owner: str) -> dict:
     return st
 
 
+def set_workspace(owner: str, workspace) -> None:
+    _state(owner)["workspace"] = str(workspace or "")[:2000]
+
+
+def workspace(owner: str) -> str:
+    st = _STATE.get(owner)
+    return str(st.get("workspace") or "") if st else ""
+
+
 def connected(owner: str) -> bool:
     st = _STATE.get(owner)
     return bool(st and (time.time() - float(st.get("last_poll") or 0)) < CONNECTED_WINDOW)
 
 
-async def poll(owner: str, timeout: float = 25.0):
+async def poll(owner: str, timeout: float = 25.0, workspace=None):
     st = _state(owner)
     st["last_poll"] = time.time()
+    if workspace is not None:
+        set_workspace(owner, workspace)
     try:
         job = await asyncio.wait_for(st["queue"].get(), timeout=max(1.0, timeout))
     except asyncio.TimeoutError:

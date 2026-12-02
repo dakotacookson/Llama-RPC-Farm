@@ -118,14 +118,14 @@ Suggested roles:
 
 ## Phase 0 — Foundations and gating
 
-- [ ] Add `desktop_agent` capability derived from `_is_companion` + active
+- [x] Add `desktop_agent` capability derived from `_is_companion` + active
       harness; expose it in `/api/assistant/config`.
-- [ ] Add a companion workspace-root config key and include it in harness
+- [x] Add a companion workspace-root config key and include it in harness
       status; no UI yet.
-- [ ] Hide/show an empty "Desktop agent" section only when available.
-- [ ] Add server tests for: web/Android never see desktop tools; desktop with
+- [x] Hide/show an empty "Desktop agent" section only when available.
+- [x] Add server tests for: web/Android never see desktop tools; desktop with
       harness sees them; harness off/expired hides them again.
-- [ ] Add the phase board template and update companion `AGENTS.md`.
+- [x] Add the phase board template and update companion `AGENTS.md`.
 
 Acceptance: no behavior change unless the flag is true; all existing tests pass.
 
