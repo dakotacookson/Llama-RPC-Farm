@@ -2334,8 +2334,10 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "a free-text field. Decide how many questions are needed: ask one, or "
         "batch several independent questions in a single `ask_user` call "
         "(e.g. design style + which areas) so the user answers them together. "
-        "Offer 2-6 plausible options per question, keep each short, and wait "
-        "for the answers. Choosing whether to render content in chat or save "
+        "EVERY question must include 2-6 concrete options; never ask a "
+        "free-text-only question. The modal always includes a 'type your own' "
+        "field, so think of plausible choices first. Keep each option short, "
+        "and wait for the answers. Choosing whether to render content in chat or save "
         "it as a file is one example of this, not a special case.",
         "Confidence rule (takes precedence over the paragraph above): before "
         "starting any non-trivial task, privately rate your confidence from "
@@ -3074,7 +3076,9 @@ _ASK_USER_TOOL = {
                                        "description": "Short label (<= 30 chars)"},
                             "options": {
                                 "type": "array",
-                                "description": "Up to 6 short choices",
+                                "description": "2-6 short concrete choices; never omit options",
+                                "minItems": 2,
+                                "maxItems": 6,
                                 "items": {
                                     "type": "object",
                                     "properties": {
@@ -3084,7 +3088,8 @@ _ASK_USER_TOOL = {
                                     "required": ["label"],
                                 },
                             },
-                            "allow_custom": {"type": "boolean"},
+                            "allow_custom": {"type": "boolean",
+                                              "description": "Always true; free-text is always shown"},
                             "multi_select": {"type": "boolean"},
                         },
                         "required": ["question"],
@@ -3128,6 +3133,12 @@ def _normalize_ask_options(raw) -> list:
             label, desc = str(o or "").strip(), ""
         if label:
             opts.append({"label": label[:200], "description": desc[:300]})
+    # The user always wants concrete choices, even if the model forgot them.
+    for label in ("Use your best judgment", "Show me the main options"):
+        if len(opts) >= 2:
+            break
+        if all(o["label"] != label for o in opts):
+            opts.append({"label": label, "description": ""})
     return opts
 
 
@@ -3141,7 +3152,7 @@ def _normalize_ask_question(o) -> dict | None:
         "header": (str(o.get("header") or "").strip() or "Question")[:60],
         "question": question[:2000],
         "options": _normalize_ask_options(o.get("options")),
-        "allow_custom": bool(o.get("allow_custom", True)),
+        "allow_custom": True,
         "multi_select": bool(o.get("multi_select", False)),
     }
 
