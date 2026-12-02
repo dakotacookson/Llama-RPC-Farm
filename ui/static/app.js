@@ -19089,6 +19089,16 @@ let _asstChatSel = new Set();
 let _asstChatSelectMode = false;
 let _asstVisibleChatIds = new Set();
 
+function _asstSelectAllVisibleChats() {
+  if (!_asstVisibleChatIds.size) return;
+  _asstChatSelectMode = true;
+  _asstChatSel = new Set(_asstVisibleChatIds);
+  document.querySelectorAll("#asst-chat-list [data-chat-id]").forEach((el) => {
+    el.classList.toggle("selected", _asstChatSel.has(el.dataset.chatId));
+  });
+  _asstChatBulkRender();
+}
+
 function _asstChatBulkRender() {
   const bar = $("#asst-chat-bulk");
   if (!bar) return;
@@ -20289,10 +20299,8 @@ on("#asst-chat-select-toggle", "click", () => {
   if (!_asstChatSelectMode) _asstChatSel.clear();
   _asstRenderChatList();
 });
-on("#asst-chat-bulk-all", "click", () => {
-  _asstChatSel = new Set(_asstVisibleChatIds);
-  _asstRenderChatList();
-});
+on("#asst-chat-select-all", "click", _asstSelectAllVisibleChats);
+on("#asst-chat-bulk-all", "click", _asstSelectAllVisibleChats);
 
 on("#asst-chat-refresh", "click", _asstRefreshChatList);
 on("#asst-artifacts-refresh", "click", _asstLoadArtifacts);
