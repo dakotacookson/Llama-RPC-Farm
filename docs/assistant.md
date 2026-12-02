@@ -123,21 +123,24 @@ concrete steps with exactly one `in_progress`.
 The Assistant can also run on **Ollama Cloud** without changing any other
 farm feature.
 
-- **Admin setup:** Assistant → Settings → **Cloud**. The key is stored
-  farm-wide in the secrets vault (never echoed to the browser or other users).
-- **Model list:** loaded from `https://ollama.com/api/tags` with the key;
-  Chat and Vision pickers show them under a **Cloud** optgroup. Vision comes
-  from Ollama's `capabilities` metadata, not name guessing.
-- **Per-user gating:** cloud models are granted through the normal Access-key
-  model grants (`ollama:<model>`), exactly like local farm models. A key that
-  was not granted a cloud model cannot see or call it.
+- **Setup:** Assistant → Settings → **Cloud**. The key is stored per
+  access-key identity in the secrets vault; another identity cannot see or use
+  it, even if granted model access. The legacy farm-wide key is migrated to the
+  admin identity on first use.
+- **Model list:** loaded per identity from `https://ollama.com/api/tags` with
+  that key; Chat and Vision pickers show them under a **Cloud** optgroup.
+  Vision comes from Ollama's `capabilities` metadata, not name guessing.
+- **No model grants:** cloud models are not part of the general Access model
+  grid. Possession of that identity's Ollama key is the gate.
 - **Scope:** only the Assistant/companion chat uses the provider. Launch,
   downloads, the Chat test tab, and every other farm surface stay local.
 - **Tools, Skills, MCP, memory, terminal:** unchanged — they execute on the
   farm; only inference goes to `https://ollama.com/v1`.
 - **Sub-agents:** Ollama exposes no plan API for concurrency; set the plan
   limit in the Cloud panel (3 for Pay as you go/Pro, 10 for Max/Team). Cloud
-  sub-agents use **limit − 1** slots and a 32k per-request context budget.
+  sub-agents use **limit − 1** slots. Context per model is fetched dynamically
+  from Ollama `/api/show`; every concurrent request gets the model's full
+  context (no fixed 32k budget).
 - **Stop:** Ollama has no cancel endpoint. Stop aborts the browser SSE stream
   (closing the upstream HTTP connection terminates generation), cancels
   sub-agents, and closes their upstream streams.
