@@ -16877,7 +16877,7 @@ const _asst = { cfg: null, history: [], images: [], audio: null, docs: [],
   rec: null, recChunks: [], recStream: null, recording: false, ensured: false,
   settingsReady: false, pinnedDocs: [], skillsSel: null, mcpSel: null,
   clientId: _assistantClientId,
-  settingsStream: null, commands: [],
+  settingsStream: null, commands: [], outbox: [],
   drawerPushed: false,
   chatId: null, chatList: [], chatFilter: "", abort: null,
   stopRequested: false, requestActive: false };
@@ -18980,10 +18980,65 @@ async function _asstTranscribeToInput(dataUri) {
   }
 }
 
+function _asstOutboxSave() {
+  try { localStorage.setItem("asst-outbox-v1", JSON.stringify(_asst.outbox)); }
+  catch (_) {}
+}
+
+function _asstOutboxRender() {
+  const el = $("#asst-outbox");
+  if (!el) return;
+  const n = (_asst.outbox || []).length;
+  el.hidden = !n;
+  if (!n) { el.innerHTML = ""; return; }
+  el.innerHTML = `<span><i class="fa-solid fa-cloud-arrow-up"></i> ` +
+    `${n} queued message${n === 1 ? "" : "s"} — waiting for network</span>` +
+    `<span><button type="button" id="asst-outbox-send">Send</button> ` +
+    `<button type="button" id="asst-outbox-clear">Clear</button></span>`;
+  $("#asst-outbox-send")?.addEventListener("click", _asstOutboxFlush);
+  $("#asst-outbox-clear")?.addEventListener("click", () => {
+    _asst.outbox = []; _asstOutboxSave(); _asstOutboxRender();
+  });
+}
+
+function _asstOutboxAdd(text) {
+  const t = String(text || "").trim();
+  if (!t) return;
+  _asst.outbox.push({ text: t, ts: Date.now(), chat: _asst.chatId || "" });
+  _asstOutboxSave();
+  _asstOutboxRender();
+}
+
+async function _asstOutboxFlush() {
+  if (!navigator.onLine) { toast("Still offline", "warn"); return; }
+  if (_asst.busy) { toast("Wait for the current reply first", "warn"); return; }
+  const item = (_asst.outbox || [])[0];
+  if (!item) return;
+  const input = $("#asst-input");
+  if (input) input.value = item.text;
+  _asst.outbox.shift();
+  _asstOutboxSave();
+  _asstOutboxRender();
+  await asstSend();
+}
+
+try {
+  _asst.outbox = JSON.parse(localStorage.getItem("asst-outbox-v1") || "[]");
+  if (!Array.isArray(_asst.outbox)) _asst.outbox = [];
+} catch (_) { _asst.outbox = []; }
+
 async function asstSend() {
   if (_asst.busy) return;
   const input = $("#asst-input");
   let text = (input?.value || "").trim();
+  if (!navigator.onLine) {
+    if (text) {
+      _asstOutboxAdd(text);
+      if (input) { input.value = ""; _asstAutoGrow(); }
+      toast("Offline — message queued", "warn");
+    }
+    return;
+  }
   const chatModel = $("#asst-chat")?.value || "";
   const visionModel = $("#asst-vision")?.value || "";
   const audioModel = $("#asst-audio")?.value || "";
@@ -19504,6 +19559,9 @@ on("#asst-chat-search", "input", () => {
   _asstRenderChatList();
 });
 on("#asst-input", "input", () => { _asstAutoGrow(); _asstCommandMenu(); });
+window.addEventListener("online", _asstOutboxRender);
+window.addEventListener("offline", _asstOutboxRender);
+_asstOutboxRender();
 on("#asst-input", "blur", () => setTimeout(() => { $("#asst-command-menu")?.setAttribute("hidden", ""); }, 120));
 on("#asst-new", "click", _asstNewChat);
 document.querySelectorAll("[data-asst-side]").forEach(b => {
