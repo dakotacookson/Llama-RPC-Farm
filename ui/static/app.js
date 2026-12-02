@@ -18039,7 +18039,7 @@ function _asstShowQuestion(q) {
   states.forEach((st, idx) => {
     const item = st.item || {};
     const multi = !!item.multi_select;
-    const allowCustom = item.allow_custom !== false;
+    const allowCustom = true;
     const box = document.createElement("div");
     box.className = "ask-item";
     box.hidden = idx !== 0;

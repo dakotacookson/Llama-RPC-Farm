@@ -869,3 +869,12 @@ def test_assistant_config_does_not_block_on_companion_catalog(monkeypatch):
     assistant._PLUGIN_TOOLS_CACHE.pop("cfg-owner", None)
     out = asyncio.run(assistant.assistant_config(object()))
     assert out["chat"] == []
+
+
+def test_ask_user_always_has_options_and_custom_answer():
+    qs = assistant._normalize_ask_questions({
+        "question": "Which approach?",
+        "options": [{"label": "Fast"}],
+    })
+    assert len(qs[0]["options"]) >= 2
+    assert qs[0]["allow_custom"] is True
