@@ -19180,9 +19180,12 @@ async function _asstLoadChats() {
     _asst.chatList = r.chats || [];
     let id = r.active || (_asst.chatList[0] && _asst.chatList[0].id);
     if (!id) {
-      const c = await api("POST", "/api/assistant/chats", { title: "" });
-      id = c.id;
-      _asst.chatList = [c];
+      _asst.chatId = null;
+      _asst.history = [];
+      _asst.pinnedDocs = [];
+      _asstRenderHistory();
+      _asstRenderChatList();
+      return;
     }
     await _asstSelectChat(id);
     _asstRenderChatList();
@@ -19194,23 +19197,17 @@ async function _asstLoadChats() {
 }
 
 async function _asstNewChat() {
-  try {
-    const c = await api("POST", "/api/assistant/chats", { title: "" });
-    _asst.chatId = c.id;
-    _asst.history = [];
-    _asst.pinnedDocs = [];
-    _asstTodos = [];
-    _asstRenderTodos();
-    _asstAgentClose();
-    _asstAgentRows = [];
-    _asstRenderAgents();
-    _asstRenderHistory();
-    _asstRenderAttachments();
-    await _asstRefreshChatList();
-    toast("New chat", "ok");
-  } catch (e) {
-    toast("Could not create chat: " + (e.message || e), "bad");
-  }
+  _asst.chatId = null;
+  _asst.history = [];
+  _asst.pinnedDocs = [];
+  _asstTodos = [];
+  _asstRenderTodos();
+  _asstAgentClose();
+  _asstAgentRows = [];
+  _asstRenderAgents();
+  _asstRenderHistory();
+  _asstRenderAttachments();
+  _asstRenderChatList();
 }
 
 async function _asstUndoChat() {
@@ -19306,9 +19303,11 @@ async function _asstDeleteChat(id = "") {
       _asst.chatId = null;
       _asst.history = [];
       _asst.pinnedDocs = [];
+      _asstTodos = [];
+      _asstRenderTodos();
       _asstRenderHistory();
       _asstRenderAttachments();
-      await _asstLoadChats();
+      _asstRenderChatList();
     }
     toast("Chat deleted", "ok");
   } catch (e) {
