@@ -17794,6 +17794,9 @@ function _asstRenderHistory() {
 }
 
 function _asstSideTab(name) {
+  if (name === "desktop" && !((_asst.cfg || {}).desktop_agent)) {
+    name = "chats";
+  }
   const wrap = $("#asst-wrap");
   if (wrap && wrap.classList.contains("side-collapsed")) {
     _asstSetSideCollapsed(false);

@@ -7396,3 +7396,5 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
   font:inherit; }
 
 .asst-outbox[hidden] { display:none !important; }
+
+.asst-side-tabs button[hidden] { display:none !important; }
