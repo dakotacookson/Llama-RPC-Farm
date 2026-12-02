@@ -19087,12 +19087,14 @@ function _asstChatAgo(ts) {
 let _asstKnownChatIds = null;
 let _asstChatSel = new Set();
 let _asstChatSelectMode = false;
+let _asstVisibleChatIds = new Set();
 
 function _asstChatBulkRender() {
   const bar = $("#asst-chat-bulk");
   if (!bar) return;
   const n = _asstChatSel.size;
-  bar.hidden = !_asstChatSelectMode;
+  bar.hidden = !_asstChatSelectMode ||
+    (!n && !_asstVisibleChatIds.size);
   const toggle = $("#asst-chat-select-toggle");
   if (toggle) toggle.innerHTML = _asstChatSelectMode
     ? '<i class="fa-solid fa-xmark"></i> Cancel'
@@ -19101,8 +19103,8 @@ function _asstChatBulkRender() {
   if (count) count.textContent = `${n} selected`;
   const all = $("#asst-chat-bulk-all");
   if (all) {
-    const total = (_asst.chatList || []).length;
-    all.textContent = n && n === total ? "None" : "Select all";
+    all.textContent = "Select all";
+    all.disabled = !_asstVisibleChatIds.size;
   }
   const exp = $("#asst-chat-export");
   const del = $("#asst-chat-delete");
@@ -19203,6 +19205,7 @@ function _asstRenderChatList() {
   }
   const prev = _asstKnownChatIds;
   const next = new Set(rows.map(c => c.id));
+  _asstVisibleChatIds = next;
   _asstChatSel = new Set([..._asstChatSel].filter(id => next.has(id)));
   host.innerHTML = rows.map(c => {
     const enter = (prev && !prev.has(c.id)) ? " asst-chat-item-enter" : "";
@@ -20287,13 +20290,7 @@ on("#asst-chat-select-toggle", "click", () => {
   _asstRenderChatList();
 });
 on("#asst-chat-bulk-all", "click", () => {
-  const total = (_asst.chatList || []).length;
-  if (_asstChatSel.size && _asstChatSel.size === total) _asstChatSel.clear();
-  else _asstChatSel = new Set((_asst.chatList || []).map(c => c.id));
-  _asstRenderChatList();
-});
-on("#asst-chat-bulk-none", "click", () => {
-  _asstChatSel.clear();
+  _asstChatSel = new Set(_asstVisibleChatIds);
   _asstRenderChatList();
 });
 
