@@ -19104,6 +19104,20 @@ function _asstChatBulkRender() {
     const total = (_asst.chatList || []).length;
     all.textContent = n && n === total ? "None" : "Select all";
   }
+  const exp = $("#asst-chat-export");
+  const del = $("#asst-chat-delete");
+  if (exp) {
+    exp.innerHTML = _asstChatSelectMode
+      ? `<i class="fa-solid fa-download"></i> Export${n ? ` (${n})` : ""}`
+      : '<i class="fa-solid fa-download"></i> Export';
+    exp.disabled = _asstChatSelectMode && !n;
+  }
+  if (del) {
+    del.innerHTML = _asstChatSelectMode
+      ? `<i class="fa-solid fa-trash"></i> Delete${n ? ` (${n})` : ""}`
+      : '<i class="fa-solid fa-trash"></i> Delete';
+    del.disabled = _asstChatSelectMode && !n;
+  }
 }
 
 async function _asstExportSelectedChats() {
@@ -20282,8 +20296,7 @@ on("#asst-chat-bulk-none", "click", () => {
   _asstChatSel.clear();
   _asstRenderChatList();
 });
-on("#asst-chat-bulk-export", "click", _asstExportSelectedChats);
-on("#asst-chat-bulk-delete", "click", _asstDeleteSelectedChats);
+
 on("#asst-chat-refresh", "click", _asstRefreshChatList);
 on("#asst-artifacts-refresh", "click", _asstLoadArtifacts);
 on("#asst-artifacts-all", "click", () => {
@@ -20300,7 +20313,10 @@ on("#asst-artifacts-download", "click", _asstDownloadSelectedArtifacts);
 on("#asst-artifacts-delete", "click", () => _asstDeleteArtifacts(_asstArtifactSelectedPaths()));
 on("#asst-chat-undo", "click", _asstUndoChat);
 on("#asst-chat-fork", "click", _asstForkChat);
-on("#asst-chat-export", "click", _asstExportChat);
+on("#asst-chat-export", "click", () => {
+  if (_asstChatSelectMode && _asstChatSel.size) _asstExportSelectedChats();
+  else _asstExportChat();
+});
 on("#asst-chat-import", "click", () => $("#asst-chat-import-file")?.click());
 on("#asst-chat-import-file", "change", (e) => {
   const f = e.target.files && e.target.files[0];
@@ -20308,7 +20324,10 @@ on("#asst-chat-import-file", "change", (e) => {
   _asstImportChat(f);
 });
 on("#asst-chat-clear", "click", _asstClearChat);
-on("#asst-chat-delete", "click", () => _asstDeleteChat());
+on("#asst-chat-delete", "click", () => {
+  if (_asstChatSelectMode && _asstChatSel.size) _asstDeleteSelectedChats();
+  else _asstDeleteChat();
+});
 on("#asst-plus-btn", "click", () => $("#asst-plus-file")?.click());
 on("#asst-plus-file", "change", async (e) => {
   const files = Array.from(e.target.files || []);
