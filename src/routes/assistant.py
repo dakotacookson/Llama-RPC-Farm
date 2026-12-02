@@ -743,6 +743,30 @@ async def create_chat(k: ChatCreateIn, request: Request):
     return chat
 
 
+class RevertIn(pydantic.BaseModel):
+    index: int = 0
+
+
+@router.post("/api/assistant/chats/{chat_id}/revert")
+async def revert_chat(chat_id: str, k: RevertIn, request: Request):
+    """Keep messages before `index` (session revert to a turn boundary)."""
+    owner = _owner(request)
+    key = _store_key(request)
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    msgs = chat.get("messages") or []
+    keep = max(0, min(len(msgs), int(k.index or 0)))
+    chat["messages"] = msgs[:keep]
+    chat["updated"] = time.time()
+    _write_store(owner, data, key)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "saved", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
+    return _chat_view(chat, chat_id)
+
+
 @router.get("/api/assistant/chats/{chat_id}")
 async def get_chat(chat_id: str, request: Request):
     chat = _get_chat(_owner(request), chat_id, _store_key(request))
@@ -2643,6 +2667,15 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
              {"type": "object", "properties": {
                  "patch": {"type": "string", "description": "Unified diff text"}},
               "required": ["patch"]}),
+            ("list_snapshots", "List recent file snapshots for this workspace.",
+             {"type": "object", "properties": {
+                 "limit": {"type": "integer", "minimum": 1, "maximum": 200}},
+              "required": []}),
+            ("restore_snapshot", "Restore files from a workspace snapshot.",
+             {"type": "object", "properties": {
+                 "id": {"type": "string"},
+                 "paths": {"type": "array", "items": {"type": "string"}}},
+              "required": ["id"]}),
         ]
         for name, desc, schema in fs_tools:
             tools.append({"type": "function", "function": {

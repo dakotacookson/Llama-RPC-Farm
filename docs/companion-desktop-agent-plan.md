@@ -157,11 +157,11 @@ Acceptance: no edit/shell action can bypass an ask/deny rule.
 
 ## Phase 3 — Undo, snapshots, and session revert
 
-- [ ] Snapshot blobs before edit/write/patch and optionally before shell.
-- [ ] Diff view and restore one file / all files in a turn.
-- [ ] Session revert to a message boundary; clear later messages.
-- [ ] Retention policy and per-owner storage quota.
-- [ ] Tests: restore content/mode, deleted files, binary, concurrent edits.
+- [x] Snapshot blobs before edit/write/patch and optionally before shell.
+- [x] Diff view and restore one file / all files in a turn.
+- [x] Session revert to a message boundary; clear later messages.
+- [x] Retention policy and per-owner storage quota.
+- [x] Tests: restore content/mode, deleted files, binary, concurrent edits.
 
 Acceptance: every agent file change is reversible without git.
 

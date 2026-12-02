@@ -239,6 +239,14 @@ owner-scoped and can be listed/cleared from **Tools → Desktop agent**.
 
 Web Assistant and Android keep their existing terminal/MCP gates.
 
+## Desktop agent undo and snapshots (companion only)
+
+Every desktop `write`, `edit`, and `patch` takes a file snapshot before it
+runs. The Assistant can list and restore snapshots with `list_snapshots` and
+`restore_snapshot`; snapshots live on the companion, outside the workspace.
+Chats also support **Undo last turn** (`POST /api/assistant/chats/{id}/revert`)
+to drop the latest user/assistant exchange and continue from a clean boundary.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,

@@ -18516,6 +18516,22 @@ async function _asstNewChat() {
   }
 }
 
+async function _asstUndoChat() {
+  if (!_asst.chatId) return;
+  const msgs = _asst.history || [];
+  let lastUser = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i] && msgs[i].role === "user") { lastUser = i; break; }
+  }
+  if (lastUser <= 0) { toast("Nothing to undo", "warn"); return; }
+  try {
+    await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}/revert`, { index: lastUser });
+    await _asstSelectChat(_asst.chatId);
+    await _asstRefreshChatList();
+    toast("Reverted last turn", "ok");
+  } catch (e) { toast("Could not revert: " + (e.message || e), "bad"); }
+}
+
 async function _asstClearChat() {
   if (!_asst.chatId) return;
   try {
@@ -19308,6 +19324,7 @@ on("#asst-artifacts-all", "click", () => {
 });
 on("#asst-artifacts-download", "click", _asstDownloadSelectedArtifacts);
 on("#asst-artifacts-delete", "click", () => _asstDeleteArtifacts(_asstArtifactSelectedPaths()));
+on("#asst-chat-undo", "click", _asstUndoChat);
 on("#asst-chat-clear", "click", _asstClearChat);
 on("#asst-chat-delete", "click", () => _asstDeleteChat());
 on("#asst-plus-btn", "click", () => $("#asst-plus-file")?.click());
