@@ -1,9 +1,11 @@
 """Farm Addons: desktop plugin catalog + shared commands."""
+import json
+
 import pydantic
-from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 
 import access
-from farm_addons import commands_store, plugins_store
+from farm_addons import commands_store, plugins_catalog, plugins_store
 
 router = APIRouter()
 
@@ -19,6 +21,72 @@ async def list_plugins(request: Request):
     _require_admin()
     return {"plugins": plugins_store.list_plugins(),
             "dir": plugins_store.plugins_dir()}
+
+
+@router.get("/api/addons/plugins/catalog")
+async def plugin_catalog(request: Request, refresh: bool = False):
+    _require_admin()
+    try:
+        return {"plugins": await plugins_catalog.fetch(force=refresh)}
+    except Exception as e:
+        raise HTTPException(502, f"catalog unavailable: {e}")
+
+
+class InstallIn(pydantic.BaseModel):
+    package: str = ""
+    url: str = ""
+    path: str = ""
+
+
+@router.post("/api/addons/plugins/install")
+async def install_plugin(k: InstallIn, request: Request):
+    _require_admin()
+    try:
+        if k.path:
+            return {"ok": True, **plugins_store.install_path(k.path)}
+        if k.url:
+            import httpx
+            async with httpx.AsyncClient(timeout=60, follow_redirects=True) as c:
+                r = await c.get(k.url)
+                r.raise_for_status()
+            return {"ok": True, **plugins_store.install_zip(r.content)}
+        if not k.package:
+            raise ValueError("package, url, or path required")
+        return {"ok": True, **plugins_store.install_npm(k.package)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:
+        raise HTTPException(502, f"install failed: {e}")
+
+
+@router.get("/api/addons/plugins/client-config")
+async def plugin_client_config(request: Request):
+    _require_admin()
+    items = plugins_store.list_plugins()
+    names = [str(x.get("package") or "") for x in items
+             if x.get("enabled") is not False and x.get("package")]
+    npx = [str(x.get("name") or x.get("id")) for x in items
+           if x.get("enabled") is not False and not x.get("package")]
+    text = (json.dumps({"plugin": names}, indent=2) if names
+            else '{\n  "plugin": []\n}')
+    if npx:
+        text += ("\n\n// Farm-managed plugins synced by the companion: "
+                 + ", ".join(npx))
+    return {"text": text, "plugins": names,
+            "bundle_url": str(request.base_url).rstrip("/") +
+            "/api/addons/plugins/bundle"}
+
+
+@router.get("/api/addons/plugins/{plugin_id}/download")
+async def download_plugin(plugin_id: str, request: Request):
+    _require_admin()
+    try:
+        data = plugins_store.download_zip(plugin_id)
+    except ValueError as e:
+        raise HTTPException(404, str(e))
+    return Response(content=data, media_type="application/zip",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{plugin_id}.zip"'})
 
 
 @router.get("/api/addons/plugins/bundle")

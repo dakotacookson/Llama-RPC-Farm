@@ -1980,26 +1980,66 @@ technical | bugs, errors, login problems</textarea></label>
     <section id="tab-addons-plugins" class="tab">
       <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
         <div class="addon-hero-icon"><i class="fa-solid fa-plug-circle-check"></i></div>
-        <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Desktop plugins &amp; commands</h2><div class="hint" style="margin-top:2px">Admin-managed plugins downloaded by connected companions, plus shared slash commands.</div></div>
-        <button type="button" class="small" id="addons-plugins-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Desktop plugins &amp; commands</h2><div class="hint" style="margin-top:2px">Install OpenCode-compatible plugins and sync them to connected companions.</div></div>
+        <span id="addons-plugins-status" class="serving-ind">…</span>
       </div>
+      <div id="addons-plugins-stats" class="addon-stats"></div>
+      <p class="hint" style="margin:12px 0">Plugins run locally on connected companions. Install from a URL/zip, import a server-side path, or install an npm package from the OpenCode catalog. Companions sync the farm catalog automatically.</p>
+
       <div class="card">
-        <h3 style="margin-top:0">Plugins</h3>
-        <p class="hint">Farm-managed plugin store. Companions sync this folder on connect; they no longer use a personal plugin folder.</p>
-        <div id="addons-plugins-dir" class="hint" style="margin-bottom:6px"></div>
-        <div id="addons-plugins-list" class="hint">Loading…</div>
-        <div class="row" style="gap:6px; margin-top:10px; flex-wrap:wrap">
-          <input type="file" id="addons-plugins-file" accept=".zip,application/zip" style="flex:1;min-width:220px">
-          <button type="button" class="small" id="addons-plugins-upload"><i class="fa-solid fa-upload"></i> Upload plugin .zip</button>
-          <span id="addons-plugins-msg" class="hint"></span>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+          <input id="addons-plugins-url" placeholder="GitHub repo / .zip URL / OpenCode plugin package URL" style="flex:1; min-width:260px">
+          <button class="small" id="addons-plugins-install-url">Install from URL</button>
+          <input id="addons-plugins-path" placeholder="or a local directory / zip on the farm box" style="flex:1; min-width:200px">
+          <button class="small" id="addons-plugins-import-path">Import path</button>
+          <input type="file" id="addons-plugins-file" accept=".zip,application/zip" hidden>
+          <button class="small" id="addons-plugins-upload"><i class="fa-solid fa-upload"></i> Upload .zip</button>
+          <input id="addons-plugins-npm" placeholder="npm package (e.g. opencode-notify)" style="min-width:220px">
+          <button class="small" id="addons-plugins-install-npm"><i class="fa-solid fa-download"></i> Install npm</button>
+          <span style="flex:1"></span>
+          <button class="small" id="addons-plugins-clients-btn"><i class="fa-solid fa-code"></i> Client config</button>
         </div>
-        <div class="hint" style="margin-top:6px">Zip must contain <code>plugin.json</code> + <code>index.js</code>, or an OpenCode plugin package with <code>package.json</code> + <code>main</code>. OpenCode-style plugins support a compatibility subset: tools, agents, providers, context/prompt hooks, and storage.</div>
+        <div id="addons-plugins-msg" class="hint" style="margin-top:6px"></div>
+        <div id="addons-plugins-dir" class="hint" style="margin-top:4px"></div>
+        <div class="hint" style="margin-top:6px">Zips must contain <code>plugin.json</code> + <code>index.js</code>, or an OpenCode package with <code>package.json</code> + <code>main</code>. Compatibility is partial: tools, agents, providers, context/prompt hooks, and storage.</div>
       </div>
-      <div class="card" style="margin-top:12px">
-        <h3 style="margin-top:0">Shared slash commands</h3>
-        <p class="hint">JSON array of commands available to every user: name, description, template, agent, model, subagent.</p>
+
+      <div class="card">
+        <div class="row" style="align-items:center; gap:10px; flex-wrap:wrap">
+          <div style="flex:1; min-width:200px"><h3 style="margin:0"><i class="fa-solid fa-store"></i> OpenCode plugin registry</h3></div>
+          <button class="small" id="addons-plugins-reg-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+        </div>
+        <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin-top:8px">
+          <input id="addons-plugins-reg-q" placeholder="Search all plugins by name, description or tag" style="flex:1; min-width:240px">
+          <span id="addons-plugins-reg-count" class="hint"></span>
+        </div>
+        <div class="hint" style="margin-top:2px">Curated from awesome-opencode. Catalog presence does not guarantee compatibility; review the source before installing.</div>
+        <div class="addons-filter-bar" id="addons-plugins-reg-filters" style="margin-top:8px"></div>
+        <div id="addons-plugins-reg-results" style="margin-top:6px"><span class="hint">loading catalog…</span></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 8px">Installed plugins</h3>
+        <div id="addons-plugins-list"><span class="hint">loading…</span></div>
+      </div>
+
+      <div class="card">
+        <h3 style="margin:0 0 8px">Shared slash commands</h3>
+        <p class="hint" style="margin:0 0 8px">JSON array of commands available to every user: name, description, template, agent, model, subagent.</p>
         <textarea id="addons-commands-json" rows="8" spellcheck="false" style="width:100%;font-family:monospace"></textarea>
         <div class="row" style="margin-top:8px"><button type="button" class="small" id="addons-commands-save">Save commands</button><span id="addons-commands-msg" class="hint"></span></div>
+      </div>
+
+      <div id="addons-plugins-clients-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="addons-plugins-clients-backdrop"></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:920px; width:min(96vw,920px)">
+          <div class="modal-header"><h3><i class="fa-solid fa-code"></i> Plugin client setup</h3>
+            <button class="small" id="addons-plugins-clients-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="modal-body"><pre class="log-box" id="addons-plugins-clients-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre></div>
+          <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
+            <button type="button" class="small" id="addons-plugins-clients-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+          </div>
+        </div>
       </div>
     </section>
 

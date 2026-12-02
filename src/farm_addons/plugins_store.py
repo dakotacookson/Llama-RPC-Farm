@@ -1,8 +1,12 @@
 """Farm-managed desktop plugin catalog."""
+import base64
 import json
 import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 
 from . import config
 
@@ -43,6 +47,7 @@ def list_plugins(include_code: bool = False) -> list:
             "format": str(manifest.get("format") or "farm")[:20],
             "main": str(manifest.get("main") or "index.js")[:120],
             "type": str(manifest.get("type") or "")[:20],
+            "package": str(manifest.get("package") or "")[:160],
             "plugins_dir": root,
         }
         if include_code:
@@ -51,7 +56,29 @@ def list_plugins(include_code: bool = False) -> list:
                                      encoding="utf-8").read()[:600000]
             except Exception:
                 entry["code"] = ""
+            if entry.get("format") == "opencode":
+                entry["files"] = _bundle_files(d)
         out.append(entry)
+    return out
+
+
+def _bundle_files(base: str) -> list:
+    out = []
+    total = 0
+    for root, dirs, files in os.walk(base):
+        dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+        for name in files:
+            rel = os.path.relpath(os.path.join(root, name), base).replace(os.sep, "/")
+            if rel in ("plugin.json", ".opencode-plugin-storage.json"):
+                continue
+            try:
+                data = open(os.path.join(root, name), "rb").read()
+            except Exception:
+                continue
+            total += len(data)
+            if total > 40 * 1024 * 1024:
+                raise ValueError("plugin bundle too large")
+            out.append({"path": rel, "data": base64.b64encode(data).decode("ascii")})
     return out
 
 
@@ -110,6 +137,100 @@ def install_zip(data: bytes) -> dict:
         raw = Path(mpath).parent.name or "plugin"
     pid = raw.replace("@", "").replace("/", "-").strip()
     return save_plugin(pid, manifest, code)
+
+
+def install_path(path: str) -> dict:
+    import io
+    path = os.path.expanduser((path or "").strip())
+    if os.path.isfile(path) and path.lower().endswith(".zip"):
+        return install_zip(open(path, "rb").read())
+    if not os.path.isdir(path):
+        raise ValueError("path must be a plugin zip or directory")
+    buf = io.BytesIO()
+    import zipfile
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        if os.path.isfile(os.path.join(path, "plugin.json")) or \
+                os.path.isfile(os.path.join(path, "package.json")):
+            root = os.path.dirname(path)
+        else:
+            root = path
+        for base, dirs, files in os.walk(path):
+            dirs[:] = [d for d in dirs if d not in (".git", "node_modules/.cache")]
+            for name in files:
+                full = os.path.join(base, name)
+                rel = os.path.relpath(full, root).replace(os.sep, "/")
+                zf.write(full, rel)
+    return install_zip(buf.getvalue())
+
+
+def install_npm(spec: str) -> dict:
+    spec = str(spec or "").strip()
+    if not re.match(r"^(?:@[a-z0-9._-]+/)?[a-z0-9._-]+(?:@[A-Za-z0-9._^~<>=*+.-]+)?$",
+                    spec, re.I):
+        raise ValueError("invalid npm package")
+    tmp = tempfile.mkdtemp(prefix="farm-plugin-")
+    try:
+        r = subprocess.run(
+            ["npm", "install", "--prefix", tmp, "--ignore-scripts",
+             "--no-audit", "--no-fund", "--omit=dev", spec],
+            capture_output=True, text=True, timeout=240)
+        if r.returncode != 0:
+            raise ValueError("npm install failed: " + (r.stderr or r.stdout)[-600:])
+        if spec.startswith("@"):
+            pkg = spec.split("@", 1)[1].rsplit("@", 1)[0]
+        else:
+            pkg = spec.split("@", 1)[0]
+        src = os.path.join(tmp, "node_modules", pkg)
+        if not os.path.isdir(src):
+            raise ValueError("package not found after install")
+        try:
+            meta = json.load(open(os.path.join(src, "package.json"), encoding="utf-8"))
+        except Exception:
+            meta = {}
+        pid = str(meta.get("name") or pkg).replace("@", "").replace("/", "-")
+        pid = _safe(pid)
+        dest = os.path.join(plugins_dir(), pid)
+        if os.path.isdir(dest):
+            shutil.rmtree(dest)
+        shutil.copytree(src, dest)
+        modules = os.path.join(tmp, "node_modules")
+        if os.path.isdir(modules):
+            shutil.copytree(modules, os.path.join(dest, "node_modules"))
+        manifest = {
+            "id": pid,
+            "name": str(meta.get("name") or pid)[:120],
+            "version": str(meta.get("version") or "")[:40],
+            "format": "opencode",
+            "main": str(meta.get("main") or "index.js")[:120],
+            "type": str(meta.get("type") or "")[:20],
+            "package": str(meta.get("name") or pkg)[:160],
+            "enabled": True,
+            "timeout_ms": 60000,
+        }
+        with open(os.path.join(dest, "plugin.json"), "w", encoding="utf-8") as f:
+            json.dump(manifest, f, indent=2)
+        return {"id": pid, "name": manifest["name"],
+                "version": manifest["version"]}
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def download_zip(pid: str) -> bytes:
+    import io
+    import zipfile
+    pid = _safe(pid)
+    base = os.path.join(plugins_dir(), pid)
+    if not os.path.isdir(base):
+        raise ValueError("plugin not found")
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for root, dirs, files in os.walk(base):
+            dirs[:] = [d for d in dirs if d not in (".git", "__pycache__")]
+            for name in files:
+                full = os.path.join(root, name)
+                rel = os.path.relpath(full, base).replace(os.sep, "/")
+                zf.write(full, rel)
+    return buf.getvalue()
 
 
 def delete_plugin(pid: str) -> bool:

@@ -13981,26 +13981,172 @@ function renderAddonsSkills(list) {
   });
 }
 
+let _addonsPluginCatalog = [];
+
+function renderAddonsPlugins(list) {
+  const host = $("#addons-plugins-list");
+  if (!host) return;
+  if (!list.length) {
+    host.innerHTML = '<span class="hint">No plugins installed yet — install from a URL, upload a zip, import a path, or use the registry.</span>';
+    return;
+  }
+  host.innerHTML = list.map((x) => `
+    <div class="skill-card">
+      <div class="mcp-row">
+        <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-plug"></i></div>
+        <div style="flex:1;min-width:0">
+          <div class="mcp-row" style="gap:8px; flex-wrap:wrap">
+            <b>${escHtml(x.name || x.id)}</b>
+            <span class="hint">${escHtml(x.id)}</span>
+            ${x.version ? `<span class="addon-chip">${escHtml(x.version)}</span>` : ""}
+            <span class="addon-chip">${escHtml(x.format || "farm")}</span>
+            <span class="addon-chip">${x.enabled === false ? "disabled" : "enabled"}</span>
+            <span class="addon-chip">timeout ${Number(x.timeout_ms) || 60000}ms</span>
+            ${x.package ? `<span class="hint">${escHtml(x.package)}</span>` : ""}
+          </div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <a class="small" href="/api/addons/plugins/${encodeURIComponent(x.id)}/download" download><i class="fa-solid fa-download"></i> Download</a>
+          <button class="small danger" data-plugin-uninstall="${escHtml(x.id)}"><i class="fa-solid fa-trash"></i> Uninstall</button>
+        </div>
+      </div>
+    </div>`).join("");
+}
+
+function renderAddonsPluginStats(list) {
+  const host = $("#addons-plugins-stats");
+  if (!host) return;
+  const enabled = list.filter((x) => x.enabled !== false).length;
+  const npm = list.filter((x) => x.package).length;
+  host.innerHTML = [
+    _memStat("Installed plugins", list.length, "fa-plug"),
+    _memStat("Enabled", enabled, "fa-circle-check"),
+    _memStat("npm packages", npm, "fa-download"),
+    _memStat("Registry entries", _addonsPluginCatalog.length || "…", "fa-store"),
+  ].join("");
+}
+
 async function loadAddonsPlugins() {
   const host = $("#addons-plugins-list");
-  if (host) host.textContent = "Loading…";
+  if (host) host.innerHTML = '<span class="hint">loading…</span>';
   try {
     const p = await api("GET", "/api/addons/plugins");
+    const list = p.plugins || [];
+    const status = $("#addons-plugins-status");
+    if (status) status.textContent = `${list.length} installed`;
     const dir = $("#addons-plugins-dir");
-    if (dir) dir.textContent = p.dir ? "Folder: " + p.dir : "";
-    if (host) {
-      const list = p.plugins || [];
-      host.innerHTML = list.length ? list.map(x =>
-        `<div><b>${escHtml(x.name || x.id)}</b> · ${escHtml(x.version || "no version")} · ` +
-        `${x.enabled === false ? "disabled" : "enabled"} · timeout ${x.timeout_ms || 60000}ms</div>`).join("")
-        : "No farm plugins installed.";
-    }
+    if (dir) dir.textContent = p.dir ? "Store: " + p.dir : "";
+    renderAddonsPlugins(list);
+    renderAddonsPluginStats(list);
     const c = await api("GET", "/api/addons/commands");
     const ta = $("#addons-commands-json");
     if (ta) ta.value = JSON.stringify(c.commands || [], null, 2);
+    loadAddonsPluginCatalog(false);
   } catch (e) {
-    if (host) host.textContent = "Could not load plugins: " + (e.message || e);
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
   }
+}
+
+let _addonsPluginFilter = "";
+
+function renderAddonsPluginFilters() {
+  const host = $("#addons-plugins-reg-filters");
+  if (!host) return;
+  const counts = new Map();
+  for (const x of (_addonsPluginCatalog || [])) {
+    for (const t of (x.tags || [])) counts.set(t, (counts.get(t) || 0) + 1);
+  }
+  const tags = [...counts.entries()].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .slice(0, 12).map((x) => x[0]);
+  if (_addonsPluginFilter && !tags.includes(_addonsPluginFilter) &&
+      !["", "__npm", "__source"].includes(_addonsPluginFilter)) {
+    _addonsPluginFilter = "";
+  }
+  const chip = (value, label, count) => {
+    const active = _addonsPluginFilter === value ? " active" : "";
+    return `<button type="button" class="hw-chip${active}" data-plugin-filter="${escHtml(value)}">${escHtml(label)}${count === undefined ? "" : ` <span class="hint">${count}</span>`}</button>`;
+  };
+  const npmCount = (_addonsPluginCatalog || []).filter((x) => x.npm).length;
+  const srcCount = (_addonsPluginCatalog || []).length - npmCount;
+  host.innerHTML =
+    `<div class="addons-filter-chips"><span class="addons-filter-label"><i class="fa-solid fa-download"></i> Install</span>` +
+      `<span class="filter-seg">${chip("", "any")}${chip("__npm", "npm", npmCount)}${chip("__source", "source only", srcCount)}</span></div>` +
+    `<div class="addons-filter-chips"><span class="addons-filter-label"><i class="fa-solid fa-tags"></i> Tag</span>` +
+      `<span class="filter-seg">${chip("", "all")}${tags.map((t) => chip(t, t, counts.get(t))).join("")}</span></div>`;
+}
+
+async function loadAddonsPluginCatalog(force) {
+  const host = $("#addons-plugins-reg-results");
+  if (host && force) host.innerHTML = '<span class="hint">refreshing catalog…</span>';
+  try {
+    const r = await api("GET", "/api/addons/plugins/catalog" + (force ? "?refresh=1" : ""));
+    _addonsPluginCatalog = r.plugins || [];
+    renderAddonsPluginFilters();
+    renderAddonsPluginCatalog();
+  } catch (e) {
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
+  }
+}
+
+function renderAddonsPluginCatalog() {
+  const host = $("#addons-plugins-reg-results");
+  if (!host) return;
+  const q = ($("#addons-plugins-reg-q")?.value || "").toLowerCase().trim();
+  const filter = _addonsPluginFilter;
+  const rows = (_addonsPluginCatalog || []).filter((x) => {
+    if (q && !(x.name + " " + x.description + " " + (x.tags || []).join(" "))
+        .toLowerCase().includes(q)) return false;
+    if (filter === "__npm" && !x.npm) return false;
+    if (filter === "__source" && x.npm) return false;
+    if (filter && !["__npm", "__source"].includes(filter) &&
+        !(x.tags || []).includes(filter)) return false;
+    return true;
+  });
+  const count = $("#addons-plugins-reg-count");
+  if (count) count.textContent = `${rows.length} of ${_addonsPluginCatalog.length} plugins`;
+  const stats = $("#addons-plugins-stats");
+  if (stats) {
+    const stat = stats.querySelector(".mem-stat:last-child .v");
+    if (stat) stat.textContent = _addonsPluginCatalog.length;
+  }
+  if (!rows.length) { host.innerHTML = '<span class="hint">no matching plugins</span>'; return; }
+  host.innerHTML = rows.slice(0, 300).map((x) => {
+    const badges = [x.npm ? "npm" : "", ...(x.tags || [])].filter(Boolean)
+      .slice(0, 5).map((t) => `<span class="serving-ind">${escHtml(t)}</span>`).join(" ");
+    const install = x.npm
+      ? `<button class="small" data-plugin-catalog-install="${escHtml(x.npm)}"><i class="fa-solid fa-download"></i> Install</button>`
+      : '<span class="hint">no npm package</span>';
+    return `<div class="server-chip" style="display:block; margin-bottom:6px; padding:8px 10px">
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">
+        <b>${escHtml(x.name)}</b>
+        <span class="hint">${escHtml(x.id)}</span>
+        ${badges}
+        <span style="flex:1"></span>
+        ${install}
+        ${x.repo ? `<a class="small" href="${escHtml(x.repo)}" target="_blank" rel="noopener">open</a>` : ""}
+      </div>
+      <div class="hint" style="margin-top:4px">${escHtml((x.tagline || x.description || "").slice(0, 300))}</div>
+    </div>`;
+  }).join("");
+}
+
+async function addonsPluginInstall(payload, label) {
+  const msg = $("#addons-plugins-msg");
+  if (msg) msg.textContent = "Installing " + (label || "plugin") + "…";
+  try {
+    await api("POST", "/api/addons/plugins/install", payload);
+    if (msg) msg.textContent = "Installed " + (label || "plugin") + ".";
+    await loadAddonsPlugins();
+  } catch (e) { if (msg) msg.textContent = "Install failed: " + (e.message || e); }
+}
+
+async function addonsPluginClients() {
+  try {
+    const r = await api("GET", "/api/addons/plugins/client-config");
+    const out = $("#addons-plugins-clients-out");
+    if (out) out.textContent = r.text || "";
+    $("#addons-plugins-clients-modal")?.classList.remove("hidden");
+  } catch (e) { toast(e.message || "client config failed", "bad"); }
 }
 
 async function loadAddonsSkills() {
@@ -14132,10 +14278,11 @@ async function addonsCreateSkill() {
   } catch (e) { if (msg) msg.textContent = e.message; }
 }
 
-on("#addons-plugins-upload", "click", async () => {
+on("#addons-plugins-upload", "click", () => $("#addons-plugins-file")?.click());
+on("#addons-plugins-file", "change", async () => {
   const f = $("#addons-plugins-file")?.files?.[0];
   const msg = $("#addons-plugins-msg");
-  if (!f) { if (msg) msg.textContent = "Choose a plugin zip first."; return; }
+  if (!f) return;
   const fd = new FormData();
   fd.append("file", f);
   try {
@@ -14149,7 +14296,46 @@ on("#addons-plugins-upload", "click", async () => {
     await loadAddonsPlugins();
   } catch (e) { if (msg) msg.textContent = "Upload failed: " + (e.message || e); }
 });
-on("#addons-plugins-refresh", "click", loadAddonsPlugins);
+on("#addons-plugins-install-url", "click", () => {
+  const url = ($("#addons-plugins-url")?.value || "").trim();
+  if (url) addonsPluginInstall({ url }, url);
+});
+on("#addons-plugins-import-path", "click", () => {
+  const path = ($("#addons-plugins-path")?.value || "").trim();
+  if (path) addonsPluginInstall({ path }, path);
+});
+on("#addons-plugins-install-npm", "click", () => {
+  const pkg = ($("#addons-plugins-npm")?.value || "").trim();
+  if (pkg) addonsPluginInstall({ package: pkg }, pkg);
+});
+on("#addons-plugins-reg-refresh", "click", () => loadAddonsPluginCatalog(true));
+on("#addons-plugins-reg-filters", "click", (ev) => {
+  const b = ev.target.closest("[data-plugin-filter]");
+  if (!b) return;
+  _addonsPluginFilter = b.dataset.pluginFilter || "";
+  renderAddonsPluginFilters();
+  renderAddonsPluginCatalog();
+});
+on("#addons-plugins-reg-q", "input", renderAddonsPluginCatalog);
+on("#addons-plugins-reg-results", "click", (ev) => {
+  const b = ev.target.closest("[data-plugin-catalog-install]");
+  if (b) addonsPluginInstall({ package: b.dataset.pluginCatalogInstall },
+                              b.dataset.pluginCatalogInstall);
+});
+on("#addons-plugins-list", "click", (ev) => {
+  const b = ev.target.closest("[data-plugin-uninstall]");
+  if (b) {
+    const id = b.dataset.pluginUninstall;
+    if (!confirm(`Uninstall plugin '${id}'?`)) return;
+    api("DELETE", "/api/addons/plugins/" + encodeURIComponent(id))
+      .then(() => { toast("plugin uninstalled", "ok"); loadAddonsPlugins(); })
+      .catch((e) => toast(e.message || "uninstall failed", "bad"));
+  }
+});
+on("#addons-plugins-clients-btn", "click", addonsPluginClients);
+on("#addons-plugins-clients-close", "click", () => $("#addons-plugins-clients-modal")?.classList.add("hidden"));
+on("#addons-plugins-clients-backdrop", "click", () => $("#addons-plugins-clients-modal")?.classList.add("hidden"));
+on("#addons-plugins-clients-copy", "click", () => copyText($("#addons-plugins-clients-out")?.textContent || ""));
 on("#addons-commands-save", "click", async () => {
   const msg = $("#addons-commands-msg");
   try {
