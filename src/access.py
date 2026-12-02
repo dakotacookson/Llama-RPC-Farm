@@ -784,7 +784,7 @@ def restrict_scope_from_key(scope, token: str) -> bool:
     set_mcp_tools(rec)
     # strict-vs-unrestricted chip: sync the contextvar so
     # admin_sees_everything() reflects THE KEY's choice (the default is
-    # unrestricted for legacy keys with no chip written; zazi-style
+    # unrestricted for legacy keys with no chip written; farmuser-style
     # admin_unrestricted:false keys run strict = their model visibility
     # stays scoped even though control surfaces stay open)
     set_key_unrestricted(bool(rec.get(

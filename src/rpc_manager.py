@@ -2462,7 +2462,7 @@ def _render_rpc(model_cfg, master, peers, cmd=None):
     linux_nodes = " ".join(f'"{n["ip"]}"' for n in nodes if n["os"] in ("linux", "macos"))
     win_nodes = " ".join(f'"{n["ip"]}"' for n in nodes if n["os"] == "windows")
     win_users = {p["username"] for p in win}
-    win_user = win_users.pop() if win_users else "zazit"
+    win_user = win_users.pop() if win_users else "winuser"
     # NOTE: the parametrized .ps1 takes per-node --device via -ExtraArgs,
     # so expose_args is intentionally "" (a baked master --device would
     # duplicate the flag on every Windows peer).

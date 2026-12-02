@@ -69,8 +69,8 @@ Multi-step work should be delegated to the matching role in `agents/team/`.
 - `deploy-ops` → run/restart, nginx/443, remote install, docker
 - `farmctl-cli` → `src/farmctl.py`, `docs/cli.md`
 - `docs-site-sync` → docs index + mandatory docs/farmctl/site sync
-- `public-site` → sibling `/home/zazi/llama-rpc-farm-site`
-- `companion-apps` → sibling `/home/zazi/llama-farm-chat-companion` (desktop Electron + Android WebView, native terminal harness)
+- `public-site` → sibling `/home/farmuser/llama-rpc-farm-site`
+- `companion-apps` → sibling `/home/farmuser/llama-farm-chat-companion` (desktop Electron + Android WebView, native terminal harness)
 - `testing-verification` → `tests/`, exact-string asserts, syntax gates
 
 ### Delegate to the agent team (`agents/team/`)
@@ -100,7 +100,7 @@ Run ALL of these against every commit reachable from `main`
    LOCAL machines.yaml / vault — never paste the real values into
    tracked files; describe them as patterns only, e.g. "password shown
    in ~/.hermes skill or machines vault"), the real access keys
-   (zazi/dad keys in the local settings — check by pattern, not value),
+   (admin/user keys in the local settings — check by pattern, not value),
    OpenAI-style `sk-` + Hugging Face `hf_` tokens longer than test
    stubs, and `.env`/`swap-secrets.env`/`machines.yaml` content.
 2. Identifiers: LAN/Tailscale IPs that match the maintainer's REAL
@@ -139,7 +139,7 @@ locations.
 
 ## Companion apps (sibling repo)
 
-`/home/zazi/llama-farm-chat-companion` is the private repo for the **Llama Farm
+`/home/farmuser/llama-farm-chat-companion` is the private repo for the **Llama Farm
 Chat Companion** clients:
 
 - `desktop/` — Electron (Windows/Linux/macOS, incl. Linux ARM64 / Raspberry Pi).
@@ -175,11 +175,11 @@ Every user-facing change must leave the CLI, docs, and public site in sync:
    `docs/api.md`/`docs/cli.md`, and the root `README.md` when behavior,
    commands, endpoints, or compatibility changes.
 3. **Public site:** always update the sibling
-   `/home/zazi/llama-rpc-farm-site` repo for user-facing changes:
+   `/home/farmuser/llama-rpc-farm-site` repo for user-facing changes:
    `index.html`, `docs.html` navigation, and `README.md` as applicable. Commit
    and push that repo separately; it deploys via GitHub Pages.
 4. **Companion apps:** for Assistant/terminal/theme/framing changes, update
-   `/home/zazi/llama-farm-chat-companion` (`desktop/`, `android/`, README,
+   `/home/farmuser/llama-farm-chat-companion` (`desktop/`, `android/`, README,
    AGENTS.md). Commit and push that private repo separately; CI builds the APK
    and desktop installers.
 5. **Verify:** run the relevant tests plus `python -m py_compile` and

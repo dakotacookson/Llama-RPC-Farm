@@ -48,7 +48,7 @@ def _fresh_free_port():
 
 def _local_machine():
     return {"name": "aibox1", "ip": "127.0.0.1", "os": "linux",
-            "username": "zazi", "rpc_port": 50052}
+            "username": "farmuser", "rpc_port": 50052}
 
 
 # ---------------- _roll_port_if_busy ----------------
@@ -80,7 +80,7 @@ def test_roll_skips_busy_port():
 def test_roll_skips_windows_excluded_ranges():
     """A rolled port never lands in a Windows-excluded bind range."""
     m = {"name": "winbox", "ip": "10.0.0.13", "os": "windows",
-         "username": "zazit", "rpc_port": 50052}
+         "username": "winuser", "rpc_port": 50052}
 
     class AlwaysOpen:
         def __call__(self, machine, port, is_local):
@@ -101,7 +101,7 @@ def test_roll_remote_uses_ssh_check(monkeypatch):
     """Remote machines probe via _port_open (agent/rdma aware), not a
     local connect."""
     m = {"name": "aibox2", "ip": "10.0.0.11", "os": "linux",
-         "username": "zazi", "rpc_port": 50052}
+         "username": "farmuser", "rpc_port": 50052}
     calls = []
 
     def fake_open(machine, port, is_local):
@@ -237,7 +237,7 @@ def test_launch_model_report_carries_actual_port(monkeypatch, stub_cfg):
     """The top-level report['port'] mirrors the serve step's ACTUAL
     port (possibly rolled), so the UI shows the live one."""
     machine = {"name": "aibox1", "ip": "127.0.0.1", "os": "linux",
-               "username": "zazi", "rpc_port": 50052, "role": "master"}
+               "username": "farmuser", "rpc_port": 50052, "role": "master"}
     stub_cfg["aibox1"] = machine
     model = {"model_id": "m1", "base_path": "/dev/null", "flags": {},
              "servers": ["aibox1"]}
@@ -345,7 +345,7 @@ def _render_rpc_script(stub_cfg):
     model = {"model_id": "roll-test", "flags": {},
              "base_path": "store://llm-models/x.gguf", "device_order": "",
              "device_order_policy": "as-selected", "expose": {}}
-    master = {"name": "aibox1", "ip": "10.0.0.104", "username": "u",
+    master = {"name": "aibox1", "ip": "192.0.2.10", "username": "u",
               "password": "p", "os": "linux", "rpc_port": 50052,
               "gpu": "CUDA0", "role": "master",
               "detected": {"gpu_names": [], "vram_total_gb": 0,
@@ -362,7 +362,7 @@ def test_render_single_node_has_port_preflight(stub_cfg):
     foreign process holds llama-swap's assigned port."""
     model = {"model_id": "single-test", "flags": {},
              "base_path": "store://llm-models/x.gguf"}
-    master = {"name": "aibox1", "ip": "10.0.0.104", "username": "u",
+    master = {"name": "aibox1", "ip": "192.0.2.10", "username": "u",
               "password": "p", "os": "linux", "rpc_port": 50052}
     stub_cfg.update({master["name"]: master})
     script = rpc_manager._render_single_node(model, master)
@@ -408,7 +408,7 @@ def test_stop_llama_server_port_pattern_anchored(monkeypatch, stub_cfg):
                         __import__("types").SimpleNamespace(
                             is_local=lambda m: True))
     m = {"name": "aibox3", "ip": "10.0.0.98", "os": "linux",
-         "username": "zazi", "rpc_port": 50052}
+         "username": "farmuser", "rpc_port": 50052}
     stub_cfg["aibox3"] = m
     rpc_manager.stop_llama_server_port("aibox3", port=8081)
     # end-or-space anchored: matches --port at cmdline END too (remote-local
@@ -426,7 +426,7 @@ def test_remote_local_launch_stops_only_its_port(monkeypatch, stub_cfg):
     same box (serve-group violation)."""
     import types as _types
     box = {"name": "aibox3", "ip": "10.0.0.98", "os": "linux",
-           "username": "zazi", "rpc_port": 50052, "role": "peer",
+           "username": "farmuser", "rpc_port": 50052, "role": "peer",
            "gpu": "CUDA0", "gpu_vendor": "nvidia",
            "expose": {"mode": "vram", "gpus": ["CUDA0"]}}
     stub_cfg["aibox3"] = box

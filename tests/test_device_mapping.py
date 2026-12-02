@@ -15,14 +15,14 @@ import rpc_manager
 
 
 def _master(name="aibox1"):
-    return {"name": name, "ip": "10.0.0.104", "os": "linux",
-            "username": "zazi", "gpu": "CUDA0,CUDA1",
+    return {"name": name, "ip": "192.0.2.10", "os": "linux",
+            "username": "farmuser", "gpu": "CUDA0,CUDA1",
             "gpu_vendor": "nvidia"}
 
 
 def _peer(name="aibox3", ip="10.0.0.98", gpus=("CUDA0", "CUDA1"),
           os="linux"):
-    return {"name": name, "ip": ip, "os": os, "username": "zazi",
+    return {"name": name, "ip": ip, "os": os, "username": "farmuser",
             "gpu": ",".join(gpus),
             "gpu_vendor": "nvidia" if os == "linux" else "",
             "detected": {"gpu_names": ["NVIDIA GeForce RTX 2060 SUPER",

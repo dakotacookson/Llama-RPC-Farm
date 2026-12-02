@@ -84,7 +84,7 @@ def test_resolve_ip_by_mac(monkeypatch):
 
 def _machine(ip="10.0.0.13", mac="de:ad:be:ef:12:34", os="windows"):
     return {"name": "winbox", "id": "winbox", "ip": ip, "mac": mac,
-            "os": os, "port": 22, "username": "zazit", "password": "pw",
+            "os": os, "port": 22, "username": "winuser", "password": "pw",
             "role": "peer", "detected": {}}
 
 

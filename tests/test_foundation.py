@@ -151,12 +151,12 @@ def test_is_local_loopback():
 
 
 def test_is_local_non_loopback_not_matching(monkeypatch):
-    monkeypatch.setattr(local_node, "local_ips", lambda: ["10.0.0.104"])
+    monkeypatch.setattr(local_node, "local_ips", lambda: ["192.0.2.10"])
     monkeypatch.setattr(local_node, "local_hostname",
                         lambda: "not-this-host")
     assert local_node.is_local({"ip": "10.0.0.99",
                                 "name": "other"}) is False
-    assert local_node.is_local({"ip": "10.0.0.104",
+    assert local_node.is_local({"ip": "192.0.2.10",
                                 "name": "aibox1"}) is True
 
 

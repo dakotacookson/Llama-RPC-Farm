@@ -122,7 +122,7 @@ def _qe__machine(name, ip, os="linux", role="peer", **kw):
     m = {
         "name": name,
         "ip": ip,
-        "username": "zazi",
+        "username": "farmuser",
         "password": "secret",
         "os": os,
         "rpc_port": 50052,
