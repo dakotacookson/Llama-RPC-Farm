@@ -17200,7 +17200,7 @@ const _asst = { cfg: null, history: [], images: [], audio: null, docs: [],
   busy: false, loaded: false, streaming: false,
   rec: null, recChunks: [], recStream: null, recording: false, ensured: false,
   settingsReady: false, pinnedDocs: [], skillsSel: null, mcpSel: null,
-  pluginSel: null, pluginTools: [], pluginPlugins: [],
+  pluginSel: null, pluginTools: [], pluginPlugins: [], farmPlugins: [],
   clientId: _assistantClientId,
   settingsStream: null, commands: [], outbox: [],
   drawerPushed: false,
@@ -17299,6 +17299,7 @@ function _asstFillModelSelect(id, list, withNone) {
 
 function _asstRenderConfig() {
   const c = _asst.cfg || {};
+  _asst.farmPlugins = Array.isArray(c.installed_plugins) ? c.installed_plugins : [];
   _asstFillModelSelect("#asst-chat", c.chat);
   const agentLabel = $("#asst-agent-label");
   if (agentLabel) agentLabel.hidden = !c.desktop_agent;
@@ -17816,14 +17817,18 @@ function _asstRenderTools() {
   const plHost = $("#asst-plugins-pick");
   if (plHost) {
     const tools = _asst.pluginTools || [];
-    const plugins = _asst.pluginPlugins || [];
+    const plugins = (_asst.pluginPlugins || []).length
+      ? _asst.pluginPlugins : (_asst.farmPlugins || []);
+    const loaded = !!((_asst.pluginTools || []).length ||
+      (_asst.pluginPlugins || []).length ||
+      (_asst.cfg || {}).desktop_agent_connected);
     const plCount = $("#asst-plugins-count");
     if (plCount) plCount.textContent = String(plugins.length || tools.length);
     const names = new Map(plugins.map((p) =>
       [String(p.id || ""), String(p.name || p.id || "")]));
     if (!tools.length) {
       plHost.innerHTML = plugins.length
-        ? plugins.map((p) => `<div class="asst-tool"><span class="asst-tool-body"><span class="asst-tool-name">${escHtml(p.name || p.id)}</span><span class="asst-tool-desc">Loaded · no callable tools (hooks/transform only)</span></span></div>`).join("")
+        ? plugins.map((p) => `<div class="asst-tool"><span class="asst-tool-body"><span class="asst-tool-name">${escHtml(p.name || p.id || p.package)}</span><span class="asst-tool-desc">${loaded ? "Loaded · no callable tools (hooks/transform only)" : "Installed · connect a companion to use it"}</span></span></div>`).join("")
         : '<span class="hint">No plugin tools loaded. Connect a companion with plugins enabled.</span>';
     } else {
       plHost.innerHTML = tools.map((t) => {

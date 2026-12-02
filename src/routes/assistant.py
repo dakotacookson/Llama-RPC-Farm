@@ -43,7 +43,7 @@ from settings_store import (_dump_settings_yaml_preserving,
 from web_shared import (_access_filter_models, _gateway_headers,
                         _gateway_url, _raw_is_private)
 from farm_addons import (qdrant, ingest, config as addon_config, skills,
-                         terminal, scoping, commands_store)
+                         terminal, scoping, commands_store, plugins_store)
 from farm_addons.manager import manager as mcp_manager
 from farm_addons.aggregator import tool_is_destructive
 from routes import skills_host
@@ -1833,7 +1833,14 @@ def _context(request: Request) -> dict:
             "desktop_agent_harnesses": companion_harness.harnesses(
                 _owner(request)),
             "desktop_agent_selected": companion_harness.selected(
-                _owner(request))}
+                _owner(request)),
+            "installed_plugins": [
+                {"id": p.get("id"), "name": p.get("name"),
+                 "version": p.get("version") or "",
+                 "package": p.get("package") or "",
+                 "format": p.get("format") or "farm"}
+                for p in plugins_store.list_plugins()
+                if p.get("enabled") is not False]}
 
 
 @router.get("/api/assistant/config")
