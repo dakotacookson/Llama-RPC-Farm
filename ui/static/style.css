@@ -7016,8 +7016,20 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .asst-tool-body { min-width:0; display:flex; flex-direction:column; gap:1px; }
 .asst-tool-name { font-size:.83em; font-weight:600; color:var(--text); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .asst-tool-desc { font-size:.71em; line-height:1.3; color:var(--muted); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-.asst-log .chat-msg { max-width:100%; width:100%; }
+.asst-log .chat-msg { max-width:100%; width:100%; min-width:0; }
 .asst-log .chat-user { align-self:stretch; }
+/* Plain chat should read as chat, not a bordered markdown card. */
+.asst-log .md-block {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  margin: 0;
+}
+.asst-log .md-block pre.chat-code,
+.asst-log .md-block table {
+  max-width: 100%;
+}
 @media (max-width:980px) { .asst-shell { flex-direction:column; height:auto; } .asst-side-window { flex:0 0 auto; width:auto; border-right:0; border-bottom:1px solid var(--border-soft); max-height:320px; } .asst-log { height:50vh; } .asst-wrap.side-collapsed .asst-side-window { flex:0 0 48px; width:auto; height:48px; } .asst-wrap.side-collapsed .asst-side-tabs { flex-direction:row; border-right:0; border-bottom:1px solid var(--border-soft); } .asst-wrap.side-collapsed .asst-side-collapse { margin-top:0; border-top:0; } }
 
 /* Assistant settings modal */
