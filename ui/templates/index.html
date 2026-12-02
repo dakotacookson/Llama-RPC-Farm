@@ -1382,7 +1382,8 @@ technical | bugs, errors, login problems</textarea></label>
               <small class="hint" id="set-hf-token-hint">Not set — gated downloads will 401.</small>
             </label>
           </div>
-          <p class="hint" style="margin:-8px 0 10px">Saved to <code>config/settings.yaml</code> as <code>hf_token</code> (or set <code>HF_TOKEN</code> env). Needed only after you've clicked “Agree and access repository” on the gated HF page.</p>          <div class="row" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px">
+          <p class="hint" style="margin:-8px 0 10px">Saved to <code>config/settings.yaml</code> as <code>hf_token</code> (or set <code>HF_TOKEN</code> env). Needed only after you've clicked “Agree and access repository” on the gated HF page.</p>
+          <div class="row" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px">
             <label class="wide">Skills storage directory
               <input id="set-skills-dir" placeholder=".skills (default in the app directory)">
               <small class="hint">Farm Addons installs skills here and serves them at <code>/skills</code> for remote clients. Leave blank for the default <code>.skills</code> in the app directory. Network paths work too: <code>smb://10.0.0.75/Skills</code> or <code>\\10.0.0.75\Skills</code> (on Linux/macOS mapped to the mounted share), or <code>file:///...</code>.</small>
@@ -2314,6 +2315,7 @@ technical | bugs, errors, login problems</textarea></label>
                 <button type="button" class="hw-chip" data-asst-sec="context"><i class="fa-solid fa-puzzle-piece"></i> Context</button>
                 <button type="button" class="hw-chip" data-asst-sec="memory"><i class="fa-solid fa-brain"></i> Memory</button>
                 <button type="button" class="hw-chip" data-asst-sec="generation"><i class="fa-solid fa-sliders"></i> Generation</button>
+                <button type="button" class="hw-chip" data-asst-sec="cloud" hidden><i class="fa-solid fa-cloud"></i> Cloud</button>
               </nav>
               <div class="asst-settings-panels">
                 <div class="asst-sec active" data-asst-panel="models">
@@ -2354,6 +2356,23 @@ technical | bugs, errors, login problems</textarea></label>
                     <button type="button" class="small" id="asst-system-expand"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> View full prompt &amp; expand</button>
                   </div>
                   <p class="hint" style="margin-top:8px">Your text is appended to the farm's dynamic system prompt (capabilities, rendering rules, and ask-when-unsure guidance). Temperature and max tokens come from each model's own config — the Assistant does not override them.</p>
+                </div>
+                <div class="asst-sec" data-asst-panel="cloud" hidden>
+                  <h3>Cloud provider (Ollama)</h3>
+                  <p class="hint">Admin-only. The key is stored farm-wide in the secrets vault and is never shown to other users. Cloud models appear in Chat under <b>Cloud</b> and are granted per user in <b>Access</b>, exactly like farm models. Every other farm tab stays local.</p>
+                  <label>Ollama API key
+                    <input type="password" id="asst-cloud-key" autocomplete="off" spellcheck="false" placeholder="Create one at ollama.com/settings/keys">
+                  </label>
+                  <label style="margin-top:8px">Concurrent cloud requests
+                    <input type="number" id="asst-cloud-concurrency" min="1" max="64" step="1" value="3" style="width:90px">
+                  </label>
+                  <p class="hint">Ollama does not expose your plan limit through the API: use <b>3</b> for Pay as you go/Pro, <b>10</b> for Max/Team. One slot is reserved for the main chat; the rest can run sub-agents.</p>
+                  <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap; align-items:center">
+                    <button type="button" class="small" id="asst-cloud-save"><i class="fa-solid fa-cloud-arrow-up"></i> Save &amp; load models</button>
+                    <button type="button" class="small danger" id="asst-cloud-clear">Clear</button>
+                    <span id="asst-cloud-hint" class="hint"></span>
+                  </div>
+                  <div id="asst-cloud-usage" class="hint" style="margin-top:8px"></div>
                 </div>
               </div>
             </div>

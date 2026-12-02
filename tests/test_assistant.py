@@ -431,3 +431,56 @@ def test_looks_like_question():
     assert assistant._looks_like_question("Which theme should I use?")
     assert assistant._looks_like_question("What is Larys? Is it X? Is it Y?")
     assert not assistant._looks_like_question("Here is your completed file.")
+
+
+def test_model_context_cloud_uses_provider_budget():
+    assert (assistant._model_context_tokens("ollama:gpt-oss:120b")
+            == assistant.OLLAMA_CLOUD_CONTEXT)
+
+
+def test_cloud_models_are_gated_like_farm_models(monkeypatch):
+    monkeypatch.setattr(assistant, "_control_identity", lambda: False)
+    monkeypatch.setattr(assistant.access, "gate_open", lambda: False)
+    monkeypatch.setattr(assistant.access, "view_allow",
+                        lambda: {"ollama:gpt-oss:120b"})
+    assert assistant._cloud_model_allowed("ollama:gpt-oss:120b")
+    assert not assistant._cloud_model_allowed("ollama:other:70b")
+    import pytest
+    with pytest.raises(assistant.HTTPException):
+        assistant._check_cloud_model("ollama:other:70b")
+
+
+def test_cloud_balance_summary_parses_plans():
+    modern = assistant._cloud_balance_summary({
+        "included": {"balance_usd": 12.5, "allowance_usd": 50,
+                     "period": {"until": "2026-10-01T00:00:00Z"}},
+        "purchased": {"balance_usd": 3},
+    })
+    assert modern["included_usd"] == 12.5
+    assert modern["allowance_usd"] == 50
+    assert modern["purchased_usd"] == 3
+    legacy = assistant._cloud_balance_summary({
+        "included": {"session": {"remaining_percent": 75},
+                     "weekly": {"remaining_percent": 40}},
+        "purchased": {"balance_usd": 0},
+    })
+    assert legacy["session_percent"] == 75
+    assert legacy["weekly_percent"] == 40
+
+
+def test_ollama_vision_classification():
+    assert assistant._ollama_vision_model("qwen3-vl:235b")
+    assert assistant._ollama_vision_model("llama3.2-vision:90b")
+    assert assistant._ollama_vision_model("gemma3:27b")
+    assert not assistant._ollama_vision_model("gpt-oss:120b")
+    assert not assistant._ollama_vision_model("deepseek-v3.1:671b")
+
+
+def test_cloud_subagent_capacity_uses_plan_setting(monkeypatch):
+    from assistant_agents import (capacity_for_model, subagent_capacity,
+                                  context_per_slot, OLLAMA_CLOUD_CONTEXT)
+    import assistant_agents
+    monkeypatch.setattr(assistant_agents, "cloud_concurrency", lambda: 10)
+    assert capacity_for_model("ollama:kimi-k3") == 10
+    assert subagent_capacity("ollama:kimi-k3") == 9
+    assert context_per_slot("ollama:kimi-k3") == OLLAMA_CLOUD_CONTEXT

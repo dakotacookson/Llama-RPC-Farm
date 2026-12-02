@@ -118,6 +118,34 @@ concrete steps with exactly one `in_progress`.
 - `GET /api/assistant/todos?chat_id=` returns the master list.
 - Skipped for one-step requests.
 
+## Ollama Cloud provider (optional)
+
+The Assistant can also run on **Ollama Cloud** without changing any other
+farm feature.
+
+- **Admin setup:** Assistant → Settings → **Cloud**. The key is stored
+  farm-wide in the secrets vault (never echoed to the browser or other users).
+- **Model list:** loaded from `https://ollama.com/api/tags` with the key;
+  Chat and Vision pickers show them under a **Cloud** optgroup. Vision comes
+  from Ollama's `capabilities` metadata, not name guessing.
+- **Per-user gating:** cloud models are granted through the normal Access-key
+  model grants (`ollama:<model>`), exactly like local farm models. A key that
+  was not granted a cloud model cannot see or call it.
+- **Scope:** only the Assistant/companion chat uses the provider. Launch,
+  downloads, the Chat test tab, and every other farm surface stay local.
+- **Tools, Skills, MCP, memory, terminal:** unchanged — they execute on the
+  farm; only inference goes to `https://ollama.com/v1`.
+- **Sub-agents:** Ollama exposes no plan API for concurrency; set the plan
+  limit in the Cloud panel (3 for Pay as you go/Pro, 10 for Max/Team). Cloud
+  sub-agents use **limit − 1** slots and a 32k per-request context budget.
+- **Stop:** Ollama has no cancel endpoint. Stop aborts the browser SSE stream
+  (closing the upstream HTTP connection terminates generation), cancels
+  sub-agents, and closes their upstream streams.
+
+Cloud endpoints: `POST/DELETE /api/assistant/cloud/models` (admin key +
+cached model capabilities), `GET /api/assistant/cloud/status` (admin balance
+and 24h usage; cached 60s), and `POST /api/assistant/stop`.
+
 ## Companion terminal harness
 
 The desktop companion can act as the terminal instead of the farm's Open
@@ -228,6 +256,9 @@ workspaces across keys.
 | GET/POST/DELETE | `/api/assistant/history` | Legacy active-chat alias |
 | GET/POST | `/api/assistant/settings` | Per-owner Assistant settings (including tool selections) |
 | POST | `/api/assistant/chat` | Streaming chat (SSE; `memory`, `tool_call`, `tool_result` events) |
+| POST | `/api/assistant/stop` | Cancel sub-agents + close upstream streams for a chat |
+| POST/DELETE | `/api/assistant/cloud/models` | Admin: save/refresh or clear Ollama Cloud key + model cache |
+| GET | `/api/assistant/cloud/status` | Admin: Ollama Cloud balance + 24h usage |
 | POST | `/api/assistant/ingest` | Extract + embed uploaded documents |
 | POST | `/api/assistant/memory/create` / `clear` / `delete` | Manage a granted collection |
 | POST | `/api/assistant/memory/document` | Reconstruct a document from its chunks (by doc_id) |

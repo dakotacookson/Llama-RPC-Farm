@@ -33,7 +33,11 @@ import config_loader as cfg
 import engine_registry
 import features
 import runtime_paths
+import secrets_vault
+import settings_store
 import swap_manager
+from settings_store import (_dump_settings_yaml_preserving,
+                            _load_settings_yaml_preserving)
 from web_shared import (_access_filter_models, _gateway_headers,
                         _gateway_url, _raw_is_private)
 from farm_addons import qdrant, ingest, config as addon_config, skills, terminal, scoping
@@ -131,6 +135,124 @@ _SETTINGS_KEYS = {
     "max_tokens", "skills", "mcp_servers", "terminal",
     "context_compact_percent",
 }
+
+# Direct Ollama Cloud inference for the Assistant only. The provider key lives
+# in the farm secrets vault; cloud models are granted per user exactly like
+# farm models. Other farm features keep using llama-swap.
+OLLAMA_CLOUD_BASE = os.environ.get(
+    "OLLAMA_CLOUD_BASE", "https://ollama.com").rstrip("/")
+OLLAMA_CLOUD_CONTEXT = 32768
+
+# Ollama Cloud's /api/tags does not carry capability metadata, so classify
+# vision-capable cloud families by name. Unknown models stay chat-only.
+_OLLAMA_VISION_HINTS = (
+    "vl", "vision", "llava", "moondream", "pixtral", "internvl",
+    "minicpm-v", "gemma3", "granite3.2-vision", "llama3.2-vision",
+    "qwen2.5-vl", "qwen3-vl",
+)
+
+
+def _ollama_vision_model(name: str) -> bool:
+    n = str(name or "").lower()
+    return any(h in n for h in _OLLAMA_VISION_HINTS)
+
+
+def _control_identity() -> bool:
+    return ((access.gate_open() and access.view_allow() is None)
+            or access.is_admin(None))
+
+
+def _cloud_models_cached() -> list:
+    try:
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        vals = d.get("ollama_models") if isinstance(d, dict) else []
+        return [str(x)[:160] for x in (vals or [])
+                if str(x).strip()][:200]
+    except Exception:
+        return []
+
+
+def _save_cloud_models(models) -> None:
+    names, caps = [], {}
+    for m in (models or []):
+        if isinstance(m, dict):
+            name = str(m.get("name") or m.get("model") or "").strip()[:160]
+            if not name:
+                continue
+            c = [str(x)[:32] for x in (m.get("capabilities") or [])][:24]
+        else:
+            name = str(m).strip()[:160]
+            c = []
+        if not name:
+            continue
+        if name not in names:
+            names.append(name)
+        if c:
+            caps[name] = c
+    try:
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        if not isinstance(d, dict):
+            d = {}
+        d["ollama_models"] = names[:200]
+        d["ollama_model_caps"] = caps
+        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+    except Exception:
+        pass
+
+
+def _save_cloud_concurrency(n) -> None:
+    try:
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        if not isinstance(d, dict):
+            d = {}
+        d["ollama_concurrency"] = max(1, min(64, int(n or 3)))
+        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+    except Exception:
+        pass
+
+
+def _cloud_model_caps(name: str) -> list:
+    try:
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        caps = d.get("ollama_model_caps") if isinstance(d, dict) else {}
+        v = caps.get(name) if isinstance(caps, dict) else None
+        return [str(x) for x in v] if isinstance(v, list) else []
+    except Exception:
+        return []
+
+
+def _cloud_supports(name: str, capability: str) -> bool:
+    caps = _cloud_model_caps(name)
+    if caps:
+        return capability in caps
+    # Older caches stored names only; fall back to the name heuristic.
+    if capability == "vision":
+        return _ollama_vision_model(name)
+    return False
+
+
+def _cloud_model_allowed(mid: str) -> bool:
+    if _control_identity():
+        return True
+    allow = access.view_allow()
+    return allow is None or mid in allow
+
+
+def _cloud_model_known(mid: str) -> bool:
+    if not mid.startswith("ollama:"):
+        return bool(assistant_agents.model_config(mid))
+    if not secrets_vault.ollama_api_key_set():
+        return False
+    return (mid.split("ollama:", 1)[1] in _cloud_models_cached()
+            and _cloud_model_allowed(mid))
+
+
+def _check_cloud_model(mid: str) -> None:
+    if not mid.startswith("ollama:"):
+        _check_model(mid)
+        return
+    if not _cloud_model_known(mid):
+        raise HTTPException(404, f"model '{mid}' not found")
 
 
 _ASSISTANT_KDF_SALT = b"llama-rpc-farm/assistant/store/v1"
@@ -566,6 +688,151 @@ async def put_assistant_settings(k: SettingsIn, request: Request):
     return {"ok": True}
 
 
+class CloudModelsIn(pydantic.BaseModel):
+    api_key: str = ""
+    concurrency: int | None = None
+
+
+@router.post("/api/assistant/cloud/models")
+async def assistant_cloud_models(k: CloudModelsIn, request: Request):
+    """Admin: validate the Ollama Cloud key, store it in the vault, cache models.
+
+    Cloud models are only offered in the Assistant/companion chat and are
+    granted per user through the normal access-key model grants.
+    """
+    if not _control_identity():
+        raise HTTPException(404, "not found")
+    api_key = str(k.api_key or "").strip()
+    if not api_key:
+        api_key = secrets_vault.get_ollama_api_key()
+    if not api_key:
+        raise HTTPException(400, "Ollama Cloud API key is required")
+    url = OLLAMA_CLOUD_BASE + "/api/tags"
+    try:
+        timeout = httpx.Timeout(20.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            r = await client.get(
+                url, headers={"Authorization": f"Bearer {api_key}"})
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Could not reach Ollama Cloud: {e}")
+    if r.status_code == 401:
+        raise HTTPException(400, "Ollama Cloud rejected that API key")
+    if r.status_code != 200:
+        raise HTTPException(
+            502, f"Ollama Cloud returned HTTP {r.status_code}")
+    try:
+        data = r.json()
+    except Exception:
+        raise HTTPException(502, "Ollama Cloud returned invalid JSON")
+    meta, models = [], []
+    for m in (data.get("models") or []):
+        if not isinstance(m, dict):
+            continue
+        name = str(m.get("name") or m.get("model") or "").strip()
+        if not name or name in models:
+            continue
+        models.append(name)
+        meta.append({"name": name,
+                     "capabilities": [str(x) for x in
+                                      (m.get("capabilities") or [])]})
+    secrets_vault.set_ollama_api_key(api_key)
+    _save_cloud_models(meta)
+    if k.concurrency is not None:
+        _save_cloud_concurrency(k.concurrency)
+    _CLOUD_STATUS.update(ts=0.0, data={})
+    _alog("cloud_models user=%s models=%d vision=%d",
+          _login_name(request), len(models),
+          sum(1 for m in meta if "vision" in m["capabilities"]))
+    return {"ok": True, "models": models,
+            "vision": [m["name"] for m in meta
+                       if "vision" in m["capabilities"]],
+            "key_set": True}
+
+
+@router.delete("/api/assistant/cloud/models")
+async def assistant_cloud_clear(request: Request):
+    """Admin: remove the Ollama Cloud key and cached model list."""
+    if not _control_identity():
+        raise HTTPException(404, "not found")
+    secrets_vault.set_ollama_api_key("")
+    _save_cloud_models([])
+    _CLOUD_STATUS.update(ts=0.0, data={})
+    return {"ok": True, "key_set": False}
+
+
+_CLOUD_STATUS = {"ts": 0.0, "data": {}}
+_CLOUD_STATUS_TTL = 60.0
+
+
+def _cloud_balance_summary(data: dict) -> dict:
+    data = data if isinstance(data, dict) else {}
+    inc = data.get("included") or {}
+    pur = data.get("purchased") or {}
+    out = {"purchased_usd": pur.get("balance_usd")}
+    if isinstance(inc, dict) and "balance_usd" in inc:
+        out.update({
+            "included_usd": inc.get("balance_usd"),
+            "allowance_usd": inc.get("allowance_usd"),
+            "period_until": (inc.get("period") or {}).get("until"),
+        })
+    elif isinstance(inc, dict) and "session" in inc:
+        out["session_percent"] = (inc.get("session") or {}).get(
+            "remaining_percent")
+        out["weekly_percent"] = (inc.get("weekly") or {}).get(
+            "remaining_percent")
+    return out
+
+
+@router.get("/api/assistant/cloud/status")
+async def assistant_cloud_status(request: Request):
+    """Admin: account balance + last-24h usage for the vault Ollama key.
+
+    Cached for a minute because Ollama caps these endpoints at 10 req/min.
+    """
+    if not _control_identity():
+        raise HTTPException(404, "not found")
+    api_key = secrets_vault.get_ollama_api_key()
+    if not api_key:
+        return {"configured": False}
+    now = time.time()
+    if (now - float(_CLOUD_STATUS.get("ts") or 0)
+            < _CLOUD_STATUS_TTL):
+        return _CLOUD_STATUS["data"]
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0)) as client:
+            bal, use = await asyncio.gather(
+                client.get(OLLAMA_CLOUD_BASE + "/api/balance",
+                           headers=headers),
+                client.get(OLLAMA_CLOUD_BASE + "/api/usage",
+                           params={"range": "24h"}, headers=headers),
+                return_exceptions=True)
+    except Exception as e:  # noqa: BLE001
+        return {"configured": True, "error": str(e)}
+    if isinstance(bal, Exception) or isinstance(use, Exception):
+        return {"configured": True,
+                "error": str(bal if isinstance(bal, Exception) else use)}
+    if bal.status_code == 401 or use.status_code == 401:
+        return {"configured": True, "error": "Ollama Cloud rejected the key"}
+    data = {"configured": True}
+    try:
+        data["balance"] = _cloud_balance_summary(bal.json())
+    except Exception:
+        data["balance"] = {}
+    try:
+        totals = (use.json() or {}).get("totals") or {}
+        data["usage_24h"] = {
+            "requests": totals.get("request_count"),
+            "usd": totals.get("usage_usd"),
+            "input_tokens": totals.get("input_tokens"),
+            "output_tokens": totals.get("output_tokens"),
+        }
+    except Exception:
+        data["usage_24h"] = {}
+    _CLOUD_STATUS.update(ts=now, data=data)
+    return data
+
+
 # ---------------- capability config / context ----------------
 def _ids(models) -> list:
     return [m.get("model_id") for m in (models or [])
@@ -645,6 +912,22 @@ def _context(request: Request) -> dict:
         if vid not in exclude and vid not in chat:
             chat.append(vid)
 
+    # Ollama Cloud models are admin-configured and granted per user exactly
+    # like farm models. They are only exposed to the Assistant/companion
+    # chat picker, never to other farm features.
+    try:
+        if secrets_vault.ollama_api_key_set():
+            for raw in _cloud_models_cached():
+                mid = "ollama:" + raw
+                if not _cloud_model_allowed(mid):
+                    continue
+                if mid not in chat:
+                    chat.append(mid)
+                if _cloud_supports(raw, "vision") and mid not in vision:
+                    vision.append(mid)
+    except Exception:
+        pass
+
     allow = None
     try:
         allow = skills_host.allowed_for_request(request)
@@ -705,7 +988,10 @@ def _context(request: Request) -> dict:
             "memory_reason": mem_reason,
             "memory_meta": addon_config.rag_collection_meta(),
             "terminal_installed": terminal_installed,
-            "terminal_running": terminal_running}
+            "terminal_running": terminal_running,
+            "cloud_admin": _control_identity(),
+            "cloud_configured": secrets_vault.ollama_api_key_set(),
+            "cloud_concurrency": assistant_agents.cloud_concurrency()}
 
 
 @router.get("/api/assistant/config")
@@ -940,10 +1226,16 @@ class WarmIn(pydantic.BaseModel):
 async def assistant_warm(w: WarmIn, request: Request):
     """Wait for the selected Assistant models to be loaded before the UI
     starts audio transcription, document ingest, memory recall, or chat."""
+    models = list(dict.fromkeys(str(m) for m in (w.models or []) if m))
+    cloud = [m for m in models if m.startswith("ollama:")]
+    models = [m for m in models if not m.startswith("ollama:")]
+    if not models:
+        # Cloud-only chats need no local llama-swap model.
+        return {"ok": True, "models": cloud,
+                "already_ready": cloud, "cloud": True}
     st = swap_manager.status()
     if not st.get("running"):
         raise HTTPException(503, "swap not running — Launch All first")
-    models = list(dict.fromkeys(str(m) for m in (w.models or []) if m))
     for mid in models:
         _check_model(mid)
     ready = _swap_running_models()
@@ -1035,6 +1327,8 @@ def _model_context_tokens(model_id: str) -> int:
     `ctx-size / N`. Load-balanced replicas each keep their own full ctx-size —
     load balancing adds slots without shrinking per-slot context.
     """
+    if str(model_id or "").startswith("ollama:"):
+        return OLLAMA_CLOUD_CONTEXT
     try:
         # resolve base OR `mid--variant` ids from the effective config map
         m = assistant_agents.model_config(model_id) or cfg.get_model(model_id) or {}
@@ -2267,10 +2561,15 @@ def _resolve_agent_model(requested: str, default: str) -> tuple:
     """Return (model, warning). Unknown overrides fall back to the chat model
     instead of launching an agent against a hallucinated id."""
     req = str(requested or "").strip()
-    if req and assistant_agents.model_config(req):
+
+    def _known(mid):
+        return _cloud_model_known(mid) if str(mid).startswith("ollama:") \
+            else bool(assistant_agents.model_config(mid))
+
+    if req and _known(req):
         return req, ""
     if req:
-        if assistant_agents.model_config(default):
+        if _known(default):
             return default, f"model '{req}' not found; used '{default}'"
         return "", f"model '{req}' not found"
     return str(default or "").strip(), ""
@@ -2355,6 +2654,15 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     """Background sub-agent: own context, own tool loop, concise report."""
     aid = agent["id"]
     model = agent.get("model") or c.model
+    cloud = str(model).startswith("ollama:")
+    payload_model = model.split("ollama:", 1)[1] if cloud else model
+    if cloud:
+        ck = secrets_vault.get_ollama_api_key()
+        base = OLLAMA_CLOUD_BASE
+        headers = {"authorization": f"Bearer {ck}"} if ck else {}
+    else:
+        base = _gateway_url("")
+        headers = fwd
     tools, dispatch = _assistant_tool_specs(
         ctx, c, allow_agents=False, for_subagent=True, companion=companion)
     convo = [{"role": "system", "content": _agent_system_prompt(agent, ctx, c)},
@@ -2367,7 +2675,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
         for _round in range(10):
             if agent["cancel"].is_set():
                 raise asyncio.CancelledError()
-            payload = {"model": model, "messages": convo, "stream": True}
+            payload = {"model": payload_model, "messages": convo,
+                       "stream": True}
             if tools:
                 payload["tools"] = tools
                 payload["tool_choice"] = "auto"
@@ -2404,8 +2713,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
 
                 try:
                     async with client.stream(
-                            "POST", _gateway_url("") + "/v1/chat/completions",
-                            json=payload, headers=fwd) as r:
+                            "POST", base + "/v1/chat/completions",
+                            json=payload, headers=headers) as r:
                         if r.status_code != 200:
                             body = (await r.aread()).decode("utf-8", "replace")
                             raise RuntimeError(
@@ -2565,7 +2874,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
                 # bad override so the orchestrator can correct itself.
                 errors.append(warn)
             try:
-                _check_model(model)
+                _check_cloud_model(model)
             except Exception as e:  # noqa: BLE001
                 errors.append(f"{model}: {e}")
                 continue
@@ -2628,10 +2937,11 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
 
 async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                dispatch, terminal_enabled, ctx=None,
-                               companion=False):
+                               companion=False, base_url="", model_id=""):
     user = _login_name(request)
     session = "assistant-" + _owner(request)[:16]
-    base = _gateway_url("")
+    base = base_url or _gateway_url("")
+    model = model_id or c.model
     convo = list(msgs)
 
     async def _run(q):
@@ -2647,7 +2957,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                 pool=60.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
             for _round in range(10):
-                payload = {"model": c.model, "messages": convo,
+                payload = {"model": model, "messages": convo,
                            "tools": tools, "tool_choice": "auto",
                            "stream": True}
                 # Leave temperature/max_tokens to the model's own
@@ -2808,6 +3118,13 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         yield ": connected\n\n"
         q: asyncio.Queue = asyncio.Queue()
         task = asyncio.create_task(_run(q))
+        # Closing the client connection (Stop) must also close the upstream
+        # HTTP stream; Ollama has no cancel endpoint, so the TCP close is the
+        # terminate signal that stops cloud generation.
+        _outer = asyncio.current_task()
+        if _outer is not None:
+            _outer.add_done_callback(
+                lambda _t: task.cancel() if not task.done() else None)
         final = ""
         content_streamed = False
         while True:
@@ -2851,10 +3168,21 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
 
 
 async def _assistant_chat_impl(c: ChatIn, request: Request):
-    _check_model(c.model)
-    st = swap_manager.status()
-    if not st.get("running"):
-        raise HTTPException(503, "swap not running — Launch All first")
+    cloud = c.model.startswith("ollama:")
+    cloud_model = c.model.split("ollama:", 1)[1] if cloud else ""
+    cloud_key = secrets_vault.get_ollama_api_key()
+    if cloud:
+        if not cloud_model:
+            raise HTTPException(400, "cloud model is required")
+        _check_cloud_model(c.model)
+        if not cloud_key:
+            raise HTTPException(
+                400, "Ollama Cloud is not configured by the farm admin")
+    else:
+        _check_model(c.model)
+        st = swap_manager.status()
+        if not st.get("running"):
+            raise HTTPException(503, "swap not running — Launch All first")
 
     _alog("chat_start user=%s model=%s capability=%s msgs=%d images=%d "
           "skills=%d mcp=%d terminal=%s collection=%s",
@@ -2937,14 +3265,19 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     # override per-model selections.
     # Temperature/max_tokens come from the model's launch config, never
     # from the Assistant request.
-    payload = {"model": c.model, "messages": msgs, "stream": True}
-    fwd = {}
-    sid = request.cookies.get("farm_session") if request else ""
-    if sid:
-        fwd["cookie"] = f"farm_session={sid}"
-    tok = access.request_key(request) if request else ""
-    if tok:
-        fwd["authorization"] = f"Bearer {tok}"
+    payload = {"model": cloud_model or c.model, "messages": msgs,
+               "stream": True}
+    if cloud:
+        # Direct Ollama Cloud call: the farm cookie/key must not be forwarded.
+        fwd = {"authorization": f"Bearer {cloud_key}"}
+    else:
+        fwd = {}
+        sid = request.cookies.get("farm_session") if request else ""
+        if sid:
+            fwd["cookie"] = f"farm_session={sid}"
+        tok = access.request_key(request) if request else ""
+        if tok:
+            fwd["authorization"] = f"Bearer {tok}"
 
     companion = _is_companion(request)
     tools, dispatch = _assistant_tool_specs(ctx, c, companion=companion)
@@ -2954,9 +3287,11 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     if tools:
         return await _assistant_tool_chat(
             msgs, c, request, fwd, hits, tools, dispatch,
-            c.terminal_enabled, ctx, companion=companion)
+            c.terminal_enabled, ctx, companion=companion,
+            base_url=(OLLAMA_CLOUD_BASE if cloud else ""),
+            model_id=(cloud_model or c.model))
 
-    base = _gateway_url("")
+    base = OLLAMA_CLOUD_BASE if cloud else _gateway_url("")
 
     async def gen():
         q: asyncio.Queue = asyncio.Queue(maxsize=256)
@@ -3468,6 +3803,20 @@ async def assistant_harness_result(k: HarnessResultIn, request: Request):
     if not ok:
         raise HTTPException(404, "job not found or expired")
     return {"ok": True}
+
+
+class StopIn(pydantic.BaseModel):
+    chat_id: str = ""
+
+
+@router.post("/api/assistant/stop")
+async def assistant_stop(k: StopIn, request: Request):
+    """Stop this chat's cloud/local work: cancel sub-agents and close their
+    upstream streams. The browser also aborts its SSE fetch, which closes the
+    main request's upstream connection (Ollama Cloud has no cancel API)."""
+    owner = _owner(request)
+    n = assistant_agents.cancel_all(owner, k.chat_id or None)
+    return {"ok": True, "cancelled": n}
 
 
 @router.post("/api/assistant/chat")

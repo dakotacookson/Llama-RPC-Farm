@@ -76,9 +76,20 @@ async def get_settings():
         import secrets_vault as _vault
         defaults["hf_token_set"] = _vault.hf_token_set() or bool(token.strip())
         defaults["farm_agent_token_set"] = _vault.farm_agent_token_set()
+        defaults["ollama_api_key_set"] = _vault.ollama_api_key_set()
     except Exception:
         defaults["hf_token_set"] = bool(token.strip())
         defaults["farm_agent_token_set"] = False
+        defaults["ollama_api_key_set"] = False
+    _oc = defaults.get("ollama_models")
+    defaults["ollama_models"] = [str(x)[:160] for x in (_oc or [])
+                                 if str(x).strip()][:200] \
+        if isinstance(_oc, list) else []
+    try:
+        defaults["ollama_concurrency"] = max(
+            1, min(64, int(defaults.get("ollama_concurrency") or 3)))
+    except (TypeError, ValueError):
+        defaults["ollama_concurrency"] = 3
     # UI field manifest (AUDIT-T6 §1.5, DEC-02) — the complete
     # engine-owned inventory the frontend renders from. The legacy
     # ui_hints view rides along DEPRECATED (its last JS consumer is the
@@ -315,6 +326,7 @@ async def save_settings(s: AppSettingsIn, r: Request):
     out.pop("hf_token", None)  # response-only: never echoed
     out["hf_token_set"] = _vault.hf_token_set()
     out["farm_agent_token_set"] = _vault.farm_agent_token_set()
+    out["ollama_api_key_set"] = _vault.ollama_api_key_set()
     if engine_changed:
         # Engine flip: the running daemons still serve the OLD engine's
         # configs/scripts. Full restart (same as /api/restart) — but the
