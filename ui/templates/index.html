@@ -2259,6 +2259,17 @@ technical | bugs, errors, login problems</textarea></label>
                 <div id="asst-desktop-panel" class="hint" style="margin-top:8px"></div>
                 <div class="hint" style="margin-top:8px">Saved approvals</div>
                 <div id="asst-perm-rules" class="hint">No saved approvals.</div>
+                <details class="asst-tool-group">
+                  <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Custom profiles &amp; commands</b></summary>
+                  <label>Custom agent profiles (JSON array)
+                    <textarea id="asst-custom-agents" rows="4" spellcheck="false"></textarea>
+                  </label>
+                  <button type="button" class="small" id="asst-custom-agents-save">Save profiles</button>
+                  <label>Custom commands (JSON array)
+                    <textarea id="asst-custom-commands" rows="4" spellcheck="false"></textarea>
+                  </label>
+                  <button type="button" class="small" id="asst-custom-commands-save">Save commands</button>
+                </details>
                 <button type="button" class="small danger" id="asst-perm-clear"><i class="fa-solid fa-eraser"></i> Clear approvals</button>
               </div>
             </details>
