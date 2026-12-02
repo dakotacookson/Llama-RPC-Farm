@@ -117,6 +117,10 @@ Rules:
   not exist.
 - A key with no `models:` list sees everything (unless it is an
   `admin_unrestricted: false` strict admin? — strict only affects admins).
+- **Creator auto-grant:** when a restricted key creates a new model or a new
+  `mid--variant` config, the new token is added to that key's own `models:`
+  allowlist automatically, so it is already **ON** in Access (no admin step).
+  Variants created by that key also appear in its Assistant model pickers.
 - `private: true` on a model hides it from every key-scoped request
   regardless of grant membership; scoping can only narrow.
 

@@ -442,7 +442,6 @@ document.querySelectorAll("nav button").forEach((btn) => {
     }
     if (btn.dataset.tab === "chat") loadChat();
     if (btn.dataset.tab === "assistant") loadAssistant();
-    if (btn.dataset.tab === "connect") loadConnect();
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
     if (btn.dataset.tab === "addons-rag") {
@@ -4348,6 +4347,7 @@ function refreshVariantSummary(card){
   if (f["flash-attn"]) parts.push("flash");
   if (f["jinja"]) parts.push("jinja");
   if (d.pinned) parts.push("pinned");
+  if (d.load_balance) parts.push(`load-balanced (${d.lb_max_inflight || 1}/replica)`);
   sub.textContent = parts.length ? parts.join(" · ") : "no overrides — inherits primary";
 }
 /* ---- variant modal wizard (separate from the primary model wizard) ---- */
@@ -4407,6 +4407,15 @@ function openVariantModal(card){
   applyVariantTensorVisibility();
   $("#variant-modal .v-pinned").checked = !!d.pinned;
   $("#variant-modal .v-ttl").value = (d.ttl && d.ttl != 0) ? d.ttl : "";
+  // per-variant load balancing (never inherited from the primary)
+  const _vLb = modal.querySelector(".v-lb");
+  if (_vLb) _vLb.checked = !!d.load_balance;
+  const _vLbKeep = modal.querySelector(".v-lb-keep");
+  if (_vLbKeep) _vLbKeep.checked = d.lb_keep_warm !== false;
+  const _vLbStrat = modal.querySelector(".v-lb-strategy");
+  if (_vLbStrat) _vLbStrat.value = d.lb_strategy || "least_inflight";
+  const _vLbMax = modal.querySelector(".v-lb-max");
+  if (_vLbMax) _vLbMax.value = d.lb_max_inflight || f.parallel || 1;
   // flags — prefill with effective (primary + override) so a slight tweak
   // doesn't require retyping everything. Save diffs back to primary to
   // preserve inherit where values are unchanged.
@@ -4521,6 +4530,14 @@ async function variantModalSave(){
   const vLlamaBin = modal.querySelector(".v-llama-bin").value.trim() || "";
   const vPinned = modal.querySelector(".v-pinned").checked || false;
   const vTtl = modal.querySelector(".v-ttl").value.trim() || "";
+  const vLb = modal.querySelector(".v-lb")?.checked || false;
+  const vLbKeep = modal.querySelector(".v-lb-keep")?.checked !== false;
+  const vLbStrategy = modal.querySelector(".v-lb-strategy")?.value || "least_inflight";
+  const vLbMax = Math.max(1, parseInt(modal.querySelector(".v-lb-max")?.value, 10) || 1);
+  if (vLb && !deviceOrder) {
+    toast("Load balancing needs hardware on at least one machine", "bad");
+    return;
+  }
   const vCtx = modal.querySelector(".v-ctx").value.trim() || "";
   const vFlash = modal.querySelector(".v-flash").checked || false;
   const vJinja = modal.querySelector(".v-jinja").checked || false;
@@ -4572,7 +4589,11 @@ async function variantModalSave(){
     llama_bin: vLlamaBin || null,
     flags: vFlags,
     pinned: vPinned ? true : null,
-    ttl: vTtl ? parseInt(vTtl,10) : null
+    ttl: vTtl ? parseInt(vTtl,10) : null,
+    load_balance: vLb ? true : null,
+    lb_keep_warm: vLb ? vLbKeep : null,
+    lb_strategy: vLb ? vLbStrategy : null,
+    lb_max_inflight: vLb ? vLbMax : null
   };
   refreshVariantSummary(variantModalCard);
   closeVariantModal();
@@ -4604,7 +4625,8 @@ function syncVariantModalChips(){
   modal.querySelectorAll(".v-chips-tensor-mode .hw-chip").forEach(b=> b.classList.toggle("active", b.dataset.value===tVal));
   const oVal = modal.querySelector(".v-order-policy").value || "";
   modal.querySelectorAll(".v-chips-order .hw-chip").forEach(b=> b.classList.toggle("active", b.dataset.value===oVal));
-  [[".v-chip-flash",".v-flash"],[".v-chip-jinja",".v-jinja"],[".v-chip-pinned",".v-pinned"]].forEach(([chipSel,inpSel])=>{
+  [[".v-chip-flash",".v-flash"],[".v-chip-jinja",".v-jinja"],[".v-chip-pinned",".v-pinned"],
+   [".v-chip-lb",".v-lb"],[".v-chip-lb-keep",".v-lb-keep"]].forEach(([chipSel,inpSel])=>{
     const chip = modal.querySelector(chipSel), inp = modal.querySelector(inpSel);
     if (chip && inp) { chip.classList.toggle("active", inp.checked); chip.dataset.checked = inp.checked ? "true":"false"; }
   });
@@ -4695,7 +4717,8 @@ document.querySelectorAll("#variant-modal .v-chips-order .hw-chip").forEach(b =>
     syncVariantModalChips();
   });
 });
-[[".v-chip-flash",".v-flash"],[".v-chip-jinja",".v-jinja"],[".v-chip-pinned",".v-pinned"]].forEach(([chipSel,inpSel])=>{
+[[".v-chip-flash",".v-flash"],[".v-chip-jinja",".v-jinja"],[".v-chip-pinned",".v-pinned"],
+ [".v-chip-lb",".v-lb"],[".v-chip-lb-keep",".v-lb-keep"]].forEach(([chipSel,inpSel])=>{
   document.querySelectorAll(`#variant-modal ${chipSel}`).forEach(chip => {
     chip.addEventListener("click", () => {
       const modal = $("#variant-modal");
@@ -6335,7 +6358,8 @@ on("#setup-open-chat", "click", async () => {
 });
 on("#setup-open-connect", "click", async () => {
   await completeSetup();
-  document.querySelector('nav button[data-tab="connect"]')?.click();
+  document.querySelector('nav button[data-tab="client-config"]')?.click();
+  _endpointsSubtab("connect");
 });
 on("#set-setup-guide", "click", () => showSetupWizard(2));
 async function loadRpcSecurityStatus() {
@@ -7606,6 +7630,87 @@ async function loadChatModels() {
     if (pill) { pill.className = "serving-ind status-bad"; pill.textContent = "error"; }
   }
 }
+// shared fenced-code renderer: syntax highlight via highlight.js when loaded,
+// fall back to escaped plain text. Both chat surfaces use this so a code block
+// always gets the .chat-code treatment (marked's default <pre> does not).
+// The vendored bundle registers all 192 highlight.js languages; auto-detection
+// is restricted to a common subset so an unlabeled fence stays fast.
+const CHAT_HLJS_AUTO = [
+  "xml", "javascript", "typescript", "python", "bash", "shell", "json", "yaml",
+  "css", "sql", "go", "rust", "java", "cpp", "c", "csharp", "php", "ruby",
+  "markdown", "ini", "diff", "dockerfile", "powershell", "kotlin", "swift",
+];
+function chatCodeHtml(code, lang) {
+  const hl = window.hljs;
+  const l = String(lang || "").trim().split(/\s+/)[0].toLowerCase();
+  // Mermaid fences become diagram containers; mermaid.run() turns the text
+  // into an SVG after the block is in the DOM (see renderMermaidIn).
+  if (l === "mermaid" || l === "mmd") {
+    return `<pre class="mermaid">${escHtml(String(code))}</pre>`;
+  }
+  let inner;
+  try {
+    if (hl && l && hl.getLanguage(l)) {
+      inner = hl.highlight(String(code), { language: l, ignoreIllegals: true }).value;
+    } else if (hl) {
+      inner = hl.highlightAuto(String(code), CHAT_HLJS_AUTO).value;
+    } else {
+      inner = escHtml(code);
+    }
+  } catch (_) {
+    inner = escHtml(code);
+  }
+  const langCls = l ? ` language-${escHtml(l)}` : "";
+  return `<pre class="chat-code"><code class="hljs${langCls}">${inner}</code></pre>`;
+}
+let _mermaidReady = false;
+let _mermaidLoadPromise = null;
+// Mermaid is ~2.6 MB, so it is loaded on demand the first time a chat message
+// actually contains a ```mermaid fence, never on the normal dashboard load.
+function _mermaidEnsure() {
+  if (window.mermaid) return Promise.resolve(true);
+  if (_mermaidLoadPromise) return _mermaidLoadPromise;
+  _mermaidLoadPromise = new Promise((resolve) => {
+    const s = document.createElement("script");
+    s.src = "/static/vendor/mermaid/mermaid.min.js";
+    s.async = true;
+    s.onload = () => resolve(!!window.mermaid);
+    s.onerror = () => { _mermaidLoadPromise = null; resolve(false); };
+    document.head.appendChild(s);
+  });
+  return _mermaidLoadPromise;
+}
+function _mermaidInit() {
+  const m = window.mermaid;
+  if (!m) return false;
+  if (_mermaidReady) return true;
+  try {
+    m.initialize({
+      startOnLoad: false,
+      securityLevel: "strict",
+      theme: "dark",
+      fontFamily: getComputedStyle(document.body).fontFamily || "sans-serif",
+    });
+    _mermaidReady = true;
+  } catch (_) {}
+  return _mermaidReady;
+}
+// Render any not-yet-processed mermaid fences inside an already-attached
+// message. Only called after a message is final (history load / stream end):
+// rendering a partial diagram mid-stream would fail and flicker.
+async function renderMermaidIn(root) {
+  if (!root || !root.querySelector("pre.mermaid:not([data-processed])")) return;
+  if (!(await _mermaidEnsure()) || !_mermaidInit()) return;
+  const nodes = root.querySelectorAll("pre.mermaid:not([data-processed])");
+  if (!nodes.length) return;
+  try {
+    await window.mermaid.run({ nodes: Array.from(nodes) });
+  } catch (_) {
+    nodes.forEach(n => {
+      if (!n.getAttribute("data-processed")) n.setAttribute("data-processed", "error");
+    });
+  }
+}
 // minimal markdown: code fences, inline code, bold, paragraphs (no deps)
 function chatMd(src) {
   const parts = String(src || "").split("```");
@@ -7613,8 +7718,9 @@ function chatMd(src) {
   for (let i = 0; i < parts.length; i++) {
     if (i % 2 === 1) {
       const nl = parts[i].indexOf("\n");
+      const info = (nl >= 0 ? parts[i].slice(0, nl) : "").trim();
       const code = (nl >= 0 ? parts[i].slice(nl + 1) : parts[i]).replace(/\n$/, "");
-      out += `<pre class="chat-code">${escHtml(code)}</pre>`;
+      out += chatCodeHtml(code, info);
     } else {
       out += escHtml(parts[i])
         .replace(/`([^`\n]+)`/g, "<code>$1</code>")
@@ -7633,8 +7739,9 @@ function chatAdd(role, text) {
   if (!log) return null;
   const div = document.createElement("div");
   div.className = `chat-msg chat-${role}`;
-  div.innerHTML = role === "user" ? `<div>${escHtml(text)}</div>` : chatMd(text);
+  div.innerHTML = role === "user" ? `<div>${escHtml(text)}</div>` : mdBlockHtml(text);
   log.appendChild(div);
+  if (role !== "user") renderMermaidIn(div);
   chatScroll();
   return div;
 }
@@ -7703,11 +7810,11 @@ async function sendChat() {
         if (rDelta) {
           reasoning += rDelta;
           rBox.hidden = false;
-          rBody.innerHTML = chatMd(reasoning);
+          rBody.innerHTML = assistantMd(reasoning);
         }
         if (delta) {
           full += delta;
-          aBox.innerHTML = chatMd(full);
+          aBox.innerHTML = mdBlockHtml(full);
         }
         chatScroll();
       }
@@ -7747,12 +7854,14 @@ async function sendChat() {
     meta.className = "chat-meta";
     meta.textContent = `${model} — TTFT ${ttft.toFixed(2)}s · ${label}${tps} tok/s · ${tokCount} tokens · ${decodeS.toFixed(1)}s decode`;
     holder.appendChild(meta);
+    renderMermaidIn(holder);
     chatScroll();
   } catch (e) {
     if (e.name === "AbortError") {
       if (full) {
         chatHistory.push({ role: "assistant", content: full + " …(stopped)" });
-        aBox.innerHTML = chatMd(full);
+        aBox.innerHTML = mdBlockHtml(full);
+        renderMermaidIn(holder);
       } else if (reasoning) {
         aBox.innerHTML = `<p class="status-bad">Stopped before the final answer.</p>`;
       } else {
@@ -8602,8 +8711,11 @@ function _endpointsSubtab(name) {
   });
   const single = $("#endpoints-pane-single");
   const all = $("#endpoints-pane-all");
+  const connect = $("#endpoints-pane-connect");
   if (single) single.hidden = name !== "single";
   if (all) all.hidden = name !== "all";
+  if (connect) connect.hidden = name !== "connect";
+  if (name === "connect") loadConnect();
 }
 document.querySelectorAll("#endpoints-subtabs [data-etab]").forEach(b => {
   b.addEventListener("click", () => _endpointsSubtab(b.dataset.etab));
@@ -13775,7 +13887,7 @@ async function addonsSkillView(slug) {
     }
     const name = (r.meta && r.meta.name) || slug;
     $("#addons-skill-view-title").innerHTML = `<i class="fa-solid fa-book"></i> ${escHtml(name)}`;
-    $("#addons-skill-view-out").textContent = _addonsSkillViewText;
+    renderMarkdownBlock($("#addons-skill-view-out"), _addonsSkillViewText);
     $("#addons-skill-view-modal").classList.remove("hidden");
   } catch (e) { toast(e.message, "bad"); }
 }
@@ -16636,15 +16748,50 @@ const _asst = { cfg: null, history: [], images: [], audio: null, docs: [],
   chatId: null, chatList: [], chatFilter: "", abort: null,
   stopRequested: false, requestActive: false };
 
-function assistantMd(src) {
+let _assistantMarkedRenderer = null;
+function _assistantMarkedRendererGet() {
+  if (_assistantMarkedRenderer) return _assistantMarkedRenderer;
+  if (!window.marked || !window.marked.Renderer) return null;
+  const r = new window.marked.Renderer();
+  r.code = function (code, info) { return chatCodeHtml(code, info); };
+  _assistantMarkedRenderer = r;
+  return r;
+}
+// Reusable markdown renderer (chat, standalone blocks, previews). Returns
+// sanitized HTML; falls back to the minimal chatMd parser if marked is absent.
+function renderMarkdown(src) {
   try {
     if (window.marked) {
-      const html = window.marked.parse(String(src || ""), { breaks: true, gfm: true });
+      const renderer = _assistantMarkedRendererGet();
+      const opts = { breaks: true, gfm: true };
+      if (renderer) opts.renderer = renderer;
+      const html = window.marked.parse(String(src || ""), opts);
       return window.DOMPurify ? window.DOMPurify.sanitize(html) : html;
     }
   } catch (_) {}
   return (typeof chatMd === "function") ? chatMd(src) : escHtml(src || "");
 }
+function assistantMd(src) {
+  return renderMarkdown(src);
+}
+// Markdown rendered as its own block element inside a chat bubble (parallel to
+// how mermaid/code fences get their own <pre> block).
+function mdBlockHtml(src) {
+  return `<div class="md-block">${renderMarkdown(src)}</div>`;
+}
+// Render a Markdown block in its own element: `src` may be supplied, otherwise
+// the element's current textContent is used. Adds .md-block for the shared
+// markdown/code/mermaid styles and renders any diagram fences.
+function renderMarkdownBlock(el, src) {
+  if (!el) return null;
+  const text = src == null ? String(el.textContent || "") : String(src);
+  el.classList.add("md-block");
+  el.innerHTML = renderMarkdown(text);
+  renderMermaidIn(el);
+  return el;
+}
+window.renderMarkdown = renderMarkdown;
+window.renderMarkdownBlock = renderMarkdownBlock;
 
 function _asstSetStatus(msg, cls) {
   const el = $("#asst-status");
@@ -16690,6 +16837,7 @@ function _asstRenderConfig() {
   _asstUpdateMemoryUi();
   _asstUpdateActions();
   _asstUpdateFeatureGates();
+  _asstUpdateContextBudget();
 }
 
 function _asstSelectedSkills() {
@@ -16740,6 +16888,37 @@ function _asstUpdateContextSummary() {
   const sk = _asstSelectedSkills().length;
   const mc = _asstSelectedMcp().length;
   el.innerHTML = `${sk} skill${sk === 1 ? "" : "s"} · ${mc} MCP server${mc === 1 ? "" : "s"}`;
+}
+
+async function _asstUpdateContextBudget() {
+  const el = $("#asst-context-budget");
+  if (!el) return;
+  const model = $("#asst-chat")?.value || "";
+  if (!model) {
+    el.textContent = "Pick a chat model to see its context budget.";
+    return;
+  }
+  try {
+    const r = await api("GET", "/api/assistant/agents?model=" +
+      encodeURIComponent(model));
+    const c = r.capacity || {};
+    const pct = Number($("#asst-compact-pct")?.value || 90) || 90;
+    const per = c.context_per_slot || 0;
+    const bits = [];
+    if (c.context_total) bits.push(`<b>${_asstFmtTokens(c.context_total)}</b> total / replica`);
+    if (per) bits.push(`<b>${_asstFmtTokens(per)}</b> per agent`);
+    if (c.replicas > 1) bits.push(`${c.replicas} replicas`);
+    if (c.total) bits.push(`${c.total} slots (1 main + ${c.subagents} sub)`);
+    if (c.parallel) bits.push(`parallel ${c.parallel}`);
+    let html = bits.length ? bits.join(" · ") : "Context info unavailable for this model.";
+    if (per) {
+      const compact = Math.floor(per * Math.min(100, Math.max(50, pct)) / 100);
+      html += `<br>Auto-compact at ${pct}% ≈ <b>${_asstFmtTokens(compact)}</b> tokens / agent.`;
+    }
+    el.innerHTML = html;
+  } catch (e) {
+    el.textContent = "Could not load context info: " + (e.message || e);
+  }
 }
 
 function _asstRenderTools() {
@@ -16913,6 +17092,181 @@ document.addEventListener("click", (e) => {
   _asstOpenImage(img.currentSrc || img.src);
 });
 
+let _asstAskEl = null;
+
+function _asstAskClose() {
+  if (_asstAskEl) {
+    _asstAskEl.remove();
+    _asstAskEl = null;
+  }
+}
+
+// Model-initiated question: a modal with selectable options (single or multi)
+// plus a "type your own" field. The streamed reply is paused server-side until
+// the user answers; Skip resolves it without waiting for the timeout.
+function _asstShowQuestion(q) {
+  if (!q || !q.id) return;
+  _asstAskClose();
+  const items = (Array.isArray(q.questions) && q.questions.length)
+    ? q.questions
+    : [{ header: q.header, question: q.question, options: q.options,
+         allow_custom: q.allow_custom, multi_select: q.multi_select }];
+  const n = items.length;
+  const paginated = n > 1;
+  let cur = 0;
+  const states = items.map(item => ({
+    item: item || {}, selected: new Set(), optHost: null, customEl: null,
+  }));
+  const back = document.createElement("div");
+  back.className = "ask-backdrop";
+  back.innerHTML = `
+    <div class="ask-modal" role="dialog" aria-modal="true" aria-labelledby="ask-title">
+      <div class="ask-head" id="ask-title"></div>
+      <div class="ask-progress" hidden>
+        <span class="ask-progress-label"></span>
+        <div class="ask-progress-track"><div class="ask-progress-fill"></div></div>
+      </div>
+      <div class="ask-questions"></div>
+      <div class="ask-actions">
+        <button type="button" class="small ask-skip">Skip</button>
+        <span class="ask-nav-spacer"></span>
+        <button type="button" class="small ask-back" hidden>Back</button>
+        <button type="button" class="small ask-send">Next</button>
+      </div>
+    </div>`;
+  const head = back.querySelector(".ask-head");
+  const progress = back.querySelector(".ask-progress");
+  const progressLabel = back.querySelector(".ask-progress-label");
+  const progressFill = back.querySelector(".ask-progress-fill");
+  const host = back.querySelector(".ask-questions");
+  const send = back.querySelector(".ask-send");
+  const backBtn = back.querySelector(".ask-back");
+  head.textContent = q.title || (paginated ? "A few questions" : "Question");
+  const sync = () => {
+    states.forEach(st => {
+      st.optHost?.querySelectorAll(".ask-option").forEach(b => {
+        const on = st.selected.has(b.dataset.value);
+        b.classList.toggle("active", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+    });
+  };
+  states.forEach((st, idx) => {
+    const item = st.item || {};
+    const multi = !!item.multi_select;
+    const allowCustom = item.allow_custom !== false;
+    const box = document.createElement("div");
+    box.className = "ask-item";
+    box.hidden = idx !== 0;
+    const itemHead = document.createElement("div");
+    itemHead.className = "ask-item-head";
+    itemHead.textContent = item.header || "";
+    if (itemHead.textContent.trim()) box.appendChild(itemHead);
+    const qEl = document.createElement("div");
+    qEl.className = "ask-item-q";
+    qEl.textContent = item.question || "";
+    box.appendChild(qEl);
+    const optHost = document.createElement("div");
+    optHost.className = "ask-options";
+    box.appendChild(optHost);
+    st.optHost = optHost;
+    (Array.isArray(item.options) ? item.options : []).forEach(o => {
+      const label = typeof o === "string" ? o : ((o && (o.label || o.value)) || "");
+      const desc = (o && o.description) || "";
+      if (!label) return;
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "ask-option";
+      b.dataset.value = label;
+      b.setAttribute("aria-pressed", "false");
+      b.innerHTML = `<span class="ask-option-label">${escHtml(label)}</span>` +
+        (desc ? `<span class="ask-option-desc">${escHtml(desc)}</span>` : "");
+      b.addEventListener("click", () => {
+        if (multi) {
+          if (st.selected.has(label)) st.selected.delete(label);
+          else st.selected.add(label);
+        } else {
+          st.selected.clear();
+          st.selected.add(label);
+          if (st.customEl) st.customEl.value = "";
+        }
+        sync();
+        // Single-choice = a complete answer: advance after a beat (not on the
+        // last step, where the user must confirm with Send answers).
+        if (!multi && paginated && idx < n - 1) {
+          const from = idx;
+          setTimeout(() => { if (cur === from) showStep(from + 1); }, 220);
+        }
+      });
+      optHost.appendChild(b);
+    });
+    if (allowCustom) {
+      const ta = document.createElement("textarea");
+      ta.className = "ask-custom";
+      ta.rows = 2;
+      ta.placeholder = "Type your own answer…";
+      ta.addEventListener("input", () => {
+        if (!multi && ta.value.trim()) st.selected.clear();
+        sync();
+      });
+      box.appendChild(ta);
+      st.customEl = ta;
+    }
+    host.appendChild(box);
+  });
+  function showStep(i) {
+    cur = Math.max(0, Math.min(i, n - 1));
+    states.forEach((st, idx) => {
+      const box = st.optHost?.closest(".ask-item");
+      if (box) box.hidden = idx !== cur;
+    });
+    progress.hidden = !paginated;
+    progressLabel.textContent = `Question ${cur + 1} of ${n}`;
+    progressFill.style.width = `${((cur + 1) / n) * 100}%`;
+    backBtn.hidden = cur === 0;
+    send.textContent = cur === n - 1
+      ? (paginated ? "Send answers" : "Send answer") : "Next";
+    const box = host.children[cur];
+    (box?.querySelector(".ask-option, .ask-custom") || send).focus();
+  }
+  async function submit(skip) {
+    send.disabled = true;
+    const answers = states.map(st => ({
+      selected: skip ? [] : [...st.selected],
+      custom: skip ? "" : (st.customEl ? st.customEl.value.trim() : ""),
+    }));
+    try {
+      await api("POST", "/api/assistant/answer", {
+        question_id: q.id,
+        answers,
+      });
+      _asstAskClose();
+      toast(skip ? "Questions skipped" : (paginated ? "Answers sent" : "Answer sent"), "ok");
+    } catch (e) {
+      toast("Could not send answer: " + (e.message || e), "bad");
+      send.disabled = false;
+    }
+  }
+  back.querySelector(".ask-skip").addEventListener("click", () => submit(true));
+  send.addEventListener("click", () => {
+    if (paginated && cur < n - 1) showStep(cur + 1);
+    else submit(false);
+  });
+  backBtn.addEventListener("click", () => showStep(cur - 1));
+  back.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); submit(true); }
+    else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+      e.preventDefault();
+      if (paginated && cur < n - 1) showStep(cur + 1);
+      else submit(false);
+    }
+  });
+  document.body.appendChild(back);
+  _asstAskEl = back;
+  sync();
+  showStep(0);
+}
+
 function _asstAddMessage(role, text, images, opts = {}) {
   const log = $("#asst-log");
   if (!log) return null;
@@ -16928,9 +17282,9 @@ function _asstAddMessage(role, text, images, opts = {}) {
   } else {
     const reasoning = String(opts.reasoning || "");
     const reasonHtml = reasoning
-      ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+      ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
       : "";
-    div.innerHTML = reasonHtml + assistantMd(text);
+    div.innerHTML = reasonHtml + mdBlockHtml(text);
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "asst-msg-copy";
@@ -16943,6 +17297,7 @@ function _asstAddMessage(role, text, images, opts = {}) {
     div.appendChild(copy);
   }
   log.appendChild(div);
+  if (role !== "user") renderMermaidIn(div);
   log.scrollTop = log.scrollHeight;
   return div;
 }
@@ -16993,7 +17348,16 @@ function _asstSideTab(name) {
   if (tools) tools.hidden = name !== "tools";
   const arts = $("#asst-side-artifacts");
   if (arts) arts.hidden = name !== "artifacts";
+  const agents = $("#asst-side-agents");
+  if (agents) agents.hidden = name !== "agents";
   if (name === "artifacts") _asstLoadArtifacts();
+  if (name === "agents") {
+    _asstLoadAgents();
+    _asstAgentsEnsureStream();
+    _asstAgentsPollStart();
+  } else {
+    _asstAgentsPollStop();
+  }
   try { localStorage.setItem("asst-side-tab", name); } catch (_) {}
 }
 
@@ -17017,7 +17381,7 @@ function _asstInitSide() {
     tab = localStorage.getItem("asst-side-tab") || "chats";
     collapsed = localStorage.getItem("asst-side-collapsed") === "1";
   } catch (_) {}
-  _asstSideTab(["chats", "tools", "artifacts"].includes(tab) ? tab : "chats");
+  _asstSideTab(["chats", "tools", "artifacts", "agents"].includes(tab) ? tab : "chats");
   _asstSetSideCollapsed(collapsed);
 }
 
@@ -17052,6 +17416,59 @@ function _asstFmtBytes(n) {
   return `${(n / 1073741824).toFixed(1)} GB`;
 }
 
+let _asstArtifactRows = [];
+let _asstArtifactSel = new Set();
+
+function _asstArtifactUpdateBulk() {
+  const total = _asstArtifactRows.length;
+  const n = _asstArtifactSel.size;
+  const box = $("#asst-artifacts-bulk");
+  if (box) box.hidden = !total;
+  const all = $("#asst-artifacts-all");
+  if (all) {
+    all.disabled = !total;
+    const on = total > 0 && n === total;
+    all.classList.toggle("active", on);
+    all.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+  const count = $("#asst-artifacts-selcount");
+  if (count) count.textContent = `${n} selected`;
+  const dl = $("#asst-artifacts-download");
+  const del = $("#asst-artifacts-delete");
+  if (dl) dl.disabled = !n;
+  if (del) del.disabled = !n;
+}
+
+function _asstArtifactSelectedPaths() {
+  return _asstArtifactRows.filter(a => _asstArtifactSel.has(a.path)).map(a => a.path);
+}
+
+function _asstArtifactPaintRow(row, on) {
+  if (!row) return;
+  row.classList.toggle("selected", !!on);
+  row.setAttribute("aria-checked", on ? "true" : "false");
+}
+
+function _asstArtifactToggle(path) {
+  if (_asstArtifactSel.has(path)) _asstArtifactSel.delete(path);
+  else _asstArtifactSel.add(path);
+  const on = _asstArtifactSel.has(path);
+  document.querySelectorAll("[data-artifact-row]").forEach(r => {
+    if (r.dataset.artifactRow === path) _asstArtifactPaintRow(r, on);
+  });
+  _asstArtifactUpdateBulk();
+}
+
+function _asstArtifactSaveBlob(blob, name) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = name || "artifact";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+
 async function _asstLoadArtifacts() {
   const host = $("#asst-artifacts-list");
   if (!host) return;
@@ -17059,12 +17476,18 @@ async function _asstLoadArtifacts() {
   try {
     const r = await api("GET", "/api/addons/terminal/artifacts");
     const rows = r.artifacts || [];
+    _asstArtifactRows = rows;
+    const live = new Set(rows.map(a => a.path));
+    [..._asstArtifactSel].forEach(p => { if (!live.has(p)) _asstArtifactSel.delete(p); });
     if (!rows.length) {
       host.innerHTML = '<span class="hint">No artifacts yet. Ask the assistant to save a file under <code>~/artifacts</code>.</span>';
+      _asstArtifactUpdateBulk();
       return;
     }
-    host.innerHTML = rows.map(a => `
-      <div class="asst-artifact">
+    host.innerHTML = rows.map(a => {
+      const sel = _asstArtifactSel.has(a.path);
+      return `
+      <div class="asst-artifact selectable${sel ? " selected" : ""}" data-artifact-row="${escHtml(a.path)}" role="checkbox" aria-checked="${sel ? "true" : "false"}" tabindex="0">
         <div class="asst-artifact-main">
           <div class="asst-artifact-name">${escHtml(a.path)}</div>
           <div class="asst-artifact-meta">${_asstFmtBytes(a.size)} · ${_asstChatAgo(a.modified)}</div>
@@ -17073,13 +17496,27 @@ async function _asstLoadArtifacts() {
           <button type="button" data-artifact-dl="${escHtml(a.path)}" title="Download"><i class="fa-solid fa-download"></i></button>
           <button type="button" class="del" data-artifact-del="${escHtml(a.path)}" title="Delete"><i class="fa-solid fa-trash"></i></button>
         </div>
-      </div>`).join("");
+      </div>`;
+    }).join("");
+    host.querySelectorAll("[data-artifact-row]").forEach(row => {
+      row.addEventListener("click", (ev) => {
+        if (ev.target.closest(".asst-artifact-actions")) return;
+        _asstArtifactToggle(row.dataset.artifactRow);
+      });
+      row.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          _asstArtifactToggle(row.dataset.artifactRow);
+        }
+      });
+    });
     host.querySelectorAll("[data-artifact-dl]").forEach(b => {
       b.addEventListener("click", () => _asstDownloadArtifact(b.dataset.artifactDl));
     });
     host.querySelectorAll("[data-artifact-del]").forEach(b => {
       b.addEventListener("click", () => _asstDeleteArtifact(b.dataset.artifactDel));
     });
+    _asstArtifactUpdateBulk();
   } catch (e) {
     host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
   }
@@ -17090,31 +17527,526 @@ async function _asstDownloadArtifact(path) {
     const url = "/api/addons/terminal/artifacts/download?path=" + encodeURIComponent(path);
     const r = await fetch(url, { headers: _addonsAuthHeaders(), credentials: "include", cache: "no-store" });
     if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
-    const blob = await r.blob();
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = String(path).split("/").pop() || "artifact";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    _asstArtifactSaveBlob(await r.blob(), String(path).split("/").pop() || "artifact");
   } catch (e) {
     toast("download failed: " + (e.message || e), "bad");
   }
 }
 
-async function _asstDeleteArtifact(path) {
-  if (!confirm(`Delete artifact "${path}"?`)) return;
+async function _asstDownloadSelectedArtifacts() {
+  const paths = _asstArtifactSelectedPaths();
+  if (!paths.length) return;
+  if (paths.length === 1) return _asstDownloadArtifact(paths[0]);
   try {
-    const url = "/api/addons/terminal/artifacts?path=" + encodeURIComponent(path);
-    const r = await fetch(url, { method: "DELETE", headers: _addonsAuthHeaders(), credentials: "include", cache: "no-store" });
+    const r = await fetch("/api/addons/terminal/artifacts/zip", {
+      method: "POST",
+      headers: _addonsAuthHeaders({ "Content-Type": "application/json" }),
+      credentials: "include", cache: "no-store",
+      body: JSON.stringify({ paths }),
+    });
     if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
-    toast("artifact deleted", "ok");
-    _asstLoadArtifacts();
+    _asstArtifactSaveBlob(await r.blob(), "artifacts.zip");
   } catch (e) {
-    toast("delete failed: " + (e.message || e), "bad");
+    toast("download failed: " + (e.message || e), "bad");
   }
 }
+
+async function _asstDeleteArtifacts(paths) {
+  if (!paths.length) return;
+  let ok = 0, fail = 0;
+  for (const p of paths) {
+    try {
+      const url = "/api/addons/terminal/artifacts?path=" + encodeURIComponent(p);
+      const r = await fetch(url, { method: "DELETE", headers: _addonsAuthHeaders(), credentials: "include", cache: "no-store" });
+      if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
+      ok++;
+      _asstArtifactSel.delete(p);
+    } catch (_) {
+      fail++;
+    }
+  }
+  toast(`deleted ${ok} artifact${ok === 1 ? "" : "s"}${fail ? ` (${fail} failed)` : ""}`, fail ? "bad" : "ok");
+  _asstLoadArtifacts();
+}
+
+function _asstDeleteArtifact(path) {
+  return _asstDeleteArtifacts([path]);
+}
+
+/* ---------------- Master todo list (update_todos tool) ---------------- */
+let _asstTodos = [];
+
+function _asstRenderTodos() {
+  const box = $("#asst-todos");
+  const list = $("#asst-todos-list");
+  const count = $("#asst-todos-count");
+  if (!box || !list) return;
+  const todos = _asstTodos || [];
+  if (!todos.length) {
+    box.hidden = true;
+    list.innerHTML = "";
+    if (count) count.textContent = "";
+    return;
+  }
+  box.hidden = false;
+  const done = todos.filter(t => t.status === "completed").length;
+  if (count) count.textContent = `${done}/${todos.length} done`;
+  list.innerHTML = todos.map(t => {
+    const st = t.status || "pending";
+    const icon = st === "completed" ? "fa-circle-check"
+      : st === "in_progress" ? "fa-circle-half-stroke"
+      : st === "cancelled" ? "fa-circle-xmark" : "fa-circle";
+    return `<div class="asst-todo ${escHtml(st)}"><i class="fa-solid ${icon}"></i><span>${escHtml(t.content || "")}</span></div>`;
+  }).join("");
+}
+
+async function _asstLoadTodos() {
+  const cid = _asst.chatId || "";
+  try {
+    const r = await api("GET", "/api/assistant/todos?chat_id=" +
+      encodeURIComponent(cid));
+    _asstTodos = r.todos || [];
+  } catch (_) {
+    _asstTodos = [];
+  }
+  _asstRenderTodos();
+}
+
+/* ---------------- Sub-agents panel ---------------- */
+let _asstAgentRows = [];
+let _asstAgentCap = null;
+let _asstAgentSel = null;
+let _asstAgentStream = null;
+let _asstAgentModal = null;
+let _asstAgentRefreshTimer = null;
+
+function _asstAgentTerminal(st) {
+  return st === "done" || st === "error" || st === "cancelled";
+}
+
+function _asstAgentVisible(a) {
+  if (!a) return false;
+  if (!_asst.chatId) return true;
+  // legacy agents without a chat id stay visible; new ones are chat-scoped
+  return !a.parent_chat || a.parent_chat === _asst.chatId;
+}
+
+function _asstFmtTokens(n) {
+  n = Number(n) || 0;
+  if (n >= 1e6) return (n / 1e6).toFixed(1) + "M";
+  if (n >= 1000) return (n / 1000).toFixed(n >= 10000 ? 0 : 1) + "k";
+  return String(Math.round(n));
+}
+
+function _asstRenderAgentSlots() {
+  const ctxEl = $("#asst-agents-context");
+  const slotEl = $("#asst-agents-slots");
+  const cap = _asstAgentCap;
+  if (!cap || !cap.total) {
+    if (ctxEl) ctxEl.textContent = "";
+    if (slotEl) slotEl.innerHTML = "";
+    return;
+  }
+  if (ctxEl) {
+    const bits = [];
+    if (cap.context_total) bits.push(`${_asstFmtTokens(cap.context_total)} ctx / replica`);
+    if (cap.context_per_slot) bits.push(`${_asstFmtTokens(cap.context_per_slot)} ctx / agent`);
+    if (cap.replicas > 1) bits.push(`${cap.replicas} replicas`);
+    bits.push(`${cap.total} slot${cap.total === 1 ? "" : "s"} (${cap.subagents} sub + main)`);
+    ctxEl.textContent = bits.join(" · ");
+  }
+  if (!slotEl) return;
+  const active = _asstAgentRows.filter(a => !_asstAgentTerminal(a.status));
+  const chips = ['<span class="asst-slot main" title="One inference slot is always reserved for the chat">main · reserved</span>'];
+  for (let i = 0; i < cap.subagents; i++) {
+    const a = active[i];
+    if (a) {
+      chips.push(`<span class="asst-slot active" data-agent-slot="${escHtml(a.id)}" title="${escHtml(a.name || "")} — ${escHtml(a.status || "")}">${escHtml(a.name || a.id)} · ${escHtml(a.status || "running")}</span>`);
+    } else {
+      chips.push(`<span class="asst-slot idle">slot ${i + 2} · idle</span>`);
+    }
+  }
+  slotEl.innerHTML = chips.join("");
+  slotEl.querySelectorAll("[data-agent-slot]").forEach(el => {
+    el.addEventListener("click", () => _asstOpenAgent(el.dataset.agentSlot));
+  });
+}
+
+let _asstAgentsPollTimer = null;
+let _asstAgentSlotSig = "";
+
+function _asstAgentsPollStart() {
+  if (_asstAgentsPollTimer) return;
+  _asstAgentsPollTimer = setInterval(() => {
+    if (document.visibilityState === "hidden") return;
+    const pane = $("#asst-side-agents");
+    const wrap = $("#asst-wrap");
+    if (!pane || pane.hidden) return;
+    if (wrap && wrap.classList.contains("side-collapsed")) return;
+    _asstLoadAgents(true);   // silent patch, no DOM rebuild
+  }, 4000);
+}
+
+function _asstAgentsPollStop() {
+  if (_asstAgentsPollTimer) clearInterval(_asstAgentsPollTimer);
+  _asstAgentsPollTimer = null;
+}
+
+function _asstAgentCardFields(a) {
+  const used = Number(a.context_used) || 0;
+  const budget = Number(a.context_budget) || 0;
+  const pct = budget ? Math.min(100, Math.max(0, Math.round(used / budget * 100))) : 0;
+  const ctx = (budget || used)
+    ? `${_asstFmtTokens(used)} / ${_asstFmtTokens(budget)} ctx` : "ctx —";
+  const td = Number(a.todo_done) || 0;
+  const tt = Number(a.todo_total) || 0;
+  const tpct = tt ? Math.round(td / tt * 100) : 0;
+  return { pct, ctx, td, tt, tpct };
+}
+
+function _asstAgentCardInner(a) {
+  const f = _asstAgentCardFields(a);
+  return `<div class="asst-agent-top">
+      <div class="asst-agent-name">${escHtml(a.name || "agent")}</div>
+      <span class="asst-agent-status ${escHtml(a.status || "queued")}">${escHtml(a.status || "queued")}</span>
+    </div>
+    <div class="asst-agent-meta">${escHtml(a.model || "")}</div>
+    <div class="asst-agent-task">${escHtml(String(a.task || "").slice(0, 160))}</div>
+    <div class="asst-agent-ctxbar"><span style="width:${f.pct}%"></span></div>
+    <div class="asst-agent-ctxmeta">${escHtml(f.ctx)}</div>
+    ${f.tt ? `<div class="asst-agent-todos"><span class="asst-agent-todotext">${f.td}/${f.tt} todos</span><span class="asst-agent-todobar"><span style="width:${f.tpct}%"></span></span></div>` : ""}
+    ${a.result && _asstAgentTerminal(a.status) ? `<div class="asst-agent-result">${escHtml(String(a.result).slice(0, 220))}</div>` : ""}`;
+}
+
+function _asstRenderAgentSlotsIfChanged() {
+  const cap = _asstAgentCap;
+  const active = _asstAgentRows.filter(a => !_asstAgentTerminal(a.status));
+  const sig = JSON.stringify([
+    cap && cap.total, cap && cap.subagents, cap && cap.context_total,
+    cap && cap.context_per_slot, cap && cap.replicas,
+    active.map(a => [a.id, a.status, a.name]),
+  ]);
+  if (sig === _asstAgentSlotSig) return;
+  _asstAgentSlotSig = sig;
+  _asstRenderAgentSlots();
+}
+
+async function _asstLoadAgents(silent) {
+  const host = $("#asst-agents-list");
+  if (!host) return;
+  const model = $("#asst-chat")?.value || "";
+  try {
+    const qs = [];
+    if (model) qs.push("model=" + encodeURIComponent(model));
+    if (_asst.chatId) qs.push("chat_id=" + encodeURIComponent(_asst.chatId));
+    const r = await api("GET", "/api/assistant/agents" +
+      (qs.length ? "?" + qs.join("&") : ""));
+    _asstAgentRows = r.agents || [];
+    _asstAgentCap = r.capacity || null;
+    const capEl = $("#asst-agents-cap");
+    if (capEl) {
+      const cap = _asstAgentCap;
+      const active = _asstAgentRows.filter(a => !_asstAgentTerminal(a.status)).length;
+      capEl.textContent = cap
+        ? `${active}/${cap.subagents} active · ${Math.max(0, cap.subagents - active)} idle`
+        : "Sub-agents";
+    }
+    if (silent) _asstPatchAgents();
+    else _asstRenderAgents();
+  } catch (e) {
+    if (!silent) host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
+  }
+}
+
+// Silent live refresh: update text/widths/status in place; only rebuild the
+// card list when the id set/order actually changes (new/removed agents).
+function _asstPatchAgents() {
+  _asstRenderAgentSlotsIfChanged();
+  const host = $("#asst-agents-list");
+  if (!host) return;
+  const rows = _asstAgentRows;
+  const els = [...host.querySelectorAll(".asst-agent[data-agent-id]")];
+  const sameSet = els.length === rows.length &&
+    els.every((el, i) => el.dataset.agentId === rows[i].id);
+  if (!sameSet) { _asstRenderAgents(); return; }
+  rows.forEach((a, i) => {
+    const el = els[i];
+    const f = _asstAgentCardFields(a);
+    const name = el.querySelector(".asst-agent-name");
+    if (name) name.textContent = a.name || "agent";
+    const st = el.querySelector(".asst-agent-status");
+    if (st) {
+      st.textContent = a.status || "queued";
+      st.className = "asst-agent-status " + (a.status || "queued");
+    }
+    const meta = el.querySelector(".asst-agent-meta");
+    if (meta) meta.textContent = a.model || "";
+    const task = el.querySelector(".asst-agent-task");
+    if (task) task.textContent = String(a.task || "").slice(0, 160);
+    const bar = el.querySelector(".asst-agent-ctxbar span");
+    if (bar) bar.style.width = f.pct + "%";
+    const ctx = el.querySelector(".asst-agent-ctxmeta");
+    if (ctx) ctx.textContent = f.ctx;
+    const todoText = el.querySelector(".asst-agent-todotext");
+    if (f.tt && !todoText) {
+      el.innerHTML = _asstAgentCardInner(a);
+      return;
+    }
+    if (todoText) todoText.textContent = `${f.td}/${f.tt} todos`;
+    const todoBar = el.querySelector(".asst-agent-todobar span");
+    if (todoBar) todoBar.style.width = f.tpct + "%";
+    const resEl = el.querySelector(".asst-agent-result");
+    const wantRes = a.result && _asstAgentTerminal(a.status);
+    if (wantRes && !resEl) { el.innerHTML = _asstAgentCardInner(a); return; }
+    if (resEl) resEl.textContent = String(a.result || "").slice(0, 220);
+  });
+}
+
+function _asstRenderAgents() {
+  _asstAgentSlotSig = "";
+  _asstRenderAgentSlots();
+  const host = $("#asst-agents-list");
+  if (!host) return;
+  if (!_asstAgentRows.length) {
+    host.innerHTML = '<span class="hint">No sub-agents yet. Ask for parallel work and the model can spawn them.</span>';
+    return;
+  }
+  host.innerHTML = _asstAgentRows.map(a =>
+    `<div class="asst-agent" data-agent-id="${escHtml(a.id)}">${_asstAgentCardInner(a)}</div>`
+  ).join("");
+  host.querySelectorAll("[data-agent-id]").forEach(el => {
+    el.addEventListener("click", () => _asstOpenAgent(el.dataset.agentId));
+  });
+}
+
+// Patch one card in place (SSE-live). Returns false when the card is new and
+// the list must be rendered once.
+function _asstPatchAgentCard(a) {
+  const host = $("#asst-agents-list");
+  if (!host) return false;
+  let el = null;
+  host.querySelectorAll(".asst-agent[data-agent-id]").forEach(x => {
+    if (x.dataset.agentId === a.id) el = x;
+  });
+  if (!el) return false;
+  const f = _asstAgentCardFields(a);
+  const name = el.querySelector(".asst-agent-name");
+  if (name) name.textContent = a.name || "agent";
+  const st = el.querySelector(".asst-agent-status");
+  if (st) {
+    st.textContent = a.status || "queued";
+    st.className = "asst-agent-status " + (a.status || "queued");
+  }
+  const meta = el.querySelector(".asst-agent-meta");
+  if (meta) meta.textContent = a.model || "";
+  const task = el.querySelector(".asst-agent-task");
+  if (task) task.textContent = String(a.task || "").slice(0, 160);
+  const bar = el.querySelector(".asst-agent-ctxbar span");
+  if (bar) bar.style.width = f.pct + "%";
+  const ctx = el.querySelector(".asst-agent-ctxmeta");
+  if (ctx) ctx.textContent = f.ctx;
+  const todoText = el.querySelector(".asst-agent-todotext");
+  if (f.tt && !todoText) {
+    el.innerHTML = _asstAgentCardInner(a);
+    return true;
+  }
+  if (todoText) todoText.textContent = `${f.td}/${f.tt} todos`;
+  const todoBar = el.querySelector(".asst-agent-todobar span");
+  if (todoBar) todoBar.style.width = f.tpct + "%";
+  const resEl = el.querySelector(".asst-agent-result");
+  const wantRes = a.result && _asstAgentTerminal(a.status);
+  if (wantRes && !resEl) { el.innerHTML = _asstAgentCardInner(a); return true; }
+  if (resEl) resEl.textContent = String(a.result || "").slice(0, 220);
+  return true;
+}
+
+function _asstAgentsUpsert(a) {
+  if (!a || !a.id) return;
+  const i = _asstAgentRows.findIndex(x => x.id === a.id);
+  if (i >= 0) _asstAgentRows[i] = Object.assign({}, _asstAgentRows[i], a);
+  else _asstAgentRows.unshift(a);
+  const cap = _asstAgentCap;
+  const capEl = $("#asst-agents-cap");
+  if (capEl && cap) {
+    const active = _asstAgentRows.filter(x => !_asstAgentTerminal(x.status)).length;
+    capEl.textContent =
+      `${active}/${cap.subagents} active · ${Math.max(0, cap.subagents - active)} idle`;
+  }
+  _asstRenderAgentSlotsIfChanged();
+  if (!_asstPatchAgentCard(a)) _asstRenderAgents();
+}
+
+function _asstAgentsEvent(ev) {
+  if (!ev || !ev.type) return;
+  if (ev.type === "agents") {
+    _asstAgentRows = (ev.agents || []).filter(_asstAgentVisible);
+    _asstRenderAgents();
+    return;
+  }
+  if (ev.type === "agent") {
+    if (!_asstAgentVisible(ev.agent)) return;
+    _asstAgentsUpsert(ev.agent);
+    if (_asstAgentSel === ev.agent.id) _asstAgentRefreshSoon();
+    return;
+  }
+  if ((ev.type === "agent_delta" || ev.type === "agent_step") &&
+      _asstAgentSel === ev.id) {
+    _asstAgentRefreshSoon();
+  }
+}
+
+async function _asstAgentsEnsureStream() {
+  if (_asstAgentStream) return;
+  const ctrl = new AbortController();
+  _asstAgentStream = ctrl;
+  try {
+    const res = await fetch("/api/assistant/agents/stream", {
+      headers: _addonsAuthHeaders(), credentials: "include",
+      cache: "no-store", signal: ctrl.signal,
+    });
+    if (!res.ok) { _asstAgentStream = null; return; }
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const lines = buf.split("\n");
+      buf = lines.pop();
+      for (const ln of lines) {
+        const t = ln.trim();
+        if (!t.startsWith("data:")) continue;
+        try { _asstAgentsEvent(JSON.parse(t.slice(5).trim())); } catch (_) {}
+      }
+    }
+  } catch (_) {
+  } finally {
+    if (_asstAgentStream === ctrl) _asstAgentStream = null;
+    // SSE dropped (server restart / network): reconnect while the tab is open.
+    const pane = $("#asst-side-agents");
+    if (pane && !pane.hidden && document.visibilityState !== "hidden") {
+      setTimeout(() => { if (!_asstAgentStream) _asstAgentsEnsureStream(); }, 2000);
+    }
+  }
+}
+
+function _asstAgentRefreshSoon() {
+  if (_asstAgentRefreshTimer) return;
+  _asstAgentRefreshTimer = setTimeout(() => {
+    _asstAgentRefreshTimer = null;
+    _asstAgentRefreshDetail();
+  }, 400);
+}
+
+function _asstAgentRenderLog(a) {
+  const parts = [];
+  if (Array.isArray(a.todos) && a.todos.length) {
+    const done = a.todos.filter(t => t.status === "completed").length;
+    parts.push(`<div class="agent-todos"><div class="agent-todos-head">Todos ${done}/${a.todos.length}</div>` +
+      a.todos.map(t => {
+        const st = t.status || "pending";
+        const icon = st === "completed" ? "fa-circle-check"
+          : st === "in_progress" ? "fa-circle-half-stroke"
+          : st === "cancelled" ? "fa-circle-xmark" : "fa-circle";
+        return `<div class="agent-todo ${escHtml(st)}"><i class="fa-solid ${icon}"></i><span>${escHtml(t.content || "")}</span></div>`;
+      }).join("") + `</div>`);
+  }
+  if (a.result) {
+    parts.push(`<div class="agent-result"><div class="agent-result-head">Result</div><div class="md-block">${renderMarkdown(a.result)}</div></div>`);
+  }
+  for (const m of (a.messages || [])) {
+    if (m.role === "assistant" && m.content) {
+      parts.push(`<div class="agent-msg assistant"><div class="md-block">${renderMarkdown(m.content)}</div></div>`);
+    } else if (m.role === "user") {
+      parts.push(`<div class="agent-msg user"><div>${escHtml(m.content)}</div></div>`);
+    }
+  }
+  for (const s of (a.steps || [])) {
+    parts.push(`<div class="agent-step ${escHtml(s.kind || "")}"><b>${escHtml(s.name || s.kind || "")}</b>` +
+      (s.text ? `<pre>${escHtml(String(s.text).slice(0, 4000))}</pre>` : "") + `</div>`);
+  }
+  if (a.live) {
+    parts.push(`<div class="agent-live"><div class="md-block">${renderMarkdown(a.live)}</div></div>`);
+  }
+  if (a.error) parts.push(`<div class="status-bad">${escHtml(a.error)}</div>`);
+  if (!parts.length) parts.push('<div class="hint">Waiting for the agent…</div>');
+  return parts.join("");
+}
+
+function _asstAgentClose() {
+  if (_asstAgentModal) { _asstAgentModal.remove(); _asstAgentModal = null; }
+  _asstAgentSel = null;
+}
+
+async function _asstOpenAgent(id) {
+  let a;
+  try {
+    a = (await api("GET", "/api/assistant/agents/" + encodeURIComponent(id))).agent;
+  } catch (e) {
+    toast("Could not open agent: " + (e.message || e), "bad");
+    return;
+  }
+  _asstAgentClose();
+  _asstAgentSel = id;
+  const back = document.createElement("div");
+  back.className = "agent-backdrop";
+  back.innerHTML = `
+    <div class="agent-modal" role="dialog" aria-modal="true" aria-labelledby="agent-title">
+      <div class="agent-head"><span class="agent-title" id="agent-title"></span><span class="agent-chip"></span></div>
+      <div class="agent-sub"></div>
+      <div class="agent-log"></div>
+      <div class="agent-actions">
+        <button type="button" class="small agent-close">Close</button>
+        <button type="button" class="small danger agent-cancel">Cancel agent</button>
+      </div>
+    </div>`;
+  back.querySelector(".agent-title").textContent = a.name || "agent";
+  const ctxA = (a.context_budget || a.context_used)
+    ? ` · ${_asstFmtTokens(a.context_used || 0)} / ${_asstFmtTokens(a.context_budget || 0)} ctx`
+    : "";
+  back.querySelector(".agent-sub").textContent = `${a.model || ""}${ctxA}${a.task ? " · " + a.task : ""}`;
+  const log = back.querySelector(".agent-log");
+  log.innerHTML = _asstAgentRenderLog(a);
+  const chip = back.querySelector(".agent-chip");
+  chip.textContent = a.status || "";
+  chip.className = "agent-chip " + (a.status || "");
+  const cancelBtn = back.querySelector(".agent-cancel");
+  cancelBtn.disabled = _asstAgentTerminal(a.status);
+  cancelBtn.onclick = async () => {
+    try {
+      await api("POST", "/api/assistant/agents/" + encodeURIComponent(id) + "/cancel", {});
+    } catch (e) { toast(e.message || e, "bad"); }
+  };
+  back.querySelector(".agent-close").onclick = _asstAgentClose;
+  back.addEventListener("keydown", (e) => { if (e.key === "Escape") _asstAgentClose(); });
+  document.body.appendChild(back);
+  _asstAgentModal = back;
+  log.scrollTop = log.scrollHeight;
+}
+
+async function _asstAgentRefreshDetail() {
+  if (!_asstAgentSel || !_asstAgentModal) return;
+  try {
+    const a = (await api("GET", "/api/assistant/agents/" +
+      encodeURIComponent(_asstAgentSel))).agent;
+    const log = _asstAgentModal.querySelector(".agent-log");
+    const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    log.innerHTML = _asstAgentRenderLog(a);
+    const chip = _asstAgentModal.querySelector(".agent-chip");
+    chip.textContent = a.status || "";
+    chip.className = "agent-chip " + (a.status || "");
+    _asstAgentModal.querySelector(".agent-cancel").disabled = _asstAgentTerminal(a.status);
+    const ctxA = (a.context_budget || a.context_used)
+      ? ` · ${_asstFmtTokens(a.context_used || 0)} / ${_asstFmtTokens(a.context_budget || 0)} ctx`
+      : "";
+    _asstAgentModal.querySelector(".agent-sub").textContent =
+      `${a.model || ""}${ctxA}${a.task ? " · " + a.task : ""}`;
+    if (near) log.scrollTop = log.scrollHeight;
+  } catch (_) {}
+}
+
+on("#asst-agents-refresh", "click", _asstLoadAgents);
 
 function _asstChatAgo(ts) {
   const s = Math.max(0, Date.now() / 1000 - (Number(ts) || 0));
@@ -17122,6 +18054,26 @@ function _asstChatAgo(ts) {
   if (s < 3600) return `${Math.floor(s / 60)}m`;
   if (s < 86400) return `${Math.floor(s / 3600)}h`;
   return `${Math.floor(s / 86400)}d`;
+}
+
+let _asstKnownChatIds = null;
+
+function _asstAnimateChatOut(id) {
+  return new Promise((resolve) => {
+    let target = null;
+    document.querySelectorAll("#asst-chat-list [data-chat-id]").forEach(el => {
+      if (el.dataset.chatId === id) target = el;
+    });
+    if (!target) return resolve();
+    let done = false;
+    const finish = () => { if (done) return; done = true; resolve(); };
+    target.style.height = target.offsetHeight + "px";
+    void target.offsetHeight;
+    target.classList.add("asst-chat-item-leave");
+    target.style.height = "0px";
+    target.addEventListener("transitionend", finish, { once: true });
+    setTimeout(finish, 260);
+  });
 }
 
 function _asstRenderChatList() {
@@ -17132,16 +18084,24 @@ function _asstRenderChatList() {
     !q || String(c.title || "").toLowerCase().includes(q));
   if (!rows.length) {
     host.innerHTML = `<span class="hint">${q ? "No matching chats." : "No chats yet."}</span>`;
+    _asstKnownChatIds = new Set();
     return;
   }
-  host.innerHTML = rows.map(c => `
-    <div class="asst-chat-item ${c.id === _asst.chatId ? "active" : ""}" data-chat-id="${escHtml(c.id)}">
+  const prev = _asstKnownChatIds;
+  const next = new Set(rows.map(c => c.id));
+  host.innerHTML = rows.map(c => {
+    const enter = (prev && !prev.has(c.id)) ? " asst-chat-item-enter" : "";
+    const active = c.id === _asst.chatId ? " active" : "";
+    return `
+    <div class="asst-chat-item${active}${enter}" data-chat-id="${escHtml(c.id)}">
       <div class="asst-chat-item-main">
         <div class="asst-chat-item-title">${escHtml(c.title || "New chat")}</div>
         <div class="asst-chat-item-meta">${c.message_count || 0} msg · ${_asstChatAgo(c.updated)}</div>
       </div>
       <button type="button" class="asst-chat-item-del" data-chat-del="${escHtml(c.id)}" title="Delete chat"><i class="fa-solid fa-xmark"></i></button>
-    </div>`).join("");
+    </div>`;
+  }).join("");
+  _asstKnownChatIds = next;
   host.querySelectorAll("[data-chat-id]").forEach(el => {
     el.addEventListener("click", (e) => {
       if (e.target.closest("[data-chat-del]")) return;
@@ -17176,6 +18136,11 @@ async function _asstSelectChat(id) {
     _asstRenderHistory();
     _asstRenderAttachments();
     _asstRenderChatList();
+    _asstLoadTodos();
+    _asstAgentClose();
+    _asstAgentRows = [];
+    _asstRenderAgents();
+    _asstLoadAgents();
   } catch (e) {
     toast("Could not open chat: " + (e.message || e), "bad");
   }
@@ -17206,6 +18171,11 @@ async function _asstNewChat() {
     _asst.chatId = c.id;
     _asst.history = [];
     _asst.pinnedDocs = [];
+    _asstTodos = [];
+    _asstRenderTodos();
+    _asstAgentClose();
+    _asstAgentRows = [];
+    _asstRenderAgents();
     _asstRenderHistory();
     _asstRenderAttachments();
     await _asstRefreshChatList();
@@ -17217,11 +18187,15 @@ async function _asstNewChat() {
 
 async function _asstClearChat() {
   if (!_asst.chatId) return;
-  if (!confirm("Clear this chat's messages? The chat stays in the list.")) return;
   try {
     const c = await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}/clear`, {});
     _asst.history = [];
     _asst.pinnedDocs = [];
+    _asstTodos = [];
+    _asstRenderTodos();
+    _asstAgentClose();
+    _asstAgentRows = [];
+    _asstRenderAgents();
     _asstRenderHistory();
     _asstRenderAttachments();
     await _asstRefreshChatList();
@@ -17234,7 +18208,10 @@ async function _asstClearChat() {
 async function _asstDeleteChat(id = "") {
   const cid = id || _asst.chatId;
   if (!cid) return;
-  if (!confirm("Delete this chat permanently?")) return;
+  _asstAgentClose();
+  _asstAgentRows = [];
+  _asstRenderAgents();
+  await _asstAnimateChatOut(cid);
   try {
     const r = await api("DELETE", `/api/assistant/chats/${encodeURIComponent(cid)}`);
     _asst.chatList = (r.chats && r.chats.chats) || [];
@@ -17253,6 +18230,7 @@ async function _asstDeleteChat(id = "") {
     toast("Chat deleted", "ok");
   } catch (e) {
     toast("Could not delete chat: " + (e.message || e), "bad");
+    _asstRefreshChatList();
   }
 }
 
@@ -17579,10 +18557,12 @@ async function asstSend() {
     embedding_model: memEmbed,
     memory_k: 4,
     pinned_docs: (_asst.pinnedDocs || []).map(d => d.doc_id),
+    chat_id: _asst.chatId || "",
   };
 
   _asstSetStatus("generating…", "status-warn");
   let full = "", reasoning = "";
+  let streamSkel = null, renderRaf = 0;
   const t0 = performance.now();
   try {
     if (_asst.stopRequested) {
@@ -17607,7 +18587,7 @@ async function asstSend() {
     let recalled = [];
     let toolTrace = [];
     const toolHtml = () => !toolTrace.length ? "" :
-      `<details class="asst-tool-trace"><summary><i class="fa-solid fa-terminal"></i> ${toolTrace.length} tool call${toolTrace.length === 1 ? "" : "s"}</summary>` +
+      `<details class="asst-tool-trace" open><summary><i class="fa-solid fa-terminal"></i> ${toolTrace.length} tool call${toolTrace.length === 1 ? "" : "s"}</summary>` +
       toolTrace.map(t => `<div class="asst-tool-trace-row"><div><b>${escHtml(t.name)}</b>` +
         (t.args && Object.keys(t.args).length ? ` <code>${escHtml(JSON.stringify(t.args))}</code>` : "") +
         `</div>${t.output != null ? `<pre>${escHtml(String(t.output).slice(0, 4000))}</pre>` : '<div class="hint">running…</div>'}</div>`).join("") +
@@ -17622,15 +18602,63 @@ async function asstSend() {
           return `<div style="margin:2px 0"><b>${escHtml(where)}</b> — ${escHtml(body)}${doc}</div>`;
         }).join("")}</details>`
       : "";
-    const render = () => {
+    // One persistent skeleton per reply: rebuilding innerHTML on every token
+    // reset CSS animations and flickered. The markdown block stays mounted and
+    // only its inner HTML changes; updates are coalesced to one per frame.
+    const ensureSkel = () => {
+      if (streamSkel) return streamSkel;
+      holder.innerHTML = "";
+      const trace = document.createElement("div");
+      const mem = document.createElement("div");
+      const reason = document.createElement("details");
+      reason.className = "chat-reasoning";
+      reason.open = true;
+      reason.hidden = true;
+      reason.innerHTML = '<summary>Thinking…</summary><div class="chat-reasoning-body"></div>';
+      const answerWrap = document.createElement("div");
+      answerWrap.className = "chat-answer";
+      const md = document.createElement("div");
+      md.className = "md-block asst-stream-md";
+      answerWrap.appendChild(md);
+      holder.append(trace, mem, reason, answerWrap);
+      streamSkel = { trace, mem, reason,
+                     reasonBody: reason.querySelector(".chat-reasoning-body"), md };
+      return streamSkel;
+    };
+    const doRender = () => {
+      renderRaf = 0;
       const logEl = $("#asst-log");
       const stick = _asstNearBottom(logEl);
-      const thinking = _asstThinkingHtml();
-      const answer = full ? assistantMd(full) : thinking;
-      holder.innerHTML = toolHtml() + memHtml() + (reasoning
-        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details><div class="chat-answer">${answer}</div>`
-        : answer);
+      const s = ensureSkel();
+      s.trace.innerHTML = toolHtml();
+      s.mem.innerHTML = memHtml();
+      if (reasoning) {
+        if (s.reason.hidden) {
+          s.reason.hidden = false;
+          s.reason.classList.add("asst-fade-in");
+        }
+        s.reasonBody.innerHTML = assistantMd(reasoning);
+      }
+      if (full) {
+        s.md.classList.remove("asst-thinking-host");
+        if (!s.md.dataset.answerStarted) {
+          s.md.dataset.answerStarted = "1";
+          s.md.classList.add("asst-answer-in");
+        }
+        s.md.classList.add("asst-streaming");
+        s.md.innerHTML = renderMarkdown(full);
+        holder.classList.remove("thinking");
+        holder.classList.add("answering");
+      } else {
+        s.md.classList.add("asst-thinking-host");
+        s.md.innerHTML = _asstThinkingHtml();
+        holder.classList.add("thinking");
+      }
       if (stick) logEl.scrollTop = logEl.scrollHeight;
+    };
+    const render = () => {
+      if (renderRaf) return;
+      renderRaf = requestAnimationFrame(doRender);
     };
     const consumeLine = (ln) => {
       const t = String(ln || "").trim();
@@ -17639,6 +18667,15 @@ async function asstSend() {
       if (!payload || payload === "[DONE]") return;
       let ev; try { ev = JSON.parse(payload); } catch (_) { return; }
       if (ev.error) throw new Error(ev.error);
+      if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
+      if (ev.todos) {
+        const cid = ev.todos.chat_id || "";
+        if (!cid || cid === (_asst.chatId || "")) {
+          _asstTodos = ev.todos.todos || [];
+          _asstRenderTodos();
+        }
+        return;
+      }
       if (Array.isArray(ev.memory)) { recalled = ev.memory; render(); return; }
       if (ev.tool_call) {
         toolTrace.push({ name: ev.tool_call.name || "tool",
@@ -17650,6 +18687,9 @@ async function asstSend() {
         const row = [...toolTrace].reverse().find(t => t.name === ev.tool_result.name && t.output == null);
         if (row) row.output = ev.tool_result.output || "";
         else toolTrace.push({ name: ev.tool_result.name || "tool", args: {}, output: ev.tool_result.output || "" });
+        if (["spawn_agents", "wait_agents", "cancel_agent"].includes(ev.tool_result.name)) {
+          _asstLoadAgents();
+        }
         render(); return;
       }
       // OpenAI/llama.cpp SSE contract: text arrives in delta.content;
@@ -17675,12 +18715,30 @@ async function asstSend() {
     buf += dec.decode();
     if (buf.trim()) consumeLine(buf);
     if (!full && !reasoning) full = "[no output]";
-    const finalAnswer = full
-      ? assistantMd(full)
-      : (reasoning ? '<p class="hint">No final text was returned.</p>' : assistantMd(full));
-    holder.innerHTML = toolHtml() + memHtml() + (reasoning
-      ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details><div class="chat-answer">${finalAnswer}</div>`
-      : finalAnswer);
+    if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
+    if (streamSkel) {
+      streamSkel.trace.innerHTML = toolHtml();
+      streamSkel.mem.innerHTML = memHtml();
+      if (reasoning) {
+        streamSkel.reason.hidden = false;
+        streamSkel.reasonBody.innerHTML = renderMarkdown(reasoning);
+      }
+      streamSkel.md.classList.remove("asst-streaming", "asst-thinking-host");
+      holder.classList.remove("thinking");
+      holder.classList.add("answering");
+      streamSkel.md.innerHTML = full
+        ? renderMarkdown(full)
+        : (reasoning ? '<p class="hint">No final text was returned.</p>'
+                     : renderMarkdown(full));
+    } else {
+      const finalAnswer = full
+        ? mdBlockHtml(full)
+        : (reasoning ? '<p class="hint">No final text was returned.</p>' : mdBlockHtml(full));
+      holder.innerHTML = toolHtml() + memHtml() + (reasoning
+        ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details><div class="chat-answer">${finalAnswer}</div>`
+        : finalAnswer);
+    }
+    renderMermaidIn(holder);
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     const meta = document.createElement("div");
     meta.className = "chat-meta";
@@ -17691,12 +18749,14 @@ async function asstSend() {
     _asstSaveHistory();
     _asstSetStatus("ready", "status-ok");
   } catch (e) {
+    if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     const stopped = _asst.stopRequested || e?.name === "AbortError" ||
       /abort/i.test(String(e?.message || e));
     if (stopped) {
       holder.innerHTML = (reasoning
-        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
-        : "") + assistantMd(full || "_(stopped)_");
+        ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+        : "") + mdBlockHtml(full || "_(stopped)_");
+      renderMermaidIn(holder);
       if (full || reasoning) {
         _asst.history.push({ role: "assistant", content: full,
                              ...(reasoning ? { reasoning } : {}) });
@@ -17709,6 +18769,8 @@ async function asstSend() {
       toast(e.message, "bad");
     }
   } finally {
+    if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
+    _asstAskClose();
     _asstStopThinking();
     _asst.abort = null;
     _asst.stopRequested = false;
@@ -17792,6 +18854,7 @@ on("#asst-input", "keydown", (e) => {
 on("#asst-stop-btn", "click", () => {
   if (!_asst.busy || !_asst.requestActive) return;
   _asst.stopRequested = true;
+  _asstAskClose();
   try { _asst.abort?.abort(); } catch (_) {}
   toast("Stopping…", "ok");
 });
@@ -17810,6 +18873,18 @@ _asstInitSide();
 on("#asst-chat-new", "click", _asstNewChat);
 on("#asst-chat-refresh", "click", _asstRefreshChatList);
 on("#asst-artifacts-refresh", "click", _asstLoadArtifacts);
+on("#asst-artifacts-all", "click", () => {
+  const total = _asstArtifactRows.length;
+  const allOn = total > 0 && _asstArtifactSel.size === total;
+  if (allOn) _asstArtifactSel.clear();
+  else _asstArtifactRows.forEach(a => _asstArtifactSel.add(a.path));
+  document.querySelectorAll("[data-artifact-row]").forEach(r => {
+    _asstArtifactPaintRow(r, _asstArtifactSel.has(r.dataset.artifactRow));
+  });
+  _asstArtifactUpdateBulk();
+});
+on("#asst-artifacts-download", "click", _asstDownloadSelectedArtifacts);
+on("#asst-artifacts-delete", "click", () => _asstDeleteArtifacts(_asstArtifactSelectedPaths()));
 on("#asst-chat-clear", "click", _asstClearChat);
 on("#asst-chat-delete", "click", () => _asstDeleteChat());
 on("#asst-plus-btn", "click", () => $("#asst-plus-file")?.click());
@@ -17928,8 +19003,27 @@ on("#asst-delete-memory", "click", async () => {
 });
 
 /* Assistant settings modal */
-function _asstOpenSettings() { $("#asst-settings-modal")?.classList.remove("hidden"); }
-function _asstCloseSettings() { $("#asst-settings-modal")?.classList.add("hidden"); }
+let _asstSettingsTrigger = null;
+function _asstOpenSettings() {
+  _asstSettingsTrigger = document.activeElement;
+  const m = $("#asst-settings-modal");
+  if (!m) return;
+  m.classList.remove("hidden");
+  m.setAttribute("aria-hidden", "false");
+  setTimeout(() => $("#asst-settings-close")?.focus(), 0);
+}
+function _asstCloseSettings() {
+  const m = $("#asst-settings-modal");
+  if (!m) return;
+  m.classList.add("hidden");
+  m.setAttribute("aria-hidden", "true");
+  try { _asstSettingsTrigger?.focus?.(); } catch (_) {}
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("#asst-settings-modal")?.classList.contains("hidden")) {
+    _asstCloseSettings();
+  }
+});
 function _asstSelectSection(sec) {
   document.querySelectorAll("[data-asst-sec]").forEach(b =>
     b.classList.toggle("active", b.dataset.asstSec === sec));
@@ -17960,6 +19054,7 @@ function _asstCollectSettings() {
     skills: _asstSelectedSkills(),
     mcp_servers: _asstSelectedMcp(),
     terminal: !!$("#asst-terminal-toggle")?.checked,
+    context_compact_percent: Number($("#asst-compact-pct")?.value || 90) || 90,
   };
 }
 
@@ -17979,9 +19074,71 @@ function _asstApplySettings(s) {
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
   if (Array.isArray(s.mcp_servers)) _asst.mcpSel = new Set(s.mcp_servers);
   if (s.terminal != null && $("#asst-terminal-toggle")) $("#asst-terminal-toggle").checked = !!s.terminal;
+  if (s.context_compact_percent != null && $("#asst-compact-pct")) {
+    $("#asst-compact-pct").value = String(s.context_compact_percent);
+  }
   _asstRenderTools();
   _asstUpdateFeatureGates();
   _asstUpdateMemoryUi();
+}
+
+let _asstSpEl = null;
+function _asstSpClose() {
+  if (_asstSpEl) { _asstSpEl.remove(); _asstSpEl = null; }
+}
+async function _asstFetchSystemPrompt(extra) {
+  const r = await api("POST", "/api/assistant/system-prompt", {
+    skills: _asstSelectedSkills(),
+    mcp_servers: _asstSelectedMcp(),
+    terminal_enabled: !!$("#asst-terminal-toggle")?.checked,
+    collection: $("#asst-collection")?.value || "",
+    embedding_model: $("#asst-embed")?.value || "",
+    pinned_docs: _asst.pinnedDocs || [],
+    system_prompt: extra != null ? extra : ($("#asst-system")?.value || ""),
+  });
+  return r.prompt || "";
+}
+// Expandable system-prompt inspector: shows the exact assembled prompt and
+// lets the user append their own instructions in a roomier editor.
+async function _asstOpenSystemPrompt() {
+  _asstSpClose();
+  const back = document.createElement("div");
+  back.className = "sp-backdrop";
+  back.innerHTML = `
+    <div class="sp-modal" role="dialog" aria-modal="true" aria-labelledby="sp-title">
+      <div class="sp-head" id="sp-title"><i class="fa-solid fa-scroll"></i> Full system prompt</div>
+      <p class="hint" style="margin:0 0 8px">Exactly what the model receives. Your extra instructions are appended at the end.</p>
+      <pre class="sp-preview" tabindex="0">Loading…</pre>
+      <label class="sp-label">Add your own instructions (appended to the prompt)
+        <textarea class="sp-extra" rows="5" placeholder="Optional extra instructions…"></textarea>
+      </label>
+      <div class="sp-actions">
+        <button type="button" class="small sp-refresh"><i class="fa-solid fa-rotate"></i> Refresh preview</button>
+        <button type="button" class="small sp-close">Close</button>
+        <button type="button" class="small sp-save">Save &amp; close</button>
+      </div>
+    </div>`;
+  const preview = back.querySelector(".sp-preview");
+  const extra = back.querySelector(".sp-extra");
+  extra.value = $("#asst-system")?.value || "";
+  const load = async () => {
+    preview.textContent = "Loading…";
+    try { preview.textContent = await _asstFetchSystemPrompt(extra.value); }
+    catch (e) { preview.textContent = "Could not load prompt: " + (e.message || e); }
+  };
+  back.querySelector(".sp-refresh").addEventListener("click", load);
+  back.querySelector(".sp-close").addEventListener("click", _asstSpClose);
+  back.querySelector(".sp-save").addEventListener("click", () => {
+    const field = $("#asst-system");
+    if (field) field.value = extra.value;
+    _asstSpClose();
+    _asstScheduleSave(true);
+    toast("System prompt saved", "ok");
+  });
+  back.addEventListener("keydown", (e) => { if (e.key === "Escape") _asstSpClose(); });
+  document.body.appendChild(back);
+  _asstSpEl = back;
+  load();
 }
 
 function _asstDoSaveSettings(keepalive) {
@@ -18019,10 +19176,15 @@ async function _asstLoadSettings() {
 
 ["#asst-chat", "#asst-vision", "#asst-audio", "#asst-embed",
  "#asst-collection"].forEach(sel => {
-  on(sel, "change", () => _asstScheduleSave(true));
+  on(sel, "change", () => {
+    _asstScheduleSave(true);
+    if (sel === "#asst-chat") _asstUpdateContextBudget();
+  });
 });
 on("#asst-terminal-toggle", "change", () => { _asstUpdateContextSummary(); _asstScheduleSave(true); });
+on("#asst-compact-pct", "change", () => { _asstScheduleSave(true); _asstUpdateContextBudget(); });
 on("#asst-system", "input", () => _asstScheduleSave(false));
+on("#asst-system-expand", "click", _asstOpenSystemPrompt);
 window.addEventListener("pagehide", _asstFlushSettings);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") _asstFlushSettings();

@@ -383,6 +383,39 @@ def artifact_download(user_id: str, path: str) -> bytes:
         raise ValueError(f"could not read artifact: {e}")
 
 
+MAX_ARTIFACT_ZIP_FILES = 200
+MAX_ARTIFACT_ZIP_BYTES = 200 * 1024 * 1024
+
+
+def artifacts_zip(user_id: str, paths: list) -> bytes:
+    """Zip selected artifacts (relative paths preserved) for one download."""
+    import io
+    import zipfile
+
+    wanted = []
+    seen = set()
+    for p in (paths or []):
+        rel = _safe_artifact_path(p)
+        if rel not in seen:
+            seen.add(rel)
+            wanted.append(rel)
+    if not wanted:
+        raise ValueError("no artifacts selected")
+    if len(wanted) > MAX_ARTIFACT_ZIP_FILES:
+        raise ValueError("too many artifacts selected")
+
+    total = 0
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel in wanted:
+            data = artifact_download(user_id, rel)
+            total += len(data)
+            if total > MAX_ARTIFACT_ZIP_BYTES:
+                raise ValueError("selected artifacts are too large to zip")
+            zf.writestr(rel, data)
+    return buf.getvalue()
+
+
 def artifact_delete(user_id: str, path: str) -> dict:
     rel = _safe_artifact_path(path)
     import shlex

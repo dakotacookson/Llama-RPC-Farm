@@ -40,6 +40,10 @@ class VariantIn(pydantic.BaseModel):
     ttl: int | None = None
     launch_mode: str | None = None          # auto | local | rpc
     launch_mode_local_port: int | None = None
+    load_balance: bool | None = None         # per-variant: one full copy per machine
+    lb_strategy: str | None = None            # least_inflight | round_robin
+    lb_keep_warm: bool | None = None
+    lb_max_inflight: int | None = None        # soft per-replica concurrency cap
     weight: int | None = None               # relative capacity for load balancing
     max_inflight: int | None = None          # soft per-replica concurrency cap
 
@@ -232,11 +236,75 @@ async def get_model(model_id: str):
     return m
 
 
+def _grant_models_to_current_key(request, tokens) -> None:
+    """Turn a restricted creator's new model/variant grants ON in Access.
+
+    Keys with an exact `models:` allowlist do not see new tokens until an
+    admin adds them. When the same key creates a model/variant, add the new
+    token(s) to that key's own allowlist so the editor/launcher keeps them
+    visible (the Access tab shows them checked). Admins and unrestricted keys
+    already see everything; console/no-key requests are skipped.
+    """
+    tokens = [str(t).strip() for t in (tokens or []) if str(t).strip()]
+    if not tokens:
+        return
+    try:
+        tok = (access.request_key(request)
+               or access.request_token_from_scope(request.scope) or "").strip()
+        if not tok:
+            return
+        rec = access.key_record(tok)
+        if not rec or rec.get("admin") or rec.get("unrestricted"):
+            return
+        if rec.get("models") is None:  # no model restriction
+            return
+        current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        keys = current.get(access.KEYS_SETTINGS_KEY) or {}
+        ent = keys.get(tok)
+        if not isinstance(ent, dict):
+            return
+        models_list = ent.get("models")
+        if models_list is None:
+            return
+        if isinstance(models_list, str):
+            models_list = [models_list]
+        models_list = [str(x).strip() for x in (models_list or [])
+                       if str(x).strip()]
+        changed = False
+        for t in tokens:
+            if t not in models_list:
+                models_list.append(t)
+                changed = True
+        if changed:
+            ent["models"] = models_list
+            keys[tok] = ent
+            current[access.KEYS_SETTINGS_KEY] = keys
+            _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+    except Exception:
+        # grant is best-effort; never block the save
+        pass
+
+
 @router.post("/api/models")
 async def save_model(m: ModelConfigIn, request: Request):
     mid = (m.model_id or "").strip()
     if not mid:
         raise HTTPException(status_code=400, detail="model_id is required")
+    # Snapshot the on-disk variant labels BEFORE saving so we can tell which
+    # variants this request just created (and grant only those).
+    _model_file = os.path.join(cfg.MODELS_DIR, f"{mid}.yaml")
+    _existed = os.path.exists(_model_file)
+    _existing_labels = set()
+    if _existed:
+        try:
+            import yaml as _yaml
+            with open(_model_file, "r", encoding="utf-8") as _f:
+                _disk = _yaml.safe_load(_f) or {}
+            _existing_labels = {
+                str(v.get("label") or "").strip()
+                for v in (_disk.get("variants") or []) if isinstance(v, dict)}
+        except Exception:
+            _existing_labels = set()
     # View auto-join: a restricted (view-scoped) user who just downloaded
     # and configured a NEW model keeps access to it — save_model files
     # the config, so this adds the fresh mid to their own view's
@@ -340,6 +408,14 @@ async def save_model(m: ModelConfigIn, request: Request):
             if v.max_inflight is not None and int(v.max_inflight) < 1:
                 raise HTTPException(status_code=400,
                                     detail=f"variant '{lab}': Max in-flight must be >= 1")
+            if v.lb_max_inflight is not None and int(v.lb_max_inflight) < 1:
+                raise HTTPException(status_code=400,
+                                    detail=f"variant '{lab}': LB max in-flight must be >= 1")
+            if v.load_balance and not ((v.device_order or m.device_order or "").strip()):
+                raise HTTPException(
+                    status_code=400,
+                    detail=(f"variant '{lab}': load balancing needs selected "
+                            "hardware on at least one machine"))
     if m.load_balance and not (m.device_order or "").strip():
         raise HTTPException(status_code=400,
                             detail="Load balancing needs selected hardware on at least one machine")
@@ -392,6 +468,15 @@ async def save_model(m: ModelConfigIn, request: Request):
         orig = (data.pop("original_model_id", "") or "").strip()
         validation_warnings = []
         saved = cfg.save_model(mid, data)
+        # Auto-grant this creator's new model + new variants in Access.
+        _grant = []
+        if not _existed:
+            _grant.append(mid)
+        for v in (m.variants or []):
+            lab = (v.label or "").strip()
+            if lab and lab not in _existing_labels:
+                _grant.append(f"{mid}--{lab}")
+        _grant_models_to_current_key(request, _grant)
         try:
             import load_balance
             load_balance.invalidate()

@@ -185,8 +185,11 @@ The Assistant uses the same sandbox with a native `run_terminal` tool. It
 maps the farm identity to `X-User-Id` and the conversation to
 `X-Session-Id`; Open Terminal provisions an OS user, a `0700` home, and a
 session-scoped working directory. Files written under `artifacts/` are
-exposed in the Assistant's **Artifacts** tab for download/delete. The
-Artifacts tab and terminal tool are hidden unless the addon is installed.
+exposed in the Assistant's **Artifacts** tab for download/delete. Rows are
+whole-card selects (no radio/checkbox control): click any row to toggle it,
+use **All** to select everything, then **Download** (one zip for multiple) or
+**Delete** (immediate, no confirm prompt). The Artifacts tab and terminal tool
+are hidden unless the addon is installed.
 
 ### Install and lifecycle
 

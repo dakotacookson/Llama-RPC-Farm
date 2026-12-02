@@ -14,6 +14,7 @@ import access
 import config_loader as cfg
 import engine_registry
 import features
+import onboarding
 from farm_addons import graph, qdrant, skills, terminal
 from farm_addons.manager import manager as mcp_manager
 from routes import skills_host
@@ -240,6 +241,22 @@ def _all_in_one(user, base, gateway, systems):
     machine = {"farm": {"app": base, "gateway": gateway,
                         "auth": "Bearer <farm-key>"},
                "user": user, "systems": {}}
+    connect_model = ((caps.get("chat") or caps.get("vision")
+                      or caps.get("audio") or ["your-model"])[0])
+    connect_kinds = [k for k in ("chat", "vision", "audio")
+                     if caps.get(k)] or ["chat"]
+    try:
+        connect_clients = onboarding.client_configs(
+            gateway, connect_model, connect_kinds, app_base=base)
+    except Exception:
+        connect_clients = []
+    if connect_clients:
+        for c in connect_clients:
+            c["snippet"] = str(c.get("snippet") or "").replace(
+                "<your-key>", "<farm-key>")
+        machine["connect"] = {"model": connect_model,
+                              "kinds": connect_kinds,
+                              "clients": connect_clients}
     for s in systems:
         if s["id"] == "llama_swap":
             machine["systems"]["models"] = caps
@@ -303,6 +320,13 @@ def _all_in_one(user, base, gateway, systems):
                   "- Qdrant: use the proxy endpoint only; never call :6333.",
                   "- Keep track=true so reads/writes light the Memory Visualizer.",
                   "- Use only collections granted to this key.", ""]
+    if connect_clients:
+        lines += ["## Connect profiles", ""]
+        for c in connect_clients:
+            if c.get("compatible") is False:
+                continue
+            lines += [f"### {c.get('name')}", "```" + str(c.get('kind') or ''),
+                      str(c.get('snippet') or ''), "```", ""]
     lines += ["## Client mapping",
               f"- OpenAI-compatible (opencode, hermes, SDKs): base_url "
               f"{gateway}/v1, api_key <farm-key>.",

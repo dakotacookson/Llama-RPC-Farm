@@ -7,7 +7,42 @@ Qdrant collections, the terminal sandbox identity, and the stored conversation.
 
 - UI: `ui/templates/index.html` (`#tab-assistant`), `ui/static/app.js`
 - API: `src/routes/assistant.py`
-- Markdown: vendored `marked` + `DOMPurify` (sanitized)
+- Markdown: vendored `marked` + `DOMPurify` (sanitized). Fenced code uses a
+  shared renderer (`chatCodeHtml`) and a vendored **full** highlight.js bundle
+  (all 192 languages), colored from the active theme variables. Unknown or
+  unlabeled fences fall back to auto-detection; inline code stays plain.
+  ```` ```mermaid ```` fences render as diagrams via a lazy-loaded Mermaid
+  bundle (fetched only when a message contains one; `securityLevel: strict`).
+  The native Chat tab uses the same full Markdown renderer as the Assistant.
+  The dynamic system prompt tells the model to use Markdown structure
+  (headings, lists, GFM tables), always language-tag code fences, and use
+  Mermaid fences for diagrams (never inside another code fence).
+- Render vs. save: content the user asks to **see** is rendered inline in the
+  reply by default. Files are written under `artifacts/` only when the user
+  asks to save/download/persist them; when the intent is ambiguous the
+  dynamic system prompt tells the model to ask one short clarifying question
+  ("render here in chat, or save as a file?") before acting.
+- System prompt in Settings → Generation: your text is **appended** to the
+  dynamic prompt. **View full prompt & expand** shows exactly what the model
+  receives for your current models/Skills/MCP/terminal/memory selections and
+  opens a larger editor to add instructions. The preview is read-only.
+- Structured questions: the always-available `ask_user` tool pauses the
+  streamed reply and opens a modal with selectable option cards (single or
+  multi)   plus a "type your own" field. Questions must go through this tool — the
+  prompt forbids asking the user in plain chat text. The model is instructed
+  to use it whenever it is unsure how to approach a task — unclear goal, missing
+  requirement, ambiguous approach, unknown scope/constraints, or a decision
+  that changes the work; render-vs-file is just one example. It also applies a
+  **confidence rule**: before non-trivial work it privately rates its
+  understanding (0.0–1.0) and asks when that is **below 0.8**, proceeding at
+  0.8 or higher (score stays internal). Trivial/casual requests with obvious
+  intent are answered directly.
+  The model can ask **several questions in one call** (`questions[]`): the
+  modal shows **one question at a time** (pagination with a progress bar,
+  Back/Next), advancing automatically on a single-choice answer, then
+  submits all answers together. The answer is posted to
+  `POST /api/assistant/answer`, which resolves the waiting tool call and the
+  reply continues. Skip resolves it immediately (no timeout wait).
 - Feature flag: `features.assistant` in `settings.yaml` (or
   `FARM_ASSISTANT_ENABLED`). Off hides the tab and returns 404 from the
   Assistant APIs.
@@ -19,10 +54,10 @@ Qdrant collections, the terminal sandbox identity, and the stored conversation.
 | **Chat** | Streams `/v1/chat/completions` through the farm gateway (`:8090`), so per-key grants + usage accounting apply. |
 | **Vision** | Attach an image with the composer `+` button; the turn goes to the selected **vision** model as an `image_url` content part. |
 | **Audio (dictation)** | The **mic** button records, re-encodes to 16 kHz mono WAV in-browser, transcribes with the selected **audio** model, and inserts the text into the message box. It does **not** auto-send; edit, then press Enter. |
-| **Artifacts** | Files written by the terminal tool under `artifacts/` are listed in the side panel's **Artifacts** tab, with download and delete. |
+| **Artifacts** | Files written by the terminal tool under `artifacts/` are listed in the side panel's **Artifacts** tab. Click a whole row (or **All**) to multi-select; **Download** zips multiple files, **Delete** removes immediately with no confirm prompt. |
 | **Memory (embeddings)** | Upload documents with `+` (txt, md, csv, json, html/xml, pdf, docx, xlsx, code, …); they are extracted, embedded, upserted into the selected Qdrant collection, and pinned to the current chat's context. Each message recalls matching chunks. |
 | **Tools** | Selected **Skills**, selected **MCP server tools**, and the optional **Terminal sandbox** are exposed as native model tools/context. Only checked entries are offered. |
-| **Terminal** | When enabled, the model gets a `run_terminal` tool that runs commands in the user's Docker sandbox. The addon auto-installs on first use. |
+| **Terminal** | When enabled, the model gets a `run_terminal` tool that runs commands in the user's Docker sandbox. It is prompted to use it for real work — running Python/Node/shell, math, coding, file conversion, and zipping artifacts — and to install missing tools (`pip3 install --user`, `npm install`, `sudo apt-get install -y`) rather than refusing. The addon auto-installs on first use. |
 
 ## Tool loop and transparency
 
@@ -67,6 +102,68 @@ Qdrant collections, the terminal sandbox identity, and the stored conversation.
 - Chats can be searched by title; an empty chat shows starter suggestions.
 - The old separate Image / Document / Speech buttons and the integrated
   Decision mode are removed. The standalone **Decision** test tab remains.
+
+## Todo lists
+
+The Assistant has an OpenCode-style task list. The `update_todos` tool replaces
+a list of items (`content`, `status` = pending/in_progress/completed/cancelled,
+optional `priority`); the model is prompted to break multi-step work into 3–8
+concrete steps with exactly one `in_progress`.
+
+- **Master list**: shown above the composer for the active chat (done/total
+  header, status icons). Persisted per owner+chat in the encrypted store and
+  loaded when you open a chat; live updates arrive as SSE `todos` events.
+- **Per-agent lists**: each sub-agent has its own `update_todos`; its card shows
+  `x/y todos` with a progress bar and the detail modal lists the steps.
+- `GET /api/assistant/todos?chat_id=` returns the master list.
+- Skipped for one-step requests.
+
+## Sub-agents
+
+The Assistant can delegate independent subtasks to background **sub-agents**
+(orchestrator-worker). Each runs with its own context and tool loop, returns a
+concise report to the parent, and never talks to the user, asks questions, or
+spawns more agents. The main chat folds their reports into one answer.
+
+- **Concurrency** comes from the model's real inference slots:
+  load-balanced `replicas × lb_max_inflight` (which is also `--parallel`),
+  otherwise `flags.parallel`. **One slot is always reserved for the chat**, so
+  the sub-agent ceiling is `slots − 1`. Example: LB to 2 machines × 5 slots =
+  10 → **9 sub-agents**.
+- **Context** follows llama.cpp: `--ctx-size` is split across `parallel` slots,
+  so each concurrent request (chat or sub-agent) gets `ctx-size / parallel`.
+  Load balancing adds independent replicas with their own full ctx-size, so it
+  does **not** shrink per-slot context — raising `parallel` does. Example:
+  128k with `parallel 2` → **64k per agent**; LB to 2 machines × 2 → 4 slots,
+  still ~64k each. The Assistant's context compaction uses this per-slot
+  budget, not the headline ctx-size.
+- **Chat-scoped runs**: each spawned agent records its parent chat; the Agents
+  tab filters to the open chat. Deleting or clearing a chat cancels its running
+  agents and removes their cards, persisted transcripts, and master todo list.
+- **Tools**: `spawn_agents` (batch of tasks, optional per-task model),
+  `wait_agents`, `cancel_agent`. Sub-agents inherit the chat's Skills/MCP/
+  terminal grants but never get `ask_user`/`spawn_agents`; destructive MCP
+  tools stay gated.
+- **UI**: the **Agents** side tab lists running/finished agents as cards with
+  live status + per-agent context usage. While the tab is open it refreshes
+  every ~1.2 s from backend data and patches text/widths in place (no DOM
+  rebuild or scroll jump); a new/removed agent is the only structural change.
+  Click a card to watch its live transcript and tool steps, or cancel it.
+  Completed transcripts persist per owner (encrypted store, last 40).
+- **Reliability/retries**: sub-agent model calls retry up to 3× on transient
+  429/5xx and on malformed tool-call JSON (llama-server's "Failed to parse
+  tool call arguments"), with a corrective nudge to keep tool arguments small
+  and avoid large heredocs. Unknown per-task `model` overrides fall back to the
+  chat model with a warning instead of launching against a hallucinated id.
+  The orchestrator is told to split failed work into smaller tasks and retry;
+  tool loops allow up to 10 rounds.
+- **Decision policy** (dynamic prompt): clarify below 0.8 confidence →
+  terminal for real execution/bulk work → sub-agents only for independent,
+  reasoning-heavy, context-bloating subtasks within the slot budget → do it
+  yourself for single/sequential tasks. Agents cost ~4-15× the tokens of a
+  normal turn, so they are not spawned just to fill slots.
+- The dynamic system prompt states the slot count, sub-agent ceiling, and
+  per-slot context budget so the model can size the delegation.
 
 ## Per-user context and persistence
 

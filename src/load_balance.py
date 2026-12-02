@@ -58,6 +58,26 @@ def groups_for_model(model):
     return out
 
 
+def _merged_variant(model, var):
+    """Base model + explicit variant overrides (mirrors swap_manager)."""
+    merged = dict(model)
+    merged.pop("variants", None)
+    for k in ("servers", "group", "device_order", "device_order_policy",
+              "tensor_split_mode", "tensor_split", "fit_margin", "fit_ram_allow",
+              "expose", "pinned", "ttl", "launch_mode", "launch_mode_local_port",
+              "lb_strategy", "lb_keep_warm", "lb_max_inflight",
+              "weight", "max_inflight"):
+        if k in var and var[k] is not None:
+            merged[k] = var[k]
+    # a variant never inherits the primary's LB flag
+    merged["load_balance"] = bool(var.get("load_balance"))
+    if isinstance(var.get("flags"), dict) and var["flags"]:
+        f = dict(merged.get("flags") or {})
+        f.update(var["flags"])
+        merged["flags"] = f
+    return merged
+
+
 def _catalog():
     now = time.time()
     if now - _CATALOG["ts"] < 3.0 and _CATALOG["data"]:
@@ -65,30 +85,45 @@ def _catalog():
     out = {}
     try:
         import config_loader as cfg
-        for model in cfg.list_models():
-            if not model.get("load_balance"):
-                continue
-            mid = (model.get("model_id") or "").strip()
-            if not mid:
-                continue
-            groups = groups_for_model(model)
+
+        def add_entry(public, mm):
+            if not mm.get("load_balance"):
+                return
+            gmodel = dict(mm)
+            gmodel["model_id"] = public
+            groups = groups_for_model(gmodel)
             if not groups:
-                continue
+                return
             try:
-                cap = max(1, int(model.get("lb_max_inflight") or 1))
+                cap = max(1, int(mm.get("lb_max_inflight")
+                                 or (mm.get("flags") or {}).get("parallel")
+                                 or 1))
             except (TypeError, ValueError):
                 cap = 1
             reps = []
             for g in groups:
-                reps.append({"key": g["key"], "public": mid,
+                reps.append({"key": g["key"], "public": public,
                              "label": g["machine"],
                              "machine": g["machine"],
                              "weight": max(1, g["weight"]),
                              "max_inflight": cap})
-            out[mid] = {"public": mid,
-                        "strategy": (model.get("lb_strategy")
-                                     or "least_inflight"),
-                        "replicas": reps}
+            out[public] = {"public": public,
+                           "strategy": (mm.get("lb_strategy")
+                                        or "least_inflight"),
+                           "replicas": reps}
+
+        for model in cfg.list_models():
+            mid = (model.get("model_id") or "").strip()
+            if not mid:
+                continue
+            add_entry(mid, model)
+            # Load balancing is per-variant: each variant opts in separately.
+            for var in (model.get("variants") or []):
+                label = str(var.get("label") or "").strip()
+                if not label:
+                    continue
+                merged = _merged_variant(model, var)
+                add_entry(f"{mid}--{label}", merged)
     except Exception:
         out = {}
     _CATALOG.update(ts=now, data=out)
