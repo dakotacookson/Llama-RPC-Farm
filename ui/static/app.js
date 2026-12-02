@@ -17518,7 +17518,12 @@ async function _asstDesktopGitStatus() {
       (files.length ? "<br>" + files.map(f =>
         `<code>${escHtml(f.status)}</code> ${escHtml(f.path)}`).join("<br>")
         : "<br>No changes."));
-  } catch (e) { _asstDesktopPanel("Git status failed: " + escHtml(e.message)); }
+  } catch (e) {
+    const m = String(e.message || e);
+    _asstDesktopPanel(/not a git repo|not a git repository|exit status 128/i.test(m)
+      ? "This workspace is not a Git repository. Choose a repo folder in the companion setup to use Status/Diff. Browse still works for any folder."
+      : "Git status failed: " + escHtml(m));
+  }
 }
 
 async function _asstDesktopGitDiff() {
@@ -17526,7 +17531,12 @@ async function _asstDesktopGitDiff() {
   try {
     const d = await api("GET", "/api/assistant/desktop/git/diff");
     _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(d.diff || "(no diff)")}</pre>`);
-  } catch (e) { _asstDesktopPanel("Git diff failed: " + escHtml(e.message)); }
+  } catch (e) {
+    const m = String(e.message || e);
+    _asstDesktopPanel(/not a git repo|not a git repository|exit status 128/i.test(m)
+      ? "This workspace is not a Git repository. Choose a repo folder in the companion setup to use Status/Diff. Browse still works for any folder."
+      : "Git diff failed: " + escHtml(m));
+  }
 }
 
 async function _asstDesktopBrowse(path) {
