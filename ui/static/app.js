@@ -19324,11 +19324,8 @@ async function _asstDeleteSelectedChats() {
   if (!ids.length) return;
   if (!await uiConfirm(`Delete ${ids.length} chat${ids.length === 1 ? "" : "s"}?`)) return;
   let last = null;
-  for (const id of ids) {
-    try {
-      last = await api("DELETE", `/api/assistant/chats/${encodeURIComponent(id)}`);
-    } catch (_) {}
-  }
+  try { last = await api("POST", "/api/assistant/chats/bulk-delete", { ids }); }
+  catch (_) {}
   _asstChatSel.clear();
   _asstChatSelectMode = false;
   if (last) {
@@ -20003,7 +20000,7 @@ async function asstSend() {
   if (images.length) userMsg.images = images;
   _asst.history.push(userMsg);
   _asstRenderHistory();
-  _asstSaveHistory();
+  await _asstSaveHistory();
   if (input) { input.value = ""; _asstAutoGrow(); }
   _asst.audio = null; _asst.images = []; _asstRenderAttachments();
 
