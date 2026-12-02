@@ -789,3 +789,51 @@ def test_permission_full_bypass(monkeypatch):
         "write", {"path": "a.txt", "content": "x"}, spec, "owner",
         "", "user", None))
     assert out == ""
+
+
+def test_mcp_tool_call_dispatches(monkeypatch):
+    import asyncio
+    import types
+
+    async def fake_call(server_id, tool, args):
+        assert server_id == "srv" and tool == "echo" and args == {"q": 1}
+        return types.SimpleNamespace(
+            content=[types.SimpleNamespace(text="mcp-ok")])
+
+    monkeypatch.setattr(assistant.mcp_manager, "call_tool", fake_call)
+    spec = {"kind": "mcp", "server_id": "srv", "tool": "echo",
+            "destructive": False}
+    out = asyncio.run(assistant._execute_tool_text(
+        "mcp__demo__echo", {"q": 1}, spec, "u", "s", owner="o"))
+    assert out == "mcp-ok"
+
+
+def test_mcp_destructive_tool_is_blocked(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(assistant.scoping, "destructive_allowed", lambda: False)
+    spec = {"kind": "mcp", "server_id": "srv", "tool": "delete",
+            "destructive": True}
+    out = asyncio.run(assistant._execute_tool_text(
+        "mcp__demo__delete", {}, spec, "u", "s", owner="o"))
+    assert "not permitted" in out
+
+
+def test_plugin_tool_call_dispatches(monkeypatch):
+    import asyncio
+
+    async def fake_enqueue(owner, job, timeout):
+        assert job["op"] == "plugin_tool"
+        assert job["args"]["plugin"] == "acme"
+        assert job["args"]["tool"] == "greet"
+        return {"ok": True, "data": {"content": "plugin-ok"}}
+
+    monkeypatch.setattr(assistant.companion_harness, "workspace",
+                        lambda owner: "/work")
+    monkeypatch.setattr(assistant.companion_harness, "enqueue_job", fake_enqueue)
+    monkeypatch.setattr(assistant, "_load_settings",
+                        lambda owner, key: {"bypass_permissions": True})
+    spec = {"kind": "plugin", "plugin": "acme", "tool": "greet"}
+    out = asyncio.run(assistant._execute_tool_text(
+        "plugin_acme_greet", {"name": "Ada"}, spec, "u", "s", owner="o",
+        companion=True))
+    assert out == "plugin-ok"
