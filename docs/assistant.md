@@ -350,6 +350,14 @@ When the browser is offline, Assistant text messages are queued locally and a
 banner offers Send/Clear. Queued messages are not sent automatically; the user
 flushes them when back online. Attachments are not queued yet.
 
+## Custom and plugin providers
+
+Users can configure per-owner OpenAI-compatible providers (base URL, key,
+models, context). Their models appear as `prov:<id>:<model>` and route chat and
+tool calls directly to that endpoint. Trusted desktop plugins may also register
+providers; those appear only while the harness is connected. Provider/model
+transform hooks remain future work.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,
