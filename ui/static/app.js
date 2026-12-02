@@ -17539,35 +17539,122 @@ async function _asstDesktopGitDiff() {
   }
 }
 
-async function _asstDesktopBrowse(path) {
-  _asstDesktopPanel("Loading…");
+async function _asstDesktopBrowse(path = "") {
+  const old = $("#asst-fs-modal");
+  if (old) old.remove();
+  const back = document.createElement("div");
+  back.id = "asst-fs-modal";
+  back.className = "modal";
+  back.innerHTML = `
+    <div class="modal-backdrop" data-fs-close></div>
+    <div class="modal-dialog asst-fs-dialog" role="dialog" aria-modal="true" aria-label="Workspace files">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-folder-tree"></i> Workspace files</h3>
+        <button type="button" class="small" data-fs-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="asst-fs-body">
+        <div class="asst-fs-head"><span class="hint">Click folders to expand · click files to preview</span></div>
+        <div id="asst-fs-tree" class="asst-fs-tree"><span class="hint">Loading…</span></div>
+        <div id="asst-fs-preview" class="asst-fs-preview hint"></div>
+      </div>
+    </div>`;
+  document.body.appendChild(back);
+  const close = () => back.remove();
+  back.querySelectorAll("[data-fs-close]").forEach((el) =>
+    el.addEventListener("click", close));
+  const onkey = (e) => { if (e.key === "Escape") { document.removeEventListener("keydown", onkey); close(); } };
+  document.addEventListener("keydown", onkey);
+  const tree = $("#asst-fs-tree");
+  if (!tree) return;
+  tree.innerHTML = "";
   try {
-    const d = await api("GET", "/api/assistant/desktop/fs?path=" + encodeURIComponent(path || ""));
-    const entries = d.entries || [];
-    const parent = String(path || "").split("/").filter(Boolean).slice(0, -1).join("/");
-    const rows = entries.map(x => {
-      const name = escHtml(x.name);
-      return x.type === "dir"
-        ? `<button type="button" class="small" data-asst-browse="${escHtml(x.path)}"><i class="fa-solid fa-folder"></i> ${name}</button>`
-        : `<button type="button" class="small" data-asst-file="${escHtml(x.path)}"><i class="fa-solid fa-file"></i> ${name}</button>`;
-    }).join(" ");
-    _asstDesktopPanel(
-      `<div style="margin-bottom:6px">` +
-      `<button type="button" class="small" data-asst-browse="${escHtml(parent)}"><i class="fa-solid fa-arrow-up"></i> Up</button> ` +
-      `<code>${escHtml("/" + (path || ""))}</code></div>` +
-      `<div style="display:flex;flex-wrap:wrap;gap:4px">${rows || "Empty folder."}</div>`);
-  } catch (e) { _asstDesktopPanel("Browse failed: " + escHtml(e.message)); }
+    tree.appendChild(await _asstFsDirRow("", "Workspace", 0, true));
+  } catch (e) {
+    tree.innerHTML = `<span class="status-bad">Browse failed: ${escHtml(e.message || e)}</span>`;
+  }
+}
+
+async function _asstFsDirRow(path, label, depth, open = false) {
+  const wrap = document.createElement("div");
+  wrap.className = "asst-fs-node";
+  const row = document.createElement("button");
+  row.type = "button";
+  row.className = "asst-fs-row dir";
+  row.style.paddingLeft = (6 + depth * 16) + "px";
+  row.innerHTML = `<i class="fa-solid fa-chevron-right asst-fs-caret"></i>` +
+    `<i class="fa-solid fa-folder asst-fs-icon"></i>` +
+    `<span>${escHtml(label || path || "Workspace")}</span>`;
+  const kids = document.createElement("div");
+  kids.className = "asst-fs-kids";
+  kids.hidden = true;
+  let loaded = false;
+  const load = async () => {
+    if (loaded) return;
+    loaded = true;
+    kids.innerHTML = `<div class="hint" style="padding-left:${6 + (depth + 1) * 16}px">Loading…</div>`;
+    try {
+      const d = await api("GET", "/api/assistant/desktop/fs?path=" +
+        encodeURIComponent(path));
+      const entries = d.entries || [];
+      kids.innerHTML = "";
+      for (const x of entries) {
+        if (x.type === "dir") {
+          kids.appendChild(await _asstFsDirRow(x.path, x.name,
+            depth + 1, false));
+        } else {
+          kids.appendChild(_asstFsFileRow(x, depth + 1));
+        }
+      }
+      if (!entries.length) {
+        kids.innerHTML = `<div class="hint" style="padding-left:${6 + (depth + 1) * 16}px">Empty folder</div>`;
+      }
+    } catch (e) {
+      kids.innerHTML = `<div class="status-bad" style="padding-left:${6 + (depth + 1) * 16}px">${escHtml(e.message || e)}</div>`;
+    }
+  };
+  row.addEventListener("click", async () => {
+    const willOpen = kids.hidden;
+    kids.hidden = !willOpen;
+    row.classList.toggle("open", willOpen);
+    if (willOpen) await load();
+  });
+  wrap.append(row, kids);
+  if (open) {
+    kids.hidden = false;
+    row.classList.add("open");
+    await load();
+  }
+  return wrap;
+}
+
+function _asstFsFileRow(x, depth) {
+  const row = document.createElement("button");
+  row.type = "button";
+  row.className = "asst-fs-row file";
+  row.style.paddingLeft = (6 + depth * 16) + "px";
+  row.innerHTML = `<i class="fa-solid fa-file asst-fs-icon"></i>` +
+    `<span>${escHtml(x.name || x.path)}</span>` +
+    `<span class="asst-fs-size">${_asstFmtBytes(x.size)}</span>`;
+  row.addEventListener("click", () => _asstDesktopRead(x.path));
+  return row;
 }
 
 async function _asstDesktopRead(path) {
-  _asstDesktopPanel("Loading file…");
+  const preview = $("#asst-fs-preview");
+  const target = preview || $("#asst-desktop-panel");
+  if (!target) return;
+  target.innerHTML = "Loading file…";
   try {
-    const d = await api("GET", "/api/assistant/desktop/file?path=" + encodeURIComponent(path));
+    const d = await api("GET", "/api/assistant/desktop/file?path=" +
+      encodeURIComponent(path));
     const text = d.encoding === "base64" ? "(binary file)" : (d.content || "");
-    _asstDesktopPanel(
-      `<div><code>${escHtml(path)}</code> · ${d.size} bytes${d.truncated ? " (truncated)" : ""}</div>` +
-      `<pre style="max-height:260px;overflow:auto;white-space:pre-wrap">${escHtml(text)}</pre>`);
-  } catch (e) { _asstDesktopPanel("Read failed: " + escHtml(e.message)); }
+    target.innerHTML =
+      `<div class="asst-fs-preview-head"><code>${escHtml(path)}</code>` +
+      ` <span class="hint">${_asstFmtBytes(d.size)}${d.truncated ? " · truncated" : ""}</span></div>` +
+      `<pre style="max-height:300px;overflow:auto;white-space:pre-wrap">${escHtml(text)}</pre>`;
+  } catch (e) {
+    target.innerHTML = `<span class="status-bad">Read failed: ${escHtml(e.message || e)}</span>`;
+  }
 }
 
 async function _asstLoadProviders() {
