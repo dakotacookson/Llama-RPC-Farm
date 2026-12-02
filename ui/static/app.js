@@ -18563,19 +18563,19 @@ function _asstFmtBytes(n) {
 let _asstArtifactRows = [];
 let _asstArtifactSel = new Set();
 let _asstArtifactSource = new Map();
+let _asstArtifactSelectMode = false;
 
 function _asstArtifactUpdateBulk() {
   const total = _asstArtifactRows.length;
   const n = _asstArtifactSel.size;
   const box = $("#asst-artifacts-bulk");
-  if (box) box.hidden = !total;
-  const all = $("#asst-artifacts-all");
-  if (all) {
-    all.disabled = !total;
-    const on = total > 0 && n === total;
-    all.classList.toggle("active", on);
-    all.setAttribute("aria-pressed", on ? "true" : "false");
-  }
+  if (box) box.hidden = !_asstArtifactSelectMode || !total;
+  const toggle = $("#asst-artifacts-select-toggle");
+  if (toggle) toggle.innerHTML = _asstArtifactSelectMode
+    ? '<i class="fa-solid fa-xmark"></i> Cancel'
+    : '<i class="fa-solid fa-square-check"></i> Select';
+  const all = $("#asst-artifacts-select-all");
+  if (all) all.disabled = !total;
   const count = $("#asst-artifacts-selcount");
   if (count) count.textContent = `${n} selected`;
   const dl = $("#asst-artifacts-download");
@@ -18656,7 +18656,12 @@ async function _asstLoadArtifacts() {
     host.querySelectorAll("[data-artifact-row]").forEach(row => {
       row.addEventListener("click", (ev) => {
         if (ev.target.closest(".asst-artifact-actions")) return;
-        _asstArtifactToggle(row.dataset.artifactRow);
+        const path = row.dataset.artifactRow;
+        if (!_asstArtifactSelectMode) {
+          _asstDownloadArtifact(path);
+          return;
+        }
+        _asstArtifactToggle(path);
       });
       row.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
@@ -20566,11 +20571,17 @@ on("#asst-chat-select-all", "click", _asstSelectAllVisibleChats);
 
 on("#asst-chat-refresh", "click", _asstRefreshChatList);
 on("#asst-artifacts-refresh", "click", _asstLoadArtifacts);
-on("#asst-artifacts-all", "click", () => {
-  const total = _asstArtifactRows.length;
-  const allOn = total > 0 && _asstArtifactSel.size === total;
-  if (allOn) _asstArtifactSel.clear();
-  else _asstArtifactRows.forEach(a => _asstArtifactSel.add(a.path));
+on("#asst-artifacts-select-toggle", "click", () => {
+  _asstArtifactSelectMode = !_asstArtifactSelectMode;
+  if (!_asstArtifactSelectMode) _asstArtifactSel.clear();
+  document.querySelectorAll("[data-artifact-row]").forEach(r => {
+    _asstArtifactPaintRow(r, _asstArtifactSel.has(r.dataset.artifactRow));
+  });
+  _asstArtifactUpdateBulk();
+});
+on("#asst-artifacts-select-all", "click", () => {
+  _asstArtifactSelectMode = true;
+  _asstArtifactSel = new Set(_asstArtifactRows.map(a => a.path));
   document.querySelectorAll("[data-artifact-row]").forEach(r => {
     _asstArtifactPaintRow(r, _asstArtifactSel.has(r.dataset.artifactRow));
   });

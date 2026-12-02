@@ -2353,11 +2353,12 @@ technical | bugs, errors, login problems</textarea></label>
           <div class="asst-side-pane" id="asst-side-artifacts" role="tabpanel" hidden>
             <div class="asst-side-toolbar">
               <span class="hint">Files created in your sandbox</span>
+              <button type="button" class="asst-tool-act" id="asst-artifacts-select-toggle" title="Select multiple artifacts"><i class="fa-solid fa-square-check"></i> Select</button>
+              <button type="button" class="asst-tool-act" id="asst-artifacts-select-all" title="Select all artifacts"><i class="fa-solid fa-list-check"></i> All</button>
               <button type="button" class="asst-tool-act" id="asst-artifacts-refresh" title="Refresh artifacts"><i class="fa-solid fa-rotate"></i></button>
             </div>
             <p class="hint" style="margin:0">Artifacts live in <code>~/artifacts</code>. Ask the assistant to create or save files there.</p>
             <div class="asst-artifact-bulk" id="asst-artifacts-bulk" hidden>
-              <button type="button" class="asst-artifact-all" id="asst-artifacts-all" aria-pressed="false">All</button>
               <span class="hint" id="asst-artifacts-selcount">0 selected</span>
               <span class="asst-artifact-bulk-actions">
                 <button type="button" class="small" id="asst-artifacts-download" title="Download selected" disabled><i class="fa-solid fa-download"></i> Download</button>
