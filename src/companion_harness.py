@@ -13,7 +13,7 @@ import uuid
 _STATE: dict = {}
 _RESULTS: dict = {}
 
-CONNECTED_WINDOW = 45.0
+CONNECTED_WINDOW = 25.0
 MAX_QUEUE = 100
 MAX_OUTPUT = 20000
 DEFAULT_ID = "default"
@@ -43,19 +43,33 @@ def _connected_at(h: dict) -> bool:
                 < CONNECTED_WINDOW)
 
 
-def harnesses(owner: str) -> list:
+def harnesses(owner: str, include_offline: bool = False) -> list:
     st = _STATE.get(owner) or {}
     out = []
     for hid, h in (st.get("harnesses") or {}).items():
+        live = _connected_at(h)
+        if not live and not include_offline:
+            continue
         out.append({"id": hid, "name": h.get("name") or hid,
                     "workspace": str(h.get("workspace") or ""),
-                    "connected": _connected_at(h),
+                    "connected": live,
                     "selected": hid == (st.get("selected") or "")})
     return out
 
 
 def selected(owner: str) -> str:
     return str((_STATE.get(owner) or {}).get("selected") or "")
+
+
+def remove(owner: str, harness_id: str) -> bool:
+    st = _owner_state(owner)
+    hid = str(harness_id or "").strip()
+    if not hid or hid not in st["harnesses"]:
+        return False
+    st["harnesses"].pop(hid, None)
+    if st.get("selected") == hid:
+        st["selected"] = "none"
+    return True
 
 
 def select(owner: str, harness_id: str) -> bool:

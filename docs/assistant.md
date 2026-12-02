@@ -241,6 +241,13 @@ selected workspace, and are omitted entirely for the web Assistant and Android.
 - Terminal remains available when enabled; file tools are preferred for code.
 
 ## Desktop agent permissions (companion only)
+### Full bypass
+
+Assistant Settings → Desktop includes **Full bypass — trust every tool
+action**. It skips desktop permission approvals for edits, shell, plugins,
+Skills, and MCP resources. It is per-user, saved encrypted, and intentionally
+loud; it does not bypass model access, authentication, or workspace sandboxing.
+
 
 Desktop file and terminal tools evaluate an ordered allow/ask/deny policy.
 Defaults allow reads, while edits and shell commands ask. The approval modal

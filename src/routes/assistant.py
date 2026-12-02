@@ -135,7 +135,7 @@ _SETTINGS_KEYS = {
     "chat_model", "vision_model", "audio_model", "embedding_model",
     "collection", "system_prompt", "temperature",
     "max_tokens", "skills", "mcp_servers", "terminal",
-    "context_compact_percent", "agent_profile",
+    "context_compact_percent", "agent_profile", "bypass_permissions",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -335,6 +335,10 @@ async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
                            agent_rules=None) -> str:
     action, resource = _permission_action_resource(name, args, spec)
     if not action:
+        return ""
+    if bool(_load_settings(owner, key).get("bypass_permissions")):
+        _alog("permission_bypass owner=%s action=%s resource=%s",
+              owner, action, resource)
         return ""
     if owner and companion_harness.connected(owner):
         tr = await _desktop_plugin_transform(
@@ -990,7 +994,7 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
         elif k in ("skills", "mcp_servers"):
             vals = v if isinstance(v, list) else []
             clean[k] = [str(x)[:160] for x in vals[:200]]
-        elif k == "terminal":
+        elif k in ("terminal", "bypass_permissions"):
             clean[k] = bool(v)
         elif v is not None:
             clean[k] = str(v)[:200]
@@ -5233,6 +5237,19 @@ async def assistant_harness_poll(request: Request, timeout: int = 25,
             "workspace": companion_harness.workspace(owner),
             "harnesses": companion_harness.harnesses(owner),
             "selected": companion_harness.selected(owner)}
+
+
+class HarnessDisconnectIn(pydantic.BaseModel):
+    id: str = ""
+
+
+@router.post("/api/assistant/companion/harness/disconnect")
+async def assistant_harness_disconnect(k: HarnessDisconnectIn,
+                                       request: Request):
+    owner = _owner(request)
+    companion_harness.remove(owner, k.id)
+    assistant_events.publish(owner, {"type": "desktop_harnesses"})
+    return {"ok": True}
 
 
 @router.get("/api/assistant/companion/harnesses")

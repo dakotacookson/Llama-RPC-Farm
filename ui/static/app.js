@@ -17041,17 +17041,17 @@ function _asstRenderDesktopState(c) {
   const host = $("#asst-harness-cards");
   const list = c.desktop_agent_harnesses || [];
   const sel = c.desktop_agent_selected || "";
-  const noneSel = sel === "none";
+  const noneSel = c.desktop_agent_selected === "none" ||
+    !c.desktop_agent_connected;
   if (host) {
     const none = `<div class="asst-harness-card${noneSel ? " sel" : ""}" data-harness-id="none" role="button" tabindex="0">
       <div class="hn"><span class="asst-harness-dot live"></span>None — use Open Terminal</div>
       <div class="hd">farm Docker sandbox</div></div>`;
     const cards = list.map(h => {
-      const cls = "asst-harness-card" +
-        (h.id === sel ? " sel" : "") + (h.connected ? "" : " offline");
+      const cls = "asst-harness-card" + (h.id === sel ? " sel" : "");
       return `<div class="${cls}" data-harness-id="${escHtml(h.id)}" role="button" tabindex="0">
-        <div class="hn"><span class="asst-harness-dot${h.connected ? " live" : ""}"></span>${escHtml(h.name || h.id)}</div>
-        <div class="hd">${h.connected ? "online" : "offline"}${h.workspace ? " · " + escHtml(h.workspace) : " · terminal home (no workspace)"}</div>
+        <div class="hn"><span class="asst-harness-dot live"></span>${escHtml(h.name || h.id)}</div>
+        <div class="hd">online${h.workspace ? " · " + escHtml(h.workspace) : " · terminal home (no workspace)"}</div>
       </div>`;
     }).join("");
     host.innerHTML = none + cards;
@@ -17066,9 +17066,7 @@ function _asstRenderDesktopState(c) {
         : "Connected. Terminal runs in the companion home folder; choose a workspace in the companion for file/git tools.";
       _asstLoadPermissions();
     } else {
-      hint.textContent = sel
-        ? "Selected companion is offline. Pick another desktop or None for Open Terminal."
-        : "No live companion. Open the desktop companion with the harness enabled.";
+      hint.textContent = "No live companion — using Open Terminal. Open the desktop companion to connect.";
     }
   }
   const noWs = !c.desktop_agent_workspace;
@@ -18924,7 +18922,7 @@ async function loadAssistant() {
     await _asstLoadSettings();
     _asstStartSettingsStream();
     if (!_asst.harnessTimer) {
-      _asst.harnessTimer = setInterval(_asstRefreshHarnessState, 8000);
+      _asst.harnessTimer = setInterval(_asstRefreshHarnessState, 5000);
     }
     await _asstEnsureDocContext();
     _asstSetStatus("ready", "status-ok");
@@ -19866,6 +19864,7 @@ function _asstCollectSettings() {
     skills: _asstSelectedSkills(),
     mcp_servers: _asstSelectedMcp(),
     terminal: !!$("#asst-terminal-toggle")?.checked,
+    bypass_permissions: !!$("#asst-bypass-perms")?.checked,
     context_compact_percent: Number($("#asst-compact-pct")?.value || 90) || 90,
   };
 }
@@ -19888,6 +19887,7 @@ function _asstApplySettings(s) {
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
   if (Array.isArray(s.mcp_servers)) _asst.mcpSel = new Set(s.mcp_servers);
   if (s.terminal != null && $("#asst-terminal-toggle")) $("#asst-terminal-toggle").checked = !!s.terminal;
+  if (s.bypass_permissions != null && $("#asst-bypass-perms")) $("#asst-bypass-perms").checked = !!s.bypass_permissions;
   if (s.context_compact_percent != null && $("#asst-compact-pct")) {
     $("#asst-compact-pct").value = String(s.context_compact_percent);
   }
@@ -20050,6 +20050,7 @@ async function _asstLoadSettings() {
   });
 });
 on("#asst-terminal-toggle", "change", () => { _asstUpdateContextSummary(); _asstScheduleSave(true); });
+on("#asst-bypass-perms", "change", () => _asstScheduleSave(true));
 on("#asst-compact-pct", "change", () => { _asstScheduleSave(true); _asstUpdateContextBudget(); });
 on("#asst-system", "input", () => _asstScheduleSave(false));
 on("#asst-system-expand", "click", _asstOpenSystemPrompt);

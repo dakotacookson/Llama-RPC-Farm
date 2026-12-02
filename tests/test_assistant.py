@@ -778,3 +778,14 @@ def test_select_none_disables_harness_routing():
     assert selected("none-test") == "none"
     assert not connected("none-test")
     assert active("none-test") is None
+
+
+def test_permission_full_bypass(monkeypatch):
+    import asyncio
+    monkeypatch.setattr(assistant, "_load_settings",
+                        lambda owner, key: {"bypass_permissions": True})
+    spec = {"kind": "fs", "op": "write"}
+    out = asyncio.run(assistant._permission_gate(
+        "write", {"path": "a.txt", "content": "x"}, spec, "owner",
+        "", "user", None))
+    assert out == ""
