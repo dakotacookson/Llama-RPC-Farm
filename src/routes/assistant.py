@@ -648,6 +648,8 @@ async def _desktop_plugin_catalog(owner: str) -> dict:
         "commands": data.get("commands") if isinstance(data.get("commands"), list) else [],
         "agents": data.get("agents") if isinstance(data.get("agents"), list) else [],
         "providers": data.get("providers") if isinstance(data.get("providers"), list) else [],
+        "plugins": data.get("plugins") if isinstance(data.get("plugins"), list) else [],
+        "dir": str(data.get("dir") or ""),
     }
     _PLUGIN_TOOLS_CACHE[owner] = {"ts": now, "catalog": data}
     return data
@@ -4345,7 +4347,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     mcp_cmds = _mcp_prompt_commands(
         ctx, c.mcp_servers if c.mcp_servers is not None else None)
     cmd = None
-    if companion_mode and c.messages:
+    if c.messages:
         last = c.messages[-1]
         if getattr(last, "role", "") == "user":
             expanded, cmd = _expand_command(

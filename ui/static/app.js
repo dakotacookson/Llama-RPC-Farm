@@ -16989,11 +16989,12 @@ function _asstRenderConfig() {
   _asstFillModelSelect("#asst-chat", c.chat);
   const agentLabel = $("#asst-agent-label");
   if (agentLabel) agentLabel.hidden = !c.desktop_agent;
+  _asstLoadCommands();
   if (c.desktop_agent) {
     _asstLoadAgentProfiles();
-    _asstLoadCommands();
     _asstLoadCustomEditors();
     _asstLoadProviders();
+    _asstLoadPluginCatalog();
   }
   const chatSel = $("#asst-chat");
   if (chatSel) {
@@ -17035,6 +17036,23 @@ function _asstRenderConfig() {
   if (admin) _asstRenderCloudAdmin(!!c.cloud_configured);
 }
 
+async function _asstLoadPluginCatalog() {
+  if (!(_asst.cfg || {}).desktop_agent_connected) return;
+  try {
+    const p = await api("GET", "/api/assistant/desktop/plugin-catalog");
+    const dir = $("#asst-plugin-dir");
+    if (dir) dir.textContent = p.dir ? "Plugin folder: " + p.dir : "";
+    const host = $("#asst-plugin-list");
+    if (!host) return;
+    const list = p.plugins || [];
+    host.innerHTML = list.length ? list.map(x =>
+      `<div><b>${escHtml(x.name || x.id)}</b> · ${x.tools || 0} tools · ` +
+      `${x.commands || 0} commands · ${x.agents || 0} agents · ` +
+      `${x.providers || 0} providers</div>`).join("")
+      : "No plugins loaded. Add a folder under the plugin directory, then Reload plugins in the companion menu.";
+  } catch (_) {}
+}
+
 function _asstRenderDesktopState(c) {
   const desktop = $("#asst-desktop-agent");
   if (desktop) desktop.hidden = false;
@@ -17065,6 +17083,7 @@ function _asstRenderDesktopState(c) {
         ? "Workspace: " + c.desktop_agent_workspace
         : "Connected. Terminal runs in the companion home folder; choose a workspace in the companion for file/git tools.";
       _asstLoadPermissions();
+      _asstLoadPluginCatalog();
     } else {
       hint.textContent = "No live companion — using Open Terminal. Open the desktop companion to connect.";
     }
@@ -17323,7 +17342,7 @@ async function _asstLoadCommands() {
 function _asstCommandMenu() {
   const menu = $("#asst-command-menu");
   const input = $("#asst-input");
-  if (!menu || !input || !(_asst.cfg || {}).desktop_agent) return;
+  if (!menu || !input) return;
   const val = String(input.value || "");
   if (!val.startsWith("/") || val.includes(" ")) { menu.hidden = true; return; }
   const q = val.slice(1).toLowerCase();
