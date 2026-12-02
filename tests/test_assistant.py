@@ -535,7 +535,8 @@ def test_desktop_agent_tools_are_gated():
                desktop_agent_workspace="/work/example")
     tools, dispatch = assistant._assistant_tool_specs(ctx, c)
     names = {t["function"]["name"] for t in tools}
-    assert {"read", "list_dir", "glob", "grep", "write", "edit", "patch"} <= names
+    assert {"read", "list_dir", "glob", "grep", "write", "edit", "patch",
+            "git_status", "git_diff", "worktree_list"} <= names
     assert dispatch["read"]["kind"] == "fs"
 
 

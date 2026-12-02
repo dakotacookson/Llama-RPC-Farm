@@ -200,11 +200,11 @@ Acceptance: chat history can be branched/ported without breaking live sync.
 
 ## Phase 7 — VCS and worktrees
 
-- [ ] Harness VCS jobs: status, diff, branches, current branch.
-- [ ] Tools: `git_status`, `git_diff`, `git_branch_list`; read-only by default.
-- [ ] Worktree create/remove/list with owner and cleanup rules.
+- [x] Harness VCS jobs: status, diff, branches, current branch.
+- [x] Tools: `git_status`, `git_diff`, `git_branch_list`; read-only by default.
+- [x] Worktree create/remove/list with owner and cleanup rules.
 - [ ] UI: changed-files panel and diff viewer.
-- [ ] Tests: dirty tree, detached HEAD, worktree cleanup, no auto-push.
+- [x] Tests: dirty tree, detached HEAD, worktree cleanup, no auto-push.
 
 Acceptance: desktop agent can review changes and isolate work without unsafe git.
 
