@@ -18659,6 +18659,11 @@ async function asstSend() {
     let buf = "";
     let recalled = [];
     let toolTrace = [];
+    let lastTraceSig = "", lastMemSig = "", lastReasonSig = "";
+    const traceSig = () => toolTrace.map(t =>
+      `${t.name}|${t.output == null ? "" : String(t.output).slice(0, 200)}`).join("~");
+    const memSig = () => recalled.map(h =>
+      `${h.source || ""}|${h.chunk_index ?? ""}|${String(h.text || h.context || "").slice(0, 80)}`).join("~");
     const toolHtml = () => !toolTrace.length ? "" :
       `<details class="asst-tool-trace" open><summary><i class="fa-solid fa-terminal"></i> ${toolTrace.length} tool call${toolTrace.length === 1 ? "" : "s"}</summary>` +
       toolTrace.map(t => `<div class="asst-tool-trace-row"><div><b>${escHtml(t.name)}</b>` +
@@ -18688,14 +18693,17 @@ async function asstSend() {
       reason.open = true;
       reason.hidden = true;
       reason.innerHTML = '<summary>Thinking…</summary><div class="chat-reasoning-body"></div>';
+      const reasonBody = reason.querySelector(".chat-reasoning-body");
+      const reasonMd = document.createElement("div");
+      reasonMd.className = "md-block";
+      reasonBody.appendChild(reasonMd);
       const answerWrap = document.createElement("div");
       answerWrap.className = "chat-answer";
       const md = document.createElement("div");
       md.className = "md-block asst-stream-md";
       answerWrap.appendChild(md);
       holder.append(trace, mem, reason, answerWrap);
-      streamSkel = { trace, mem, reason,
-                     reasonBody: reason.querySelector(".chat-reasoning-body"), md };
+      streamSkel = { trace, mem, reason, reasonBody, reasonMd, md };
       return streamSkel;
     };
     const doRender = () => {
@@ -18703,14 +18711,19 @@ async function asstSend() {
       const logEl = $("#asst-log");
       const stick = _asstNearBottom(logEl);
       const s = ensureSkel();
-      s.trace.innerHTML = toolHtml();
-      s.mem.innerHTML = memHtml();
+      const ts = traceSig();
+      if (ts !== lastTraceSig) { lastTraceSig = ts; s.trace.innerHTML = toolHtml(); }
+      const ms = memSig();
+      if (ms !== lastMemSig) { lastMemSig = ms; s.mem.innerHTML = memHtml(); }
       if (reasoning) {
         if (s.reason.hidden) {
           s.reason.hidden = false;
           s.reason.classList.add("asst-fade-in");
         }
-        s.reasonBody.innerHTML = assistantMd(reasoning);
+        if (reasoning !== lastReasonSig) {
+          lastReasonSig = reasoning;
+          s.reasonMd.innerHTML = assistantMd(reasoning);
+        }
       }
       if (full) {
         s.md.classList.remove("asst-thinking-host");
@@ -18794,7 +18807,7 @@ async function asstSend() {
       streamSkel.mem.innerHTML = memHtml();
       if (reasoning) {
         streamSkel.reason.hidden = false;
-        streamSkel.reasonBody.innerHTML = renderMarkdown(reasoning);
+        streamSkel.reasonMd.innerHTML = renderMarkdown(reasoning);
       }
       streamSkel.md.classList.remove("asst-streaming", "asst-thinking-host");
       holder.classList.remove("thinking");
