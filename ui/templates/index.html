@@ -89,6 +89,7 @@
         <div class="nav-sec-body">
         <button data-tab="addons-mcp" title="Host MCP servers for the LAN"><i class="fa-solid fa-plug"></i><span>MCP</span></button>
         <button data-tab="addons-skills" title="Install and export Agent Skills"><i class="fa-solid fa-book"></i><span>Skills</span></button>
+        <button data-tab="addons-plugins" title="Farm-managed desktop plugins and shared commands"><i class="fa-solid fa-plug-circle-check"></i><span>Plugins</span></button>
         <button data-tab="addons-rag" title="Memory: RAG backends, graph and vector visualizer"><i class="fa-solid fa-brain"></i><span>Memory</span></button>
         <button data-tab="addons-terminal" title="Sandboxed per-user terminal environments"><i class="fa-solid fa-terminal"></i><span>Terminals</span></button></div>
       </div>
@@ -1976,6 +1977,26 @@ technical | bugs, errors, login problems</textarea></label>
       </div>
     </section>
 
+    <section id="tab-addons-plugins" class="tab">
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
+        <div class="addon-hero-icon"><i class="fa-solid fa-plug-circle-check"></i></div>
+        <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Desktop plugins &amp; commands</h2><div class="hint" style="margin-top:2px">Admin-managed plugins downloaded by connected companions, plus shared slash commands.</div></div>
+        <button type="button" class="small" id="addons-plugins-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+      </div>
+      <div class="card">
+        <h3 style="margin-top:0">Plugins</h3>
+        <p class="hint">Farm-managed plugin store. Companions sync this folder on connect; they no longer use a personal plugin folder.</p>
+        <div id="addons-plugins-dir" class="hint" style="margin-bottom:6px"></div>
+        <div id="addons-plugins-list" class="hint">Loading…</div>
+      </div>
+      <div class="card" style="margin-top:12px">
+        <h3 style="margin-top:0">Shared slash commands</h3>
+        <p class="hint">JSON array of commands available to every user: name, description, template, agent, model, subagent.</p>
+        <textarea id="addons-commands-json" rows="8" spellcheck="false" style="width:100%;font-family:monospace"></textarea>
+        <div class="row" style="margin-top:8px"><button type="button" class="small" id="addons-commands-save">Save commands</button><span id="addons-commands-msg" class="hint"></span></div>
+      </div>
+    </section>
+
     <section id="tab-addons-rag" class="tab">
       <div class="card" id="memory-hub" style="padding:18px">
         <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap">
@@ -2420,10 +2441,6 @@ technical | bugs, errors, login problems</textarea></label>
                       <textarea id="asst-custom-agents" rows="4" spellcheck="false"></textarea>
                     </label>
                     <button type="button" class="small" id="asst-custom-agents-save">Save profiles</button>
-                    <label>Custom commands (JSON array)
-                      <textarea id="asst-custom-commands" rows="4" spellcheck="false"></textarea>
-                    </label>
-                    <button type="button" class="small" id="asst-custom-commands-save">Save commands</button>
                   </details>
                 </div>
                 <div class="asst-sec" data-asst-panel="cloud" hidden>
