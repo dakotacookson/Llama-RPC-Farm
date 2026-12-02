@@ -225,6 +225,11 @@ selected workspace, and are omitted entirely for the web Assistant and Android.
 
 - `/api/assistant/config` exposes `desktop_agent`, `desktop_agent_connected`,
   and `desktop_agent_workspace`.
+- The Desktop tab lists connected companions as selectable cards and updates
+  live as they open/close. Selecting one switches terminal/file/git tools to
+  that machine; multiple companions can be registered per user.
+- If a companion has no workspace, its terminal still runs in the companion
+  home folder; file/git buttons stay disabled until a workspace is chosen.
 - Permissions, saved approvals, and custom profiles/commands live in
   **Assistant Settings → Desktop**, not the Desktop tab.
 - Harness polls carry the workspace root; filesystem jobs run in the companion
