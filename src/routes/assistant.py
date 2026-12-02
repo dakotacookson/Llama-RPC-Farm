@@ -435,11 +435,11 @@ def _agent_profiles(owner: str, key: str = "") -> list:
     return out
 
 
-def _agent_profile(owner: str, key: str, agent_id: str):
+def _agent_profile(owner: str, key: str, agent_id: str, extra=None):
     aid = str(agent_id or "").strip()
     if not aid:
         return None
-    for p in _agent_profiles(owner, key):
+    for p in list(_agent_profiles(owner, key)) + list(extra or []):
         if str(p.get("id")) == aid:
             return p
     return None
@@ -467,7 +467,7 @@ def _commands(owner: str, key: str = "") -> list:
     return out
 
 
-def _expand_command(text: str, owner: str, key: str) -> tuple:
+def _expand_command(text: str, owner: str, key: str, extra=None) -> tuple:
     """Return (expanded_text, command_or_none)."""
     import shlex
     raw = str(text or "")
@@ -480,8 +480,8 @@ def _expand_command(text: str, owner: str, key: str) -> tuple:
     if not parts:
         return raw, None
     name, args = parts[0], parts[1:]
-    cmd = next((c for c in _commands(owner, key) if c.get("name") == name),
-               None)
+    cmd = next((c for c in (list(_commands(owner, key)) + list(extra or []))
+                if c.get("name") == name), None)
     if not cmd:
         return raw, None
     tpl = str(cmd.get("template") or "")
@@ -498,24 +498,33 @@ def _expand_command(text: str, owner: str, key: str) -> tuple:
 _PLUGIN_TOOLS_CACHE: dict = {}
 
 
-async def _desktop_plugin_tools(owner: str) -> list:
+async def _desktop_plugin_catalog(owner: str) -> dict:
     if not companion_harness.workspace(owner):
-        return []
+        return {"tools": [], "commands": [], "agents": []}
     now = time.time()
     cached = _PLUGIN_TOOLS_CACHE.get(owner)
     if cached and now - cached.get("ts", 0) < 10:
-        return cached.get("tools") or []
+        return cached.get("catalog") or {"tools": [], "commands": [], "agents": []}
     res = await companion_harness.enqueue_job(
         owner, {"kind": "fs", "op": "plugin_catalog", "args": {}}, 30)
-    tools = []
-    if res.get("ok") and isinstance(res.get("data"), list):
-        tools = [t for t in res["data"] if isinstance(t, dict)]
-    _PLUGIN_TOOLS_CACHE[owner] = {"ts": now, "tools": tools}
-    return tools
+    data = res.get("data") if res.get("ok") else None
+    if not isinstance(data, dict):
+        data = {"tools": [], "commands": [], "agents": []}
+    data = {
+        "tools": data.get("tools") if isinstance(data.get("tools"), list) else [],
+        "commands": data.get("commands") if isinstance(data.get("commands"), list) else [],
+        "agents": data.get("agents") if isinstance(data.get("agents"), list) else [],
+    }
+    _PLUGIN_TOOLS_CACHE[owner] = {"ts": now, "catalog": data}
+    return data
+
+
+async def _desktop_plugin_tools(owner: str) -> list:
+    return (await _desktop_plugin_catalog(owner)).get("tools", [])
 
 
 async def _expand_command_shells(text: str, owner: str, request) -> str:
-    """Run `!`cmd`` blocks for commands on the desktop harness only."""
+    """Run shell blocks for commands on the desktop harness only."""
     import re
     raw = str(text or "")
     blocks = list(re.finditer(r"!`([^`]+)`", raw))
@@ -530,9 +539,8 @@ async def _expand_command_shells(text: str, owner: str, request) -> str:
                       "[command block skipped: workspace not set]", raw)
     out = raw
     for m in blocks:
-        cmd = m.group(1)
         res = await companion_harness.enqueue_job(
-            owner, {"kind": "terminal", "command": cmd, "cwd": ws}, 90)
+            owner, {"kind": "terminal", "command": m.group(1), "cwd": ws}, 90)
         text_out = str(res.get("output") or "") if res.get("ok") else (
             "[command failed: " + str(res.get("error") or "unknown") + "]")
         out = out.replace(m.group(0), text_out, 1)
@@ -4081,11 +4089,14 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     store_key = _store_key(request)
     settings = _load_settings(owner, store_key)
     companion_mode = _is_companion(request)
+    plugin_catalog = (await _desktop_plugin_catalog(owner)
+                      if companion_mode else {})
     if companion_mode and c.messages:
         last = c.messages[-1]
         if getattr(last, "role", "") == "user":
-            expanded, cmd = _expand_command(str(last.content or ""), owner,
-                                            store_key)
+            expanded, cmd = _expand_command(
+                str(last.content or ""), owner, store_key,
+                extra=plugin_catalog.get("commands") or [])
             if cmd is not None:
                 last.content = await _expand_command_shells(
                     expanded, owner, request)
@@ -4094,7 +4105,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                 if cmd.get("model"):
                     c.model = str(cmd["model"])
     profile = (_agent_profile(
-        owner, store_key, c.agent or str(settings.get("agent_profile") or ""))
+        owner, store_key, c.agent or str(settings.get("agent_profile") or ""),
+        extra=plugin_catalog.get("agents") or [])
         if companion_mode else None)
     if profile and profile.get("model"):
         c.model = str(profile["model"])
@@ -4122,7 +4134,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     _t_prepare = time.monotonic()
     ctx = await run_in_threadpool(_context, request)
     if ctx.get("desktop_agent_connected"):
-        ctx["desktop_plugin_tools"] = await _desktop_plugin_tools(owner)
+        ctx["desktop_plugin_tools"] = (plugin_catalog.get("tools") or [])
     system = _dynamic_system_prompt(ctx, c, request)
     if profile and str(profile.get("system") or "").strip():
         system = ((system + "\n\n") if system else "") + (
@@ -4778,6 +4790,14 @@ async def _desktop_read_job(request: Request, op: str, args: dict):
     if isinstance(data, dict) and data.get("error"):
         raise HTTPException(400, str(data["error"]))
     return data
+
+
+@router.get("/api/assistant/desktop/plugin-catalog")
+async def desktop_plugin_catalog(request: Request):
+    if not _is_companion(request) or not companion_harness.connected(
+            _owner(request)):
+        raise HTTPException(400, "desktop harness is not connected")
+    return await _desktop_plugin_catalog(_owner(request))
 
 
 @router.get("/api/assistant/desktop/fs")

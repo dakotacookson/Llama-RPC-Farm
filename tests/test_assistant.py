@@ -682,3 +682,13 @@ def test_command_shell_blocks_desktop_only(monkeypatch):
     out = asyncio.run(assistant._expand_command_shells(
         "x !`git status`", "o", Req()))
     assert "skipped" in out
+
+
+def test_plugin_commands_and_agents_merge():
+    cmds = [{"name": "plugin-demo-hello", "template": "Say $ARGUMENTS"}]
+    text, cmd = assistant._expand_command(
+        "/plugin-demo-hello hi", "p", "", extra=cmds)
+    assert cmd and text == "Say hi"
+    agents = [{"id": "plugin-demo-helper", "name": "Helper", "system": "Help"}]
+    prof = assistant._agent_profile("p", "", "plugin-demo-helper", extra=agents)
+    assert prof and prof["name"] == "Helper"

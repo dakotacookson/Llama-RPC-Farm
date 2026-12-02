@@ -313,6 +313,13 @@ Plugins are trusted local Node code. They can be disabled with the companion
 config `plugins_disabled` list, reloaded from the menu, and tool calls time out
 after `timeout_ms` (default 60 seconds). No sandbox is claimed.
 
+## Plugin commands and agents
+
+Trusted desktop plugins can register commands (namespaced `plugin-<id>-<name>`)
+and agent profiles in addition to tools. They appear in the desktop command
+menu/profile picker only while the harness is connected; permissions still
+apply. Plugin-provided inference providers remain future work.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,
