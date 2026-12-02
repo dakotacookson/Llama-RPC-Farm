@@ -694,7 +694,7 @@ async def _expand_command_shells(text: str, owner: str, request) -> str:
     blocks = list(re.finditer(r"!`([^`]+)`", raw))
     if not blocks:
         return raw
-    if not _is_companion(request) or not companion_harness.connected(owner):
+    if not companion_harness.connected(owner):
         return re.sub(r"!`([^`]+)`",
                       "[command block skipped: desktop harness required]", raw)
     ws = companion_harness.workspace(owner)
@@ -767,10 +767,9 @@ async def _desktop_project_context(owner: str) -> list:
 def _desktop_agent_state(request: Request) -> dict:
     """Desktop-agent capabilities: same companion flag as the terminal harness."""
     owner = _owner(request)
-    flagged = _is_companion(request)
-    connected = flagged and companion_harness.connected(owner)
+    connected = companion_harness.connected(owner)
     return {
-        "desktop_agent": flagged,
+        "desktop_agent": connected,
         "desktop_agent_connected": connected,
         "desktop_agent_workspace": (companion_harness.workspace(owner)
                                     if connected else ""),
@@ -1832,7 +1831,7 @@ def _context(request: Request) -> dict:
 @router.get("/api/assistant/config")
 async def assistant_config(request: Request):
     ctx = await run_in_threadpool(_context, request)
-    if _is_companion(request):
+    if companion_harness.connected(_owner(request)):
         owner = _owner(request)
         cat = await _desktop_plugin_catalog(owner)
         _merge_provider_models(ctx, cat.get("providers") or [])
@@ -4329,7 +4328,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     owner = _owner(request)
     store_key = _store_key(request)
     settings = _load_settings(owner, store_key)
-    companion_mode = _is_companion(request)
+    companion_mode = companion_harness.connected(owner)
     plugin_catalog = (await _desktop_plugin_catalog(owner)
                       if companion_mode else {})
     ctx = await run_in_threadpool(_context, request)
@@ -4536,7 +4535,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         if tok:
             fwd["authorization"] = f"Bearer {tok}"
 
-    companion = _is_companion(request)
+    companion = companion_harness.connected(owner)
     tools, dispatch = _assistant_tool_specs(ctx, c, companion=companion)
     _alog("chat_prepared model=%s tools=%d companion=%s prepare_ms=%d",
           c.model, len(tools), bool(companion),
@@ -5076,7 +5075,7 @@ class HarnessResultIn(pydantic.BaseModel):
 
 async def _desktop_read_job(request: Request, op: str, args: dict):
     owner = _owner(request)
-    if not _is_companion(request) or not companion_harness.connected(owner):
+    if not companion_harness.connected(owner):
         raise HTTPException(400, "desktop harness is not connected")
     if not companion_harness.workspace(owner):
         raise HTTPException(400, "desktop workspace is not set")
@@ -5099,8 +5098,7 @@ async def list_mcp_prompts(request: Request):
 
 @router.get("/api/assistant/desktop/plugin-catalog")
 async def desktop_plugin_catalog(request: Request):
-    if not _is_companion(request) or not companion_harness.connected(
-            _owner(request)):
+    if not companion_harness.connected(_owner(request)):
         raise HTTPException(400, "desktop harness is not connected")
     return await _desktop_plugin_catalog(_owner(request))
 

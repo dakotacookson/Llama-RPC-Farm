@@ -17023,21 +17023,17 @@ function _asstRenderConfig() {
   _asstUpdateFeatureGates();
   _asstUpdateContextBudget();
   const desktopTab = $("#asst-side-desktop-tab");
-  if (desktopTab) desktopTab.hidden = !c.desktop_agent;
-  if (!c.desktop_agent && $("#asst-side-desktop") &&
-      !$("#asst-side-desktop").hidden) {
-    _asstSideTab("chats");
-  }
+  if (desktopTab) desktopTab.hidden = false;
   const desktop = $("#asst-desktop-agent");
   if (desktop) {
-    desktop.hidden = !c.desktop_agent;
+    desktop.hidden = false;
     const hint = $("#asst-desktop-agent-hint");
-    if (hint && c.desktop_agent) {
+    if (hint) {
       hint.textContent = c.desktop_agent_connected
         ? (c.desktop_agent_workspace
            ? "Workspace: " + c.desktop_agent_workspace
            : "Harness connected — choose a workspace in the desktop companion.")
-        : "Desktop harness disconnected; reopen the companion with the harness enabled.";
+        : "No live companion. Open the desktop companion with the harness enabled to use its terminal and workspace.";
       if (c.desktop_agent_connected) _asstLoadPermissions();
     }
     const noWs = !c.desktop_agent_workspace;
@@ -17794,9 +17790,6 @@ function _asstRenderHistory() {
 }
 
 function _asstSideTab(name) {
-  if (name === "desktop" && !((_asst.cfg || {}).desktop_agent)) {
-    name = "chats";
-  }
   const wrap = $("#asst-wrap");
   if (wrap && wrap.classList.contains("side-collapsed")) {
     _asstSetSideCollapsed(false);

@@ -2213,7 +2213,7 @@ technical | bugs, errors, login problems</textarea></label>
             <button type="button" data-asst-side="tools" role="tab" title="Tools"><i class="fa-solid fa-toolbox"></i><span class="asst-side-tab-label">Tools</span></button>
             <button type="button" data-asst-side="artifacts" role="tab" title="Artifacts"><i class="fa-solid fa-folder-open"></i><span class="asst-side-tab-label">Artifacts</span></button>
             <button type="button" data-asst-side="agents" role="tab" title="Sub-agents"><i class="fa-solid fa-diagram-project"></i><span class="asst-side-tab-label">Agents</span></button>
-            <button type="button" id="asst-side-desktop-tab" data-asst-side="desktop" role="tab" title="Desktop agent" hidden><i class="fa-solid fa-desktop"></i><span class="asst-side-tab-label">Desktop</span></button>
+            <button type="button" id="asst-side-desktop-tab" data-asst-side="desktop" role="tab" title="Desktop agent"><i class="fa-solid fa-desktop"></i><span class="asst-side-tab-label">Desktop</span></button>
             <button type="button" class="asst-side-collapse" id="asst-side-collapse" title="Collapse panel" aria-label="Collapse panel"><i class="fa-solid fa-angles-left"></i></button>
           </div>
           <div class="asst-side-pane" id="asst-side-chats" role="tabpanel">
@@ -2286,20 +2286,6 @@ technical | bugs, errors, login problems</textarea></label>
                   <button type="button" class="small" id="asst-fs-root"><i class="fa-solid fa-folder-tree"></i> Browse</button>
                 </div>
                 <div id="asst-desktop-panel" class="hint" style="margin-top:8px"></div>
-                <div class="hint" style="margin-top:8px">Saved approvals</div>
-                <div id="asst-perm-rules" class="hint">No saved approvals.</div>
-                <button type="button" class="small danger" id="asst-perm-clear"><i class="fa-solid fa-eraser"></i> Clear approvals</button>
-                <details class="asst-tool-group">
-                  <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Custom profiles &amp; commands</b></summary>
-                  <label>Custom agent profiles (JSON array)
-                    <textarea id="asst-custom-agents" rows="4" spellcheck="false"></textarea>
-                  </label>
-                  <button type="button" class="small" id="asst-custom-agents-save">Save profiles</button>
-                  <label>Custom commands (JSON array)
-                    <textarea id="asst-custom-commands" rows="4" spellcheck="false"></textarea>
-                  </label>
-                  <button type="button" class="small" id="asst-custom-commands-save">Save commands</button>
-                </details>
               </div>
             </details>
           </div>
@@ -2367,6 +2353,7 @@ technical | bugs, errors, login problems</textarea></label>
                 <button type="button" class="hw-chip" data-asst-sec="context"><i class="fa-solid fa-puzzle-piece"></i> Context</button>
                 <button type="button" class="hw-chip" data-asst-sec="memory"><i class="fa-solid fa-brain"></i> Memory</button>
                 <button type="button" class="hw-chip" data-asst-sec="generation"><i class="fa-solid fa-sliders"></i> Generation</button>
+                <button type="button" class="hw-chip" data-asst-sec="desktop"><i class="fa-solid fa-desktop"></i> Desktop</button>
                 <button type="button" class="hw-chip" data-asst-sec="cloud" hidden><i class="fa-solid fa-cloud"></i> Cloud</button>
               </nav>
               <div class="asst-settings-panels">
@@ -2409,6 +2396,24 @@ technical | bugs, errors, login problems</textarea></label>
                     <button type="button" class="small" id="asst-system-expand"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> View full prompt &amp; expand</button>
                   </div>
                   <p class="hint" style="margin-top:8px">Your text is appended to the farm's dynamic system prompt (capabilities, rendering rules, and ask-when-unsure guidance). Temperature and max tokens come from each model's own config — the Assistant does not override them.</p>
+                </div>
+                <div class="asst-sec" data-asst-panel="desktop" hidden>
+                  <h3>Desktop permissions &amp; custom agents</h3>
+                  <p class="hint">Approvals and custom profiles/commands apply to desktop-agent sessions only.</p>
+                  <div class="hint" style="margin-top:8px">Saved approvals</div>
+                  <div id="asst-perm-rules" class="hint">No saved approvals.</div>
+                  <button type="button" class="small danger" id="asst-perm-clear"><i class="fa-solid fa-eraser"></i> Clear approvals</button>
+                  <details class="asst-tool-group">
+                    <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Custom profiles &amp; commands</b></summary>
+                    <label>Custom agent profiles (JSON array)
+                      <textarea id="asst-custom-agents" rows="4" spellcheck="false"></textarea>
+                    </label>
+                    <button type="button" class="small" id="asst-custom-agents-save">Save profiles</button>
+                    <label>Custom commands (JSON array)
+                      <textarea id="asst-custom-commands" rows="4" spellcheck="false"></textarea>
+                    </label>
+                    <button type="button" class="small" id="asst-custom-commands-save">Save commands</button>
+                  </details>
                 </div>
                 <div class="asst-sec" data-asst-panel="cloud" hidden>
                   <h3>Cloud provider (Ollama)</h3>
