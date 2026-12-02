@@ -18173,6 +18173,24 @@ function _asstShowQuestion(q) {
   showStep(0);
 }
 
+function _asstIsMarkdown(src) {
+  const t = String(src || "");
+  return /```|^\s{0,3}#{1,6}\s|^\s*[-*+]\s|^\s*\d+\.\s|^\s*\|.*\||\*\*|__|\[[^\]]+\]\(|^\s*>|`[^`]+`/m.test(t);
+}
+
+function _asstAnswerInner(src) {
+  const t = String(src || "");
+  if (_asstIsMarkdown(t)) return renderMarkdown(t);
+  return escHtml(t).replace(/\n/g, "<br>");
+}
+
+function _asstAnswerHtml(src) {
+  const t = String(src || "");
+  return _asstIsMarkdown(t)
+    ? `<div class="md-block">${renderMarkdown(t)}</div>`
+    : `<div class="asst-plain">${escHtml(t).replace(/\n/g, "<br>")}</div>`;
+}
+
 function _asstAddMessage(role, text, images, opts = {}) {
   const log = $("#asst-log");
   if (!log) return null;
@@ -18190,7 +18208,7 @@ function _asstAddMessage(role, text, images, opts = {}) {
     const reasonHtml = reasoning
       ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
       : "";
-    div.innerHTML = reasonHtml + mdBlockHtml(text);
+    div.innerHTML = reasonHtml + _asstAnswerHtml(text);
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "asst-msg-copy";
@@ -19914,13 +19932,13 @@ async function asstSend() {
       holder.classList.remove("thinking");
       holder.classList.add("answering");
       streamSkel.md.innerHTML = full
-        ? renderMarkdown(full)
+        ? _asstAnswerInner(full)
         : (reasoning ? '<p class="hint">No final text was returned.</p>'
-                     : renderMarkdown(full));
+                     : _asstAnswerInner(full));
     } else {
       const finalAnswer = full
-        ? mdBlockHtml(full)
-        : (reasoning ? '<p class="hint">No final text was returned.</p>' : mdBlockHtml(full));
+        ? _asstAnswerHtml(full)
+        : (reasoning ? '<p class="hint">No final text was returned.</p>' : _asstAnswerHtml(full));
       holder.innerHTML = toolHtml() + memHtml() + (reasoning
         ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details><div class="chat-answer">${finalAnswer}</div>`
         : finalAnswer);
@@ -19942,7 +19960,7 @@ async function asstSend() {
     if (stopped) {
       holder.innerHTML = (reasoning
         ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
-        : "") + mdBlockHtml(full || "_(stopped)_");
+        : "") + _asstAnswerHtml(full || "_(stopped)_");
       renderMermaidIn(holder);
       if (full || reasoning) {
         _asst.history.push({ role: "assistant", content: full,
