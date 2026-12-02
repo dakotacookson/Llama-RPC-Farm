@@ -19086,12 +19086,17 @@ function _asstChatAgo(ts) {
 
 let _asstKnownChatIds = null;
 let _asstChatSel = new Set();
+let _asstChatSelectMode = false;
 
 function _asstChatBulkRender() {
   const bar = $("#asst-chat-bulk");
   if (!bar) return;
   const n = _asstChatSel.size;
-  bar.hidden = n === 0;
+  bar.hidden = !_asstChatSelectMode;
+  const toggle = $("#asst-chat-select-toggle");
+  if (toggle) toggle.innerHTML = _asstChatSelectMode
+    ? '<i class="fa-solid fa-xmark"></i> Cancel'
+    : '<i class="fa-solid fa-square-check"></i> Select';
   const count = $("#asst-chat-bulk-count");
   if (count) count.textContent = `${n} selected`;
   const all = $("#asst-chat-bulk-all");
@@ -19099,6 +19104,28 @@ function _asstChatBulkRender() {
     const total = (_asst.chatList || []).length;
     all.textContent = n && n === total ? "None" : "Select all";
   }
+}
+
+async function _asstExportSelectedChats() {
+  const ids = [..._asstChatSel];
+  if (!ids.length) return;
+  const chats = [];
+  for (const id of ids) {
+    try {
+      chats.push(await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}/export`));
+    } catch (_) {}
+  }
+  if (!chats.length) { toast("Nothing to export", "bad"); return; }
+  const blob = new Blob([JSON.stringify({ version: 1, chats }, null, 2)],
+    { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "farm-chats-export.json";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+  toast(`${chats.length} chat${chats.length === 1 ? "" : "s"} exported`, "ok");
 }
 
 async function _asstDeleteSelectedChats() {
@@ -19112,6 +19139,7 @@ async function _asstDeleteSelectedChats() {
     } catch (_) {}
   }
   _asstChatSel.clear();
+  _asstChatSelectMode = false;
   if (last) {
     _asst.chatList = (last.chats && last.chats.chats) || [];
     const active = last.chats && last.chats.active;
@@ -19165,10 +19193,9 @@ function _asstRenderChatList() {
   host.innerHTML = rows.map(c => {
     const enter = (prev && !prev.has(c.id)) ? " asst-chat-item-enter" : "";
     const active = c.id === _asst.chatId ? " active" : "";
-    const sel = _asstChatSel.has(c.id) ? " selected" : "";
+    const sel = _asstChatSelectMode && _asstChatSel.has(c.id) ? " selected" : "";
     return `
     <div class="asst-chat-item${active}${enter}${sel}" data-chat-id="${escHtml(c.id)}">
-      <input type="checkbox" class="asst-chat-check" data-chat-select="${escHtml(c.id)}" ${_asstChatSel.has(c.id) ? "checked" : ""} aria-label="Select chat">
       <div class="asst-chat-item-main">
         <div class="asst-chat-item-title">${escHtml(c.title || "New chat")}</div>
         <div class="asst-chat-item-meta">${c.message_count || 0} msg · ${_asstChatAgo(c.updated)}</div>
@@ -19179,19 +19206,16 @@ function _asstRenderChatList() {
   _asstKnownChatIds = next;
   host.querySelectorAll("[data-chat-id]").forEach(el => {
     el.addEventListener("click", (e) => {
-      if (e.target.closest("[data-chat-del]") ||
-          e.target.closest("[data-chat-select]")) return;
+      if (e.target.closest("[data-chat-del]")) return;
+      if (_asstChatSelectMode) {
+        const id = el.dataset.chatId;
+        if (_asstChatSel.has(id)) _asstChatSel.delete(id);
+        else _asstChatSel.add(id);
+        el.classList.toggle("selected", _asstChatSel.has(id));
+        _asstChatBulkRender();
+        return;
+      }
       _asstSelectChat(el.dataset.chatId);
-    });
-  });
-  host.querySelectorAll("[data-chat-select]").forEach(cb => {
-    cb.addEventListener("click", (e) => e.stopPropagation());
-    cb.addEventListener("change", () => {
-      const id = cb.dataset.chatSelect;
-      if (cb.checked) _asstChatSel.add(id);
-      else _asstChatSel.delete(id);
-      cb.closest(".asst-chat-item")?.classList.toggle("selected", cb.checked);
-      _asstChatBulkRender();
     });
   });
   _asstChatBulkRender();
@@ -20243,6 +20267,11 @@ on("#asst-side-collapse", "click", () => _asstSetSideCollapsed(!$("#asst-wrap")?
 on("#asst-side-toggle", "click", () => _asstSetSideCollapsed(!$("#asst-wrap")?.classList.contains("side-collapsed")));
 _asstInitSide();
 on("#asst-chat-new", "click", _asstNewChat);
+on("#asst-chat-select-toggle", "click", () => {
+  _asstChatSelectMode = !_asstChatSelectMode;
+  if (!_asstChatSelectMode) _asstChatSel.clear();
+  _asstRenderChatList();
+});
 on("#asst-chat-bulk-all", "click", () => {
   const total = (_asst.chatList || []).length;
   if (_asstChatSel.size && _asstChatSel.size === total) _asstChatSel.clear();
@@ -20253,6 +20282,7 @@ on("#asst-chat-bulk-none", "click", () => {
   _asstChatSel.clear();
   _asstRenderChatList();
 });
+on("#asst-chat-bulk-export", "click", _asstExportSelectedChats);
 on("#asst-chat-bulk-delete", "click", _asstDeleteSelectedChats);
 on("#asst-chat-refresh", "click", _asstRefreshChatList);
 on("#asst-artifacts-refresh", "click", _asstLoadArtifacts);
