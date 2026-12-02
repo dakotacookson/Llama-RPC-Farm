@@ -529,6 +529,28 @@ async def _desktop_plugin_tools(owner: str) -> list:
     return (await _desktop_plugin_catalog(owner)).get("tools", [])
 
 
+_SESSION_EVENT_TASKS: set = set()
+
+
+def _desktop_session_event(owner: str, event: str, data: dict) -> None:
+    """Fire-and-forget chat lifecycle event to desktop plugins."""
+    if not owner or not companion_harness.workspace(owner):
+        return
+
+    async def _run():
+        await companion_harness.enqueue_job(
+            owner, {"kind": "fs", "op": "plugin_transform",
+                    "args": {"stage": "session",
+                             "payload": {"event": event, **data}}}, 15)
+
+    try:
+        task = asyncio.create_task(_run())
+        _SESSION_EVENT_TASKS.add(task)
+        task.add_done_callback(_SESSION_EVENT_TASKS.discard)
+    except RuntimeError:
+        pass
+
+
 async def _desktop_plugin_transform(owner: str, stage: str,
                                     payload: dict) -> dict:
     if not companion_harness.workspace(owner):
@@ -969,6 +991,8 @@ async def create_chat(k: ChatCreateIn, request: Request):
         "type": "chats", "action": "created",
         "chat_id": chat.get("id") or "",
         "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_created",
+                           {"chat_id": chat.get("id") or ""})
     return chat
 
 
@@ -993,6 +1017,9 @@ async def revert_chat(chat_id: str, k: RevertIn, request: Request):
     assistant_events.publish(owner, {
         "type": "chats", "action": "saved", "chat_id": chat_id,
         "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_archived",
+                           {"chat_id": chat_id,
+                            "archived": bool(k.archived)})
     return _chat_view(chat, chat_id)
 
 
@@ -1041,6 +1068,8 @@ async def fork_chat(chat_id: str, k: ForkIn, request: Request):
     assistant_events.publish(owner, {
         "type": "chats", "action": "created", "chat_id": cid,
         "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_forked",
+                           {"chat_id": cid, "source": chat_id})
     return _chat_view(chat, cid)
 
 
@@ -1069,6 +1098,7 @@ async def import_chat(k: ImportChatIn, request: Request):
     assistant_events.publish(owner, {
         "type": "chats", "action": "created", "chat_id": cid,
         "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_imported", {"chat_id": cid})
     return _chat_view(chat, cid)
 
 
@@ -1116,6 +1146,7 @@ async def save_chat(chat_id: str, k: ChatSaveIn, request: Request):
     assistant_events.publish(owner, {
         "type": "chats", "action": "saved", "chat_id": chat_id,
         "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_saved", {"chat_id": chat_id})
     return chat
 
 
@@ -1131,6 +1162,7 @@ async def clear_chat(chat_id: str, request: Request):
     assistant_events.publish(owner, {
         "type": "chats", "action": "cleared", "chat_id": chat_id,
         "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_cleared", {"chat_id": chat_id})
     return chat
 
 
@@ -1146,6 +1178,7 @@ async def delete_chat(chat_id: str, request: Request):
     assistant_events.publish(owner, {
         "type": "chats", "action": "deleted", "chat_id": chat_id,
         "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_deleted", {"chat_id": chat_id})
     return {"ok": True, "chats": _list_chats(owner, key)}
 
 

@@ -212,7 +212,7 @@ Acceptance: desktop agent can review changes and isolate work without unsafe git
 
 - [x] Plugin package format and manifest; allowlisted locations only.
 - [x] Prompt, model-request, permission, and tool pre/post hooks.
-- [ ] Session-event plugin hooks.
+- [x] Session-event plugin hooks.
 - [x] Custom tools/commands/agents registration.
 - [ ] Plugin-provided providers.
 - [x] Timeout/error isolation; disable switch.

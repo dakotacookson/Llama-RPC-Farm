@@ -327,6 +327,13 @@ tool permissions. Prompt/model transforms run through the harness before model
 calls; a permission hook denial is reported to the model as a denied tool.
 Session-event hooks remain future work.
 
+## Desktop plugin session events
+
+Desktop plugins receive `chat_created`, `chat_saved`, `chat_cleared`,
+`chat_deleted`, `chat_forked`, `chat_imported`, and `chat_archived` session
+events through the `session` hook. Events are fire-and-forget and never block
+the chat response.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,
