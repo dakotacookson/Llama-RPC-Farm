@@ -57,7 +57,7 @@ Qdrant collections, the terminal sandbox identity, and the stored conversation.
 | **Artifacts** | Files written by the terminal tool under `artifacts/` are listed in the side panel's **Artifacts** tab. Click a whole row (or **All**) to multi-select; **Download** zips multiple files, **Delete** removes immediately with no confirm prompt. |
 | **Memory (embeddings)** | Upload documents with `+` (txt, md, csv, json, html/xml, pdf, docx, xlsx, code, …); they are extracted, embedded, upserted into the selected Qdrant collection, and pinned to the current chat's context. Each message recalls matching chunks. |
 | **Tools** | Selected **Skills**, selected **MCP server tools**, and the optional **Terminal sandbox** are exposed as native model tools/context. Only checked entries are offered. |
-| **Terminal** | When enabled, the model gets a `run_terminal` tool that runs commands in the user's Docker sandbox. It is prompted to use it for real work — running Python/Node/shell, math, coding, file conversion, and zipping artifacts — and to install missing tools (`pip3 install --user`, `npm install`, `sudo apt-get install -y`) rather than refusing. The addon auto-installs on first use. |
+| **Terminal** | When enabled, the model gets a `run_terminal` tool that runs commands in the user's Docker sandbox — or, for the desktop companion, in the user's **native terminal harness**. It is prompted to use it for real work — running Python/Node/shell, math, coding, file conversion, and zipping artifacts — and to install missing tools (`pip3 install --user`, `npm install`, `sudo apt-get install -y`) rather than refusing. The addon auto-installs on first use. |
 
 ## Tool loop and transparency
 
@@ -117,6 +117,19 @@ concrete steps with exactly one `in_progress`.
   `x/y todos` with a progress bar and the detail modal lists the steps.
 - `GET /api/assistant/todos?chat_id=` returns the master list.
 - Skipped for one-step requests.
+
+## Companion terminal harness
+
+The desktop companion can act as the terminal instead of the farm's Open
+Terminal sandbox. It enables a **harness** toggle; the app sets a
+`farm_companion=1` cookie for the farm origin and long-polls
+`/api/assistant/companion/harness/poll` for jobs. The farm routes that user's
+`run_terminal` calls (main chat and sub-agents) to the harness, executes them
+locally (PowerShell on Windows, bash on Linux/macOS), and posts results back to
+`/api/assistant/companion/harness/result`. Open Terminal is not used while the
+harness is active. Jobs/results are owner-scoped and the harness is considered
+connected only while it polls. Android keeps using Open Terminal (no arbitrary
+native shell).
 
 ## Sub-agents
 

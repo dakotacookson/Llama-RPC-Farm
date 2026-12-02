@@ -267,6 +267,8 @@ and should use the Docker-backed Open Terminal addon.
 | `POST /api/assistant/chats/{id}/clear` | Clear one chat's messages |
 | `GET/POST /api/assistant/settings` | Per-user models, skills, MCP servers, terminal preference |
 | `POST /api/assistant/system-prompt` | Preview the assembled dynamic system prompt for current capabilities + extra instructions |
+| `POST /api/assistant/companion/harness/poll` | Desktop companion long-poll: fetch the next terminal job |
+| `POST /api/assistant/companion/harness/result` | Desktop companion: submit a harness job result |
 | `GET /api/assistant/todos?chat_id=` | Master todo list for a chat |
 | `GET /api/assistant/agents/board?chat_id=` | Shared run contract + board events |
 | `GET /api/assistant/agents` | List the caller's sub-agents + capacity (optional `?model=`) |

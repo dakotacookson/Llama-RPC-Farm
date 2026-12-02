@@ -28,6 +28,7 @@ from fastapi.responses import StreamingResponse
 
 import access
 import assistant_agents
+import companion_harness
 import config_loader as cfg
 import engine_registry
 import features
@@ -133,6 +134,19 @@ _SETTINGS_KEYS = {
 
 
 _ASSISTANT_KDF_SALT = b"llama-rpc-farm/assistant/store/v1"
+
+
+def _is_companion(request: Request) -> bool:
+    """True when the request comes from the desktop companion app.
+
+    The companion sets a `farm_companion=1` cookie for the farm origin only
+    while its native terminal harness is enabled."""
+    try:
+        if (request.cookies.get("farm_companion") or "").strip() == "1":
+            return True
+        return (request.headers.get("x-farm-companion") or "").strip() == "1"
+    except Exception:
+        return False
 
 
 def _store_key(request: Request) -> str:
@@ -2052,7 +2066,8 @@ def _terminal_text(out: dict) -> str:
     return (head + "\n" + body + tail)[:12000]
 
 
-def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False):
+def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
+                          companion=False):
     tools, dispatch = [], {}
     # Main chat only: structured clarifying questions. Sub-agents must never
     # talk to the user, so they get no ask_user tool.
@@ -2075,7 +2090,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False):
                            (_CANCEL_AGENT_TOOL, "cancel_agent")):
             tools.append(spec)
             dispatch[name] = {"kind": "agents", "tool": name}
-    if c.terminal_enabled and ctx.get("terminal_installed"):
+    if c.terminal_enabled and (companion or ctx.get("terminal_installed")):
         tools.append(_TERMINAL_TOOL)
         dispatch["run_terminal"] = {"kind": "terminal"}
     if c.collection and c.embedding_model:
@@ -2148,18 +2163,27 @@ def _mcp_result_text(result) -> str:
 
 
 async def _execute_tool_text(name, args, spec, user, session,
-                             terminal_err="") -> str:
+                             terminal_err="", owner="", companion=False) -> str:
     """Execute a non-ask/non-agent tool and return its text result.
 
     Shared by the main chat tool loop and sub-agents so both use identical
     terminal/memory/MCP behavior."""
     kind = spec.get("kind")
     if kind == "terminal":
-        if terminal_err:
-            return f"[error] terminal unavailable: {terminal_err}"
         cmd = str(args.get("command") or "").strip()
         if not cmd:
             return "[error] missing command"
+        if companion:
+            res = await companion_harness.enqueue(
+                owner, cmd, str(args.get("cwd") or ""), 60)
+            if not res.get("ok"):
+                return "[error] " + str(res.get("error") or "harness failed")
+            out = str(res.get("output") or "")
+            code = res.get("exit_code")
+            head = f"[exit {code}]\n" if code is not None else ""
+            return (head + out)[:12000]
+        if terminal_err:
+            return f"[error] terminal unavailable: {terminal_err}"
         out = await run_in_threadpool(
             terminal.exec_command, user, cmd,
             str(args.get("cwd") or ""), session, 60)
@@ -2316,16 +2340,16 @@ def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
 
 
 async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
-                        user: str, session: str) -> None:
+                        user: str, session: str, companion: bool = False) -> None:
     """Background sub-agent: own context, own tool loop, concise report."""
     aid = agent["id"]
     model = agent.get("model") or c.model
     tools, dispatch = _assistant_tool_specs(
-        ctx, c, allow_agents=False, for_subagent=True)
+        ctx, c, allow_agents=False, for_subagent=True, companion=companion)
     convo = [{"role": "system", "content": _agent_system_prompt(agent, ctx, c)},
              {"role": "user", "content": agent.get("task") or ""}]
     terminal_err = ""
-    if c.terminal_enabled and ctx.get("terminal_installed"):
+    if (not companion) and c.terminal_enabled and ctx.get("terminal_installed"):
         terminal_err = await run_in_threadpool(_ensure_terminal_sync)
     timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0, pool=60.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
@@ -2467,7 +2491,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     text_out = _todo_summary(todos)
                 else:
                     text_out = await _execute_tool_text(
-                        name, args, spec, user, session, terminal_err)
+                        name, args, spec, user, session, terminal_err,
+                        owner=agent.get("owner") or "", companion=companion)
                 assistant_agents.add_step(aid, "tool_result", name, text_out)
                 convo.append({"role": "tool",
                               "tool_call_id": tc.get("id") or "call",
@@ -2481,7 +2506,7 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
 
 
 async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
-                             user, session) -> str:
+                             user, session, companion: bool = False) -> str:
     owner = _owner(request)
     key = _store_key(request)
     if tool == "spawn_agents":
@@ -2544,7 +2569,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
                 a["board_dir"] = run.get("dir") or ""
             assistant_agents.spawn(
                 a, lambda ag, ctx=ctx: _run_subagent(
-                    ag, ctx, c, fwd, user, session))
+                    ag, ctx, c, fwd, user, session, companion))
             created.append(a)
         if not created:
             extra = ("\n" + "\n".join(errors)) if errors else ""
@@ -2591,7 +2616,8 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
 
 
 async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
-                               dispatch, terminal_enabled, ctx=None):
+                               dispatch, terminal_enabled, ctx=None,
+                               companion=False):
     user = _login_name(request)
     session = "assistant-" + _owner(request)[:16]
     base = _gateway_url("")
@@ -2601,7 +2627,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         final = ""
         content_streamed = False
         terminal_err = ""
-        if terminal_enabled:
+        if terminal_enabled and not companion:
             terminal_err = await run_in_threadpool(_ensure_terminal_sync)
         timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
                                 pool=60.0)
@@ -2730,10 +2756,11 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     elif spec.get("kind") == "agents":
                         text = await _handle_agent_tool(
                             spec.get("tool"), args, ctx or {}, c, request,
-                            fwd, user, session)
+                            fwd, user, session, companion=companion)
                     else:
                         text = await _execute_tool_text(
-                            name, args, spec, user, session, terminal_err)
+                            name, args, spec, user, session, terminal_err,
+                            owner=_owner(request), companion=companion)
                     _alog("tool_result name=%s chars=%d",
                           name, len(text or ""))
                     await q.put(("event", {"tool_result": {
@@ -2887,14 +2914,15 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     if tok:
         fwd["authorization"] = f"Bearer {tok}"
 
-    tools, dispatch = _assistant_tool_specs(ctx, c)
-    _alog("chat_prepared model=%s tools=%d prepare_ms=%d",
-          c.model, len(tools),
+    companion = _is_companion(request)
+    tools, dispatch = _assistant_tool_specs(ctx, c, companion=companion)
+    _alog("chat_prepared model=%s tools=%d companion=%s prepare_ms=%d",
+          c.model, len(tools), bool(companion),
           int((time.monotonic() - _t_prepare) * 1000))
     if tools:
         return await _assistant_tool_chat(
             msgs, c, request, fwd, hits, tools, dispatch,
-            c.terminal_enabled, ctx)
+            c.terminal_enabled, ctx, companion=companion)
 
     base = _gateway_url("")
 
@@ -3385,6 +3413,28 @@ async def assistant_answer(k: AnswerIn, request: Request):
     fut.set_result({"answers": answers})
     _alog("ask_user_answered id=%s answers=%d",
           k.question_id, len(answers))
+    return {"ok": True}
+
+
+class HarnessResultIn(pydantic.BaseModel):
+    id: str
+    exit_code: int = 0
+    output: str = ""
+
+
+@router.post("/api/assistant/companion/harness/poll")
+async def assistant_harness_poll(request: Request, timeout: int = 25):
+    """Long-poll for a terminal job from the desktop companion harness."""
+    owner = _owner(request)
+    job = await companion_harness.poll(owner, max(5, min(int(timeout), 50)))
+    return {"job": job, "connected": companion_harness.connected(owner)}
+
+
+@router.post("/api/assistant/companion/harness/result")
+async def assistant_harness_result(k: HarnessResultIn, request: Request):
+    ok = companion_harness.submit(_owner(request), k.id, k.exit_code, k.output)
+    if not ok:
+        raise HTTPException(404, "job not found or expired")
     return {"ok": True}
 
 
