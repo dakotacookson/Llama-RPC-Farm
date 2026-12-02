@@ -2473,7 +2473,17 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "Prefer read/list_dir/glob/grep before changing code. Use "
             "edit/write/patch for file changes and report the paths and a "
             "short diff. Never invent file contents; read first. run_terminal "
-            "is still available when a command is genuinely needed.")
+            "is still available when a command is genuinely needed. "
+            "Plugins are farm-managed OpenCode-compatible packages loaded on "
+            "this companion. They may add selectable tools under Tools "
+            "(named plugin_<id>_<tool>) and/or be hook-only context "
+            "transforms. A hook-only plugin has no callable tools; report it "
+            "as loaded with no tools, not as missing. Never inspect "
+            ".claude/plugins, Claude's installed_plugins.json, Hermes plugin "
+            "folders, or another app's plugin registry to decide what farm "
+            "plugins exist. The farm plugin cache is the companion's "
+            "userData/farm-plugins directory. To test a farm plugin, test "
+            "that package itself, not unrelated Claude/Hermes plugins.")
     if ctx.get("vision"):
         parts.append("An image can be attached to a message; inspect it when "
                      "the user asks about it.")
