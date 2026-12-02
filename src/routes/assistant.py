@@ -135,7 +135,7 @@ _SETTINGS_KEYS = {
     "chat_model", "vision_model", "audio_model", "embedding_model",
     "collection", "system_prompt", "temperature",
     "max_tokens", "skills", "mcp_servers", "terminal",
-    "context_compact_percent",
+    "context_compact_percent", "agent_profile",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -313,12 +313,14 @@ def _permission_saved_pattern(action: str, resource: str) -> str:
 
 
 async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
-                           key: str, user: str, q) -> str:
+                           key: str, user: str, q,
+                           agent_rules=None) -> str:
     action, resource = _permission_action_resource(name, args, spec)
     if not action:
         return ""
     rules = _load_permissions(owner, key)
-    effect = _permission_effect(action, resource, rules)
+    effect = _permission_effect(
+        action, resource, list(rules) + list(agent_rules or []))
     if effect == "allow":
         return ""
     if effect == "deny":
@@ -360,6 +362,119 @@ async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
     _alog("permission_denied owner=%s action=%s resource=%s",
           owner, action, resource)
     return f"[denied] user rejected {action} on '{resource}'"
+
+
+_BUILTIN_AGENTS = [
+    {"id": "build", "name": "Build", "mode": "primary",
+     "description": "Implement and verify changes in the workspace.",
+     "system": "", "permissions": []},
+    {"id": "plan", "name": "Plan", "mode": "primary",
+     "description": "Inspect and plan without editing files.",
+     "system": ("You are in plan mode. Inspect the workspace and propose a "
+                "concrete plan. Do not edit files or run destructive shell "
+                "commands unless the user explicitly asks."),
+     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
+    {"id": "explore", "name": "Explore", "mode": "primary",
+     "description": "Read-only codebase exploration.",
+     "system": ("You are an exploration agent. Read, search, and explain. "
+                "Do not edit files."),
+     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
+    {"id": "review", "name": "Review", "mode": "primary",
+     "description": "Review changes and report findings by severity.",
+     "system": ("Review the current workspace changes. Report findings in "
+                "severity order with file and line references. Do not edit."),
+     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
+]
+
+_BUILTIN_COMMANDS = [
+    {"name": "review", "description": "Review the current workspace changes.",
+     "template": ("Review the current workspace changes. Report findings in "
+                  "severity order with file and line references. $ARGUMENTS")},
+    {"name": "explain", "description": "Explain the selected code or path.",
+     "template": "Explain this clearly with short examples: $ARGUMENTS"},
+]
+
+
+def _load_agent_profiles(owner: str, key: str = "") -> list:
+    data = _read_store(owner, key)
+    vals = data.get("agent_profiles")
+    return [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
+
+
+def _save_agent_profiles(owner: str, key: str, vals: list) -> None:
+    data = _read_store(owner, key)
+    data["agent_profiles"] = vals[-100:]
+    _write_store(owner, data, key)
+
+
+def _agent_profiles(owner: str, key: str = "") -> list:
+    custom = {str(p.get("id")): p for p in _load_agent_profiles(owner, key)
+              if p.get("id")}
+    out = []
+    for base in _BUILTIN_AGENTS:
+        out.append(dict(base, **custom.pop(base["id"], {})))
+    out.extend(custom.values())
+    return out
+
+
+def _agent_profile(owner: str, key: str, agent_id: str):
+    aid = str(agent_id or "").strip()
+    if not aid:
+        return None
+    for p in _agent_profiles(owner, key):
+        if str(p.get("id")) == aid:
+            return p
+    return None
+
+
+def _load_commands(owner: str, key: str = "") -> list:
+    data = _read_store(owner, key)
+    vals = data.get("commands")
+    return [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
+
+
+def _save_commands(owner: str, key: str, vals: list) -> None:
+    data = _read_store(owner, key)
+    data["commands"] = vals[-200:]
+    _write_store(owner, data, key)
+
+
+def _commands(owner: str, key: str = "") -> list:
+    custom = {str(c.get("name")): c for c in _load_commands(owner, key)
+              if c.get("name")}
+    out = []
+    for base in _BUILTIN_COMMANDS:
+        out.append(dict(base, **custom.pop(base["name"], {})))
+    out.extend(custom.values())
+    return out
+
+
+def _expand_command(text: str, owner: str, key: str) -> tuple:
+    """Return (expanded_text, command_or_none)."""
+    import shlex
+    raw = str(text or "")
+    if not raw.startswith("/"):
+        return raw, None
+    try:
+        parts = shlex.split(raw[1:])
+    except ValueError:
+        return raw, None
+    if not parts:
+        return raw, None
+    name, args = parts[0], parts[1:]
+    cmd = next((c for c in _commands(owner, key) if c.get("name") == name),
+               None)
+    if not cmd:
+        return raw, None
+    tpl = str(cmd.get("template") or "")
+    raw_tpl = tpl
+    tpl = tpl.replace("$ARGUMENTS", " ".join(args))
+    for i in range(1, 10):
+        tpl = tpl.replace("$" + str(i), args[i - 1] if i <= len(args) else "")
+    if "$ARGUMENTS" not in raw_tpl and not any(
+            "$" + str(i) in raw_tpl for i in range(1, 10)) and args:
+        tpl = tpl.rstrip() + "\n\n" + " ".join(args)
+    return tpl, cmd
 
 
 def _settings_subscribe(owner: str) -> asyncio.Queue:
@@ -920,6 +1035,80 @@ async def put_assistant_settings(k: SettingsIn, request: Request):
     return {"ok": True}
 
 
+class ProfileIn(pydantic.BaseModel):
+    profile: dict = {}
+
+
+@router.get("/api/assistant/agent-profiles")
+async def list_agent_profiles(request: Request):
+    return {"profiles": _agent_profiles(_owner(request), _store_key(request))}
+
+
+@router.post("/api/assistant/agent-profiles")
+async def save_agent_profile(k: ProfileIn, request: Request):
+    p = dict(k.profile or {})
+    pid = str(p.get("id") or "").strip()[:80]
+    if not pid:
+        raise HTTPException(400, "agent id is required")
+    p["id"] = pid
+    p["name"] = str(p.get("name") or pid)[:120]
+    p["permissions"] = p.get("permissions") if isinstance(
+        p.get("permissions"), list) else []
+    owner = _owner(request)
+    key = _store_key(request)
+    vals = _load_agent_profiles(owner, key)
+    vals = [v for v in vals if str(v.get("id")) != pid]
+    vals.append(p)
+    _save_agent_profiles(owner, key, vals)
+    return {"ok": True, "profiles": _agent_profiles(owner, key)}
+
+
+@router.delete("/api/assistant/agent-profiles/{agent_id}")
+async def delete_agent_profile(agent_id: str, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    vals = [v for v in _load_agent_profiles(owner, key)
+            if str(v.get("id")) != agent_id]
+    _save_agent_profiles(owner, key, vals)
+    return {"ok": True, "profiles": _agent_profiles(owner, key)}
+
+
+class CommandIn(pydantic.BaseModel):
+    command: dict = {}
+
+
+@router.get("/api/assistant/commands")
+async def list_commands(request: Request):
+    return {"commands": _commands(_owner(request), _store_key(request))}
+
+
+@router.post("/api/assistant/commands")
+async def save_command(k: CommandIn, request: Request):
+    c = dict(k.command or {})
+    name = str(c.get("name") or "").strip().lstrip("/")[:80]
+    if not name or not str(c.get("template") or "").strip():
+        raise HTTPException(400, "command name and template are required")
+    c["name"] = name
+    c["template"] = str(c["template"])[:8000]
+    owner = _owner(request)
+    key = _store_key(request)
+    vals = _load_commands(owner, key)
+    vals = [v for v in vals if str(v.get("name")) != name]
+    vals.append(c)
+    _save_commands(owner, key, vals)
+    return {"ok": True, "commands": _commands(owner, key)}
+
+
+@router.delete("/api/assistant/commands/{name}")
+async def delete_command(name: str, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    vals = [v for v in _load_commands(owner, key)
+            if str(v.get("name")) != name]
+    _save_commands(owner, key, vals)
+    return {"ok": True, "commands": _commands(owner, key)}
+
+
 @router.get("/api/assistant/permissions")
 async def get_assistant_permissions(request: Request):
     return {"rules": _load_permissions(_owner(request), _store_key(request))}
@@ -1421,6 +1610,7 @@ class ChatIn(pydantic.BaseModel):
     memory_k: int = 4
     pinned_docs: list[str] = []
     chat_id: str = ""
+    agent: str = ""
 
 
 def _check_model(mid: str) -> None:
@@ -2778,7 +2968,8 @@ def _mcp_result_text(result) -> str:
 
 async def _execute_tool_text(name, args, spec, user, session,
                              terminal_err="", owner="", companion=False,
-                             permission_q=None, store_key="") -> str:
+                             permission_q=None, store_key="",
+                             agent_rules=None) -> str:
     """Execute a non-ask/non-agent tool and return its text result.
 
     Shared by the main chat tool loop and sub-agents so both use identical
@@ -2786,7 +2977,8 @@ async def _execute_tool_text(name, args, spec, user, session,
     kind = spec.get("kind")
     if kind in ("fs", "terminal") and (kind == "fs" or companion):
         denied = await _permission_gate(
-            name, args, spec, owner, store_key, user, permission_q)
+            name, args, spec, owner, store_key, user, permission_q,
+            agent_rules=agent_rules)
         if denied:
             return denied
     if kind == "fs":
@@ -3004,7 +3196,12 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
         headers = fwd
     tools, dispatch = _assistant_tool_specs(
         ctx, c, allow_agents=False, for_subagent=True, companion=companion)
-    convo = [{"role": "system", "content": _agent_system_prompt(agent, ctx, c)},
+    system = _agent_system_prompt(agent, ctx, c)
+    if str(agent.get("profile_system") or "").strip():
+        system += ("\n\nAgent profile (" +
+                   str(agent.get("agent_profile") or "") + "):\n" +
+                   str(agent["profile_system"]).strip())
+    convo = [{"role": "system", "content": system},
              {"role": "user", "content": agent.get("task") or ""}]
     terminal_err = ""
     if (not companion) and c.terminal_enabled and ctx.get("terminal_installed"):
@@ -3152,7 +3349,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     text_out = await _execute_tool_text(
                         name, args, spec, user, session, terminal_err,
                         owner=agent.get("owner") or "", companion=companion,
-                        store_key=agent.get("store_key") or "")
+                        store_key=agent.get("store_key") or "",
+                        agent_rules=agent.get("agent_rules") or [])
                 assistant_agents.add_step(aid, "tool_result", name, text_out)
                 convo.append({"role": "tool",
                               "tool_call_id": tc.get("id") or "call",
@@ -3221,9 +3419,16 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
             if assistant_agents.subagent_capacity(model) <= 0:
                 errors.append(f"{model}: no spare inference slots for sub-agents")
                 continue
+            prof = _agent_profile(owner, key, str(t.get("agent") or ""))
+            if prof and prof.get("model"):
+                model = str(prof["model"])
             a = assistant_agents.create(
                 owner, key, str(t.get("name") or task)[:80], model, task,
                 parent_chat=getattr(c, "chat_id", "") or "")
+            if prof:
+                a["agent_profile"] = prof.get("id") or ""
+                a["profile_system"] = str(prof.get("system") or "")
+                a["agent_rules"] = prof.get("permissions") or []
             if run:
                 a["run_id"] = run.get("run_id") or ""
                 a["board_dir"] = run.get("dir") or ""
@@ -3277,7 +3482,8 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
 
 async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                dispatch, terminal_enabled, ctx=None,
-                               companion=False, base_url="", model_id=""):
+                               companion=False, base_url="", model_id="",
+                               agent_rules=None, max_rounds=10):
     user = _login_name(request)
     session = "assistant-" + _owner(request)[:16]
     base = base_url or _gateway_url("")
@@ -3296,7 +3502,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
                                 pool=60.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
-            for _round in range(10):
+            for _round in range(max(1, min(30, int(max_rounds or 10)))):
                 payload = {"model": model, "messages": convo,
                            "tools": tools, "tool_choice": "auto",
                            "stream": True}
@@ -3443,7 +3649,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         text = await _execute_tool_text(
                             name, args, spec, user, session, terminal_err,
                             owner=_owner(request), companion=companion,
-                            permission_q=q, store_key=_store_key(request))
+                            permission_q=q, store_key=_store_key(request),
+                            agent_rules=agent_rules)
                     _alog("tool_result name=%s chars=%d",
                           name, len(text or ""))
                     await q.put(("event", {"tool_result": {
@@ -3509,6 +3716,26 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
 
 
 async def _assistant_chat_impl(c: ChatIn, request: Request):
+    owner = _owner(request)
+    store_key = _store_key(request)
+    settings = _load_settings(owner, store_key)
+    companion_mode = _is_companion(request)
+    if companion_mode and c.messages:
+        last = c.messages[-1]
+        if getattr(last, "role", "") == "user":
+            expanded, cmd = _expand_command(str(last.content or ""), owner,
+                                            store_key)
+            if cmd is not None:
+                last.content = expanded
+                if cmd.get("agent"):
+                    c.agent = str(cmd["agent"])
+                if cmd.get("model"):
+                    c.model = str(cmd["model"])
+    profile = (_agent_profile(
+        owner, store_key, c.agent or str(settings.get("agent_profile") or ""))
+        if companion_mode else None)
+    if profile and profile.get("model"):
+        c.model = str(profile["model"])
     cloud = c.model.startswith("ollama:")
     cloud_model = c.model.split("ollama:", 1)[1] if cloud else ""
     cloud_key = secrets_vault.get_ollama_api_key()
@@ -3533,6 +3760,10 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     _t_prepare = time.monotonic()
     ctx = await run_in_threadpool(_context, request)
     system = _dynamic_system_prompt(ctx, c, request)
+    if profile and str(profile.get("system") or "").strip():
+        system = ((system + "\n\n") if system else "") + (
+            "Agent profile (" + str(profile.get("name") or profile.get("id"))
+            + "):\n" + str(profile["system"]).strip())
     if ctx.get("desktop_agent_connected"):
         project = await _desktop_project_context(_owner(request))
         if project:
@@ -3644,7 +3875,9 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
             msgs, c, request, fwd, hits, tools, dispatch,
             c.terminal_enabled, ctx, companion=companion,
             base_url=(OLLAMA_CLOUD_BASE if cloud else ""),
-            model_id=(cloud_model or c.model))
+            model_id=(cloud_model or c.model),
+            agent_rules=(profile or {}).get("permissions") or [],
+            max_rounds=int((profile or {}).get("steps") or 10))
 
     base = OLLAMA_CLOUD_BASE if cloud else _gateway_url("")
 

@@ -177,14 +177,14 @@ Acceptance: the desktop agent follows repo-specific instructions.
 
 ## Phase 5 — Named agents and commands
 
-- [ ] Agent profile schema: name, mode, model, system, permissions, steps,
+- [x] Agent profile schema: name, mode, model, system, permissions, steps,
       hidden, color; Markdown/JSON storage.
-- [ ] Built-in desktop profiles: Build, Plan, Explore, Reviewer.
-- [ ] Subagent selection by profile; per-agent permission evaluation.
+- [x] Built-in desktop profiles: Build, Plan, Explore, Reviewer.
+- [x] Subagent selection by profile; per-agent permission evaluation.
 - [ ] Command registry: `$ARGUMENTS`, positional args, agent/model, shell blocks,
       optional background subagent.
-- [ ] UI: profile picker, command menu.
-- [ ] Tests: profile merge/precedence, command expansion, permission isolation.
+- [x] UI: profile picker, command menu.
+- [x] Tests: profile merge/precedence, command expansion, permission isolation.
 
 Acceptance: users can switch and define agent behavior without editing code.
 

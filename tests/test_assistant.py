@@ -588,3 +588,19 @@ def test_desktop_project_context_reads_agents_md(monkeypatch):
     files = asyncio.run(assistant._desktop_project_context("ctx-owner"))
     assert files[0]["path"] == "AGENTS.md"
     assert "Run tests" in files[0]["text"]
+
+
+def test_agent_profiles_and_command_expansion():
+    profiles = assistant._agent_profiles("p", "")
+    ids = {p["id"] for p in profiles}
+    assert {"build", "plan", "explore", "review"} <= ids
+    text, cmd = assistant._expand_command("/review src/app.py", "p", "")
+    assert cmd["name"] == "review"
+    assert "src/app.py" in text and "severity order" in text
+
+
+def test_agent_profile_permission_overrides_saved_allow():
+    saved = [{"action": "edit", "resource": "*", "effect": "allow"}]
+    agent = [{"action": "edit", "resource": "*", "effect": "deny"}]
+    assert assistant._permission_effect(
+        "edit", "src/a.py", saved + agent) == "deny"

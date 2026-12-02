@@ -2292,6 +2292,7 @@ technical | bugs, errors, login problems</textarea></label>
           </div>
           <div id="asst-attachments" class="asst-attachments"></div>
           <div class="asst-composer">
+            <div id="asst-command-menu" class="asst-command-menu" hidden></div>
             <div class="asst-composer-row">
               <button type="button" class="asst-icon-btn" id="asst-plus-btn" aria-label="Queue an image or document" title="Queue an image or document"><i class="fa-solid fa-plus"></i></button>
               <input type="file" id="asst-plus-file" multiple hidden accept="image/*,.txt,.md,.markdown,.rst,.csv,.tsv,.json,.yaml,.yml,.toml,.ini,.cfg,.xml,.html,.htm,.pdf,.docx,.pptx,.xlsx,.epub,.rtf,.odt,.ods,.odp,.eml,.ipynb,.zip,.py,.js,.ts,.rs,.go,.java,.sql,.log">
@@ -2338,6 +2339,7 @@ technical | bugs, errors, login problems</textarea></label>
                   <h3>Models</h3>
                   <p class="hint">Pick which farm model each capability uses. Lists are scoped to your key.</p>
                   <label>Chat <select id="asst-chat"></select></label>
+                  <label id="asst-agent-label">Agent profile <select id="asst-agent"></select></label>
                   <label>Vision <select id="asst-vision"></select></label>
                   <label>Audio (transcription) <select id="asst-audio"></select></label>
                   <label>Embedding (memory) <select id="asst-embed"></select></label>
