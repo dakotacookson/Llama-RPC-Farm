@@ -15,7 +15,7 @@ import config_loader as cfg
 import engine_registry
 import features
 import onboarding
-from farm_addons import graph, qdrant, skills, terminal
+from farm_addons import graph, plugins_store, qdrant, skills, terminal
 from farm_addons.manager import manager as mcp_manager
 from routes import skills_host
 from web_shared import _access_filter_models
@@ -190,6 +190,29 @@ def _skills(request, base):
     }
 
 
+def _plugins(base):
+    try:
+        items = [p for p in plugins_store.list_plugins()
+                 if p.get("enabled") is not False]
+    except Exception:
+        items = []
+    if not items:
+        return None
+    packages = [str(p.get("package")) for p in items if p.get("package")]
+    return {
+        "id": "plugins", "name": "Desktop plugins", "icon": "fa-plug-circle-check",
+        "description": f"{len(items)} plugin(s) synced by the companion",
+        "plugins": [{"id": p.get("id"), "name": p.get("name"),
+                     "version": p.get("version") or "",
+                     "package": p.get("package") or ""} for p in items],
+        "packages": packages,
+        "endpoints": [
+            _ep("Plugin bundle", base + "/api/addons/plugins/bundle",
+                note="Companion source of truth; enabled plugins only."),
+        ],
+    }
+
+
 def _obsidian(request, base):
     p = graph.get_provider("obsidian")
     if p is None:
@@ -274,6 +297,11 @@ def _all_in_one(user, base, gateway, systems):
         elif s["id"] == "skills":
             machine["systems"]["skills"] = {
                 "url": base + "/skills", "slugs": s.get("slugs") or []}
+        elif s["id"] == "plugins":
+            machine["systems"]["plugins"] = {
+                "bundle": base + "/api/addons/plugins/bundle",
+                "opencode": s.get("packages") or [],
+                "plugins": s.get("plugins") or []}
         elif s["id"] == "obsidian":
             machine["systems"]["obsidian"] = {
                 "notes3d": base + "/api/addons/graph/obsidian/notes3d"}
@@ -308,6 +336,11 @@ def _all_in_one(user, base, gateway, systems):
                              f"{r.get('tools')} tools)")
         if s["id"] == "skills":
             lines.append(f"- skills: {', '.join(s.get('slugs') or [])}")
+        if s["id"] == "plugins":
+            lines.append(f"- plugins: {len(s.get('plugins') or [])} installed")
+            for pl in s.get("plugins") or []:
+                lines.append(f"  - {pl.get('name')} {pl.get('version') or ''}"
+                             + (f" ({pl.get('package')})" if pl.get('package') else ""))
         if s["id"] == "terminal":
             lines.append("- sandbox: per-user Linux account inside "
                          "farm-open-terminal; commands run in the container.")
@@ -335,6 +368,7 @@ def _all_in_one(user, base, gateway, systems):
               "Authorization: Bearer <farm-key>.",
               f"- Qdrant clients: POST {base}/api/addons/qdrant/proxy only.",
               f"- Skills: {base}/skills (and /skills/index.json).",
+              f"- Plugins: {base}/api/addons/plugins/bundle (companion sync).",
               ""]
     lines += ["## Machine-readable config", "```json",
               json.dumps(machine, indent=2), "```"]
@@ -349,8 +383,8 @@ async def endpoints(request: Request):
     caps = _capabilities(request)
     systems = []
     for s in (_llama(caps, gateway), _qdrant(request, base),
-              _mcp(base), _skills(request, base), _obsidian(request, base),
-              _terminal(base)):
+              _mcp(base), _skills(request, base), _plugins(base),
+              _obsidian(request, base), _terminal(base)):
         if s:
             systems.append(s)
     if features.assistant_enabled():

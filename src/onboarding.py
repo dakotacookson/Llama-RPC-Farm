@@ -521,6 +521,14 @@ def client_configs(base_url="http://127.0.0.1:8090", model="your-model",
                         "headerTimeout": 300000,
                         "chunkTimeout": 600000}}},
     }
+    try:
+        from farm_addons import plugins_store as _plugins_store
+        _plugin_pkgs = [str(p.get("package")) for p in _plugins_store.list_plugins()
+                        if p.get("enabled") is not False and p.get("package")]
+        if _plugin_pkgs:
+            _oc_cfg["plugin"] = _plugin_pkgs
+    except Exception:
+        pass
     if app_base:
         try:
             from routes.skills_host import derive as _derive_skill_token
