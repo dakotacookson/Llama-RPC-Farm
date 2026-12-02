@@ -17816,12 +17816,15 @@ function _asstRenderTools() {
   const plHost = $("#asst-plugins-pick");
   if (plHost) {
     const tools = _asst.pluginTools || [];
+    const plugins = _asst.pluginPlugins || [];
     const plCount = $("#asst-plugins-count");
-    if (plCount) plCount.textContent = String(tools.length);
-    const names = new Map((_asst.pluginPlugins || []).map((p) =>
+    if (plCount) plCount.textContent = String(plugins.length || tools.length);
+    const names = new Map(plugins.map((p) =>
       [String(p.id || ""), String(p.name || p.id || "")]));
     if (!tools.length) {
-      plHost.innerHTML = '<span class="hint">No plugin tools loaded. Connect a companion with plugins enabled.</span>';
+      plHost.innerHTML = plugins.length
+        ? plugins.map((p) => `<div class="asst-tool"><span class="asst-tool-body"><span class="asst-tool-name">${escHtml(p.name || p.id)}</span><span class="asst-tool-desc">Loaded · no callable tools (hooks/transform only)</span></span></div>`).join("")
+        : '<span class="hint">No plugin tools loaded. Connect a companion with plugins enabled.</span>';
     } else {
       plHost.innerHTML = tools.map((t) => {
         const pid = String(t.id || "");
