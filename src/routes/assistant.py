@@ -2350,10 +2350,10 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "Confidence rule (takes precedence over the paragraph above): before "
         "starting any non-trivial task, privately rate your confidence from "
         "0.0 to 1.0 that you correctly understand what the user actually "
-        "wants. If that confidence is BELOW 0.8, do NOT guess or start "
+        "wants. If that confidence is BELOW 0.5, do NOT guess or start "
         "building — ask clarifying questions first with `ask_user` (one or "
-        "several). If it is 0.8 or higher, proceed. When genuinely torn, lean "
-        "toward asking. Skip the check only for trivial or casual exchanges "
+        "several). If it is 0.5 or higher, proceed. Only ask when the answer "
+        "would materially change what you do. Skip the check only for trivial or casual exchanges "
         "with obvious intent (greetings, simple facts, direct commands). Keep "
         "the numeric score internal unless the user asks for it.",
         "Questions belong in the UI, not in prose: when you need information "
@@ -2369,7 +2369,9 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "remain; only stop when no further action is needed.",
         "Do not ask for the sake of asking, when the request is already "
         "unambiguous, or when the answer would not change what you do; but "
-        "when a wrong assumption would waste the user's time, ask first.",
+        "when a wrong assumption would waste the user's time, ask first. "
+        "A brief optional offer of next steps after a completed answer is "
+        "fine as plain text; do not turn that into an ask_user modal.",
         "Use `update_todos` for multi-step work: break the task into 3-8 "
         "concrete steps, keep exactly one step in_progress, and mark steps "
         "completed as you finish. This is the live checklist the user sees. "
@@ -2377,7 +2379,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "request — never invent a generic project template. Delegated "
         "sub-agents should keep their own todo list for their task.",
         "Tool and delegation decision policy (apply in order): "
-        "(1) If your confidence that you understand the request is below 0.8, "
+        "(1) If your confidence that you understand the request is below 0.5, "
         "clarify with `ask_user` first. "
         "(2) If the task needs real execution or deterministic bulk work — "
         "running code, math/data processing, file conversion, archiving, "
@@ -3074,8 +3076,8 @@ _ASK_USER_TOOL = {
             "example design style + target areas) so the user answers them in "
             "one form. Give 2-6 plausible options per question and allow a "
             "free-text answer. Before starting non-trivial work, if your "
-            "confidence that you understand the user's intent is below 0.8, "
-            "ask here before proceeding; at 0.8 or higher, proceed. This is "
+            "confidence that you understand the user's intent is below 0.5, "
+            "ask here before proceeding; at 0.5 or higher, proceed. This is "
             "the only channel for questions to the user: never ask questions "
             "in the reply text. Skip it only for trivial/casual requests with "
             "obvious intent."),
@@ -3193,16 +3195,6 @@ def _normalize_ask_questions(args: dict) -> list:
             items.append(nq)
     return items
 
-
-def _looks_like_question(text: str) -> bool:
-    """Heuristic: the model asked the user something in prose."""
-    t = str(text or "").strip()
-    if not t:
-        return False
-    tail = t[-700:]
-    if tail.rstrip().endswith("?"):
-        return True
-    return len(t) < 1500 and t.count("?") >= 2
 
 
 async def _ask_user(args: dict, user: str, q) -> str:
@@ -4162,8 +4154,6 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         content_streamed = False
         terminal_err = ""
         ask_used = False
-        has_ask = "ask_user" in dispatch
-        coerced_questions = 0
         if terminal_enabled and not companion:
             terminal_err = await run_in_threadpool(_ensure_terminal_sync)
         timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
@@ -4266,23 +4256,6 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                 await absorb(choices[0].get("delta") or {})
                 if not calls:
                     final = "".join(content_parts)
-                    # If the model answers a clarification request in prose
-                    # instead of calling ask_user, put it through the modal
-                    # and continue with the user's answer. Bounded.
-                    if (has_ask and not ask_used and coerced_questions < 2
-                            and _looks_like_question(final)):
-                        coerced_questions += 1
-                        answer = await _ask_user({
-                            "question": final.strip()[:2000],
-                            "header": "Clarification",
-                            "allow_custom": True,
-                        }, user, q)
-                        convo.append({"role": "assistant", "content": final})
-                        convo.append({
-                            "role": "user",
-                            "content": ("The user answered your clarifying "
-                                        "question: " + answer)})
-                        continue
                     break
                 ordered = []
                 for idx in sorted(calls):

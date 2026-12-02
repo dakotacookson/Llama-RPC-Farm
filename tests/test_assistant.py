@@ -290,8 +290,8 @@ def test_prompt_defaults_to_rendering_in_chat(monkeypatch):
     assert "Tool and delegation decision policy" in out
     assert "4-15x the tokens" in out
     assert "rate your confidence" in out
-    assert "BELOW 0.8" in out
-    assert "0.8 or higher" in out
+    assert "BELOW 0.5" in out
+    assert "0.5 or higher" in out
     assert "MUST call the `ask_user` tool" in out
     assert "Never end a reply with a question" in out
 
@@ -426,11 +426,6 @@ def test_prompt_requires_folding_agent_reports(monkeypatch):
     assert "fold every sub-agent report" in out
     assert "Never end a turn empty" in out
 
-
-def test_looks_like_question():
-    assert assistant._looks_like_question("Which theme should I use?")
-    assert assistant._looks_like_question("What is Larys? Is it X? Is it Y?")
-    assert not assistant._looks_like_question("Here is your completed file.")
 
 
 def test_model_context_cloud_uses_provider_budget():
