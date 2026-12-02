@@ -521,6 +521,11 @@ async def _start_farm_addons():
         await farm_addons.startup()
     except Exception as e:
         print(f"[farm-addons] startup failed: {e}")
+    try:
+        import assistant_automation
+        await assistant_automation.start()
+    except Exception as e:
+        print(f"[automation] startup failed: {e}")
 
 
 @app.on_event("shutdown")
@@ -530,6 +535,11 @@ async def _stop_farm_addons():
         await farm_addons.shutdown()
     except Exception as e:
         print(f"[farm-addons] shutdown failed: {e}")
+    try:
+        import assistant_automation
+        await assistant_automation.stop()
+    except Exception as e:
+        print(f"[automation] shutdown failed: {e}")
 
 
 # ---------------- client-IP view gate ----------------
