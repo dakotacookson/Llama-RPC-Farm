@@ -17725,6 +17725,16 @@ async function _asstDesktopBrowse(path = "") {
   }
 }
 
+function _asstFsAbsolute(rel) {
+  const root = String((_asst.cfg || {}).desktop_agent_workspace || "");
+  const absoluteRoot = /^([A-Za-z]:[\\/]|\/)/.test(root);
+  if (!root || !absoluteRoot) return String(rel || "");
+  if (!rel) return root;
+  const sep = root.includes("\\") ? "\\" : "/";
+  return root.replace(/[\\/]+$/, "") + sep +
+    String(rel).replace(/[\\/]+/g, sep);
+}
+
 async function _asstFsDirRow(path, label, depth, open = false) {
   const wrap = document.createElement("div");
   wrap.className = "asst-fs-node";
@@ -17739,7 +17749,7 @@ async function _asstFsDirRow(path, label, depth, open = false) {
   row.querySelector(".asst-fs-use")?.addEventListener("click", (e) => {
     e.preventDefault();
     e.stopPropagation();
-    _asstDesktopSetWorkspace(path);
+    _asstDesktopSetWorkspace(_asstFsAbsolute(path));
   });
   const kids = document.createElement("div");
   kids.className = "asst-fs-kids";
