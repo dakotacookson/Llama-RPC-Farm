@@ -2251,6 +2251,12 @@ technical | bugs, errors, login problems</textarea></label>
               <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Desktop agent</b></summary>
               <div class="asst-tool-list">
                 <span id="asst-desktop-agent-hint" class="hint">Desktop harness unavailable.</span>
+                <div class="row" style="gap:4px; margin-top:8px; flex-wrap:wrap">
+                  <button type="button" class="small" id="asst-git-status"><i class="fa-solid fa-code-branch"></i> Status</button>
+                  <button type="button" class="small" id="asst-git-diff"><i class="fa-solid fa-file-diff"></i> Diff</button>
+                  <button type="button" class="small" id="asst-fs-root"><i class="fa-solid fa-folder-tree"></i> Browse</button>
+                </div>
+                <div id="asst-desktop-panel" class="hint" style="margin-top:8px"></div>
                 <div class="hint" style="margin-top:8px">Saved approvals</div>
                 <div id="asst-perm-rules" class="hint">No saved approvals.</div>
                 <button type="button" class="small danger" id="asst-perm-clear"><i class="fa-solid fa-eraser"></i> Clear approvals</button>
