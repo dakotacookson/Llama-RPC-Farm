@@ -17041,24 +17041,35 @@ function _asstRenderDesktopState(c) {
   const host = $("#asst-harness-cards");
   const list = c.desktop_agent_harnesses || [];
   const sel = c.desktop_agent_selected || "";
+  const noneSel = sel === "none";
   if (host) {
-    host.innerHTML = list.length ? list.map(h => {
+    const none = `<div class="asst-harness-card${noneSel ? " sel" : ""}" data-harness-id="none" role="button" tabindex="0">
+      <div class="hn"><span class="asst-harness-dot live"></span>None — use Open Terminal</div>
+      <div class="hd">farm Docker sandbox</div></div>`;
+    const cards = list.map(h => {
       const cls = "asst-harness-card" +
         (h.id === sel ? " sel" : "") + (h.connected ? "" : " offline");
       return `<div class="${cls}" data-harness-id="${escHtml(h.id)}" role="button" tabindex="0">
         <div class="hn"><span class="asst-harness-dot${h.connected ? " live" : ""}"></span>${escHtml(h.name || h.id)}</div>
         <div class="hd">${h.connected ? "online" : "offline"}${h.workspace ? " · " + escHtml(h.workspace) : " · terminal home (no workspace)"}</div>
       </div>`;
-    }).join("") : '<div class="hint">No live companion. Open the desktop companion with the harness enabled.</div>';
+    }).join("");
+    host.innerHTML = none + cards;
   }
   const hint = $("#asst-desktop-agent-hint");
   if (hint) {
-    hint.textContent = c.desktop_agent_connected
-      ? (c.desktop_agent_workspace
-         ? "Workspace: " + c.desktop_agent_workspace
-         : "Connected. Terminal runs in the companion home folder; choose a workspace in the companion for file/git tools.")
-      : "No live companion. Open the desktop companion with the harness enabled.";
-    if (c.desktop_agent_connected) _asstLoadPermissions();
+    if (noneSel) {
+      hint.textContent = "Using the farm Open Terminal sandbox (no companion selected).";
+    } else if (c.desktop_agent_connected) {
+      hint.textContent = c.desktop_agent_workspace
+        ? "Workspace: " + c.desktop_agent_workspace
+        : "Connected. Terminal runs in the companion home folder; choose a workspace in the companion for file/git tools.";
+      _asstLoadPermissions();
+    } else {
+      hint.textContent = sel
+        ? "Selected companion is offline. Pick another desktop or None for Open Terminal."
+        : "No live companion. Open the desktop companion with the harness enabled.";
+    }
   }
   const noWs = !c.desktop_agent_workspace;
   ["#asst-git-status", "#asst-git-diff", "#asst-fs-root"].forEach(x => {
@@ -17070,10 +17081,12 @@ function _asstRenderDesktopState(c) {
 async function _asstSelectHarness(id) {
   try {
     await api("POST", "/api/assistant/companion/harnesses/select", { id });
-    const t = $("#asst-terminal-toggle");
-    if (t && !t.checked) { t.checked = true; _asstScheduleSave(true); }
+    if (id !== "none") {
+      const t = $("#asst-terminal-toggle");
+      if (t && !t.checked) { t.checked = true; _asstScheduleSave(true); }
+    }
     await _asstRefreshHarnessState();
-    toast("Desktop selected", "ok");
+    toast(id === "none" ? "Using Open Terminal" : "Desktop selected", "ok");
   } catch (e) { toast("Could not select desktop: " + (e.message || e), "bad"); }
 }
 

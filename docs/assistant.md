@@ -230,6 +230,8 @@ selected workspace, and are omitted entirely for the web Assistant and Android.
   that machine; multiple companions can be registered per user.
 - If a companion has no workspace, its terminal still runs in the companion
   home folder; file/git buttons stay disabled until a workspace is chosen.
+- A **None — use Open Terminal** card disables companion routing and switches
+  the Assistant back to the farm’s Docker Open Terminal sandbox.
 - Permissions, saved approvals, and custom profiles/commands live in
   **Assistant Settings → Desktop**, not the Desktop tab.
 - Harness polls carry the workspace root; filesystem jobs run in the companion
