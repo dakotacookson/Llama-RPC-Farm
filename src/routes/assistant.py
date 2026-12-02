@@ -4093,6 +4093,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
     convo = list(msgs)
 
     async def _run(q):
+        nonlocal convo, tools
         final = ""
         content_streamed = False
         terminal_err = ""
