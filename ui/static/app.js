@@ -17022,6 +17022,12 @@ function _asstRenderConfig() {
   _asstUpdateActions();
   _asstUpdateFeatureGates();
   _asstUpdateContextBudget();
+  const desktopTab = $("#asst-side-desktop-tab");
+  if (desktopTab) desktopTab.hidden = !c.desktop_agent;
+  if (!c.desktop_agent && $("#asst-side-desktop") &&
+      !$("#asst-side-desktop").hidden) {
+    _asstSideTab("chats");
+  }
   const desktop = $("#asst-desktop-agent");
   if (desktop) {
     desktop.hidden = !c.desktop_agent;
@@ -17034,6 +17040,11 @@ function _asstRenderConfig() {
         : "Desktop harness disconnected; reopen the companion with the harness enabled.";
       if (c.desktop_agent_connected) _asstLoadPermissions();
     }
+    const noWs = !c.desktop_agent_workspace;
+    ["#asst-git-status", "#asst-git-diff", "#asst-fs-root"].forEach(sel => {
+      const b = $(sel);
+      if (b) b.disabled = noWs;
+    });
   }
   const cloudSec = document.querySelector('[data-asst-sec="cloud"]');
   const cloudPanel = document.querySelector('[data-asst-panel="cloud"]');
@@ -17798,6 +17809,8 @@ function _asstSideTab(name) {
   if (arts) arts.hidden = name !== "artifacts";
   const agents = $("#asst-side-agents");
   if (agents) agents.hidden = name !== "agents";
+  const desktop = $("#asst-side-desktop");
+  if (desktop) desktop.hidden = name !== "desktop";
   if (name === "artifacts") _asstLoadArtifacts();
   if (name === "agents") {
     _asstLoadAgents();
@@ -17873,7 +17886,7 @@ function _asstInitSide() {
     const saved = localStorage.getItem(_asstSideStorageKey());
     if (saved !== null) collapsed = saved === "1";
   } catch (_) {}
-  _asstSideTab(["chats", "tools", "artifacts", "agents"].includes(tab) ? tab : "chats");
+  _asstSideTab(["chats", "tools", "artifacts", "agents", "desktop"].includes(tab) ? tab : "chats");
   _asstSetSideCollapsed(collapsed);
   _asstSyncMobileChrome();
 }
