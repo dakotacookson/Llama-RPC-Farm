@@ -262,6 +262,9 @@ _DEFAULT_PERMISSIONS = [
     {"action": "edit", "resource": "*", "effect": "ask"},
     {"action": "shell", "resource": "*", "effect": "ask"},
     {"action": "plugin", "resource": "*", "effect": "ask"},
+    {"action": "skill", "resource": "*", "effect": "allow"},
+    {"action": "mcp_resource", "resource": "*", "effect": "allow"},
+    {"action": "mcp_prompt", "resource": "*", "effect": "allow"},
 ]
 
 
@@ -297,6 +300,12 @@ def _permission_action_resource(name: str, args: dict, spec: dict):
     if kind == "plugin":
         return "plugin", (str(spec.get("plugin") or "") + ":" +
                           str(spec.get("tool") or ""))
+    if kind == "skill":
+        return "skill", str(args.get("slug") or "")
+    if kind == "mcp_resource":
+        return "mcp_resource", str(args.get("uri") or "*")
+    if kind == "mcp_prompt":
+        return "mcp_prompt", str(args.get("name") or "*")
     if kind == "terminal":
         return "shell", str(args.get("command") or "").strip()
     return "", ""
@@ -1566,7 +1575,9 @@ def _context_prompt(ctx: dict, use_skills: bool, use_mcp: bool,
         picked = [s for s in ctx["skills"]
                   if sel is None or s.get("slug") in sel]
         if picked:
-            lines.append("Available skills (Agent Skills you may follow):")
+            lines.append("Available skills (Agent Skills you may follow). "
+                         "Use the `skill` tool to load full instructions "
+                         "before applying one:")
             for s in picked:
                 lines.append(f"- {s['name']}: {s['description']}")
     if use_mcp and ctx.get("mcp"):
@@ -3061,6 +3072,58 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                 "parameters": schema}})
             dispatch[full] = {"kind": "plugin", "plugin": pid,
                               "tool": tname}
+    if ctx.get("skills"):
+        selected = set(c.skills) if c.skills is not None else None
+        slugs = [str(x.get("slug")) for x in ctx["skills"]
+                 if x.get("slug") and (selected is None or
+                                       str(x.get("slug")) in selected)]
+        if slugs:
+            tools.append({"type": "function", "function": {
+                "name": "skill",
+                "description": ("Load the full instructions for a selected "
+                                "Agent Skill. Optionally read one supporting "
+                                "file (path) from the skill directory."),
+                "parameters": {"type": "object", "properties": {
+                    "slug": {"type": "string", "enum": slugs},
+                    "path": {"type": "string"}},
+                    "required": ["slug"]}}})
+            dispatch["skill"] = {"kind": "skill", "slugs": slugs}
+    # Minimal MCP resources/prompts (tools are already exposed above).
+    if any(row.get("status") == "connected" for row in (ctx.get("mcp") or [])):
+        tools.append({"type": "function", "function": {
+            "name": "mcp_list_resources",
+            "description": "List resources from a connected MCP server.",
+            "parameters": {"type": "object", "properties": {
+                "server": {"type": "string"}}, "required": ["server"]}}})
+        tools.append({"type": "function", "function": {
+            "name": "mcp_read_resource",
+            "description": "Read a resource from a connected MCP server.",
+            "parameters": {"type": "object", "properties": {
+                "server": {"type": "string"}, "uri": {"type": "string"}},
+                "required": ["server", "uri"]}}})
+        tools.append({"type": "function", "function": {
+            "name": "mcp_list_prompts",
+            "description": "List prompts from a connected MCP server.",
+            "parameters": {"type": "object", "properties": {
+                "server": {"type": "string"}}, "required": ["server"]}}})
+        tools.append({"type": "function", "function": {
+            "name": "mcp_get_prompt",
+            "description": "Get a prompt from a connected MCP server.",
+            "parameters": {"type": "object", "properties": {
+                "server": {"type": "string"}, "name": {"type": "string"},
+                "arguments": {"type": "object"}},
+                "required": ["server", "name"]}}})
+        namespaces = [str(row.get("namespace")) for row in (ctx.get("mcp") or [])
+                      if row.get("namespace") and
+                      row.get("status") == "connected"]
+        dispatch["mcp_list_resources"] = {"kind": "mcp_resource",
+                                          "op": "list", "servers": namespaces}
+        dispatch["mcp_read_resource"] = {"kind": "mcp_resource",
+                                         "op": "read", "servers": namespaces}
+        dispatch["mcp_list_prompts"] = {"kind": "mcp_prompt", "op": "list",
+                                        "servers": namespaces}
+        dispatch["mcp_get_prompt"] = {"kind": "mcp_prompt", "op": "get",
+                                      "servers": namespaces}
     if c.collection and c.embedding_model:
         tools.append(_MEMORY_TOOL)
         dispatch["search_memory"] = {
@@ -3139,13 +3202,74 @@ async def _execute_tool_text(name, args, spec, user, session,
     Shared by the main chat tool loop and sub-agents so both use identical
     terminal/memory/MCP behavior."""
     kind = spec.get("kind")
-    if kind in ("fs", "terminal", "plugin") and (
-            kind in ("fs", "plugin") or companion):
+    if kind in ("fs", "terminal", "plugin", "skill", "mcp_resource",
+                "mcp_prompt") and (
+            kind in ("fs", "plugin", "skill", "mcp_resource",
+                     "mcp_prompt") or companion):
         denied = await _permission_gate(
             name, args, spec, owner, store_key, user, permission_q,
             agent_rules=agent_rules)
         if denied:
             return denied
+    if kind == "skill":
+        slug = str(args.get("slug") or "")
+        if slug not in (spec.get("slugs") or []):
+            return "[error] skill is not selected for this chat"
+        info = skills.get_skill(slug)
+        if not info:
+            return f"[error] skill '{slug}' not found"
+        path = str(args.get("path") or "").strip()
+        if path:
+            base = os.path.realpath(os.path.join(skills.store_dir(), slug))
+            target = os.path.realpath(os.path.join(base, path))
+            if target != base and not target.startswith(base + os.sep):
+                return "[error] skill path escapes the skill directory"
+            if not os.path.isfile(target):
+                return f"[error] skill file not found: {path}"
+            try:
+                text = open(target, encoding="utf-8").read()[:120000]
+            except Exception as e:
+                return f"[error] could not read skill file: {e}"
+            return f"Skill {slug} file {path}:\n{text}"
+        meta, body = skills._frontmatter(info["content"])
+        files = info.get("files") or []
+        return (f"Skill {slug} ({meta.get('name') or slug}):\n"
+                + (body or info["content"])[:120000]
+                + ("\n\nSupporting files: " + ", ".join(files[:40])
+                   if files else ""))
+    if kind == "mcp_resource":
+        ns = str(args.get("server") or "")
+        if ns not in (spec.get("servers") or []):
+            return f"[error] MCP server '{ns}' is not selected for this chat"
+        conn = mcp_manager.get_by_namespace(ns)
+        if conn is None or getattr(conn, "status", "") != "connected":
+            return f"[error] MCP server '{ns}' is not connected"
+        if spec.get("op") == "list":
+            return json.dumps([getattr(x, "__dict__", str(x))
+                               for x in (conn.resources or [])],
+                              default=str)[:12000]
+        uri = str(args.get("uri") or "")
+        if not uri:
+            return "[error] uri is required"
+        res = await mcp_manager.read_resource(conn.id, uri)
+        return json.dumps(res, default=str)[:12000]
+    if kind == "mcp_prompt":
+        ns = str(args.get("server") or "")
+        if ns not in (spec.get("servers") or []):
+            return f"[error] MCP server '{ns}' is not selected for this chat"
+        conn = mcp_manager.get_by_namespace(ns)
+        if conn is None or getattr(conn, "status", "") != "connected":
+            return f"[error] MCP server '{ns}' is not connected"
+        if spec.get("op") == "list":
+            return json.dumps([getattr(x, "__dict__", str(x))
+                               for x in (conn.prompts or [])],
+                              default=str)[:12000]
+        name = str(args.get("name") or "")
+        if not name:
+            return "[error] prompt name is required"
+        res = await mcp_manager.get_prompt(conn.id, name,
+                                           args.get("arguments") or {})
+        return json.dumps(res, default=str)[:12000]
     if kind == "plugin":
         if not owner or not companion_harness.workspace(owner):
             return "[error] desktop plugin host is not available"
