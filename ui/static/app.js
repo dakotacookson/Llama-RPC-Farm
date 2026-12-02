@@ -14081,7 +14081,7 @@ function renderAddonsPluginFilters() {
       `<span class="filter-seg">${chip("", "all")}${tags.map((t) => chip(t, t, counts.get(t))).join("")}</span></div>` +
     `<div class="addons-filter-chips"><span class="addons-filter-label"><i class="fa-solid fa-circle-check"></i> Compatibility</span>` +
       `<span class="filter-seg">` +
-      ["", "likely", "partial", "unsupported"].map((v) => {
+      ["", "likely", "partial"].map((v) => {
         const label = v || "any";
         const n = v ? (_addonsPluginCatalog || []).filter((x) => x.compat === v).length : undefined;
         const active = _addonsPluginCompat === v ? " active" : "";
@@ -14110,6 +14110,7 @@ function renderAddonsPluginCatalog() {
   const filter = _addonsPluginFilter;
   const compat = _addonsPluginCompat;
   const rows = (_addonsPluginCatalog || []).filter((x) => {
+    if (x.compat === "unsupported") return false;
     if (q && !(x.name + " " + x.description + " " + (x.tags || []).join(" "))
         .toLowerCase().includes(q)) return false;
     if (compat && x.compat !== compat) return false;
@@ -14129,8 +14130,8 @@ function renderAddonsPluginCatalog() {
     const start = rows.length ? startIdx + 1 : 0;
     const end = rows.length ? Math.min(startIdx + size, rows.length) : 0;
     count.textContent = rows.length
-      ? `${start.toLocaleString()}–${end.toLocaleString()} of ${rows.length.toLocaleString()} plugins`
-      : "0 plugins";
+      ? `${start.toLocaleString()}–${end.toLocaleString()} of ${rows.length.toLocaleString()} supported plugins`
+      : "0 supported plugins";
   }
   const stats = $("#addons-plugins-stats");
   if (stats) {
