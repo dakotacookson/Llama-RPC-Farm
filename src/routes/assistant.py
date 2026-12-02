@@ -4153,7 +4153,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 if plugin_owner and companion_harness.connected(plugin_owner):
                     tr = await _desktop_plugin_transform(
                         plugin_owner, "modelRequest",
-                        {"messages": convo, "tools": tools})
+                        {"messages": convo, "tools": tools,
+                         "session_id": getattr(c, "chat_id", "") or session})
                     if tr.get("allow") is False:
                         final = ("[denied] " + str(tr.get("reason") or
                                  "blocked by a desktop plugin"))
