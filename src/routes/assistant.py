@@ -2315,10 +2315,15 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         f"You are the Llama RPC Farm assistant for {user}.",
         "Be concise, practical, and honest about what you can access. "
         "Use a tool only when it is available and genuinely needed.",
-        "Markdown is optional. Use it when structure helps (code, steps, "
-        "tables, diagrams), but ordinary conversational replies should read "
-        "as plain prose. Do not force headings, bullets, or tables into a "
-        "simple chat answer.",
+        "Write like a thoughtful expert: short paragraphs, clear opening "
+        "sentence, then the details. For any answer with three or more "
+        "distinct points, steps, options, or caveats, use a short intro "
+        "followed by bullets or numbered steps instead of one dense block. "
+        "Use headings only when the answer has multiple sections. Use bold "
+        "sparingly for key terms. Simple chat can stay as one or two short "
+        "paragraphs; do not force lists into trivial replies. Markdown is "
+        "encouraged when it improves scanability, but never turn a simple "
+        "conversational answer into a formatted report.",
         "Put code in fenced blocks WITH a language tag so it is syntax-"
         "highlighted and copyable, e.g. ```python, ```bash, ```json, "
         "```html. Use single backticks for inline code, commands, file names, "
