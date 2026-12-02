@@ -633,8 +633,6 @@ _PLUGIN_TOOLS_CACHE: dict = {}
 
 
 async def _desktop_plugin_catalog(owner: str) -> dict:
-    if not companion_harness.workspace(owner):
-        return {"tools": [], "commands": [], "agents": []}
     now = time.time()
     cached = _PLUGIN_TOOLS_CACHE.get(owner)
     if cached and now - cached.get("ts", 0) < 10:
@@ -684,8 +682,6 @@ def _desktop_session_event(owner: str, event: str, data: dict) -> None:
 
 async def _desktop_plugin_transform(owner: str, stage: str,
                                     payload: dict) -> dict:
-    if not companion_harness.workspace(owner):
-        return dict(payload or {}, allow=True)
     res = await companion_harness.enqueue_job(
         owner, {"kind": "fs", "op": "plugin_transform",
                 "args": {"stage": stage, "payload": payload}}, 30)
@@ -3611,8 +3607,8 @@ async def _execute_tool_text(name, args, spec, user, session,
         if not cmd:
             return "[error] missing command"
         if companion:
-            res = await companion_harness.enqueue(
-                owner, cmd, str(args.get("cwd") or ""), 60)
+            cwd = str(args.get("cwd") or companion_harness.workspace(owner) or "")
+            res = await companion_harness.enqueue(owner, cmd, cwd, 60)
             if not res.get("ok"):
                 return "[error] " + str(res.get("error") or "harness failed")
             out = str(res.get("output") or "")
