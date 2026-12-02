@@ -137,6 +137,14 @@ spawns more agents. The main chat folds their reports into one answer.
   128k with `parallel 2` → **64k per agent**; LB to 2 machines × 2 → 4 slots,
   still ~64k each. The Assistant's context compaction uses this per-slot
   budget, not the headline ctx-size.
+- **Shared run board (Phase 0)**: a spawn with more than one agent creates a
+  run directory in the master user's space (`runs/<run_id>/`) with
+  `CONTRACT.md`, an append-only `events.jsonl`, a human `BOARD.md`, and a
+  locked `board.py`. Agents read the contract, post a `plan` (scope/owned
+  files/interfaces) before editing, and post progress/blocked/done; the
+  orchestrator can update the contract. A first-round nudge forces a plan if
+  the agent hasn't posted one. The Agents tab has a **Board** view for the
+  contract + events. This is coordination, not sandbox isolation.
 - **Chat-scoped runs**: each spawned agent records its parent chat; the Agents
   tab filters to the open chat. Deleting or clearing a chat cancels its running
   agents and removes their cards, persisted transcripts, and master todo list.

@@ -268,6 +268,7 @@ and should use the Docker-backed Open Terminal addon.
 | `GET/POST /api/assistant/settings` | Per-user models, skills, MCP servers, terminal preference |
 | `POST /api/assistant/system-prompt` | Preview the assembled dynamic system prompt for current capabilities + extra instructions |
 | `GET /api/assistant/todos?chat_id=` | Master todo list for a chat |
+| `GET /api/assistant/agents/board?chat_id=` | Shared run contract + board events |
 | `GET /api/assistant/agents` | List the caller's sub-agents + capacity (optional `?model=`) |
 | `GET /api/assistant/agents/stream` | SSE: live sub-agent status/step/delta events |
 | `GET /api/assistant/agents/{id}` | Sub-agent detail/transcript |
