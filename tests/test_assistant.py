@@ -622,3 +622,41 @@ def test_desktop_plugin_tools_and_permission():
     assert "plugin_acme_greet" in names
     assert dispatch["plugin_acme_greet"]["kind"] == "plugin"
     assert assistant._permission_effect("plugin", "acme:greet", []) == "ask"
+
+
+def test_skill_tool_specs_and_loading(monkeypatch, tmp_path):
+    import types
+    skill_dir = tmp_path / "git-release"
+    skill_dir.mkdir()
+    (skill_dir / "SKILL.md").write_text(
+        "---\nname: Git Release\ndescription: release\n---\nDo the release.\n")
+    (skill_dir / "notes.txt").write_text("support\n")
+    monkeypatch.setattr(assistant.skills, "_dir", lambda: str(tmp_path))
+    c = types.SimpleNamespace(
+        collection="", embedding_model="", terminal_enabled=False,
+        mcp_servers=[], skills=["git-release"])
+    ctx = {"terminal_installed": False, "mcp": [],
+           "skills": [{"slug": "git-release", "name": "Git Release"}]}
+    tools, dispatch = assistant._assistant_tool_specs(ctx, c)
+    assert "skill" in {t["function"]["name"] for t in tools}
+    out = __import__("asyncio").run(assistant._execute_tool_text(
+        "skill", {"slug": "git-release"}, dispatch["skill"],
+        "u", "s", owner="o"))
+    assert "Do the release" in out
+    out = __import__("asyncio").run(assistant._execute_tool_text(
+        "skill", {"slug": "git-release", "path": "notes.txt"},
+        dispatch["skill"], "u", "s", owner="o"))
+    assert "support" in out
+
+
+def test_mcp_resource_prompt_tools_are_selected_only():
+    import types
+    c = types.SimpleNamespace(collection="", embedding_model="",
+                              terminal_enabled=False, mcp_servers=None)
+    ctx = {"terminal_installed": False, "mcp": [{
+        "namespace": "docs", "status": "connected", "tools": []}]}
+    tools, dispatch = assistant._assistant_tool_specs(ctx, c)
+    names = {t["function"]["name"] for t in tools}
+    assert {"mcp_list_resources", "mcp_read_resource",
+            "mcp_list_prompts", "mcp_get_prompt"} <= names
+    assert dispatch["mcp_read_resource"]["servers"] == ["docs"]

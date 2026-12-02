@@ -286,6 +286,15 @@ and `beforeChange` / `afterChange` / `beforeCommand` / `afterCommand` hooks.
 Plugin tools are offered only in desktop-agent mode and use the normal approval
 policy. Plugins run as local Node code with companion privileges.
 
+## Progressive Skills and MCP resources
+
+Selected Skills expose a `skill` tool that loads `SKILL.md` and supporting
+files on demand instead of putting every body in the prompt. MCP servers also
+expose `mcp_list_resources` / `mcp_read_resource` and
+`mcp_list_prompts` / `mcp_get_prompt`, restricted to the selected/connected
+servers. Elicitation, OAuth management, and provider transforms remain future
+work.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,

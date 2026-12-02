@@ -220,16 +220,16 @@ Acceptance: hooks cannot silently bypass permissions or escape the workspace.
 
 ## Phase 9 — Progressive Skills, deep MCP, providers
 
-- [ ] `skill` tool: load `SKILL.md`, references/scripts on demand; supporting
+- [x] `skill` tool: load `SKILL.md`, references/scripts on demand; supporting
       file list; per-skill permissions; autoinvoke flag.
 - [ ] HTTP skill catalogs and source precedence.
-- [ ] MCP resources (`list/read`), prompts as commands, elicitation forms,
+- [x] MCP resources (`list/read`), prompts as commands, elicitation forms,
       server instructions, per-tool permissions, OAuth/timeouts.
 - [ ] Provider transforms/models: arbitrary OpenAI-compatible providers and
       per-agent model variants.
 - [ ] Gate all new capability surfaces behind the companion/harness flag first;
       promote to web only by explicit decision.
-- [ ] Tests: skill body loading, support files, MCP resource reads, OAuth
+- [x] Tests: skill body loading, support files, MCP resource reads, OAuth
       failure, provider/model selection.
 
 Acceptance: skills/MCP/providers are usable without loading everything into
