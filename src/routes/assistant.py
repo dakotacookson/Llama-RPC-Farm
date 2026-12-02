@@ -336,6 +336,12 @@ async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
     action, resource = _permission_action_resource(name, args, spec)
     if not action:
         return ""
+    if owner and companion_harness.connected(owner):
+        tr = await _desktop_plugin_transform(
+            owner, "permission", {"action": action, "resource": resource})
+        if tr.get("allow") is False:
+            return ("[denied] " + str(tr.get("reason") or
+                    "blocked by a desktop plugin"))
     rules = _load_permissions(owner, key)
     effect = _permission_effect(
         action, resource, list(rules) + list(agent_rules or []))
@@ -521,6 +527,18 @@ async def _desktop_plugin_catalog(owner: str) -> dict:
 
 async def _desktop_plugin_tools(owner: str) -> list:
     return (await _desktop_plugin_catalog(owner)).get("tools", [])
+
+
+async def _desktop_plugin_transform(owner: str, stage: str,
+                                    payload: dict) -> dict:
+    if not companion_harness.workspace(owner):
+        return dict(payload or {}, allow=True)
+    res = await companion_harness.enqueue_job(
+        owner, {"kind": "fs", "op": "plugin_transform",
+                "args": {"stage": stage, "payload": payload}}, 30)
+    if not res.get("ok") or not isinstance(res.get("data"), dict):
+        return dict(payload or {}, allow=True)
+    return res["data"]
 
 
 async def _expand_command_shells(text: str, owner: str, request) -> str:
@@ -3852,7 +3870,8 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
 async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                dispatch, terminal_enabled, ctx=None,
                                companion=False, base_url="", model_id="",
-                               agent_rules=None, max_rounds=10):
+                               agent_rules=None, max_rounds=10,
+                               plugin_owner=""):
     user = _login_name(request)
     session = "assistant-" + _owner(request)[:16]
     base = base_url or _gateway_url("")
@@ -3872,6 +3891,18 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                 pool=60.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
             for _round in range(max(1, min(30, int(max_rounds or 10)))):
+                if plugin_owner and companion_harness.connected(plugin_owner):
+                    tr = await _desktop_plugin_transform(
+                        plugin_owner, "modelRequest",
+                        {"messages": convo, "tools": tools})
+                    if tr.get("allow") is False:
+                        final = ("[denied] " + str(tr.get("reason") or
+                                 "blocked by a desktop plugin"))
+                        break
+                    if isinstance(tr.get("messages"), list):
+                        convo = tr["messages"]
+                    if isinstance(tr.get("tools"), list):
+                        tools = tr["tools"]
                 payload = {"model": model, "messages": convo,
                            "tools": tools, "tool_choice": "auto",
                            "stream": True}
@@ -4227,6 +4258,13 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     # override per-model selections.
     # Temperature/max_tokens come from the model's launch config, never
     # from the Assistant request.
+    if companion_mode and companion_harness.connected(owner):
+        tr = await _desktop_plugin_transform(
+            owner, "prompt", {"system": system, "messages": msgs})
+        if tr.get("allow") is False:
+            raise HTTPException(403, str(tr.get("reason") or "blocked by plugin"))
+        if isinstance(tr.get("messages"), list):
+            msgs = tr["messages"]
     payload = {"model": cloud_model or c.model, "messages": msgs,
                "stream": True}
     if cloud:
@@ -4253,7 +4291,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
             base_url=(OLLAMA_CLOUD_BASE if cloud else ""),
             model_id=(cloud_model or c.model),
             agent_rules=(profile or {}).get("permissions") or [],
-            max_rounds=int((profile or {}).get("steps") or 10))
+            max_rounds=int((profile or {}).get("steps") or 10),
+            plugin_owner=owner)
 
     base = OLLAMA_CLOUD_BASE if cloud else _gateway_url("")
 

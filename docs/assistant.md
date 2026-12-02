@@ -320,6 +320,13 @@ and agent profiles in addition to tools. They appear in the desktop command
 menu/profile picker only while the harness is connected; permissions still
 apply. Plugin-provided inference providers remain future work.
 
+## Desktop plugin transforms
+
+Trusted desktop plugins can transform prompts and model requests, and can veto
+tool permissions. Prompt/model transforms run through the harness before model
+calls; a permission hook denial is reported to the model as a denied tool.
+Session-event hooks remain future work.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,
