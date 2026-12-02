@@ -7398,3 +7398,16 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .asst-outbox[hidden] { display:none !important; }
 
 .asst-side-tabs button[hidden] { display:none !important; }
+
+.asst-harness-cards { display:flex; flex-direction:column; gap:6px; margin-bottom:8px; }
+.asst-harness-card {
+  border:1px solid var(--border-soft); border-radius:9px; padding:8px 10px;
+  background:var(--inset); cursor:pointer; transition:border-color .15s, background .15s;
+}
+.asst-harness-card:hover { border-color:var(--border-strong); }
+.asst-harness-card.sel { border-color:var(--accent); background:var(--accent-dim); }
+.asst-harness-card.offline { opacity:.55; }
+.asst-harness-card .hn { display:flex; align-items:center; gap:6px; font-weight:600; font-size:.85em; }
+.asst-harness-card .hd { font-size:.72em; color:var(--muted); margin-top:2px; }
+.asst-harness-dot { width:8px; height:8px; border-radius:50%; background:var(--muted); }
+.asst-harness-dot.live { background:var(--ok); }

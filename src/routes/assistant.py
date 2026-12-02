@@ -1825,7 +1825,11 @@ def _context(request: Request) -> dict:
             "cloud_admin": _control_identity(),
             "cloud_configured": secrets_vault.ollama_api_key_set(),
             "cloud_concurrency": assistant_agents.cloud_concurrency(),
-            **_desktop_agent_state(request)}
+            **_desktop_agent_state(request),
+            "desktop_agent_harnesses": companion_harness.harnesses(
+                _owner(request)),
+            "desktop_agent_selected": companion_harness.selected(
+                _owner(request))}
 
 
 @router.get("/api/assistant/config")
@@ -5211,13 +5215,38 @@ setTimeout(function(){ location.href = link; }, 250);
 
 @router.post("/api/assistant/companion/harness/poll")
 async def assistant_harness_poll(request: Request, timeout: int = 25,
-                                 workspace: str | None = None):
-    """Long-poll for a terminal job from the desktop companion harness."""
+                                 workspace: str | None = None,
+                                 harness_id: str | None = None,
+                                 harness_name: str | None = None):
+    """Long-poll for a job from one desktop companion harness."""
     owner = _owner(request)
     job = await companion_harness.poll(
-        owner, max(5, min(int(timeout), 50)), workspace)
+        owner, max(5, min(int(timeout), 50)), workspace,
+        harness_id=harness_id, harness_name=harness_name)
+    assistant_events.publish(owner, {"type": "desktop_harnesses"})
     return {"job": job, "connected": companion_harness.connected(owner),
-            "workspace": companion_harness.workspace(owner)}
+            "workspace": companion_harness.workspace(owner),
+            "harnesses": companion_harness.harnesses(owner),
+            "selected": companion_harness.selected(owner)}
+
+
+@router.get("/api/assistant/companion/harnesses")
+async def assistant_harnesses(request: Request):
+    return {"harnesses": companion_harness.harnesses(_owner(request)),
+            "selected": companion_harness.selected(_owner(request))}
+
+
+class HarnessSelectIn(pydantic.BaseModel):
+    id: str = ""
+
+
+@router.post("/api/assistant/companion/harnesses/select")
+async def assistant_harnesses_select(k: HarnessSelectIn, request: Request):
+    owner = _owner(request)
+    if not companion_harness.select(owner, k.id):
+        raise HTTPException(404, "harness not found")
+    assistant_events.publish(owner, {"type": "desktop_harnesses"})
+    return {"ok": True, "selected": k.id}
 
 
 @router.post("/api/assistant/companion/harness/result")

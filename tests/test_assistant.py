@@ -499,7 +499,10 @@ def test_settings_fanout_is_owner_scoped():
 
 
 def test_companion_harness_workspace_roundtrip():
-    from companion_harness import set_workspace, workspace
+    import time
+    from companion_harness import set_workspace, workspace, _harness
+    h = _harness("ws-test", "default")
+    h["last_poll"] = time.time()
     set_workspace("ws-test", "/work/example")
     assert workspace("ws-test") == "/work/example"
     set_workspace("ws-test", "")
@@ -748,3 +751,18 @@ def test_custom_provider_store_and_resolution(monkeypatch, tmp_path):
     }])
     assert assistant._provider_for_model(
         "prov-owner", "", "prov:acme:m1")["api_key"] == "secret"
+
+
+def test_multiple_harnesses_selection():
+    import time
+    from companion_harness import (_harness, harnesses, select, selected,
+                                   workspace, set_workspace)
+    for hid, ws in (("rig-a", "/work/a"), ("rig-b", "/work/b")):
+        h = _harness("multi-test", hid)
+        h["last_poll"] = time.time()
+        h["name"] = hid
+        set_workspace("multi-test", ws, hid)
+    assert select("multi-test", "rig-b")
+    assert selected("multi-test") == "rig-b"
+    assert workspace("multi-test") == "/work/b"
+    assert len(harnesses("multi-test")) == 2
