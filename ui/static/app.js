@@ -17217,6 +17217,10 @@ async function _asstLoadCommands() {
         rows = rows.concat(p.commands || []);
       } catch (_) {}
     }
+    try {
+      const m = await api("GET", "/api/assistant/mcp-prompts");
+      rows = rows.concat(m.commands || []);
+    } catch (_) {}
     _asst.commands = rows;
   } catch (_) { _asst.commands = []; }
 }

@@ -340,6 +340,10 @@ Connected MCP servers’ initialization instructions are included in the
 Assistant prompt for selected servers. MCP resources/prompts are available as
 tools; prompt-as-slash-command, elicitation, and OAuth UI remain open.
 
+MCP prompts are exposed as slash commands using `<namespace>:<prompt>` with
+positional arguments filling the prompt’s declared argument names. They appear
+in the composer command menu while the server is connected.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,

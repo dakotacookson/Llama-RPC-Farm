@@ -498,7 +498,58 @@ def _expand_command(text: str, owner: str, key: str, extra=None) -> tuple:
     if "$ARGUMENTS" not in raw_tpl and not any(
             "$" + str(i) in raw_tpl for i in range(1, 10)) and args:
         tpl = tpl.rstrip() + "\n\n" + " ".join(args)
+    cmd = dict(cmd)
+    cmd["_args"] = args
     return tpl, cmd
+
+
+def _mcp_prompt_commands(ctx: dict, selected=None) -> list:
+    out = []
+    sel = set(selected) if selected is not None else None
+    for row in (ctx.get("mcp") or []):
+        ns = str(row.get("namespace") or "")
+        if not ns or (sel is not None and ns not in sel):
+            continue
+        for pr in (row.get("prompts") or []):
+            name = str(pr.get("name") or "")
+            if not name:
+                continue
+            out.append({
+                "name": ns + ":" + name,
+                "description": str(pr.get("description") or
+                                   ("MCP prompt " + name))[:300],
+                "template": "$ARGUMENTS",
+                "mcp": {"namespace": ns, "name": name,
+                        "arguments": pr.get("arguments") or []},
+            })
+    return out
+
+
+async def _render_mcp_prompt(cmd: dict, args: list) -> str:
+    spec = cmd.get("mcp") or {}
+    conn = mcp_manager.get_by_namespace(str(spec.get("namespace") or ""))
+    if conn is None or getattr(conn, "status", "") != "connected":
+        return "[error] MCP server is not connected"
+    names = [str(x) for x in (spec.get("arguments") or [])]
+    data = {}
+    for i, val in enumerate(args):
+        if i < len(names) and names[i]:
+            data[names[i]] = val
+    try:
+        res = await mcp_manager.get_prompt(
+            conn.id, str(spec.get("name") or ""), data)
+    except Exception as e:  # noqa: BLE001
+        return "[error] MCP prompt failed: " + str(e)
+    msgs = getattr(res, "messages", None) or []
+    parts = []
+    for m in msgs:
+        role = getattr(m, "role", "user")
+        content = getattr(m, "content", m)
+        text = getattr(content, "text", None)
+        if text is None and isinstance(content, list):
+            text = " ".join(getattr(x, "text", str(x)) for x in content)
+        parts.append(f"[{role}] {text if text is not None else content}")
+    return "\n\n".join(parts)[:20000] or "[empty MCP prompt]"
 
 
 _PLUGIN_TOOLS_CACHE: dict = {}
@@ -1629,6 +1680,11 @@ def _context(request: Request) -> dict:
                 "namespace": c.namespace,
                 "status": c.status,
                 "instructions": str(getattr(c, "instructions", "") or "")[:8000],
+                "prompts": [{"name": getattr(p, "name", ""),
+                             "description": (getattr(p, "description", "") or "")[:300],
+                             "arguments": [getattr(a, "name", "")
+                                           for a in (getattr(p, "arguments", None) or [])]}
+                            for p in (getattr(c, "prompts", None) or [])][:50],
                 "tools": [{"name": getattr(t, "name", ""),
                            "description": (getattr(t, "description", "") or "")[:200],
                            "inputSchema": (getattr(t, "inputSchema", None)
@@ -4160,15 +4216,22 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     companion_mode = _is_companion(request)
     plugin_catalog = (await _desktop_plugin_catalog(owner)
                       if companion_mode else {})
+    ctx = await run_in_threadpool(_context, request)
+    mcp_cmds = _mcp_prompt_commands(
+        ctx, c.mcp_servers if c.mcp_servers is not None else None)
     if companion_mode and c.messages:
         last = c.messages[-1]
         if getattr(last, "role", "") == "user":
             expanded, cmd = _expand_command(
                 str(last.content or ""), owner, store_key,
-                extra=plugin_catalog.get("commands") or [])
+                extra=(plugin_catalog.get("commands") or []) + mcp_cmds)
             if cmd is not None:
-                last.content = await _expand_command_shells(
-                    expanded, owner, request)
+                if cmd.get("mcp"):
+                    last.content = await _render_mcp_prompt(
+                        cmd, cmd.get("_args") or [])
+                else:
+                    last.content = await _expand_command_shells(
+                        expanded, owner, request)
                 if cmd.get("agent"):
                     c.agent = str(cmd["agent"])
                 if cmd.get("model"):
@@ -4201,7 +4264,6 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
           len(c.images or []), len(c.skills or []), len(c.mcp_servers or []),
           bool(c.terminal_enabled), c.collection)
     _t_prepare = time.monotonic()
-    ctx = await run_in_threadpool(_context, request)
     if ctx.get("desktop_agent_connected"):
         ctx["desktop_plugin_tools"] = (plugin_catalog.get("tools") or [])
     system = _dynamic_system_prompt(ctx, c, request)
@@ -4867,6 +4929,13 @@ async def _desktop_read_job(request: Request, op: str, args: dict):
     if isinstance(data, dict) and data.get("error"):
         raise HTTPException(400, str(data["error"]))
     return data
+
+
+@router.get("/api/assistant/mcp-prompts")
+async def list_mcp_prompts(request: Request):
+    ctx = await run_in_threadpool(_context, request)
+    return {"commands": _mcp_prompt_commands(
+        ctx, None)}
 
 
 @router.get("/api/assistant/desktop/plugin-catalog")

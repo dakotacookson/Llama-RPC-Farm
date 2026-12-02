@@ -715,3 +715,16 @@ def test_mcp_instructions_are_in_prompt():
         "tools": [{"name": "find", "description": "find"}]}]}
     out = assistant._context_prompt(ctx, False, True)
     assert "Search before creating" in out
+
+
+def test_mcp_prompts_become_commands():
+    ctx = {"mcp": [{"namespace": "docs", "status": "connected",
+                    "prompts": [{"name": "find", "description": "Find docs",
+                                 "arguments": ["query"]}],
+                    "tools": []}]}
+    cmds = assistant._mcp_prompt_commands(ctx)
+    assert cmds[0]["name"] == "docs:find"
+    text, cmd = assistant._expand_command(
+        "/docs:find hello", "p", "", extra=cmds)
+    assert cmd["mcp"]["name"] == "find"
+    assert cmd["_args"] == ["hello"]
