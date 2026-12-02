@@ -1439,12 +1439,16 @@ technical | bugs, errors, login problems</textarea></label>
     <section id="tab-access" class="tab">
       <div class="row" style="align-items:center; justify-content:space-between; margin-bottom:8px">
         <h2 style="margin:0">Access</h2>
-        <span class="hint" id="access-whoami"></span>
+        <div style="display:flex;gap:8px;align-items:center">
+          <span class="hint" id="access-whoami"></span>
+          <button class="small" id="acc-key-new"><i class="fa-solid fa-plus"></i> New key</button>
+        </div>
       </div>
       <p class="hint">Access by API KEY, not IP. A key's clients (Hermes, opencode, winbox, browsers) present <code>Authorization: Bearer &lt;key&gt;</code> and see ONLY the models granted to that key — chat, launch, swap, model pages, the :8090 gateway, everywhere. Each grant is exact: a model card = base entry, a variant card = that variant. Keys apply on the NEXT request after any change — no restart. Your browser adopts a key via the key box below.</p>
       <div class="row" style="align-items:flex-start; gap:12px">
-        <div class="card" style="flex:1; min-width:340px">
+        <div class="card" id="acc-editor-card" style="flex:1; min-width:340px" hidden>
           <h3>New / edit key</h3>
+          <div id="acc-basic-fields">
           <label class="auto-refresh">Key name <input type="text" id="acc-vw-name" placeholder="e.g. Dad / Dakota / winbox" autocomplete="off"></label>
           <div class="row hidden" id="acc-edit-key-row" style="align-items:center; gap:10px; margin-top:6px">
             <span class="hint"><i class="fa-solid fa-key"></i> this user's key:</span>
@@ -1470,12 +1474,13 @@ technical | bugs, errors, login problems</textarea></label>
             <label class="auto-refresh">Per month <input type="number" id="acc-limit-month" min="0" step="1" placeholder="∞" style="width:110px"></label>
           </div>
           <p class="hint" style="margin:6px 0 0">Counts generation requests only (chat, messages, embeddings, audio, images), not model lists or status checks.</p>
-          <div class="card" style="padding:10px; margin-top:6px">
+          </div>
+          <div class="card" id="acc-models-card" style="padding:10px; margin-top:6px">
             <h3 style="font-size:0.95em; margin:0 0 6px">Models this view may see</h3>
             <p class="hint" style="margin:0 0 6px">Click cards to toggle. A model card grants the base model only; variant cards grant that exact variant — each is its own grant.</p>
             <div class="launch-grid" id="acc-model-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
           </div>
-          <div class="card" style="padding:10px; margin-top:6px">
+          <div class="card" id="acc-mcp-card" style="padding:10px; margin-top:6px">
             <h3 style="font-size:0.95em; margin:0 0 6px">MCP servers this key may use</h3>
             <p class="hint" style="margin:0 0 6px">Which MCP servers this key can call over <code>/mcp</code>. “All servers” ignores the list below.</p>
             <div class="chip-group" id="chips-mcp-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
@@ -1498,7 +1503,7 @@ technical | bugs, errors, login problems</textarea></label>
               <label class="hw-chip" title="Allow tools the upstream marks destructive"><input type="checkbox" id="acc-mcp-destructive" checked><span class="chip-name">Allow destructive tools</span></label>
             </details>
           </div>
-          <div class="card" style="padding:10px; margin-top:6px">
+          <div class="card" id="acc-skills-card" style="padding:10px; margin-top:6px">
             <h3 style="font-size:0.95em; margin:0 0 6px">Skills this key may load</h3>
             <p class="hint" style="margin:0 0 6px">Which skills this key sees at <code>/skills</code> (also via the key-in-path URL). “All skills” ignores the list below.</p>
             <div class="chip-group" id="chips-skills-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
@@ -1508,7 +1513,7 @@ technical | bugs, errors, login problems</textarea></label>
             <input type="hidden" id="acc-skills-restrict" value="false">
             <div class="launch-grid" id="acc-skills-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
           </div>
-          <div class="card" style="padding:10px; margin-top:6px">
+          <div class="card" id="acc-plugins-card" style="padding:10px; margin-top:6px">
             <h3 style="font-size:0.95em; margin:0 0 6px">Plugins this key may use</h3>
             <p class="hint" style="margin:0 0 6px">Which farm-managed companion plugins this key can load. “All plugins” ignores the list below.</p>
             <div class="chip-group" id="chips-plugins-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
@@ -1518,7 +1523,7 @@ technical | bugs, errors, login problems</textarea></label>
             <input type="hidden" id="acc-plugins-restrict" value="false">
             <div class="launch-grid" id="acc-plugins-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
           </div>
-          <div class="card" style="padding:10px; margin-top:6px">
+          <div class="card" id="acc-memory-card" style="padding:10px; margin-top:6px">
             <h3 style="font-size:0.95em; margin:0 0 6px">Memory pools this key may use</h3>
             <p class="hint" style="margin:0 0 6px">All pools grants every memory source; Selected only lets you pick specific Qdrant collections and/or the Obsidian vault.</p>
             <div class="chip-group" id="chips-memory-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
@@ -1535,6 +1540,26 @@ technical | bugs, errors, login problems</textarea></label>
         <div class="card" style="flex:1; min-width:340px">
           <h3>Active keys</h3>
           <div id="acc-views"></div>
+        </div>
+      </div>
+      <div id="acc-key-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="acc-key-modal-backdrop"></div>
+        <div class="modal-dialog acc-key-dialog" role="dialog" aria-modal="true" aria-label="Key editor">
+          <div class="modal-header"><h3 id="acc-key-modal-title"><i class="fa-solid fa-key"></i> Edit key</h3>
+            <button type="button" class="small" id="acc-key-modal-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+          <div class="acc-key-steps" id="acc-key-steps">
+            <button type="button" class="hw-chip active" data-acc-step="basic">Basics</button>
+            <button type="button" class="hw-chip" data-acc-step="models">Models</button>
+            <button type="button" class="hw-chip" data-acc-step="tools">Tools</button>
+            <button type="button" class="hw-chip" data-acc-step="memory">Memory</button>
+          </div>
+          <div class="modal-body acc-key-body" id="acc-key-modal-body"></div>
+          <div class="modal-footer acc-key-footer">
+            <button type="button" class="small" id="acc-key-prev">Back</button>
+            <button type="button" class="small" id="acc-key-next">Next</button>
+            <span style="flex:1"></span>
+            <button type="button" class="small" id="acc-key-save">Save key</button>
+          </div>
         </div>
       </div>
       <div class="card">
