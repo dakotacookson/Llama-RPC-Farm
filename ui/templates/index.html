@@ -2001,7 +2001,8 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <div id="addons-plugins-msg" class="hint" style="margin-top:6px"></div>
         <div id="addons-plugins-dir" class="hint" style="margin-top:4px"></div>
-        <div class="hint" style="margin-top:6px">Zips must contain <code>plugin.json</code> + <code>index.js</code>, or an OpenCode package with <code>package.json</code> + <code>main</code>. Compatibility is partial: tools, agents, providers, context/prompt hooks, and storage.</div>
+        <div class="hint" style="margin-top:6px">Zips must contain <code>plugin.json</code> + <code>index.js</code>, or an OpenCode package with <code>package.json</code> + <code>main</code>.</div>
+        <div class="hint" style="margin-top:6px; border-left:3px solid var(--warn); padding-left:8px"><b>OpenCode compatibility is partial.</b> Supported: tools, agents, providers, message/context hooks, and storage. OpenCode TUI, commands/events, and plugins that need the full OpenCode runtime do <b>not</b> work. Installing OpenCode separately on the machine does not extend the companion’s adapter.</div>
       </div>
 
       <div class="card">

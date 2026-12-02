@@ -314,8 +314,9 @@ OpenCode catalog (built from awesome-opencode). Zips can use the simple
 farm, then the companion runs `npm install --ignore-scripts` locally so native
 dependencies match its OS/CPU. OpenCode compatibility covers a subset:
 tools, agents, providers, context/prompt hooks, and storage; OpenCode
-commands/events are not supported, and catalog entries are not guaranteed to
-work.
+commands/events and full-runtime/TUI features are not supported, and catalog
+entries are not guaranteed to work. Installing OpenCode separately on the
+machine does not extend the companion adapter.
 Farm admins install desktop plugins in **Farm Addons → Plugins**. Connected
 companions sync the farm catalog and load the code locally; personal plugin
 folders are no longer used. Plugins can add namespaced tools, commands, agents,
