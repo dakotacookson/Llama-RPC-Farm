@@ -447,6 +447,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "assistant") loadAssistant();
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
+    if (btn.dataset.tab === "addons-plugins") loadAddonsPlugins();
     if (btn.dataset.tab === "addons-rag") {
       loadMemoryHub();
       if (document.getElementById("memory-viz-canvas")?._vizRaf) startVizActivityPolling();
@@ -13980,6 +13981,28 @@ function renderAddonsSkills(list) {
   });
 }
 
+async function loadAddonsPlugins() {
+  const host = $("#addons-plugins-list");
+  if (host) host.textContent = "Loading…";
+  try {
+    const p = await api("GET", "/api/addons/plugins");
+    const dir = $("#addons-plugins-dir");
+    if (dir) dir.textContent = p.dir ? "Folder: " + p.dir : "";
+    if (host) {
+      const list = p.plugins || [];
+      host.innerHTML = list.length ? list.map(x =>
+        `<div><b>${escHtml(x.name || x.id)}</b> · ${escHtml(x.version || "no version")} · ` +
+        `${x.enabled === false ? "disabled" : "enabled"} · timeout ${x.timeout_ms || 60000}ms</div>`).join("")
+        : "No farm plugins installed.";
+    }
+    const c = await api("GET", "/api/addons/commands");
+    const ta = $("#addons-commands-json");
+    if (ta) ta.value = JSON.stringify(c.commands || [], null, 2);
+  } catch (e) {
+    if (host) host.textContent = "Could not load plugins: " + (e.message || e);
+  }
+}
+
 async function loadAddonsSkills() {
   const statusEl = $("#addons-skills-status");
   try {
@@ -14109,6 +14132,17 @@ async function addonsCreateSkill() {
   } catch (e) { if (msg) msg.textContent = e.message; }
 }
 
+on("#addons-plugins-refresh", "click", loadAddonsPlugins);
+on("#addons-commands-save", "click", async () => {
+  const msg = $("#addons-commands-msg");
+  try {
+    const data = JSON.parse($("#addons-commands-json")?.value || "[]");
+    if (!Array.isArray(data)) throw new Error("JSON must be an array");
+    await api("PUT", "/api/addons/commands", { commands: data });
+    if (msg) msg.textContent = "Saved.";
+    await loadAddonsPlugins();
+  } catch (e) { if (msg) msg.textContent = "Save failed: " + (e.message || e); }
+});
 on("#addons-skills-install", "click", () => addonsInstallSkill("url"));
 on("#addons-skills-import-path", "click", () => addonsInstallSkill("path"));
 on("#addons-skills-upload-btn", "click", () => $("#addons-skills-file")?.click());
@@ -17240,24 +17274,17 @@ async function _asstLoadCustomEditors() {
     const a = await api("GET", "/api/assistant/agent-profiles?custom=1");
     const ag = $("#asst-custom-agents");
     if (ag) ag.value = JSON.stringify(a.profiles || [], null, 2);
-    const c = await api("GET", "/api/assistant/commands?custom=1");
-    const cm = $("#asst-custom-commands");
-    if (cm) cm.value = JSON.stringify(c.commands || [], null, 2);
   } catch (_) {}
 }
 
 async function _asstSaveCustom(kind) {
-  const id = kind === "agents" ? "#asst-custom-agents" : "#asst-custom-commands";
   try {
-    const data = JSON.parse($(id).value || "[]");
+    const data = JSON.parse($("#asst-custom-agents")?.value || "[]");
     if (!Array.isArray(data)) throw new Error("JSON must be an array");
-    await api("PUT", kind === "agents"
-      ? "/api/assistant/agent-profiles" : "/api/assistant/commands",
-      kind === "agents" ? { profiles: data } : { commands: data });
+    await api("PUT", "/api/assistant/agent-profiles", { profiles: data });
     await _asstLoadAgentProfiles();
-    await _asstLoadCommands();
     await _asstLoadCustomEditors();
-    toast("Saved " + kind, "ok");
+    toast("Saved profiles", "ok");
   } catch (e) { toast("Save failed: " + (e.message || e), "bad"); }
 }
 
@@ -17275,7 +17302,6 @@ async function _asstLoadPermissions() {
 
 on("#asst-providers-save", "click", _asstSaveProviders);
 on("#asst-custom-agents-save", "click", () => _asstSaveCustom("agents"));
-on("#asst-custom-commands-save", "click", () => _asstSaveCustom("commands"));
 on("#asst-harness-cards", "click", (e) => {
   const card = e.target.closest("[data-harness-id]");
   if (card) _asstSelectHarness(card.dataset.harnessId);

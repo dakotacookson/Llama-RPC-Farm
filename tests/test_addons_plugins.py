@@ -1,0 +1,34 @@
+import json
+
+
+def test_plugin_store_roundtrip(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_ADDONS_CONFIG_DIR", str(tmp_path))
+    from farm_addons import plugins_store
+    assert plugins_store.list_plugins() == []
+    plugins_store.save_plugin("demo", {
+        "name": "Demo", "enabled": True, "timeout_ms": 1000,
+    }, "module.exports = {};")
+    items = plugins_store.list_plugins()
+    assert items[0]["id"] == "demo" and items[0]["enabled"]
+    assert plugins_store.bundle()[0]["code"].startswith("module.exports")
+    assert plugins_store.delete_plugin("demo")
+    assert plugins_store.list_plugins() == []
+
+
+def test_shared_commands_store(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_ADDONS_CONFIG_DIR", str(tmp_path))
+    from farm_addons import commands_store
+    saved = commands_store.save_commands([
+        {"name": "review", "template": "Review $ARGUMENTS"},
+        {"name": "", "template": "ignored"},
+    ])
+    assert len(saved) == 1 and saved[0]["name"] == "review"
+    assert commands_store.list_commands()[0]["template"] == "Review $ARGUMENTS"
+
+
+def test_assistant_uses_shared_commands(monkeypatch):
+    from routes import assistant
+    monkeypatch.setattr(assistant.commands_store, "list_commands",
+                        lambda: [{"name": "global", "template": "Do $ARGUMENTS"}])
+    cmds = assistant._commands("o", "")
+    assert any(c["name"] == "global" for c in cmds)

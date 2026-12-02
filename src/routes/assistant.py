@@ -42,7 +42,8 @@ from settings_store import (_dump_settings_yaml_preserving,
                             _load_settings_yaml_preserving)
 from web_shared import (_access_filter_models, _gateway_headers,
                         _gateway_url, _raw_is_private)
-from farm_addons import qdrant, ingest, config as addon_config, skills, terminal, scoping
+from farm_addons import (qdrant, ingest, config as addon_config, skills,
+                         terminal, scoping, commands_store)
 from farm_addons.manager import manager as mcp_manager
 from farm_addons.aggregator import tool_is_destructive
 from routes import skills_host
@@ -468,7 +469,7 @@ def _save_commands(owner: str, key: str, vals: list) -> None:
 
 
 def _commands(owner: str, key: str = "") -> list:
-    custom = {str(c.get("name")): c for c in _load_commands(owner, key)
+    custom = {str(c.get("name")): c for c in commands_store.list_commands()
               if c.get("name")}
     out = []
     for base in _BUILTIN_COMMANDS:

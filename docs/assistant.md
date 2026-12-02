@@ -285,9 +285,10 @@ or a custom profile) from **Assistant Settings → Models**. Profiles add a
 system prompt, optional model, step budget, and ordered permission rules;
 `spawn_agents` tasks can request a profile by name.
 
-Slash commands are owner-scoped (`/review`, `/explain`, or custom): the last
-user message is expanded with `$ARGUMENTS` / positional arguments before the
-turn starts. The composer shows a command menu on desktop.
+Slash commands are **farm-shared** (`/review`, `/explain`, or admin-defined in
+Farm Addons → Plugins): the last user message is expanded with `$ARGUMENTS` /
+positional arguments before the turn starts. MCP prompts and farm plugin
+commands also appear in the composer command menu.
 
 ## Chat sessions (desktop agent and web)
 
@@ -305,8 +306,11 @@ No git command auto-pushes.
 
 ## Desktop plugins (companion only)
 
-The desktop companion can load trusted local plugins that add namespaced tools
-and `beforeChange` / `afterChange` / `beforeCommand` / `afterCommand` hooks.
+Farm admins install desktop plugins in **Farm Addons → Plugins**. Connected
+companions sync the farm catalog and load the code locally; personal plugin
+folders are no longer used. Plugins can add namespaced tools, commands, agents,
+providers, and `beforeChange` / `afterChange` / `beforeCommand` /
+`afterCommand` hooks.
 Plugin tools are offered only in desktop-agent mode and use the normal approval
 policy. Plugins run as local Node code with companion privileges.
 
