@@ -216,13 +216,17 @@ spawns more agents. The main chat folds their reports into one answer.
 
 ## Desktop agent workspace (companion only)
 
-When the desktop companion is connected with a workspace, the Assistant gets a
+Anyone signed in to the farm can use a **live** desktop companion’s terminal
+and workspace by opening the **Desktop** tab; the companion must be connected
+with the harness enabled. When connected with a workspace, the Assistant gets a
 gated code toolset: `read`, `list_dir`, `glob`, `grep`, `write`, `edit`, and
 `patch`. These tools run only on the companion machine, are confined to the
 selected workspace, and are omitted entirely for the web Assistant and Android.
 
 - `/api/assistant/config` exposes `desktop_agent`, `desktop_agent_connected`,
   and `desktop_agent_workspace`.
+- Permissions, saved approvals, and custom profiles/commands live in
+  **Assistant Settings → Desktop**, not the Desktop tab.
 - Harness polls carry the workspace root; filesystem jobs run in the companion
   and return structured data.
 - The dynamic prompt tells the model to inspect before editing and report paths

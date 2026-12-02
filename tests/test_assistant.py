@@ -506,9 +506,8 @@ def test_companion_harness_workspace_roundtrip():
     assert workspace("ws-test") == ""
 
 
-def test_desktop_agent_state_requires_flag_and_connection(monkeypatch):
+def test_desktop_agent_state_requires_connection(monkeypatch):
     monkeypatch.setattr(assistant, "_owner", lambda request: "o")
-    monkeypatch.setattr(assistant, "_is_companion", lambda request: True)
     monkeypatch.setattr(assistant.companion_harness, "connected",
                         lambda owner: True)
     monkeypatch.setattr(assistant.companion_harness, "workspace",
@@ -516,7 +515,8 @@ def test_desktop_agent_state_requires_flag_and_connection(monkeypatch):
     st = assistant._desktop_agent_state(object())
     assert st["desktop_agent"] and st["desktop_agent_connected"]
     assert st["desktop_agent_workspace"] == "/work/example"
-    monkeypatch.setattr(assistant, "_is_companion", lambda request: False)
+    monkeypatch.setattr(assistant.companion_harness, "connected",
+                        lambda owner: False)
     st = assistant._desktop_agent_state(object())
     assert not st["desktop_agent"] and not st["desktop_agent_connected"]
     assert st["desktop_agent_workspace"] == ""
@@ -670,7 +670,6 @@ def test_command_shell_blocks_desktop_only(monkeypatch):
 
     class Req:
         pass
-    monkeypatch.setattr(assistant, "_is_companion", lambda req: True)
     monkeypatch.setattr(assistant.companion_harness, "connected", lambda o: True)
     monkeypatch.setattr(assistant.companion_harness, "workspace",
                         lambda o: "/work")
@@ -678,7 +677,7 @@ def test_command_shell_blocks_desktop_only(monkeypatch):
     out = asyncio.run(assistant._expand_command_shells(
         "before !`git status` after", "o", Req()))
     assert "blocked-output" in out and "before" in out and "after" in out
-    monkeypatch.setattr(assistant, "_is_companion", lambda req: False)
+    monkeypatch.setattr(assistant.companion_harness, "connected", lambda o: False)
     out = asyncio.run(assistant._expand_command_shells(
         "x !`git status`", "o", Req()))
     assert "skipped" in out
