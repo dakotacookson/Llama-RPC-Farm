@@ -19516,6 +19516,7 @@ async function asstSend() {
     }
     return;
   }
+  await _asstFlushSettings();
   const chatModel = $("#asst-chat")?.value || "";
   const visionModel = $("#asst-vision")?.value || "";
   const audioModel = $("#asst-audio")?.value || "";
@@ -20362,7 +20363,7 @@ function _asstScheduleSave(immediate) {
 
 function _asstFlushSettings() {
   clearTimeout(_asstSaveTimer);
-  _asstDoSaveSettings(true);
+  return _asstDoSaveSettings(true);
 }
 
 function _asstStartSettingsStream() {
@@ -20431,7 +20432,7 @@ async function _asstLoadSettings() {
   });
 });
 on("#asst-terminal-toggle", "change", () => { _asstUpdateContextSummary(); _asstScheduleSave(true); });
-on("#asst-bypass-perms", "change", () => _asstScheduleSave(true));
+on("#asst-bypass-perms", "change", () => { _asstFlushSettings(); });
 on("#asst-compact-pct", "change", () => { _asstScheduleSave(true); _asstUpdateContextBudget(); });
 on("#asst-system", "input", () => _asstScheduleSave(false));
 on("#asst-system-expand", "click", _asstOpenSystemPrompt);
