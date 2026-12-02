@@ -306,6 +306,12 @@ No git command auto-pushes.
 
 ## Desktop plugins (companion only)
 
+Farm admins install desktop plugins in **Farm Addons → Plugins** by uploading a
+zip. Zips can use the simple `plugin.json` + `index.js` format or an
+OpenCode-style package (`package.json` + `main` exporting `setup(ctx)`).
+OpenCode compatibility covers a subset: tools, agents, providers,
+context/prompt hooks, and storage; OpenCode commands/events and npm dependencies
+are not installed automatically.
 Farm admins install desktop plugins in **Farm Addons → Plugins**. Connected
 companions sync the farm catalog and load the code locally; personal plugin
 folders are no longer used. Plugins can add namespaced tools, commands, agents,

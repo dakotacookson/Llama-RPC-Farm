@@ -40,6 +40,9 @@ def list_plugins(include_code: bool = False) -> list:
             "version": str(manifest.get("version") or "")[:40],
             "enabled": manifest.get("enabled", True) is not False,
             "timeout_ms": int(manifest.get("timeout_ms") or 60000),
+            "format": str(manifest.get("format") or "farm")[:20],
+            "main": str(manifest.get("main") or "index.js")[:120],
+            "type": str(manifest.get("type") or "")[:20],
             "plugins_dir": root,
         }
         if include_code:
@@ -75,30 +78,37 @@ def install_zip(data: bytes) -> dict:
     import io
     import zipfile
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        names = [n for n in zf.namelist() if n.endswith("/plugin.json") or n == "plugin.json"]
-        if not names:
-            raise ValueError("zip has no plugin.json")
-        names.sort(key=len)
-        mpath = names[0]
-        base = mpath[:-len("plugin.json")].rstrip("/")
-        if base:
+        names = set(zf.namelist())
+        manif = sorted([n for n in names if n == "plugin.json" or n.endswith("/plugin.json")], key=len)
+        pkgs = sorted([n for n in names if n == "package.json" or n.endswith("/package.json")], key=len)
+        if manif:
+            mpath = manif[0]
+            base = mpath[:-len("plugin.json")].rstrip("/")
             try:
                 manifest = json.loads(zf.read(mpath))
             except Exception as e:
                 raise ValueError("invalid plugin.json: " + str(e))
-            ipath = (base + "/index.js").lstrip("/")
-            if ipath not in zf.namelist():
-                raise ValueError("zip has no index.js next to plugin.json")
-            code = zf.read(ipath).decode("utf-8", "replace")
-        else:
+        elif pkgs:
+            mpath = pkgs[0]
+            base = mpath[:-len("package.json")].rstrip("/")
             try:
-                manifest = json.loads(zf.read("plugin.json"))
+                manifest = json.loads(zf.read(mpath))
             except Exception as e:
-                raise ValueError("invalid plugin.json: " + str(e))
-            if "index.js" not in zf.namelist():
-                raise ValueError("zip has no index.js")
-            code = zf.read("index.js").decode("utf-8", "replace")
-    pid = str(manifest.get("id") or "").strip() or Path(mpath).parent.name or ""
+                raise ValueError("invalid package.json: " + str(e))
+            manifest["format"] = "opencode"
+        else:
+            raise ValueError("zip has no plugin.json or package.json")
+        main = str(manifest.get("main") or "index.js")
+        ipath = ((base + "/") if base else "") + main.lstrip("./")
+        if ipath not in names:
+            ipath = ((base + "/") if base else "") + "index.js"
+        if ipath not in names:
+            raise ValueError("zip has no " + main)
+        code = zf.read(ipath).decode("utf-8", "replace")
+    raw = str(manifest.get("id") or manifest.get("name") or "").strip()
+    if not raw:
+        raw = Path(mpath).parent.name or "plugin"
+    pid = raw.replace("@", "").replace("/", "-").strip()
     return save_plugin(pid, manifest, code)
 
 
