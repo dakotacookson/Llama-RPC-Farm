@@ -307,6 +307,12 @@ The Desktop agent tools panel includes read-only git status, unified diff, and
 a workspace file browser/file viewer. These call gated desktop endpoints and
 never expose files outside the selected workspace.
 
+## Desktop plugin safety
+
+Plugins are trusted local Node code. They can be disabled with the companion
+config `plugins_disabled` list, reloaded from the menu, and tool calls time out
+after `timeout_ms` (default 60 seconds). No sandbox is claimed.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,
