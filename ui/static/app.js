@@ -18653,19 +18653,31 @@ async function _asstDownloadSelectedArtifacts() {
   const paths = _asstArtifactSelectedPaths();
   if (!paths.length) return;
   if (paths.length === 1) return _asstDownloadArtifact(paths[0]);
-  if (paths.some(p => (_asstArtifactSource.get(p) || "terminal") === "desktop")) {
-    for (const p of paths) await _asstDownloadArtifact(p);
-    return;
-  }
+  const desktop = paths.filter(p =>
+    (_asstArtifactSource.get(p) || "terminal") === "desktop");
+  const terminal = paths.filter(p =>
+    (_asstArtifactSource.get(p) || "terminal") !== "desktop");
   try {
-    const r = await fetch("/api/addons/terminal/artifacts/zip", {
-      method: "POST",
-      headers: _addonsAuthHeaders({ "Content-Type": "application/json" }),
-      credentials: "include", cache: "no-store",
-      body: JSON.stringify({ paths }),
-    });
-    if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
-    _asstArtifactSaveBlob(await r.blob(), "artifacts.zip");
+    if (desktop.length) {
+      const r = await fetch("/api/assistant/desktop/artifacts/zip", {
+        method: "POST",
+        headers: _addonsAuthHeaders({ "Content-Type": "application/json" }),
+        credentials: "include", cache: "no-store",
+        body: JSON.stringify({ paths: desktop }),
+      });
+      if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
+      _asstArtifactSaveBlob(await r.blob(), "companion-artifacts.zip");
+    }
+    if (terminal.length) {
+      const r = await fetch("/api/addons/terminal/artifacts/zip", {
+        method: "POST",
+        headers: _addonsAuthHeaders({ "Content-Type": "application/json" }),
+        credentials: "include", cache: "no-store",
+        body: JSON.stringify({ paths: terminal }),
+      });
+      if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
+      _asstArtifactSaveBlob(await r.blob(), "artifacts.zip");
+    }
   } catch (e) {
     toast("download failed: " + (e.message || e), "bad");
   }
@@ -18674,12 +18686,24 @@ async function _asstDownloadSelectedArtifacts() {
 async function _asstDeleteArtifacts(paths) {
   if (!paths.length) return;
   let ok = 0, fail = 0;
-  for (const p of paths) {
+  const desktop = paths.filter(p =>
+    (_asstArtifactSource.get(p) || "terminal") === "desktop");
+  const terminal = paths.filter(p =>
+    (_asstArtifactSource.get(p) || "terminal") !== "desktop");
+  if (desktop.length) {
     try {
-      const source = _asstArtifactSource.get(p) || "terminal";
-      const url = source === "desktop"
-        ? "/api/assistant/desktop/artifacts?path=" + encodeURIComponent(p)
-        : "/api/addons/terminal/artifacts?path=" + encodeURIComponent(p);
+      const r = await api("POST", "/api/assistant/desktop/artifacts/delete",
+        { paths: desktop });
+      ok += (r.deleted || []).length;
+      fail += (r.errors || []).length;
+      desktop.forEach(p => _asstArtifactSel.delete(p));
+    } catch (_) {
+      fail += desktop.length;
+    }
+  }
+  for (const p of terminal) {
+    try {
+      const url = "/api/addons/terminal/artifacts?path=" + encodeURIComponent(p);
       const r = await fetch(url, { method: "DELETE", headers: _addonsAuthHeaders(), credentials: "include", cache: "no-store" });
       if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
       ok++;

@@ -6,6 +6,7 @@ skills/MCP grants, Qdrant collections, and the stored conversation.
 """
 import asyncio
 import base64
+import copy
 import hashlib
 import io
 import fnmatch
@@ -130,6 +131,16 @@ def _history_path(owner: str) -> str:
     except Exception:
         pass
     return os.path.join(d, owner + ".json")
+
+
+_ASSISTANT_CONFIG_CACHE: dict = {}
+
+
+def _invalidate_config_cache(owner: str = "") -> None:
+    if owner:
+        _ASSISTANT_CONFIG_CACHE.pop(owner, None)
+    else:
+        _ASSISTANT_CONFIG_CACHE.clear()
 
 
 _SETTINGS_KEYS = {
@@ -259,7 +270,11 @@ async def _refresh_cloud_contexts(names: list[str]) -> dict:
     if not key or not names:
         return {}
     headers = {"Authorization": f"Bearer {key}"}
-    out = {}
+    existing = assistant_agents.cloud_contexts()
+    names = [n for n in names if n not in existing]
+    out = dict(existing)
+    if not names:
+        return out
 
     async def one(client, name):
         try:
@@ -1649,7 +1664,8 @@ async def assistant_cloud_models(k: CloudModelsIn, request: Request):
                                       (m.get("capabilities") or [])]})
     secrets_vault.set_ollama_api_key(api_key)
     _save_cloud_models(meta)
-    await _refresh_cloud_contexts(models)
+    _invalidate_config_cache()
+    asyncio.create_task(_refresh_cloud_contexts(models))
     if k.concurrency is not None:
         _save_cloud_concurrency(k.concurrency)
     _CLOUD_STATUS.update(ts=0.0, data={})
@@ -1934,15 +1950,20 @@ def _context(request: Request) -> dict:
 
 @router.get("/api/assistant/config")
 async def assistant_config(request: Request):
+    owner = _owner(request)
+    now = time.time()
+    cached = _ASSISTANT_CONFIG_CACHE.get(owner)
+    if cached and now - cached[0] < 2.5:
+        return copy.deepcopy(cached[1])
     ctx = await run_in_threadpool(_context, request)
-    if companion_harness.connected(_owner(request)):
-        owner = _owner(request)
+    if companion_harness.connected(owner):
         # Never block first paint on a companion round-trip. The Tools tab
         # fetches the plugin catalog separately; use it here only if warm.
         cat = (_PLUGIN_TOOLS_CACHE.get(owner) or {}).get("catalog") or {}
         if cat:
             _merge_provider_models(ctx, cat.get("providers") or [])
             ctx["desktop_plugin_tools"] = cat.get("tools") or []
+    _ASSISTANT_CONFIG_CACHE[owner] = (now, copy.deepcopy(ctx))
     return ctx
 
 
@@ -5307,6 +5328,39 @@ async def desktop_artifacts(request: Request):
                      "modified": float(e.get("mtime") or 0) / 1000.0,
                      "source": "desktop"})
     return {"artifacts": rows}
+
+
+class ArtifactPathsIn(pydantic.BaseModel):
+    paths: list[str] = []
+
+
+@router.post("/api/assistant/desktop/artifacts/zip")
+async def desktop_artifact_zip(k: ArtifactPathsIn, request: Request):
+    if not k.paths:
+        raise HTTPException(400, "no artifacts selected")
+    data = await _desktop_read_job(request, "read_many",
+                                   {"paths": k.paths[:100]})
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in ((data or {}).get("files") or []):
+            try:
+                zf.writestr(str(f.get("path") or "artifact"),
+                            base64.b64decode(f.get("data") or ""))
+            except Exception:
+                pass
+    return Response(content=buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition":
+                             'attachment; filename="artifacts.zip"'})
+
+
+@router.post("/api/assistant/desktop/artifacts/delete")
+async def desktop_artifact_delete_many(k: ArtifactPathsIn, request: Request):
+    if not k.paths:
+        return {"ok": True, "deleted": [], "errors": []}
+    data = await _desktop_read_job(request, "delete_paths",
+                                   {"paths": k.paths[:200]})
+    return {"ok": True, **(data or {})}
 
 
 @router.delete("/api/assistant/desktop/artifacts")
