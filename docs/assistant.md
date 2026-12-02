@@ -312,11 +312,13 @@ OpenCode catalog (built from awesome-opencode). Zips can use the simple
 `plugin.json` + `index.js` format or an OpenCode-style package (`package.json` +
 `main` exporting `setup(ctx)`). npm catalog installs fetch the package on the
 farm, then the companion runs `npm install --ignore-scripts` locally so native
-dependencies match its OS/CPU. OpenCode compatibility covers a subset:
-tools, agents, providers, context/prompt hooks, and storage; OpenCode
-commands/events and full-runtime/TUI features are not supported, and catalog
-entries are not guaranteed to work. Installing OpenCode separately on the
-machine does not extend the companion adapter.
+dependencies match its OS/CPU. OpenCode compatibility covers a subset: tools, agents, providers, storage,
+plugin commands, real chat session IDs, core session/message/tool/permission/
+file events, native toasts, tool before/after hooks, and worktree events.
+Full internal event streams, TUI/terminal-UI, OAuth/provider-login, LSP/editor
+integrations, and plugins requiring the full OpenCode runtime are not supported.
+Catalog entries are not guaranteed to work, and installing OpenCode separately
+does not extend the companion adapter.
 Farm admins install desktop plugins in **Farm Addons → Plugins**. Connected
 companions sync the farm catalog and load the code locally; personal plugin
 folders are no longer used. Plugins can add namespaced tools, commands, agents,

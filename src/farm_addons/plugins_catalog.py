@@ -33,12 +33,12 @@ def _npm_name(entry: dict):
 
 _UNSUPPORTED = (
     "tui", "terminal ui", "opentui", "tmux", "canvas", "plannotator",
-    "oauth", "auth", "login", "language server", "lsp", "command-only",
-    "commands only", "gui", "vscode", "neovim",
+    "oauth", "auth", "login", "language server", "lsp", "gui", "vscode",
+    "neovim",
 )
 _PARTIAL = (
-    "event", "notification", "session", "sessions", "background", "worktree",
-    "tracking", "telemetry", "provider auth", "command", "commands",
+    "event stream", "session api", "background", "worktree", "tracking",
+    "telemetry", "provider auth",
 )
 
 
