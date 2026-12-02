@@ -261,6 +261,7 @@ _DEFAULT_PERMISSIONS = [
     {"action": "*", "resource": "*", "effect": "allow"},
     {"action": "edit", "resource": "*", "effect": "ask"},
     {"action": "shell", "resource": "*", "effect": "ask"},
+    {"action": "plugin", "resource": "*", "effect": "ask"},
 ]
 
 
@@ -293,6 +294,9 @@ def _permission_action_resource(name: str, args: dict, spec: dict):
             return "read", "*"
         pattern = str(args.get("pattern") or "").strip()
         return "read", path or pattern or "*"
+    if kind == "plugin":
+        return "plugin", (str(spec.get("plugin") or "") + ":" +
+                          str(spec.get("tool") or ""))
     if kind == "terminal":
         return "shell", str(args.get("command") or "").strip()
     return "", ""
@@ -480,6 +484,25 @@ def _expand_command(text: str, owner: str, key: str) -> tuple:
             "$" + str(i) in raw_tpl for i in range(1, 10)) and args:
         tpl = tpl.rstrip() + "\n\n" + " ".join(args)
     return tpl, cmd
+
+
+_PLUGIN_TOOLS_CACHE: dict = {}
+
+
+async def _desktop_plugin_tools(owner: str) -> list:
+    if not companion_harness.workspace(owner):
+        return []
+    now = time.time()
+    cached = _PLUGIN_TOOLS_CACHE.get(owner)
+    if cached and now - cached.get("ts", 0) < 10:
+        return cached.get("tools") or []
+    res = await companion_harness.enqueue_job(
+        owner, {"kind": "fs", "op": "plugin_catalog", "args": {}}, 30)
+    tools = []
+    if res.get("ok") and isinstance(res.get("data"), list):
+        tools = [t for t in res["data"] if isinstance(t, dict)]
+    _PLUGIN_TOOLS_CACHE[owner] = {"ts": now, "tools": tools}
+    return tools
 
 
 def _settings_subscribe(owner: str) -> asyncio.Queue:
@@ -3020,6 +3043,24 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                 "description": f"{desc} Workspace: {ws}",
                 "parameters": schema}})
             dispatch[name] = {"kind": "fs", "op": name}
+        for pt in (ctx.get("desktop_plugin_tools") or []):
+            pid = re.sub(r"[^A-Za-z0-9_-]+", "_",
+                         str(pt.get("id") or ""))[:40]
+            tname = re.sub(r"[^A-Za-z0-9_-]+", "_",
+                           str(pt.get("tool") or ""))[:60]
+            if not pid or not tname:
+                continue
+            full = "plugin_" + pid + "_" + tname
+            schema = pt.get("input_schema")
+            if not isinstance(schema, dict):
+                schema = {"type": "object", "properties": {}}
+            tools.append({"type": "function", "function": {
+                "name": full,
+                "description": (str(pt.get("description") or tname) +
+                                " (plugin " + pid + ")")[:500],
+                "parameters": schema}})
+            dispatch[full] = {"kind": "plugin", "plugin": pid,
+                              "tool": tname}
     if c.collection and c.embedding_model:
         tools.append(_MEMORY_TOOL)
         dispatch["search_memory"] = {
@@ -3098,12 +3139,31 @@ async def _execute_tool_text(name, args, spec, user, session,
     Shared by the main chat tool loop and sub-agents so both use identical
     terminal/memory/MCP behavior."""
     kind = spec.get("kind")
-    if kind in ("fs", "terminal") and (kind == "fs" or companion):
+    if kind in ("fs", "terminal", "plugin") and (
+            kind in ("fs", "plugin") or companion):
         denied = await _permission_gate(
             name, args, spec, owner, store_key, user, permission_q,
             agent_rules=agent_rules)
         if denied:
             return denied
+    if kind == "plugin":
+        if not owner or not companion_harness.workspace(owner):
+            return "[error] desktop plugin host is not available"
+        res = await companion_harness.enqueue_job(
+            owner, {"kind": "fs", "op": "plugin_tool", "args": {
+                "plugin": spec.get("plugin"), "tool": spec.get("tool"),
+                "args": args}}, 120)
+        if not res.get("ok"):
+            return "[error] " + str(res.get("error") or "plugin failed")
+        data = res.get("data")
+        if isinstance(data, dict) and data.get("error"):
+            return "[error] " + str(data.get("error"))
+        if isinstance(data, dict) and "content" in data:
+            return str(data.get("content"))[:12000]
+        try:
+            return json.dumps(data, ensure_ascii=False)[:12000]
+        except Exception:
+            return str(data)[:12000]
     if kind == "fs":
         if not owner:
             return "[error] desktop workspace is not available"
@@ -3882,6 +3942,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
           bool(c.terminal_enabled), c.collection)
     _t_prepare = time.monotonic()
     ctx = await run_in_threadpool(_context, request)
+    if ctx.get("desktop_agent_connected"):
+        ctx["desktop_plugin_tools"] = await _desktop_plugin_tools(owner)
     system = _dynamic_system_prompt(ctx, c, request)
     if profile and str(profile.get("system") or "").strip():
         system = ((system + "\n\n") if system else "") + (

@@ -210,11 +210,11 @@ Acceptance: desktop agent can review changes and isolate work without unsafe git
 
 ## Phase 8 — Plugins and hooks (desktop only)
 
-- [ ] Plugin package format and manifest; allowlisted locations only.
+- [x] Plugin package format and manifest; allowlisted locations only.
 - [ ] Hooks: prompt, model request, tool pre/post, permission, session events.
-- [ ] Custom tools/commands/agents/providers registration.
+- [x] Custom tools/commands/agents/providers registration.
 - [ ] Sandbox/timeout/error isolation; disable switch.
-- [ ] Tests: hook order, failure isolation, no access when feature disabled.
+- [x] Tests: hook order, failure isolation, no access when feature disabled.
 
 Acceptance: hooks cannot silently bypass permissions or escape the workspace.
 
