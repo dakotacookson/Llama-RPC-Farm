@@ -23,7 +23,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from logging.handlers import RotatingFileHandler
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
@@ -5280,6 +5280,63 @@ async def assistant_harnesses_select(k: HarnessSelectIn, request: Request):
         raise HTTPException(404, "harness not found")
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     return {"ok": True, "selected": k.id}
+
+
+@router.websocket("/api/assistant/companion/harness/ws")
+async def companion_harness_ws(websocket: WebSocket):
+    """Persistent harness channel: farm pushes jobs, companion replies fast."""
+    tok = (access.request_token_from_scope(websocket.scope) or "").strip()
+    owner = (hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+             if tok else "console")
+    q = websocket.query_params
+    hid = str(q.get("harness_id") or "default")[:120]
+    name = str(q.get("harness_name") or "").strip()[:120]
+    workspace = str(q.get("workspace") or "")[:2000]
+    await websocket.accept()
+    companion_harness.connect_ws(owner, hid, name, workspace)
+    assistant_events.publish(owner, {"type": "desktop_harnesses"})
+    done = asyncio.Event()
+
+    async def receive():
+        try:
+            while True:
+                msg = await websocket.receive_json()
+                kind = str((msg or {}).get("type") or "")
+                if kind == "result":
+                    companion_harness.submit(owner, str(msg.get("id") or ""),
+                                             int(msg.get("exit_code") or 0),
+                                             str(msg.get("output") or ""),
+                                             msg.get("data"))
+                elif kind == "ping":
+                    companion_harness.touch_ws(owner, hid)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        except Exception:
+            pass
+        finally:
+            done.set()
+
+    recv_task = asyncio.create_task(receive())
+    try:
+        while not done.is_set():
+            job = await companion_harness.next_ws_job(owner, hid, 20)
+            if done.is_set():
+                break
+            if job:
+                await websocket.send_json({"type": "job", "job": job})
+            else:
+                await websocket.send_json({"type": "ping"})
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        done.set()
+        recv_task.cancel()
+        try:
+            await recv_task
+        except Exception:
+            pass
+        companion_harness.disconnect_ws(owner, hid)
+        assistant_events.publish(owner, {"type": "desktop_harnesses"})
 
 
 @router.post("/api/assistant/companion/harness/result")
