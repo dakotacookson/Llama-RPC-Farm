@@ -271,6 +271,14 @@ Chats can be forked (full history or a message boundary), exported/imported as
 JSON, archived, and counted with session stats. Fork/import publish live chat
 events. Imported messages are cleaned and capped like normal history.
 
+## Desktop agent git/worktrees (companion only)
+
+Desktop-agent sessions can inspect git with `git_status`, `git_diff`, and
+`git_branch_list`, and manage isolated worktrees with `worktree_list`,
+`worktree_create`, and `worktree_remove`. Worktrees are created outside the
+main workspace, and create/remove go through the desktop permission policy.
+No git command auto-pushes.
+
 ## Live client sync
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,

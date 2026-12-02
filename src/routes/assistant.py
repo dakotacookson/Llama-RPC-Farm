@@ -286,6 +286,11 @@ def _permission_action_resource(name: str, args: dict, spec: dict):
             return "edit", path or "*"
         if op == "patch":
             return "edit", "*"
+        if op in ("worktree_create", "worktree_remove"):
+            return "edit", str(args.get("path") or "*")
+        if op in ("vcs_status", "vcs_diff", "vcs_branch_list",
+                  "worktree_list", "project_context", "snapshot_list"):
+            return "read", "*"
         pattern = str(args.get("pattern") or "").strip()
         return "read", path or pattern or "*"
     if kind == "terminal":
@@ -2988,6 +2993,26 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                  "id": {"type": "string"},
                  "paths": {"type": "array", "items": {"type": "string"}}},
               "required": ["id"]}),
+            ("git_status", "Show git branch and changed files in the workspace.",
+             {"type": "object", "properties": {}, "required": []}),
+            ("git_diff", "Show a unified git diff from the workspace.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"}, "staged": {"type": "boolean"},
+                 "context": {"type": "integer", "minimum": 0, "maximum": 20}},
+              "required": []}),
+            ("git_branch_list", "List git branches in the workspace.",
+             {"type": "object", "properties": {}, "required": []}),
+            ("worktree_list", "List registered git worktrees.",
+             {"type": "object", "properties": {}, "required": []}),
+            ("worktree_create", "Create an isolated git worktree outside the workspace.",
+             {"type": "object", "properties": {
+                 "name": {"type": "string"}, "branch": {"type": "string"},
+                 "path": {"type": "string"}},
+              "required": ["name"]}),
+            ("worktree_remove", "Remove a registered git worktree.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"}, "force": {"type": "boolean"}},
+              "required": ["path"]}),
         ]
         for name, desc, schema in fs_tools:
             tools.append({"type": "function", "function": {
