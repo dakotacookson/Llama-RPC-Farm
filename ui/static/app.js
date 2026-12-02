@@ -17002,6 +17002,18 @@ function _asstRenderConfig() {
   _asstUpdateActions();
   _asstUpdateFeatureGates();
   _asstUpdateContextBudget();
+  const desktop = $("#asst-desktop-agent");
+  if (desktop) {
+    desktop.hidden = !c.desktop_agent;
+    const hint = $("#asst-desktop-agent-hint");
+    if (hint && c.desktop_agent) {
+      hint.textContent = c.desktop_agent_connected
+        ? (c.desktop_agent_workspace
+           ? "Workspace: " + c.desktop_agent_workspace
+           : "Harness connected — choose a workspace in the desktop companion.")
+        : "Desktop harness disconnected; reopen the companion with the harness enabled.";
+    }
+  }
   const cloudSec = document.querySelector('[data-asst-sec="cloud"]');
   const cloudPanel = document.querySelector('[data-asst-panel="cloud"]');
   const admin = !!c.cloud_admin;

@@ -496,3 +496,27 @@ def test_settings_fanout_is_owner_scoped():
     assistant._settings_unsubscribe(owner, q)
     import assistant_events
     assert owner not in assistant_events._SUBS
+
+
+def test_companion_harness_workspace_roundtrip():
+    from companion_harness import set_workspace, workspace
+    set_workspace("ws-test", "/work/example")
+    assert workspace("ws-test") == "/work/example"
+    set_workspace("ws-test", "")
+    assert workspace("ws-test") == ""
+
+
+def test_desktop_agent_state_requires_flag_and_connection(monkeypatch):
+    monkeypatch.setattr(assistant, "_owner", lambda request: "o")
+    monkeypatch.setattr(assistant, "_is_companion", lambda request: True)
+    monkeypatch.setattr(assistant.companion_harness, "connected",
+                        lambda owner: True)
+    monkeypatch.setattr(assistant.companion_harness, "workspace",
+                        lambda owner: "/work/example")
+    st = assistant._desktop_agent_state(object())
+    assert st["desktop_agent"] and st["desktop_agent_connected"]
+    assert st["desktop_agent_workspace"] == "/work/example"
+    monkeypatch.setattr(assistant, "_is_companion", lambda request: False)
+    st = assistant._desktop_agent_state(object())
+    assert not st["desktop_agent"] and not st["desktop_agent_connected"]
+    assert st["desktop_agent_workspace"] == ""

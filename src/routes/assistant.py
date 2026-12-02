@@ -285,6 +285,18 @@ def _is_companion(request: Request) -> bool:
         return False
 
 
+def _desktop_agent_state(request: Request) -> dict:
+    """Desktop-agent capabilities: same companion flag as the terminal harness."""
+    owner = _owner(request)
+    flagged = _is_companion(request)
+    connected = flagged and companion_harness.connected(owner)
+    return {
+        "desktop_agent": flagged,
+        "desktop_agent_connected": connected,
+        "desktop_agent_workspace": (companion_harness.workspace(owner)
+                                    if connected else ""),
+    }
+
 def _store_key(request: Request) -> str:
     """The caller's access identity for at-rest encryption.
 
@@ -1057,7 +1069,8 @@ def _context(request: Request) -> dict:
             "terminal_running": terminal_running,
             "cloud_admin": _control_identity(),
             "cloud_configured": secrets_vault.ollama_api_key_set(),
-            "cloud_concurrency": assistant_agents.cloud_concurrency()}
+            "cloud_concurrency": assistant_agents.cloud_concurrency(),
+            **_desktop_agent_state(request)}
 
 
 @router.get("/api/assistant/config")
@@ -3862,11 +3875,14 @@ class HarnessResultIn(pydantic.BaseModel):
 
 
 @router.post("/api/assistant/companion/harness/poll")
-async def assistant_harness_poll(request: Request, timeout: int = 25):
+async def assistant_harness_poll(request: Request, timeout: int = 25,
+                                 workspace: str | None = None):
     """Long-poll for a terminal job from the desktop companion harness."""
     owner = _owner(request)
-    job = await companion_harness.poll(owner, max(5, min(int(timeout), 50)))
-    return {"job": job, "connected": companion_harness.connected(owner)}
+    job = await companion_harness.poll(
+        owner, max(5, min(int(timeout), 50)), workspace)
+    return {"job": job, "connected": companion_harness.connected(owner),
+            "workspace": companion_harness.workspace(owner)}
 
 
 @router.post("/api/assistant/companion/harness/result")
