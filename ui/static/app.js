@@ -14132,6 +14132,23 @@ async function addonsCreateSkill() {
   } catch (e) { if (msg) msg.textContent = e.message; }
 }
 
+on("#addons-plugins-upload", "click", async () => {
+  const f = $("#addons-plugins-file")?.files?.[0];
+  const msg = $("#addons-plugins-msg");
+  if (!f) { if (msg) msg.textContent = "Choose a plugin zip first."; return; }
+  const fd = new FormData();
+  fd.append("file", f);
+  try {
+    const r = await fetch("/api/addons/plugins/import", {
+      method: "POST", credentials: "include", body: fd,
+      headers: _addonsAuthHeaders(),
+    });
+    if (!r.ok) throw new Error((await r.json().catch(() => ({}))).detail || r.statusText);
+    if (msg) msg.textContent = "Plugin installed.";
+    const inp = $("#addons-plugins-file"); if (inp) inp.value = "";
+    await loadAddonsPlugins();
+  } catch (e) { if (msg) msg.textContent = "Upload failed: " + (e.message || e); }
+});
 on("#addons-plugins-refresh", "click", loadAddonsPlugins);
 on("#addons-commands-save", "click", async () => {
   const msg = $("#addons-commands-msg");

@@ -1,6 +1,6 @@
 """Farm Addons: desktop plugin catalog + shared commands."""
 import pydantic
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
 
 import access
 from farm_addons import commands_store, plugins_store
@@ -43,6 +43,18 @@ async def save_plugin(k: PluginIn, request: Request):
             k.id, {"name": k.name, "version": k.version,
                    "enabled": k.enabled, "timeout_ms": k.timeout_ms},
             k.code)}
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.post("/api/addons/plugins/import")
+async def import_plugin(request: Request, file: UploadFile = File(...)):
+    _require_admin()
+    data = await file.read()
+    if len(data) > 25 * 1024 * 1024:
+        raise HTTPException(413, "plugin zip too large")
+    try:
+        return {"ok": True, **plugins_store.install_zip(data)}
     except ValueError as e:
         raise HTTPException(400, str(e))
 

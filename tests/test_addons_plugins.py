@@ -32,3 +32,18 @@ def test_assistant_uses_shared_commands(monkeypatch):
                         lambda: [{"name": "global", "template": "Do $ARGUMENTS"}])
     cmds = assistant._commands("o", "")
     assert any(c["name"] == "global" for c in cmds)
+
+
+def test_plugin_zip_install(monkeypatch, tmp_path):
+    import io
+    import json
+    import zipfile
+    monkeypatch.setenv("FARM_ADDONS_CONFIG_DIR", str(tmp_path))
+    from farm_addons import plugins_store
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("demo/plugin.json", json.dumps({"id": "demo", "name": "Demo"}))
+        zf.writestr("demo/index.js", "module.exports = {};")
+    out = plugins_store.install_zip(buf.getvalue())
+    assert out["id"] == "demo"
+    assert plugins_store.bundle()[0]["id"] == "demo"
