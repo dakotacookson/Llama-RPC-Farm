@@ -4299,7 +4299,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                   "tool_call_id": tc.get("id") or "call",
                                   "content": text})
             else:
-                final = "Stopped after 10 tool rounds."
+                final = f"Stopped after {max_rounds} tool rounds."
         await q.put(("done", (final, content_streamed)))
 
     async def _stream():
@@ -4579,7 +4579,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                       (OLLAMA_CLOUD_BASE if cloud else "")),
             model_id=(provider_model or cloud_model or c.model),
             agent_rules=(profile or {}).get("permissions") or [],
-            max_rounds=int((profile or {}).get("steps") or 10),
+            max_rounds=int((profile or {}).get("steps") or 30),
             plugin_owner=owner)
 
     base = (provider_base if provider else
