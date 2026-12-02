@@ -16872,6 +16872,7 @@ const _asst = { cfg: null, history: [], images: [], audio: null, docs: [],
   busy: false, loaded: false, streaming: false,
   rec: null, recChunks: [], recStream: null, recording: false, ensured: false,
   settingsReady: false, pinnedDocs: [], skillsSel: null, mcpSel: null,
+  drawerPushed: false,
   chatId: null, chatList: [], chatFilter: "", abort: null,
   stopRequested: false, requestActive: false };
 
@@ -17577,10 +17578,27 @@ function _asstSideStorageKey() {
     ? "asst-side-collapsed-mobile" : "asst-side-collapsed";
 }
 
-function _asstSetSideCollapsed(collapsed) {
+function _asstSetSideCollapsed(collapsed, fromHistory) {
   const wrap = $("#asst-wrap");
   if (!wrap) return;
-  wrap.classList.toggle("side-collapsed", !!collapsed);
+  const mobile = window.matchMedia("(max-width:720px)").matches;
+  collapsed = !!collapsed;
+  if (mobile) {
+    if (!collapsed && !_asst.drawerPushed) {
+      try { history.pushState({ asstDrawer: 1 }, ""); } catch (_) {}
+      _asst.drawerPushed = true;
+    } else if (collapsed && _asst.drawerPushed && !fromHistory) {
+      _asst.drawerPushed = false;
+      try { history.back(); } catch (_) {}
+    } else if (collapsed) {
+      _asst.drawerPushed = false;
+    }
+  }
+  wrap.classList.toggle("side-collapsed", collapsed);
+  const scrim = $("#asst-drawer-scrim");
+  if (scrim) scrim.setAttribute("aria-hidden", collapsed ? "true" : "false");
+  const toggle = $("#asst-side-toggle");
+  if (toggle) toggle.setAttribute("aria-expanded", collapsed ? "false" : "true");
   const btn = $("#asst-side-collapse");
   if (btn) {
     btn.innerHTML = collapsed
@@ -17599,6 +17617,18 @@ function _asstSyncComposerPlaceholder() {
     : "Message... (Enter to send, Shift+Enter for a new line)";
 }
 
+function _asstSyncMobileChrome() {
+  const mobile = window.matchMedia("(max-width:720px)").matches;
+  const btn = $("#asst-side-toggle");
+  if (btn) {
+    btn.innerHTML = mobile
+      ? '<i class="fa-solid fa-bars"></i>'
+      : '<i class="fa-solid fa-table-columns"></i>';
+    btn.title = mobile ? "Chats, tools, artifacts, agents" : "Show/hide Chats and Tools";
+  }
+  _asstSyncComposerPlaceholder();
+}
+
 function _asstInitSide() {
   const mobile = window.matchMedia("(max-width:720px)").matches;
   let tab = "chats", collapsed = mobile;
@@ -17609,7 +17639,7 @@ function _asstInitSide() {
   } catch (_) {}
   _asstSideTab(["chats", "tools", "artifacts", "agents"].includes(tab) ? tab : "chats");
   _asstSetSideCollapsed(collapsed);
-  _asstSyncComposerPlaceholder();
+  _asstSyncMobileChrome();
 }
 
 function _asstNearBottom(el, threshold = 80) {
@@ -19575,8 +19605,40 @@ on("#asst-cloud-clear", "click", async (e) => {
 });
 window.matchMedia("(max-width:720px)").addEventListener?.("change", (e) => {
   if (e.matches) _asstSetSideCollapsed(true);
-  _asstSyncComposerPlaceholder();
+  _asstSyncMobileChrome();
 });
+window.addEventListener("popstate", () => {
+  if (window.matchMedia("(max-width:720px)").matches &&
+      !$("#asst-wrap")?.classList.contains("side-collapsed")) {
+    _asstSetSideCollapsed(true, true);
+  }
+});
+on("#asst-drawer-scrim", "click", () => _asstSetSideCollapsed(true));
+
+// Android-style edge swipe: open from the left edge, swipe the drawer left to
+// close. Taps/scrim and the system Back button (popstate) also close it.
+(function () {
+  let sx = 0, sy = 0, active = false;
+  document.addEventListener("touchstart", (e) => {
+    if (!window.matchMedia("(max-width:720px)").matches) return;
+    const t = e.touches && e.touches[0];
+    if (!t || !e.target.closest || !e.target.closest("#asst-shell")) return;
+    sx = t.clientX; sy = t.clientY; active = true;
+  }, { passive: true });
+  document.addEventListener("touchend", (e) => {
+    if (!active) return;
+    active = false;
+    const t = e.changedTouches && e.changedTouches[0];
+    if (!t) return;
+    const dx = t.clientX - sx, dy = Math.abs(t.clientY - sy);
+    if (dy > 48) return;
+    const wrap = $("#asst-wrap");
+    if (!wrap) return;
+    const closed = wrap.classList.contains("side-collapsed");
+    if (closed && sx <= 26 && dx >= 48) _asstSetSideCollapsed(false);
+    else if (!closed && dx <= -48) _asstSetSideCollapsed(true);
+  }, { passive: true });
+})();
 window.addEventListener("pagehide", _asstFlushSettings);
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "hidden") _asstFlushSettings();

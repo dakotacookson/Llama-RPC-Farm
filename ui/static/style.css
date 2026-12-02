@@ -7339,3 +7339,17 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 }
 
 #asst-stop-btn[hidden], #asst-stop-btn:disabled { display:none !important; }
+
+.asst-drawer-scrim { display:none; }
+@media (max-width:720px) {
+  #tab-assistant .asst-drawer-scrim {
+    display:block; position:absolute; inset:0; z-index:19;
+    background:rgba(0,0,0,.56); opacity:0; pointer-events:none;
+    transition:opacity .18s ease;
+  }
+  #tab-assistant .asst-wrap:not(.side-collapsed) .asst-drawer-scrim {
+    opacity:1; pointer-events:auto;
+  }
+  #tab-assistant .asst-header .addon-hero-icon { display:none; }
+  #tab-assistant #asst-side-toggle { order:-1; }
+}
