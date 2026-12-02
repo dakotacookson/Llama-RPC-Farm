@@ -18046,7 +18046,42 @@ async function _asstAgentRefreshDetail() {
   } catch (_) {}
 }
 
+async function _asstOpenBoard() {
+  try {
+    const r = await api("GET", "/api/assistant/agents/board?chat_id=" +
+      encodeURIComponent(_asst.chatId || ""));
+    const back = document.createElement("div");
+    back.className = "agent-backdrop";
+    back.innerHTML = `
+      <div class="agent-modal" role="dialog" aria-modal="true" aria-label="Shared run board">
+        <div class="agent-head"><span class="agent-title"><i class="fa-solid fa-clipboard-list"></i> Shared board</span></div>
+        <div class="agent-sub">Run ${escHtml(r.run_id || "")} · shared contract + events</div>
+        <div class="agent-log board-log"></div>
+        <div class="agent-actions"><button type="button" class="small board-close">Close</button></div>
+      </div>`;
+    const log = back.querySelector(".board-log");
+    const parts = [];
+    if (r.contract) {
+      parts.push(`<details class="board-contract" open><summary>Contract</summary><div class="md-block">${renderMarkdown(r.contract)}</div></details>`);
+    }
+    const evs = r.events || [];
+    if (!evs.length) parts.push('<div class="hint">No board events yet.</div>');
+    for (const ev of evs) {
+      const files = (ev.files && ev.files.length) ? `<div class="hint">${escHtml(ev.files.join(", "))}</div>` : "";
+      parts.push(`<div class="board-event"><div class="board-event-head"><b>${escHtml(ev.agent || "agent")}</b> <span class="board-event-type">${escHtml(ev.type || "")}</span></div><div class="board-event-text">${escHtml(ev.text || "")}</div>${files}</div>`);
+    }
+    log.innerHTML = parts.join("");
+    const close = () => back.remove();
+    back.querySelector(".board-close").onclick = close;
+    back.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+    document.body.appendChild(back);
+  } catch (e) {
+    toast("Could not open board: " + (e.message || e), "bad");
+  }
+}
+
 on("#asst-agents-refresh", "click", _asstLoadAgents);
+on("#asst-agents-board", "click", _asstOpenBoard);
 
 function _asstChatAgo(ts) {
   const s = Math.max(0, Date.now() / 1000 - (Number(ts) || 0));

@@ -1365,6 +1365,318 @@ _MEMORY_SAVE_TOOL = {
 }
 
 
+_BOARD_SCRIPT = r'''#!/usr/bin/env python3
+import argparse, base64, fcntl, json, os, time
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+EVENTS = os.path.join(ROOT, "events.jsonl")
+MD = os.path.join(ROOT, "BOARD.md")
+CONTRACT = os.path.join(ROOT, "CONTRACT.md")
+LOCK = os.path.join(ROOT, ".lock")
+
+def b64(v):
+    return base64.b64decode(v or "").decode("utf-8", "replace")
+
+def lock(exclusive):
+    f = open(LOCK, "a+")
+    fcntl.flock(f.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    return f
+
+def read_events(since, limit):
+    out = []
+    if not os.path.exists(EVENTS):
+        return out
+    with open(EVENTS, "r", encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            if int(ev.get("seq") or 0) > since:
+                out.append(ev)
+    return out[-limit:]
+
+def cmd_init(a):
+    if not os.path.exists(CONTRACT):
+        with open(CONTRACT, "w", encoding="utf-8") as fh:
+            fh.write(b64(a.contract_b64)[:20000])
+    open(EVENTS, "a", encoding="utf-8").close()
+    open(MD, "a", encoding="utf-8").close()
+    print(json.dumps({"ok": True}))
+
+def cmd_post(a):
+    text = b64(a.text_b64)[:4000]
+    try:
+        files = json.loads(b64(a.files_b64) or "[]")
+    except Exception:
+        files = []
+    files = [str(x)[:300] for x in files[:50]]
+    f = lock(True)
+    try:
+        seq = 0
+        if os.path.exists(EVENTS):
+            with open(EVENTS, "r", encoding="utf-8") as fh:
+                seq = sum(1 for _ in fh)
+        ev = {"seq": seq + 1, "ts": time.time(), "agent": a.agent[:80],
+              "type": a.type[:24], "text": text, "files": files}
+        with open(EVENTS, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        with open(MD, "a", encoding="utf-8") as fh:
+            fh.write("\n## [%s] %s - %s\n\n%s\n" % (
+                time.strftime("%H:%M:%S"), ev["agent"], ev["type"], text))
+            if files:
+                fh.write("\nFiles: " + ", ".join(files) + "\n")
+        print(json.dumps({"ok": True, "seq": ev["seq"]}))
+    finally:
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+
+def cmd_read(a):
+    f = lock(False)
+    try:
+        events = read_events(a.since, a.limit)
+        contract = ""
+        if a.include_contract and os.path.exists(CONTRACT):
+            with open(CONTRACT, "r", encoding="utf-8") as fh:
+                contract = fh.read()
+        print(json.dumps({"events": events, "contract": contract}))
+    finally:
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+
+def cmd_contract_set(a):
+    text = b64(a.text_b64)[:20000]
+    f = lock(True)
+    try:
+        with open(CONTRACT, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        print(json.dumps({"ok": True}))
+    finally:
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+
+p = argparse.ArgumentParser()
+sub = p.add_subparsers(dest="cmd", required=True)
+i = sub.add_parser("init")
+i.add_argument("--contract-b64", default="")
+i.add_argument("--agents-b64", default="")
+i.set_defaults(fn=cmd_init)
+po = sub.add_parser("post")
+po.add_argument("--agent", default="agent")
+po.add_argument("--type", default="progress")
+po.add_argument("--text-b64", default="")
+po.add_argument("--files-b64", default="")
+po.set_defaults(fn=cmd_post)
+r = sub.add_parser("read")
+r.add_argument("--since", type=int, default=0)
+r.add_argument("--limit", type=int, default=50)
+r.add_argument("--include-contract", action="store_true")
+r.set_defaults(fn=cmd_read)
+c = sub.add_parser("contract-set")
+c.add_argument("--text-b64", default="")
+c.set_defaults(fn=cmd_contract_set)
+args = p.parse_args()
+args.fn(args)
+'''
+
+# (owner, chat_id) -> {"run_id","dir","user","session"}
+_BOARD_RUNS: dict = {}
+
+
+def _board_key(owner: str, chat_id: str) -> tuple:
+    return (owner or "", chat_id or "")
+
+
+def _b64(text) -> str:
+    return base64.b64encode(str(text or "").encode("utf-8")).decode("ascii")
+
+
+def _default_contract(run_id: str, goal: str, agents: list) -> str:
+    lines = [
+        f"# Shared contract — run {run_id}",
+        "",
+        "## Goal",
+        (goal or "(no user goal captured)").strip()[:4000],
+        "",
+        "## Agents and tasks",
+    ]
+    for a in agents[:24]:
+        lines.append(f"- **{a.get('name') or 'agent'}**: {a.get('task') or ''}"[:1200])
+    lines += [
+        "",
+        "## File ownership / interfaces",
+        "(Agree on the shared board. Each agent posts a plan with owned paths and",
+        "interface assumptions before editing; the orchestrator resolves conflicts.)",
+        "",
+        "## Acceptance criteria",
+        "- The delegated tasks above are completed and reported.",
+        "- The orchestrator integrates the results and produces the final output.",
+        "",
+        "## Coordination rules",
+        "- Read this contract and the board before starting.",
+        "- Post a `plan` (scope, owned files, interfaces) via `board_post` first.",
+        "- Post `progress`, `blocked`, `proposal`, and `done` events as you work.",
+        "- Do not edit files outside your agreed scope. Propose contract changes",
+        "  on the board; only the orchestrator applies them.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+async def _board_exec(user: str, session: str, board_dir: str, argv: list,
+                      timeout: int = 30) -> str:
+    import shlex
+    cmd = ("python3 " + shlex.quote(str(board_dir) + "/board.py") + " "
+           + " ".join(shlex.quote(str(a)) for a in argv))
+    out = await run_in_threadpool(
+        terminal.exec_command, user, cmd, "", session, timeout)
+    return terminal._output_data(out) or ""
+
+
+async def _ensure_board_run(owner: str, chat_id: str, user: str, session: str,
+                            goal: str, agents: list) -> dict:
+    key = _board_key(owner, chat_id)
+    run = _BOARD_RUNS.get(key)
+    if run:
+        return run
+    import shlex
+    run_id = uuid.uuid4().hex[:10]
+    base = f"runs/{run_id}"
+    contract = _default_contract(run_id, goal, agents)
+    script = _b64(_BOARD_SCRIPT)
+    cmd = ("mkdir -p " + shlex.quote(base)
+           + " && printf %s " + shlex.quote(script)
+           + " | base64 -d > " + shlex.quote(base + "/board.py")
+           + " && python3 " + shlex.quote(base + "/board.py")
+           + " init --contract-b64 " + shlex.quote(_b64(contract))
+           + " --agents-b64 " + shlex.quote(_b64(json.dumps(agents))))
+    await run_in_threadpool(terminal.exec_command, user, cmd, "", session, 30)
+    run = {"run_id": run_id, "dir": base, "user": user,
+           "session": session, "contract": contract}
+    _BOARD_RUNS[key] = run
+    return run
+
+
+def _board_get(owner: str, chat_id: str) -> dict | None:
+    return _BOARD_RUNS.get(_board_key(owner, chat_id))
+
+
+async def _handle_board_tool(tool: str, args: dict, owner: str, chat_id: str,
+                             user: str, session: str,
+                             board_dir: str = "",
+                             agent_name: str = "orchestrator") -> str:
+    if board_dir:
+        run = {"dir": board_dir}
+    else:
+        run = _board_get(owner, chat_id)
+    if not run:
+        return ("[error] no shared board for this chat yet — spawn more than "
+                "one sub-agent first")
+    d = run["dir"]
+    if tool == "board_post":
+        typ = str(args.get("type") or "progress").strip().lower()[:24]
+        text = str(args.get("text") or "")[:4000]
+        files = args.get("files") or []
+        if not isinstance(files, list):
+            files = [files]
+        files = [str(f)[:300] for f in files[:50]]
+        out = await _board_exec(user, session, d, [
+            "post", "--agent", str(agent_name)[:80], "--type", typ,
+            "--text-b64", _b64(text),
+            "--files-b64", _b64(json.dumps(files))])
+        try:
+            obj = json.loads(out)
+            return f"Posted to shared board (seq {obj.get('seq')})."
+        except Exception:
+            return "Posted to shared board.\n" + out[:300]
+    if tool == "board_read":
+        try:
+            since = max(0, int(args.get("since") or 0))
+        except Exception:
+            since = 0
+        try:
+            limit = int(args.get("limit") or 50)
+        except Exception:
+            limit = 50
+        limit = max(1, min(limit, 200))
+        argv = ["read", "--since", str(since), "--limit", str(limit)]
+        if args.get("include_contract"):
+            argv.append("--include-contract")
+        out = await _board_exec(user, session, d, argv)
+        try:
+            obj = json.loads(out)
+        except Exception:
+            return out[:8000]
+        lines = []
+        if obj.get("contract"):
+            lines.append("CONTRACT:\n" + str(obj["contract"])[:12000])
+        for ev in (obj.get("events") or []):
+            lines.append(f"[{ev.get('seq')}] {ev.get('agent')} "
+                         f"({ev.get('type')}): {ev.get('text')}")
+        return "\n".join(lines)[:14000] or "Board is empty."
+    if tool == "contract_set":
+        text = str(args.get("text") or "").strip()
+        if not text:
+            return "[error] missing contract text"
+        await _board_exec(user, session, d, [
+            "contract-set", "--text-b64", _b64(text[:20000])])
+        return "Shared contract updated."
+    return f"[error] unknown board tool: {tool}"
+
+
+_BOARD_POST_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "board_post",
+        "description": (
+            "Post an event to the shared run board so other agents and the "
+            "orchestrator can see it. Types: plan, progress, proposal, "
+            "question, decision, handoff, blocked, done. Post a plan (scope, "
+            "owned files, interfaces) before editing, then progress/done."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "type": {"type": "string",
+                         "enum": ["plan", "progress", "proposal", "question",
+                                  "decision", "handoff", "blocked", "done"]},
+                "text": {"type": "string"},
+                "files": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["type", "text"],
+        },
+    },
+}
+
+_BOARD_READ_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "board_read",
+        "description": (
+            "Read the shared run board (and optionally the contract) to see "
+            "other agents' plans, decisions, and progress."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "since": {"type": "integer"},
+                "limit": {"type": "integer"},
+                "include_contract": {"type": "boolean"},
+            },
+        },
+    },
+}
+
+_CONTRACT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "contract_set",
+        "description": (
+            "Orchestrator only: replace the shared run contract after reading "
+            "agent proposals. Keep goal, ownership, interfaces, acceptance."),
+        "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        },
+    },
+}
+
+
 _TODOS_TOOL = {
     "type": "function",
     "function": {
@@ -1746,6 +2058,14 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False):
     # talk to the user, so they get no ask_user tool.
     tools.append(_TODOS_TOOL)
     dispatch["update_todos"] = {"kind": "todos"}
+    # Shared run board + contract (Phase 0 coordination).
+    for spec, name in ((_BOARD_POST_TOOL, "board_post"),
+                       (_BOARD_READ_TOOL, "board_read")):
+        tools.append(spec)
+        dispatch[name] = {"kind": "board", "tool": name}
+    if not for_subagent:
+        tools.append(_CONTRACT_TOOL)
+        dispatch["contract_set"] = {"kind": "board", "tool": "contract_set"}
     if not for_subagent:
         tools.append(_ASK_USER_TOOL)
         dispatch["ask_user"] = {"kind": "ask_user"}
@@ -1952,6 +2272,15 @@ def _agent_report(a: dict) -> str:
     return head + "\n(still running)"
 
 
+def _board_nudge(agent: dict) -> str:
+    return (
+        "[coordination] You have not posted a plan to the shared run board. "
+        f"Board: {agent.get('board_dir')}. Before editing, call `board_post` "
+        "with type=\"plan\" containing your scope, owned files, and interface "
+        "assumptions. Also call `board_read` with include_contract=true to see "
+        "the contract and other agents' plans.")
+
+
 def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
     parts = [
         "You are a sub-agent of the Llama RPC Farm assistant. Work on ONE "
@@ -1965,6 +2294,14 @@ def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
         "`update_todos` (3-8 concrete steps for THIS delegated task, one "
         "in_progress at a time). Do not use a generic project template.",
     ]
+    if agent.get("board_dir"):
+        parts.append(
+            f"Shared run board: {agent['board_dir']}. Read it first with "
+            "`board_read` include_contract=true, then post a `plan` with "
+            "`board_post` (scope, owned files, interface assumptions) BEFORE "
+            "editing. Post progress/blocked/done. Propose contract changes as "
+            "`proposal`; only the orchestrator applies them. Do not edit files "
+            "outside your agreed scope.")
     if c.terminal_enabled and ctx.get("terminal_installed"):
         parts.append(
             "You have run_terminal in the user's sandbox. Use it for real "
@@ -2080,6 +2417,11 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
             if last_err is not None:
                 raise last_err
             if not calls:
+                if (agent.get("board_dir") and not agent.get("_plan_posted")
+                        and _round == 0):
+                    convo.append({"role": "user",
+                                  "content": _board_nudge(agent)})
+                    continue
                 text = (text or "").strip()
                 if not text:
                     text = _agent_fallback_result(agent)
@@ -2110,7 +2452,16 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                 assistant_agents.add_step(aid, "tool_call", name,
                                           json.dumps(args)[:1000])
                 spec = dispatch.get(name) or {}
-                if spec.get("kind") == "todos":
+                if spec.get("kind") == "board":
+                    text_out = await _handle_board_tool(
+                        spec.get("tool"), args, agent.get("owner") or "",
+                        agent.get("parent_chat") or "", user, session,
+                        board_dir=agent.get("board_dir") or "",
+                        agent_name=agent.get("name") or agent["id"])
+                    if (name == "board_post"
+                            and str(args.get("type") or "") == "plan"):
+                        agent["_plan_posted"] = True
+                elif spec.get("kind") == "todos":
                     todos = _normalize_todos(args)
                     assistant_agents.set_todos(aid, todos)
                     text_out = _todo_summary(todos)
@@ -2121,6 +2472,9 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                 convo.append({"role": "tool",
                               "tool_call_id": tc.get("id") or "call",
                               "content": text_out})
+            if (agent.get("board_dir") and not agent.get("_plan_posted")
+                    and _round == 0):
+                convo.append({"role": "user", "content": _board_nudge(agent)})
     assistant_agents.set_result(
         aid, _agent_fallback_result(
             agent, "Stopped after 10 tool rounds without a final answer."))
@@ -2140,6 +2494,22 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
         if len(existing) >= assistant_agents.MAX_AGENTS_PER_OWNER:
             return (f"[error] agent limit reached "
                     f"({assistant_agents.MAX_AGENTS_PER_OWNER} active)")
+        # Phase 0 coordination: a multi-agent spawn gets one shared run board
+        # + contract in the master space. Single agents join an existing run.
+        run = _board_get(owner, getattr(c, "chat_id", "") or "")
+        if not run and len(tasks) > 1:
+            goal = next((m.content for m in reversed(c.messages)
+                          if getattr(m, "role", "") == "user"), "")
+            desc = []
+            for t in tasks:
+                if isinstance(t, str):
+                    t = {"task": t}
+                if isinstance(t, dict) and str(t.get("task") or "").strip():
+                    desc.append({"name": str(t.get("name") or t.get("task"))[:80],
+                                 "task": str(t.get("task"))[:1000]})
+            run = await _ensure_board_run(
+                owner, getattr(c, "chat_id", "") or "", user, session,
+                goal, desc)
         created, errors = [], []
         for t in tasks:
             if isinstance(t, str):
@@ -2169,6 +2539,9 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
             a = assistant_agents.create(
                 owner, key, str(t.get("name") or task)[:80], model, task,
                 parent_chat=getattr(c, "chat_id", "") or "")
+            if run:
+                a["run_id"] = run.get("run_id") or ""
+                a["board_dir"] = run.get("dir") or ""
             assistant_agents.spawn(
                 a, lambda ag, ctx=ctx: _run_subagent(
                     ag, ctx, c, fwd, user, session))
@@ -2350,6 +2723,10 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         await q.put(("event", {"todos": {
                             "chat_id": chat_id, "todos": todos}}))
                         text = _todo_summary(todos)
+                    elif spec.get("kind") == "board":
+                        text = await _handle_board_tool(
+                            spec.get("tool"), args, _owner(request),
+                            getattr(c, "chat_id", "") or "", user, session)
                     elif spec.get("kind") == "agents":
                         text = await _handle_agent_tool(
                             spec.get("tool"), args, ctx or {}, c, request,
@@ -3172,6 +3549,32 @@ async def assistant_agents_stream(request: Request,
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache",
                                       "X-Accel-Buffering": "no"})
+
+
+@router.get("/api/assistant/agents/board")
+async def assistant_agent_board(request: Request, chat_id: str = ""):
+    owner = _owner(request)
+    run = _board_get(owner, chat_id)
+    if not run:
+        for a in assistant_agents.list_for(owner):
+            in_chat = (a.get("parent_chat") or "") == (chat_id or "")
+            if in_chat and a.get("run_id"):
+                run = {"run_id": a["run_id"], "dir": f"runs/{a['run_id']}"}
+                break
+    if not run:
+        raise HTTPException(404, "no shared board for this chat")
+    user = _login_name(request)
+    session = "assistant-" + owner[:16]
+    out = await _board_exec(user, session, run["dir"],
+                            ["read", "--since", "0", "--limit", "200",
+                             "--include-contract"])
+    try:
+        data = json.loads(out)
+    except Exception:
+        data = {"events": [], "contract": out}
+    return {"run_id": run.get("run_id") or "",
+            "contract": data.get("contract") or "",
+            "events": data.get("events") or []}
 
 
 @router.get("/api/assistant/agents/{agent_id}")
