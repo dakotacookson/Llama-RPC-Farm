@@ -30,6 +30,7 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 import access
 import assistant_agents
+import assistant_automation as automation
 import assistant_events
 import companion_harness
 import config_loader as cfg
@@ -1494,6 +1495,100 @@ async def delete_chat(chat_id: str, request: Request):
         "client_id": assistant_events.client_id(request)})
     _desktop_session_event(owner, "chat_deleted", {"chat_id": chat_id})
     return {"ok": True, "chats": _list_chats(owner, key)}
+
+
+class AutomationIn(pydantic.BaseModel):
+    name: str = ""
+    cron: str = ""
+    kind: str = "task"
+    target: str = "sandbox"
+    command: str = ""
+    prompt: str = ""
+    model: str = ""
+    harness_id: str = ""
+    workspace: str = ""
+    offline_policy: str = "skip"
+    timeout: int = 60
+    enabled: bool = True
+
+
+def _automation_public(j: dict) -> dict:
+    return {k: v for k, v in j.items() if k not in ("key_enc",)}
+
+
+@router.get("/api/assistant/automations")
+async def list_automations(request: Request):
+    return {"jobs": [_automation_public(j)
+                     for j in automation.list_jobs(_owner(request))]}
+
+
+@router.post("/api/assistant/automations")
+async def create_automation(k: AutomationIn, request: Request):
+    owner = _owner(request)
+    key = (access.request_token_from_scope(request.scope)
+           or access.request_key(request) or "").strip()
+    if not key:
+        raise HTTPException(400, "an API-key identity is required for automations")
+    if k.target == "companion" and not companion_harness.connected(owner):
+        raise HTTPException(400, "connect a companion before scheduling companion jobs")
+    if k.target == "agent" and (not k.prompt.strip() or not k.model.strip()):
+        raise HTTPException(400, "agent automations need a prompt and model")
+    if k.target != "agent" and not k.command.strip():
+        raise HTTPException(400, "terminal automations need a command")
+    data = k.model_dump()
+    data.update({
+        "owner": owner,
+        "key_enc": secrets_vault.encrypt_value(key),
+        "base": str(request.base_url).rstrip("/"),
+        "user": _login_name(request),
+    })
+    try:
+        job = automation.save_job(owner, data)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "job": _automation_public(job)}
+
+
+@router.patch("/api/assistant/automations/{job_id}")
+async def update_automation(job_id: str, k: AutomationIn, request: Request):
+    owner = _owner(request)
+    if not automation.get_job(owner, job_id):
+        raise HTTPException(404, "automation not found")
+    if k.target == "companion" and not companion_harness.connected(owner):
+        raise HTTPException(400, "connect a companion before scheduling companion jobs")
+    if k.target == "agent" and (not k.prompt.strip() or not k.model.strip()):
+        raise HTTPException(400, "agent automations need a prompt and model")
+    if k.target != "agent" and not k.command.strip():
+        raise HTTPException(400, "terminal automations need a command")
+    try:
+        job = automation.save_job(owner, k.model_dump(), job_id)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "job": _automation_public(job)}
+
+
+@router.delete("/api/assistant/automations/{job_id}")
+async def delete_automation(job_id: str, request: Request):
+    if not automation.delete_job(_owner(request), job_id):
+        raise HTTPException(404, "automation not found")
+    return {"ok": True}
+
+
+@router.post("/api/assistant/automations/{job_id}/toggle")
+async def toggle_automation(job_id: str, request: Request):
+    job = automation.get_job(_owner(request), job_id)
+    if not job:
+        raise HTTPException(404, "automation not found")
+    out = automation.set_enabled(_owner(request), job_id, not bool(job["enabled"]))
+    return {"ok": True, "job": _automation_public(out)}
+
+
+@router.post("/api/assistant/automations/{job_id}/run")
+async def run_automation(job_id: str, request: Request):
+    res = await automation.run_now(_owner(request), job_id)
+    if not res.get("ok"):
+        raise HTTPException(400, str(res.get("error") or "run failed"))
+    return res
 
 
 @router.get("/api/assistant/history")

@@ -18588,7 +18588,10 @@ function _asstSideTab(name) {
   if (agents) agents.hidden = name !== "agents";
   const desktop = $("#asst-side-desktop");
   if (desktop) desktop.hidden = name !== "desktop";
+  const autos = $("#asst-side-automations");
+  if (autos) autos.hidden = name !== "automations";
   if (name === "artifacts") _asstLoadArtifacts();
+  if (name === "automations") _asstLoadAutomations();
   if (name === "agents") {
     _asstLoadAgents();
     _asstAgentsEnsureStream();
@@ -18663,7 +18666,7 @@ function _asstInitSide() {
     const saved = localStorage.getItem(_asstSideStorageKey());
     if (saved !== null) collapsed = saved === "1";
   } catch (_) {}
-  _asstSideTab(["chats", "tools", "artifacts", "agents", "desktop"].includes(tab) ? tab : "chats");
+  _asstSideTab(["chats", "tools", "artifacts", "agents", "automations", "desktop"].includes(tab) ? tab : "chats");
   _asstSetSideCollapsed(collapsed);
   _asstSyncMobileChrome();
 }
@@ -18916,6 +18919,136 @@ async function _asstDeleteArtifacts(paths) {
 
 function _asstDeleteArtifact(path) {
   return _asstDeleteArtifacts([path]);
+}
+
+let _asstAutoJobs = [];
+let _asstAutoEditId = "";
+
+function _asstAutoFmt(ts) {
+  const n = Number(ts || 0);
+  if (!n) return "never";
+  try { return new Date(n * 1000).toLocaleString(); } catch (_) { return "never"; }
+}
+
+function _asstAutoSyncFields() {
+  const target = $("#asst-auto-target")?.value || "sandbox";
+  const agent = target === "agent";
+  const commandWrap = $("#asst-auto-command-wrap");
+  const promptWrap = $("#asst-auto-prompt-wrap");
+  const modelWrap = $("#asst-auto-model-wrap");
+  if (commandWrap) commandWrap.style.display = agent ? "none" : "";
+  if (promptWrap) promptWrap.style.display = agent ? "" : "none";
+  if (modelWrap) modelWrap.style.display = agent ? "" : "none";
+}
+
+function _asstAutoOpen(job) {
+  _asstAutoEditId = job?.id || "";
+  $("#asst-auto-title").innerHTML = `<i class="fa-solid fa-clock-rotate-left"></i> ` +
+    (job ? "Edit automation" : "New automation");
+  $("#asst-auto-name").value = job?.name || "";
+  $("#asst-auto-cron").value = job?.cron || "0 3 * * *";
+  $("#asst-auto-kind").value = job?.kind || "task";
+  $("#asst-auto-target").value = job?.target || "sandbox";
+  $("#asst-auto-command").value = job?.command || "";
+  $("#asst-auto-prompt").value = job?.prompt || "";
+  $("#asst-auto-model").value = job?.model || "";
+  $("#asst-auto-workspace").value = job?.workspace || "";
+  $("#asst-auto-timeout").value = job?.timeout || 60;
+  $("#asst-auto-offline").value = job?.offline_policy || "skip";
+  $("#asst-auto-enabled").checked = job ? job.enabled !== false : true;
+  $("#asst-auto-msg").textContent = "";
+  _asstAutoSyncFields();
+  $("#asst-auto-modal")?.classList.remove("hidden");
+  $("#asst-auto-modal")?.setAttribute("aria-hidden", "false");
+  setTimeout(() => $("#asst-auto-name")?.focus(), 0);
+}
+
+function _asstAutoClose() {
+  $("#asst-auto-modal")?.classList.add("hidden");
+  $("#asst-auto-modal")?.setAttribute("aria-hidden", "true");
+}
+
+function _asstRenderAutomations() {
+  const host = $("#asst-auto-list");
+  if (!host) return;
+  if (!_asstAutoJobs.length) {
+    host.innerHTML = '<span class="hint">No automations yet. Create one to run a task or heartbeat on a schedule.</span>';
+    return;
+  }
+  host.innerHTML = _asstAutoJobs.map(j => `
+    <div class="server-chip" style="display:block;margin-bottom:6px;padding:8px 10px">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+        <b>${escHtml(j.name || "Automation")}</b>
+        <span class="serving-ind">${escHtml(j.target || "sandbox")}</span>
+        <span class="hint">${escHtml(j.kind || "task")} · ${j.enabled ? "enabled" : "paused"}</span>
+        <span style="flex:1"></span>
+        <button class="small" data-auto-run="${escHtml(j.id)}"><i class="fa-solid fa-play"></i> Run</button>
+        <button class="small" data-auto-toggle="${escHtml(j.id)}">${j.enabled ? "Pause" : "Resume"}</button>
+        <button class="small" data-auto-edit="${escHtml(j.id)}"><i class="fa-solid fa-pen"></i></button>
+        <button class="small danger" data-auto-del="${escHtml(j.id)}"><i class="fa-solid fa-trash"></i></button>
+      </div>
+      <div class="hint">${escHtml(j.cron || "")} · next ${escHtml(_asstAutoFmt(j.next_run))} · last ${escHtml(_asstAutoFmt(j.last_run))}${j.last_status ? " · " + escHtml(j.last_status) : ""}</div>
+      ${j.command ? `<div class="hint"><code>${escHtml(j.command.slice(0, 240))}</code></div>` : ""}
+      ${j.prompt ? `<div class="hint">${escHtml(j.prompt.slice(0, 240))}</div>` : ""}
+    </div>`).join("");
+  host.querySelectorAll("[data-auto-edit]").forEach(b => b.onclick = () =>
+    _asstAutoOpen(_asstAutoJobs.find(j => j.id === b.dataset.autoEdit)));
+  host.querySelectorAll("[data-auto-del]").forEach(b => b.onclick = async () => {
+    if (!await uiConfirm("Delete this automation?")) return;
+    try { await api("DELETE", "/api/assistant/automations/" + encodeURIComponent(b.dataset.autoDel)); _asstLoadAutomations(); }
+    catch (e) { toast(e.message || e, "bad"); }
+  });
+  host.querySelectorAll("[data-auto-toggle]").forEach(b => b.onclick = async () => {
+    try { await api("POST", "/api/assistant/automations/" + encodeURIComponent(b.dataset.autoToggle) + "/toggle", {}); _asstLoadAutomations(); }
+    catch (e) { toast(e.message || e, "bad"); }
+  });
+  host.querySelectorAll("[data-auto-run]").forEach(b => b.onclick = async () => {
+    toast("Running automation…", "info");
+    try { await api("POST", "/api/assistant/automations/" + encodeURIComponent(b.dataset.autoRun) + "/run", {}); toast("Automation finished", "ok"); _asstLoadAutomations(); }
+    catch (e) { toast(e.message || e, "bad"); }
+  });
+}
+
+async function _asstLoadAutomations() {
+  const host = $("#asst-auto-list");
+  if (host) host.textContent = "Loading…";
+  try {
+    const r = await api("GET", "/api/assistant/automations");
+    _asstAutoJobs = r.jobs || [];
+    _asstRenderAutomations();
+  } catch (e) {
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
+  }
+}
+
+async function _asstSaveAutomation() {
+  const msg = $("#asst-auto-msg");
+  const target = $("#asst-auto-target")?.value || "sandbox";
+  const body = {
+    name: $("#asst-auto-name")?.value || "",
+    cron: $("#asst-auto-cron")?.value || "",
+    kind: $("#asst-auto-kind")?.value || "task",
+    target,
+    command: $("#asst-auto-command")?.value || "",
+    prompt: $("#asst-auto-prompt")?.value || "",
+    model: $("#asst-auto-model")?.value || "",
+    workspace: $("#asst-auto-workspace")?.value || "",
+    offline_policy: $("#asst-auto-offline")?.value || "skip",
+    timeout: Number($("#asst-auto-timeout")?.value || 60) || 60,
+    enabled: !!$("#asst-auto-enabled")?.checked,
+  };
+  try {
+    if (_asstAutoEditId) {
+      await api("PATCH", "/api/assistant/automations/" + encodeURIComponent(_asstAutoEditId), body);
+    } else {
+      await api("POST", "/api/assistant/automations", body);
+    }
+    _asstAutoClose();
+    toast("Automation saved", "ok");
+    _asstLoadAutomations();
+  } catch (e) {
+    if (msg) msg.textContent = e.message || String(e);
+  }
 }
 
 /* ---------------- Master todo list (update_todos tool) ---------------- */
@@ -20712,6 +20845,12 @@ on("#asst-chat-select-toggle", "click", () => {
 on("#asst-chat-select-all", "click", _asstSelectAllVisibleChats);
 
 on("#asst-chat-refresh", "click", _asstRefreshChatList);
+on("#asst-auto-refresh", "click", _asstLoadAutomations);
+on("#asst-auto-new", "click", () => _asstAutoOpen(null));
+on("#asst-auto-close", "click", _asstAutoClose);
+on("#asst-auto-backdrop", "click", _asstAutoClose);
+on("#asst-auto-target", "change", _asstAutoSyncFields);
+on("#asst-auto-save", "click", _asstSaveAutomation);
 on("#asst-artifacts-refresh", "click", _asstLoadArtifacts);
 on("#asst-artifacts-select-toggle", "click", () => {
   _asstArtifactSelectMode = !_asstArtifactSelectMode;

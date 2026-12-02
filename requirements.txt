@@ -25,3 +25,6 @@ openpyxl>=3.1
 # Rich document -> Markdown conversion (CSV/DOCX/XLSX/PDF/HTML)
 markitdown[all]>=0.1.0
 qrcode>=7.4
+
+# Assistant automations
+croniter>=2.0

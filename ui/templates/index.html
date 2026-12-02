@@ -2326,6 +2326,7 @@ technical | bugs, errors, login problems</textarea></label>
             <button type="button" data-asst-side="tools" role="tab" title="Tools"><i class="fa-solid fa-toolbox"></i><span class="asst-side-tab-label">Tools</span></button>
             <button type="button" data-asst-side="artifacts" role="tab" title="Artifacts"><i class="fa-solid fa-folder-open"></i><span class="asst-side-tab-label">Artifacts</span></button>
             <button type="button" data-asst-side="agents" role="tab" title="Sub-agents"><i class="fa-solid fa-diagram-project"></i><span class="asst-side-tab-label">Agents</span></button>
+            <button type="button" id="asst-side-auto-tab" data-asst-side="automations" role="tab" title="Automations and heartbeats"><i class="fa-solid fa-clock-rotate-left"></i><span class="asst-side-tab-label">Automations</span></button>
             <button type="button" id="asst-side-desktop-tab" data-asst-side="desktop" role="tab" title="Desktop agent"><i class="fa-solid fa-desktop"></i><span class="asst-side-tab-label">Desktop</span></button>
             <button type="button" class="asst-side-collapse" id="asst-side-collapse" title="Collapse panel" aria-label="Collapse panel"><i class="fa-solid fa-angles-left"></i></button>
           </div>
@@ -2399,6 +2400,41 @@ technical | bugs, errors, login problems</textarea></label>
               </span>
             </div>
             <div id="asst-artifacts-list" class="asst-artifact-list"><span class="hint">Loading…</span></div>
+          </div>
+          <div class="asst-side-pane" id="asst-side-automations" role="tabpanel" hidden>
+            <div class="asst-side-toolbar">
+              <span class="hint">Scheduled tasks &amp; heartbeats</span>
+              <button type="button" class="asst-tool-act" id="asst-auto-refresh" title="Refresh automations"><i class="fa-solid fa-rotate"></i></button>
+              <button type="button" class="asst-tool-act" id="asst-auto-new" title="New automation"><i class="fa-solid fa-plus"></i></button>
+            </div>
+            <p class="hint" style="margin:0 0 6px">Farm-owned schedules. Companion jobs require a connected desktop harness. Runs are scoped to this key.</p>
+            <div id="asst-auto-list" class="hint">Loading…</div>
+            <div id="asst-auto-modal" class="modal hidden" aria-hidden="true">
+              <div class="modal-backdrop" id="asst-auto-backdrop"></div>
+              <div class="modal-dialog" style="max-width:620px">
+                <div class="modal-header"><h3 id="asst-auto-title"><i class="fa-solid fa-clock-rotate-left"></i> New automation</h3>
+                  <button type="button" class="small" id="asst-auto-close"><i class="fa-solid fa-xmark"></i></button></div>
+                <div class="modal-body" style="display:flex;flex-direction:column;gap:8px">
+                  <label>Name <input id="asst-auto-name" placeholder="Nightly repo check"></label>
+                  <label>Cron / interval <input id="asst-auto-cron" placeholder="0 3 * * *"></label>
+                  <div class="row" style="gap:8px">
+                    <label>Mode <select id="asst-auto-kind"><option value="task">Task</option><option value="heartbeat">Heartbeat</option></select></label>
+                    <label>Target <select id="asst-auto-target"><option value="sandbox">Open Terminal sandbox</option><option value="companion">Companion terminal</option><option value="agent">Assistant agent</option></select></label>
+                  </div>
+                  <label id="asst-auto-command-wrap">Command <textarea id="asst-auto-command" rows="3" placeholder="pwd && git status --short"></textarea></label>
+                  <label id="asst-auto-prompt-wrap" style="display:none">Agent prompt <textarea id="asst-auto-prompt" rows="3" placeholder="Check the repo and report changes."></textarea></label>
+                  <label id="asst-auto-model-wrap" style="display:none">Model <input id="asst-auto-model" placeholder="model id"></label>
+                  <div class="row" style="gap:8px">
+                    <label>Workspace <input id="asst-auto-workspace" placeholder="companion workspace path"></label>
+                    <label>Timeout <input id="asst-auto-timeout" type="number" min="1" max="3600" value="60"></label>
+                  </div>
+                  <label>Offline companion <select id="asst-auto-offline"><option value="skip">Skip</option><option value="queue">Queue / retry</option></select></label>
+                  <label class="hw-chip"><input type="checkbox" id="asst-auto-enabled" checked><span class="chip-name">Enabled</span></label>
+                  <div class="hint" id="asst-auto-msg"></div>
+                </div>
+                <div class="modal-footer"><button type="button" class="small" id="asst-auto-save">Save automation</button></div>
+              </div>
+            </div>
           </div>
           <div class="asst-side-pane" id="asst-side-desktop" role="tabpanel" hidden>
             <details id="asst-desktop-agent" class="asst-tool-group">
