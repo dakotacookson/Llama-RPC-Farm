@@ -790,7 +790,8 @@ jobs:
           cp "$GITHUB_WORKSPACE/release-signing-public.pem" release-assets/release-signing-public.pem
           (
             cd release-assets
-            sha256sum ./* > SHA256SUMS.txt
+            find . -type f ! -name SHA256SUMS.txt ! -name SHA256SUMS.sig -print0 \
+              | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
             openssl pkeyutl -sign -rawin -inkey /tmp/release-signing-key.pem \
               -in SHA256SUMS.txt -out SHA256SUMS.sig
           )
