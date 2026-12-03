@@ -2732,6 +2732,10 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "meaningful changes. Recommend Run now once before enabling a new "
         "automation, and explain how to pause or delete it. Automations are "
         "scoped to the user's key.",
+        "If your previous reply was empty or failed to render, do not ask "
+        "the user to repeat their request and do not call ask_user. Use the "
+        "existing conversation context and answer again. Only ask if the "
+        "request is genuinely absent from the context.",
         "Do not ask for the sake of asking, when the request is already "
         "unambiguous, or when the answer would not change what you do; but "
         "when a wrong assumption would waste the user's time, ask first. "
@@ -4559,8 +4563,13 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         convo = tr["messages"]
                     if isinstance(tr.get("tools"), list):
                         tools = tr["tools"]
+                round_tools = tools
+                if empty_retries:
+                    round_tools = [t for t in tools
+                                   if (t.get("function") or {}).get("name")
+                                   != "ask_user"]
                 payload = {"model": model, "messages": convo,
-                           "tools": tools, "tool_choice": "auto",
+                           "tools": round_tools, "tool_choice": "auto",
                            "stream": True}
                 if int(getattr(c, "max_tokens", 0) or 0) > 0:
                     payload["max_tokens"] = int(c.max_tokens)
@@ -4650,8 +4659,10 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         convo.append({
                             "role": "user",
                             "content": "[retry] Your previous response was empty. "
-                                       "Return a concise final answer now, or explain "
-                                       "what blocked you. Do not return an empty message.",
+                                       "Use the conversation above and return a "
+                                       "concise final answer now. Do not call "
+                                       "ask_user and do not ask the user to repeat "
+                                       "their request. Do not return an empty message.",
                         })
                         continue
                     if not final.strip():
