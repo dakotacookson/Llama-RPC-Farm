@@ -2858,15 +2858,18 @@ def _compact_messages(messages, limit: int, percent: int = 90):
         used += t
     kept.reverse()
     dropped = len(convo) - len(kept)
-    out = [({"role": m.get("role", ""), "content": _content(m)}
-            if not isinstance(m, dict) else m) for m in system]
+    # Qwen-family chat templates reject a system message anywhere except the
+    # first message. Combine all system context (and the compaction marker)
+    # into ONE leading system message instead of emitting a second system
+    # message ahead of the kept conversation.
+    sys_text = "\n\n".join(
+        c for c in (_content(m).strip() for m in system) if c)
     if dropped:
-        out.append({
-            "role": "system",
-            "content": (f"[context compacted] {dropped} earlier conversation "
-                        "message(s) omitted to fit this model's configured "
-                        f"context window ({limit} tokens, {pct}% budget)."),
-        })
+        marker = (f"[context compacted] {dropped} earlier conversation "
+                  "message(s) omitted to fit this model's configured "
+                  f"context window ({limit} tokens, {pct}% budget).")
+        sys_text = (sys_text + "\n\n" + marker) if sys_text else marker
+    out = [{"role": "system", "content": sys_text}] if sys_text else []
     out.extend(kept)
     return out, dropped
 
