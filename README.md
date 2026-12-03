@@ -345,6 +345,7 @@ control over where every layer runs. More:
 | [docs/assistant.md](docs/assistant.md) | Harness tab (under User): per-user chat, dictation, memory, selected Skills/MCP tools, optional terminal sandbox, agentic memory and document context |
 | [docs/terminals.md](docs/terminals.md) | All terminal surfaces: admin Agent PTY (Linux/macOS) and per-user Open Terminal Docker sandbox, artifacts, platform limits |
 | [docs/cli.md](docs/cli.md) | `farmctl` commands for tune, assistant/ask, terminal, addons, machines and groups |
+| [docs/harness-terminal.md](docs/harness-terminal.md) | `lrf` / `harness` terminal client: install, commands, sync, and long-chat behavior |
 | [docs/addons-compatibility.md](docs/addons-compatibility.md) | Addon support matrix for Linux, macOS, Windows, ARM/Raspberry Pi |
 | [docs/tuner-internals.md](docs/tuner-internals.md) | Exact tuner phases and TPS/PP search stages |
 | [docs/distribution.md](docs/distribution.md) | Docker/GHCR, Homebrew, winget, Proxmox, Unraid, CasaOS |

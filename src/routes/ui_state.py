@@ -111,6 +111,100 @@ async def delete_custom_theme(tid: str):
     return {"deleted": tid, "remaining": list(themes)}
 
 
+
+
+# ---------------- built-in theme catalog ----------------
+_BUILTIN_THEMES_CACHE = {"mtime": 0, "themes": []}
+
+_THEME_LINE = re.compile(
+    r'\{ id: "([^"]+)", name: "([^"]+)"(?:, genre: "([^"]+)")?, '
+    r'dark: "([^"]+)", light: "([^"]+)",\s*swatch: \["([^"]+)", "([^"]+)", "([^"]+)"\]')
+
+
+_CSS_THEME_CACHE = {"mtime": 0, "tokens": {}}
+_CSS_THEME_RE = re.compile(r':root\[data-theme="([^"]+)"\]\s*\{([^}]*)\}', re.S)
+_CSS_VAR_RE = re.compile(r'--([a-z0-9-]+)\s*:\s*([^;]+);', re.I)
+
+
+def _css_theme_tokens():
+    css = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))), "ui", "static", "style.css")
+    try:
+        mtime = os.stat(css).st_mtime
+    except OSError:
+        return {}
+    if _CSS_THEME_CACHE["mtime"] == mtime:
+        return _CSS_THEME_CACHE["tokens"]
+    try:
+        text = open(css, "r", encoding="utf-8").read()
+    except OSError:
+        return {}
+    out = {}
+    for m in _CSS_THEME_RE.finditer(text):
+        name = m.group(1)
+        vals = {}
+        for v in _CSS_VAR_RE.finditer(m.group(2)):
+            key = "--" + v.group(1).strip().lower()
+            val = v.group(2).strip()
+            if val.startswith("#"):
+                vals[key] = val.lower()
+        if vals:
+            out[name] = vals
+    _CSS_THEME_CACHE["mtime"] = mtime
+    _CSS_THEME_CACHE["tokens"] = out
+    return out
+
+
+def _builtin_themes():
+    appjs = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))), "ui", "static", "app.js")
+    try:
+        mtime = os.stat(appjs).st_mtime
+    except OSError:
+        return []
+    if _BUILTIN_THEMES_CACHE["mtime"] == mtime:
+        return _BUILTIN_THEMES_CACHE["themes"]
+    try:
+        text = open(appjs, "r", encoding="utf-8").read()
+    except OSError:
+        return []
+    tokens = _css_theme_tokens()
+    out = []
+    for m in _THEME_LINE.finditer(text):
+        dark, light = m.group(4), m.group(5)
+        out.append({
+            "id": m.group(1), "name": m.group(2),
+            "genre": m.group(3) or "geology",
+            "dark": dark, "light": light,
+            "swatch": [m.group(6), m.group(7), m.group(8)],
+            "dark_tokens": tokens.get(dark, {}),
+            "light_tokens": tokens.get(light, {}),
+            "custom": False,
+        })
+    _BUILTIN_THEMES_CACHE["mtime"] = mtime
+    _BUILTIN_THEMES_CACHE["themes"] = out
+    return out
+
+
+@router.get("/api/themes")
+async def list_themes():
+    """Built-in + custom theme catalog for terminal and other clients."""
+    themes = list(_builtin_themes())
+    for tid, ent in _load_custom_themes().items():
+        tokens = (ent or {}).get("tokens") or {}
+        themes.append({
+            "id": "custom:" + tid,
+            "name": str((ent or {}).get("name") or tid),
+            "genre": "custom",
+            "swatch": [tokens.get("--bg") or "#111111",
+                       tokens.get("--accent") or "#82aaff",
+                       tokens.get("--ribbon") or "#ad82ff"],
+            "dark_tokens": tokens,
+            "light_tokens": tokens,
+            "custom": True,
+        })
+    return {"themes": themes}
+
 ACCORDION_FILE = os.path.join(BASE_DIR, "config", "accordion_state.json")
 
 

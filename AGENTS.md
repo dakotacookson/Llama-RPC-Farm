@@ -400,6 +400,13 @@ install.bat           # Windows equivalent (cmd.exe)
   chips; Send performs document ingest and sends the queued image to vision.
   The old separate Image/Document/Speech buttons are gone.
 
+## Harness terminal
+
+The Harness TUI lives in `tui/` (Go/Bubble Tea). It talks to the same
+`/api/assistant/*` endpoints and shares chat IDs/settings with the web GUI.
+Build with `cd tui && go build`. Release assets and install scripts are in
+`docs/harness-terminal.md` and `scripts/install-harness.*`.
+
 ## Commands
 
 ```bash

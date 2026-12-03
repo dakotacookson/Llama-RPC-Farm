@@ -202,6 +202,55 @@ async def _restart_everything_for_engine(new_engine: str):
     }
 
 
+class ThemeIn(pydantic.BaseModel):
+    theme_family: str = "nord"
+    theme_mode: str = "dark"
+
+
+@router.post("/api/settings/theme")
+async def save_theme(t: ThemeIn, r: Request):
+    """Small theme-only write path for terminal clients.
+
+    POST /api/settings carries the full AppSettingsIn schema; a TUI should
+    not have to send engine/model_dir fields just to change colors. This
+    endpoint updates only the per-key UI theme (or farm theme for admins).
+    """
+    family = str(t.theme_family or "").strip()[:80]
+    mode = str(t.theme_mode or "dark").strip().lower()
+    if not family:
+        raise HTTPException(400, "theme_family is required")
+    if mode not in ("dark", "light"):
+        raise HTTPException(400, "theme_mode must be dark or light")
+    control = (access.gate_open() and access.view_allow() is None) \
+        or access.is_admin(None)
+    key_name = access.key_display_name()
+    current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+    if not control and key_name:
+        keys = current.get(access.KEYS_SETTINGS_KEY)
+        if not isinstance(keys, dict):
+            keys = {}
+        for _t, ent in keys.items():
+            if isinstance(ent, dict) and ent.get("name") == key_name:
+                ui = ent.get("ui") or {}
+                ui["theme_family"] = family
+                ui["theme_mode"] = mode
+                ent["ui"] = ui
+                break
+        current[access.KEYS_SETTINGS_KEY] = keys
+    else:
+        current["theme_family"] = family
+        current["theme_mode"] = mode
+    _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+    try:
+        import assistant_events
+        assistant_events.publish(
+            assistant_events.owner_for_request(r),
+            {"type": "theme", "client_id": assistant_events.client_id(r)})
+    except Exception:
+        pass
+    return {"ok": True, "theme_family": family, "theme_mode": mode}
+
+
 @router.post("/api/settings")
 async def save_settings(s: AppSettingsIn, r: Request):
     # Identity split: THEMES are per-key (any identity sets their own
