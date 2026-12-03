@@ -18933,12 +18933,25 @@ function _asstAutoFmt(ts) {
 function _asstAutoSyncFields() {
   const target = $("#asst-auto-target")?.value || "sandbox";
   const agent = target === "agent";
+  const companion = target === "companion";
   const commandWrap = $("#asst-auto-command-wrap");
   const promptWrap = $("#asst-auto-prompt-wrap");
   const modelWrap = $("#asst-auto-model-wrap");
+  const harnessWrap = $("#asst-auto-harness-wrap");
   if (commandWrap) commandWrap.style.display = agent ? "none" : "";
   if (promptWrap) promptWrap.style.display = agent ? "" : "none";
   if (modelWrap) modelWrap.style.display = agent ? "" : "none";
+  if (harnessWrap) harnessWrap.style.display = companion ? "" : "none";
+  if (companion) {
+    const sel = $("#asst-auto-harness");
+    if (sel) {
+      const cur = sel.value;
+      const list = (_asst.cfg || {}).desktop_agent_harnesses || [];
+      sel.innerHTML = '<option value="">Use currently selected companion</option>' +
+        list.map(h => `<option value="${escHtml(h.id)}">${escHtml(h.name || h.id)}${h.connected ? "" : " · offline"}</option>`).join("");
+      if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+    }
+  }
 }
 
 function _asstAutoOpen(job) {
@@ -18953,6 +18966,7 @@ function _asstAutoOpen(job) {
   $("#asst-auto-prompt").value = job?.prompt || "";
   $("#asst-auto-model").value = job?.model || "";
   $("#asst-auto-workspace").value = job?.workspace || "";
+  $("#asst-auto-harness").value = job?.harness_id || "";
   $("#asst-auto-timeout").value = job?.timeout || 60;
   $("#asst-auto-offline").value = job?.offline_policy || "skip";
   $("#asst-auto-rounds").value = job?.max_rounds || 0;
@@ -18981,7 +18995,7 @@ function _asstRenderAutomations() {
     <div class="server-chip" style="display:block;margin-bottom:6px;padding:8px 10px">
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
         <b>${escHtml(j.name || "Automation")}</b>
-        <span class="serving-ind">${escHtml(j.target || "sandbox")}</span>
+        <span class="serving-ind">${escHtml(j.target || "sandbox")}${j.harness_id ? " · " + escHtml(j.harness_id) : ""}</span>
         <span class="hint">${escHtml(j.kind || "task")} · ${j.enabled ? "enabled" : "paused"}</span>
         <span style="flex:1"></span>
         <button class="small" data-auto-run="${escHtml(j.id)}"><i class="fa-solid fa-play"></i> Run</button>
@@ -19049,6 +19063,7 @@ async function _asstSaveAutomation() {
     command: $("#asst-auto-command")?.value || "",
     prompt: $("#asst-auto-prompt")?.value || "",
     model: $("#asst-auto-model")?.value || "",
+    harness_id: $("#asst-auto-harness")?.value || "",
     workspace: $("#asst-auto-workspace")?.value || "",
     offline_policy: $("#asst-auto-offline")?.value || "skip",
     max_rounds: Number($("#asst-auto-rounds")?.value || 0) || 0,
@@ -20869,6 +20884,12 @@ on("#asst-auto-new", "click", () => _asstAutoOpen(null));
 on("#asst-auto-close", "click", _asstAutoClose);
 on("#asst-auto-backdrop", "click", _asstAutoClose);
 on("#asst-auto-target", "change", _asstAutoSyncFields);
+on("#asst-auto-harness", "change", () => {
+  const id = $("#asst-auto-harness")?.value || "";
+  const h = ((_asst.cfg || {}).desktop_agent_harnesses || [])
+    .find(x => x.id === id);
+  if (h && h.workspace) $("#asst-auto-workspace").value = h.workspace;
+});
 on("#asst-auto-save", "click", _asstSaveAutomation);
 on("#asst-artifacts-refresh", "click", _asstLoadArtifacts);
 on("#asst-artifacts-select-toggle", "click", () => {
