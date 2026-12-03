@@ -1592,6 +1592,10 @@ class AutomationIn(pydantic.BaseModel):
 
 async def _automation_payload(k: AutomationIn, request: Request) -> dict:
     data = k.model_dump()
+    if (data.get("target") in ("companion", "sandbox") and
+            str(data.get("prompt") or "").strip() and
+            not str(data.get("command") or "").strip()):
+        data["target"] = "agent"
     if data.get("target") in ("agent", "companion"):
         owner = _owner(request)
         sel = companion_harness.selected(owner)
@@ -2817,7 +2821,9 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "truth. Use 'task' for scheduled work and "
         "'heartbeat' for recurring checks with a valid no-op; companion targets "
         "need a connected companion and deliberate harness/workspace/offline "
-        "policy. Sandbox/companion targets take `command`; agent targets take "
+        "For any request to schedule, repeat, or trigger work or notifications, "
+        "use `automation_create` and the farm scheduler. Sandbox/companion "
+        "targets take `command`; agent targets take "
         "`prompt` and `model`; use agent for prompt-only jobs. Automation "
         "notifications appear only in the farm Notification inbox and companion "
         "Alerts; do not invent OS toast, Telegram, Slack, or other delivery "
@@ -3471,7 +3477,7 @@ _CANCEL_AGENT_TOOL = {
 
 _AUTOMATION_TOOLS = [
     ("automation_list", "List this user's scheduled tasks and heartbeats.", {}),
-    ("automation_create", "Create a farm automation with the farm scheduler. Use command for sandbox/companion targets; use prompt + model for agent targets. A prompt-only greeting is an agent target, not a companion-command target.",
+    ("automation_create", "Create a farm automation with the farm scheduler. Use this for every recurring, scheduled, triggered, or notification job. Use command for sandbox/companion targets; use prompt + model for agent targets. A prompt-only greeting is an agent target, not a companion-command target.",
      {"name": {"type": "string"}, "trigger_type": {"type": "string", "enum": ["cron", "event"]},
       "trigger_event": {"type": "string", "description": "chat_created, chat_saved, or chat_deleted"},
       "cron": {"type": "string", "description": "Cron/interval for cron; ISO date-time for once"},
