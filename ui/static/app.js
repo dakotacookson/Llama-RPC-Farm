@@ -22468,7 +22468,6 @@ window.addEventListener("online", _asstOutboxRender);
 window.addEventListener("offline", _asstOutboxRender);
 _asstOutboxRender();
 on("#asst-input", "blur", () => setTimeout(() => { $("#asst-command-menu")?.setAttribute("hidden", ""); }, 120));
-on("#asst-new", "click", _asstNewChat);
 document.querySelectorAll("[data-asst-side]").forEach(b => {
   b.addEventListener("click", () => _asstSideTab(b.dataset.asstSide));
 });
