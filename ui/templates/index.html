@@ -1724,18 +1724,15 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="setup-feature"><b><i class="fa-solid fa-box-open"></i> Catalogs</b><p>Allow installed addon content without allowing registry browsing or installs.</p></div>
           </div>
           <div class="acc-basics setup-inline-form" style="margin-top:10px">
+            <div id="setup-access-identity" class="card" style="padding:10px 12px;margin-bottom:10px"><span class="hint">Checking your admin identity…</span></div>
             <div class="acc-grid2">
-              <label class="acc-field">Group id <input id="setup-access-group" value="family" autocomplete="off"></label>
-              <label class="acc-field">First key name <input id="setup-access-key-name" value="family-key" autocomplete="off"></label>
-              <label class="acc-field">Web login username <input id="setup-access-username" value="family" autocomplete="off"></label>
-              <label class="acc-field">Web login password <input id="setup-access-password" type="password" placeholder="8+ characters" autocomplete="new-password"></label>
+              <label class="acc-field">Group name <input id="setup-access-group" value="family" autocomplete="off"></label>
             </div>
-            <p class="hint" style="margin:6px 0 0">The key is for API clients and the companion. The web login maps a human username/password to that key. Leave the password blank to create only the key.</p>
+            <p class="hint" style="margin:6px 0 0">You already have an admin login and key. This creates a reusable group for later users; you can assign keys to it from Access. New people need a web login on the User page, plus an access key from Access.</p>
             <div class="row" style="margin-top:8px">
-              <button type="button" class="small" id="setup-access-create" style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)">Create group, key, and login</button>
+              <button type="button" class="small" id="setup-access-create" style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)">Create recommended group</button>
               <span id="setup-access-status" class="hint"></span>
             </div>
-            <pre id="setup-access-token" class="log-box" style="display:none;margin-top:8px;white-space:pre-wrap"></pre>
           </div>
         </div>
         <div id="setup-step-6" hidden>

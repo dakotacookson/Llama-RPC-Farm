@@ -6674,18 +6674,30 @@ async function _waitRecipeJob(id, onUpdate) {
 async function loadSetupAccess() {
   const host = $("#setup-access-summary");
   if (!host) return;
-  let keys = 0, groups = 0;
+  let keys = [], groups = [], me = null;
   try {
-    const [k, g] = await Promise.all([
+    const [k, g, m] = await Promise.all([
       api("GET", "/api/views").catch(() => ({ keys: [] })),
       api("GET", "/api/views/groups").catch(() => ({ groups: [] })),
+      api("GET", "/api/auth/me").catch(() => null),
     ]);
-    keys = (k.keys || []).length;
-    groups = (g.groups || []).length;
+    keys = k.keys || [];
+    groups = g.groups || [];
+    me = m;
   } catch (_) {}
+  const identity = $("#setup-access-identity");
+  if (identity) {
+    const user = (me && (me.user || me.name)) || "admin";
+    const mine = me && me.name ? keys.find(k => k.name === me.name) : null;
+    identity.innerHTML = `<b>You are signed in as ${escHtml(user)}.</b> ` +
+      (mine
+        ? `Your key <code>${escHtml(mine.name)}</code> is ${mine.groups && mine.groups.length ? "in group " + escHtml(mine.groups.join(", ")) : "currently ungrouped"}.`
+        : `Your admin login already exists; your key is managed on the Access page.`) +
+      ` New users are created on the <b>User</b> page, then mapped to an access key.`;
+  }
   host.innerHTML = `
-    <div class="setup-feature"><b><i class="fa-solid fa-users"></i> Groups</b><p>${groups} group${groups === 1 ? "" : "s"} configured. Reusable grants for models, skills, prompts, MCP, memory, plugins, and limits.</p></div>
-    <div class="setup-feature"><b><i class="fa-solid fa-layer-group"></i> Keys</b><p>${keys} active key${keys === 1 ? "" : "s"}. Each key belongs to groups and can add its own grants.</p></div>
+    <div class="setup-feature"><b><i class="fa-solid fa-users"></i> Groups</b><p>${groups.length} group${groups.length === 1 ? "" : "s"} configured. Reusable grants for models, skills, prompts, MCP, memory, plugins, and limits.</p></div>
+    <div class="setup-feature"><b><i class="fa-solid fa-layer-group"></i> Keys</b><p>${keys.length} active key${keys.length === 1 ? "" : "s"}. Each key belongs to groups and can add its own grants.</p></div>
     <div class="setup-feature"><b><i class="fa-solid fa-shield-halved"></i> Apps</b><p>Gate the Assistant, MCP, Skills, Prompts, Plugins, Memory, and Terminals per user/group.</p></div>
     <div class="setup-feature"><b><i class="fa-solid fa-box-open"></i> Catalogs</b><p>Allow installed addon content without allowing registry browsing or installs.</p></div>`;
 }
@@ -6719,13 +6731,11 @@ async function loadSetupAddons() {
 
 async function setupCreateRecommendedAccess() {
   const gid = String($("#setup-access-group")?.value || "").trim();
-  const keyName = String($("#setup-access-key-name")?.value || "").trim() || "family-key";
   const status = $("#setup-access-status");
-  const out = $("#setup-access-token");
-  if (!gid) { if (status) status.textContent = "Group id is required."; return; }
+  if (!gid) { if (status) status.textContent = "Group name is required."; return; }
   const btn = $("#setup-access-create");
   if (btn) { btn.disabled = true; btn.textContent = "Creating…"; }
-  if (status) status.textContent = "Creating recommended group and key…";
+  if (status) status.textContent = "Creating recommended group…";
   try {
     await api("POST", "/api/views/groups/" + encodeURIComponent(gid), {
       name: gid,
@@ -6740,34 +6750,12 @@ async function setupCreateRecommendedAccess() {
       terminal: true,
       limits: {},
     });
-    const r = await api("POST", "/api/views/keys/generate", {
-      name: keyName,
-      groups: [gid],
-      models: [],
-      admin: false,
-      unrestricted: true,
-      limits: {},
-    });
-    const username = String($("#setup-access-username")?.value || "").trim();
-    const password = String($("#setup-access-password")?.value || "");
-    let loginMsg = "Key only; add a web login later from the User page.";
-    if (username && password) {
-      await api("POST", "/api/users", {
-        username, password, access_key_name: r.name, admin: false,
-      });
-      loginMsg = `Web login ${username} created and mapped to key ${r.name}.`;
-    }
-    if (status) status.textContent = `Created group ${gid}, key ${r.name}. ${loginMsg}`;
-    if (out) {
-      out.style.display = "";
-      out.textContent = "Access key (shown once):\n" + (r.token || "") +
-        "\n\n" + loginMsg;
-    }
+    if (status) status.textContent = `Created group ${gid}. Assign keys to it from Access; create new human logins on the User page.`;
     await loadSetupAccess();
   } catch (e) {
-    if (status) status.textContent = "Could not create access: " + (e.message || e);
+    if (status) status.textContent = "Could not create group: " + (e.message || e);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Create group, key, and login"; }
+    if (btn) { btn.disabled = false; btn.textContent = "Create recommended group"; }
   }
 }
 
