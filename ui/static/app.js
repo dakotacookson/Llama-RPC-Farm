@@ -6232,6 +6232,27 @@ function manifestHasSection(secId) {
 function manifestHiddenPanels() {
   return engineManifest().hidden_panels || [];
 }
+function _featureTabAllowed(tab) {
+  const f = window.__me && window.__me.features;
+  if (!f) return true;
+  if (tab === "assistant") return !!f.assistant;
+  const addon = {
+    "addons-mcp": "mcp", "addons-skills": "skills",
+    "addons-prompts": "prompts", "addons-plugins": "plugins",
+    "addons-rag": "memory", "addons-terminal": "terminal",
+  }[tab];
+  if (addon) return f.addons ? f.addons[addon] !== false : true;
+  const surface = {
+    chat: "tests", vision: "tests", audio: "tests",
+    embeddings: "tests", decision: "tests",
+    launch: "serve", servegroups: "serve", swapmetrics: "serve",
+    perf: "serve", logs: "logs", terminal: "code_terminals",
+    machines: "machines", groups: "groups",
+  }[tab];
+  if (surface) return f.surfaces ? f.surfaces[surface] !== false : true;
+  return true;
+}
+
 function applyEngineHints(s) {
   if (!s) return;
   const engine = s.engine || "llama_cpp";
@@ -6265,7 +6286,8 @@ function applyEngineHints(s) {
   const _adminOrTrustGated = new Set(["access", "terminal", "setup-guide"]);
   document.querySelectorAll("nav button[data-tab]").forEach(el => {
     if (_adminOrTrustGated.has(el.dataset.tab)) return;  // trust/admin gated
-    el.hidden = hiddenTabs.includes(el.dataset.tab);
+    el.hidden = hiddenTabs.includes(el.dataset.tab) ||
+      !_featureTabAllowed(el.dataset.tab);
   });
   document.querySelectorAll("section.tab[id^='tab-']").forEach(el => {
     const name = el.id.slice(4);
@@ -6274,7 +6296,7 @@ function applyEngineHints(s) {
       // not resurrect Access, Code Terminals, or Setup guide.
       return;
     }
-    if (hiddenTabs.includes(name)) {
+    if (hiddenTabs.includes(name) || !_featureTabAllowed(name)) {
       el.hidden = true;
       el.classList.remove("active");
       document.querySelectorAll(`nav button[data-tab="${name}"]`).forEach(b => b.classList.remove("active"));
