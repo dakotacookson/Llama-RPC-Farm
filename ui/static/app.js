@@ -6703,9 +6703,6 @@ async function loadSetupAccess() {
 }
 
 async function loadSetupAddons() {
-  const host = $("#setup-addons-grid");
-  if (!host) return;
-  host.innerHTML = '<p class="hint">Checking addons…</p>';
   const get = (url, fallback) => api("GET", url).catch(() => fallback);
   const [mcp, skills, prompts, plugins, mem, term] = await Promise.all([
     get("/api/addons/mcp/servers", { servers: [] }),
@@ -6716,17 +6713,14 @@ async function loadSetupAddons() {
     get("/api/addons/terminal/status", { container: {} }),
   ]);
   const t = term.container || {};
-  const rows = [
-    ["addons-mcp", "MCP", `${(mcp.servers || []).length} server(s)`, "Host MCP tools behind the keyed /mcp endpoint."],
-    ["addons-skills", "Skills", `${(skills.skills || []).length} skill(s)`, "Progressive Agent Skills served to clients."],
-    ["addons-prompts", "Prompts", `${(prompts.prompts || []).length} prompt(s)`, "PromptMD catalog + slash-command prompt library."],
-    ["addons-plugins", "Plugins", `${(plugins.plugins || []).length} plugin(s)`, "Farm-managed desktop plugins and commands."],
-    ["addons-rag", "Memory", mem.show ? "configured" : "not configured", "Qdrant RAG + Obsidian graph, granted by memory pool."],
-    ["addons-terminal", "Terminals", t.exists ? (t.running ? "running" : "installed") : "not installed", "Per-user Docker sandbox for real command execution."],
-  ];
-  host.innerHTML = rows.map(([tab, name, status, desc]) =>
-    `<div class="setup-feature"><b>${escHtml(name)}</b><p>${escHtml(desc)}</p><span class="serving-ind">${escHtml(status)}</span><div class="row" style="margin-top:8px"><button type="button" class="small" data-setup-open="${tab}">Open</button></div></div>`
-  ).join("");
+  const set = (id, text) => { const el = $(id); if (el) el.textContent = text; };
+  set("#setup-addon-prompts-status", `${(prompts.prompts || []).length} prompt(s) installed`);
+  set("#setup-addon-memory-status", mem.show ? "configured" : "not configured");
+  set("#setup-addon-terminal-status", t.exists ? (t.running ? "running" : "installed") : "not installed");
+  const summary = $("#setup-addons-action-status");
+  if (summary && !summary.textContent) {
+    summary.textContent = `${(mcp.servers || []).length} MCP server(s) · ${(skills.skills || []).length} Skill(s) · ${(plugins.plugins || []).length} plugin(s) available.`;
+  }
 }
 
 async function setupCreateRecommendedAccess() {
@@ -6825,11 +6819,6 @@ async function loadSetupAssistantStatus() {
   }
 }
 
-async function openSetupTab(tab) {
-  await completeSetup();
-  document.querySelector(`nav button[data-tab="${tab}"]`)?.click();
-}
-
 async function finishSetupReady() {
   const host = window.location.hostname || "127.0.0.1";
   const openai = `http://${host}:8090/v1`;
@@ -6897,10 +6886,6 @@ on("#setup-assistant-enable", "click", setupEnableAssistantDefaults);
 on("#setup-assistant-refresh", "click", () => loadSetupAssistantStatus());
 
 on("#set-setup-guide", "click", () => showSetupWizard(2));
-document.addEventListener("click", (e) => {
-  const b = e.target.closest("[data-setup-open]");
-  if (b && b.closest("#setup-modal")) openSetupTab(b.dataset.setupOpen);
-});
 async function loadRpcSecurityStatus() {
   const st = $("#set-rpc-security-status");
   const btn = $("#set-rpc-security");

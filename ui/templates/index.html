@@ -1736,30 +1736,34 @@ technical | bugs, errors, login problems</textarea></label>
           </div>
         </div>
         <div id="setup-step-6" hidden>
-          <p class="hint" style="margin-top:0">Farm Addons are optional but powerful. Add only what you need; every addon and its catalog is separately permissioned.</p>
-          <div id="setup-addons-grid" class="setup-feature-grid"><p class="hint">Checking addons…</p></div>
-          <div class="setup-sec" style="margin-top:12px">
-            <div class="acc-sec-head"><h4><i class="fa-solid fa-wand-magic-sparkles"></i> Recommended first addons</h4><p>These buttons configure the common starter set without leaving the walkthrough.</p></div>
+          <p class="hint" style="margin-top:0">Farm Addons are optional. Add only what you need now; everything can be changed later. Every addon and its catalog is separately permissioned.</p>
+          <div class="setup-sec">
+            <div class="acc-sec-head"><h4><i class="fa-solid fa-wand-magic-sparkles"></i> Recommended first addons</h4><p>These stay inside the walkthrough. They do not open other tabs or change access permissions.</p></div>
             <div class="setup-action-grid">
               <div class="setup-action">
                 <button type="button" class="small" id="setup-addons-prompts">Install starter prompts</button>
                 <p>Adds four built-in slash commands: code review, explain code, release notes, and debug plan. No catalog browsing or external prompts are installed.</p>
+                <span id="setup-addon-prompts-status" class="serving-ind">checking…</span>
               </div>
               <div class="setup-action">
                 <button type="button" class="small" id="setup-addons-memory">Install Qdrant memory</button>
                 <p>Starts a Docker-managed Qdrant vector database for document memory and RAG. Requires Docker; admin only.</p>
+                <span id="setup-addon-memory-status" class="serving-ind">checking…</span>
               </div>
               <div class="setup-action">
                 <button type="button" class="small" id="setup-addons-terminal">Install terminal sandbox</button>
                 <p>Starts the per-user Open Terminal Docker sandbox so the Assistant can run real shell commands and produce artifacts.</p>
+                <span id="setup-addon-terminal-status" class="serving-ind">checking…</span>
               </div>
               <div class="setup-action">
                 <button type="button" class="small" id="setup-addons-refresh">Refresh status</button>
-                <p>Rechecks the live addon status cards above. It does not install or change anything.</p>
+                <p>Rechecks the live addon status shown here. It does not install or change anything.</p>
+                <span class="serving-ind">read-only</span>
               </div>
             </div>
             <p id="setup-addons-action-status" class="hint" style="margin:10px 0 0"></p>
           </div>
+          <p class="hint" style="margin:10px 0 0">MCP servers, Skills, plugins, and Obsidian can be configured after onboarding from Farm Addons.</p>
         </div>
         <div id="setup-step-7" hidden>
           <p class="hint" style="margin-top:0">The Chat Assistant is the farm's agent surface. It uses the models and access you just configured, with per-chat tool selection.</p>
