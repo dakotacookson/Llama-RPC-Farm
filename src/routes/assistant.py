@@ -804,6 +804,33 @@ def _provider_for_model(owner: str, key: str, model_id: str,
     return None
 
 
+def _openai_chat_url(base: str) -> str:
+    """OpenAI-compatible chat endpoint for a provider/proxy base URL.
+
+    Accepts both root bases (https://openrouter.ai/api) and bases that already
+    include /v1, /openai, /v1beta/openai, or the full /chat/completions path.
+    """
+    b = str(base or "").strip().rstrip("/")
+    if not b:
+        return ""
+    if b.endswith("/chat/completions"):
+        return b
+    if b.endswith(("/v1", "/openai", "/v1beta/openai", "/api/v1")):
+        return b + "/chat/completions"
+    return b + "/v1/chat/completions"
+
+
+def _openai_models_urls(base: str) -> list[str]:
+    b = str(base or "").strip().rstrip("/")
+    if not b:
+        return []
+    if b.endswith("/chat/completions"):
+        b = b[:-len("/chat/completions")]
+    if b.endswith(("/v1", "/openai", "/v1beta/openai", "/api/v1")):
+        return [b + "/models"]
+    return [b + "/v1/models", b + "/models"]
+
+
 def _merge_provider_models(ctx: dict, providers) -> None:
     chat = ctx.setdefault("chat", [])
     for p in (providers or []):
@@ -2167,6 +2194,63 @@ async def put_assistant_providers(k: ProvidersIn, request: Request):
     return {"ok": True,
             "providers": _public_providers(_owner(request),
                                            _store_key(request))}
+
+
+class ProviderDiscoverIn(pydantic.BaseModel):
+    base_url: str = ""
+    api_key: str = ""
+
+
+@router.post("/api/assistant/providers/discover")
+async def discover_assistant_provider(k: ProviderDiscoverIn, request: Request):
+    """Discover model IDs from OpenAI-compatible bases, LiteLLM proxies,
+    OpenRouter, DeepSeek, Qwen/DashScope, Gemini OpenAI mode, or Claude."""
+    base = str(k.base_url or "").strip().rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        raise HTTPException(400, "base_url must be http(s)")
+    key = str(k.api_key or "").strip()
+    headers = {"accept": "application/json"}
+    if key:
+        headers["authorization"] = "Bearer " + key
+        headers["x-api-key"] = key
+    if "anthropic.com" in base:
+        headers["anthropic-version"] = "2023-06-01"
+    errors = []
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        for url in _openai_models_urls(base):
+            try:
+                r = await client.get(url, headers=headers)
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{url}: {e}")
+                continue
+            if r.status_code != 200:
+                errors.append(f"{url}: HTTP {r.status_code}")
+                continue
+            try:
+                body = r.json()
+            except Exception:
+                errors.append(f"{url}: invalid JSON")
+                continue
+            rows = body.get("data") if isinstance(body, dict) else None
+            if rows is None and isinstance(body, dict):
+                rows = body.get("models")
+            if not isinstance(rows, list):
+                rows = []
+            models = []
+            for row in rows:
+                if isinstance(row, str):
+                    mid = row
+                elif isinstance(row, dict):
+                    mid = str(row.get("id") or row.get("name")
+                              or row.get("model") or "")
+                else:
+                    mid = ""
+                if mid and mid not in models:
+                    models.append(mid)
+            if models:
+                return {"ok": True, "base_url": base, "models": models,
+                        "source": url}
+    raise HTTPException(502, "model discovery failed: " + "; ".join(errors[:4]))
 
 
 class CloudModelsIn(pydantic.BaseModel):
@@ -4903,7 +4987,7 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
 
                 try:
                     async with client.stream(
-                            "POST", base + "/v1/chat/completions",
+                            "POST", _openai_chat_url(base),
                             json=payload, headers=headers) as r:
                         if r.status_code != 200:
                             body = (await r.aread()).decode("utf-8", "replace")
@@ -5243,7 +5327,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         }}))
 
                 async with client.stream(
-                        "POST", base + "/v1/chat/completions",
+                        "POST", _openai_chat_url(base),
                         json=payload, headers=fwd) as r:
                     if r.status_code != 200:
                         body = (await r.aread()).decode("utf-8", "replace")
@@ -5738,7 +5822,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
             try:
                 async with httpx.AsyncClient(timeout=timeout) as client:
                     async with client.stream(
-                            "POST", f"{base}/v1/chat/completions",
+                            "POST", _openai_chat_url(base),
                             json=payload, headers=fwd) as up:
                         if up.status_code != 200:
                             body = (await up.aread()).decode()[:2000]
@@ -5986,7 +6070,7 @@ async def assistant_decide_chat(d: DecideChatIn, request: Request):
             try:
                 async with httpx.AsyncClient(timeout=timeout) as client:
                     async with client.stream(
-                            "POST", f"{base}/v1/chat/completions",
+                            "POST", _openai_chat_url(base),
                             json=payload, headers=fwd) as up:
                         if up.status_code != 200:
                             body = (await up.aread()).decode()[:2000]
