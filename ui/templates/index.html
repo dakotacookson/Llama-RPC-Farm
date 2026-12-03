@@ -1656,7 +1656,7 @@ technical | bugs, errors, login problems</textarea></label>
   <!-- First-run setup walkthrough (storage + engines; admin step is the login modal) -->
   <div id="setup-modal" class="modal hidden" aria-hidden="true">
     <div class="modal-backdrop"></div>
-    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:580px">
+    <div class="modal-dialog setup-dialog" role="dialog" aria-modal="true" style="max-width:760px;max-height:90vh">
       <div class="modal-header">
         <h3 id="setup-title"><i class="fa-solid fa-wand-magic-sparkles"></i> First-time setup</h3>
         <button class="small" id="setup-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
@@ -1666,8 +1666,11 @@ technical | bugs, errors, login problems</textarea></label>
           <span class="setup-step done">1 · Admin</span>
           <span class="setup-step active" data-step="2">2 · Storage</span>
           <span class="setup-step" data-step="3">3 · Engines</span>
-          <span class="setup-step" data-step="4">4 · First model</span>
-          <span class="setup-step" data-step="5">5 · Ready</span>
+          <span class="setup-step" data-step="4">4 · Model</span>
+          <span class="setup-step" data-step="5">5 · Access</span>
+          <span class="setup-step" data-step="6">6 · Addons</span>
+          <span class="setup-step" data-step="7">7 · Assistant</span>
+          <span class="setup-step" data-step="8">8 · Ready</span>
         </div>
         <div id="setup-step-2">
           <p class="hint" style="margin-top:0">Choose where model files live. Shared keeps the NAS/CIFS mount for every machine (the original setup); Model sync uses a local model space and copies a missing model to the machine that serves it.</p>
@@ -1713,7 +1716,37 @@ technical | bugs, errors, login problems</textarea></label>
           <div id="setup-recipe-status" class="card" style="margin:10px 0;padding:8px 10px;display:none"><p class="hint" style="margin:0"></p></div>
         </div>
         <div id="setup-step-5" hidden>
-          <p class="hint" style="margin-top:0">You are ready. Copy the endpoint and key into any OpenAI or Anthropic client.</p>
+          <p class="hint" style="margin-top:0">Access is group-first now. Groups hold reusable grants; keys live inside groups and can add their own grants. The <b>Apps</b> page gates whole surfaces, while <b>Catalogs</b> is a narrower permission for registry search/install.</p>
+          <div id="setup-access-summary" class="setup-feature-grid">
+            <div class="setup-feature"><b><i class="fa-solid fa-users"></i> Groups</b><p>Reusable grants for models, skills, prompts, MCP, memory, plugins, and limits.</p></div>
+            <div class="setup-feature"><b><i class="fa-solid fa-layer-group"></i> Keys</b><p>Each person/device gets a key inside a group; revoke or edit it from the group card.</p></div>
+            <div class="setup-feature"><b><i class="fa-solid fa-shield-halved"></i> Apps</b><p>Gate the Assistant, MCP, Skills, Prompts, Plugins, Memory, and Terminals per user/group.</p></div>
+            <div class="setup-feature"><b><i class="fa-solid fa-box-open"></i> Catalogs</b><p>Allow installed addon content without allowing registry browsing or installs.</p></div>
+          </div>
+          <div class="row" style="margin-top:10px"><button type="button" class="small" data-setup-open="access">Open Access</button></div>
+        </div>
+        <div id="setup-step-6" hidden>
+          <p class="hint" style="margin-top:0">Farm Addons are optional but powerful. Add only what you need; every addon and its catalog is separately permissioned.</p>
+          <div id="setup-addons-grid" class="setup-feature-grid"><p class="hint">Checking addons…</p></div>
+          <div class="row" style="margin-top:10px"><button type="button" class="small" data-setup-open="addons-mcp">Open Addons</button></div>
+        </div>
+        <div id="setup-step-7" hidden>
+          <p class="hint" style="margin-top:0">The Chat Assistant is the farm's agent surface. It uses the models and access you just configured, with per-chat tool selection.</p>
+          <div class="setup-feature-grid">
+            <div class="setup-feature"><b><i class="fa-solid fa-comments"></i> Chat</b><p>Chat, vision, audio dictation, document memory, and Markdown replies.</p></div>
+            <div class="setup-feature"><b><i class="fa-solid fa-toolbox"></i> Tools</b><p>Select Skills, MCP servers, prompt commands, plugins, and the terminal backend per chat.</p></div>
+            <div class="setup-feature"><b><i class="fa-solid fa-diagram-project"></i> Agents</b><p>Sub-agents run independent work in parallel; todos and a shared board keep them coordinated.</p></div>
+            <div class="setup-feature"><b><i class="fa-solid fa-clock-rotate-left"></i> Automations</b><p>Schedule cron, one-time, or event-triggered jobs with notifications and heartbeats.</p></div>
+            <div class="setup-feature"><b><i class="fa-solid fa-laptop-code"></i> Desktop agent</b><p>Connect the companion for workspace files, LSP code intelligence, native shell, and plugins.</p></div>
+            <div class="setup-feature"><b><i class="fa-solid fa-robot"></i> Models</b><p>Pick chat, vision, audio, embedding, and decision models; choose which one the agent uses.</p></div>
+          </div>
+          <div class="row" style="margin-top:10px">
+            <button type="button" class="small" data-setup-open="assistant">Open Assistant</button>
+            <button type="button" class="small" data-setup-open="client-config">Client config</button>
+          </div>
+        </div>
+        <div id="setup-step-8" hidden>
+          <p class="hint" style="margin-top:0">You are ready. Copy the endpoint and key into any OpenAI or Anthropic client, or open the Assistant and start chatting.</p>
           <div class="card" style="padding:10px 12px;margin:10px 0">
             <p style="margin:0 0 6px"><b>OpenAI</b> <code id="setup-ready-openai">http://127.0.0.1:8090/v1</code></p>
             <p style="margin:0 0 6px"><b>Anthropic</b> <code id="setup-ready-anthropic">http://127.0.0.1:8090</code></p>

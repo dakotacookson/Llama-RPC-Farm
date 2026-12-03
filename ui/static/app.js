@@ -6495,8 +6495,9 @@ function syncSetupStorageFields() {
   if (shared) shared.hidden = mode !== "shared";
   if (sync) sync.hidden = mode !== "sync";
 }
+const _SETUP_STEPS = [2, 3, 4, 5, 6, 7, 8];
 function setupStep(n) {
-  for (const i of [2, 3, 4, 5]) {
+  for (const i of _SETUP_STEPS) {
     const el = $(`#setup-step-${i}`);
     if (el) el.hidden = i !== n;
   }
@@ -6504,10 +6505,10 @@ function setupStep(n) {
   const finish = $("#setup-finish");
   if (back) back.style.display = n > 2 ? "" : "none";
   if (next) {
-    next.style.display = n < 5 ? "" : "none";
+    next.style.display = n < 8 ? "" : "none";
     next.textContent = n === 2 ? "Save & continue" : "Continue";
   }
-  if (finish) finish.style.display = n === 5 ? "" : "none";
+  if (finish) finish.style.display = n === 8 ? "" : "none";
   const machines = $("#setup-machines");
   if (machines) machines.style.display = "none";
   $$("#setup-steps .setup-step").forEach((el) => {
@@ -6519,7 +6520,9 @@ function setupStep(n) {
   if (err) { err.hidden = true; err.textContent = ""; }
   if (n === 3) { loadReadiness(true).catch(() => {}); }
   if (n === 4) { loadSetupRecipes().catch(() => {}); }
-  if (n === 5) { finishSetupReady().catch(() => {}); }
+  if (n === 5) { loadSetupAccess().catch(() => {}); }
+  if (n === 6) { loadSetupAddons().catch(() => {}); }
+  if (n === 8) { finishSetupReady().catch(() => {}); }
   api("POST", "/api/onboarding/mark", { event: `setup_step_${n}` }).catch(() => {});
 }
 async function showSetupWizard(step = 2) {
@@ -6667,6 +6670,57 @@ async function _waitRecipeJob(id, onUpdate) {
     await new Promise(r => setTimeout(r, 1200));
   }
 }
+async function loadSetupAccess() {
+  const host = $("#setup-access-summary");
+  if (!host) return;
+  let keys = 0, groups = 0;
+  try {
+    const [k, g] = await Promise.all([
+      api("GET", "/api/views").catch(() => ({ keys: [] })),
+      api("GET", "/api/views/groups").catch(() => ({ groups: [] })),
+    ]);
+    keys = (k.keys || []).length;
+    groups = (g.groups || []).length;
+  } catch (_) {}
+  host.innerHTML = `
+    <div class="setup-feature"><b><i class="fa-solid fa-users"></i> Groups</b><p>${groups} group${groups === 1 ? "" : "s"} configured. Reusable grants for models, skills, prompts, MCP, memory, plugins, and limits.</p></div>
+    <div class="setup-feature"><b><i class="fa-solid fa-layer-group"></i> Keys</b><p>${keys} active key${keys === 1 ? "" : "s"}. Each key belongs to groups and can add its own grants.</p></div>
+    <div class="setup-feature"><b><i class="fa-solid fa-shield-halved"></i> Apps</b><p>Gate the Assistant, MCP, Skills, Prompts, Plugins, Memory, and Terminals per user/group.</p></div>
+    <div class="setup-feature"><b><i class="fa-solid fa-box-open"></i> Catalogs</b><p>Allow installed addon content without allowing registry browsing or installs.</p></div>`;
+}
+
+async function loadSetupAddons() {
+  const host = $("#setup-addons-grid");
+  if (!host) return;
+  host.innerHTML = '<p class="hint">Checking addons…</p>';
+  const get = (url, fallback) => api("GET", url).catch(() => fallback);
+  const [mcp, skills, prompts, plugins, mem, term] = await Promise.all([
+    get("/api/addons/mcp/servers", { servers: [] }),
+    get("/api/addons/skills", { skills: [] }),
+    get("/api/addons/prompts", { prompts: [] }),
+    get("/api/addons/plugins", { plugins: [] }),
+    get("/api/addons/memory/access", { show: false, qdrant: false, obsidian: false }),
+    get("/api/addons/terminal/status", { container: {} }),
+  ]);
+  const t = term.container || {};
+  const rows = [
+    ["addons-mcp", "MCP", `${(mcp.servers || []).length} server(s)`, "Host MCP tools behind the keyed /mcp endpoint."],
+    ["addons-skills", "Skills", `${(skills.skills || []).length} skill(s)`, "Progressive Agent Skills served to clients."],
+    ["addons-prompts", "Prompts", `${(prompts.prompts || []).length} prompt(s)`, "PromptMD catalog + slash-command prompt library."],
+    ["addons-plugins", "Plugins", `${(plugins.plugins || []).length} plugin(s)`, "Farm-managed desktop plugins and commands."],
+    ["addons-rag", "Memory", mem.show ? "configured" : "not configured", "Qdrant RAG + Obsidian graph, granted by memory pool."],
+    ["addons-terminal", "Terminals", t.exists ? (t.running ? "running" : "installed") : "not installed", "Per-user Docker sandbox for real command execution."],
+  ];
+  host.innerHTML = rows.map(([tab, name, status, desc]) =>
+    `<div class="setup-feature"><b>${escHtml(name)}</b><p>${escHtml(desc)}</p><span class="serving-ind">${escHtml(status)}</span><div class="row" style="margin-top:8px"><button type="button" class="small" data-setup-open="${tab}">Open</button></div></div>`
+  ).join("");
+}
+
+async function openSetupTab(tab) {
+  await completeSetup();
+  document.querySelector(`nav button[data-tab="${tab}"]`)?.click();
+}
+
 async function finishSetupReady() {
   const host = window.location.hostname || "127.0.0.1";
   const openai = `http://${host}:8090/v1`;
@@ -6700,13 +6754,13 @@ async function openSetupMachines() {
   if (btn) btn.click();
 }
 async function setupNext() {
-  const n = [2, 3, 4, 5].find(i => !$(`#setup-step-${i}`)?.hidden) || 2;
+  const n = _SETUP_STEPS.find(i => !$(`#setup-step-${i}`)?.hidden) || 2;
   if (n === 2) return saveSetupStorage();
-  if (n < 5) return setupStep(n + 1);
+  if (n < 8) return setupStep(n + 1);
 }
 on("#setup-next", "click", setupNext);
 on("#setup-back", "click", () => {
-  const n = [2, 3, 4, 5].find(i => !$(`#setup-step-${i}`)?.hidden) || 2;
+  const n = _SETUP_STEPS.find(i => !$(`#setup-step-${i}`)?.hidden) || 2;
   setupStep(Math.max(2, n - 1));
 });
 on("#setup-machines", "click", openSetupMachines);
@@ -6726,6 +6780,10 @@ on("#setup-open-connect", "click", async () => {
   _endpointsSubtab("connect");
 });
 on("#set-setup-guide", "click", () => showSetupWizard(2));
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-setup-open]");
+  if (b && b.closest("#setup-modal")) openSetupTab(b.dataset.setupOpen);
+});
 async function loadRpcSecurityStatus() {
   const st = $("#set-rpc-security-status");
   const btn = $("#set-rpc-security");

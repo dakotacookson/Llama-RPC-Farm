@@ -7619,3 +7619,15 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 
 /* Cards can set display:flex/block; hidden must still win (catalog gates). */
 .card[hidden] { display:none !important; }
+
+/* First-run walkthrough feature steps */
+.setup-dialog .modal-body { overflow:auto; }
+.setup-feature-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; }
+.setup-feature {
+  border:1px solid var(--border-soft); border-radius:12px; padding:12px;
+  background:color-mix(in srgb, var(--surface) 88%, transparent);
+}
+.setup-feature b { display:flex; gap:7px; align-items:center; font-size:12.5px; }
+.setup-feature b i { color:var(--accent); font-size:11px; }
+.setup-feature p { margin:5px 0 0; color:var(--muted); font-size:11.5px; line-height:1.45; }
+.setup-feature .serving-ind { margin-top:7px; }
