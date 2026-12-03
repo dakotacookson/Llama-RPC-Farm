@@ -1315,6 +1315,28 @@ function wireKeyEditorChips() {
   document.querySelectorAll("[data-feature-assistant]").forEach(b => {
     b.addEventListener("click", () => b.classList.toggle("active"));
   });
+  on("#acc-addons-all", "click", () => {
+    document.querySelectorAll("[data-addon]").forEach(b => {
+      b.classList.add("active");
+    });
+    _syncCatalogChecks();
+  });
+  on("#acc-addons-none", "click", () => {
+    document.querySelectorAll("[data-addon]").forEach(b => {
+      b.classList.remove("active");
+    });
+    _syncCatalogChecks();
+  });
+  on("#acc-catalogs-all", "click", () => {
+    document.querySelectorAll("[data-catalog]:not(.disabled)").forEach(b => {
+      b.classList.add("active");
+    });
+  });
+  on("#acc-catalogs-none", "click", () => {
+    document.querySelectorAll("[data-catalog]").forEach(b => {
+      b.classList.remove("active");
+    });
+  });
   document.querySelectorAll("#chips-skills-access .hw-chip").forEach(b => {
     b.addEventListener("click", () => {
       const el = $("#acc-skills-restrict");
