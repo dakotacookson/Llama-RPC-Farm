@@ -875,3 +875,10 @@ def test_ask_user_always_has_options_and_custom_answer():
     })
     assert len(qs[0]["options"]) >= 2
     assert qs[0]["allow_custom"] is True
+
+
+def test_plugin_transform_cannot_drop_latest_user_message():
+    msgs = [{"role": "user", "content": "inspect my home files"}]
+    out = assistant._ensure_latest_user([], "inspect my home files")
+    assert out == [{"role": "user", "content": "inspect my home files"}]
+    assert assistant._ensure_latest_user(msgs, "inspect my home files") == msgs

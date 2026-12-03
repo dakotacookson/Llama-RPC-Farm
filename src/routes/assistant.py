@@ -831,6 +831,25 @@ def _desktop_session_event(owner: str, event: str, data: dict) -> None:
         pass
 
 
+def _latest_user_text(messages) -> str:
+    for m in reversed(messages or []):
+        if str(m.get("role") or "") == "user":
+            t = str(m.get("content") or "").strip()
+            if t:
+                return t
+    return ""
+
+
+def _ensure_latest_user(messages, text: str):
+    if not text:
+        return messages
+    tail = messages[-4:] if isinstance(messages, list) else []
+    if any(str(m.get("role") or "") == "user" and
+           str(m.get("content") or "").strip() == text for m in tail):
+        return messages
+    return list(messages or []) + [{"role": "user", "content": text}]
+
+
 async def _desktop_plugin_transform(owner: str, stage: str,
                                     payload: dict) -> dict:
     res = await companion_harness.enqueue_job(
@@ -4558,6 +4577,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     final = f"Stopped after {max_rounds} tool rounds."
                     break
                 rounds += 1
+                latest_user = _latest_user_text(convo)
                 if plugin_owner and companion_harness.connected(plugin_owner):
                     tr = await _desktop_plugin_transform(
                         plugin_owner, "modelRequest",
@@ -4568,7 +4588,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                  "blocked by a desktop plugin"))
                         break
                     if isinstance(tr.get("messages"), list):
-                        convo = tr["messages"]
+                        convo = _ensure_latest_user(tr["messages"], latest_user)
                     if isinstance(tr.get("tools"), list):
                         tools = tr["tools"]
                 round_tools = tools
@@ -5001,12 +5021,13 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     # Temperature/max_tokens come from the model's launch config, never
     # from the Assistant request.
     if companion_mode and companion_harness.connected(owner):
+        latest_user = _latest_user_text(msgs)
         tr = await _desktop_plugin_transform(
             owner, "prompt", {"system": system, "messages": msgs})
         if tr.get("allow") is False:
             raise HTTPException(403, str(tr.get("reason") or "blocked by plugin"))
         if isinstance(tr.get("messages"), list):
-            msgs = tr["messages"]
+            msgs = _ensure_latest_user(tr["messages"], latest_user)
     payload = {"model": provider_model or cloud_model or c.model,
                "messages": msgs, "stream": True}
     if provider:
