@@ -2569,7 +2569,7 @@ technical | bugs, errors, login problems</textarea></label>
             <button type="button" data-asst-side="artifacts" role="tab" title="Artifacts"><i class="fa-solid fa-folder-open"></i><span class="asst-side-tab-label">Artifacts</span></button>
             <button type="button" data-asst-side="agents" role="tab" title="Sub-agents"><i class="fa-solid fa-diagram-project"></i><span class="asst-side-tab-label">Agents</span></button>
             <button type="button" id="asst-side-auto-tab" data-asst-side="automations" role="tab" title="Automations and heartbeats"><i class="fa-solid fa-clock-rotate-left"></i><span class="asst-side-tab-label">Automations</span></button>
-            <button type="button" id="asst-side-desktop-tab" data-asst-side="desktop" role="tab" title="Desktop agent"><i class="fa-solid fa-desktop"></i><span class="asst-side-tab-label">Desktop</span></button>
+            <button type="button" id="asst-side-desktop-tab" data-asst-side="desktop" role="tab" title="Machine backend"><i class="fa-solid fa-desktop"></i><span class="asst-side-tab-label">Machine</span></button>
             <button type="button" class="asst-side-collapse" id="asst-side-collapse" title="Collapse panel" aria-label="Collapse panel"><i class="fa-solid fa-angles-left"></i></button>
           </div>
           <div class="asst-side-pane" id="asst-side-chats" role="tabpanel">
@@ -2698,10 +2698,10 @@ technical | bugs, errors, login problems</textarea></label>
           </div>
           <div class="asst-side-pane" id="asst-side-desktop" role="tabpanel" hidden>
             <details id="asst-desktop-agent" class="asst-tool-group" open>
-              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Desktop agent</b></summary>
+              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Machine backend</b></summary>
               <div class="asst-tool-list">
                 <div id="asst-harness-cards" class="asst-harness-cards"></div>
-                <span id="asst-desktop-agent-hint" class="hint">Desktop harness unavailable.</span>
+                <span id="asst-desktop-agent-hint" class="hint">Machine harness unavailable.</span>
                 <div class="row" style="gap:4px; margin-top:8px; flex-wrap:wrap">
                   <button type="button" class="small" id="asst-git-status"><i class="fa-solid fa-code-branch"></i> Status</button>
                   <button type="button" class="small" id="asst-git-diff"><i class="fa-solid fa-file-diff"></i> Diff</button>
@@ -2794,7 +2794,7 @@ technical | bugs, errors, login problems</textarea></label>
                 <button type="button" class="hw-chip" data-asst-sec="context"><i class="fa-solid fa-puzzle-piece"></i> Context</button>
                 <button type="button" class="hw-chip" data-asst-sec="memory"><i class="fa-solid fa-brain"></i> Memory</button>
                 <button type="button" class="hw-chip" data-asst-sec="generation"><i class="fa-solid fa-sliders"></i> Generation</button>
-                <button type="button" class="hw-chip" data-asst-sec="desktop"><i class="fa-solid fa-desktop"></i> Desktop</button>
+                <button type="button" class="hw-chip" data-asst-sec="desktop"><i class="fa-solid fa-desktop"></i> Machine</button>
                 <button type="button" class="hw-chip" data-asst-sec="cloud" hidden><i class="fa-solid fa-cloud"></i> Cloud</button>
               </nav>
               <div class="asst-settings-panels">
@@ -2841,11 +2841,11 @@ technical | bugs, errors, login problems</textarea></label>
                   <p class="hint" style="margin-top:8px">Your text is appended to the farm's dynamic system prompt (capabilities, rendering rules, and ask-when-unsure guidance). Temperature and max tokens come from each model's own config — the Harness does not override them.</p>
                 </div>
                 <div class="asst-sec" data-asst-panel="desktop" hidden>
-                  <h3>Desktop permissions &amp; custom agents</h3>
-                  <p class="hint">Approvals and custom profiles/commands apply to desktop-agent sessions only.</p>
+                  <h3>Machine permissions &amp; custom agents</h3>
+                  <p class="hint">Approvals and custom profiles/commands apply to machine-agent sessions only.</p>
                   <label class="asst-tool" style="margin:8px 0; border:1px solid var(--bad); border-radius:8px; padding:8px; background:var(--bad-dim, rgba(255,99,99,.08));">
                     <input type="checkbox" id="asst-bypass-perms">
-                    <span class="asst-tool-body"><span class="asst-tool-name" style="color:var(--bad)">Full bypass — trust every tool action</span><span class="asst-tool-desc">Skip all desktop permission approvals, including edits, shell, plugins, skills, and MCP resources. Only enable on a machine and account you fully trust.</span></span>
+                    <span class="asst-tool-body"><span class="asst-tool-name" style="color:var(--bad)">Full bypass — trust every tool action</span><span class="asst-tool-desc">Skip all machine permission approvals, including edits, shell, plugins, skills, and MCP resources. Only enable on a machine and account you fully trust.</span></span>
                   </label>
                   <div class="hint" style="margin-top:8px">Saved approvals</div>
                   <div id="asst-perm-rules" class="hint">No saved approvals.</div>

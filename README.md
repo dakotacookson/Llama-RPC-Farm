@@ -395,15 +395,29 @@ The catalogs are other people's work too. Thank you to:
 Catalog availability and metadata belong to those projects. The farm only
 adapts their public APIs and always links back to the source where possible.
 
-## Design inspiration
+### Design giant: OpenCode
 
-The Harness chat and terminal interface draws heavy design inspiration from
-**[OpenCode](https://opencode.ai)** and its terminal harness. We did not copy,
-vendor, or incorporate OpenCode source code — the Harness here is an
-independent implementation built for Llama RPC Farm. Thanks to the OpenCode
-team and community for showing what a fast, focused agent harness can feel
-like.
+The Harness chat and terminal interface also stand on the shoulders of
+**[OpenCode](https://opencode.ai)**. Its terminal harness was a massive design
+inspiration for LRF: the calm terminal-first workflow, focused composer,
+session-first navigation, command palette, theme language, and the way thinking
+and tool activity stay visible without overwhelming the answer.
 
+We did not copy, vendor, or incorporate OpenCode source code — the Harness
+here is an independent implementation built for Llama RPC Farm. Thank you to
+the OpenCode team and community for showing what a fast, focused, humane agent
+harness can feel like.
+
+
+## Verifying releases
+
+Every release includes `SHA256SUMS.txt`, `SHA256SUMS.sig`, and the project
+public key `release-signing-public.pem`. Verify before installing:
+
+```bash
+openssl pkeyutl -verify -rawin -pubin   -inkey release-signing-public.pem   -sigfile SHA256SUMS.sig -in SHA256SUMS.txt
+sha256sum -c SHA256SUMS.txt
+```
 
 Full license details:
 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
@@ -416,6 +430,28 @@ for the newest build and installers. llama.cpp RPC + llama-swap is the
 supported engine. The rolling build publishes Linux `.deb`, macOS `.pkg`,
 and Windows `setup.exe` artifacts, plus the peer-agent packages, on every
 `main` build.
+
+### Local HTTPS / certificate pinning
+
+For a paid-CA-free deployment, generate a local CA and server certificate:
+
+```bash
+./scripts/farm-tls.sh
+. ~/.config/llama-farm/tls/farm.env
+```
+
+Restart the farm after sourcing `farm.env`. The script prints the certificate
+SHA-256 pin. Connect first-party clients with:
+
+```bash
+lrf --url https://your-host:8199 --pin-sha256 <fingerprint>
+```
+
+Non-loopback plain HTTP is rejected by the TUI unless `--allow-http` is passed
+explicitly for a trusted LAN. Tailscale HTTPS remains the easiest trusted option.
+
+A supplemental installer/EULA notice is included in [EULA.md](EULA.md). It is
+informational only; the AGPL controls if there is any conflict.
 
 Licensed under **AGPL-3.0** (this project's own code; download engines
 llama.cpp and llama-swap remain MIT under their own terms). Network use of

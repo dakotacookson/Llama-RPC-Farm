@@ -91,9 +91,10 @@ jobs:
         run: |
           set -euo pipefail
           # app .pkg
-          mkdir -p pkgroot-app/usr/local/bin scripts-app
+          mkdir -p pkgroot-app/usr/local/bin pkgroot-app/usr/local/share/llama-rpc-farm scripts-app
           cp dist/llama-rpc-farm pkgroot-app/usr/local/bin/llama-rpc-farm
           cp dist/harness pkgroot-app/usr/local/bin/harness
+          cp packaging/EULA.txt pkgroot-app/usr/local/share/llama-rpc-farm/EULA.txt
           chmod 755 pkgroot-app/usr/local/bin/llama-rpc-farm pkgroot-app/usr/local/bin/harness
           ln -sf harness pkgroot-app/usr/local/bin/lrf
           cat > scripts-app/postinstall <<'POST'

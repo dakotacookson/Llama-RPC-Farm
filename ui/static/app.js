@@ -18522,7 +18522,7 @@ function _asstRenderDesktopState(c) {
       _asstLoadPermissions();
       _asstLoadPluginCatalog();
     } else {
-      hint.textContent = "No live companion — using Open Terminal. Open the desktop companion to connect.";
+      hint.textContent = "No live companion — using Open Terminal. Open the companion on that machine to connect.";
     }
   }
   const noWs = !c.desktop_agent_workspace;
@@ -18567,11 +18567,11 @@ async function _asstSelectHarness(id) {
       const t = $("#asst-terminal-toggle");
       if (t && !t.checked) { t.checked = true; _asstScheduleSave(true); }
     }
-    toast("Desktop selected", "ok");
+    toast("Machine selected", "ok");
     _asstScheduleSave(true);
     if (_asst.chatId) _asstSaveHistory();
     _asstRefreshHarnessState();
-  } catch (e) { toast("Could not select desktop: " + (e.message || e), "bad"); }
+  } catch (e) { toast("Could not select machine: " + (e.message || e), "bad"); }
 }
 
 async function _asstRefreshHarnessState() {
