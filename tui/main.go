@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -29,6 +30,52 @@ func configPath() string {
 		dir = "."
 	}
 	return filepath.Join(dir, "llama-farm", "harness.json")
+}
+
+func companionConfigPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil || dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "llama-farm-chat-companion", "config.json")
+}
+
+func loadCompanionConnection() (string, string) {
+	p := companionConfigPath()
+	if p == "" {
+		return "", ""
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return "", ""
+	}
+	var cfg map[string]any
+	if json.Unmarshal(b, &cfg) != nil {
+		return "", ""
+	}
+	base, _ := cfg["url"].(string)
+	key := ""
+	if km, ok := cfg["key"].(map[string]any); ok {
+		key, _ = km["plain"].(string)
+	}
+	return strings.TrimRight(strings.TrimSpace(base), "/"), strings.TrimSpace(key)
+}
+
+func saveCompanionURL(base string) {
+	p := companionConfigPath()
+	if p == "" {
+		return
+	}
+	if _, err := os.Stat(filepath.Dir(p)); err != nil {
+		return
+	}
+	cfg := map[string]any{}
+	if b, err := os.ReadFile(p); err == nil {
+		_ = json.Unmarshal(b, &cfg)
+	}
+	cfg["url"] = strings.TrimRight(strings.TrimSpace(base), "/")
+	b, _ := json.MarshalIndent(cfg, "", "  ")
+	_ = os.WriteFile(p, b, 0o600)
 }
 
 func loadFileConfig() fileConfig {
@@ -56,8 +103,11 @@ func env(key, fallback string) string {
 
 func main() {
 	c := loadFileConfig()
-	url := flag.String("url", env("FARMCTL_URL", env("FARM_URL", first(c.URL, "http://127.0.0.1:8199"))), "farm base URL")
-	key := flag.String("key", env("FARMCTL_KEY", env("FARM_API_KEY", c.Key)), "API key")
+	companionURL, companionKey := loadCompanionConnection()
+	defaultURL := first(companionURL, first(c.URL, "http://127.0.0.1:8199"))
+	defaultKey := first(companionKey, c.Key)
+	url := flag.String("url", env("FARMCTL_URL", env("FARM_URL", defaultURL)), "farm base URL")
+	key := flag.String("key", env("FARMCTL_KEY", env("FARM_API_KEY", defaultKey)), "API key")
 	chat := flag.String("chat", c.Chat, "chat id to open")
 	model := flag.String("model", c.Model, "chat model id")
 	user := flag.String("user", "", "web login username")
@@ -70,29 +120,41 @@ func main() {
 		fmt.Println(ui.RenderHelp())
 		return
 	}
+	currentURL := *url
 	if *save {
-		saveFileConfig(fileConfig{URL: *url, Key: *key, Chat: *chat, Model: *model, Cookies: c.Cookies})
+		saveFileConfig(fileConfig{URL: currentURL, Key: *key, Chat: *chat, Model: *model, Cookies: c.Cookies})
+		saveCompanionURL(currentURL)
 	}
 	p := tea.NewProgram(ui.New(ui.Options{
 		URL: *url, Key: *key, Chat: *chat, Model: *model, User: *user, Pass: *pass,
 		Cookies: c.Cookies,
 		Theme:   c.Theme, ThemeMode: c.ThemeMode,
 		SaveSession: func(cookies []api.SavedCookie) {
-			saveFileConfig(fileConfig{URL: *url, Key: *key, Chat: *chat, Model: *model,
+			saveFileConfig(fileConfig{URL: currentURL, Key: *key, Chat: *chat, Model: *model,
 				Theme: c.Theme, ThemeMode: c.ThemeMode, Cookies: cookies})
 		},
 		SaveTheme: func(theme, mode string) {
 			c.Theme, c.ThemeMode = theme, mode
-			saveFileConfig(fileConfig{URL: *url, Key: *key, Chat: *chat, Model: *model,
+			saveFileConfig(fileConfig{URL: currentURL, Key: *key, Chat: *chat, Model: *model,
 				Theme: theme, ThemeMode: mode, Cookies: c.Cookies})
 		},
+		SaveURL: func(base string) {
+			currentURL = base
+			saveCompanionURL(base)
+		},
 	}), tea.WithAltScreen(), tea.WithMouseCellMotion())
-	if _, err := p.Run(); err != nil {
+	final, err := p.Run()
+	if err != nil {
 		fmt.Fprintln(os.Stderr, "harness:", err)
 		os.Exit(1)
 	}
 	// Restore the terminal's default foreground/background after the TUI.
 	fmt.Print("\x1b]110\x07\x1b]111\x07")
+	if m, ok := final.(*ui.Model); ok {
+		if cmd := m.ExitResumeCommand(); cmd != "" {
+			fmt.Println("\nResume this chat: " + cmd)
+		}
+	}
 }
 
 func first(v, fallback string) string {

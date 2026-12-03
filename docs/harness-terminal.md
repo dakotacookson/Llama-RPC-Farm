@@ -11,7 +11,9 @@ farm's settings event stream.
 
 ## Install
 
-From a farm release:
+Farm platform installers (`.deb`, `.pkg`, Windows `setup.exe`) bundle the
+matching `harness` binary and install the `lrf` alias alongside the app. To
+install the TUI separately from a farm release:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/dakotacookson/Llama-RPC-Farm/main/scripts/install-harness.sh | bash

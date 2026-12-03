@@ -18688,7 +18688,7 @@ async function _asstDesktopBrowse(path = "") {
         <div id="asst-fs-preview" class="asst-fs-preview hint"></div>
       </div>
     </div>`;
-  document.body.appendChild(back);
+  _asstMountModal(back);
   const close = () => back.remove();
   back.querySelectorAll("[data-fs-close]").forEach((el) =>
     el.addEventListener("click", close));
@@ -18974,6 +18974,16 @@ function _asstCommandMenu() {
   menu.hidden = false;
 }
 
+function _asstMountModal(el) {
+  const main = document.getElementById("asst-main");
+  if (main) {
+    if (el.parentElement !== main) main.appendChild(el);
+    el.classList.add("asst-inline-modal");
+  } else {
+    document.body.appendChild(el);
+  }
+}
+
 function _asstOpenModelPicker() {
   document.getElementById("asst-model-picker")?.remove();
   const models = ((_asst.cfg || {}).chat || []).filter(Boolean);
@@ -18992,7 +19002,7 @@ function _asstOpenModelPicker() {
         <div id="asst-model-list" style="display:flex;flex-direction:column;gap:5px;max-height:55vh;overflow:auto"></div>
       </div>
     </div>`;
-  document.body.appendChild(back);
+  _asstMountModal(back);
   const input = back.querySelector("#asst-model-filter");
   const list = back.querySelector("#asst-model-list");
   const paint = () => {
@@ -19531,7 +19541,7 @@ function _asstShowQuestion(q) {
       else submit(false);
     }
   });
-  document.body.appendChild(back);
+  _asstMountModal(back);
   _asstAskEl = back;
   sync();
   showStep(0);
@@ -19558,7 +19568,7 @@ function _asstAnswerHtml(src) {
 function _asstToolTraceHtml(tools) {
   const list = Array.isArray(tools) ? tools : [];
   if (!list.length) return "";
-  const rows = list.map(t => {
+  return list.map(t => {
     const name = String(t?.name || "tool");
     let args = t?.args;
     if (args && typeof args === "object") {
@@ -19566,20 +19576,21 @@ function _asstToolTraceHtml(tools) {
     }
     args = String(args || "").trim();
     const output = String(t?.output || "");
+    const running = !output;
     const failed = /^\[error\]|^\[exit [1-9]/i.test(output.trim());
-    const state = failed
-      ? '<i class="fa-solid fa-circle-xmark"></i>'
-      : '<i class="fa-solid fa-circle-check"></i>';
-    return `<div class="asst-tool-trace-row ${failed ? "failed" : "done"}">` +
-      `<div class="asst-tool-head"><b>${escHtml(name)}</b>` +
+    const state = running
+      ? '<i class="fa-solid fa-circle-notch fa-spin"></i> running'
+      : (failed ? '<i class="fa-solid fa-circle-xmark"></i> error'
+                : '<i class="fa-solid fa-circle-check"></i> done');
+    return `<details class="asst-tool-card asst-tool-trace-row ${running ? "running" : failed ? "failed" : "done"}">` +
+      `<summary><span class="asst-tool-name">${escHtml(name)}</span>` +
       (args ? `<code>${escHtml(args)}</code>` : "") +
-      `<span class="asst-tool-state">${state}</span></div>` +
-      (output ? `<div class="asst-tool-out"><pre>${escHtml(output.slice(0, 4000))}</pre></div>` : "") +
-      `</div>`;
+      `<span class="asst-tool-state">${state}</span></summary>` +
+      `<div class="asst-tool-body">${running
+        ? '<div class="hint asst-tool-running">running…</div>'
+        : (output ? `<pre>${escHtml(output.slice(0, 4000))}</pre>` : "")}</div>` +
+      `</details>`;
   }).join("");
-  return `<details class="asst-tool-trace" open><summary>` +
-    `<i class="fa-solid fa-terminal"></i> ${list.length} tool call${list.length === 1 ? "" : "s"}` +
-    `</summary>${rows}</details>`;
 }
 
 function _asstAddMessage(role, text, images, opts = {}) {
@@ -19597,9 +19608,9 @@ function _asstAddMessage(role, text, images, opts = {}) {
   } else {
     const reasoning = String(opts.reasoning || "");
     const reasonHtml = reasoning
-      ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+      ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
       : "";
-    div.innerHTML = _asstToolTraceHtml(opts.tools) + reasonHtml + _asstAnswerHtml(text);
+    div.innerHTML = reasonHtml + _asstToolTraceHtml(opts.tools) + _asstAnswerHtml(text);
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "asst-msg-copy";
@@ -20116,7 +20127,7 @@ async function _asstOpenNotifications() {
         <button type="button" class="small" data-notif-close><i class="fa-solid fa-xmark"></i></button></div></div>
       <div class="modal-body"><div class="asst-notif-list notif-list"></div></div>
     </div>`;
-  document.body.appendChild(back);
+  _asstMountModal(back);
   back.querySelectorAll("[data-notif-close]").forEach(el =>
     el.onclick = _asstCloseNotifications);
   back.querySelector("#asst-notif-clear").onclick = async () => {
@@ -20193,7 +20204,9 @@ function _asstAutoOpen(job) {
   $("#asst-auto-enabled").checked = job ? job.enabled !== false : true;
   $("#asst-auto-msg").textContent = "";
   _asstAutoSyncFields();
-  $("#asst-auto-modal")?.classList.remove("hidden");
+  const autoModal = $("#asst-auto-modal");
+  if (autoModal) _asstMountModal(autoModal);
+  autoModal?.classList.remove("hidden");
   $("#asst-auto-modal")?.setAttribute("aria-hidden", "false");
   setTimeout(() => $("#asst-auto-name")?.focus(), 0);
 }
@@ -20925,7 +20938,7 @@ async function _asstOpenBoard() {
     const close = () => back.remove();
     back.querySelector(".board-close").onclick = close;
     back.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
-    document.body.appendChild(back);
+    _asstMountModal(back);
   } catch (e) {
     toast("Could not open board: " + (e.message || e), "bad");
   }
@@ -21168,10 +21181,14 @@ async function _asstSelectChat(id) {
   }
 }
 
-async function _asstLoadChats() {
+async function _asstLoadChats(startNew = false) {
   try {
     const r = await api("GET", "/api/assistant/chats");
     _asst.chatList = r.chats || [];
+    if (startNew) {
+      await _asstNewChat(true);
+      return;
+    }
     let id = r.active || (_asst.chatList[0] && _asst.chatList[0].id);
     if (!id) {
       _asst.chatId = null;
@@ -21190,7 +21207,7 @@ async function _asstLoadChats() {
   }
 }
 
-async function _asstNewChat() {
+async function _asstNewChat(silent = false) {
   try {
     const c = await api("POST", "/api/assistant/chats", { title: "" });
     _asst.chatId = c.id;
@@ -21208,7 +21225,7 @@ async function _asstNewChat() {
     _asstRenderHistory();
     _asstRenderAttachments();
     _asstRenderChatList();
-    toast("New chat", "ok");
+    if (!silent) toast("New chat", "ok");
   } catch (e) {
     toast("Could not create chat: " + (e.message || e), "bad");
   }
@@ -21369,7 +21386,7 @@ async function loadAssistant() {
     // Independent reads: start them together instead of paying four serial
     // round-trips (chats list -> active chat -> config -> settings).
     const cfgP = api("GET", "/api/assistant/config");
-    const chatsP = wasLoaded ? Promise.resolve() : _asstLoadChats();
+    const chatsP = wasLoaded ? Promise.resolve() : _asstLoadChats(first);
     const settingsP = api("GET", "/api/assistant/settings").catch(() => null);
     const cfg = await cfgP;
     _asst.cfg = cfg;
@@ -21853,12 +21870,7 @@ async function asstSend() {
     const memSig = () => recalled.map(h =>
       `${h.source || ""}|${h.chunk_index ?? ""}|${String(h.text || h.context || "").slice(0, 80)}`).join("~");
     // Fallback only when no render skeleton exists yet.
-    const toolHtml = () => !toolTrace.length ? "" :
-      `<details class="asst-tool-trace" open><summary><i class="fa-solid fa-terminal"></i> ${toolTrace.length} tool call${toolTrace.length === 1 ? "" : "s"}</summary>` +
-      toolTrace.map(t => `<div class="asst-tool-trace-row"><div><b>${escHtml(t.name)}</b>` +
-        (t.args && Object.keys(t.args).length ? ` <code>${escHtml(JSON.stringify(t.args))}</code>` : "") +
-        `</div>${t.output != null ? `<pre>${escHtml(String(t.output).slice(0, 4000))}</pre>` : '<div class="hint">running…</div>'}</div>`).join("") +
-      `</details>`;
+    const toolHtml = () => _asstToolTraceHtml(toolTrace);
     const memHtml = () => recalled.length
       ? `<details class="hint" style="margin-bottom:6px"><summary>Recalled ${recalled.length} chunk(s)</summary>${recalled.map(h => {
           let where = h.source || "";
@@ -21875,100 +21887,61 @@ async function asstSend() {
       if (!s) return;
       const host = s.trace;
       if (!toolTrace.length) {
-        if (host._details) { host._details.remove(); host._details = null; host._rows = []; }
+        host.innerHTML = "";
+        host._cards = [];
         return;
       }
-      if (!host._details) {
-        const details = document.createElement("details");
-        details.className = "asst-tool-trace asst-trace-in";
-        details.open = true;
-        setTimeout(() => details.classList.remove("asst-trace-in"), 320);
-        const summary = document.createElement("summary");
-        summary.innerHTML = '<i class="fa-solid fa-terminal"></i> <span class="asst-tool-count"></span>';
-        const rows = document.createElement("div");
-        details.append(summary, rows);
-        host.append(details);
-        host._details = details;
-        host._rows = [];
-        host._count = summary.querySelector(".asst-tool-count");
-        host._rowHost = rows;
-      }
-      host._count.textContent =
-        `${toolTrace.length} tool call${toolTrace.length === 1 ? "" : "s"}`;
-      host._details.classList.toggle(
-        "active", toolTrace.some((t) => t.output == null));
       for (let i = 0; i < toolTrace.length; i++) {
         const t = toolTrace[i];
-        let rec = host._rows[i];
+        let rec = host._cards[i];
         if (!rec) {
-          const row = document.createElement("div");
-          row.className = "asst-tool-trace-row asst-row-in" +
-            (t.name === "run_terminal" ? " tool-terminal" : "");
-          const head = document.createElement("div");
-          head.className = "asst-tool-head";
-          const b = document.createElement("b");
-          b.textContent = t.name || "tool";
-          head.appendChild(b);
-          const argText = t.rawArgs || (t.args && Object.keys(t.args).length
-            ? JSON.stringify(t.args) : "");
-          if (argText) {
-            const code = document.createElement("code");
-            code.textContent = argText;
-            head.appendChild(code);
-          }
-          const state = document.createElement("span");
-          state.className = "asst-tool-state";
-          head.appendChild(state);
-          const out = document.createElement("div");
-          out.className = "asst-tool-out";
-          row.append(head, out);
-          host._rowHost.appendChild(row);
-          rec = { el: row, out, state, code: head.querySelector("code"),
-                  argSig: argText, sig: null };
-          host._rows.push(rec);
-          setTimeout(() => row.classList.remove("asst-row-in"), 320);
+          const card = document.createElement("details");
+          card.className = "asst-tool-card asst-tool-trace-row asst-row-in";
+          card.open = false;
+          card.innerHTML = '<summary><span class="asst-tool-name"></span>' +
+            '<code hidden></code><span class="asst-tool-state"></span></summary>' +
+            '<div class="asst-tool-body"></div>';
+          host.appendChild(card);
+          rec = {
+            el: card, name: card.querySelector(".asst-tool-name"),
+            code: card.querySelector("code"), state: card.querySelector(".asst-tool-state"),
+            body: card.querySelector(".asst-tool-body"), argSig: null, sig: null,
+          };
+          host._cards.push(rec);
+          setTimeout(() => card.classList.remove("asst-row-in"), 320);
         }
-        const sig = t.output == null ? "running" : String(t.output);
+        rec.name.textContent = t.name || "tool";
+        const running = t.output == null;
+        const text = running ? "" : String(t.output);
+        const failed = !running && /^\[error\]|^\[exit [1-9]/i.test(text.trim());
+        const argText = t.rawArgs || (t.args && Object.keys(t.args).length
+          ? JSON.stringify(t.args) : "");
+        if (rec.argSig !== argText) {
+          rec.argSig = argText;
+          rec.code.hidden = !argText;
+          rec.code.textContent = argText;
+        }
+        const sig = running ? "running" : text;
         if (rec.sig !== sig) {
           rec.sig = sig;
-          const running = t.output == null;
-          const text = running ? "" : String(t.output);
-          const failed = !running && /^\[error\]|^\[exit [1-9]/i.test(text.trim());
           rec.el.classList.toggle("running", running);
           rec.el.classList.toggle("done", !running);
           rec.el.classList.toggle("failed", failed);
           rec.state.innerHTML = running
-            ? '<i class="fa-solid fa-circle-notch fa-spin"></i>'
-            : (failed ? '<i class="fa-solid fa-circle-xmark"></i>'
-                      : '<i class="fa-solid fa-circle-check"></i>');
-          rec.out.innerHTML = "";
+            ? '<i class="fa-solid fa-circle-notch fa-spin"></i> running'
+            : (failed ? '<i class="fa-solid fa-circle-xmark"></i> error'
+                      : '<i class="fa-solid fa-circle-check"></i> done');
           if (running) {
-            const hint = document.createElement("div");
-            hint.className = "hint asst-tool-running";
-            hint.textContent = "running…";
-            rec.out.appendChild(hint);
+            rec.body.innerHTML = '<div class="hint asst-tool-running">running…</div>';
           } else {
-            const pre = document.createElement("pre");
-            pre.textContent = text.slice(0, 4000);
-            rec.out.appendChild(pre);
+            rec.body.innerHTML = text ? `<pre>${escHtml(text.slice(0, 4000))}</pre>` : "";
           }
         }
-        const nextArg = t.rawArgs || (t.args && Object.keys(t.args).length
-          ? JSON.stringify(t.args) : "");
-        if (rec.argSig !== nextArg) {
-          rec.argSig = nextArg;
-          if (!rec.code && nextArg) {
-            const code = document.createElement("code");
-            rec.el.querySelector(".asst-tool-head")?.appendChild(code);
-            rec.code = code;
-          }
-          if (rec.code) rec.code.textContent = nextArg;
-        }
       }
-      for (let i = toolTrace.length; i < host._rows.length; i++) {
-        host._rows[i]?.el?.remove();
+      for (let i = toolTrace.length; i < (host._cards || []).length; i++) {
+        host._cards[i]?.el?.remove();
       }
-      host._rows.length = toolTrace.length;
+      host._cards.length = toolTrace.length;
     };
 
     // One persistent skeleton per reply: rebuilding innerHTML on every token
@@ -21978,10 +21951,11 @@ async function asstSend() {
       if (streamSkel) return streamSkel;
       holder.innerHTML = "";
       const trace = document.createElement("div");
+      trace.className = "asst-tool-cards";
       const mem = document.createElement("div");
       const reason = document.createElement("details");
       reason.className = "chat-reasoning";
-      reason.open = true;
+      reason.open = false;
       reason.hidden = true;
       reason.innerHTML = '<summary>Thinking…</summary><div class="chat-reasoning-body"></div>';
       const reasonBody = reason.querySelector(".chat-reasoning-body");
@@ -21993,7 +21967,7 @@ async function asstSend() {
       const md = document.createElement("div");
       md.className = "md-block asst-stream-md";
       answerWrap.appendChild(md);
-      holder.append(trace, mem, reason, answerWrap);
+      holder.append(reason, trace, mem, answerWrap);
       streamSkel = { trace, mem, reason, reasonBody, reasonMd, md };
       return streamSkel;
     };
@@ -22146,9 +22120,10 @@ async function asstSend() {
       const finalAnswer = full
         ? _asstAnswerHtml(full)
         : (reasoning ? '<p class="hint">No final text was returned.</p>' : _asstAnswerHtml(full));
-      holder.innerHTML = toolHtml() + memHtml() + (reasoning
-        ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details><div class="chat-answer">${finalAnswer}</div>`
-        : finalAnswer);
+      holder.innerHTML = (reasoning
+        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+        : "") + toolHtml() + memHtml() +
+        `<div class="chat-answer">${finalAnswer}</div>`;
     }
     renderMermaidIn(holder);
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
@@ -22173,8 +22148,9 @@ async function asstSend() {
       /abort/i.test(String(e?.message || e));
     if (stopped) {
       holder.innerHTML = (reasoning
-        ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
-        : "") + _asstAnswerHtml(full || "_(stopped)_");
+        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+        : "") + toolHtml() + memHtml() +
+        `<div class="chat-answer">${_asstAnswerHtml(full || "_(stopped)_")}</div>`;
       renderMermaidIn(holder);
       if (full || reasoning) {
         _asst.history.push({ role: "assistant", content: full,
@@ -22493,6 +22469,7 @@ function _asstOpenSettings() {
   _asstSettingsTrigger = document.activeElement;
   const m = $("#asst-settings-modal");
   if (!m) return;
+  _asstMountModal(m);
   m.classList.remove("hidden", "modal-closing");
   m.setAttribute("aria-hidden", "false");
   setTimeout(() => $("#asst-settings-close")?.focus(), 0);
@@ -22645,7 +22622,7 @@ async function _asstOpenSystemPrompt() {
     toast("System prompt saved", "ok");
   });
   back.addEventListener("keydown", (e) => { if (e.key === "Escape") _asstSpClose(); });
-  document.body.appendChild(back);
+  _asstMountModal(back);
   _asstSpEl = back;
   load();
 }

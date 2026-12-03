@@ -29,13 +29,17 @@ def test_extract_text_unknown_binary_rejected():
         assistant.extract_text("weird.bin", b"\x00\x01\x02")
 
 
-def test_context_prompt_lists_skills_and_tools():
-    ctx = {"skills": [{"name": "s1", "description": "does s1"}],
+def test_context_prompt_lists_skills_and_tools_lazily():
+    ctx = {"skills": [{"slug": "s1", "name": "s1", "description": "does s1"}],
            "mcp": [{"namespace": "demo",
                     "tools": [{"name": "echo", "description": "echoes"}]}]}
     out = assistant._context_prompt(ctx, True, True)
-    assert "s1" in out and "does s1" in out
-    assert "demo__echo" in out and "echoes" in out
+    assert "Selected Skills: 1" in out
+    assert "skill_list" in out
+    assert "does s1" not in out
+    assert "- demo (1 tools)" in out
+    assert "mcp_server_instructions" in out
+    assert "demo__echo" not in out
 
 
 def test_context_prompt_respects_toggles():
@@ -283,18 +287,17 @@ def test_prompt_defaults_to_rendering_in_chat(monkeypatch):
     assert "Markdown is encouraged" in out
     assert "fenced blocks WITH a language tag" in out
     assert "```mermaid" in out
-    # general uncertainty guidance, not just the render/file case
-    assert "ask the user instead of guessing" in out
-    assert "not a special case" in out
+    # general uncertainty guidance, consolidated to avoid repeated rules
+    assert "Clarify only when it materially changes the work" in out
     assert "ask_user" in out
-    assert "Batch several independent questions" in out
+    assert "2-6 concrete options" in out
+    assert "Never list choices in prose" in out
     assert "Tool and delegation decision policy" in out
-    assert "4-15x the tokens" in out
-    assert "rate your confidence" in out
-    assert "BELOW 0.5" in out
+    assert "Confidence rule" in out
+    assert "Below 0.5" in out
     assert "0.5 or higher" in out
-    assert "MUST call the `ask_user` tool" in out
-    assert "Never end a reply with a question" in out
+    assert "Never invent model IDs" in out
+    assert "end a reply with a chat-text question" in out
 
 
 def test_terminal_tool_description_prefers_inline_content():
@@ -711,12 +714,13 @@ def test_desktop_plugin_transform(monkeypatch):
     assert out["system"] == "changed"
 
 
-def test_mcp_instructions_are_in_prompt():
+def test_mcp_instructions_are_lazy():
     ctx = {"skills": [], "mcp": [{
         "namespace": "docs", "instructions": "Search before creating.",
         "tools": [{"name": "find", "description": "find"}]}]}
     out = assistant._context_prompt(ctx, False, True)
-    assert "Search before creating" in out
+    assert "Search before creating" not in out
+    assert "mcp_server_instructions" in out
 
 
 def test_mcp_prompts_become_commands():

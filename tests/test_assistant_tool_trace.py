@@ -1,10 +1,8 @@
-"""Assistant tool traces / reasoning render expanded by default.
+"""Assistant tool traces render as individual cards and start collapsed.
 
-Terminal file creation and other tool calls stream as a tool trace plus a
-"Thinking…" reasoning block. Users need to see what is happening live, so
-these `<details>` open by default instead of starting collapsed.
-
-No JS harness, so pin the greppable markup contract in app.js.
+Each tool call gets its own clickable card, and reasoning blocks start
+collapsed to match the terminal UI. No JS harness, so pin the greppable
+markup contract in app.js.
 """
 import os
 
@@ -16,16 +14,16 @@ def _appjs():
         return f.read()
 
 
-def test_tool_trace_opens_by_default():
-    assert '<details class="asst-tool-trace" open>' in _appjs()
-
-
-def test_assistant_reasoning_opens_by_default():
+def test_tool_cards_start_collapsed():
     js = _appjs()
-    assert '<details class="chat-reasoning" open>' in js
-    # the only collapsed reasoning block left is the chat test tab's hidden
-    # placeholder; Assistant blocks must all carry `open`.
-    assert '<details class="chat-reasoning"><summary>' not in js
+    assert 'class="asst-tool-card asst-tool-trace-row' in js
+    assert 'asst-tool-card asst-tool-trace-row ${running' in js
+
+
+def test_assistant_reasoning_starts_collapsed():
+    js = _appjs()
+    assert '<details class="chat-reasoning"><summary>' in js
+    assert '<details class="chat-reasoning" open>' not in js
 
 
 def test_tool_trace_is_incremental():

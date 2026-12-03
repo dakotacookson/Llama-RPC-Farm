@@ -395,6 +395,16 @@ The catalogs are other people's work too. Thank you to:
 Catalog availability and metadata belong to those projects. The farm only
 adapts their public APIs and always links back to the source where possible.
 
+## Design inspiration
+
+The Harness chat and terminal interface draws heavy design inspiration from
+**[OpenCode](https://opencode.ai)** and its terminal harness. We did not copy,
+vendor, or incorporate OpenCode source code — the Harness here is an
+independent implementation built for Llama RPC Farm. Thanks to the OpenCode
+team and community for showing what a fast, focused agent harness can feel
+like.
+
+
 Full license details:
 [THIRD-PARTY-LICENSES.md](THIRD-PARTY-LICENSES.md).
 
