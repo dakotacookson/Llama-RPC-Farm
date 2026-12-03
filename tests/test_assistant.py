@@ -933,14 +933,18 @@ def test_decision_tool_returns_confidence_and_fallback(monkeypatch):
     class Resp:
         status_code = 200
         def json(self):
-            return {"answers": {"decision": {
+            return {"answers": {"route": {
                 "choice": "route-a", "confidence": 0.72,
                 "probabilities": {"route-a": 0.72, "route-b": 0.28}}}}
 
+    seen = {}
     class Client:
         async def __aenter__(self): return self
         async def __aexit__(self, *a): return False
-        async def post(self, *a, **k): return Resp()
+        async def post(self, url, **k):
+            seen["url"] = url
+            seen["json"] = k.get("json")
+            return Resp()
 
     monkeypatch.setattr(assistant.httpx, "AsyncClient", lambda *a, **k: Client())
     monkeypatch.setattr(assistant, "_gateway_url", lambda p: "http://x" + p)
@@ -952,3 +956,7 @@ def test_decision_tool_returns_confidence_and_fallback(monkeypatch):
     assert out["confidence"] == 0.72
     assert out["inconclusive"] is False
     assert "first-pass" in out["guidance"]
+    assert seen["url"].endswith("/v1/systemone")
+    assert "chat/completions" not in seen["url"]
+    assert seen["json"]["questions"]["route"]["criteria"] == {
+        "route-a": None, "route-b": None}

@@ -1750,11 +1750,16 @@ async def _handle_decision_tool(args: dict, model: str, request: Request) -> str
         return ("[error] ask_decision needs state, question, and at least two "
                 "options; fall back to your own reasoning")
     options = options[:8]
-    questions = {"decision": {
+    # Laya/TypeSafe uses the dedicated /v1/systemone route, not chat
+    # completions. This mirrors the Decision test tab: the gateway carries
+    # key scoping + usage accounting; llama-swap routes by the body model.
+    questions = {"route": {
         "type": "choice", "instructions": question,
-        "criteria": {opt: opt for opt in options}}}
+        "criteria": {opt: None for opt in options}}}
     try:
-        async with httpx.AsyncClient(timeout=120) as client:
+        async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=10.0, read=7200.0,
+                                      write=60.0, pool=60.0)) as client:
             r = await client.post(
                 _gateway_url("/v1/systemone"),
                 json={"model": model, "state": state, "questions": questions},
@@ -1765,7 +1770,8 @@ async def _handle_decision_tool(args: dict, model: str, request: Request) -> str
         data = r.json()
     except Exception as e:  # noqa: BLE001
         return "[error] decision model failed: " + str(e) + "; fall back to your own reasoning"
-    ans = (data.get("answers") or {}).get("decision") or {}
+    ans = ((data.get("answers") or {}).get("route")
+           or (data.get("answers") or {}).get("decision") or {})
     if not isinstance(ans, dict):
         return "[error] decision model returned no answer; fall back to your own reasoning"
     probs = ans.get("probabilities") if isinstance(ans.get("probabilities"), dict) else {}
