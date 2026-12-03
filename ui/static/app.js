@@ -6257,15 +6257,16 @@ function applyEngineHints(s) {
   // (accessGateCheck / loadAccess), not engine-gated — without this
   // exclusion a settings load re-unhid it for restricted users.
   const hiddenTabs = hints.hidden_tabs || [];
+  const _adminOrTrustGated = new Set(["access", "terminal", "setup-guide"]);
   document.querySelectorAll("nav button[data-tab]").forEach(el => {
-    if (el.dataset.tab === "access") return;  // trust-gated, not engine-gated
+    if (_adminOrTrustGated.has(el.dataset.tab)) return;  // trust/admin gated
     el.hidden = hiddenTabs.includes(el.dataset.tab);
   });
   document.querySelectorAll("section.tab[id^='tab-']").forEach(el => {
     const name = el.id.slice(4);
-    if (name === "access") {
-      // trust-gated (accessGateCheck), never engine-affected — an
-      // engine manifest must not resurrect a hidden Access tab
+    if (_adminOrTrustGated.has(name)) {
+      // trust/admin-gated, never engine-affected — an engine manifest must
+      // not resurrect Access, Code Terminals, or Setup guide.
       return;
     }
     if (hiddenTabs.includes(name)) {
@@ -6332,6 +6333,9 @@ function applyEngineHints(s) {
     startAll.title = "Start RPC servers on every machine, then llama-swap";
   }
   renderFlagPresets();
+  // Engine manifests must never resurrect admin-gated tabs. Re-apply the
+  // admin gate after the generic nav loop.
+  if (window.__me) _applyAdminTabs(window.__me);
 }
 
 /* Preset chips in the flags editor, built from ui_manifest.flag_presets.

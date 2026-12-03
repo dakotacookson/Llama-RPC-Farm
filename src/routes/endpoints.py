@@ -437,6 +437,19 @@ async def endpoints(request: Request):
                 _ep("Assistant config", base + "/api/assistant/config"),
             ],
         })
+    feats = access.features_for_request(request)
+    addons = feats.get("addons") or {}
+    mapping = {
+        "skills": addons.get("skills", False),
+        "prompts": addons.get("prompts", False),
+        "mcp": addons.get("mcp", False),
+        "plugins": addons.get("plugins", False),
+        "qdrant": addons.get("memory", False),
+        "obsidian": addons.get("memory", False),
+        "terminal": addons.get("terminal", False),
+        "assistant": bool(feats.get("assistant", False)),
+    }
+    systems = [s for s in systems if mapping.get(s.get("id"), True)]
     for s in systems:
         s["config_text"] = _system_text(s)
     return {"base": base, "gateway": gateway, "user": user,
