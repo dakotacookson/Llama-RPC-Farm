@@ -143,14 +143,14 @@ locations.
 Chat Companion** clients:
 
 - `desktop/` — Electron (Windows/Linux/macOS, incl. Linux ARM64 / Raspberry Pi).
-  Single-window shell: local connection screen then the farm Assistant; Chat /
+  Single-window shell: local connection screen then the farm Harness; Chat /
   Theme toolbar; farm theme settings via the menu; native terminal harness.
 - `android/` — Kotlin WebView (universal APK; no native shell harness). URL +
-  API key or web login; same Assistant framing/menu.
+  API key or web login; same Harness framing/menu.
 - `.github/workflows/` — Android APK + desktop installers (incl. linux-arm64).
   Tags publish GitHub Release assets.
 
-**Update the companion when a change affects the Assistant UI/auth, terminal
+**Update the companion when a change affects the Harness UI/auth, terminal
 behavior, themes, endpoints, or framing.** Keep its README and AGENTS.md in
 sync; commit/push that repo separately (it is private and builds in CI).
 
@@ -179,7 +179,7 @@ Every user-facing change must leave the CLI, docs, and public site in sync:
    `/home/farmuser/llama-rpc-farm-site` repo for user-facing changes:
    `index.html`, `docs.html` navigation, and `README.md` as applicable. Commit
    and push that repo separately; it deploys via GitHub Pages.
-4. **Companion apps:** for Assistant/terminal/theme/framing changes, update
+4. **Companion apps:** for Harness/terminal/theme/framing changes, update
    `/home/farmuser/llama-farm-chat-companion` (`desktop/`, `android/`, README,
    AGENTS.md). Commit and push that private repo separately; CI builds the APK
    and desktop installers.
@@ -320,9 +320,9 @@ install.bat           # Windows equivalent (cmd.exe)
 - The pairing command embeds a unique one-machine token, not the fleet
   token. Treat it as a secret and run it on one host.
 
-## Assistant and Farm Addons tools
+## Harness and Farm Addons tools
 
-- Assistant is per-identity: history + settings live in
+- Harness is per-identity: history + settings live in
   `config/assistant/<owner>.json` (0600), where owner is
   `sha256("assistant:" + access_key)[:16]`; a web-login cookie resolves to
   its mapped key. The file is **AES-GCM encrypted** with an HKDF key derived
@@ -332,9 +332,9 @@ install.bat           # Windows equivalent (cmd.exe)
   install-local 0600 fallback secret. The same store holds
   `conversations[]` + `active_chat` (chat title/messages/pinned docs/timestamps)
   and settings (models, `skills`, `mcp_servers`, `terminal`). Chat CRUD is
-  `/api/assistant/chats`; the left Assistant sidebar lists/opens/clears/deletes
+  `/api/assistant/chats`; the left Harness sidebar lists/opens/clears/deletes
   only the caller's chats.
-- **Never flush Assistant settings before the initial GET is applied.**
+- **Never flush Harness settings before the initial GET is applied.**
   `settingsReady` guards `pagehide`/visibility saves; without it an empty
   composer overwrote the user's model/tool preferences.
 - Feature flag: `features.assistant` in settings.yaml plus
@@ -351,7 +351,7 @@ install.bat           # Windows equivalent (cmd.exe)
   Per-user `X-User-Id` + `X-Session-Id`, per-user Linux account and 0700 home.
   That is **workspace separation, not hard isolation** (shared kernel/network/
   process list); use one container per user if users must be isolated.
-  Auto-installs on first Assistant terminal use. Set
+  Auto-installs on first Harness terminal use. Set
   `terminals.open_terminal.allowed_domains` for an egress allowlist (recreate
   the container to apply); empty = unrestricted.
 - Keep page-scoped streams page-scoped: pause dashboard stats, Logs WS,
@@ -360,19 +360,19 @@ install.bat           # Windows equivalent (cmd.exe)
 - Uploaded/pinned doc context is injected once into chat history as a
   hidden system message; do not reconstruct and re-inject the full doc set
   on every turn. Use `search_memory` for large documents.
-- Assistant memory retrieval is tool-driven (`search_memory`); do not
+- Harness memory retrieval is tool-driven (`search_memory`); do not
   auto-embed/recall on every chat or pre-warm the embedding model for chat.
 - Persist assistant `reasoning` in chat history (display-only on reload);
   flush the final SSE buffer after `reader.read()` ends so a last
   no-trailing-newline delta can never be dropped.
-- Assistant tool loop must remain streaming: forward content deltas live,
+- Harness tool loop must remain streaming: forward content deltas live,
   accumulate tool-call deltas separately, then execute tools and continue.
-- Assistant sends preflight-warm required models (`/api/assistant/warm`)
+- Harness sends preflight-warm required models (`/api/assistant/warm`)
   before audio/ingest/recall/chat; keep cold starts behind the gateway lock.
 - Document extraction prefers MarkItDown (`markitdown[all]`) for PDF/DOCX/
   XLSX/CSV/TSV/HTML/XML/JSON; keep the existing pypdf/python-docx/openpyxl and
   stdlib CSV-table fallbacks so ingest works without the optional package.
-- Assistant **Artifacts** are files under the sandbox user's `artifacts/`
+- Harness **Artifacts** are files under the sandbox user's `artifacts/`
   directory, exposed through `/api/addons/terminal/artifacts` (list),
   `/artifacts/download?path=` and `DELETE /artifacts?path=`. Paths are
   confined to that directory; the terminal tool/system prompt instruct the
@@ -382,18 +382,18 @@ install.bat           # Windows equivalent (cmd.exe)
   config: Artifacts tab + terminal tool only when Open Terminal is installed;
   Tools tab only when Skills/MCP are available; Memory settings only when
   Qdrant is available.
-- Assistant activity log: `config/assistant/assistant.log` (0600, rotating
+- Harness activity log: `config/assistant/assistant.log` (0600, rotating
   2 MB × 3, no prompt/reply content) records chat start/end, memory recall,
   tool calls/results, ingest request/progress/result, and errors. Cold-load
   timeouts: embedding read **7200s** (`FARM_RAG_EMBED_TIMEOUT`), tool loop
   **7200s**; llama-swap health check remains 7200s. Ingest caps at 2000 chunks
   (`FARM_RAG_MAX_CHUNKS`) and upserts in 64-chunk batches.
 - **Client config is data-driven.** `GET /api/endpoints` builds the per-user
-  system list (models, Qdrant, MCP, Skills, Obsidian, Terminal, Assistant),
+  system list (models, Qdrant, MCP, Skills, Obsidian, Terminal, Harness),
   per-system `config_text`, and the all-in-one AI setup config from live
   state/grants. The User → Client config UI renders cards from that response;
   never reintroduce a hardcoded system/endpoint card list.
-- The Assistant Decision mode is removed. The standalone Decision test tab and
+- The Harness Decision mode is removed. The standalone Decision test tab and
   the legacy `/api/assistant/decide` route remain.
 - Audio in the composer is dictation: record → transcribe → insert into the
   input (never auto-send). `+` queues images (vision) or documents (memory) as
@@ -592,9 +592,9 @@ anything that runs shell commands:
   `/api/setup/storage` drive the storage step. Never reset the marker on
   existing installs (that would re-prompt them); System → Setup guide
   reopens it client-side. That tab is admin-only; it can jump to any of the
-  8 walkthrough steps (Storage, Engines, Model, Access, Addons, Assistant,
+  8 walkthrough steps (Storage, Engines, Model, Access, Addons, Harness,
   Ready) and includes inline recommended group, starter Skills/MCP/prompts,
-  Qdrant/terminal, and Assistant-default actions. The account step is the existing
+  Qdrant/terminal, and Harness-default actions. The account step is the existing
   `/api/auth/bootstrap` form, not a second wizard.
 - **Model paths for a launch must go through `model_sync.resolve_model_path()`**
   (it applies the target machine's `model_dir` / the opt-in
@@ -639,7 +639,7 @@ anything that runs shell commands:
   required). Function-style plugins, commands, session IDs, core events, toasts,
   tool hooks, and worktree events are supported; TUI/full runtime is not.
 - **Plugin grants:** access keys have `plugins: null | [ids]`. Enforcement is in
-  `addons_plugins.plugin_bundle`, `_filter_plugin_catalog`, Assistant config, and
+  `addons_plugins.plugin_bundle`, `_filter_plugin_catalog`, Harness config, and
   the installed-plugin fallback. The Access editor is a paginated modal
   (Basics/Models/Tools/Memory) and uses in-app confirmations, not native
   `window.confirm()`.
@@ -647,7 +647,7 @@ anything that runs shell commands:
   legacy global key migrates to the admin identity. Cloud models are excluded
   from the general model grant grid. Context comes from Ollama `/api/show`;
   concurrency reserves one slot for chat, each request gets full model context.
-- **Assistant behavior:** full-width vertical messages; Markdown is optional and
+- **Harness behavior:** full-width vertical messages; Markdown is optional and
   structured short paragraphs/lists are preferred; ask_user always offers 2+
   choices plus free text; prose offers are not auto-modalized; tool rounds are
   uncapped by default; tool-call arguments stream live.
@@ -683,7 +683,7 @@ anything that runs shell commands:
   catalog is `/prompts` + `/prompts/k/<derived-token>`. Prompt bodies are never
   injected into ordinary chat; installed prompts are slash commands expanded
   only on `/slug`. Settings key: `prompts`.
-- **Assistant tools:** `skill_create/update/delete` reuse the Skills store and
+- **Harness tools:** `skill_create/update/delete` reuse the Skills store and
   pass the `skill_write` permission gate (Ask by default). `skill_curate`
   returns duplicate/stale/weak-description proposals without mutating skills.
   `search_sessions` searches the caller's saved chats. Memory nudges fire every
@@ -694,7 +694,7 @@ anything that runs shell commands:
   `lsp_diagnostics`. Auto-detects typescript-language-server,
   pyright-langserver, gopls, rust-analyzer, clangd. Regex
   `code_outline/code_symbols/code_references` remain fallback.
-- **Decision model:** Assistant settings now persist `decision_model` (saved,
+- **Decision model:** Harness settings now persist `decision_model` (saved,
   not yet used by normal chat turns).
 - **Scheduler:** due/event jobs are scheduled concurrently with a semaphore;
   event triggers no longer block chat save/create/delete.
@@ -704,7 +704,7 @@ anything that runs shell commands:
   `Promote staging to main` opens/merges the PR. See `docs/staging.md`.
 - **Onboarding:** Settings no longer owns Setup guide; it is a separate
   admin-only System tab. The 8-step modal configures Access groups, starter
-  Skills/MCP/prompts, Qdrant/terminal, and Assistant defaults inline without
+  Skills/MCP/prompts, Qdrant/terminal, and Harness defaults inline without
   leaving the modal. Keep the walkthrough and `docs/setup.md` in sync.
 - **Tests:** add `tests/test_access_groups.py`, `tests/test_prompts.py`,
   `tests/test_session_search.py`, `tests/test_skill_curator.py`. Companion has

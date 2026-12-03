@@ -101,7 +101,7 @@ is still pending), the setup walkthrough continues:
    Terminals, plus inline starter actions: create starter Skills, add a Time
    MCP server, install starter prompts, Qdrant memory, or the terminal
    sandbox. Configure only what you need.
-6. **Assistant** — overview of chat models, per-chat tools, prompt commands,
+6. **Harness** — overview of chat models, per-chat tools, prompt commands,
    sub-agents, automations, and the desktop agent connection. One click can
    select all available Skills/prompts/MCP servers and enable the terminal.
 7. **Ready** — copy the OpenAI/Anthropic endpoints and the generated key,

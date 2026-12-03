@@ -1147,8 +1147,8 @@ function _renderAppGrants(k) {
     const on = k.assistant === undefined ? true : !!k.assistant;
     asst.innerHTML = `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-feature-assistant>
       <input type="checkbox" tabindex="-1" ${on ? "checked" : ""}>
-      <span class="chip-name">Chat assistant</span>
-      <span class="chip-sub">Chat tab + Assistant API</span>
+      <span class="chip-name">Harness</span>
+      <span class="chip-sub">Chat tab + Harness API</span>
     </div>`;
     asst.querySelector("[data-feature-assistant]")?.addEventListener("click", (e) => {
       const card = e.currentTarget;
@@ -6875,7 +6875,7 @@ async function loadSetupAccess() {
   host.innerHTML = `
     <div class="setup-feature"><b><i class="fa-solid fa-users"></i> Groups</b><p>${groups.length} group${groups.length === 1 ? "" : "s"} configured. Reusable grants for models, skills, prompts, MCP, memory, plugins, and limits.</p></div>
     <div class="setup-feature"><b><i class="fa-solid fa-layer-group"></i> Keys</b><p>${keys.length} active key${keys.length === 1 ? "" : "s"}. Each key belongs to groups and can add its own grants.</p></div>
-    <div class="setup-feature"><b><i class="fa-solid fa-shield-halved"></i> Apps</b><p>Gate the Assistant, MCP, Skills, Prompts, Plugins, Memory, and Terminals per user/group.</p></div>
+    <div class="setup-feature"><b><i class="fa-solid fa-shield-halved"></i> Apps</b><p>Gate the Harness, MCP, Skills, Prompts, Plugins, Memory, and Terminals per user/group.</p></div>
     <div class="setup-feature"><b><i class="fa-solid fa-box-open"></i> Catalogs</b><p>Allow installed addon content without allowing registry browsing or installs.</p></div>`;
 }
 
@@ -7024,9 +7024,9 @@ async function setupEnableAssistantDefaults() {
       terminal: true,
     };
     await api("POST", "/api/assistant/settings", { settings });
-    if (st) st.textContent = `Assistant defaults saved: ${settings.skills.length} Skill(s), ${settings.prompts.length} prompt(s), ${settings.mcp_servers.length} MCP server(s), terminal enabled.`;
+    if (st) st.textContent = `Harness defaults saved: ${settings.skills.length} Skill(s), ${settings.prompts.length} prompt(s), ${settings.mcp_servers.length} MCP server(s), terminal enabled.`;
   } catch (e) {
-    if (st) st.textContent = "Could not save Assistant defaults: " + (e.message || e);
+    if (st) st.textContent = "Could not save Harness defaults: " + (e.message || e);
   }
 }
 
@@ -7041,7 +7041,7 @@ async function loadSetupAssistantStatus() {
     const term = cfg.terminal_installed ? "terminal installed" : "terminal not installed";
     st.textContent = `${sk} Skill(s) · ${pr} prompt(s) · ${mc} MCP server(s) · ${term}.`;
   } catch (e) {
-    st.textContent = "Could not load Assistant capabilities: " + (e.message || e);
+    st.textContent = "Could not load Harness capabilities: " + (e.message || e);
   }
 }
 
@@ -9560,7 +9560,7 @@ async function loadSettings() {
       const n = Array.isArray(s.ollama_models) ? s.ollama_models.length : 0;
       ohint.textContent = s.ollama_api_key_set
         ? `Key saved${n ? ` — ${n} cloud model(s) loaded` : " — load models to refresh"}.`
-        : "Not configured — the Assistant stays on local models.";
+        : "Not configured — the Harness stays on local models.";
     }
     if (s.ollama_api_key_set) loadOllamaStatus();
     else {
@@ -9742,7 +9742,7 @@ on("#set-ollama-clear", "click", async (e) => {
     await api("DELETE", "/api/assistant/cloud/models");
     const hint = $("#set-ollama-hint");
     if (hint) hint.textContent =
-      "Not configured — the Assistant stays on local models.";
+      "Not configured — the Harness stays on local models.";
     const usage = $("#set-ollama-usage");
     if (usage) usage.textContent = "";
     toast("Ollama Cloud key cleared", "warn");
@@ -18596,7 +18596,7 @@ function _asstRenderCloudAdmin(configured) {
   if (!hint) return;
   hint.textContent = configured
     ? "Key saved in the vault — cloud models are available to grant in Access."
-    : "Not configured — the Assistant stays on local models.";
+    : "Not configured — the Harness stays on local models.";
   const usage = $("#asst-cloud-usage");
   if (configured) _asstLoadCloudAdminStatus();
   else if (usage) usage.textContent = "";
@@ -19493,6 +19493,33 @@ function _asstAnswerHtml(src) {
     : `<div class="asst-plain">${escHtml(t).replace(/\n/g, "<br>")}</div>`;
 }
 
+function _asstToolTraceHtml(tools) {
+  const list = Array.isArray(tools) ? tools : [];
+  if (!list.length) return "";
+  const rows = list.map(t => {
+    const name = String(t?.name || "tool");
+    let args = t?.args;
+    if (args && typeof args === "object") {
+      try { args = JSON.stringify(args); } catch (_) { args = String(args); }
+    }
+    args = String(args || "").trim();
+    const output = String(t?.output || "");
+    const failed = /^\[error\]|^\[exit [1-9]/i.test(output.trim());
+    const state = failed
+      ? '<i class="fa-solid fa-circle-xmark"></i>'
+      : '<i class="fa-solid fa-circle-check"></i>';
+    return `<div class="asst-tool-trace-row ${failed ? "failed" : "done"}">` +
+      `<div class="asst-tool-head"><b>${escHtml(name)}</b>` +
+      (args ? `<code>${escHtml(args)}</code>` : "") +
+      `<span class="asst-tool-state">${state}</span></div>` +
+      (output ? `<div class="asst-tool-out"><pre>${escHtml(output.slice(0, 4000))}</pre></div>` : "") +
+      `</div>`;
+  }).join("");
+  return `<details class="asst-tool-trace" open><summary>` +
+    `<i class="fa-solid fa-terminal"></i> ${list.length} tool call${list.length === 1 ? "" : "s"}` +
+    `</summary>${rows}</details>`;
+}
+
 function _asstAddMessage(role, text, images, opts = {}) {
   const log = $("#asst-log");
   if (!log) return null;
@@ -19510,7 +19537,7 @@ function _asstAddMessage(role, text, images, opts = {}) {
     const reasonHtml = reasoning
       ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
       : "";
-    div.innerHTML = reasonHtml + _asstAnswerHtml(text);
+    div.innerHTML = _asstToolTraceHtml(opts.tools) + reasonHtml + _asstAnswerHtml(text);
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "asst-msg-copy";
@@ -19556,7 +19583,7 @@ function _asstRenderHistory() {
         String(m.content || "").startsWith("[farm-doc-context]")) return;
     _asstAddMessage(
       m.role === "assistant" ? "assistant" : "user",
-      m.content, m.images, { reasoning: m.reasoning });
+      m.content, m.images, { reasoning: m.reasoning, tools: m.tools });
   });
 }
 
@@ -21096,6 +21123,7 @@ async function _asstSaveHistory() {
       messages: _asst.history.map(m => ({
         role: m.role, content: m.content,
         ...(m.reasoning ? { reasoning: m.reasoning } : {}),
+        ...(Array.isArray(m.tools) && m.tools.length ? { tools: m.tools } : {}),
       })),
       pinned_docs: (_asst.pinnedDocs || []).map(d => d.doc_id),
       workspace: String((_asst.cfg || {}).desktop_agent_workspace || ""),
@@ -21538,6 +21566,7 @@ async function asstSend() {
 
   const body = {
     model, capability,
+    decision_model: $("#asst-decision")?.value || "",
     agent: $("#asst-agent")?.value || "",
     messages: _asst.history
       .filter(m => m.role !== "assistant" || String(m.content || "").trim())
@@ -21644,7 +21673,6 @@ async function asstSend() {
           const argText = t.rawArgs || (t.args && Object.keys(t.args).length
             ? JSON.stringify(t.args) : "");
           if (argText) {
-            head.appendChild(document.createTextNode(" "));
             const code = document.createElement("code");
             code.textContent = argText;
             head.appendChild(code);
@@ -21692,8 +21720,6 @@ async function asstSend() {
           rec.argSig = nextArg;
           if (!rec.code && nextArg) {
             const code = document.createElement("code");
-            rec.el.querySelector(".asst-tool-head")?.appendChild(
-              document.createTextNode(" "));
             rec.el.querySelector(".asst-tool-head")?.appendChild(code);
             rec.code = code;
           }
@@ -21892,7 +21918,11 @@ async function asstSend() {
     meta.textContent = `${model} · ${secs}s`;
     holder.appendChild(meta);
     _asst.history.push({ role: "assistant", content: full,
-                         ...(reasoning ? { reasoning } : {}) });
+                         ...(reasoning ? { reasoning } : {}),
+                         ...(toolTrace.length ? { tools: toolTrace.map(t => ({
+                           name: t.name || "tool", args: t.args || {},
+                           output: String(t.output || "").slice(0, 8000),
+                         })) } : {}) });
     _asstSaveHistory();
     _asstSetStatus("ready", "status-ok");
   } catch (e) {
@@ -21909,7 +21939,11 @@ async function asstSend() {
       renderMermaidIn(holder);
       if (full || reasoning) {
         _asst.history.push({ role: "assistant", content: full,
-                             ...(reasoning ? { reasoning } : {}) });
+                             ...(reasoning ? { reasoning } : {}),
+                             ...(toolTrace.length ? { tools: toolTrace.map(t => ({
+                               name: t.name || "tool", args: t.args || {},
+                               output: String(t.output || "").slice(0, 8000),
+                             })) } : {}) });
         await _asstSaveHistory();
       }
       _asstSetStatus("stopped", "status-warn");

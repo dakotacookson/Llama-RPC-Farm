@@ -10,7 +10,7 @@ Frontend is vanilla JS; all state lives in `config/*.yaml`.
 | Doc | What it covers |
 |-----|----------------|
 | [quickstart.md](quickstart.md) | One-command solo demo, Docker, starter recipes, endpoints |
-| [assistant.md](assistant.md) | Chat assistant tab (under User): per-user chat with vision/audio dictation/memory + selected Skills/MCP tools + optional terminal sandbox |
+| [assistant.md](assistant.md) | Harness tab (under User): per-user chat with vision/audio dictation/memory + selected Skills/MCP tools + optional terminal sandbox |
 | [setup.md](setup.md) | Full setup & installation guide: prerequisites, vault, machines, stores, llama.cpp build, llama-swap, gateway, client config, troubleshooting |
 | [staging.md](staging.md) | Staging branch, downloaded test builds, and manual promotion to main |
 

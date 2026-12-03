@@ -1031,6 +1031,25 @@ def _clean_messages(messages) -> list:
             reasoning = m.get("reasoning")
             if reasoning:
                 item["reasoning"] = str(reasoning)[:200_000]
+            tools = m.get("tools")
+            if isinstance(tools, list) and tools:
+                kept = []
+                for t in tools[:40]:
+                    if not isinstance(t, dict):
+                        continue
+                    args = t.get("args")
+                    if isinstance(args, (dict, list)):
+                        try:
+                            args = json.dumps(args, ensure_ascii=False)[:8000]
+                        except Exception:
+                            args = ""
+                    kept.append({
+                        "name": str(t.get("name") or "tool")[:120],
+                        "args": str(args or "")[:8000],
+                        "output": str(t.get("output") or "")[:12000],
+                    })
+                if kept:
+                    item["tools"] = kept
         clean.append(item)
     return clean
 
@@ -1734,6 +1753,65 @@ async def _handle_automation_tool(tool: str, args: dict, request: Request) -> st
         except Exception as e:
             return "[error] " + str(e)
     return "[error] unknown automation tool"
+
+
+async def _handle_decision_tool(args: dict, model: str, request: Request) -> str:
+    state = str(args.get("state") or "").strip()
+    question = str(args.get("question") or "").strip()
+    raw_opts = args.get("options")
+    if isinstance(raw_opts, dict):
+        options = [str(k) for k in raw_opts.keys()]
+    elif isinstance(raw_opts, list):
+        options = [str(x) for x in raw_opts if str(x).strip()]
+    else:
+        options = []
+    if not state or not question or len(options) < 2:
+        return ("[error] ask_decision needs state, question, and at least two "
+                "options; fall back to your own reasoning")
+    options = options[:8]
+    # Laya/TypeSafe uses the dedicated /v1/systemone route, not chat
+    # completions. This mirrors the Decision test tab: the gateway carries
+    # key scoping + usage accounting; llama-swap routes by the body model.
+    questions = {"route": {
+        "type": "choice", "instructions": question,
+        "criteria": {opt: None for opt in options}}}
+    try:
+        async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=10.0, read=7200.0,
+                                      write=60.0, pool=60.0)) as client:
+            r = await client.post(
+                _gateway_url("/v1/systemone"),
+                json={"model": model, "state": state, "questions": questions},
+                headers=_gateway_headers(request))
+        if r.status_code != 200:
+            return ("[error] decision model HTTP " + str(r.status_code) +
+                    "; fall back to your own reasoning")
+        data = r.json()
+    except Exception as e:  # noqa: BLE001
+        return "[error] decision model failed: " + str(e) + "; fall back to your own reasoning"
+    ans = ((data.get("answers") or {}).get("route")
+           or (data.get("answers") or {}).get("decision") or {})
+    if not isinstance(ans, dict):
+        return "[error] decision model returned no answer; fall back to your own reasoning"
+    probs = ans.get("probabilities") if isinstance(ans.get("probabilities"), dict) else {}
+    top = sorted(((str(k), float(v)) for k, v in probs.items()
+                  if isinstance(v, (int, float))),
+                 key=lambda kv: kv[1], reverse=True)[:8]
+    try:
+        confidence = float(ans.get("confidence") or 0.0)
+    except Exception:
+        confidence = 0.0
+    out = {
+        "choice": ans.get("choice"),
+        "confidence": round(confidence, 4),
+        "probabilities": {k: round(v, 4) for k, v in top},
+        "inconclusive": confidence < 0.5,
+        "guidance": ("Decision is uncertain; fall back to the active chat/"
+                     "automation model." if confidence < 0.5 else
+                     "Use this as the first-pass result unless an explicit "
+                     "user instruction says otherwise."),
+    }
+    return json.dumps(out, ensure_ascii=False)[:12000]
 
 
 def _automation_public(j: dict) -> dict:
@@ -2613,6 +2691,7 @@ class Msg(pydantic.BaseModel):
 class ChatIn(pydantic.BaseModel):
     model: str
     capability: str = "chat"
+    decision_model: str = ""
     messages: list[Msg] = []
     system_prompt: str = ""
     temperature: float | None = None
@@ -2966,7 +3045,11 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "'heartbeat' for recurring checks with a valid no-op; companion targets "
         "need a connected companion and deliberate harness/workspace/offline "
         "For any request to schedule, repeat, or trigger work or notifications, "
-        "use `automation_create` and the farm scheduler. Sandbox/companion "
+        "use `automation_create` and the farm scheduler. When a Decision "
+        "model is configured, build the Laya classification/routing request "
+        "yourself with `ask_decision` first if sorting or routing is needed; "
+        "fall back to the job's configured model when Laya is uncertain. "
+        "Sandbox/companion "
         "targets take `command`; agent targets take "
         "`prompt` and `model`; use agent for prompt-only jobs. Automation "
         "notifications appear only in the farm Notification inbox and companion "
@@ -2990,6 +3073,22 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "Use `update_todos` for multi-step work: 3-8 concrete steps, exactly "
         "one in progress, completed as you finish. Skip it for one-step tasks.",
     ]
+    _dec_model = str(getattr(c, "decision_model", "") or "").strip()
+    if _dec_model:
+        parts.append(
+            "Decision layer: the user configured the TypeSafe decision model "
+            f"`{_dec_model}`. Use `ask_decision` as a cheap first pass for "
+            "classification, sorting, ranking, or routing when the choice "
+            "reduces to 2-8 concrete options. This is especially useful before "
+            "heavier automation, heartbeat, or agent reasoning. If confidence "
+            "is below 0.5, the options are ambiguous, or the tool fails, treat "
+            "it as inconclusive and fall back to your own reasoning with the "
+            "active chat/automation model. You build the Laya request "
+            "yourself from context; never ask the user to format it. Prefer "
+            "`ask_decision` over any Laya/decision skill or raw curl/"
+            "`run_terminal` instructions; the tool uses the farm gateway with "
+            "the current key's scoping and usage accounting. Never let the "
+            "decision model override an explicit user instruction.")
     try:
         cap_total = assistant_agents.capacity_for_model(c.model)
         cap_sub = assistant_agents.subagent_capacity(c.model)
@@ -3668,6 +3767,39 @@ _AUTOMATION_TOOLS = [
     ("automation_delete", "Delete an automation.", {"id": {"type": "string"}}),
 ]
 
+_DECISION_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "ask_decision",
+        "description": (
+            "Ask the user's configured TypeSafe decision model for a cheap "
+            "first-pass classification, sort, rank, or route. Use it when a "
+            "decision reduces to 2-8 concrete options, especially before "
+            "heavier automation/agent reasoning. You construct the Laya "
+            "request yourself from the available context: state, question, "
+            "and options. Never ask the user to format it. Returns "
+            "probabilities and a confidence score. If confidence is below "
+            "0.5, the options are ambiguous, or the call fails, ignore the "
+            "result and fall back to your own reasoning with the active "
+            "chat/automation model."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "state": {"type": "string",
+                          "description": "Concise facts and constraints for the decision."},
+                "question": {"type": "string",
+                             "description": "The exact decision or routing question."},
+                "options": {"type": "array", "items": {"type": "string"},
+                            "minItems": 2, "maxItems": 8,
+                            "description": "Concrete candidate choices."},
+            },
+            "required": ["state", "question", "options"],
+        },
+    },
+}
+
+
 _ASK_USER_TOOL = {
     "type": "function",
     "function": {
@@ -3904,6 +4036,10 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                                "required": ["id"] if name in ("automation_run", "automation_toggle", "automation_delete") else []},
             }})
             dispatch[name] = {"kind": "automation", "tool": name}
+        _dec_model = str(getattr(c, "decision_model", "") or "").strip()
+        if _dec_model:
+            tools.append(_DECISION_TOOL)
+            dispatch["ask_decision"] = {"kind": "decision", "model": _dec_model}
         for name, desc, props in _SKILL_WRITE_TOOLS:
             tools.append({"type": "function", "function": {
                 "name": name, "description": desc,
@@ -5119,6 +5255,9 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     elif spec.get("kind") == "automation":
                         text = await _handle_automation_tool(
                             spec.get("tool"), args, request)
+                    elif spec.get("kind") == "decision":
+                        text = await _handle_decision_tool(
+                            args, str(spec.get("model") or ""), request)
                     else:
                         text = await _execute_tool_text(
                             name, args, spec, user, session, terminal_err,
@@ -5212,6 +5351,13 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     plugin_catalog = _filter_plugin_catalog(
         plugin_catalog, access.request_plugins_allow(request))
     ctx = await run_in_threadpool(_context, request)
+    _dec_allowed = set(ctx.get("decision") or [])
+    if not str(c.decision_model or "").strip():
+        _dec = str(settings.get("decision_model") or "").strip()
+        if _dec and _dec in _dec_allowed:
+            c.decision_model = _dec
+    elif c.decision_model not in _dec_allowed:
+        c.decision_model = ""
     mcp_cmds = _mcp_prompt_commands(
         ctx, c.mcp_servers if c.mcp_servers is not None else None)
     prompt_cmds = _prompt_commands(

@@ -35,7 +35,7 @@
         <div class="nav-sec-body">
         <button data-tab="user" title="User"><i class="fa-solid fa-user"></i><span>User</span></button>
         {% if assistant_enabled %}
-        <button data-tab="assistant" title="Chat assistant — chat, vision, audio dictation, memory, tools"><i class="fa-solid fa-wand-magic-sparkles"></i><span>Chat assistant</span></button>
+        <button data-tab="assistant" title="Harness — chat, vision, audio dictation, memory, tools"><i class="fa-solid fa-wand-magic-sparkles"></i><span>Harness</span></button>
         {% endif %}
         <button data-tab="client-config" title="Client config — endpoints for configured systems"><i class="fa-solid fa-plug"></i><span>Client config</span></button></div>
       </div>
@@ -1453,7 +1453,7 @@ technical | bugs, errors, login problems</textarea></label>
           <div class="setup-feature"><b>4 · Model</b><p>Download and launch a known-good starter model.</p><button class="small" data-setup-step="4" style="margin-top:8px">Open Model</button></div>
           <div class="setup-feature"><b>5 · Access</b><p>Groups, keys, Apps, and Catalogs permissions.</p><button class="small" data-setup-step="5" style="margin-top:8px">Open Access</button></div>
           <div class="setup-feature"><b>6 · Addons</b><p>Starter Skills, MCP, prompts, Qdrant, and terminal.</p><button class="small" data-setup-step="6" style="margin-top:8px">Open Addons</button></div>
-          <div class="setup-feature"><b>7 · Assistant</b><p>Tools, prompts, sub-agents, automations, and companion.</p><button class="small" data-setup-step="7" style="margin-top:8px">Open Assistant</button></div>
+          <div class="setup-feature"><b>7 · Harness</b><p>Tools, prompts, sub-agents, automations, and companion.</p><button class="small" data-setup-step="7" style="margin-top:8px">Open Harness</button></div>
           <div class="setup-feature"><b>8 · Ready</b><p>Endpoints, generated key, safety check, and finish.</p><button class="small" data-setup-step="8" style="margin-top:8px">Open Ready</button></div>
         </div>
       </div>
@@ -1544,8 +1544,8 @@ technical | bugs, errors, login problems</textarea></label>
           </div>
           <div id="acc-apps-card" hidden>
             <div class="card" style="padding:10px; margin-top:6px">
-              <h3 style="font-size:0.95em; margin:0 0 6px">Assistant this key may open</h3>
-              <p class="hint" style="margin:0 0 6px">Click the card to toggle. Disabling it hides the Chat assistant tab and blocks <code>/api/assistant/*</code>.</p>
+              <h3 style="font-size:0.95em; margin:0 0 6px">Harness this key may open</h3>
+              <p class="hint" style="margin:0 0 6px">Click the card to toggle. Disabling it hides the Harness tab and blocks <code>/api/assistant/*</code>.</p>
               <div class="launch-grid" id="acc-assistant-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
             </div>
             <div class="card" style="padding:10px; margin-top:6px">
@@ -1715,7 +1715,7 @@ technical | bugs, errors, login problems</textarea></label>
           <span class="setup-step" data-step="4">4 · Model</span>
           <span class="setup-step" data-step="5">5 · Access</span>
           <span class="setup-step" data-step="6">6 · Addons</span>
-          <span class="setup-step" data-step="7">7 · Assistant</span>
+          <span class="setup-step" data-step="7">7 · Harness</span>
           <span class="setup-step" data-step="8">8 · Ready</span>
         </div>
         <div id="setup-step-2">
@@ -1766,7 +1766,7 @@ technical | bugs, errors, login problems</textarea></label>
           <div id="setup-access-summary" class="setup-feature-grid">
             <div class="setup-feature"><b><i class="fa-solid fa-users"></i> Groups</b><p>Reusable grants for models, skills, prompts, MCP, memory, plugins, and limits.</p></div>
             <div class="setup-feature"><b><i class="fa-solid fa-layer-group"></i> Keys</b><p>Each person/device gets a key inside a group; revoke or edit it from the group card.</p></div>
-            <div class="setup-feature"><b><i class="fa-solid fa-shield-halved"></i> Apps</b><p>Gate the Assistant, MCP, Skills, Prompts, Plugins, Memory, and Terminals per user/group.</p></div>
+            <div class="setup-feature"><b><i class="fa-solid fa-shield-halved"></i> Apps</b><p>Gate the Harness, MCP, Skills, Prompts, Plugins, Memory, and Terminals per user/group.</p></div>
             <div class="setup-feature"><b><i class="fa-solid fa-box-open"></i> Catalogs</b><p>Allow installed addon content without allowing registry browsing or installs.</p></div>
           </div>
           <div class="acc-basics setup-inline-form" style="margin-top:10px">
@@ -1788,7 +1788,7 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="setup-action-grid">
               <div class="setup-action">
                 <button type="button" class="small" id="setup-addons-skills">Install starter skills</button>
-                <p>Creates three private starter skills: code review, debugging, and release notes. They appear in the Assistant Skills picker.</p>
+                <p>Creates three private starter skills: code review, debugging, and release notes. They appear in the Harness Skills picker.</p>
                 <span id="setup-addon-skills-status" class="serving-ind">checking…</span>
               </div>
               <div class="setup-action">
@@ -1808,7 +1808,7 @@ technical | bugs, errors, login problems</textarea></label>
               </div>
               <div class="setup-action">
                 <button type="button" class="small" id="setup-addons-terminal">Install terminal sandbox</button>
-                <p>Starts the per-user Open Terminal Docker sandbox so the Assistant can run real shell commands and produce artifacts.</p>
+                <p>Starts the per-user Open Terminal Docker sandbox so the Harness can run real shell commands and produce artifacts.</p>
                 <span id="setup-addon-terminal-status" class="serving-ind">checking…</span>
               </div>
               <div class="setup-action">
@@ -1822,7 +1822,7 @@ technical | bugs, errors, login problems</textarea></label>
           <p class="hint" style="margin:10px 0 0">MCP servers, Skills, plugins, and Obsidian can be configured after onboarding from Farm Addons.</p>
         </div>
         <div id="setup-step-7" hidden>
-          <p class="hint" style="margin-top:0">The Chat Assistant is the farm's agent surface. It uses the models and access you just configured, with per-chat tool selection.</p>
+          <p class="hint" style="margin-top:0">The Chat Harness is the farm's agent surface. It uses the models and access you just configured, with per-chat tool selection.</p>
           <div class="setup-feature-grid">
             <div class="setup-feature"><b><i class="fa-solid fa-comments"></i> Chat</b><p>Chat, vision, audio dictation, document memory, and Markdown replies.</p></div>
             <div class="setup-feature"><b><i class="fa-solid fa-toolbox"></i> Tools</b><p>Select Skills, MCP servers, prompt commands, plugins, and the terminal backend per chat.</p></div>
@@ -1841,7 +1841,7 @@ technical | bugs, errors, login problems</textarea></label>
           </div>
         </div>
         <div id="setup-step-8" hidden>
-          <p class="hint" style="margin-top:0">You are ready. Copy the endpoint and key into any OpenAI or Anthropic client, or open the Assistant and start chatting.</p>
+          <p class="hint" style="margin-top:0">You are ready. Copy the endpoint and key into any OpenAI or Anthropic client, or open the Harness and start chatting.</p>
           <div class="card" style="padding:10px 12px;margin:10px 0">
             <p style="margin:0 0 6px"><b>OpenAI</b> <code id="setup-ready-openai">http://127.0.0.1:8090/v1</code></p>
             <p style="margin:0 0 6px"><b>Anthropic</b> <code id="setup-ready-anthropic">http://127.0.0.1:8090</code></p>
@@ -2211,7 +2211,7 @@ technical | bugs, errors, login problems</textarea></label>
         <div class="addon-hero-icon"><i class="fa-solid fa-message"></i></div>
         <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Prompts</h2><div class="hint" style="margin-top:2px">Install, create, and serve reusable prompt templates.</div></div>
       </div>
-      <p class="hint" style="margin:12px 0">Prompts are reusable markdown templates. Installed prompts appear as slash commands in the Assistant and are served to clients through a scoped catalog.</p>
+      <p class="hint" style="margin:12px 0">Prompts are reusable markdown templates. Installed prompts appear as slash commands in the Harness and are served to clients through a scoped catalog.</p>
       <div class="card">
         <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
           <input id="addons-prompts-url" placeholder="Prompt URL" style="flex:1; min-width:240px">
@@ -2549,13 +2549,13 @@ technical | bugs, errors, login problems</textarea></label>
       <div class="asst-header">
         <div class="addon-hero-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
         <div class="asst-head-copy" style="flex:1; min-width:200px">
-          <h2 style="margin:0; font-size:1.3em">Chat assistant</h2>
+          <h2 style="margin:0; font-size:1.3em">Harness</h2>
           <div class="hint" style="margin-top:2px">Chat, vision, audio dictation, document memory, selected Skills/MCP tools, and an optional terminal — scoped to your key.</div>
         </div>
         <button class="small" id="asst-side-toggle" title="Show/hide Chats and Tools" aria-label="Toggle chats and tools"><i class="fa-solid fa-table-columns"></i></button>
         <span id="asst-status" class="serving-ind">idle</span>
+        <button class="small" id="asst-settings-btn" title="Harness settings" aria-label="Harness settings"><i class="fa-solid fa-gear"></i> Settings</button>
         <button class="small" id="asst-notif-btn" title="Notifications" aria-label="Notifications"><i class="fa-solid fa-bell"></i> <span id="asst-notif-badge" class="badge" hidden>0</span></button>
-        <button class="small" id="asst-settings-btn" title="Assistant settings" aria-label="Assistant settings"><i class="fa-solid fa-gear"></i> Settings</button>
         <button class="small" id="asst-new"><i class="fa-solid fa-plus"></i> New chat</button>
       </div>
 
@@ -2563,7 +2563,7 @@ technical | bugs, errors, login problems</textarea></label>
         <div class="card asst-shell" id="asst-shell">
         <div class="asst-drawer-scrim" id="asst-drawer-scrim"></div>
         <aside class="asst-side-window" id="asst-side-window">
-          <div class="asst-side-tabs" role="tablist" aria-label="Chat assistant side panel">
+          <div class="asst-side-tabs" role="tablist" aria-label="Harness side panel">
             <button type="button" class="active" data-asst-side="chats" role="tab" title="Chats"><i class="fa-solid fa-comments"></i><span class="asst-side-tab-label">Chats</span></button>
             <button type="button" data-asst-side="tools" role="tab" title="Tools"><i class="fa-solid fa-toolbox"></i><span class="asst-side-tab-label">Tools</span></button>
             <button type="button" data-asst-side="artifacts" role="tab" title="Artifacts"><i class="fa-solid fa-folder-open"></i><span class="asst-side-tab-label">Artifacts</span></button>
@@ -2672,7 +2672,7 @@ technical | bugs, errors, login problems</textarea></label>
                   <label id="asst-auto-once-wrap" style="display:none">Run once at <input id="asst-auto-once" type="datetime-local"></label>
                   <div class="row" style="gap:8px">
                     <label>Mode <select id="asst-auto-kind"><option value="task">Task</option><option value="heartbeat">Heartbeat</option></select></label>
-                    <label>Target <select id="asst-auto-target"><option value="sandbox">Open Terminal sandbox</option><option value="companion">Companion terminal</option><option value="agent">Assistant agent</option></select></label>
+                    <label>Target <select id="asst-auto-target"><option value="sandbox">Open Terminal sandbox</option><option value="companion">Companion terminal</option><option value="agent">Harness agent</option></select></label>
                   </div>
                   <label id="asst-auto-command-wrap">Command <textarea id="asst-auto-command" rows="3" placeholder="pwd && git status --short"></textarea></label>
                   <label id="asst-auto-prompt-wrap" style="display:none">Agent prompt <textarea id="asst-auto-prompt" rows="3" placeholder="Check the repo and report changes."></textarea></label>
@@ -2767,7 +2767,7 @@ technical | bugs, errors, login problems</textarea></label>
         <div class="modal-backdrop" id="asst-settings-backdrop"></div>
         <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="asst-settings-title" style="max-width:900px; width:min(96vw,900px)">
           <div class="modal-header">
-            <h3 id="asst-settings-title"><i class="fa-solid fa-gear"></i> Chat assistant settings</h3>
+            <h3 id="asst-settings-title"><i class="fa-solid fa-gear"></i> Harness settings</h3>
             <button class="small" id="asst-settings-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
           </div>
           <div class="modal-body">
@@ -2790,6 +2790,7 @@ technical | bugs, errors, login problems</textarea></label>
                   <label>Audio (transcription) <select id="asst-audio"></select></label>
                   <label>Embedding (memory) <select id="asst-embed"></select></label>
                   <label>Decision <select id="asst-decision"></select></label>
+                  <p class="hint" style="margin:-4px 0 4px">Optional first-pass layer for sorting, ranking, and routing. The Harness uses it when a decision has 2–8 concrete options, then falls back to the chat or automation model when confidence is low.</p>
                 </div>
                 <div class="asst-sec" data-asst-panel="context" hidden>
                   <h3>Context</h3>
@@ -2820,7 +2821,7 @@ technical | bugs, errors, login problems</textarea></label>
                   <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
                     <button type="button" class="small" id="asst-system-expand"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> View full prompt &amp; expand</button>
                   </div>
-                  <p class="hint" style="margin-top:8px">Your text is appended to the farm's dynamic system prompt (capabilities, rendering rules, and ask-when-unsure guidance). Temperature and max tokens come from each model's own config — the Assistant does not override them.</p>
+                  <p class="hint" style="margin-top:8px">Your text is appended to the farm's dynamic system prompt (capabilities, rendering rules, and ask-when-unsure guidance). Temperature and max tokens come from each model's own config — the Harness does not override them.</p>
                 </div>
                 <div class="asst-sec" data-asst-panel="desktop" hidden>
                   <h3>Desktop permissions &amp; custom agents</h3>

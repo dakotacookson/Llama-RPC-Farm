@@ -256,7 +256,7 @@ the caller's auth.
 Agent PTY (`/ws/terminal`) is POSIX-only; Windows is explicitly unsupported
 and should use the Docker-backed Open Terminal addon.
 
-## Assistant
+## Harness
 
 | Method + Path | Purpose |
 |---|---|

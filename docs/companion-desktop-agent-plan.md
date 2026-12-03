@@ -7,7 +7,7 @@ its acceptance checks pass.
 ## Goal
 
 Turn the **desktop companion** into a real local coding-agent harness while
-keeping the web Assistant chat-first and the Android companion unchanged.
+keeping the web Harness chat-first and the Android companion unchanged.
 
 All new agent features are gated by the existing companion/harness signal:
 
@@ -15,7 +15,7 @@ All new agent features are gated by the existing companion/harness signal:
 - the desktop harness poll is active
 - server exposes `desktop_agent: true` only when both are true
 
-If the harness is disabled or disconnected, the Assistant falls back to the
+If the harness is disabled or disconnected, the Harness falls back to the
 current Open Terminal/web behavior. Android never receives desktop-agent
 features.
 
@@ -53,7 +53,7 @@ New modules (names provisional) under `src/`:
 - `skills_loader.py` — progressive skill loading and supporting files
 - `mcp_resources.py` — resources, prompts, elicitation, OAuth/instructions
 
-The Assistant tool loop adds tools from these modules only when
+The Harness tool loop adds tools from these modules only when
 `desktop_agent.available(request)` is true. Every tool schema is returned from
 `/api/assistant/config` so the UI can hide/show controls without guessing.
 
@@ -77,7 +77,7 @@ The Assistant tool loop adds tools from these modules only when
 
 ## Agent coordination (shared memory)
 
-Use the existing shared run board (Phase 0 of the Assistant sub-agents) so
+Use the existing shared run board (Phase 0 of the Harness sub-agents) so
 parallel agents do not collide.
 
 For each phase, create one run board:
@@ -134,7 +134,7 @@ Acceptance: no behavior change unless the flag is true; all existing tests pass.
 - [x] Companion: folder picker, persisted workspace root, change-workspace.
 - [x] Harness: typed `fs_list`, `fs_read`, `fs_stat`, `fs_glob`, `fs_grep`,
       `fs_write`, `fs_edit`, `fs_patch` jobs; chunked results; path sandbox.
-- [x] Assistant tools: `read`, `list_dir`, `glob`, `grep`, `edit`, `write`,
+- [x] Harness tools: `read`, `list_dir`, `glob`, `grep`, `edit`, `write`,
       `patch`; binary/size limits; diff output.
 - [x] Workspace boundary enforcement and symlink/escape protection.
 - [x] UI: show selected workspace, file tool traces/diffs, no controls when off.
@@ -288,5 +288,5 @@ Implemented beyond the original phases:
 - Companion workspace artifacts in the Artifacts tab with batch delete/ZIP.
 - Android resume refresh and safer first-message persistence.
 - Ollama Cloud keys/models/context scoped per access-key identity.
-- Assistant formatting/ask-user/tool-loop/streaming and chat/artifact selection
+- Harness formatting/ask-user/tool-loop/streaming and chat/artifact selection
   UX updates.
