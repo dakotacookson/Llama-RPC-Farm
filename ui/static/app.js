@@ -836,11 +836,6 @@ async function loadMyKey() {
     const k = await api("GET", "/api/auth/my-key");
     $("#acc-my-key").textContent = k.key;
     card.hidden = false;
-    const conn = $("#acc-my-conn-card");
-    if (conn) {
-      $("#acc-my-url").textContent = k.url || location.origin;
-      conn.hidden = false;
-    }
   } catch (_) {
     // console-only session or non-admin: the raw key isn't yours to copy
     card.hidden = true;
@@ -859,10 +854,7 @@ on("#acc-my-key-copy", "click", async () => {
     toast("key copied", "ok");
   } catch (_) { toast("clipboard unavailable — click the key text and Ctrl+C", "bad"); }
 });
-on("#acc-my-url-copy", "click", async () => {
-  try { await copyText($("#acc-my-url").textContent); toast("URL copied", "ok"); }
-  catch (_) { toast("clipboard unavailable", "bad"); }
-});
+
 
    // selected model tokens (model_id for whole-model, model_id--variant
 // for a single variant) — mirrors the launch-grid card selection idiom
