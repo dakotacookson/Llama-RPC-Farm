@@ -1514,6 +1514,21 @@ class AutomationIn(pydantic.BaseModel):
     enabled: bool = True
 
 
+async def _automation_payload(k: AutomationIn, request: Request) -> dict:
+    data = k.model_dump()
+    if data.get("target") == "agent":
+        if not str(data.get("prompt") or "").strip():
+            data["prompt"] = str(data.get("name") or "Scheduled task")
+        if not str(data.get("model") or "").strip():
+            ctx = await run_in_threadpool(_context, request)
+            chat = ctx.get("chat") or []
+            if chat:
+                data["model"] = str(chat[0])
+        if not data.get("model"):
+            raise HTTPException(400, "no chat model available for agent automation")
+    return data
+
+
 def _automation_public(j: dict) -> dict:
     return {k: v for k, v in j.items() if k not in ("key_enc",)}
 
@@ -1533,11 +1548,9 @@ async def create_automation(k: AutomationIn, request: Request):
         raise HTTPException(400, "an API-key identity is required for automations")
     if k.target == "companion" and not companion_harness.connected(owner):
         raise HTTPException(400, "connect a companion before scheduling companion jobs")
-    if k.target == "agent" and (not k.prompt.strip() or not k.model.strip()):
-        raise HTTPException(400, "agent automations need a prompt and model")
     if k.target != "agent" and not k.command.strip():
         raise HTTPException(400, "terminal automations need a command")
-    data = k.model_dump()
+    data = await _automation_payload(k, request)
     data.update({
         "owner": owner,
         "key_enc": secrets_vault.encrypt_value(key),
@@ -1558,12 +1571,11 @@ async def update_automation(job_id: str, k: AutomationIn, request: Request):
         raise HTTPException(404, "automation not found")
     if k.target == "companion" and not companion_harness.connected(owner):
         raise HTTPException(400, "connect a companion before scheduling companion jobs")
-    if k.target == "agent" and (not k.prompt.strip() or not k.model.strip()):
-        raise HTTPException(400, "agent automations need a prompt and model")
     if k.target != "agent" and not k.command.strip():
         raise HTTPException(400, "terminal automations need a command")
+    data = await _automation_payload(k, request)
     try:
-        job = automation.save_job(owner, k.model_dump(), job_id)
+        job = automation.save_job(owner, data, job_id)
     except Exception as e:
         raise HTTPException(400, str(e))
     return {"ok": True, "job": _automation_public(job)}
@@ -4496,6 +4508,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 payload = {"model": model, "messages": convo,
                            "tools": tools, "tool_choice": "auto",
                            "stream": True}
+                if int(getattr(c, "max_tokens", 0) or 0) > 0:
+                    payload["max_tokens"] = int(c.max_tokens)
                 # Leave temperature/max_tokens to the model's own
                 # llama-server launch flags. Assistant never overrides them.
                 content_parts = []
