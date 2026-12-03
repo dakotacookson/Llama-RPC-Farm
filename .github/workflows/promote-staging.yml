@@ -1,0 +1,36 @@
+name: Promote staging to main
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  promote:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Open or update staging promotion PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          git fetch origin main staging
+          if [ "$(git rev-parse origin/main)" = "$(git rev-parse origin/staging)" ]; then
+            echo "staging already matches main; nothing to promote."
+            exit 0
+          fi
+          gh pr create --base main --head staging \
+            --title "Promote staging to main" \
+            --body "Manual promotion from \`staging\` after testing downloaded stage artifacts." \
+            || gh pr edit staging --title "Promote staging to main"
+      - name: Merge promotion PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh pr merge staging --merge --admin
