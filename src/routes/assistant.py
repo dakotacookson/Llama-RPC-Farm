@@ -3021,7 +3021,11 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "rewrite history, force-push, or commit unless asked. If it is not "
             "a repo, do not run Git. run_terminal is available for real commands. "
             "Plugins are farm-managed: the Tools catalog is the source of "
-            "truth; hook-only plugins have no callable tools.")
+            "truth; hook-only plugins have no callable tools. "
+            "For code work, prefer language-server tools "
+            "(`lsp_symbols`, `lsp_definition`, `lsp_references`, `lsp_hover`, "
+            "`lsp_diagnostics`) when a language server is installed; fall back "
+            "to regex outline/symbol/reference tools when it is not.")
     if ctx.get("vision"):
         parts.append("An image can be attached to a message; inspect it when "
                      "the user asks about it.")
@@ -3933,6 +3937,30 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                  "ignore_case": {"type": "boolean"},
                  "limit": {"type": "integer", "minimum": 1, "maximum": 1000}},
               "required": ["symbol"]}),
+            ("lsp_symbols", "Use the workspace language server to list document symbols.",
+             {"type": "object", "properties": {"path": {"type": "string"}},
+              "required": ["path"]}),
+            ("lsp_workspace_symbols", "Ask the language server for workspace symbols by name.",
+             {"type": "object", "properties": {"query": {"type": "string"}},
+              "required": ["query"]}),
+            ("lsp_definition", "Go to a symbol definition using the language server.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"}, "line": {"type": "integer", "minimum": 1},
+                 "character": {"type": "integer", "minimum": 1}},
+              "required": ["path", "line", "character"]}),
+            ("lsp_references", "Find references using the language server.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"}, "line": {"type": "integer", "minimum": 1},
+                 "character": {"type": "integer", "minimum": 1}},
+              "required": ["path", "line", "character"]}),
+            ("lsp_hover", "Get type/signature/docs for a symbol using the language server.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"}, "line": {"type": "integer", "minimum": 1},
+                 "character": {"type": "integer", "minimum": 1}},
+              "required": ["path", "line", "character"]}),
+            ("lsp_diagnostics", "Get language-server diagnostics for a file.",
+             {"type": "object", "properties": {"path": {"type": "string"}},
+              "required": ["path"]}),
             ("write", "Write a file in the desktop workspace (creates parents).",
              {"type": "object", "properties": {
                  "path": {"type": "string"},
