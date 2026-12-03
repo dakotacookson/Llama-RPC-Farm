@@ -1509,6 +1509,8 @@ class AutomationIn(pydantic.BaseModel):
     workspace: str = ""
     offline_policy: str = "skip"
     timeout: int = 60
+    max_rounds: int = 0
+    max_tokens: int = 0
     enabled: bool = True
 
 
@@ -1581,6 +1583,14 @@ async def toggle_automation(job_id: str, request: Request):
         raise HTTPException(404, "automation not found")
     out = automation.set_enabled(_owner(request), job_id, not bool(job["enabled"]))
     return {"ok": True, "job": _automation_public(out)}
+
+
+@router.get("/api/assistant/automations/{job_id}/runs")
+async def automation_runs(job_id: str, request: Request, limit: int = 50):
+    owner = _owner(request)
+    if not automation.get_job(owner, job_id):
+        raise HTTPException(404, "automation not found")
+    return {"runs": automation.list_runs(owner, job_id, limit)}
 
 
 @router.post("/api/assistant/automations/{job_id}/run")
@@ -2343,6 +2353,7 @@ class ChatIn(pydantic.BaseModel):
     pinned_docs: list[str] = []
     chat_id: str = ""
     agent: str = ""
+    max_rounds: int = 0
 
 
 def _check_model(mid: str) -> None:
@@ -4924,7 +4935,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                       (OLLAMA_CLOUD_BASE if cloud else "")),
             model_id=(provider_model or cloud_model or c.model),
             agent_rules=(profile or {}).get("permissions") or [],
-            max_rounds=int((profile or {}).get("steps") or 0),
+            max_rounds=(int(c.max_rounds) if int(getattr(c, "max_rounds", 0) or 0) > 0
+                        else int((profile or {}).get("steps") or 0)),
             plugin_owner=owner)
 
     base = (provider_base if provider else

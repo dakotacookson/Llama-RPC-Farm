@@ -18955,6 +18955,8 @@ function _asstAutoOpen(job) {
   $("#asst-auto-workspace").value = job?.workspace || "";
   $("#asst-auto-timeout").value = job?.timeout || 60;
   $("#asst-auto-offline").value = job?.offline_policy || "skip";
+  $("#asst-auto-rounds").value = job?.max_rounds || 0;
+  $("#asst-auto-tokens").value = job?.max_tokens || 0;
   $("#asst-auto-enabled").checked = job ? job.enabled !== false : true;
   $("#asst-auto-msg").textContent = "";
   _asstAutoSyncFields();
@@ -18983,6 +18985,7 @@ function _asstRenderAutomations() {
         <span class="hint">${escHtml(j.kind || "task")} · ${j.enabled ? "enabled" : "paused"}</span>
         <span style="flex:1"></span>
         <button class="small" data-auto-run="${escHtml(j.id)}"><i class="fa-solid fa-play"></i> Run</button>
+        <button class="small" data-auto-history="${escHtml(j.id)}"><i class="fa-solid fa-list"></i> History</button>
         <button class="small" data-auto-toggle="${escHtml(j.id)}">${j.enabled ? "Pause" : "Resume"}</button>
         <button class="small" data-auto-edit="${escHtml(j.id)}"><i class="fa-solid fa-pen"></i></button>
         <button class="small danger" data-auto-del="${escHtml(j.id)}"><i class="fa-solid fa-trash"></i></button>
@@ -19002,6 +19005,19 @@ function _asstRenderAutomations() {
   host.querySelectorAll("[data-auto-toggle]").forEach(b => b.onclick = async () => {
     try { await api("POST", "/api/assistant/automations/" + encodeURIComponent(b.dataset.autoToggle) + "/toggle", {}); _asstLoadAutomations(); }
     catch (e) { toast(e.message || e, "bad"); }
+  });
+  host.querySelectorAll("[data-auto-history]").forEach(b => b.onclick = async () => {
+    try {
+      const r = await api("GET", "/api/assistant/automations/" +
+        encodeURIComponent(b.dataset.autoHistory) + "/runs");
+      const rows = r.runs || [];
+      const text = rows.length ? rows.map(x => {
+        const when = new Date((x.started || 0) * 1000).toLocaleString();
+        return `${when} · ${x.status || ""}${x.outcome ? " · " + x.outcome : ""}\n` +
+          `${x.output || x.error || ""}`.slice(0, 4000);
+      }).join("\n\n---\n\n") : "No runs yet.";
+      showAddonsTextModal("Automation history", text);
+    } catch (e) { toast(e.message || e, "bad"); }
   });
   host.querySelectorAll("[data-auto-run]").forEach(b => b.onclick = async () => {
     toast("Running automation…", "info");
@@ -19035,6 +19051,8 @@ async function _asstSaveAutomation() {
     model: $("#asst-auto-model")?.value || "",
     workspace: $("#asst-auto-workspace")?.value || "",
     offline_policy: $("#asst-auto-offline")?.value || "skip",
+    max_rounds: Number($("#asst-auto-rounds")?.value || 0) || 0,
+    max_tokens: Number($("#asst-auto-tokens")?.value || 0) || 0,
     timeout: Number($("#asst-auto-timeout")?.value || 60) || 60,
     enabled: !!$("#asst-auto-enabled")?.checked,
   };
@@ -21196,6 +21214,12 @@ function _asstStartSettingsStream() {
           if (mine || !_asst.loaded) return;
           _asstApplySettings(msg.settings);
           _asst.settingsReady = true;
+          return;
+        }
+        if (msg.type === "notification" && msg.notification) {
+          const n = msg.notification;
+          toast(String(n.summary || n.name || "Automation update"),
+                n.status === "failed" ? "bad" : "ok");
           return;
         }
         if (msg.type === "theme") {

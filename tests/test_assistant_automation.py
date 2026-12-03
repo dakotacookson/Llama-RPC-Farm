@@ -11,3 +11,15 @@ def test_automation_cron_lifecycle(monkeypatch, tmp_path):
     assert a.list_jobs("owner-b") == []
     assert a.delete_job("owner-b", j["id"]) is False
     assert a.delete_job("owner-a", j["id"]) is True
+
+
+def test_heartbeat_result_contract():
+    import assistant_automation as a
+    job = {"kind": "heartbeat"}
+    outcome, state, summary = a._heartbeat_result(
+        job, '{"outcome":"noop","summary":"nothing changed","notify":false,"state":{"n":1}}')
+    assert outcome == "noop" and state == {"n": 1}
+    outcome, _, _ = a._heartbeat_result(job, "no changes today")
+    assert outcome == "noop"
+    outcome, _, _ = a._heartbeat_result(job, "created a report")
+    assert outcome == "acted"
