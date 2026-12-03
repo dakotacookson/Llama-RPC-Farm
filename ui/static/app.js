@@ -21645,7 +21645,6 @@ async function asstSend() {
           const argText = t.rawArgs || (t.args && Object.keys(t.args).length
             ? JSON.stringify(t.args) : "");
           if (argText) {
-            head.appendChild(document.createTextNode(" "));
             const code = document.createElement("code");
             code.textContent = argText;
             head.appendChild(code);
@@ -21693,8 +21692,6 @@ async function asstSend() {
           rec.argSig = nextArg;
           if (!rec.code && nextArg) {
             const code = document.createElement("code");
-            rec.el.querySelector(".asst-tool-head")?.appendChild(
-              document.createTextNode(" "));
             rec.el.querySelector(".asst-tool-head")?.appendChild(code);
             rec.code = code;
           }
