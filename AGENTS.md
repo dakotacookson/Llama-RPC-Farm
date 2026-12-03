@@ -664,8 +664,11 @@ anything that runs shell commands:
 ## 2026-12-03 prompts, access surfaces, LSP, staging
 
 - **Access groups:** `access_groups` in `settings.yaml`; keys carry
-  `groups: [id]`. Group grants are additive/unioned with key grants. Group and
-  key editors share the paginated Basics/Apps/Models/Tools/Memory modal.
+  `groups: [id]`. Group grants are defaults for absent key fields; explicit
+  key fields (including empty lists) win. `New key here` and the key editor's
+  **Apply group defaults** copy a group's grants into the key for editing.
+  Group and key editors share the paginated Basics/Apps/Models/Tools/Memory
+  modal.
   Helpers: `access.access_groups`, `access._merge_group_grants`.
 - **Surface gates:** keys/groups now carry `assistant`, `addons`, and
   `catalogs`. `access.features_for_record` and

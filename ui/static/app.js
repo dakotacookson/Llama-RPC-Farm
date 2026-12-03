@@ -1133,6 +1133,21 @@ function _collectAppGrants() {
   };
 }
 
+function accessApplyGroupDefaults() {
+  const gids = String($("#acc-key-groups")?.value || "").split(/[\s,]+/).filter(Boolean);
+  if (!gids.length) { toast("Enter a group id first", "bad"); return; }
+  const g = (window._accessGroups || {})[gids[0]];
+  if (!g) { toast("Group not loaded; reopen Access and try again", "bad"); return; }
+  const grants = g.grants || {};
+  accessLoadIntoEditor(Object.assign({}, grants, {
+    token_masked: accessEditingMasked,
+    name: $("#acc-vw-name")?.value || "",
+    groups: gids,
+    pools: grants.memory_pools || ["*"],
+  }));
+  toast("group defaults applied — adjust anything before saving", "ok");
+}
+
 function accessLoadIntoEditor(k) {
   const isGroup = !!k.__group;
   accessGroupMode = isGroup;
@@ -1544,8 +1559,15 @@ async function loadAccessGroups() {
       });
       host.querySelectorAll("[data-group-add-key]").forEach(b => {
         b.onclick = () => {
-          accessLoadIntoEditor({groups: [b.dataset.groupAddKey]});
-          _accOpenEditor("New key in " + b.dataset.groupAddKey);
+          const gid = b.dataset.groupAddKey;
+          const g = (window._accessGroups || {})[gid] || {};
+          const grants = g.grants || {};
+          accessLoadIntoEditor(Object.assign({}, grants, {
+            groups: [gid],
+            pools: grants.memory_pools || ["*"],
+            name: "",
+          }));
+          _accOpenEditor("New key in " + gid);
         };
       });
     }
@@ -1563,6 +1585,7 @@ on("#acc-group-new", "click", () => {
   _accOpenEditor("New group");
 });
 
+on("#acc-apply-group-defaults", "click", accessApplyGroupDefaults);
 on("#acc-key-generate", "click", async () => {
   const name = $("#acc-vw-name").value.trim();
   if (accessGroupMode) {

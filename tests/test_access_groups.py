@@ -50,8 +50,8 @@ def test_group_wildcard_and_admin(tmp_path, monkeypatch):
     })
     monkeypatch.setenv("FARM_SETTINGS_FILE", path)
     rec = access.key_record("sk-a")
-    assert rec["models"] == set()
-    assert rec["skills"] is None
+    assert rec["models"] == {"qwen"}
+    assert rec["skills"] == {"one"}
     assert rec["prompts"] is None
     assert rec["memory_all"] is True
     assert rec["admin"] is True

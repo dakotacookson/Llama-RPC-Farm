@@ -220,10 +220,11 @@ headers.
 
 ## Access groups
 
-Groups are reusable, additive grants stored in `access_groups:` in
+Groups are reusable **permission defaults** stored in `access_groups:` in
 `settings.yaml`. A key lists groups with `groups: [family, developers]`.
-Group grants are unioned with the key's own grants; fields not named by any
-group keep the key's direct behavior.
+Group grants fill fields the key has not set; once a key has an explicit value
+(including an empty list), the key wins. The Access editor can copy the first
+listed group's defaults onto a key so they can be edited individually.
 
 Group fields include models, skills, prompts, plugins, MCP servers/tools,
 memory pools, limits, terminal, assistant, addons, and catalogs. The Access tab

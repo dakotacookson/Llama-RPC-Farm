@@ -1490,6 +1490,10 @@ technical | bugs, errors, login problems</textarea></label>
                   <input type="text" id="acc-key-groups" placeholder="family, developers" autocomplete="off">
                 </label>
               </div>
+              <div class="row" style="margin-top:8px;align-items:center;gap:8px;flex-wrap:wrap">
+                <button type="button" class="small" id="acc-apply-group-defaults">Apply group defaults</button>
+                <span class="hint">Copies the first listed group's grants into this key so you can edit them.</span>
+              </div>
               <div class="row hidden acc-key-reveal" id="acc-edit-key-row" style="align-items:center; gap:10px; margin-top:10px">
                 <span class="hint"><i class="fa-solid fa-key"></i> this user's key:</span>
                 <code id="acc-edit-key" style="user-select:all; background:var(--bg-dim,#0002); padding:5px 10px; border-radius:6px; font-size:0.85em"></code>

@@ -224,6 +224,11 @@ def _merge_allow(current, incoming):
 
 
 def _merge_group_grants(ent: dict, groups: dict) -> dict:
+    """Apply group grants as DEFAULTS for absent key fields.
+
+    Once a key has an explicit value (including an empty list), the key wins.
+    This lets the UI copy a group's defaults into a new key and then edit them.
+    """
     gids = ent.get("groups") or []
     if isinstance(gids, str):
         gids = [gids]
@@ -234,94 +239,67 @@ def _merge_group_grants(ent: dict, groups: dict) -> dict:
     out["groups"] = gids
     group_defs = [groups.get(gid) or {} for gid in gids]
 
-    # Models: a group that names models turns the effective grant into the
-    # union of those models (a key with no model list was unrestricted).
-    model_groups = [g.get("models") for g in group_defs if "models" in g]
-    if model_groups:
-        star = any(_as_list(v) is None or "*" in (_as_list(v) or [])
-                   for v in model_groups)
-        if star:
-            out["models"] = []
-        else:
-            cur = _as_list(out.get("models")) or []
-            merged = set(cur)
-            for v in model_groups:
-                merged.update(_as_list(v) or [])
-            out["models"] = sorted(merged)
+    if not out.get("models"):
+        model_groups = [g.get("models") for g in group_defs if "models" in g]
+        if model_groups:
+            star = any(_as_list(v) is None or "*" in (_as_list(v) or [])
+                       for v in model_groups)
+            if star:
+                out["models"] = []
+            else:
+                merged = set()
+                for v in model_groups:
+                    merged.update(_as_list(v) or [])
+                out["models"] = sorted(merged)
 
     for field in ("skills", "plugins", "mcp_servers", "prompts"):
-        field_groups = [g.get(field) for g in group_defs if field in g]
-        if not field_groups:
+        if out.get(field) is not None:
+            continue
+        vals = [g.get(field) for g in group_defs if field in g]
+        if not vals:
             continue
         star = any(_as_list(v) is None or "*" in (_as_list(v) or [])
-                   for v in field_groups)
+                   for v in vals)
         if star:
             out[field] = None
         else:
-            cur = _as_list(out.get(field))
-            merged = set(cur or [])
-            for v in field_groups:
+            merged = set()
+            for v in vals:
                 merged.update(_as_list(v) or [])
             out[field] = sorted(merged)
 
-    mcp_groups = [g.get("mcp_tools") for g in group_defs if "mcp_tools" in g]
-    for inc in mcp_groups:
-        if inc is None or inc == "*":
-            out["mcp_tools"] = None
-            continue
-        if isinstance(inc, list):
-            inc = {"allow": inc, "deny": []}
-        if not isinstance(inc, dict):
-            continue
-        cur = out.get("mcp_tools")
-        if not isinstance(cur, dict):
-            cur = {"allow": _as_list(cur), "deny": []}
-        allow = _merge_allow(cur.get("allow"), inc.get("allow"))
-        deny = sorted(set(cur.get("deny") or []) |
-                      set(_as_list(inc.get("deny")) or []))
-        out["mcp_tools"] = {"allow": allow, "deny": deny}
+    if out.get("mcp_tools") is None:
+        for g in group_defs:
+            if "mcp_tools" not in g:
+                continue
+            inc = g.get("mcp_tools")
+            if inc is None or inc == "*":
+                out["mcp_tools"] = None
+                continue
+            if isinstance(inc, list):
+                inc = {"allow": inc, "deny": []}
+            if isinstance(inc, dict):
+                out["mcp_tools"] = {"allow": _as_list(inc.get("allow")),
+                                    "deny": _as_list(inc.get("deny")) or []}
 
     for g in group_defs:
-        if "mcp_destructive" in g and not bool(g.get("mcp_destructive")):
-            out["mcp_destructive"] = False
-        if "memory_pools" in g:
+        if "mcp_destructive" in g and "mcp_destructive" not in out:
+            out["mcp_destructive"] = bool(g.get("mcp_destructive"))
+        if "memory_pools" in g and not out.get("memory_pools"):
             vals = _as_list(g.get("memory_pools"))
-            if vals is None or "*" in (vals or []):
-                out["memory_pools"] = ["*"]
-            else:
-                cur = _as_list(out.get("memory_pools")) or []
-                out["memory_pools"] = sorted(set(cur) | set(vals))
-        if "assistant" in g:
-            if not bool(g.get("assistant")):
-                out["assistant"] = False
-            elif "assistant" not in out:
-                out["assistant"] = True
-        for field, valid in (("addons", ADDON_IDS), ("catalogs", CATALOG_IDS)):
-            if field in g:
+            out["memory_pools"] = ["*"] if vals is None or "*" in (vals or []) else vals
+        if "admin" in g and "admin" not in out:
+            out["admin"] = bool(g.get("admin"))
+        if "terminal" in g and "terminal" not in out:
+            out["terminal"] = bool(g.get("terminal"))
+        if "assistant" in g and "assistant" not in out:
+            out["assistant"] = bool(g.get("assistant"))
+        for field in ("addons", "catalogs"):
+            if field in g and field not in out:
                 vals = _as_list(g.get(field))
-                if vals is None or "*" in (vals or []):
-                    out[field] = None
-                else:
-                    cur = _as_list(out.get(field))
-                    merged = set(cur or [])
-                    merged.update(v for v in vals if v in valid)
-                    out[field] = sorted(merged)
-        if "admin" in g and bool(g.get("admin")):
-            out["admin"] = True
-        if "terminal" in g and not bool(g.get("terminal")):
-            out["terminal"] = False
-        elif "terminal" in g:
-            out["terminal"] = True
-        if isinstance(g.get("limits"), dict):
-            cur = dict(out.get("limits") or {})
-            for k, v in g["limits"].items():
-                try:
-                    n = int(v)
-                except (TypeError, ValueError):
-                    continue
-                if n > 0:
-                    cur[k] = min(int(cur.get(k) or n), n)
-            out["limits"] = cur
+                out[field] = None if vals is None or "*" in (vals or []) else vals
+        if isinstance(g.get("limits"), dict) and "limits" not in out:
+            out["limits"] = dict(g["limits"])
     return out
 
 def access_keys():
