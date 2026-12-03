@@ -3174,8 +3174,16 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			}
 			var b strings.Builder
 			for _, p := range out.Providers {
-				b.WriteString(fmt.Sprintf("%-18s %s\n  %s\n", fmt.Sprint(p["id"]),
-					fmt.Sprint(p["name"]), fmt.Sprint(p["base_url"])))
+				status := ""
+				if fmt.Sprint(p["id"]) == "ollama" {
+					if m.cfgData.CloudConfigured {
+						status = "  ● connected"
+					} else {
+						status = "  not configured"
+					}
+				}
+				b.WriteString(fmt.Sprintf("%-18s %s%s\n  %s\n", fmt.Sprint(p["id"]),
+					fmt.Sprint(p["name"]), status, fmt.Sprint(p["base_url"])))
 			}
 			b.WriteString("\nUse /provider-setup <id> <api_key>")
 			return noticeMsg{b.String()}
@@ -3186,6 +3194,17 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			return m.noticeCmd("usage: /provider-setup <catalog-id> <api_key>")
 		}
 		id, key := parts[0], strings.TrimSpace(parts[1])
+		if id == "ollama" {
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if err := m.client.Post(ctx, "/api/assistant/cloud/models",
+					map[string]any{"api_key": key}, nil); err != nil {
+					return errMsg{err}
+				}
+				return commandDoneMsg{text: "Ollama Cloud connected", reload: true}
+			}
+		}
 		return func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()

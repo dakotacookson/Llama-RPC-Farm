@@ -832,6 +832,10 @@ def _openai_models_urls(base: str) -> list[str]:
 
 
 _PROVIDER_CATALOG = [
+    {"id": "ollama", "name": "Ollama Cloud",
+     "base_url": "https://ollama.com", "auth": "admin", "models": [],
+     "docs": "https://ollama.com/settings/keys",
+     "note": "Farm-managed cloud. Configure the key below as an admin."},
     {"id": "openrouter", "name": "OpenRouter",
      "base_url": "https://openrouter.ai/api/v1", "auth": "bearer",
      "models": ["anthropic/claude-sonnet-4", "openai/gpt-4o", "google/gemini-2.5-pro"],

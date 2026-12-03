@@ -18438,7 +18438,7 @@ function _asstRenderConfig() {
   if (conc && c.cloud_concurrency) conc.value = c.cloud_concurrency;
   if (admin) _asstRenderCloudAdmin(!!c.cloud_configured);
   _asstLoadProviders();
-  if (!_asst.providerCatalog) _asstLoadProviderCatalog().catch(() => {});
+  _asstLoadProviderCatalog().catch(() => {});
 }
 
 async function _asstLoadPluginCatalog() {
@@ -18841,12 +18841,21 @@ async function _asstLoadProviderCatalog() {
   } catch (_) {
     _asst.providerCatalog = [];
   }
-  const presets = (_asst.providerCatalog || []).map(p => `
-    <button type="button" class="server-chip asst-provider-card" data-provider-preset="${escHtml(p.id)}">
+  const ollamaOn = !!(_asst.cfg && _asst.cfg.cloud_configured);
+  const presets = (_asst.providerCatalog || []).map(p => {
+    const isOllama = p.id === "ollama";
+    const connected = isOllama && ollamaOn;
+    const status = isOllama
+      ? (connected ? '<span class="asst-provider-status on"><span class="pulse"></span> connected</span>'
+                   : '<span class="asst-provider-status">not configured</span>')
+      : "";
+    return `<button type="button" class="server-chip asst-provider-card${connected ? " connected" : ""}" data-provider-preset="${escHtml(p.id)}">
       <b>${escHtml(p.name)}</b>
       <span class="chip-sub">${escHtml(p.base_url)}</span>
+      ${status}
       <span class="hint" style="font-size:11px">${escHtml(p.note || (p.models || []).slice(0, 2).join(", "))}</span>
-    </button>`).join("");
+    </button>`;
+  }).join("");
   host.innerHTML = presets;
   host.querySelectorAll("[data-provider-preset]").forEach(b => {
     b.onclick = () => _asstConfigureProvider(b.dataset.providerPreset);
@@ -18855,6 +18864,20 @@ async function _asstLoadProviderCatalog() {
 
 function _asstConfigureProvider(id) {
   const hint = $("#asst-provider-hint");
+  if (id === "ollama") {
+    const admin = !!(_asst.cfg && _asst.cfg.cloud_admin);
+    const box = $("#asst-ollama-admin");
+    if (admin && box) {
+      box.hidden = false;
+      box.scrollIntoView({ behavior: "smooth", block: "nearest" });
+      if (hint) hint.textContent = "Configure Ollama Cloud below.";
+    } else if (hint) {
+      hint.textContent = (_asst.cfg && _asst.cfg.cloud_configured)
+        ? "Ollama Cloud is connected and managed by the farm admin."
+        : "Ollama Cloud has not been configured by the farm admin.";
+    }
+    return;
+  }
   const p = (_asst.providerCatalog || []).find(x => x.id === id);
   if (!p) return;
   $("#asst-provider-id").value = p.id || "";
