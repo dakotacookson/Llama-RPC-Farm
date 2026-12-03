@@ -18848,12 +18848,7 @@ async function _asstLoadProviderCatalog() {
       <span class="chip-sub">${escHtml(p.base_url)}</span>
       <span class="hint" style="font-size:11px">${escHtml(p.note || (p.models || []).slice(0, 2).join(", "))}</span>
     </button>`).join("");
-  host.innerHTML = presets + `
-    <button type="button" class="server-chip" data-provider-preset="__custom"
-      style="text-align:left;align-items:flex-start;flex-direction:column;gap:3px;min-height:74px">
-      <b>Custom provider</b>
-      <span class="chip-sub">any OpenAI-compatible base URL</span>
-    </button>`;
+  host.innerHTML = presets;
   host.querySelectorAll("[data-provider-preset]").forEach(b => {
     b.onclick = () => _asstConfigureProvider(b.dataset.providerPreset);
   });
@@ -18861,11 +18856,6 @@ async function _asstLoadProviderCatalog() {
 
 function _asstConfigureProvider(id) {
   const hint = $("#asst-provider-hint");
-  if (id === "__custom") {
-    _asstProviderReset();
-    if (hint) hint.textContent = "Enter any OpenAI-compatible base URL.";
-    return;
-  }
   const p = (_asst.providerCatalog || []).find(x => x.id === id);
   if (!p) return;
   $("#asst-provider-id").value = p.id || "";

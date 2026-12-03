@@ -859,10 +859,6 @@ _PROVIDER_CATALOG = [
      "models": ["anthropic/claude-sonnet-4-5", "anthropic/claude-haiku-4-5"],
      "docs": "https://docs.litellm.ai/docs/providers/anthropic",
      "note": "Claude native uses a different API shape, so route it through the local LiteLLM proxy."},
-    {"id": "litellm", "name": "LiteLLM Proxy",
-     "base_url": "http://127.0.0.1:4000", "auth": "bearer",
-     "models": [], "docs": "https://docs.litellm.ai/docs/proxy/quick_start",
-     "note": "Use one local proxy for any mix of cloud providers."},
 ]
 
 def _merge_provider_models(ctx: dict, providers) -> None:
