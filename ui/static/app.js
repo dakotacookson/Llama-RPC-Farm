@@ -20873,7 +20873,7 @@ async function _asstSelectChat(id) {
     _asstRenderAttachments();
     _asstRenderChatList();
     _asstRestoreChatDesktop(c);
-    await _asstEnsureDocContext();
+    _asstEnsureDocContext().catch(() => {});
     _asstLoadTodos();
     _asstAgentClose();
     _asstAgentRows = [];
@@ -21058,6 +21058,7 @@ function _asstSetLoading(show, title, detail, retry = false) {
   const el = $("#asst-loading");
   if (!el) return;
   el.classList.toggle("hidden", !show);
+  document.body.classList.toggle("asst-loading-active", !!show);
   const t = $("#asst-loading-title");
   const d = $("#asst-loading-detail");
   const r = $("#asst-loading-retry");
@@ -21085,9 +21086,9 @@ async function loadAssistant() {
     if (!_asst.harnessTimer) {
       _asst.harnessTimer = setInterval(_asstRefreshHarnessState, 3000);
     }
-    await _asstEnsureDocContext();
     _asstSetStatus("ready", "status-ok");
     _asstSetLoading(false);
+    _asstEnsureDocContext().catch(() => {});
     _asstEnsureCollection();
   } catch (e) {
     _asst.loaded = false;
@@ -21316,7 +21317,7 @@ try {
 } catch (_) { _asst.outbox = []; }
 
 async function asstSend() {
-  if (_asst.busy) return;
+  if (_asst.busy || _asst.requestActive || _asst.streaming) return;
   const input = $("#asst-input");
   let text = (input?.value || "").trim();
   if (!navigator.onLine) {
@@ -21327,7 +21328,9 @@ async function asstSend() {
     }
     return;
   }
-  await _asstFlushSettings();
+  // Saving settings should never delay the visible send/thinking state; the
+  // chat payload carries the current selections explicitly.
+  _asstFlushSettings().catch(() => {});
   const chatModel = $("#asst-chat")?.value || "";
   const visionModel = $("#asst-vision")?.value || "";
   const audioModel = $("#asst-audio")?.value || "";
@@ -21366,21 +21369,12 @@ async function asstSend() {
     ...(((_asst.docs || []).length) ? [memEmbed] : []),
   ])].filter(Boolean);
   if (warmModels.length) {
-    _asstSetStatus("warming " + warmModels.join(", ") + "…", "status-warn");
-    try {
-      await api("POST", "/api/assistant/warm", { models: warmModels },
-                _asst.abort.signal);
-    } catch (e) {
-      if (e?.name === "AbortError" || _asst.stopRequested) {
-        _asstSetStatus("stopped", "status-warn");
-        resetSend();
-        return;
-      }
-      toast("model warm failed: " + ((e && e.message) || e), "bad");
-      _asstSetStatus("error", "status-bad");
-      resetSend();
-      return;
-    }
+    // Kick off the cold load in the background. The chat request itself waits
+    // on llama-swap, so the user sees the message + thinking state immediately
+    // instead of staring at an unchanged composer during model warmup.
+    _asstSetStatus("starting " + warmModels.join(", ") + "…", "status-warn");
+    api("POST", "/api/assistant/warm", { models: warmModels },
+        _asst.abort.signal).catch(() => {});
   }
 
   if (_asst.audio) {
@@ -21893,7 +21887,10 @@ async function _asstIngestDocs(quiet = false) {
 on("#asst-loading-retry", "click", () => { _asst.loaded = false; loadAssistant(); });
 on("#asst-send", "click", asstSend);
 on("#asst-input", "keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); asstSend(); }
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    if (!_asst.busy && !_asst.requestActive && !_asst.streaming) asstSend();
+  }
 });
 on("#asst-stop-btn", "click", () => {
   if (!_asst.busy || !_asst.requestActive) return;
