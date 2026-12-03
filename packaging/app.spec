@@ -40,6 +40,8 @@ try:
 except Exception:
     hiddenimports.append("hf_xet")
 
+_icon = os.path.join(ROOT, "packaging", "icon.ico") if os.name == "nt" else None
+
 a = Analysis(
     [os.path.join(ROOT, "packaging", "app_entry.py")],
     pathex=[os.path.join(ROOT, "src")],
@@ -56,6 +58,7 @@ pyz = PYZ(a.pure)
 exe = EXE(
     pyz, a.scripts, a.binaries, a.datas, [],
     name="llama-rpc-farm",
+    icon=_icon,
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
