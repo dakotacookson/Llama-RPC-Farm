@@ -52,6 +52,7 @@ type Options struct {
 	ThemeMode   string
 	SaveSession func([]api.SavedCookie)
 	SaveTheme   func(string, string)
+	SaveURL     func(string)
 }
 
 type Model struct {
@@ -102,7 +103,7 @@ type Model struct {
 	cmdOpen           bool
 	toolDetails       bool
 	thinkingOpen      map[int]bool
-	toolOpen          map[int]bool
+	toolOpen          map[string]bool
 	clickRegions      []clickRegion
 	agentModalID      string
 	agentData         map[string]any
@@ -115,6 +116,10 @@ type Model struct {
 	sideAgentHits     []agentHit
 	spinner           int
 	spinning          bool
+	anim              int
+	animOn            bool
+	started           bool
+	exitHint          bool
 	queue             []string
 	listPicker        *listPicker
 	artifactSources   map[string]string
@@ -122,6 +127,7 @@ type Model struct {
 	automationForm    *automationForm
 
 	loginNeeded bool
+	loginURL    textinput.Model
 	loginUser   textinput.Model
 	loginPass   textinput.Model
 	loginFocus  int
@@ -287,6 +293,7 @@ type streamStartedMsg struct{ ch chan tea.Msg }
 type streamEventMsg struct{ ev map[string]any }
 type streamDoneMsg struct{ err error }
 type thinkTickMsg struct{}
+type animTickMsg struct{}
 type agentDetailMsg struct {
 	id   string
 	data map[string]any
@@ -322,7 +329,7 @@ type agentsClosedMsg struct{}
 
 func New(opts Options) *Model {
 	ta := textarea.New()
-	ta.Placeholder = "Message Harness…  /help for commands"
+	ta.Placeholder = "Message LRF Harness…  /help for commands"
 	ta.ShowLineNumbers = false
 	ta.CharLimit = 0
 	ta.SetHeight(2)
@@ -333,6 +340,10 @@ func New(opts Options) *Model {
 	ta.Cursor.SetMode(cursor.CursorStatic)
 	ta.Cursor.Blink = false
 	ta.Focus()
+	lurl := textinput.New()
+	lurl.Placeholder = "http://127.0.0.1:8199"
+	lurl.SetValue(opts.URL)
+	lurl.CharLimit = 300
 	lu := textinput.New()
 	lu.Placeholder = "username"
 	lu.Focus()
@@ -375,10 +386,11 @@ func New(opts Options) *Model {
 		themeFG:        "#e6ecf7",
 		surfaceHex:     "#24262b",
 		surfaceUserHex: "#2b2f3a",
+		loginURL:       lurl,
 		loginUser:      lu,
 		loginPass:      lp,
 		thinkingOpen:   map[int]bool{},
-		toolOpen:       map[int]bool{},
+		toolOpen:       map[string]bool{},
 		themes:         themes,
 		themeFamily:    family,
 		themeMode:      mode,
@@ -399,7 +411,7 @@ func (m *Model) Init() tea.Cmd {
 			return loginMsg{}
 		}
 	}
-	return tea.Batch(m.loadChats(), m.loadConfig(), m.loadSettings())
+	return tea.Batch(m.loadChats(), m.loadConfig(), m.loadSettings(), m.animCmd())
 }
 
 func (m *Model) loadChats() tea.Cmd {
@@ -579,7 +591,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loginBusy = false
 		m.loginErr = ""
 		m.status = "signed in"
-		cmds = append(cmds, m.loadChats(), m.loadConfig(), m.loadSettings())
+		cmds = append(cmds, m.loadChats(), m.loadConfig(), m.loadSettings(), m.animCmd())
 
 	case layoutMsg:
 		m.layout()
@@ -587,20 +599,31 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case chatsMsg:
 		m.chats = msg.chats
-		if m.chat.ID == "" && len(m.chats) > 0 {
-			pick := m.chats[0]
+		cmds = append(cmds, m.animCmd())
+		wasStarted := m.started
+		if !m.started {
+			m.started = true
+			found := false
 			if m.opts.Chat != "" {
 				for _, c := range m.chats {
 					if c.ID == m.opts.Chat {
-						pick = c
+						m.chat = c
+						found = true
 						break
 					}
 				}
+				if found {
+					cmds = append(cmds, m.loadChat(m.chat.ID))
+				}
 			}
-			m.chat = pick
+			if !found {
+				cmds = append(cmds, m.newChatCmd(""))
+			}
+		} else if m.chat.ID == "" && len(m.chats) > 0 {
+			m.chat = m.chats[0]
 			cmds = append(cmds, m.loadChat(m.chat.ID))
 		}
-		if len(m.chats) == 0 {
+		if len(m.chats) == 0 && wasStarted {
 			cmds = append(cmds, m.newChatCmd(""))
 		}
 		m.status = "ready"
@@ -770,7 +793,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.curIndex = -1
 		m.agents = nil
 		m.refresh()
-		cmds = append(cmds, m.loadAgents())
+		cmds = append(cmds, m.animCmd(), m.loadAgents())
 		if m.showAgents {
 			cmds = append(cmds, m.listenAgents())
 		}
@@ -804,6 +827,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.queue = m.queue[1:]
 			cmds = append(cmds, m.sendChat(text))
 		}
+
+	case animTickMsg:
+		m.anim++
+		if m.needsAnim() {
+			m.refresh()
+			return m, tea.Tick(110*time.Millisecond,
+				func(time.Time) tea.Msg { return animTickMsg{} })
+		}
+		m.animOn = false
+		m.refresh()
+		return m, nil
 
 	case thinkTickMsg:
 		if !m.busy {
@@ -861,7 +895,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.loginNeeded = true
 			m.loginErr = he.Msg
 			m.status = "login required"
-			m.loginUser.Focus()
+			m.loginFocus = 1
+			m.loginFocusInputs()
+			return m, textinput.Blink
+		}
+		if m.chat.ID == "" && len(m.chats) == 0 {
+			m.loginNeeded = true
+			m.loginErr = msg.err.Error()
+			m.status = "connect to farm"
+			m.loginFocus = 0
+			m.loginFocusInputs()
 			return m, textinput.Blink
 		}
 		m.err = msg.err.Error()
@@ -885,8 +928,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				if r.Kind == "thinking" {
 					m.thinkingOpen[r.Index] = !m.thinkingOpen[r.Index]
 				}
-				if r.Kind == "tools" {
-					m.toolOpen[r.Index] = !m.toolOpen[r.Index]
+				if r.Kind == "tool" {
+					m.toolOpen[r.ID] = !m.toolOpen[r.ID]
 				}
 				if r.Kind == "agent" {
 					return m, m.openAgentCmd(r.ID)
@@ -936,7 +979,11 @@ func (m *Model) layout() {
 	}
 	m.viewport.Width = w
 	m.viewport.Height = h
-	m.input.SetWidth(w - 2)
+	iw := w - 2
+	if m.welcomeMode() {
+		iw = min(78, max(48, m.width-12)) - 4
+	}
+	m.input.SetWidth(iw)
 	m.input.SetHeight(2)
 	m.refresh()
 }
@@ -944,6 +991,7 @@ func (m *Model) layout() {
 func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
 	if k == "ctrl+c" {
+		m.exitHint = true
 		if m.streamCancel != nil {
 			m.streamCancel()
 		}
@@ -1000,7 +1048,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if m.agentPanel {
 		switch k {
-		case "esc":
+		case "esc", "ctrl+a":
 			m.agentPanel = false
 			m.refresh()
 			return m, nil
@@ -1051,15 +1099,14 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if k == "ctrl+c" {
 			return m, tea.Quit
 		}
-		if k == "tab" || k == "shift+tab" {
-			m.loginFocus = 1 - m.loginFocus
-			if m.loginFocus == 0 {
-				m.loginUser.Focus()
-				m.loginPass.Blur()
-			} else {
-				m.loginPass.Focus()
-				m.loginUser.Blur()
-			}
+		if k == "tab" {
+			m.loginFocus = (m.loginFocus + 1) % 3
+			m.loginFocusInputs()
+			return m, nil
+		}
+		if k == "shift+tab" {
+			m.loginFocus = (m.loginFocus + 2) % 3
+			m.loginFocusInputs()
 			return m, nil
 		}
 		if k == "enter" {
@@ -1074,9 +1121,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		var cmd tea.Cmd
-		if m.loginFocus == 0 {
+		switch m.loginFocus {
+		case 0:
+			m.loginURL, cmd = m.loginURL.Update(msg)
+		case 1:
 			m.loginUser, cmd = m.loginUser.Update(msg)
-		} else {
+		default:
 			m.loginPass, cmd = m.loginPass.Update(msg)
 		}
 		return m, cmd
@@ -1355,6 +1405,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if k == "ctrl+a" {
+		if m.welcomeMode() || m.width < 110 {
+			m.agentPanel = !m.agentPanel
+			m.agentPanelCursor = 0
+			m.refresh()
+			return m, m.loadAgents()
+		}
 		m.showAgents = !m.showAgents
 		if m.showAgents {
 			m.layout()
@@ -1504,18 +1560,53 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 }
 
 func (m *Model) loginCmd() tea.Cmd {
+	base := normalizeFarmURL(m.loginURL.Value())
 	user, pass := m.loginUser.Value(), m.loginPass.Value()
 	return func() tea.Msg {
+		if base == "" {
+			return errMsg{errors.New("farm URL is required")}
+		}
+		m.client.Base = base
+		m.opts.URL = base
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := m.client.Login(ctx, user, pass); err != nil {
 			return errMsg{err}
+		}
+		m.loginURL.SetValue(base)
+		if m.opts.SaveURL != nil {
+			m.opts.SaveURL(base)
 		}
 		if m.opts.SaveSession != nil {
 			m.opts.SaveSession(m.client.SaveCookies())
 		}
 		return loginMsg{}
 	}
+}
+
+func (m *Model) loginFocusInputs() {
+	m.loginURL.Blur()
+	m.loginUser.Blur()
+	m.loginPass.Blur()
+	switch m.loginFocus {
+	case 0:
+		m.loginURL.Focus()
+	case 1:
+		m.loginUser.Focus()
+	default:
+		m.loginPass.Focus()
+	}
+}
+
+func normalizeFarmURL(raw string) string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return ""
+	}
+	if !strings.Contains(raw, "://") {
+		raw = "http://" + raw
+	}
+	return strings.TrimRight(raw, "/")
 }
 
 func (m *Model) sendChat(text string) tea.Cmd {
@@ -1539,7 +1630,7 @@ func (m *Model) beginSend(text string) tea.Cmd {
 	m.err = ""
 	m.notice = ""
 	m.toolTrace = nil
-	images := append([]string(nil), m.pendingImages...)
+	images := append([]string{}, m.pendingImages...)
 	if text == "" && (len(images) > 0 || len(m.pendingDocs) > 0) {
 		text = "[attachment]"
 	}
@@ -1585,8 +1676,9 @@ func (m *Model) beginSend(text string) tea.Cmd {
 		ch <- streamDoneMsg{err}
 	}()
 	m.layout()
-	return tea.Batch(waitForStream(ch), tea.Tick(2400*time.Millisecond,
-		func(time.Time) tea.Msg { return thinkTickMsg{} }))
+	return tea.Batch(waitForStream(ch), m.animCmd(),
+		tea.Tick(2400*time.Millisecond,
+			func(time.Time) tea.Msg { return thinkTickMsg{} }))
 }
 
 func (m *Model) handleStreamEvent(ev map[string]any) {
@@ -1769,17 +1861,59 @@ func (m *Model) renderThinkingBlock(idx int, msg api.Message, width int) string 
 		label += " · streaming…"
 	}
 	var b strings.Builder
-	b.WriteString(lipgloss.NewStyle().Foreground(muted).Italic(true).Render(label) + "\n")
+	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(label) + "\n")
 	if msg.Reasoning != "" && open {
-		b.WriteString(lipgloss.NewStyle().Foreground(muted).Render(msg.Reasoning) + "\n")
+		b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color(m.themeFG)).Render(msg.Reasoning) + "\n")
 	}
 	if msg.Reasoning == "" {
 		phrase := thinkPhrases[m.thinkPhrase%len(thinkPhrases)]
-		b.WriteString(lipgloss.NewStyle().Foreground(muted).Italic(true).Render(phrase+"…") + "\n")
+		b.WriteString(lipgloss.NewStyle().Foreground(accent).Italic(true).Render(phrase+"…") + "\n")
 	}
 	bg := mixHex(m.surfaceHex, m.themeBG, 0.55)
 	box := lipgloss.NewStyle().Padding(0, 1).Width(max(30, width)).Render(strings.TrimRight(b.String(), "\n"))
 	return paintBlock(box, bg, max(30, width))
+}
+
+func (m *Model) renderToolCard(key string, t api.Tool, width int) string {
+	open := m.toolDetails || m.toolOpen[key]
+	arrow := "▸"
+	if open {
+		arrow = "▾"
+	}
+	raw := strings.TrimSpace(t.Output)
+	running := raw == ""
+	failed := strings.HasPrefix(raw, "[error]") || (strings.HasPrefix(raw, "[exit ") && !strings.HasPrefix(raw, "[exit 0]"))
+	dot := lipgloss.NewStyle().Foreground(good).Render("✓")
+	state := lipgloss.NewStyle().Foreground(good).Render("done")
+	stateCol := good
+	if running {
+		dot = lipgloss.NewStyle().Foreground(accent).Render(agentSpinnerFrames[m.anim%len(agentSpinnerFrames)])
+		state = lipgloss.NewStyle().Foreground(accent).Render("running")
+		stateCol = accent
+	} else if failed {
+		dot = lipgloss.NewStyle().Foreground(bad).Render("✕")
+		state = lipgloss.NewStyle().Foreground(bad).Render("error")
+		stateCol = bad
+	}
+	header := arrow + " " + dot + " " + lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Bold(true).Render(t.Name) + "  " + state
+	var body strings.Builder
+	if open {
+		args := summarizeToolArgs(t, max(20, width-12))
+		if args != "" {
+			body.WriteString("\n" + lipgloss.NewStyle().Foreground(muted).Render(truncate(args, max(20, width-8))))
+		}
+		out := summarizeToolOutput(t, max(20, width-12))
+		if out != "" {
+			body.WriteString("\n" + lipgloss.NewStyle().Foreground(muted).Render("→ "+truncate(out, max(20, width-10))))
+		}
+	}
+	box := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(stateCol).
+		Padding(0, 1).
+		Width(max(24, width-2)).
+		Render(header + body.String())
+	return paintBlock(box, mixHex(m.surfaceHex, m.themeBG, 0.30), lipgloss.Width(box))
 }
 
 func (m *Model) renderToolBlock(idx int, tools []api.Tool, width int) string {
@@ -1805,8 +1939,11 @@ func (m *Model) renderToolBlock(idx int, tools []api.Tool, width int) string {
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Foreground(muted).Bold(true).Render(label) + "\n")
 	if m.toolDetails {
-		for _, t := range tools {
-			b.WriteString(renderToolCompact(t, width-2))
+		for i, t := range tools {
+			if i > 0 {
+				b.WriteString("\n")
+			}
+			b.WriteString(renderToolCompact(t, width-2, m.anim))
 		}
 	}
 	bg := mixHex(m.surfaceHex, m.themeBG, 0.35)
@@ -1822,23 +1959,30 @@ func plural(n int) string {
 	return "s"
 }
 
-func renderToolCompact(t api.Tool, width int) string {
+func renderToolCompact(t api.Tool, width, frame int) string {
 	raw := strings.TrimSpace(t.Output)
+	running := raw == ""
 	failed := strings.HasPrefix(raw, "[error]") || (strings.HasPrefix(raw, "[exit ") && !strings.HasPrefix(raw, "[exit 0]"))
-	dot := lipgloss.NewStyle().Foreground(good).Render("·")
-	if failed {
-		dot = lipgloss.NewStyle().Foreground(bad).Render("·")
+	dot := lipgloss.NewStyle().Foreground(good).Render("✓")
+	state := lipgloss.NewStyle().Foreground(good).Render("done")
+	if running {
+		dot = lipgloss.NewStyle().Foreground(accent).Render(agentSpinnerFrames[frame%len(agentSpinnerFrames)])
+		state = lipgloss.NewStyle().Foreground(accent).Render("running")
+	} else if failed {
+		dot = lipgloss.NewStyle().Foreground(bad).Render("✕")
+		state = lipgloss.NewStyle().Foreground(bad).Render("error")
 	}
-	line := "  " + dot + " " + lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(t.Name)
-	args := summarizeToolArgs(t, max(20, width-20))
+	line := "  " + dot + " " + lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Bold(true).Render(t.Name) +
+		"  " + state
+	args := summarizeToolArgs(t, max(20, width-24))
 	if args != "" {
-		line += "  " + lipgloss.NewStyle().Foreground(muted).Render(args)
+		line += "\n      " + lipgloss.NewStyle().Foreground(muted).Render(truncate(args, max(20, width-6)))
 	}
 	out := summarizeToolOutput(t, max(20, width-10))
 	if out != "" {
-		line += "  " + lipgloss.NewStyle().Foreground(muted).Render("→ "+out)
+		line += "\n      " + lipgloss.NewStyle().Foreground(muted).Render("→ "+truncate(out, max(20, width-10)))
 	}
-	return truncate(line, width) + "\n"
+	return line + "\n"
 }
 
 func (m *Model) syncToolTrace() {
@@ -1889,32 +2033,32 @@ func (m *Model) renderLog() string {
 				lines := strings.Count(tb, "\n") + 1
 				m.clickRegions = append(m.clickRegions, clickRegion{Start: lineNo, End: lineNo + lines - 1, Kind: "thinking", Index: idx})
 			}
-			b.WriteString(tb + "\n")
+			b.WriteString(tb + "\n\n")
 		}
-		baseLine := strings.Count(b.String(), "\n")
-		var ab strings.Builder
-		ab.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ Harness") + "\n")
-		if len(msg.Tools) > 0 {
-			lineIn := strings.Count(ab.String(), "\n")
-			tb := m.renderToolBlock(idx, msg.Tools, m.viewport.Width-4)
+		for ti, tool := range msg.Tools {
+			lineNo := strings.Count(b.String(), "\n")
+			key := fmt.Sprintf("%d:%d", idx, ti)
+			tb := m.renderToolCard(key, tool, m.viewport.Width-4)
 			lines := strings.Count(tb, "\n") + 1
-			m.clickRegions = append(m.clickRegions, clickRegion{Start: baseLine + lineIn, End: baseLine + lineIn + lines - 1, Kind: "tools", Index: idx})
-			ab.WriteString(tb + "\n")
+			m.clickRegions = append(m.clickRegions, clickRegion{Start: lineNo, End: lineNo + lines - 1, Kind: "tool", Index: idx, ID: key})
+			b.WriteString(tb + "\n\n")
 		}
 		if msg.Content != "" {
+			var ab strings.Builder
+			ab.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ Harness") + "\n")
 			r := newMarkdownRenderer(max(20, m.viewport.Width-8))
 			if out, err := r.Render(msg.Content); err == nil {
 				ab.WriteString(strings.TrimRight(out, "\n"))
 			} else {
 				ab.WriteString(msg.Content)
 			}
+			boxW := max(30, m.viewport.Width-4)
+			box := lipgloss.NewStyle().
+				Padding(0, 1).
+				Width(boxW).
+				Render(strings.TrimRight(ab.String(), "\n"))
+			b.WriteString(paintBlock(box, m.surfaceHex, boxW) + "\n\n")
 		}
-		boxW := max(30, m.viewport.Width-4)
-		box := lipgloss.NewStyle().
-			Padding(0, 1).
-			Width(boxW).
-			Render(strings.TrimRight(ab.String(), "\n"))
-		b.WriteString(paintBlock(box, m.surfaceHex, boxW) + "\n\n")
 	}
 	if len(m.agents) > 0 {
 		b.WriteString("\n" + lipgloss.NewStyle().Foreground(muted).Bold(true).Render("Sub-agents") + "\n")
@@ -4101,16 +4245,17 @@ func (m *Model) applyThemeCmd(t api.Theme) tea.Cmd {
 }
 
 func (m *Model) loginView() string {
-	title := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Harness") + "  " +
+	title := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("LRF Harness") + "  " +
 		lipgloss.NewStyle().Foreground(muted).Render(m.client.Base)
 	errLine := ""
 	if m.loginErr != "" {
 		errLine = "\n" + lipgloss.NewStyle().Foreground(bad).Render(m.loginErr) + "\n"
 	}
-	body := "\nSign in to the farm\n\n" +
+	body := "\nConnect to the farm\n\n" +
+		"Farm URL\n" + m.loginURL.View() + "\n\n" +
 		"Username\n" + m.loginUser.View() + "\n\n" +
 		"Password\n" + m.loginPass.View() + "\n" + errLine + "\n" +
-		lipgloss.NewStyle().Foreground(muted).Render("tab switch · enter sign in · esc quit")
+		lipgloss.NewStyle().Foreground(muted).Render("tab switch · enter connect · esc quit")
 	if m.loginBusy {
 		body += "\n\n" + lipgloss.NewStyle().Foreground(warn).Render("signing in…")
 	}
@@ -4176,6 +4321,10 @@ func modalBox(content string, width int, hex string) string {
 }
 
 func overlayCentered(base, modal string, width, height int) string {
+	return overlayCenteredArea(base, modal, width, height, 0, width)
+}
+
+func overlayCenteredArea(base, modal string, width, height, centerX, centerW int) string {
 	baseLines := strings.Split(base, "\n")
 	modalLines := strings.Split(modal, "\n")
 	mw := 0
@@ -4185,7 +4334,10 @@ func overlayCentered(base, modal string, width, height int) string {
 		}
 	}
 	mh := len(modalLines)
-	x := (width - mw) / 2
+	x := centerX + (centerW-mw)/2
+	if x < centerX {
+		x = centerX
+	}
 	y := (height - mh) / 2
 	if x < 0 {
 		x = 0
@@ -4527,6 +4679,92 @@ func fmtTokens(n int) string {
 	return strconv.Itoa(n)
 }
 
+func (m *Model) needsAnim() bool {
+	return m.welcomeMode() || m.busy
+}
+
+func (m *Model) animCmd() tea.Cmd {
+	if m.animOn {
+		return nil
+	}
+	m.animOn = true
+	return tea.Tick(110*time.Millisecond, func(time.Time) tea.Msg { return animTickMsg{} })
+}
+
+func (m *Model) pulseColor() lipgloss.Color {
+	if m.animOn && m.anim/6%2 == 0 {
+		return accent
+	}
+	return borderCol
+}
+
+func shimmerLine(width, frame int) string {
+	if width < 8 {
+		return ""
+	}
+	pos := frame % width
+	var b strings.Builder
+	for i := 0; i < width; i++ {
+		col := muted
+		if i >= pos-5 && i <= pos+5 {
+			col = accent
+		}
+		b.WriteString(lipgloss.NewStyle().Foreground(col).Render("─"))
+	}
+	return b.String()
+}
+
+func (m *Model) welcomeMode() bool {
+	return len(m.chat.Messages) == 0 && !m.busy && m.pendingQ == nil
+}
+
+func (m *Model) welcomeView() string {
+	model := m.settings.ChatModel
+	if model == "" && len(m.cfgData.Chat) > 0 {
+		model = m.cfgData.Chat[0]
+	}
+	width := min(78, max(48, m.width-12))
+	status := lipgloss.NewStyle().Foreground(muted).Render("Build · " + truncate(model, 40) + " · " + m.themeFamily)
+	box := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(m.pulseColor()).
+		Padding(1, 2).
+		Width(width).
+		Render(m.input.View() + "\n" + status)
+	box = paintBorderFG(box, borderCol)
+	box = paintBlock(box, m.surfaceHex, lipgloss.Width(box))
+	hints := lipgloss.NewStyle().Foreground(muted).Render("enter send · / commands · ctrl+a agents · ctrl+b sessions")
+	tip := lipgloss.NewStyle().Foreground(warn).Render("• ") +
+		lipgloss.NewStyle().Foreground(muted).Render("Tip: type /help for commands, or /image and /attach to add files")
+	notice := ""
+	if m.err != "" {
+		notice = "\n\n" + lipgloss.NewStyle().Foreground(bad).MaxWidth(width+8).Render(m.err)
+	} else if m.notice != "" {
+		notice = "\n\n" + lipgloss.NewStyle().Foreground(muted).MaxWidth(width+8).Render(m.notice)
+	}
+	title := lipgloss.NewStyle().Foreground(m.pulseColor()).Bold(true).Render("◆  LRF Harness")
+	subtitle := lipgloss.NewStyle().Foreground(muted).Render("terminal interface")
+	body := title + "\n" + subtitle + "\n" + shimmerLine(min(46, width), m.anim) + "\n\n" + box + "\n" + hints + "\n\n" + tip + notice
+	main := lipgloss.NewStyle().Width(m.width).Height(max(8, m.height-2)).
+		Align(lipgloss.Center, lipgloss.Center).Render(body)
+	left := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ LRF") +
+		lipgloss.NewStyle().Foreground(muted).Render("  Harness · connected · "+m.client.Base)
+	right := lipgloss.NewStyle().Foreground(muted).Render("terminal · " + m.themeFamily)
+	gap := m.width - 4 - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 1 {
+		gap = 1
+	}
+	footer := left + strings.Repeat(" ", gap) + right
+	return main + "\n" + footer
+}
+
+func (m *Model) ExitResumeCommand() string {
+	if !m.exitHint || m.chat.ID == "" {
+		return ""
+	}
+	return "lrf --chat " + m.chat.ID
+}
+
 func (m *Model) View() string {
 	if m.width == 0 {
 		return "loading…"
@@ -4534,13 +4772,20 @@ func (m *Model) View() string {
 	if m.loginNeeded {
 		return paintCanvas(m.loginView(), m.themeBG, m.width, m.height)
 	}
+	if m.welcomeMode() {
+		base := m.welcomeView()
+		if modal, ok := m.modal(); ok {
+			base = overlayCenteredArea(base, modal, m.width-4, m.height, 0, m.viewport.Width)
+		}
+		return paintCanvas(base, m.themeBG, m.width, m.height)
+	}
 	model := m.settings.ChatModel
 	if model == "" && len(m.cfgData.Chat) > 0 {
 		model = m.cfgData.Chat[0]
 	}
 	statusDot := lipgloss.NewStyle().Foreground(good).Render("●")
 	if m.busy {
-		statusDot = lipgloss.NewStyle().Foreground(warn).Render("●")
+		statusDot = lipgloss.NewStyle().Foreground(warn).Render(agentSpinnerFrames[m.anim%len(agentSpinnerFrames)])
 	} else if m.err != "" {
 		statusDot = lipgloss.NewStyle().Foreground(bad).Render("●")
 	}
@@ -4599,7 +4844,7 @@ func (m *Model) View() string {
 	}
 	composerInner := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(borderCol).
+		BorderForeground(m.pulseColor()).
 		Padding(0, 1).
 		Width(m.width - 8).
 		Render(lipgloss.NewStyle().Foreground(accent).Render("› ") + m.input.View())
@@ -4620,7 +4865,7 @@ func (m *Model) View() string {
 	statusLine += hints + strings.Repeat(" ", gap) + rightInfo
 	inner := header + "\n" + body + "\n" + queueView + attachView + composer + "\n" + statusLine
 	if modal, ok := m.modal(); ok {
-		inner = overlayCentered(inner, modal, m.width-4, m.height)
+		inner = overlayCenteredArea(inner, modal, m.width-4, m.height, 0, m.viewport.Width)
 	}
 	inner = lipgloss.NewStyle().Foreground(lipgloss.Color(m.themeFG)).Padding(0, 2).Render(inner)
 	return paintCanvas(inner, m.themeBG, m.width, m.height)

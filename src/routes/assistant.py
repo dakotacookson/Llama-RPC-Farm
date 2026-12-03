@@ -3152,17 +3152,24 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "them as the user's current working context.")
     if c.terminal_enabled and ctx.get("terminal_installed"):
         target = str(ctx.get("terminal_target") or "sandbox")
+        shell = "bash"
         if target == "farm":
-            backend = ("farm native shell on "
-                       + platform.system() + " as the farm service user")
+            osname = platform.system()
+            shell = "PowerShell" if osname == "Windows" else "bash"
+            backend = ("farm native shell on " + osname + " using " + shell +
+                       " as the farm service user")
         elif target == "companion" and ctx.get("desktop_agent_connected"):
             osname = str(ctx.get("desktop_agent_os") or "the companion OS")
-            backend = "companion native shell on " + osname
+            shell = "PowerShell" if osname in ("win32", "windows", "Windows") else "bash"
+            backend = "companion native shell on " + osname + " using " + shell
         else:
-            backend = "Open Terminal Docker sandbox (Linux)"
+            backend = "Open Terminal Docker sandbox (Linux) using bash"
+        syntax = ("Use PowerShell syntax and cmdlets; do not use POSIX shell "
+                  "syntax or Linux paths." if shell == "PowerShell" else
+                  "Use bash/POSIX shell syntax; do not use PowerShell cmdlets.")
         parts.append(
             "Active terminal backend: " + backend + ". Commands run there, not "
-            "on another OS. Do not assume a different shell or host.\n"
+            "on another OS. Do not assume a different shell or host. " + syntax + "\n"
             "You have a run_terminal tool. Use it for real execution, scripts, "
             "bulk/data work, builds, conversion, and archives. Install missing "
             "packages when needed. Keep commands and tool arguments short; avoid "
