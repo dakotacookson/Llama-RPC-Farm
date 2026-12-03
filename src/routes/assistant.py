@@ -1312,6 +1312,8 @@ async def create_chat(k: ChatCreateIn, request: Request):
         "client_id": assistant_events.client_id(request)})
     _desktop_session_event(owner, "chat_created",
                            {"chat_id": chat.get("id") or ""})
+    await automation.fire_event(owner, "chat_created",
+                                {"chat_id": chat.get("id") or ""})
     return chat
 
 
@@ -1488,6 +1490,7 @@ async def save_chat(chat_id: str, k: ChatSaveIn, request: Request):
         "type": "chats", "action": "saved", "chat_id": chat_id,
         "client_id": assistant_events.client_id(request)})
     _desktop_session_event(owner, "chat_saved", {"chat_id": chat_id})
+    await automation.fire_event(owner, "chat_saved", {"chat_id": chat_id})
     return chat
 
 
@@ -1520,6 +1523,7 @@ async def delete_chat(chat_id: str, request: Request):
         "type": "chats", "action": "deleted", "chat_id": chat_id,
         "client_id": assistant_events.client_id(request)})
     _desktop_session_event(owner, "chat_deleted", {"chat_id": chat_id})
+    await automation.fire_event(owner, "chat_deleted", {"chat_id": chat_id})
     return {"ok": True, "chats": _list_chats(owner, key)}
 
 
@@ -1543,10 +1547,33 @@ async def set_terminal_target(k: TerminalTargetIn, request: Request):
     return {"ok": True, "target": target}
 
 
+@router.get("/api/assistant/notifications")
+async def assistant_notifications_list(request: Request):
+    import assistant_notifications
+    return {"notifications": assistant_notifications.list_for(_owner(request))}
+
+
+@router.delete("/api/assistant/notifications")
+async def assistant_notifications_clear(request: Request):
+    import assistant_notifications
+    assistant_notifications.clear(_owner(request))
+    return {"ok": True}
+
+
+@router.delete("/api/assistant/notifications/{note_id}")
+async def assistant_notifications_remove(note_id: str, request: Request):
+    import assistant_notifications
+    if not assistant_notifications.remove(_owner(request), note_id):
+        raise HTTPException(404, "notification not found")
+    return {"ok": True}
+
+
 class AutomationIn(pydantic.BaseModel):
     name: str = ""
     cron: str = ""
     kind: str = "task"
+    trigger_type: str = "cron"
+    trigger_event: str = ""
     target: str = "sandbox"
     command: str = ""
     prompt: str = ""

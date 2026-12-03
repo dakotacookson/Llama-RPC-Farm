@@ -43,13 +43,16 @@ def _conn():
         next_run REAL DEFAULT 0, last_run REAL DEFAULT 0,
         last_status TEXT DEFAULT '', last_output TEXT DEFAULT '',
         state_json TEXT DEFAULT '', max_rounds INTEGER DEFAULT 0,
-        max_tokens INTEGER DEFAULT 0,
+        max_tokens INTEGER DEFAULT 0, trigger_type TEXT DEFAULT 'cron',
+        trigger_event TEXT DEFAULT '',
         base TEXT DEFAULT '', user TEXT DEFAULT '', created REAL DEFAULT 0
     )""")
     for col, decl in (("state_json", "TEXT DEFAULT ''"),
                       ("max_rounds", "INTEGER DEFAULT 0"),
                       ("max_tokens", "INTEGER DEFAULT 0"),
-                      ("last_outcome", "TEXT DEFAULT ''")):
+                      ("last_outcome", "TEXT DEFAULT ''"),
+                      ("trigger_type", "TEXT DEFAULT 'cron'"),
+                      ("trigger_event", "TEXT DEFAULT ''")):
         try: c.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
         except Exception: pass
     try: c.execute("ALTER TABLE runs ADD COLUMN outcome TEXT DEFAULT ''")
@@ -94,16 +97,26 @@ def get_job(owner: str, job_id: str):
 def save_job(owner: str, data: dict, job_id: str = "") -> dict:
     now = time.time()
     jid = job_id or uuid.uuid4().hex
+    trigger_type = str(data.get("trigger_type") or "cron").strip()
+    trigger_event = str(data.get("trigger_event") or "").strip()
     cron = str(data.get("cron") or "").strip()
-    if not cron:
-        raise ValueError("cron/interval schedule is required")
-    nr = next_run(cron)
+    if trigger_type == "cron":
+        if not cron:
+            raise ValueError("cron/interval schedule is required")
+        nr = next_run(cron)
+    elif trigger_type == "event":
+        if not trigger_event:
+            raise ValueError("event trigger is required")
+        nr = 0
+    else:
+        raise ValueError("unsupported trigger type")
     c = _conn()
     try:
         if job_id:
             c.execute("""UPDATE jobs SET name=?,cron=?,kind=?,target=?,command=?,
                 prompt=?,model=?,harness_id=?,workspace=?,offline_policy=?,
-                timeout=?,enabled=?,next_run=?,max_rounds=?,max_tokens=?
+                timeout=?,enabled=?,next_run=?,max_rounds=?,max_tokens=?,
+                trigger_type=?,trigger_event=?
                 WHERE id=? AND owner=?""", (
                 str(data.get("name") or "Automation")[:120], cron,
                 str(data.get("kind") or "task"), str(data.get("target") or "sandbox"),
@@ -114,13 +127,13 @@ def save_job(owner: str, data: dict, job_id: str = "") -> dict:
                 1 if data.get("enabled", True) else 0, nr,
                 max(0, min(100, int(data.get("max_rounds") or 0))),
                 max(0, min(200000, int(data.get("max_tokens") or 0))),
-                jid, owner))
+                trigger_type, trigger_event, jid, owner))
         else:
             c.execute("""INSERT INTO jobs
                 (id,owner,key_enc,name,cron,kind,target,command,prompt,model,
                  harness_id,workspace,offline_policy,timeout,enabled,next_run,
-                 max_rounds,max_tokens,base,user,created)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                 max_rounds,max_tokens,trigger_type,trigger_event,base,user,created)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 jid, owner, str(data.get("key_enc") or ""),
                 str(data.get("name") or "Automation")[:120], cron,
                 str(data.get("kind") or "task"), str(data.get("target") or "sandbox"),
@@ -131,6 +144,7 @@ def save_job(owner: str, data: dict, job_id: str = "") -> dict:
                 1 if data.get("enabled", True) else 0, nr,
                 max(0, min(100, int(data.get("max_rounds") or 0))),
                 max(0, min(200000, int(data.get("max_tokens") or 0))),
+                trigger_type, trigger_event,
                 str(data.get("base") or ""), str(data.get("user") or ""), now))
         c.commit()
         return get_job(owner, jid)
@@ -184,12 +198,14 @@ def _record(job: dict, started: float, status: str, output: str,
                 last_outcome=?,state_json=?,next_run=? WHERE id=?""", (
                 time.time(), status, str(output or "")[:50000], outcome,
                 json.dumps(state, separators=(",", ":"))[:100000],
-                next_run(job["cron"]), job["id"]))
+                (next_run(job["cron"]) if job.get("trigger_type", "cron") == "cron" else 0),
+                job["id"]))
         else:
             c.execute("""UPDATE jobs SET last_run=?,last_status=?,last_output=?,
                 last_outcome=?,next_run=? WHERE id=?""", (
                 time.time(), status, str(output or "")[:50000], outcome,
-                next_run(job["cron"]), job["id"]))
+                (next_run(job["cron"]) if job.get("trigger_type", "cron") == "cron" else 0),
+                job["id"]))
         c.commit()
     finally:
         c.close()
@@ -273,6 +289,7 @@ async def _notify(job: dict, outcome: str, summary: str, failed: bool = False):
         return
     try:
         import assistant_events
+        import assistant_notifications
         import companion_harness
         note = {
             "type": "notification",
@@ -283,6 +300,7 @@ async def _notify(job: dict, outcome: str, summary: str, failed: bool = False):
                 "summary": summary[:1000],
             },
         }
+        assistant_notifications.add(job["owner"], note["notification"])
         assistant_events.publish(job["owner"], note)
         await companion_harness.broadcast_event(job["owner"], note)
     except Exception:
@@ -343,6 +361,18 @@ async def run_now(owner: str, job_id: str) -> dict:
     if not job:
         return {"ok": False, "error": "job not found"}
     return await run_job(job)
+
+
+async def fire_event(owner: str, event: str, payload: dict | None = None):
+    c = _conn()
+    try:
+        jobs = [_row(r) for r in c.execute(
+            "SELECT * FROM jobs WHERE owner=? AND enabled=1 AND trigger_type='event' "
+            "AND trigger_event=?", (owner, str(event or "")))]
+    finally:
+        c.close()
+    for job in jobs:
+        await run_job(job)
 
 
 async def _tick():
