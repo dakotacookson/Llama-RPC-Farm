@@ -1,0 +1,30 @@
+fastapi>=0.110.0
+uvicorn>=0.29.0
+pyyaml>=6.0
+jinja2>=3.1.3
+httpx>=0.27.0
+huggingface_hub>=0.23.0
+hf_xet>=0.1.2
+openai>=1.0.0
+websockets>=12.0
+cryptography>=42.0.0
+python-dotenv>=1.0.0
+ruamel.yaml>=0.18.0
+pytest>=8.0.0
+pyfakefs>=5.3
+
+mcp==1.30.0
+
+numpy>=1.24
+
+# Assistant document ingest (PDF / Word / Excel)
+pypdf>=4.0
+python-docx>=1.1
+openpyxl>=3.1
+
+# Rich document -> Markdown conversion (CSV/DOCX/XLSX/PDF/HTML)
+markitdown[all]>=0.1.0
+qrcode>=7.4
+
+# Assistant automations
+croniter>=2.0

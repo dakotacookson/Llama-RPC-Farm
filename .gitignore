@@ -1,0 +1,110 @@
+# Secrets — never commit
+config/machines.yaml
+
+# per-install user data — the app creates/edits these at runtime; fresh
+# installs get *.example.yaml templates instead (secrets, machine names,
+# model lists, LAN paths are all specific to one setup)
+config/settings.yaml
+config/groups.yaml
+config/stores.yaml
+config/swap.yaml
+config/swap_groups.yaml
+config/models/*.yaml
+config/model_icons.json
+generated/tune-history.csv
+generated/tune-priors.json
+generated/net-probe.json
+generated/*.py
+.playwright-mcp/
+
+# python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+.venv/
+venv/
+peer_agent/build/
+peer_agent/dist/
+
+# node
+node_modules/
+
+# logs
+*.log
+chat/chainlit.log
+
+# runtime state / caches (regenerated)
+generated/hf_snapshot/
+accordion_state.json
+flow_layout.json
+net_speed_cache.json
+config/ssh_known_hosts.json
+
+# test artifacts
+.pytest_cache/
+test-models/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# generated launcher scripts contain no secrets (vault at runtime),
+# but the pushed sidecar does — never commit it anywhere
+generated/*.sh
+swap-secrets.env
+
+# chainlit boilerplate translations
+.chainlit/
+config/accordion_state.json
+.env
+
+# large archives — never commit (GitHub 100MB limit)
+c.tar.gz
+
+# usage telemetry — per-key runtime history, wiped fresh 2026-10-10;
+# never commit (recreated live by the gateway writer thread)
+config/usage/*.enc
+config/onboarding_metrics.json
+config/rpc_tls/
+config/runtime.env
+
+# agent worktrees — never part of the project
+.worktrees/
+
+
+# internal QA agent state — private working notes, never public
+.qe/
+qe-result.json
+
+# coverage
+.coverage
+htmlcov/
+
+# local agent wheel builds (release workflow rebuilds these)
+generated/agent-wheel/
+
+# release build artifacts (repo-root dist/build, bundled agent wheel)
+/dist/
+/build/
+/agent-wheel/
+/llama-peer-agent.spec
+
+# generated per-build component commits (scripts/stamp_build_info.py)
+src/build_info.py
+peer_agent/llama_peer_agent/build_info.py
+
+# generated backups / prompt snapshots
+config/backups/
+
+# Farm Addons runtime state (MCP servers, encrypted env, skills, logs)
+config/farm_addons/
+config/assistant/
+generated/farm_addons/
+generated/qdrant/
+
+# Farm Addons default central skills store (third-party skill files)
+.skills/
+
+# Open Terminal per-user runtime data
+generated/terminal/

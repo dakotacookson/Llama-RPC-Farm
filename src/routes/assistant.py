@@ -1,0 +1,6708 @@
+"""Per-user Assistant: one chat that routes to chat/vision/audio/embedding/
+decision models and uses the user's skills, MCP catalog, and memory.
+
+Identity (access key or login session) scopes everything: model visibility,
+skills/MCP grants, Qdrant collections, and the stored conversation.
+"""
+import asyncio
+import base64
+import copy
+import hashlib
+import io
+import fnmatch
+import json
+import logging
+import os
+import platform
+import re
+import secrets
+import time
+import uuid
+
+import httpx
+import pydantic
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from logging.handlers import RotatingFileHandler
+from fastapi import APIRouter, Depends, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
+
+import access
+import assistant_agents
+import assistant_automation as automation
+import assistant_events
+import companion_harness
+import config_loader as cfg
+import engine_registry
+import features
+import farm_native
+import runtime_paths
+import secrets_vault
+import settings_store
+import swap_manager
+from settings_store import (_dump_settings_yaml_preserving,
+                            _load_settings_yaml_preserving)
+from web_shared import (_access_filter_models, _gateway_headers,
+                        _gateway_url, _raw_is_private)
+from farm_addons import (qdrant, ingest, config as addon_config, skills,
+                         terminal, scoping, commands_store, plugins_store)
+from farm_addons.manager import manager as mcp_manager
+from farm_addons.aggregator import tool_is_destructive
+from routes import skills_host
+
+
+def _require_enabled():
+    if not features.assistant_enabled():
+        raise HTTPException(status_code=404, detail="not found")
+
+
+router = APIRouter(dependencies=[Depends(_require_enabled)])
+
+_ASSISTANT_LOG = os.path.join(runtime_paths.data_dir(), "config",
+                              "assistant", "assistant.log")
+_ALOG = logging.getLogger("llama_farm.assistant")
+if not _ALOG.handlers:
+    try:
+        os.makedirs(os.path.dirname(_ASSISTANT_LOG), exist_ok=True)
+        _h = RotatingFileHandler(_ASSISTANT_LOG, maxBytes=2 * 1024 * 1024,
+                                 backupCount=2, encoding="utf-8")
+        _h.setFormatter(logging.Formatter(
+            "%(asctime)s %(levelname)s %(message)s"))
+        _ALOG.addHandler(_h)
+        _ALOG.setLevel(logging.INFO)
+        _ALOG.propagate = False
+        try:
+            os.chmod(_ASSISTANT_LOG, 0o600)
+        except OSError:
+            pass
+    except OSError:
+        pass
+
+
+def _alog(msg, *args, level=logging.INFO):
+    try:
+        _ALOG.log(level, msg, *args)
+    except Exception:
+        pass
+
+
+_MAX_DOC_BYTES = 8 * 1024 * 1024
+_MAX_DOC_CHARS = 2_000_000
+_MAX_HISTORY = 400
+_MAX_CHATS = 100
+
+
+# ---------------- identity / history ----------------
+def _owner(request: Request) -> str:
+    tok = (access.request_key(request)
+           or access.request_token_from_scope(request.scope) or "").strip()
+    if tok:
+        return hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    return "console"
+
+
+def _login_name(request: Request) -> str:
+    """Human identity for the per-user memory collection."""
+    name = ""
+    try:
+        name = (access.session_user() or "").strip()
+    except Exception:
+        name = ""
+    if not name:
+        rec = access.current_key_record() or {}
+        name = str(rec.get("name") or "").strip()
+    if not name:
+        tok = (access.request_key(request)
+               or access.request_token_from_scope(request.scope) or "").strip()
+        name = "console" if not tok else "user"
+    return name
+
+
+def _user_collection(request: Request) -> str:
+    base = re.sub(r"[^A-Za-z0-9_-]+", "-", _login_name(request)).strip("-_")
+    base = base[:100] or "user"
+    return (base + "-assistant-farm")[:128]
+
+
+def _history_path(owner: str) -> str:
+    d = os.path.join(runtime_paths.data_dir(), "config", "assistant")
+    os.makedirs(d, exist_ok=True)
+    try:
+        os.chmod(d, 0o700)
+    except Exception:
+        pass
+    return os.path.join(d, owner + ".json")
+
+
+def _terminal_target(owner: str, key: str = "") -> str:
+    t = str(_load_settings(owner, key).get("terminal_target") or "sandbox")
+    return t if t in ("sandbox", "farm", "companion") else "sandbox"
+
+
+_ASSISTANT_CONFIG_CACHE: dict = {}
+
+
+def _invalidate_config_cache(owner: str = "") -> None:
+    if owner:
+        _ASSISTANT_CONFIG_CACHE.pop(owner, None)
+    else:
+        _ASSISTANT_CONFIG_CACHE.clear()
+
+
+_SETTINGS_KEYS = {
+    "chat_model", "vision_model", "audio_model", "embedding_model",
+    "decision_model", "collection", "system_prompt", "temperature",
+    "max_tokens", "skills", "mcp_servers", "plugin_tools", "prompts", "terminal",
+    "terminal_target", "desktop_harness", "context_compact_percent",
+    "agent_profile", "bypass_permissions",
+}
+
+# Direct Ollama Cloud inference for the Assistant only. The provider key lives
+# in the farm secrets vault; cloud models are granted per user exactly like
+# farm models. Other farm features keep using llama-swap.
+OLLAMA_CLOUD_BASE = os.environ.get(
+    "OLLAMA_CLOUD_BASE", "https://ollama.com").rstrip("/")
+OLLAMA_CLOUD_CONTEXT = 32768
+
+# Ollama Cloud's /api/tags does not carry capability metadata, so classify
+# vision-capable cloud families by name. Unknown models stay chat-only.
+_OLLAMA_VISION_HINTS = (
+    "vl", "vision", "llava", "moondream", "pixtral", "internvl",
+    "minicpm-v", "gemma3", "granite3.2-vision", "llama3.2-vision",
+    "qwen2.5-vl", "qwen3-vl",
+)
+
+
+def _ollama_vision_model(name: str) -> bool:
+    n = str(name or "").lower()
+    return any(h in n for h in _OLLAMA_VISION_HINTS)
+
+
+def _control_identity() -> bool:
+    return ((access.gate_open() and access.view_allow() is None)
+            or access.is_admin(None))
+
+
+def _cloud_models_cached(owner: str = "") -> list:
+    try:
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        if owner:
+            ent = (d.get("ollama_user_models") or {}).get(owner) or {}
+            vals = ent.get("models") or []
+        else:
+            vals = d.get("ollama_models") if isinstance(d, dict) else []
+        return [str(x)[:160] for x in (vals or [])
+                if str(x).strip()][:200]
+    except Exception:
+        return []
+
+
+def _migrate_legacy_cloud(owner: str) -> None:
+    """Move the old farm-wide Ollama key/model cache to the admin identity."""
+    try:
+        if not owner or secrets_vault.get_ollama_api_key(owner):
+            return
+        if not _control_identity():
+            return
+        legacy = secrets_vault.get_ollama_api_key("")
+        if not legacy:
+            return
+        secrets_vault.set_ollama_api_key(legacy, owner)
+        names = _cloud_models_cached("")
+        if names:
+            _save_cloud_models([
+                {"name": n, "capabilities": _cloud_model_caps(n, "")}
+                for n in names], owner)
+    except Exception:
+        pass
+
+
+def _save_cloud_models(models, owner: str = "") -> None:
+    names, caps = [], {}
+    for m in (models or []):
+        if isinstance(m, dict):
+            name = str(m.get("name") or m.get("model") or "").strip()[:160]
+            if not name:
+                continue
+            c = [str(x)[:32] for x in (m.get("capabilities") or [])][:24]
+        else:
+            name = str(m).strip()[:160]
+            c = []
+        if not name:
+            continue
+        if name not in names:
+            names.append(name)
+        if c:
+            caps[name] = c
+    try:
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        if not isinstance(d, dict):
+            d = {}
+        if owner:
+            users = d.get("ollama_user_models")
+            if not isinstance(users, dict):
+                users = {}
+            users[owner] = {"models": names[:200], "caps": caps}
+            d["ollama_user_models"] = users
+        else:
+            d["ollama_models"] = names[:200]
+            d["ollama_model_caps"] = caps
+        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+    except Exception:
+        pass
+
+
+def _save_cloud_concurrency(n) -> None:
+    try:
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        if not isinstance(d, dict):
+            d = {}
+        d["ollama_concurrency"] = max(1, min(64, int(n or 3)))
+        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+    except Exception:
+        pass
+
+
+def _save_cloud_contexts(vals: dict) -> None:
+    try:
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        if not isinstance(d, dict):
+            d = {}
+        clean = {}
+        for k, v in (vals or {}).items():
+            try:
+                n = int(v)
+            except Exception:
+                continue
+            if n > 0:
+                clean[str(k)[:160]] = n
+        d["ollama_model_contexts"] = clean
+        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+    except Exception:
+        pass
+
+
+def _context_from_show(data: dict) -> int:
+    info = data.get("model_info") if isinstance(data, dict) else {}
+    if isinstance(info, dict):
+        for k, v in info.items():
+            if "context_length" in str(k).lower():
+                try:
+                    n = int(v)
+                    if n > 0:
+                        return n
+                except Exception:
+                    pass
+    params = str((data or {}).get("parameters") or "")
+    for line in params.splitlines():
+        if line.strip().startswith("num_ctx"):
+            try:
+                return int(line.split()[-1])
+            except Exception:
+                pass
+    return 0
+
+
+async def _refresh_cloud_contexts(names: list[str], owner: str = "") -> dict:
+    key = secrets_vault.get_ollama_api_key(owner)
+    if not key or not names:
+        return {}
+    headers = {"Authorization": f"Bearer {key}"}
+    existing = assistant_agents.cloud_contexts()
+    names = [n for n in names if n not in existing]
+    out = dict(existing)
+    if not names:
+        return out
+
+    async def one(client, name):
+        try:
+            r = await client.post(OLLAMA_CLOUD_BASE + "/api/show",
+                                  json={"model": name}, headers=headers)
+            if r.status_code == 200:
+                n = _context_from_show(r.json())
+                if n > 0:
+                    out[name] = n
+        except Exception:
+            pass
+
+    try:
+        timeout = httpx.Timeout(12.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            await asyncio.gather(*(one(client, n) for n in names[:40]))
+    except Exception:
+        pass
+    if out:
+        _save_cloud_contexts(out)
+    return out
+
+
+def _cloud_model_caps(name: str, owner: str = "") -> list:
+    try:
+        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        if owner:
+            ent = (d.get("ollama_user_models") or {}).get(owner) or {}
+            caps = ent.get("caps") or {}
+        else:
+            caps = d.get("ollama_model_caps") if isinstance(d, dict) else {}
+        v = caps.get(name) if isinstance(caps, dict) else None
+        return [str(x) for x in v] if isinstance(v, list) else []
+    except Exception:
+        return []
+
+
+def _cloud_supports(name: str, capability: str, owner: str = "") -> bool:
+    caps = _cloud_model_caps(name, owner)
+    if caps:
+        return capability in caps
+    # Older caches stored names only; fall back to the name heuristic.
+    if capability == "vision":
+        return _ollama_vision_model(name)
+    return False
+
+
+def _cloud_model_allowed(mid: str, owner: str = "") -> bool:
+    return bool(secrets_vault.ollama_api_key_set(owner))
+
+
+def _cloud_model_known(mid: str, owner: str = "") -> bool:
+    if not mid.startswith("ollama:"):
+        return bool(assistant_agents.model_config(mid))
+    if not secrets_vault.ollama_api_key_set(owner):
+        return False
+    return (mid.split("ollama:", 1)[1] in _cloud_models_cached(owner)
+            and _cloud_model_allowed(mid, owner))
+
+
+def _check_cloud_model(mid: str, owner: str = "") -> None:
+    if not mid.startswith("ollama:"):
+        _check_model(mid)
+        return
+    if not _cloud_model_known(mid, owner):
+        raise HTTPException(404, f"model '{mid}' not found")
+
+
+_DEFAULT_PERMISSIONS = [
+    {"action": "*", "resource": "*", "effect": "allow"},
+    {"action": "edit", "resource": "*", "effect": "ask"},
+    {"action": "shell", "resource": "*", "effect": "ask"},
+    {"action": "plugin", "resource": "*", "effect": "ask"},
+    {"action": "skill", "resource": "*", "effect": "allow"},
+    {"action": "skill_write", "resource": "*", "effect": "ask"},
+    {"action": "mcp_resource", "resource": "*", "effect": "allow"},
+    {"action": "mcp_prompt", "resource": "*", "effect": "allow"},
+]
+
+
+def _load_permissions(owner: str, key: str = "") -> list:
+    data = _read_store(owner, key)
+    rules = data.get("permissions")
+    return [r for r in rules if isinstance(r, dict)] if isinstance(rules, list) else []
+
+
+def _save_permissions(owner: str, key: str, rules: list) -> None:
+    data = _read_store(owner, key)
+    data["permissions"] = rules[-500:]
+    _write_store(owner, data, key)
+
+
+def _permission_action_resource(name: str, args: dict, spec: dict):
+    kind = spec.get("kind")
+    args = args if isinstance(args, dict) else {}
+    if kind == "fs":
+        op = str(spec.get("op") or name)
+        path = str(args.get("path") or "").strip()
+        if op in ("write", "edit"):
+            return "edit", path or "*"
+        if op == "patch":
+            return "edit", "*"
+        if op in ("worktree_create", "worktree_remove"):
+            return "edit", str(args.get("path") or "*")
+        if op in ("vcs_status", "vcs_diff", "vcs_branch_list",
+                  "worktree_list", "project_context", "snapshot_list"):
+            return "read", "*"
+        pattern = str(args.get("pattern") or "").strip()
+        return "read", path or pattern or "*"
+    if kind == "plugin":
+        return "plugin", (str(spec.get("plugin") or "") + ":" +
+                          str(spec.get("tool") or ""))
+    if kind == "skill":
+        return "skill", str(args.get("slug") or "")
+    if kind == "skill_write":
+        return "skill_write", str(args.get("slug") or args.get("name") or "*")
+    if kind == "mcp_resource":
+        return "mcp_resource", str(args.get("uri") or "*")
+    if kind == "mcp_prompt":
+        return "mcp_prompt", str(args.get("name") or "*")
+    if kind == "terminal":
+        return "shell", str(args.get("command") or "").strip()
+    return "", ""
+
+
+def _permission_effect(action: str, resource: str, rules: list) -> str:
+    effect = "ask"
+    for r in list(_DEFAULT_PERMISSIONS) + list(rules or []):
+        ra = str((r or {}).get("action") or "")
+        rr = str((r or {}).get("resource") or "*")
+        if ra != "*" and ra != action:
+            continue
+        if fnmatch.fnmatchcase(resource, rr):
+            effect = str((r or {}).get("effect") or "ask")
+    return effect if effect in ("allow", "ask", "deny") else "ask"
+
+
+def _permission_saved_pattern(action: str, resource: str) -> str:
+    if action == "shell":
+        parts = resource.split()
+        return (parts[0] + " *") if len(parts) > 1 else (resource or "*")
+    return resource or "*"
+
+
+async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
+                           key: str, user: str, q,
+                           agent_rules=None) -> str:
+    action, resource = _permission_action_resource(name, args, spec)
+    if not action:
+        return ""
+    if bool(_load_settings(owner, key).get("bypass_permissions")):
+        _alog("permission_bypass owner=%s action=%s resource=%s",
+              owner, action, resource)
+        return ""
+    if owner and companion_harness.connected(owner):
+        tr = await _desktop_plugin_transform(
+            owner, "permission", {"action": action, "resource": resource})
+        if tr.get("allow") is False:
+            return ("[denied] " + str(tr.get("reason") or
+                    "blocked by a desktop plugin"))
+    rules = _load_permissions(owner, key)
+    effect = _permission_effect(
+        action, resource, list(rules) + list(agent_rules or []))
+    if effect == "allow":
+        return ""
+    if effect == "deny":
+        return (f"[denied] {action} on '{resource}' is blocked by the "
+                "desktop permission policy")
+    if q is None:
+        return (f"[denied] {action} on '{resource}' requires approval; "
+                "sub-agents cannot request it")
+    question = (f"Desktop agent wants to {action}: {resource}\n"
+                "Allow this action?")
+    try:
+        await companion_harness.broadcast_event(owner, {
+            "type": "permission.updated",
+            "properties": {"action": action, "resource": resource,
+                           "sessionID": "farm"},
+        })
+    except Exception:
+        pass
+    ans = await _ask_user({
+        "title": "Permission required",
+        "questions": [{
+            "header": "Permission",
+            "question": question,
+            "options": [
+                {"label": "Allow once", "value": "once"},
+                {"label": "Allow always", "value": "always"},
+                {"label": "Reject", "value": "reject"},
+            ],
+            "allow_custom": False,
+            "multi_select": False,
+        }],
+    }, user, q)
+    low = str(ans or "").lower()
+    if "always" in low and "reject" not in low:
+        pattern = _permission_saved_pattern(action, resource)
+        if not any(str(r.get("action")) == action
+                   and str(r.get("resource")) == pattern
+                   and str(r.get("effect")) == "allow" for r in rules):
+            rules.append({"action": action, "resource": pattern,
+                          "effect": "allow"})
+            _save_permissions(owner, key, rules)
+        _alog("permission_always owner=%s action=%s resource=%s",
+              owner, action, pattern)
+        return ""
+    if "allow once" in low or ("allow" in low and "reject" not in low):
+        return ""
+    _alog("permission_denied owner=%s action=%s resource=%s",
+          owner, action, resource)
+    return f"[denied] user rejected {action} on '{resource}'"
+
+
+_BUILTIN_AGENTS = [
+    {"id": "build", "name": "Build", "mode": "primary",
+     "description": "Implement and verify changes in the workspace.",
+     "system": "", "permissions": []},
+    {"id": "plan", "name": "Plan", "mode": "primary",
+     "description": "Inspect and plan without editing files.",
+     "system": ("You are in plan mode. Inspect the workspace and propose a "
+                "concrete plan. Do not edit files or run destructive shell "
+                "commands unless the user explicitly asks."),
+     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
+    {"id": "explore", "name": "Explore", "mode": "primary",
+     "description": "Read-only codebase exploration.",
+     "system": ("You are an exploration agent. Read, search, and explain. "
+                "Do not edit files."),
+     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
+    {"id": "review", "name": "Review", "mode": "primary",
+     "description": "Review changes and report findings by severity.",
+     "system": ("Review the current workspace changes. Report findings in "
+                "severity order with file and line references. Do not edit."),
+     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
+]
+
+_BUILTIN_COMMANDS = [
+    {"name": "review", "description": "Review the current workspace changes.",
+     "template": ("Review the current workspace changes. Report findings in "
+                  "severity order with file and line references. $ARGUMENTS")},
+    {"name": "explain", "description": "Explain the selected code or path.",
+     "template": "Explain this clearly with short examples: $ARGUMENTS"},
+]
+
+
+def _load_agent_profiles(owner: str, key: str = "") -> list:
+    data = _read_store(owner, key)
+    vals = data.get("agent_profiles")
+    return [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
+
+
+def _save_agent_profiles(owner: str, key: str, vals: list) -> None:
+    data = _read_store(owner, key)
+    data["agent_profiles"] = vals[-100:]
+    _write_store(owner, data, key)
+
+
+def _agent_profiles(owner: str, key: str = "") -> list:
+    custom = {str(p.get("id")): p for p in _load_agent_profiles(owner, key)
+              if p.get("id")}
+    out = []
+    for base in _BUILTIN_AGENTS:
+        out.append(dict(base, **custom.pop(base["id"], {})))
+    out.extend(custom.values())
+    return out
+
+
+def _agent_profile(owner: str, key: str, agent_id: str, extra=None):
+    aid = str(agent_id or "").strip()
+    if not aid:
+        return None
+    for p in list(_agent_profiles(owner, key)) + list(extra or []):
+        if str(p.get("id")) == aid:
+            return p
+    return None
+
+
+def _load_commands(owner: str, key: str = "") -> list:
+    data = _read_store(owner, key)
+    vals = data.get("commands")
+    return [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
+
+
+def _save_commands(owner: str, key: str, vals: list) -> None:
+    data = _read_store(owner, key)
+    data["commands"] = vals[-200:]
+    _write_store(owner, data, key)
+
+
+def _commands(owner: str, key: str = "") -> list:
+    custom = {str(c.get("name")): c for c in commands_store.list_commands()
+              if c.get("name")}
+    out = []
+    for base in _BUILTIN_COMMANDS:
+        out.append(dict(base, **custom.pop(base["name"], {})))
+    out.extend(custom.values())
+    return out
+
+
+def _expand_command(text: str, owner: str, key: str, extra=None) -> tuple:
+    """Return (expanded_text, command_or_none)."""
+    import shlex
+    raw = str(text or "")
+    if not raw.startswith("/"):
+        return raw, None
+    try:
+        parts = shlex.split(raw[1:])
+    except ValueError:
+        return raw, None
+    if not parts:
+        return raw, None
+    name, args = parts[0], parts[1:]
+    cmd = next((c for c in (list(_commands(owner, key)) + list(extra or []))
+                if c.get("name") == name), None)
+    if not cmd:
+        return raw, None
+    tpl = str(cmd.get("template") or "")
+    raw_tpl = tpl
+    tpl = tpl.replace("$ARGUMENTS", " ".join(args))
+    for i in range(1, 10):
+        tpl = tpl.replace("$" + str(i), args[i - 1] if i <= len(args) else "")
+    if "$ARGUMENTS" not in raw_tpl and not any(
+            "$" + str(i) in raw_tpl for i in range(1, 10)) and args:
+        tpl = tpl.rstrip() + "\n\n" + " ".join(args)
+    cmd = dict(cmd)
+    cmd["_args"] = args
+    return tpl, cmd
+
+
+def _mcp_prompt_commands(ctx: dict, selected=None) -> list:
+    out = []
+    sel = set(selected) if selected is not None else None
+    for row in (ctx.get("mcp") or []):
+        ns = str(row.get("namespace") or "")
+        if not ns or (sel is not None and ns not in sel):
+            continue
+        for pr in (row.get("prompts") or []):
+            name = str(pr.get("name") or "")
+            if not name:
+                continue
+            out.append({
+                "name": ns + ":" + name,
+                "description": str(pr.get("description") or
+                                   ("MCP prompt " + name))[:300],
+                "template": "$ARGUMENTS",
+                "mcp": {"namespace": ns, "name": name,
+                        "arguments": pr.get("arguments") or []},
+            })
+    return out
+
+
+def _prompt_commands(ctx: dict, selected=None) -> list:
+    """Installed prompt templates as slash commands."""
+    try:
+        from farm_addons import prompts as prompt_store
+    except Exception:
+        return []
+    picked = ctx.get("prompts") or []
+    sel = set(selected) if selected is not None else None
+    out = []
+    for p in picked:
+        slug = str(p.get("slug") or "")
+        if not slug or (sel is not None and slug not in sel):
+            continue
+        full = prompt_store.get_prompt(slug)
+        if not full:
+            continue
+        out.append({"name": slug,
+                    "description": str(p.get("description") or p.get("name") or slug),
+                    "template": full.get("body") or "",
+                    "model": str(p.get("model") or ""),
+                    "agent": str(p.get("agent") or ""),
+                    "prompt_slug": slug})
+    return out
+
+
+async def _render_mcp_prompt(cmd: dict, args: list) -> str:
+    spec = cmd.get("mcp") or {}
+    conn = mcp_manager.get_by_namespace(str(spec.get("namespace") or ""))
+    if conn is None or getattr(conn, "status", "") != "connected":
+        return "[error] MCP server is not connected"
+    names = [str(x) for x in (spec.get("arguments") or [])]
+    data = {}
+    for i, val in enumerate(args):
+        if i < len(names) and names[i]:
+            data[names[i]] = val
+    try:
+        res = await mcp_manager.get_prompt(
+            conn.id, str(spec.get("name") or ""), data)
+    except Exception as e:  # noqa: BLE001
+        return "[error] MCP prompt failed: " + str(e)
+    msgs = getattr(res, "messages", None) or []
+    parts = []
+    for m in msgs:
+        role = getattr(m, "role", "user")
+        content = getattr(m, "content", m)
+        text = getattr(content, "text", None)
+        if text is None and isinstance(content, list):
+            text = " ".join(getattr(x, "text", str(x)) for x in content)
+        parts.append(f"[{role}] {text if text is not None else content}")
+    return "\n\n".join(parts)[:20000] or "[empty MCP prompt]"
+
+
+def _load_providers(owner: str, key: str = "") -> list:
+    data = _read_store(owner, key)
+    vals = data.get("providers")
+    return [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
+
+
+def _save_providers(owner: str, key: str, vals: list) -> None:
+    prev = {str(p.get("id")): p for p in _load_providers(owner, key)}
+    clean = []
+    for p in (vals or []):
+        if not isinstance(p, dict):
+            continue
+        pid = re.sub(r"[^A-Za-z0-9_-]+", "-", str(p.get("id") or ""))[:60]
+        base = str(p.get("base_url") or "").strip().rstrip("/")
+        models = [str(m)[:120] for m in (p.get("models") or []) if str(m).strip()]
+        if not pid or not base.startswith(("http://", "https://")) or not models:
+            continue
+        clean.append({
+            "id": pid,
+            "name": str(p.get("name") or pid)[:120],
+            "base_url": base[:500],
+            "api_key": (str(p.get("api_key") or "")[:500] or
+                        str((prev.get(pid) or {}).get("api_key") or "")[:500]),
+            "models": models[:100],
+            "context": max(1024, min(1048576,
+                int(p.get("context") or 32768))),
+        })
+    data = _read_store(owner, key)
+    data["providers"] = clean
+    _write_store(owner, data, key)
+
+
+def _public_providers(owner: str, key: str = "") -> list:
+    out = []
+    for p in _load_providers(owner, key):
+        q = dict(p)
+        q["api_key_set"] = bool(q.pop("api_key", ""))
+        out.append(q)
+    return out
+
+
+def _provider_for_model(owner: str, key: str, model_id: str,
+                        extra=None):
+    mid = str(model_id or "")
+    if not mid.startswith("prov:"):
+        return None
+    parts = mid.split(":", 2)
+    if len(parts) != 3:
+        return None
+    pid, model = parts[1], parts[2]
+    for p in list(_load_providers(owner, key)) + list(extra or []):
+        if str(p.get("id")) != pid:
+            continue
+        if model not in (p.get("models") or []):
+            continue
+        return {"id": pid, "model": model,
+                "base_url": str(p.get("base_url") or "").rstrip("/"),
+                "api_key": str(p.get("api_key") or ""),
+                "context": int(p.get("context") or 32768)}
+    return None
+
+
+def _merge_provider_models(ctx: dict, providers) -> None:
+    chat = ctx.setdefault("chat", [])
+    for p in (providers or []):
+        pid = str(p.get("id") or "")
+        for m in (p.get("models") or []):
+            mid = "prov:" + pid + ":" + str(m)
+            if mid not in chat:
+                chat.append(mid)
+
+
+_PLUGIN_TOOLS_CACHE: dict = {}
+
+
+async def _desktop_plugin_catalog(owner: str) -> dict:
+    now = time.time()
+    cached = _PLUGIN_TOOLS_CACHE.get(owner)
+    if cached and now - cached.get("ts", 0) < 10:
+        return cached.get("catalog") or {"tools": [], "commands": [], "agents": []}
+    res = await companion_harness.enqueue_job(
+        owner, {"kind": "fs", "op": "plugin_catalog", "args": {}}, 8)
+    data = res.get("data") if res.get("ok") else None
+    if not isinstance(data, dict):
+        data = {"tools": [], "commands": [], "agents": [], "providers": []}
+    data = {
+        "tools": data.get("tools") if isinstance(data.get("tools"), list) else [],
+        "commands": data.get("commands") if isinstance(data.get("commands"), list) else [],
+        "agents": data.get("agents") if isinstance(data.get("agents"), list) else [],
+        "providers": data.get("providers") if isinstance(data.get("providers"), list) else [],
+        "plugins": data.get("plugins") if isinstance(data.get("plugins"), list) else [],
+        "dir": str(data.get("dir") or ""),
+    }
+    _PLUGIN_TOOLS_CACHE[owner] = {"ts": now, "catalog": data}
+    return data
+
+
+def _filter_plugin_catalog(data: dict, allow) -> dict:
+    if allow is None:
+        return data
+    allowed = set(str(x) for x in (allow or []))
+    def pid(x): return str((x or {}).get("id") or "")
+    out = dict(data or {})
+    out["tools"] = [x for x in (data.get("tools") or []) if pid(x) in allowed]
+    out["commands"] = [x for x in (data.get("commands") or [])
+                       if str(x.get("plugin") or "") in allowed]
+    out["agents"] = [x for x in (data.get("agents") or [])
+                     if str(x.get("plugin") or "") in allowed]
+    out["plugins"] = [x for x in (data.get("plugins") or []) if pid(x) in allowed]
+    out["providers"] = [
+        x for x in (data.get("providers") or [])
+        if any(str(x.get("id") or "").startswith("plugin-" + a + "-")
+               for a in allowed)]
+    return out
+
+
+async def _desktop_plugin_tools(owner: str) -> list:
+    return (await _desktop_plugin_catalog(owner)).get("tools", [])
+
+
+_SESSION_EVENT_TASKS: set = set()
+
+
+def _desktop_session_event(owner: str, event: str, data: dict) -> None:
+    """Fire-and-forget chat lifecycle event to desktop plugins."""
+    if not owner or not companion_harness.workspace(owner):
+        return
+
+    async def _run():
+        await companion_harness.enqueue_job(
+            owner, {"kind": "fs", "op": "plugin_transform",
+                    "args": {"stage": "session",
+                             "payload": {"event": event, **data}}}, 15)
+
+    try:
+        task = asyncio.create_task(_run())
+        _SESSION_EVENT_TASKS.add(task)
+        task.add_done_callback(_SESSION_EVENT_TASKS.discard)
+    except RuntimeError:
+        pass
+
+
+def _latest_user_text(messages) -> str:
+    for m in reversed(messages or []):
+        if str(m.get("role") or "") == "user":
+            t = str(m.get("content") or "").strip()
+            if t:
+                return t
+    return ""
+
+
+def _ensure_latest_user(messages, text: str):
+    if not text:
+        return messages
+    tail = messages[-4:] if isinstance(messages, list) else []
+    if any(str(m.get("role") or "") == "user" and
+           str(m.get("content") or "").strip() == text for m in tail):
+        return messages
+    return list(messages or []) + [{"role": "user", "content": text}]
+
+
+async def _desktop_plugin_transform(owner: str, stage: str,
+                                    payload: dict) -> dict:
+    res = await companion_harness.enqueue_job(
+        owner, {"kind": "fs", "op": "plugin_transform",
+                "args": {"stage": stage, "payload": payload}}, 8)
+    if not res.get("ok") or not isinstance(res.get("data"), dict):
+        return dict(payload or {}, allow=True)
+    return res["data"]
+
+
+async def _expand_command_shells(text: str, owner: str, request) -> str:
+    """Run shell blocks for commands on the desktop harness only."""
+    import re
+    raw = str(text or "")
+    blocks = list(re.finditer(r"!`([^`]+)`", raw))
+    if not blocks:
+        return raw
+    if not companion_harness.connected(owner):
+        return re.sub(r"!`([^`]+)`",
+                      "[command block skipped: desktop harness required]", raw)
+    ws = companion_harness.workspace(owner)
+    if not ws:
+        return re.sub(r"!`([^`]+)`",
+                      "[command block skipped: workspace not set]", raw)
+    out = raw
+    for m in blocks:
+        res = await companion_harness.enqueue_job(
+            owner, {"kind": "terminal", "command": m.group(1), "cwd": ws}, 90)
+        text_out = str(res.get("output") or "") if res.get("ok") else (
+            "[command failed: " + str(res.get("error") or "unknown") + "]")
+        out = out.replace(m.group(0), text_out, 1)
+    return out
+
+
+def _settings_subscribe(owner: str) -> asyncio.Queue:
+    return assistant_events.subscribe(owner)
+
+
+def _settings_unsubscribe(owner: str, q: asyncio.Queue) -> None:
+    assistant_events.unsubscribe(owner, q)
+
+
+def _settings_publish(owner: str, settings: dict, client_id: str = "") -> None:
+    assistant_events.publish(owner, {
+        "type": "settings", "settings": settings, "client_id": client_id})
+
+
+_ASSISTANT_KDF_SALT = b"llama-rpc-farm/assistant/store/v1"
+
+
+def _is_companion(request: Request) -> bool:
+    """True when the request comes from the desktop companion app.
+
+    The companion sets a `farm_companion=1` cookie for the farm origin only
+    while its native terminal harness is enabled."""
+    try:
+        if (request.cookies.get("farm_companion") or "").strip() == "1":
+            return True
+        return (request.headers.get("x-farm-companion") or "").strip() == "1"
+    except Exception:
+        return False
+
+
+_PROJECT_CTX_CACHE: dict = {}
+
+
+async def _desktop_project_context(owner: str) -> list:
+    """Read AGENTS.md files from the companion workspace (cached briefly)."""
+    ws = companion_harness.workspace(owner)
+    if not ws:
+        return []
+    now = time.time()
+    cached = _PROJECT_CTX_CACHE.get(owner)
+    if cached and cached.get("workspace") == ws and now - cached.get("ts", 0) < 10:
+        return cached.get("files") or []
+    res = await companion_harness.enqueue_job(
+        owner, {"kind": "fs", "op": "project_context", "args": {}}, 30)
+    files = []
+    if res.get("ok") and isinstance(res.get("data"), dict):
+        for f in (res["data"].get("files") or []):
+            if isinstance(f, dict) and f.get("path") and f.get("text"):
+                files.append({"path": str(f["path"]),
+                              "text": str(f["text"])[:60000]})
+    _PROJECT_CTX_CACHE[owner] = {"ts": now, "workspace": ws, "files": files}
+    return files
+
+
+def _desktop_agent_state(request: Request) -> dict:
+    """Desktop-agent capabilities: same companion flag as the terminal harness."""
+    owner = _owner(request)
+    active = companion_harness.active(owner)
+    connected = active is not None
+    return {
+        "desktop_agent": connected,
+        "desktop_agent_connected": connected,
+        "desktop_agent_workspace": (str(active.get("workspace") or "")
+                                    if active else ""),
+        "desktop_agent_os": (str(active.get("platform") or "") if active else ""),
+        "desktop_agent_arch": (str(active.get("arch") or "") if active else ""),
+    }
+
+def _store_key(request: Request) -> str:
+    """The caller's access identity for at-rest encryption.
+
+    Bearer key first, then the web-login cookie's mapped key. The key is used
+    only to derive an AES-GCM key for this request and is never persisted.
+    """
+    try:
+        return (access.request_key(request)
+                or access.request_token_from_scope(request.scope) or "").strip()
+    except Exception:
+        return ""
+
+
+def _fallback_secret() -> bytes:
+    """Install-local secret for keyless console history (not for users)."""
+    path = os.path.join(os.path.dirname(_history_path("console")), ".secret")
+    try:
+        with open(path, "rb") as f:
+            raw = f.read()
+        if len(raw) >= 32:
+            return raw[:32]
+    except OSError:
+        pass
+    raw = secrets.token_bytes(32)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "wb") as f:
+            f.write(raw)
+    except OSError:
+        pass
+    return raw
+
+
+def _encryption_key(owner: str, key: str = "") -> bytes:
+    ikm = (key or "").encode("utf-8") or _fallback_secret()
+    return HKDF(algorithm=hashes.SHA256(), length=32,
+                salt=_ASSISTANT_KDF_SALT,
+                info=("assistant:" + owner).encode("utf-8")).derive(ikm)
+
+
+def _clean_messages(messages) -> list:
+    clean = []
+    for m in (messages or [])[:_MAX_HISTORY]:
+        if not isinstance(m, dict):
+            continue
+        item = {"role": str(m.get("role") or "user"),
+                "content": str(m.get("content") or "")[:200_000]}
+        if item["role"] == "assistant":
+            reasoning = m.get("reasoning")
+            if reasoning:
+                item["reasoning"] = str(reasoning)[:200_000]
+        clean.append(item)
+    return clean
+
+
+def _derive_title(messages, fallback: str = "New chat") -> str:
+    for m in (messages or []):
+        if not isinstance(m, dict) or m.get("role") != "user":
+            continue
+        text = re.sub(r"\s+", " ", str(m.get("content") or "")).strip()
+        if text:
+            return text[:60]
+    return fallback
+
+
+def _normalize_store(data: dict) -> dict:
+    """Upgrade legacy single-history stores to encrypted chat conversations."""
+    if not isinstance(data, dict):
+        return {}
+    convs = data.get("conversations")
+    if not isinstance(convs, list):
+        convs = []
+        legacy = data.pop("messages", None)
+        if isinstance(legacy, list) and legacy:
+            cid = secrets.token_hex(8)
+            now = time.time()
+            convs.append({"id": cid,
+                          "title": _derive_title(legacy),
+                          "messages": _clean_messages(legacy),
+                          "pinned_docs": [],
+                          "created": now, "updated": now})
+            data["active_chat"] = cid
+        data["conversations"] = convs
+    clean = []
+    for c in convs:
+        if not isinstance(c, dict):
+            continue
+        cid = re.sub(r"[^A-Za-z0-9_-]+", "", str(c.get("id") or ""))[:32]
+        if not cid:
+            cid = secrets.token_hex(8)
+        msgs = _clean_messages(c.get("messages"))
+        clean.append({"id": cid,
+                      "title": str(c.get("title") or _derive_title(msgs))[:120],
+                      "messages": msgs,
+                      "pinned_docs": [str(x)[:64] for x in
+                                      (c.get("pinned_docs") or [])[:16]],
+                      "created": float(c.get("created") or time.time()),
+                      "updated": float(c.get("updated") or time.time())})
+    clean.sort(key=lambda c: c["updated"], reverse=True)
+    data["conversations"] = clean[:_MAX_CHATS]
+    ids = [c["id"] for c in data["conversations"]]
+    active = str(data.get("active_chat") or "")
+    data["active_chat"] = active if active in ids else (ids[0] if ids else None)
+    return data
+
+
+def _read_store(owner: str, key: str = "") -> dict:
+    """Read and decrypt one user's store; migrate legacy plaintext on read."""
+    try:
+        with open(_history_path(owner), "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        return {}
+    if isinstance(data, list):
+        data = {"messages": data}
+    if not isinstance(data, dict):
+        return {}
+    if data.get("v") == 1 and data.get("ct") and data.get("nonce"):
+        try:
+            nonce = base64.b64decode(data["nonce"])
+            ct = base64.b64decode(data["ct"])
+            plain = AESGCM(_encryption_key(owner, key)).decrypt(nonce, ct, None)
+            decoded = json.loads(plain.decode("utf-8"))
+            return _normalize_store(decoded if isinstance(decoded, dict) else {})
+        except Exception:
+            return {}
+    # Legacy plaintext: normalize + encrypt in place after a successful read.
+    data = _normalize_store(data)
+    try:
+        _write_store(owner, data, key)
+    except Exception:
+        pass
+    return data
+
+
+def _write_store(owner: str, data: dict, key: str = "") -> None:
+    path = _history_path(owner)
+    d = dict(data or {})
+    d["updated"] = time.time()
+    try:
+        plain = json.dumps(d, separators=(",", ":")).encode("utf-8")
+        nonce = secrets.token_bytes(12)
+        ct = AESGCM(_encryption_key(owner, key)).encrypt(nonce, plain, None)
+        envelope = {"v": 1,
+                    "nonce": base64.b64encode(nonce).decode("ascii"),
+                    "ct": base64.b64encode(ct).decode("ascii")}
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(envelope, f)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
+def _load_history(owner: str, key: str = "") -> list:
+    data = _read_store(owner, key)
+    convs = data.get("conversations") or []
+    active = data.get("active_chat")
+    chat = next((c for c in convs if c.get("id") == active),
+                convs[0] if convs else None)
+    return _clean_messages((chat or {}).get("messages"))
+
+
+def _save_history(owner: str, messages: list, key: str = "") -> None:
+    data = _read_store(owner, key)
+    convs = data.get("conversations") or []
+    active = data.get("active_chat")
+    chat = next((c for c in convs if c.get("id") == active),
+                convs[0] if convs else None)
+    clean = _clean_messages(messages)
+    if chat is None:
+        cid = secrets.token_hex(8)
+        now = time.time()
+        chat = {"id": cid, "title": _derive_title(clean),
+                "messages": clean, "pinned_docs": [],
+                "created": now, "updated": now}
+        convs.insert(0, chat)
+        data["active_chat"] = cid
+    else:
+        chat["messages"] = clean
+        if not chat.get("title") or chat.get("title") == "New chat":
+            chat["title"] = _derive_title(clean)
+        chat["updated"] = time.time()
+    data["conversations"] = convs
+    _write_store(owner, data, key)
+
+
+def _load_settings(owner: str, key: str = "") -> dict:
+    s = _read_store(owner, key).get("settings")
+    return s if isinstance(s, dict) else {}
+
+
+def _save_settings(owner: str, settings: dict, key: str = "") -> None:
+    clean = {}
+    for k in _SETTINGS_KEYS:
+        if k not in (settings or {}):
+            continue
+        v = settings[k]
+        if k == "system_prompt":
+            clean[k] = str(v or "")[:8000]
+        elif k in ("temperature", "max_tokens"):
+            try:
+                clean[k] = float(v) if k == "temperature" else int(v)
+            except Exception:
+                pass
+        elif k == "context_compact_percent":
+            try:
+                clean[k] = max(50, min(100, int(v)))
+            except Exception:
+                pass
+        elif k in ("skills", "mcp_servers", "plugin_tools", "prompts"):
+            vals = v if isinstance(v, list) else []
+            clean[k] = [str(x)[:200] for x in vals[:200]]
+        elif k in ("terminal", "bypass_permissions"):
+            clean[k] = bool(v)
+        elif v is not None:
+            clean[k] = str(v)[:200]
+    data = _read_store(owner, key)
+    data["settings"] = clean
+    _write_store(owner, data, key)
+
+
+def _find_chat(data: dict, chat_id: str):
+    for c in (data.get("conversations") or []):
+        if c.get("id") == chat_id:
+            return c
+    return None
+
+
+def _delete_chats(owner: str, ids: list, key: str = "") -> list:
+    data = _read_store(owner, key)
+    wanted = {str(x) for x in (ids or [])}
+    convs = data.get("conversations") or []
+    removed = [c["id"] for c in convs if c["id"] in wanted]
+    kept = [c for c in convs if c["id"] not in wanted]
+    if not removed:
+        return []
+    data["conversations"] = kept
+    if data.get("active_chat") in wanted:
+        data["active_chat"] = kept[0]["id"] if kept else None
+    _write_store(owner, data, key)
+    return removed
+
+
+def _chat_view(c: dict, active: str = "") -> dict:
+    return {"id": c["id"], "title": c.get("title") or "New chat",
+            "messages": c.get("messages") or [],
+            "pinned_docs": c.get("pinned_docs") or [],
+            "workspace": str(c.get("workspace") or ""),
+            "harness_id": str(c.get("harness_id") or ""),
+            "created": c.get("created"), "updated": c.get("updated"),
+            "archived": bool(c.get("archived")),
+            "active": c["id"] == active}
+
+
+def _list_chats(owner: str, key: str = "") -> dict:
+    data = _read_store(owner, key)
+    active = data.get("active_chat") or ""
+    chats = []
+    for c in data.get("conversations") or []:
+        chats.append({"id": c["id"], "title": c.get("title") or "New chat",
+                      "message_count": len(c.get("messages") or []),
+                      "updated": c.get("updated"),
+                      "archived": bool(c.get("archived")),
+                      "active": c["id"] == active})
+    return {"active": active, "chats": chats}
+
+
+def _search_sessions(owner: str, key: str = "", q: str = "",
+                     limit: int = 20) -> list:
+    query = str(q or "").strip().lower()
+    if not query:
+        return []
+    data = _read_store(owner, key)
+    out = []
+    for c in (data.get("conversations") or []):
+        if not isinstance(c, dict):
+            continue
+        matches = []
+        title = str(c.get("title") or "New chat")
+        if query in title.lower():
+            matches.append({"role": "title", "text": title})
+        for m in (c.get("messages") or []):
+            if not isinstance(m, dict):
+                continue
+            text = str(m.get("content") or "")
+            if query not in text.lower():
+                continue
+            idx = text.lower().find(query)
+            snippet = text[max(0, idx - 120):idx + len(query) + 220]
+            matches.append({"role": str(m.get("role") or ""), "text": snippet})
+            if len(matches) >= 5:
+                break
+        if matches:
+            out.append({"chat_id": c.get("id") or "", "title": title,
+                        "updated": c.get("updated") or 0,
+                        "matches": matches})
+        if len(out) >= max(1, min(100, int(limit or 20))):
+            break
+    out.sort(key=lambda x: x.get("updated") or 0, reverse=True)
+    return out
+
+
+def _create_chat(owner: str, title: str = "", key: str = "") -> dict:
+    data = _read_store(owner, key)
+    now = time.time()
+    cid = secrets.token_hex(8)
+    chat = {"id": cid, "title": (title or "").strip()[:120] or "New chat",
+            "messages": [], "pinned_docs": [],
+            "created": now, "updated": now}
+    data.setdefault("conversations", [])[:0] = [chat]
+    data["active_chat"] = cid
+    _write_store(owner, data, key)
+    return _chat_view(chat, cid)
+
+
+def _get_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        return None
+    data["active_chat"] = chat_id
+    _write_store(owner, data, key)
+    return _chat_view(chat, chat_id)
+
+
+def _save_chat(owner: str, chat_id: str, messages: list,
+               title: str | None = None, pinned_docs: list | None = None,
+               key: str = "", workspace: str | None = None,
+               harness_id: str | None = None) -> dict | None:
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        return None
+    chat["messages"] = _clean_messages(messages)
+    if title is not None:
+        chat["title"] = str(title or "").strip()[:120] or "New chat"
+    elif not chat.get("title") or chat.get("title") == "New chat":
+        chat["title"] = _derive_title(chat["messages"])
+    if pinned_docs is not None:
+        chat["pinned_docs"] = [str(x)[:64] for x in (pinned_docs or [])[:16]]
+    if workspace is not None:
+        chat["workspace"] = str(workspace or "")[:2000]
+    if harness_id is not None:
+        chat["harness_id"] = str(harness_id or "")[:120]
+    chat["updated"] = time.time()
+    data["active_chat"] = chat_id
+    _write_store(owner, data, key)
+    return _chat_view(chat, chat_id)
+
+
+def _clear_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        return None
+    chat["messages"] = []
+    chat["pinned_docs"] = []
+    chat["title"] = "New chat"
+    chat["updated"] = time.time()
+    data["active_chat"] = chat_id
+    _write_store(owner, data, key)
+    return _chat_view(chat, chat_id)
+
+
+def _delete_chat(owner: str, chat_id: str, key: str = "") -> bool:
+    data = _read_store(owner, key)
+    convs = data.get("conversations") or []
+    kept = [c for c in convs if c.get("id") != chat_id]
+    if len(kept) == len(convs):
+        return False
+    data["conversations"] = kept
+    if data.get("active_chat") == chat_id:
+        data["active_chat"] = kept[0]["id"] if kept else None
+    _write_store(owner, data, key)
+    return True
+
+
+@router.get("/api/assistant/chats")
+async def list_chats(request: Request):
+    return _list_chats(_owner(request), _store_key(request))
+
+
+@router.get("/api/assistant/sessions/search")
+async def search_sessions(request: Request, q: str = "", limit: int = 20):
+    owner = _owner(request)
+    return {"query": q,
+            "results": _search_sessions(owner, _store_key(request), q, limit)}
+
+
+class ChatCreateIn(pydantic.BaseModel):
+    title: str = ""
+
+
+@router.post("/api/assistant/chats")
+async def create_chat(k: ChatCreateIn, request: Request):
+    owner = _owner(request)
+    chat = _create_chat(owner, k.title, _store_key(request))
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "created",
+        "chat_id": chat.get("id") or "",
+        "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_created",
+                           {"chat_id": chat.get("id") or ""})
+    await automation.fire_event(owner, "chat_created",
+                                {"chat_id": chat.get("id") or ""})
+    return chat
+
+
+class ChatsDeleteIn(pydantic.BaseModel):
+    ids: list[str] = []
+
+
+@router.post("/api/assistant/chats/bulk-delete")
+async def delete_chats_bulk(k: ChatsDeleteIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    removed = _delete_chats(owner, k.ids[:500], key)
+    for cid in removed:
+        assistant_agents.purge_chat(owner, cid)
+        _purge_chat_records(owner, key, cid)
+        _desktop_session_event(owner, "chat_deleted", {"chat_id": cid})
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "deleted",
+        "client_id": assistant_events.client_id(request)})
+    return {"ok": True, "deleted": removed, "chats": _list_chats(owner, key)}
+
+
+class RevertIn(pydantic.BaseModel):
+    index: int = 0
+
+
+@router.post("/api/assistant/chats/{chat_id}/revert")
+async def revert_chat(chat_id: str, k: RevertIn, request: Request):
+    """Keep messages before `index` (session revert to a turn boundary)."""
+    owner = _owner(request)
+    key = _store_key(request)
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    msgs = chat.get("messages") or []
+    keep = max(0, min(len(msgs), int(k.index or 0)))
+    chat["messages"] = msgs[:keep]
+    chat["updated"] = time.time()
+    _write_store(owner, data, key)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "saved", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_archived",
+                           {"chat_id": chat_id,
+                            "archived": bool(k.archived)})
+    return _chat_view(chat, chat_id)
+
+
+@router.get("/api/assistant/chats/stats")
+async def chat_stats(request: Request):
+    data = _read_store(_owner(request), _store_key(request))
+    convs = data.get("conversations") or []
+    return {"chats": len(convs),
+            "archived": sum(1 for c in convs if c.get("archived")),
+            "messages": sum(len(c.get("messages") or []) for c in convs)}
+
+
+@router.get("/api/assistant/chats/{chat_id}/export")
+async def export_chat(chat_id: str, request: Request):
+    chat = _get_chat(_owner(request), chat_id, _store_key(request))
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    return {"version": 1, "title": chat.get("title") or "New chat",
+            "messages": chat.get("messages") or [],
+            "pinned_docs": chat.get("pinned_docs") or []}
+
+
+class ForkIn(pydantic.BaseModel):
+    index: int | None = None
+
+
+@router.post("/api/assistant/chats/{chat_id}/fork")
+async def fork_chat(chat_id: str, k: ForkIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    data = _read_store(owner, key)
+    src = _find_chat(data, chat_id)
+    if src is None:
+        raise HTTPException(404, "chat not found")
+    msgs = list(src.get("messages") or [])
+    if k.index is not None:
+        msgs = msgs[:max(0, min(len(msgs), int(k.index)))]
+    now = time.time()
+    cid = secrets.token_hex(8)
+    chat = {"id": cid, "title": ("Fork: " + (src.get("title") or "chat"))[:120],
+            "messages": msgs, "pinned_docs": list(src.get("pinned_docs") or []),
+            "created": now, "updated": now}
+    data.setdefault("conversations", [])[:0] = [chat]
+    data["active_chat"] = cid
+    _write_store(owner, data, key)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "created", "chat_id": cid,
+        "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_forked",
+                           {"chat_id": cid, "source": chat_id})
+    return _chat_view(chat, cid)
+
+
+class ImportChatIn(pydantic.BaseModel):
+    version: int = 1
+    title: str = "Imported chat"
+    messages: list = []
+    pinned_docs: list = []
+
+
+@router.post("/api/assistant/chats/import")
+async def import_chat(k: ImportChatIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    msgs = _clean_messages(k.messages)
+    data = _read_store(owner, key)
+    now = time.time()
+    cid = secrets.token_hex(8)
+    chat = {"id": cid, "title": str(k.title or "Imported chat")[:120],
+            "messages": msgs,
+            "pinned_docs": [str(x)[:200] for x in (k.pinned_docs or [])][:100],
+            "created": now, "updated": now}
+    data.setdefault("conversations", [])[:0] = [chat]
+    data["active_chat"] = cid
+    _write_store(owner, data, key)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "created", "chat_id": cid,
+        "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_imported", {"chat_id": cid})
+    return _chat_view(chat, cid)
+
+
+class ArchiveIn(pydantic.BaseModel):
+    archived: bool = True
+
+
+@router.post("/api/assistant/chats/{chat_id}/archive")
+async def archive_chat(chat_id: str, k: ArchiveIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    chat["archived"] = bool(k.archived)
+    _write_store(owner, data, key)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "saved", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
+    return _chat_view(chat, chat_id)
+
+
+@router.get("/api/assistant/chats/{chat_id}")
+async def get_chat(chat_id: str, request: Request):
+    chat = _get_chat(_owner(request), chat_id, _store_key(request))
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    return chat
+
+
+class ChatSaveIn(pydantic.BaseModel):
+    messages: list = []
+    title: str | None = None
+    pinned_docs: list[str] | None = None
+    workspace: str | None = None
+    harness_id: str | None = None
+
+
+@router.post("/api/assistant/chats/{chat_id}")
+async def save_chat(chat_id: str, k: ChatSaveIn, request: Request):
+    owner = _owner(request)
+    chat = _save_chat(owner, chat_id, k.messages, k.title,
+                      k.pinned_docs, _store_key(request),
+                      workspace=k.workspace, harness_id=k.harness_id)
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "saved", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_saved", {"chat_id": chat_id})
+    await automation.fire_event(owner, "chat_saved", {"chat_id": chat_id})
+    return chat
+
+
+@router.post("/api/assistant/chats/{chat_id}/clear")
+async def clear_chat(chat_id: str, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    chat = _clear_chat(owner, chat_id, key)
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    assistant_agents.purge_chat(owner, chat_id)
+    _purge_chat_records(owner, key, chat_id)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "cleared", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_cleared", {"chat_id": chat_id})
+    return chat
+
+
+@router.delete("/api/assistant/chats/{chat_id}")
+async def delete_chat(chat_id: str, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    ok = _delete_chat(owner, chat_id, key)
+    if not ok:
+        raise HTTPException(404, "chat not found")
+    assistant_agents.purge_chat(owner, chat_id)
+    _purge_chat_records(owner, key, chat_id)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "deleted", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
+    _desktop_session_event(owner, "chat_deleted", {"chat_id": chat_id})
+    await automation.fire_event(owner, "chat_deleted", {"chat_id": chat_id})
+    return {"ok": True, "chats": _list_chats(owner, key)}
+
+
+class TerminalTargetIn(pydantic.BaseModel):
+    target: str = "sandbox"
+
+
+@router.post("/api/assistant/terminal-target")
+async def set_terminal_target(k: TerminalTargetIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    target = str(k.target or "").strip()
+    if target not in ("sandbox", "farm", "companion"):
+        raise HTTPException(400, "invalid terminal target")
+    if target == "farm" and not _control_identity():
+        raise HTTPException(403, "farm native terminal is admin-only")
+    settings = _load_settings(owner, key)
+    settings["terminal_target"] = target
+    _save_settings(owner, settings, key)
+    _invalidate_config_cache(owner)
+    return {"ok": True, "target": target}
+
+
+@router.get("/api/assistant/notifications")
+async def assistant_notifications_list(request: Request):
+    import assistant_notifications
+    return {"notifications": assistant_notifications.list_for(_owner(request))}
+
+
+@router.delete("/api/assistant/notifications")
+async def assistant_notifications_clear(request: Request):
+    import assistant_notifications
+    assistant_notifications.clear(_owner(request))
+    return {"ok": True}
+
+
+@router.delete("/api/assistant/notifications/{note_id}")
+async def assistant_notifications_remove(note_id: str, request: Request):
+    import assistant_notifications
+    if not assistant_notifications.remove(_owner(request), note_id):
+        raise HTTPException(404, "notification not found")
+    return {"ok": True}
+
+
+class AutomationIn(pydantic.BaseModel):
+    name: str = ""
+    cron: str = ""
+    kind: str = "task"
+    trigger_type: str = "cron"
+    trigger_event: str = ""
+    target: str = "sandbox"
+    command: str = ""
+    prompt: str = ""
+    model: str = ""
+    harness_id: str = ""
+    workspace: str = ""
+    offline_policy: str = "skip"
+    timeout: int = 60
+    max_rounds: int = 0
+    max_tokens: int = 0
+    enabled: bool = True
+
+
+async def _automation_payload(k: AutomationIn, request: Request) -> dict:
+    data = k.model_dump()
+    if (data.get("target") in ("companion", "sandbox") and
+            str(data.get("prompt") or "").strip() and
+            not str(data.get("command") or "").strip()):
+        data["target"] = "agent"
+    if data.get("target") in ("agent", "companion"):
+        owner = _owner(request)
+        sel = companion_harness.selected(owner)
+        if sel and sel != "none":
+            if not str(data.get("harness_id") or "").strip():
+                data["harness_id"] = sel
+            if not str(data.get("workspace") or "").strip():
+                data["workspace"] = companion_harness.workspace(owner, sel)
+    if data.get("target") == "agent":
+        if not str(data.get("prompt") or "").strip():
+            data["prompt"] = str(data.get("name") or "Scheduled task")
+        if not str(data.get("model") or "").strip():
+            ctx = await run_in_threadpool(_context, request)
+            chat = ctx.get("chat") or []
+            if chat:
+                data["model"] = str(chat[0])
+        if not data.get("model"):
+            raise HTTPException(400, "no chat model available for agent automation")
+    return data
+
+
+async def _handle_automation_tool(tool: str, args: dict, request: Request) -> str:
+    owner = _owner(request)
+    key = (access.request_token_from_scope(request.scope)
+           or access.request_key(request) or "").strip()
+    if not key:
+        return "[error] an API-key identity is required for automations"
+    if tool == "automation_list":
+        return json.dumps({"jobs": [_automation_public(j)
+                                    for j in automation.list_jobs(owner)]},
+                          indent=2)[:12000]
+    if tool == "automation_run":
+        job_id = str(args.get("id") or "")
+        res = await automation.run_now(owner, job_id)
+        return json.dumps(res, default=str)[:12000]
+    if tool == "automation_delete":
+        ok = automation.delete_job(owner, str(args.get("id") or ""))
+        return "deleted" if ok else "[error] automation not found"
+    if tool == "automation_toggle":
+        jid = str(args.get("id") or "")
+        job = automation.get_job(owner, jid)
+        if not job:
+            return "[error] automation not found"
+        out = automation.set_enabled(owner, jid, not bool(job["enabled"]))
+        return json.dumps(_automation_public(out), indent=2)
+    if tool == "automation_create":
+        try:
+            args = dict(args)
+            if "target" not in args:
+                sel = companion_harness.selected(owner)
+                args["target"] = "companion" if sel and sel != "none" else "sandbox"
+            k = AutomationIn(**{key: args[key] for key in args
+                                if key in AutomationIn.model_fields})
+            if k.target == "companion" and not companion_harness.connected(owner):
+                return "[error] connect a companion before scheduling companion jobs"
+            if k.target != "agent" and not k.command.strip():
+                return ("[error] terminal automations need a command; "
+                        "for a prompt-only job use target=agent with prompt+model")
+            data = await _automation_payload(k, request)
+            data.update({"owner": owner,
+                         "key_enc": secrets_vault.encrypt_value(key),
+                         "base": str(request.base_url).rstrip("/"),
+                         "user": _login_name(request)})
+            job = automation.save_job(owner, data)
+            return json.dumps(_automation_public(job), indent=2)[:12000]
+        except Exception as e:
+            return "[error] " + str(e)
+    return "[error] unknown automation tool"
+
+
+def _automation_public(j: dict) -> dict:
+    return {k: v for k, v in j.items() if k not in ("key_enc",)}
+
+
+@router.get("/api/assistant/automations")
+async def list_automations(request: Request):
+    return {"jobs": [_automation_public(j)
+                     for j in automation.list_jobs(_owner(request))]}
+
+
+@router.post("/api/assistant/automations")
+async def create_automation(k: AutomationIn, request: Request):
+    owner = _owner(request)
+    key = (access.request_token_from_scope(request.scope)
+           or access.request_key(request) or "").strip()
+    if not key:
+        raise HTTPException(400, "an API-key identity is required for automations")
+    if k.target == "companion" and not companion_harness.connected(owner):
+        raise HTTPException(400, "connect a companion before scheduling companion jobs")
+    if k.target != "agent" and not k.command.strip():
+        raise HTTPException(400, "terminal automations need a command; "
+                            "for a prompt-only job use target=agent")
+    data = await _automation_payload(k, request)
+    data.update({
+        "owner": owner,
+        "key_enc": secrets_vault.encrypt_value(key),
+        "base": str(request.base_url).rstrip("/"),
+        "user": _login_name(request),
+    })
+    try:
+        job = automation.save_job(owner, data)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "job": _automation_public(job)}
+
+
+@router.patch("/api/assistant/automations/{job_id}")
+async def update_automation(job_id: str, k: AutomationIn, request: Request):
+    owner = _owner(request)
+    if not automation.get_job(owner, job_id):
+        raise HTTPException(404, "automation not found")
+    if k.target == "companion" and not companion_harness.connected(owner):
+        raise HTTPException(400, "connect a companion before scheduling companion jobs")
+    if k.target != "agent" and not k.command.strip():
+        raise HTTPException(400, "terminal automations need a command")
+    data = await _automation_payload(k, request)
+    try:
+        job = automation.save_job(owner, data, job_id)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "job": _automation_public(job)}
+
+
+@router.delete("/api/assistant/automations/{job_id}")
+async def delete_automation(job_id: str, request: Request):
+    if not automation.delete_job(_owner(request), job_id):
+        raise HTTPException(404, "automation not found")
+    return {"ok": True}
+
+
+@router.post("/api/assistant/automations/{job_id}/toggle")
+async def toggle_automation(job_id: str, request: Request):
+    job = automation.get_job(_owner(request), job_id)
+    if not job:
+        raise HTTPException(404, "automation not found")
+    out = automation.set_enabled(_owner(request), job_id, not bool(job["enabled"]))
+    return {"ok": True, "job": _automation_public(out)}
+
+
+@router.get("/api/assistant/automations/{job_id}/runs")
+async def automation_runs(job_id: str, request: Request, limit: int = 50):
+    owner = _owner(request)
+    if not automation.get_job(owner, job_id):
+        raise HTTPException(404, "automation not found")
+    return {"runs": automation.list_runs(owner, job_id, limit)}
+
+
+@router.post("/api/assistant/automations/{job_id}/run")
+async def run_automation(job_id: str, request: Request):
+    res = await automation.run_now(_owner(request), job_id)
+    if not res.get("ok"):
+        raise HTTPException(400, str(res.get("error") or "run failed"))
+    return res
+
+
+@router.get("/api/assistant/history")
+async def get_history(request: Request):
+    return {"messages": _load_history(_owner(request), _store_key(request))}
+
+
+class HistoryIn(pydantic.BaseModel):
+    messages: list = []
+
+
+@router.post("/api/assistant/history")
+async def put_history(k: HistoryIn, request: Request):
+    owner = _owner(request)
+    _save_history(owner, k.messages, _store_key(request))
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "saved", "chat_id": "",
+        "client_id": assistant_events.client_id(request)})
+    return {"ok": True}
+
+
+@router.delete("/api/assistant/history")
+async def clear_history(request: Request):
+    owner = _owner(request)
+    _save_history(owner, [], _store_key(request))
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "cleared", "chat_id": "",
+        "client_id": assistant_events.client_id(request)})
+    return {"ok": True}
+
+
+class SettingsIn(pydantic.BaseModel):
+    settings: dict = {}
+    client_id: str = ""
+
+
+@router.get("/api/assistant/settings")
+async def get_assistant_settings(request: Request):
+    return {"settings": _load_settings(_owner(request), _store_key(request))}
+
+
+@router.get("/api/assistant/settings/stream")
+async def assistant_settings_stream(request: Request):
+    owner = _owner(request)
+
+    async def gen():
+        q = _settings_subscribe(owner)
+        try:
+            yield ": connected\n\n"
+            while True:
+                try:
+                    msg = await asyncio.wait_for(q.get(), timeout=20.0)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                yield "data: " + json.dumps(msg) + "\n\n"
+        finally:
+            _settings_unsubscribe(owner, q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
+@router.post("/api/assistant/settings")
+async def put_assistant_settings(k: SettingsIn, request: Request):
+    owner = _owner(request)
+    store_key = _store_key(request)
+    _save_settings(owner, k.settings or {}, store_key)
+    _settings_publish(owner, _load_settings(owner, store_key),
+                      str(k.client_id or ""))
+    return {"ok": True}
+
+
+class ProfileIn(pydantic.BaseModel):
+    profile: dict = {}
+
+
+@router.get("/api/assistant/agent-profiles")
+async def list_agent_profiles(request: Request, custom: bool = False):
+    owner = _owner(request)
+    key = _store_key(request)
+    return {"profiles": (_load_agent_profiles(owner, key) if custom
+                         else _agent_profiles(owner, key))}
+
+
+@router.post("/api/assistant/agent-profiles")
+async def save_agent_profile(k: ProfileIn, request: Request):
+    p = dict(k.profile or {})
+    pid = str(p.get("id") or "").strip()[:80]
+    if not pid:
+        raise HTTPException(400, "agent id is required")
+    p["id"] = pid
+    p["name"] = str(p.get("name") or pid)[:120]
+    p["permissions"] = p.get("permissions") if isinstance(
+        p.get("permissions"), list) else []
+    owner = _owner(request)
+    key = _store_key(request)
+    vals = _load_agent_profiles(owner, key)
+    vals = [v for v in vals if str(v.get("id")) != pid]
+    vals.append(p)
+    _save_agent_profiles(owner, key, vals)
+    return {"ok": True, "profiles": _agent_profiles(owner, key)}
+
+
+@router.delete("/api/assistant/agent-profiles/{agent_id}")
+async def delete_agent_profile(agent_id: str, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    vals = [v for v in _load_agent_profiles(owner, key)
+            if str(v.get("id")) != agent_id]
+    _save_agent_profiles(owner, key, vals)
+    return {"ok": True, "profiles": _agent_profiles(owner, key)}
+
+
+class AgentProfilesBulkIn(pydantic.BaseModel):
+    profiles: list = []
+
+
+@router.put("/api/assistant/agent-profiles")
+async def replace_agent_profiles(k: AgentProfilesBulkIn, request: Request):
+    vals = []
+    for p in (k.profiles or []):
+        if not isinstance(p, dict):
+            continue
+        pid = str(p.get("id") or "").strip()[:80]
+        if not pid:
+            continue
+        p = dict(p)
+        p["id"] = pid
+        p["name"] = str(p.get("name") or pid)[:120]
+        p["permissions"] = p.get("permissions") if isinstance(
+            p.get("permissions"), list) else []
+        vals.append(p)
+    _save_agent_profiles(_owner(request), _store_key(request), vals)
+    return {"ok": True}
+
+
+class CommandIn(pydantic.BaseModel):
+    command: dict = {}
+
+
+@router.get("/api/assistant/commands")
+async def list_commands(request: Request, custom: bool = False):
+    owner = _owner(request)
+    key = _store_key(request)
+    if custom:
+        return {"commands": _load_commands(owner, key)}
+    rows = _commands(owner, key)
+    # Installed prompt templates appear as slash options. They are expanded
+    # only when the user actually sends /<slug>; prompt bodies are never
+    # injected into ordinary chat turns.
+    try:
+        ctx = await run_in_threadpool(_context, request)
+        sel = _load_settings(owner, key).get("prompts")
+        prompts_rows = _prompt_commands(ctx, sel if isinstance(sel, list) else None)
+        rows = rows + [{"name": p["name"], "description": p.get("description") or "",
+                        "prompt_slug": p.get("prompt_slug") or ""}
+                       for p in prompts_rows]
+    except Exception:
+        pass
+    return {"commands": rows}
+
+
+@router.post("/api/assistant/commands")
+async def save_command(k: CommandIn, request: Request):
+    c = dict(k.command or {})
+    name = str(c.get("name") or "").strip().lstrip("/")[:80]
+    if not name or not str(c.get("template") or "").strip():
+        raise HTTPException(400, "command name and template are required")
+    c["name"] = name
+    c["template"] = str(c["template"])[:8000]
+    owner = _owner(request)
+    key = _store_key(request)
+    vals = _load_commands(owner, key)
+    vals = [v for v in vals if str(v.get("name")) != name]
+    vals.append(c)
+    _save_commands(owner, key, vals)
+    return {"ok": True, "commands": _commands(owner, key)}
+
+
+@router.delete("/api/assistant/commands/{name}")
+async def delete_command(name: str, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    vals = [v for v in _load_commands(owner, key)
+            if str(v.get("name")) != name]
+    _save_commands(owner, key, vals)
+    return {"ok": True, "commands": _commands(owner, key)}
+
+
+@router.get("/api/assistant/permissions")
+async def get_assistant_permissions(request: Request):
+    return {"rules": _load_permissions(_owner(request), _store_key(request))}
+
+
+@router.delete("/api/assistant/permissions")
+async def clear_assistant_permissions(request: Request):
+    _save_permissions(_owner(request), _store_key(request), [])
+    return {"ok": True}
+
+
+class ProvidersIn(pydantic.BaseModel):
+    providers: list = []
+
+
+@router.get("/api/assistant/providers")
+async def list_assistant_providers(request: Request):
+    return {"providers": _public_providers(_owner(request),
+                                           _store_key(request))}
+
+
+@router.put("/api/assistant/providers")
+async def put_assistant_providers(k: ProvidersIn, request: Request):
+    _save_providers(_owner(request), _store_key(request), k.providers or [])
+    return {"ok": True,
+            "providers": _public_providers(_owner(request),
+                                           _store_key(request))}
+
+
+class CloudModelsIn(pydantic.BaseModel):
+    api_key: str = ""
+    concurrency: int | None = None
+
+
+@router.post("/api/assistant/cloud/models")
+async def assistant_cloud_models(k: CloudModelsIn, request: Request):
+    """Admin: validate the Ollama Cloud key, store it in the vault, cache models.
+
+    Cloud models are only offered in the Assistant/companion chat and are
+    granted per user through the normal access-key model grants.
+    """
+    if not _control_identity():
+        raise HTTPException(404, "not found")
+    owner = _owner(request)
+    _migrate_legacy_cloud(owner)
+    api_key = str(k.api_key or "").strip()
+    if not api_key:
+        api_key = secrets_vault.get_ollama_api_key(owner)
+    if not api_key:
+        raise HTTPException(400, "Ollama Cloud API key is required")
+    url = OLLAMA_CLOUD_BASE + "/api/tags"
+    try:
+        timeout = httpx.Timeout(20.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            r = await client.get(
+                url, headers={"Authorization": f"Bearer {api_key}"})
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"Could not reach Ollama Cloud: {e}")
+    if r.status_code == 401:
+        raise HTTPException(400, "Ollama Cloud rejected that API key")
+    if r.status_code != 200:
+        raise HTTPException(
+            502, f"Ollama Cloud returned HTTP {r.status_code}")
+    try:
+        data = r.json()
+    except Exception:
+        raise HTTPException(502, "Ollama Cloud returned invalid JSON")
+    meta, models = [], []
+    for m in (data.get("models") or []):
+        if not isinstance(m, dict):
+            continue
+        name = str(m.get("name") or m.get("model") or "").strip()
+        if not name or name in models:
+            continue
+        models.append(name)
+        meta.append({"name": name,
+                     "capabilities": [str(x) for x in
+                                      (m.get("capabilities") or [])]})
+    secrets_vault.set_ollama_api_key(api_key, owner)
+    _save_cloud_models(meta, owner)
+    _invalidate_config_cache()
+    asyncio.create_task(_refresh_cloud_contexts(models, owner))
+    if k.concurrency is not None:
+        _save_cloud_concurrency(k.concurrency)
+    _CLOUD_STATUS.update(ts=0.0, data={})
+    _alog("cloud_models user=%s models=%d vision=%d",
+          _login_name(request), len(models),
+          sum(1 for m in meta if "vision" in m["capabilities"]))
+    return {"ok": True, "models": models,
+            "vision": [m["name"] for m in meta
+                       if "vision" in m["capabilities"]],
+            "key_set": True}
+
+
+@router.delete("/api/assistant/cloud/models")
+async def assistant_cloud_clear(request: Request):
+    """Admin: remove the Ollama Cloud key and cached model list."""
+    if not _control_identity():
+        raise HTTPException(404, "not found")
+    owner = _owner(request)
+    secrets_vault.set_ollama_api_key("", owner)
+    _save_cloud_models([], owner)
+    if _control_identity():
+        secrets_vault.set_ollama_api_key("", "")
+        _save_cloud_models([], "")
+    _CLOUD_STATUS.update(ts=0.0, data={})
+    return {"ok": True, "key_set": False}
+
+
+_CLOUD_STATUS = {"ts": 0.0, "data": {}}
+_CLOUD_STATUS_TTL = 60.0
+
+
+def _cloud_balance_summary(data: dict) -> dict:
+    data = data if isinstance(data, dict) else {}
+    inc = data.get("included") or {}
+    pur = data.get("purchased") or {}
+    out = {"purchased_usd": pur.get("balance_usd")}
+    if isinstance(inc, dict) and "balance_usd" in inc:
+        out.update({
+            "included_usd": inc.get("balance_usd"),
+            "allowance_usd": inc.get("allowance_usd"),
+            "period_until": (inc.get("period") or {}).get("until"),
+        })
+    elif isinstance(inc, dict) and "session" in inc:
+        out["session_percent"] = (inc.get("session") or {}).get(
+            "remaining_percent")
+        out["weekly_percent"] = (inc.get("weekly") or {}).get(
+            "remaining_percent")
+    return out
+
+
+@router.get("/api/assistant/cloud/status")
+async def assistant_cloud_status(request: Request):
+    """Admin: account balance + last-24h usage for the vault Ollama key.
+
+    Cached for a minute because Ollama caps these endpoints at 10 req/min.
+    """
+    if not _control_identity():
+        raise HTTPException(404, "not found")
+    _migrate_legacy_cloud(_owner(request))
+    api_key = secrets_vault.get_ollama_api_key(_owner(request))
+    if not api_key:
+        return {"configured": False}
+    now = time.time()
+    if (now - float(_CLOUD_STATUS.get("ts") or 0)
+            < _CLOUD_STATUS_TTL):
+        return _CLOUD_STATUS["data"]
+    headers = {"Authorization": f"Bearer {api_key}"}
+    try:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(20.0)) as client:
+            bal, use = await asyncio.gather(
+                client.get(OLLAMA_CLOUD_BASE + "/api/balance",
+                           headers=headers),
+                client.get(OLLAMA_CLOUD_BASE + "/api/usage",
+                           params={"range": "24h"}, headers=headers),
+                return_exceptions=True)
+    except Exception as e:  # noqa: BLE001
+        return {"configured": True, "error": str(e)}
+    if isinstance(bal, Exception) or isinstance(use, Exception):
+        return {"configured": True,
+                "error": str(bal if isinstance(bal, Exception) else use)}
+    if bal.status_code == 401 or use.status_code == 401:
+        return {"configured": True, "error": "Ollama Cloud rejected the key"}
+    data = {"configured": True}
+    try:
+        data["balance"] = _cloud_balance_summary(bal.json())
+    except Exception:
+        data["balance"] = {}
+    try:
+        totals = (use.json() or {}).get("totals") or {}
+        data["usage_24h"] = {
+            "requests": totals.get("request_count"),
+            "usd": totals.get("usage_usd"),
+            "input_tokens": totals.get("input_tokens"),
+            "output_tokens": totals.get("output_tokens"),
+        }
+    except Exception:
+        data["usage_24h"] = {}
+    _CLOUD_STATUS.update(ts=now, data=data)
+    return data
+
+
+# ---------------- capability config / context ----------------
+def _ids(models) -> list:
+    return [m.get("model_id") for m in (models or [])
+            if isinstance(m, dict) and m.get("model_id")]
+
+
+def _ids_with_variants(models) -> list:
+    """Base ids plus every granted `mid--variant` id.
+
+    Assistant dropdowns must offer variants the key is granted; the access
+    filter already narrowed the embedded `variants` list to those.
+    """
+    out = []
+    seen = set()
+    for m in (models or []):
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("model_id") or "").strip()
+        if mid and mid not in seen:
+            seen.add(mid)
+            out.append(mid)
+        for v in (m.get("variants") or []):
+            if not isinstance(v, dict):
+                continue
+            lab = str(v.get("label") or "").strip()
+            if not lab:
+                continue
+            vid = f"{mid}--{lab}"
+            if vid not in seen:
+                seen.add(vid)
+                out.append(vid)
+    return out
+
+
+def _memory_state():
+    """Whether the memory stack (Qdrant) is usable right now."""
+    try:
+        s = qdrant.status()
+        docker_ok = bool((s.get("docker") or {}).get("available"))
+        c = s.get("container") or {}
+        if not docker_ok:
+            return False, "Docker is not installed"
+        if not c.get("exists"):
+            return False, "Qdrant is not installed"
+        if not c.get("running"):
+            return False, "Qdrant is stopped"
+        return True, ""
+    except Exception as e:  # noqa: BLE001
+        return False, str(e)[:200]
+
+
+def _prompts_context(request: Request) -> list:
+    try:
+        from farm_addons import prompts as prompt_store
+        tok = (access.request_key(request)
+               or access.request_token_from_scope(request.scope) or "").strip()
+        if tok:
+            rec = access.key_record(tok)
+            allow = (prompt_store.scope_for_record(rec, tok)
+                     if rec else set())
+        else:
+            allow = (None if (access.first_run() or access.is_admin(None))
+                     else set())
+        return [p for p in prompt_store.list_prompts()
+                if allow is None or p.get("slug") in allow]
+    except Exception:
+        return []
+
+
+def _context(request: Request) -> dict:
+    owner = _owner(request)
+    _migrate_legacy_cloud(owner)
+    try:
+        engine = engine_registry.get_engine()
+        models = cfg.list_models()
+        chat = _ids_with_variants(
+            _access_filter_models(engine.filter_models(models)))
+        vision = _ids_with_variants(
+            _access_filter_models(engine.filter_vision_models(models)))
+        audio = _ids_with_variants(
+            _access_filter_models(engine.filter_audio_models(models)))
+        emb = _ids_with_variants(
+            _access_filter_models(engine.filter_embedding_models(models)))
+        try:
+            dec = _ids_with_variants(
+                _access_filter_models(engine.filter_decision_models(models)))
+        except Exception:
+            dec = []
+    except Exception:
+        chat = vision = audio = emb = dec = []
+    exclude = set(audio) | set(emb) | set(dec)
+    chat = [m for m in chat if m not in exclude]
+    # Vision models are also chat-capable (text in, text out), so the Chat
+    # picker must offer them too — but never an audio/embedding/decision model
+    # that merely carries a projector.
+    for vid in vision:
+        if vid not in exclude and vid not in chat:
+            chat.append(vid)
+
+    try:
+        _merge_provider_models(
+            {"chat": chat}, _load_providers(_owner(request),
+                                            _store_key(request)))
+    except Exception:
+        pass
+    # Ollama Cloud models are admin-configured and granted per user exactly
+    # like farm models. They are only exposed to the Assistant/companion
+    # chat picker, never to other farm features.
+    try:
+        if secrets_vault.ollama_api_key_set(owner):
+            for raw in _cloud_models_cached(owner):
+                mid = "ollama:" + raw
+                if mid not in chat:
+                    chat.append(mid)
+                if _cloud_supports(raw, "vision", owner) and mid not in vision:
+                    vision.append(mid)
+    except Exception:
+        pass
+
+    allow = None
+    try:
+        allow = skills_host.allowed_for_request(request)
+    except Exception:
+        # keyless console: admins see all skills; anonymous keys see none
+        allow = None if access.is_admin(None) else set()
+    sk = []
+    for s in skills.list_skills():
+        slug = s.get("slug")
+        if allow is not None and slug not in allow:
+            continue
+        sk.append({"slug": slug, "name": s.get("name") or slug,
+                   "description": (s.get("description") or "")[:300]})
+
+    mcp = []
+    try:
+        for c in mcp_manager.connections_allowed():
+            mcp.append({
+                "namespace": c.namespace,
+                "status": c.status,
+                "instructions": str(getattr(c, "instructions", "") or "")[:8000],
+                "prompts": [{"name": getattr(p, "name", ""),
+                             "description": (getattr(p, "description", "") or "")[:300],
+                             "arguments": [getattr(a, "name", "")
+                                           for a in (getattr(p, "arguments", None) or [])]}
+                            for p in (getattr(c, "prompts", None) or [])][:50],
+                "tools": [{"name": getattr(t, "name", ""),
+                           "description": (getattr(t, "description", "") or "")[:200],
+                           "inputSchema": (getattr(t, "inputSchema", None)
+                                           or {"type": "object",
+                                               "properties": {}})}
+                          for t in (c.tools or [])],
+            })
+    except Exception:
+        pass
+
+    qallow = access.request_qdrant_allow(request)
+    mem_available, mem_reason = _memory_state()
+    user_coll = _user_collection(request)
+    try:
+        colls = qdrant.collections() if mem_available else []
+    except Exception:
+        colls = []
+    if qallow is not None:
+        colls = [c for c in colls if c in qallow or c == user_coll]
+        granted = sorted(set(qallow) | {user_coll})
+    else:
+        granted = sorted(set(colls) | {user_coll})
+    terminal_installed = False
+    terminal_running = False
+    try:
+        tst = terminal.status()
+        tc = tst.get("container") or {}
+        terminal_installed = bool(tc.get("exists"))
+        terminal_running = bool(tc.get("running"))
+    except Exception:
+        pass
+    try:
+        pref = str(_load_settings(owner, _store_key(request)).get("desktop_harness") or "")
+        if pref and not companion_harness.selected(owner):
+            if any(h.get("id") == pref for h in
+                   companion_harness.harnesses(owner, include_offline=True)):
+                companion_harness.select(owner, pref)
+    except Exception:
+        pass
+    return {"chat": chat, "vision": vision, "audio": audio,
+            "embedding": emb, "decision": dec,
+            "skills": sk, "mcp": mcp, "collections": colls,
+            "collections_granted": granted,
+            "user_collection": user_coll,
+            "memory_available": mem_available,
+            "memory_reason": mem_reason,
+            "memory_meta": addon_config.rag_collection_meta(),
+            "terminal_installed": terminal_installed,
+            "terminal_running": terminal_running,
+            "cloud_admin": _control_identity(),
+            "cloud_configured": secrets_vault.ollama_api_key_set(owner),
+            "farm_native_admin": bool(_control_identity()),
+            "terminal_target": _terminal_target(owner, _store_key(request)),
+            "cloud_concurrency": assistant_agents.cloud_concurrency(),
+            "cloud_contexts": assistant_agents.cloud_contexts(),
+            **_desktop_agent_state(request),
+            "desktop_agent_harnesses": companion_harness.harnesses(
+                _owner(request)),
+            "desktop_agent_selected": companion_harness.selected(
+                _owner(request)),
+            "prompts": _prompts_context(request),
+            "installed_plugins": [
+                {"id": p.get("id"), "name": p.get("name"),
+                 "version": p.get("version") or "",
+                 "package": p.get("package") or "",
+                 "format": p.get("format") or "farm"}
+                for p in plugins_store.list_plugins()
+                if p.get("enabled") is not False and
+                (access.request_plugins_allow(request) is None or
+                 str(p.get("id")) in access.request_plugins_allow(request))]}
+
+
+@router.get("/api/assistant/config")
+async def assistant_config(request: Request):
+    owner = _owner(request)
+    now = time.time()
+    cached = _ASSISTANT_CONFIG_CACHE.get(owner)
+    if cached and now - cached[0] < 2.5:
+        return copy.deepcopy(cached[1])
+    ctx = await run_in_threadpool(_context, request)
+    if companion_harness.connected(owner):
+        # Never block first paint on a companion round-trip. The Tools tab
+        # fetches the plugin catalog separately; use it here only if warm.
+        cat = (_PLUGIN_TOOLS_CACHE.get(owner) or {}).get("catalog") or {}
+        if cat:
+            cat = _filter_plugin_catalog(cat, access.request_plugins_allow(request))
+            _merge_provider_models(ctx, cat.get("providers") or [])
+            ctx["desktop_plugin_tools"] = cat.get("tools") or []
+    _ASSISTANT_CONFIG_CACHE[owner] = (now, copy.deepcopy(ctx))
+    return ctx
+
+
+def _context_prompt(ctx: dict, use_skills: bool, use_mcp: bool,
+                    skills_sel=None, mcp_sel=None) -> str:
+    lines = []
+    if use_skills and ctx.get("skills"):
+        sel = set(skills_sel) if skills_sel is not None else None
+        picked = [s for s in ctx["skills"]
+                  if sel is None or s.get("slug") in sel]
+        if picked:
+            lines.append("Available skills (Agent Skills you may follow). "
+                         "Use the `skill` tool to load full instructions "
+                         "before applying one:")
+            for s in picked:
+                lines.append(f"- {s['name']}: {s['description']}")
+    if use_mcp and ctx.get("mcp"):
+        sel = set(mcp_sel) if mcp_sel is not None else None
+        picked = [s for s in ctx["mcp"]
+                  if sel is None or s.get("namespace") in sel]
+        if picked:
+            lines.append("Available MCP tools hosted by this farm "
+                         "(namespaced server__tool):")
+            for s in picked:
+                if s.get("instructions"):
+                    lines.append(
+                        f"MCP server {s['namespace']} instructions:\n"
+                        + str(s["instructions"]))
+                for t in s["tools"][:60]:
+                    desc = (f" — {t['description']}"
+                            if t.get("description") else "")
+                    lines.append(f"- {s['namespace']}__{t['name']}{desc}")
+    return "\n".join(lines)
+
+
+DOC_CONTEXT_MARKER = "[farm-doc-context]"
+
+
+def _has_doc_context(messages) -> bool:
+    return bool(_doc_context_ids(messages))
+
+
+def _doc_context_ids(messages) -> set:
+    ids = set()
+    for m in (messages or []):
+        text = str(getattr(m, "content", "") or "")
+        if not text.startswith(DOC_CONTEXT_MARKER):
+            continue
+        first = text.split("\n", 1)[0]
+        tail = first[len(DOC_CONTEXT_MARKER):].strip()
+        ids.update(x.strip() for x in tail.split(",") if x.strip())
+    return ids
+
+
+class DocContextIn(pydantic.BaseModel):
+    collection: str
+    doc_ids: list[str] = []
+
+
+@router.post("/api/assistant/docs/context")
+async def assistant_doc_context(k: DocContextIn, request: Request):
+    """Reconstruct uploaded docs once for insertion into chat history."""
+    _require_collection(request, k.collection)
+    ids = list(dict.fromkeys(str(x)[:64] for x in (k.doc_ids or []) if x))[:8]
+    budget = 40000
+    parts = []
+    used = []
+    for did in ids:
+        try:
+            doc = await ingest.reconstruct(k.collection, did)
+        except Exception:
+            doc = None
+        if not doc or not doc.get("text"):
+            continue
+        text = str(doc["text"])
+        if budget <= 0:
+            break
+        snippet = text[:budget]
+        budget -= len(snippet)
+        title = doc.get("title") or doc.get("source") or did
+        note = "" if len(snippet) == len(text) else \
+            f"\n[truncated: {len(text) - len(snippet)} more chars]"
+        parts.append(f"=== {title} (doc_id {did}) ===\n{snippet}{note}")
+        used.append(did)
+    return {"text": "\n\n".join(parts), "doc_ids": used,
+            "marker": DOC_CONTEXT_MARKER}
+
+
+def _format_memory_hits(hits: list) -> str:
+    if not hits:
+        return "No relevant memory chunks found."
+    lines = []
+    for h in hits:
+        where = str(h.get("source") or "?")
+        if h.get("chunk_index") is not None:
+            where += f" chunk {int(h['chunk_index']) + 1}/{h.get('chunk_count') or '?'}"
+        body = str(h.get("context") or h.get("text") or "")[:2000]
+        line = f"- [{where}] {body}"
+        if h.get("doc_id"):
+            line += f"\n  (doc_id {h['doc_id']})"
+        lines.append(line)
+    return "\n".join(lines)[:12000]
+
+
+async def _save_memory(collection: str, model: str, content: str,
+                      title: str = "") -> str:
+    text = str(content or "").strip()
+    if not text:
+        return "[error] memory content is empty"
+    text = text[:12000]
+    vectors = await ingest.embed_texts(model, [text])
+    if not vectors or not vectors[0]:
+        return "[error] embedding model returned no vector"
+    pid = uuid.uuid4().hex
+    payload = {
+        "text": text, "context": text,
+        "source": "assistant-memory",
+        "title": (title or text[:80]).strip()[:120],
+        "doc_id": pid, "chunk_index": 0, "chunk_count": 1,
+        "created": time.time(),
+    }
+    # Qdrant upsert is PUT /points (POST is parsed as a delete request that
+    # requires an `ids` field). ingest.py already uses PUT for the same write.
+    st, body = await run_in_threadpool(
+        qdrant.request, "PUT",
+        f"/collections/{collection}/points?wait=true",
+        {"points": [{"id": pid, "vector": vectors[0], "payload": payload}]})
+    if st not in (200, 201, 202):
+        return f"[error] memory save failed: {body}"
+    return f"Saved memory ({pid}) to collection '{collection}'."
+
+
+async def _recall(collection: str, model: str, query: str, k: int) -> list:
+    if not (collection and model and query):
+        return []
+    vectors = await ingest.embed_texts(model, [query])
+    if not vectors or not vectors[0]:
+        return []
+    st, body = await run_in_threadpool(
+        qdrant.request,
+        "POST", f"/collections/{collection}/points/search",
+        {"vector": vectors[0], "limit": max(1, min(int(k or 4), 12)),
+         "with_payload": True})
+    if st != 200 or not isinstance(body, dict):
+        return []
+    hits = []
+    for p in (body.get("result") or []):
+        payload = p.get("payload") or {}
+        text = payload.get("text") or ""
+        if text:
+            hits.append({
+                "source": payload.get("source") or "",
+                "doc_id": payload.get("doc_id") or "",
+                "title": payload.get("title") or "",
+                "chunk_index": payload.get("chunk_index"),
+                "chunk_count": payload.get("chunk_count"),
+                "headings": payload.get("headings") or [],
+                "text": text,
+                "context": payload.get("context") or text,
+                "score": p.get("score"),
+            })
+    return hits
+
+
+# ---------------- chat (streaming) ----------------
+class Msg(pydantic.BaseModel):
+    role: str
+    content: str
+
+
+class ChatIn(pydantic.BaseModel):
+    model: str
+    capability: str = "chat"
+    messages: list[Msg] = []
+    system_prompt: str = ""
+    temperature: float | None = None
+    max_tokens: int | None = None
+    image: str = ""
+    images: list[str] = []
+    skills: list[str] | None = None
+    mcp_servers: list[str] | None = None
+    plugin_tools: list[str] | None = None
+    prompts: list[str] | None = None
+    terminal_enabled: bool = False
+    collection: str = ""
+    embedding_model: str = ""
+    memory_k: int = 4
+    pinned_docs: list[str] = []
+    chat_id: str = ""
+    agent: str = ""
+    max_rounds: int = 0
+
+
+def _check_model(mid: str) -> None:
+    if not mid:
+        raise HTTPException(400, "model is required")
+    if access.gate_open():
+        return
+    base_mid = mid.split("--")[0]
+    if _raw_is_private(base_mid):
+        raise HTTPException(404, f"model '{mid}' not found")
+    allow = access.view_allow()
+    if allow is not None and mid not in allow:
+        raise HTTPException(404, f"model '{mid}' not found")
+
+
+def _silent_wav_uri() -> str:
+    import wave
+    b = io.BytesIO()
+    with wave.open(b, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(16000)
+        w.writeframes(b"\x00\x00" * 1600)
+    return "data:audio/wav;base64," + base64.b64encode(b.getvalue()).decode()
+
+
+def _swap_running_models() -> set:
+    try:
+        st = swap_manager.status()
+        if not st.get("running"):
+            return set()
+        import urllib.request
+        with urllib.request.urlopen(
+                f"http://127.0.0.1:{st['port']}/running", timeout=5) as r:
+            data = json.loads(r.read() or b"{}")
+        return {str(m.get("model")) for m in (data.get("running") or [])
+                if m.get("model") and m.get("state") == "ready"}
+    except Exception:
+        return set()
+
+
+class WarmIn(pydantic.BaseModel):
+    models: list[str] = []
+
+
+@router.post("/api/assistant/warm")
+async def assistant_warm(w: WarmIn, request: Request):
+    """Wait for the selected Assistant models to be loaded before the UI
+    starts audio transcription, document ingest, memory recall, or chat."""
+    models = list(dict.fromkeys(str(m) for m in (w.models or []) if m))
+    cloud = [m for m in models if m.startswith(("ollama:", "prov:"))]
+    models = [m for m in models
+              if not m.startswith(("ollama:", "prov:"))]
+    if not models:
+        # Cloud-only chats need no local llama-swap model.
+        return {"ok": True, "models": cloud,
+                "already_ready": cloud, "cloud": True}
+    st = swap_manager.status()
+    if not st.get("running"):
+        raise HTTPException(503, "swap not running — Launch All first")
+    for mid in models:
+        _check_model(mid)
+    ready = _swap_running_models()
+    todo = [m for m in models if m not in ready]
+    _alog("warm_start user=%s models=%s ready=%d todo=%d",
+          _login_name(request), ",".join(models), len(ready), len(todo))
+    if not todo:
+        _alog("warm_done models=%s already_ready=1", ",".join(models))
+        return {"ok": True, "models": models, "already_ready": models}
+    ctx = await run_in_threadpool(_context, request)
+    audio = set(ctx.get("audio") or [])
+    emb = set(ctx.get("embedding") or [])
+    dec = set(ctx.get("decision") or [])
+
+    async def warm_one(mid: str):
+        base = mid.split("--")[0]
+        if base in emb:
+            path = "/v1/embeddings"
+            payload = {"model": mid, "input": "warmup"}
+        elif base in audio:
+            path = "/v1/chat/completions"
+            payload = {"model": mid, "max_tokens": 1, "messages": [{
+                "role": "user", "content": [{
+                    "type": "input_audio",
+                    "input_audio": {"data": _silent_wav_uri(), "format": "wav"},
+                }],
+            }]}
+        elif base in dec:
+            path = "/v1/systemone"
+            payload = {"model": mid, "state": "warmup",
+                       "questions": {"route": {"type": "choice",
+                                               "instructions": "Pick one",
+                                               "criteria": {"yes": 1,
+                                                            "no": 2}}}}
+        else:
+            path = "/v1/chat/completions"
+            payload = {"model": mid, "max_tokens": 1,
+                       "messages": [{"role": "user", "content": "hi"}]}
+        timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
+                                pool=60.0)
+        last = ""
+        for attempt in range(3):
+            try:
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    r = await client.post(_gateway_url(path), json=payload,
+                                          headers=_gateway_headers(request))
+            except Exception as e:  # noqa: BLE001
+                last = f"{type(e).__name__}: {e}"
+                _alog("warm_retry model=%s attempt=%d error=%s",
+                      mid, attempt + 1, last[:300], level=logging.WARNING)
+                if attempt < 2:
+                    await asyncio.sleep(1.5 * (attempt + 1))
+                    continue
+                break
+            if r.status_code < 400 or mid in _swap_running_models():
+                _alog("warm_ready model=%s", mid)
+                return mid
+            last = f"HTTP {r.status_code} {r.text[:400]}"
+            if r.status_code in (500, 502, 503) and attempt < 2:
+                _alog("warm_retry model=%s attempt=%d error=%s",
+                      mid, attempt + 1, last[:300], level=logging.WARNING)
+                await asyncio.sleep(1.5 * (attempt + 1))
+                continue
+            break
+        _alog("warm_error model=%s error=%s", mid, last[:500],
+              level=logging.WARNING)
+        raise HTTPException(502, f"warm {mid} failed: {last}")
+
+    results = await asyncio.gather(*(warm_one(m) for m in todo),
+                                   return_exceptions=True)
+    errors = [str(x) for x in results if isinstance(x, Exception)]
+    if errors:
+        _alog("warm_done errors=%s", "; ".join(errors)[:800],
+              level=logging.WARNING)
+        raise HTTPException(502, "; ".join(errors))
+    _alog("warm_done models=%s warmed=%s", ",".join(models),
+          ",".join(todo))
+    return {"ok": True, "models": models, "warmed": todo}
+
+
+DEFAULT_CONTEXT_COMPACT_PERCENT = 90
+
+
+def _model_context_tokens(model_id: str) -> int:
+    """Per-request context window from the model's launch config.
+
+    llama.cpp's `--parallel N` splits the configured `--ctx-size` across N
+    slots, so each concurrent request (the chat or a sub-agent) only gets
+    `ctx-size / N`. Load-balanced replicas each keep their own full ctx-size —
+    load balancing adds slots without shrinking per-slot context.
+    """
+    if str(model_id or "").startswith("ollama:"):
+        return OLLAMA_CLOUD_CONTEXT
+    if str(model_id or "").startswith("prov:"):
+        return 32768
+    try:
+        # resolve base OR `mid--variant` ids from the effective config map
+        m = assistant_agents.model_config(model_id) or cfg.get_model(model_id) or {}
+        if hasattr(m, "get"):
+            flags = m.get("flags") or {}
+        else:
+            flags = getattr(m, "flags", {}) or {}
+        par = 1
+        try:
+            if (m.get("load_balance") if hasattr(m, "get") else None):
+                # each replica splits its own ctx-size by the per-replica cap
+                par = max(1, int((m.get("lb_max_inflight")
+                                  if hasattr(m, "get") else None)
+                                 or flags.get("parallel") or 1))
+            else:
+                par = max(1, int(flags.get("parallel") or 1))
+        except (TypeError, ValueError):
+            par = 1
+        for key in ("ctx-size", "c", "context-size", "n_ctx"):
+            if flags.get(key) is None:
+                continue
+            try:
+                n = int(flags[key])
+            except (TypeError, ValueError):
+                continue
+            if n > 0:
+                return max(1, n // par)
+    except Exception:
+        pass
+    return 8192
+
+
+def _estimate_tokens(messages) -> int:
+    # Conservative, dependency-free estimate. Four chars/token and a small
+    # per-message overhead; tool/image payloads are not counted here.
+    total = 0
+    for m in (messages or []):
+        content = (m.get("content") if isinstance(m, dict)
+                   else getattr(m, "content", ""))
+        total += 4 + (len(str(content or "")) + 3) // 4
+    return total
+
+
+def _compact_messages(messages, limit: int, percent: int = 90):
+    """Keep system context + the newest turns under the model's real window.
+
+    This is deterministic context compaction: old turns are dropped behind a
+    visible system marker. It never mutates the stored chat history.
+    """
+    pct = max(50, min(100, int(percent or 90)))
+    budget = max(512, int(limit * pct / 100) - 512)
+    msgs = list(messages or [])
+    system, convo = [], []
+    for m in msgs:
+        role = m.get("role") if isinstance(m, dict) else getattr(m, "role", "")
+        (system if role == "system" else convo).append(m)
+
+    def _content(m):
+        return str((m.get("content") if isinstance(m, dict)
+                    else getattr(m, "content", "")) or "")
+
+    # Keep system instructions/pinned context first, but trim the largest
+    # system blocks if they alone exceed the budget.
+    sys_tokens = _estimate_tokens(system)
+    if sys_tokens > budget and system:
+        max_chars = max(512, (budget * 4) // max(1, len(system)))
+        trimmed = []
+        for m in system:
+            c = _content(m)
+            if len(c) > max_chars:
+                c = c[:max_chars] + "\n[context truncated to fit model window]"
+            trimmed.append({"role": "system", "content": c})
+        system = trimmed
+        sys_tokens = _estimate_tokens(system)
+
+    kept = []
+    used = sys_tokens
+    for m in reversed(convo):
+        t = _estimate_tokens([m])
+        if kept and used + t > budget:
+            break
+        kept.append(m)
+        used += t
+    kept.reverse()
+    dropped = len(convo) - len(kept)
+    out = [({"role": m.get("role", ""), "content": _content(m)}
+            if not isinstance(m, dict) else m) for m in system]
+    if dropped:
+        out.append({
+            "role": "system",
+            "content": (f"[context compacted] {dropped} earlier conversation "
+                        "message(s) omitted to fit this model's configured "
+                        f"context window ({limit} tokens, {pct}% budget)."),
+        })
+    out.extend(kept)
+    return out, dropped
+
+
+def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
+    """Build the assistant system prompt from THIS user's live capabilities.
+
+    Only selected skills/MCP servers and enabled tools are described; no
+    stale catalog text, no claims about addons that are not available.
+    """
+    user = _login_name(request)
+    parts = [
+        f"You are the Llama RPC Farm assistant for {user}.",
+        "Be concise, practical, and honest about what you can access. Use a "
+        "tool only when it is available and genuinely needed.",
+        "Write like a thoughtful expert: short paragraphs, clear opening "
+        "sentence, then the details. Markdown is encouraged when it improves "
+        "scanability. For three or more distinct points, steps, options, or "
+        "caveats, use a short intro plus bullets or numbers. Use headings only "
+        "for multiple sections, bold sparingly, and keep simple chat simple.",
+        "Put code in fenced blocks WITH a language tag (`python`, `bash`, "
+        "`json`, etc.); use backticks for inline code. Render diagrams with a "
+        "```mermaid fenced block. When asked for code, markdown, a diagram, a "
+        "table, or other written content, render it directly in the chat "
+        "reply by default. Do NOT write it to a file unless the user asks for "
+        "a file/download, asks you to save it, or it is clearly meant to "
+        "persist. 'show me' means inline; 'save/download' means a file.",
+        "When unsure, ask the user instead of guessing. Use the `ask_user` "
+        "tool so they get clickable options plus free text. EVERY question "
+        "must include 2-6 concrete options; never ask a free-text-only "
+        "question. Batch several independent questions in one call when "
+        "useful. Choosing inline vs file is one example of this, not a "
+        "special case.",
+        "Confidence rule: privately rate your confidence in understanding the "
+        "request. If it is BELOW 0.5, ask clarifying questions first with "
+        "`ask_user`; at 0.5 or higher, proceed. Only ask when the answer would "
+        "materially change what you do. Skip the check for trivial or obvious "
+        "requests. Keep the numeric score internal unless the user asks for "
+        "it.",
+        "Questions belong in the UI, not prose: when you need information to "
+        "continue, you MUST call the `ask_user` tool; never list choices in "
+        "prose. Never end a reply with a question written as chat text. A brief "
+        "optional offer of next steps after a completed answer is fine as "
+        "plain text. Do not ask for the sake of asking when the request is "
+        "already unambiguous.",
+        "If your previous reply was empty or failed to render, do not ask the "
+        "user to repeat their request and do not call ask_user. Re-answer from "
+        "existing conversation context.",
+        "There is no fixed tool-round limit. After every tool result, decide "
+        "whether another call is needed and continue until the request is "
+        "complete; do not stop with a plan while steps remain.",
+        "Tools are capability-scoped: use only Skills/MCP servers/tools/plugins "
+        "that are selected or available to this user. Plugin tools appear as "
+        "plugin_*; a hook-only plugin has no callable tools. Farm automations "
+        "use the automation_* tools and the farm scheduler as the source of "
+        "truth. Use 'task' for scheduled work and "
+        "'heartbeat' for recurring checks with a valid no-op; companion targets "
+        "need a connected companion and deliberate harness/workspace/offline "
+        "For any request to schedule, repeat, or trigger work or notifications, "
+        "use `automation_create` and the farm scheduler. Sandbox/companion "
+        "targets take `command`; agent targets take "
+        "`prompt` and `model`; use agent for prompt-only jobs. Automation "
+        "notifications appear only in the farm Notification inbox and companion "
+        "Alerts; do not invent OS toast, Telegram, Slack, or other delivery "
+        "targets unless an integration is explicitly configured. If the user does "
+        "not give a schedule, offer one-time vs recurring and ask before "
+        "creating; a one-time trigger uses ISO date-time in `cron`. If the user "
+        "does not specify agentic vs script-only, ask. Default the harness and "
+        "workspace to the companion they already selected unless they specify "
+        "another. Recommend Run now before enabling an automation.",
+        "Tool and delegation decision policy: (1) clarify below 0.5 "
+        "confidence; (2) use `run_terminal` for real execution, scripts, bulk "
+        "work, builds, conversion, or many files; (3) delegate only independent "
+        "reasoning-heavy work to sub-agents and collect reports with "
+        "`wait_agents`; (4) otherwise do the work yourself; (5) use memory or "
+        "MCP only when they provide the needed capability. Sub-agents cost "
+        "roughly 4-15x the tokens of a normal turn: never spawn them just to "
+        "fill slots. Never invent model IDs for `spawn_agents`.",
+        "After `wait_agents`, fold every sub-agent report into the final "
+        "answer. Never end a turn empty or with only a status update.",
+        "Use `update_todos` for multi-step work: 3-8 concrete steps, exactly "
+        "one in progress, completed as you finish. Skip it for one-step tasks.",
+    ]
+    try:
+        cap_total = assistant_agents.capacity_for_model(c.model)
+        cap_sub = assistant_agents.subagent_capacity(c.model)
+        cap_ctx = assistant_agents.context_per_slot(c.model)
+    except Exception:
+        cap_total = cap_sub = cap_ctx = 0
+    if cap_sub > 0:
+        ctx_bit = f" Each slot gets about {cap_ctx} tokens of context." if cap_ctx else ""
+        parts.append(
+            f"Delegation: {cap_total} inference slot(s), one reserved for chat; "
+            f"up to {cap_sub} sub-agents. Spawn only independent reasoning-heavy "
+            "work and collect reports with `wait_agents`. Sub-agents cost roughly "
+            "4-15x the tokens of a normal turn; never spawn just to fill slots." +
+            ctx_bit)
+    else:
+        parts.append(
+            "Delegation: no spare inference slots beyond this chat. Do not "
+            "spawn sub-agents; do the work yourself.")
+    catalog = _context_prompt(ctx, True, True, c.skills, c.mcp_servers)
+    if catalog:
+        parts.append(catalog)
+    if c.collection and c.embedding_model:
+        parts.append(
+            f"Memory is available through the `search_memory` tool for "
+            f"collection '{c.collection}'. Call it only when the request "
+            "actually needs stored documents or prior context; do not assume "
+            "memory contains anything. Use `save_memory` only when the user "
+            "explicitly asks you to remember a durable fact or preference.")
+        try:
+            turns = sum(1 for m in (getattr(c, "messages", None) or [])
+                        if getattr(m, "role", "") == "user")
+            if turns and turns % 10 == 0:
+                parts.append(
+                    "Memory nudge: if this conversation established a durable "
+                    "preference, decision, or fact worth reusing, call "
+                    "`save_memory` with a short standalone note. Do not save "
+                    "secrets or ordinary chat.")
+        except Exception:
+            pass
+    if c.pinned_docs:
+        parts.append(
+            "Documents pinned to this conversation are provided below; treat "
+            "them as the user's current working context.")
+    if c.terminal_enabled and ctx.get("terminal_installed"):
+        target = str(ctx.get("terminal_target") or "sandbox")
+        if target == "farm":
+            backend = ("farm native shell on "
+                       + platform.system() + " as the farm service user")
+        elif target == "companion" and ctx.get("desktop_agent_connected"):
+            osname = str(ctx.get("desktop_agent_os") or "the companion OS")
+            backend = "companion native shell on " + osname
+        else:
+            backend = "Open Terminal Docker sandbox (Linux)"
+        parts.append(
+            "Active terminal backend: " + backend + ". Commands run there, not "
+            "on another OS. Do not assume a different shell or host.\n"
+            "You have a run_terminal tool. Use it for real execution, scripts, "
+            "bulk/data work, builds, conversion, and archives. Install missing "
+            "packages when needed. Keep commands and tool arguments short; avoid "
+            "giant heredocs. Prefer read-only inspection first and avoid "
+            "destructive commands unless asked. Save files under artifacts/ only "
+            "when the user wants to keep or download them.")
+    if ctx.get("desktop_agent_connected"):
+        ws = ctx.get("desktop_agent_workspace") or "(not set)"
+        parts.append(
+            "Desktop agent mode. Workspace: " + ws + ". Read/list/search before "
+            "editing; use edit/write/patch and report paths plus a short diff. "
+            "If this is a Git repo, check git_status/git_diff first and do not "
+            "rewrite history, force-push, or commit unless asked. If it is not "
+            "a repo, do not run Git. run_terminal is available for real commands. "
+            "Plugins are farm-managed: the Tools catalog is the source of "
+            "truth; hook-only plugins have no callable tools.")
+    if ctx.get("vision"):
+        parts.append("An image can be attached to a message; inspect it when "
+                     "the user asks about it.")
+    if (c.system_prompt or "").strip():
+        parts.append("User instructions:\n" + c.system_prompt.strip())
+    return "\n\n".join(parts)
+
+
+_TERMINAL_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "run_terminal",
+        "description": (
+            "Run a shell command in the user's sandboxed terminal container. "
+            "Use it for real execution: Python/Node/shell scripts, math and "
+            "data tasks, file conversion, building projects, and zipping "
+            "artifacts. If a needed package or tool is missing, install it "
+            "(pip3 install --user, npm install, or sudo apt-get install -y) "
+            "and continue. Commands run in the sandbox, never on the farm "
+            "host. Only write files the user asked to keep or download "
+            "(under artifacts/); for content the user just wants to see, "
+            "render it in the chat reply instead of only writing a file."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string",
+                            "description": "Shell command to execute"},
+                "cwd": {"type": "string",
+                        "description": "Optional working directory"},
+            },
+            "required": ["command"],
+        },
+    },
+}
+
+
+_MEMORY_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "search_memory",
+        "description": (
+            "Search the user's RAG memory collection for relevant stored "
+            "documents or prior context. Use only when the user asks about "
+            "stored material, history, files, or facts that may be in memory. "
+            "Do not call this for ordinary conversation."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "query": {"type": "string",
+                          "description": "What to search memory for"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 12,
+                          "description": "Maximum chunks to return (default 4)"},
+            },
+            "required": ["query"],
+        },
+    },
+}
+
+
+_MEMORY_SAVE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "save_memory",
+        "description": (
+            "Save a durable fact or preference the user explicitly asked you "
+            "to remember. Do not save ordinary chat, secrets, or credentials "
+            "unless the user explicitly asks. Use search_memory before saving "
+            "when unsure whether it already exists."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "content": {"type": "string",
+                            "description": "The memory text to save"},
+                "title": {"type": "string",
+                          "description": "Short title (optional)"},
+            },
+            "required": ["content"],
+        },
+    },
+}
+
+
+_BOARD_SCRIPT = r'''#!/usr/bin/env python3
+import argparse, base64, fcntl, json, os, time
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+EVENTS = os.path.join(ROOT, "events.jsonl")
+MD = os.path.join(ROOT, "BOARD.md")
+CONTRACT = os.path.join(ROOT, "CONTRACT.md")
+LOCK = os.path.join(ROOT, ".lock")
+
+def b64(v):
+    return base64.b64decode(v or "").decode("utf-8", "replace")
+
+def lock(exclusive):
+    f = open(LOCK, "a+")
+    fcntl.flock(f.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    return f
+
+def read_events(since, limit):
+    out = []
+    if not os.path.exists(EVENTS):
+        return out
+    with open(EVENTS, "r", encoding="utf-8") as fh:
+        for line in fh:
+            try:
+                ev = json.loads(line)
+            except Exception:
+                continue
+            if int(ev.get("seq") or 0) > since:
+                out.append(ev)
+    return out[-limit:]
+
+def cmd_init(a):
+    if not os.path.exists(CONTRACT):
+        with open(CONTRACT, "w", encoding="utf-8") as fh:
+            fh.write(b64(a.contract_b64)[:20000])
+    open(EVENTS, "a", encoding="utf-8").close()
+    open(MD, "a", encoding="utf-8").close()
+    print(json.dumps({"ok": True}))
+
+def cmd_post(a):
+    text = b64(a.text_b64)[:4000]
+    try:
+        files = json.loads(b64(a.files_b64) or "[]")
+    except Exception:
+        files = []
+    files = [str(x)[:300] for x in files[:50]]
+    f = lock(True)
+    try:
+        seq = 0
+        if os.path.exists(EVENTS):
+            with open(EVENTS, "r", encoding="utf-8") as fh:
+                seq = sum(1 for _ in fh)
+        ev = {"seq": seq + 1, "ts": time.time(), "agent": a.agent[:80],
+              "type": a.type[:24], "text": text, "files": files}
+        with open(EVENTS, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(ev, ensure_ascii=False) + "\n")
+        with open(MD, "a", encoding="utf-8") as fh:
+            fh.write("\n## [%s] %s - %s\n\n%s\n" % (
+                time.strftime("%H:%M:%S"), ev["agent"], ev["type"], text))
+            if files:
+                fh.write("\nFiles: " + ", ".join(files) + "\n")
+        print(json.dumps({"ok": True, "seq": ev["seq"]}))
+    finally:
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+
+def cmd_read(a):
+    f = lock(False)
+    try:
+        events = read_events(a.since, a.limit)
+        contract = ""
+        if a.include_contract and os.path.exists(CONTRACT):
+            with open(CONTRACT, "r", encoding="utf-8") as fh:
+                contract = fh.read()
+        print(json.dumps({"events": events, "contract": contract}))
+    finally:
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+
+def cmd_contract_set(a):
+    text = b64(a.text_b64)[:20000]
+    f = lock(True)
+    try:
+        with open(CONTRACT, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        print(json.dumps({"ok": True}))
+    finally:
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+
+p = argparse.ArgumentParser()
+sub = p.add_subparsers(dest="cmd", required=True)
+i = sub.add_parser("init")
+i.add_argument("--contract-b64", default="")
+i.add_argument("--agents-b64", default="")
+i.set_defaults(fn=cmd_init)
+po = sub.add_parser("post")
+po.add_argument("--agent", default="agent")
+po.add_argument("--type", default="progress")
+po.add_argument("--text-b64", default="")
+po.add_argument("--files-b64", default="")
+po.set_defaults(fn=cmd_post)
+r = sub.add_parser("read")
+r.add_argument("--since", type=int, default=0)
+r.add_argument("--limit", type=int, default=50)
+r.add_argument("--include-contract", action="store_true")
+r.set_defaults(fn=cmd_read)
+c = sub.add_parser("contract-set")
+c.add_argument("--text-b64", default="")
+c.set_defaults(fn=cmd_contract_set)
+args = p.parse_args()
+args.fn(args)
+'''
+
+# (owner, chat_id) -> {"run_id","dir","user","session"}
+_BOARD_RUNS: dict = {}
+
+
+def _board_key(owner: str, chat_id: str) -> tuple:
+    return (owner or "", chat_id or "")
+
+
+def _b64(text) -> str:
+    return base64.b64encode(str(text or "").encode("utf-8")).decode("ascii")
+
+
+def _default_contract(run_id: str, goal: str, agents: list) -> str:
+    lines = [
+        f"# Shared contract — run {run_id}",
+        "",
+        "## Goal",
+        (goal or "(no user goal captured)").strip()[:4000],
+        "",
+        "## Agents and tasks",
+    ]
+    for a in agents[:24]:
+        lines.append(f"- **{a.get('name') or 'agent'}**: {a.get('task') or ''}"[:1200])
+    lines += [
+        "",
+        "## File ownership / interfaces",
+        "(Agree on the shared board. Each agent posts a plan with owned paths and",
+        "interface assumptions before editing; the orchestrator resolves conflicts.)",
+        "",
+        "## Acceptance criteria",
+        "- The delegated tasks above are completed and reported.",
+        "- The orchestrator integrates the results and produces the final output.",
+        "",
+        "## Coordination rules",
+        "- Read this contract and the board before starting.",
+        "- Post a `plan` (scope, owned files, interfaces) via `board_post` first.",
+        "- Post `progress`, `blocked`, `proposal`, and `done` events as you work.",
+        "- Do not edit files outside your agreed scope. Propose contract changes",
+        "  on the board; only the orchestrator applies them.",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+async def _board_exec(user: str, session: str, board_dir: str, argv: list,
+                      timeout: int = 30) -> str:
+    import shlex
+    cmd = ("python3 " + shlex.quote(str(board_dir) + "/board.py") + " "
+           + " ".join(shlex.quote(str(a)) for a in argv))
+    out = await run_in_threadpool(
+        terminal.exec_command, user, cmd, "", session, timeout)
+    return terminal._output_data(out) or ""
+
+
+async def _ensure_board_run(owner: str, chat_id: str, user: str, session: str,
+                            goal: str, agents: list) -> dict:
+    key = _board_key(owner, chat_id)
+    run = _BOARD_RUNS.get(key)
+    if run:
+        return run
+    import shlex
+    run_id = uuid.uuid4().hex[:10]
+    base = f"runs/{run_id}"
+    contract = _default_contract(run_id, goal, agents)
+    script = _b64(_BOARD_SCRIPT)
+    cmd = ("mkdir -p " + shlex.quote(base)
+           + " && printf %s " + shlex.quote(script)
+           + " | base64 -d > " + shlex.quote(base + "/board.py")
+           + " && python3 " + shlex.quote(base + "/board.py")
+           + " init --contract-b64 " + shlex.quote(_b64(contract))
+           + " --agents-b64 " + shlex.quote(_b64(json.dumps(agents))))
+    await run_in_threadpool(terminal.exec_command, user, cmd, "", session, 30)
+    run = {"run_id": run_id, "dir": base, "user": user,
+           "session": session, "contract": contract}
+    _BOARD_RUNS[key] = run
+    return run
+
+
+def _board_get(owner: str, chat_id: str) -> dict | None:
+    return _BOARD_RUNS.get(_board_key(owner, chat_id))
+
+
+async def _handle_board_tool(tool: str, args: dict, owner: str, chat_id: str,
+                             user: str, session: str,
+                             board_dir: str = "",
+                             agent_name: str = "orchestrator") -> str:
+    if board_dir:
+        run = {"dir": board_dir}
+    else:
+        run = _board_get(owner, chat_id)
+    if not run:
+        return ("[error] no shared board for this chat yet — spawn more than "
+                "one sub-agent first")
+    d = run["dir"]
+    if tool == "board_post":
+        typ = str(args.get("type") or "progress").strip().lower()[:24]
+        text = str(args.get("text") or "")[:4000]
+        files = args.get("files") or []
+        if not isinstance(files, list):
+            files = [files]
+        files = [str(f)[:300] for f in files[:50]]
+        out = await _board_exec(user, session, d, [
+            "post", "--agent", str(agent_name)[:80], "--type", typ,
+            "--text-b64", _b64(text),
+            "--files-b64", _b64(json.dumps(files))])
+        try:
+            obj = json.loads(out)
+            return f"Posted to shared board (seq {obj.get('seq')})."
+        except Exception:
+            return "Posted to shared board.\n" + out[:300]
+    if tool == "board_read":
+        try:
+            since = max(0, int(args.get("since") or 0))
+        except Exception:
+            since = 0
+        try:
+            limit = int(args.get("limit") or 50)
+        except Exception:
+            limit = 50
+        limit = max(1, min(limit, 200))
+        argv = ["read", "--since", str(since), "--limit", str(limit)]
+        if args.get("include_contract"):
+            argv.append("--include-contract")
+        out = await _board_exec(user, session, d, argv)
+        try:
+            obj = json.loads(out)
+        except Exception:
+            return out[:8000]
+        lines = []
+        if obj.get("contract"):
+            lines.append("CONTRACT:\n" + str(obj["contract"])[:12000])
+        for ev in (obj.get("events") or []):
+            lines.append(f"[{ev.get('seq')}] {ev.get('agent')} "
+                         f"({ev.get('type')}): {ev.get('text')}")
+        return "\n".join(lines)[:14000] or "Board is empty."
+    if tool == "contract_set":
+        text = str(args.get("text") or "").strip()
+        if not text:
+            return "[error] missing contract text"
+        await _board_exec(user, session, d, [
+            "contract-set", "--text-b64", _b64(text[:20000])])
+        return "Shared contract updated."
+    return f"[error] unknown board tool: {tool}"
+
+
+_BOARD_POST_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "board_post",
+        "description": (
+            "Post an event to the shared run board so other agents and the "
+            "orchestrator can see it. Types: plan, progress, proposal, "
+            "question, decision, handoff, blocked, done. Post a plan (scope, "
+            "owned files, interfaces) before editing, then progress/done."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "type": {"type": "string",
+                         "enum": ["plan", "progress", "proposal", "question",
+                                  "decision", "handoff", "blocked", "done"]},
+                "text": {"type": "string"},
+                "files": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": ["type", "text"],
+        },
+    },
+}
+
+_BOARD_READ_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "board_read",
+        "description": (
+            "Read the shared run board (and optionally the contract) to see "
+            "other agents' plans, decisions, and progress."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "since": {"type": "integer"},
+                "limit": {"type": "integer"},
+                "include_contract": {"type": "boolean"},
+            },
+        },
+    },
+}
+
+_CONTRACT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "contract_set",
+        "description": (
+            "Orchestrator only: replace the shared run contract after reading "
+            "agent proposals. Keep goal, ownership, interfaces, acceptance."),
+        "parameters": {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+        },
+    },
+}
+
+
+_TODOS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "update_todos",
+        "description": (
+            "Create or replace the task todo list for multi-step work. Break "
+            "the task into 3-8 concrete steps, keep exactly one in_progress, "
+            "and update statuses as you go. Use it for big tasks; skip it for "
+            "one-step requests. This is the only way to maintain the visible "
+            "todo list."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "todos": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "content": {"type": "string"},
+                            "status": {"type": "string",
+                                       "enum": ["pending", "in_progress",
+                                                "completed", "cancelled"]},
+                            "priority": {"type": "string",
+                                         "enum": ["high", "medium", "low"]},
+                        },
+                        "required": ["content", "status"],
+                    },
+                },
+                "explanation": {"type": "string"},
+            },
+            "required": ["todos"],
+        },
+    },
+}
+
+_TODO_STATUSES = ("pending", "in_progress", "completed", "cancelled")
+
+
+def _normalize_todos(args: dict) -> list:
+    out = []
+    raw = args.get("todos")
+    if not isinstance(raw, list):
+        return out
+    for t in raw[:50]:
+        if not isinstance(t, dict):
+            continue
+        content = str(t.get("content") or "").strip()
+        if not content:
+            continue
+        status = str(t.get("status") or "pending").strip().lower()
+        if status not in _TODO_STATUSES:
+            status = "pending"
+        priority = str(t.get("priority") or "").strip().lower()
+        item = {"content": content[:500], "status": status}
+        if priority in ("high", "medium", "low"):
+            item["priority"] = priority
+        out.append(item)
+    return out
+
+
+def _todo_summary(todos: list) -> str:
+    if not todos:
+        return "Todo list cleared."
+    done = sum(1 for t in todos if t["status"] == "completed")
+    lines = [f"Todo list updated ({done}/{len(todos)} completed):"]
+    for t in todos:
+        lines.append(f"- [{t['status']}] {t['content']}")
+    return "\n".join(lines)[:4000]
+
+
+def _set_master_todos(owner: str, key: str, chat_id: str, todos: list) -> None:
+    try:
+        data = _read_store(owner, key)
+        cur = data.get("todos")
+        if not isinstance(cur, dict):
+            cur = {}
+        cur[chat_id or ""] = todos
+        if len(cur) > 50:
+            for k in list(cur)[:-50]:
+                cur.pop(k, None)
+        data["todos"] = cur
+        _write_store(owner, data, key)
+    except Exception:
+        pass
+
+
+def _load_master_todos(owner: str, key: str, chat_id: str) -> list:
+    try:
+        data = _read_store(owner, key)
+        cur = data.get("todos")
+        if isinstance(cur, dict):
+            val = cur.get(chat_id or "")
+            return val if isinstance(val, list) else []
+    except Exception:
+        pass
+    return []
+
+
+_SKILL_WRITE_TOOLS = [
+    ("skill_create",
+     "Create a private Agent Skill for this user. Use the existing Farm Skills store. Requires user approval.",
+     {"name": {"type": "string"},
+      "description": {"type": "string"},
+      "body": {"type": "string"},
+      "license": {"type": "string"}}),
+    ("skill_update",
+     "Update an existing Agent Skill owned by this user. Requires user approval.",
+     {"slug": {"type": "string"}, "content": {"type": "string"}}),
+    ("skill_delete",
+     "Delete an Agent Skill owned by this user. Requires explicit user approval.",
+     {"slug": {"type": "string"}}),
+]
+
+
+_SPAWN_AGENTS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "spawn_agents",
+        "description": (
+            "Delegate one or more independent subtasks to background "
+            "sub-agents. Each gets a fresh context and its own tool loop, then "
+            "returns a concise report. Use it for parallelizable work (research, "
+            "several files, separate analyses) and for keeping your own context "
+            "lean. The number you can run at once is capped by the model's "
+            "spare inference slots; extra tasks queue. Sub-agents cannot ask "
+            "the user questions. Call wait_agents when you need their results "
+            "before answering. Omit `model` to use the current chat model; if "
+            "you set one it MUST be an existing configured model id — never "
+            "invent names. If a sub-agent fails, read the error, split the "
+            "work into smaller tasks, and retry."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "tasks": {
+                    "type": "array",
+                    "description": "Subtasks to run, each with a self-contained task description",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "task": {"type": "string"},
+                            "name": {"type": "string",
+                                     "description": "Short label"},
+                            "model": {"type": "string",
+                                      "description": "Optional model override"},
+                        },
+                        "required": ["task"],
+                    },
+                },
+                "model": {"type": "string",
+                          "description": "Default model for tasks without one"},
+                "wait": {"type": "boolean",
+                         "description": "Wait for completion before returning"},
+                "timeout_seconds": {"type": "integer"},
+            },
+            "required": ["tasks"],
+        },
+    },
+}
+
+_WAIT_AGENTS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "wait_agents",
+        "description": (
+            "Wait for spawned sub-agents to finish (optionally a specific id "
+            "list; omit to wait for all of yours) and return their reports."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "ids": {"type": "array", "items": {"type": "string"}},
+                "timeout_seconds": {"type": "integer"},
+            },
+        },
+    },
+}
+
+_CANCEL_AGENT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "cancel_agent",
+        "description": "Cancel a running sub-agent by id.",
+        "parameters": {
+            "type": "object",
+            "properties": {"id": {"type": "string"}},
+            "required": ["id"],
+        },
+    },
+}
+
+
+_AUTOMATION_TOOLS = [
+    ("automation_list", "List this user's scheduled tasks and heartbeats.", {}),
+    ("automation_create", "Create a farm automation with the farm scheduler. Use this for every recurring, scheduled, triggered, or notification job. Use command for sandbox/companion targets; use prompt + model for agent targets. A prompt-only greeting is an agent target, not a companion-command target.",
+     {"name": {"type": "string"}, "trigger_type": {"type": "string", "enum": ["cron", "event"]},
+      "trigger_event": {"type": "string", "description": "chat_created, chat_saved, or chat_deleted"},
+      "cron": {"type": "string", "description": "Cron/interval for cron; ISO date-time for once"},
+      "kind": {"type": "string", "enum": ["task", "heartbeat"]},
+      "target": {"type": "string", "enum": ["sandbox", "companion", "agent"]},
+      "command": {"type": "string"}, "prompt": {"type": "string"}, "model": {"type": "string"},
+      "harness_id": {"type": "string"}, "workspace": {"type": "string"},
+      "offline_policy": {"type": "string", "enum": ["skip", "queue"]},
+      "timeout": {"type": "integer"}, "max_rounds": {"type": "integer"},
+      "max_tokens": {"type": "integer"}, "enabled": {"type": "boolean"}}),
+    ("automation_run", "Run an automation immediately.", {"id": {"type": "string"}}),
+    ("automation_toggle", "Pause or resume an automation.", {"id": {"type": "string"}}),
+    ("automation_delete", "Delete an automation.", {"id": {"type": "string"}}),
+]
+
+_ASK_USER_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "ask_user",
+        "description": (
+            "Ask the user a clarifying question and wait for their answer "
+            "before continuing. Use whenever you are unsure how to proceed: "
+            "an unclear goal, missing requirement, ambiguous approach, "
+            "unknown scope/constraints, or a choice that changes what you "
+            "build. You may ask one or several questions in a single call: "
+            "use the `questions` array to batch independent details (for "
+            "example design style + target areas) so the user answers them in "
+            "one form. Give 2-6 plausible options per question and allow a "
+            "free-text answer. Before starting non-trivial work, if your "
+            "confidence that you understand the user's intent is below 0.5, "
+            "ask here before proceeding; at 0.5 or higher, proceed. This is "
+            "the only channel for questions to the user: never ask questions "
+            "in the reply text. Skip it only for trivial/casual requests with "
+            "obvious intent."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string",
+                          "description": "Optional form title"},
+                "questions": {
+                    "type": "array",
+                    "description": (
+                        "One or more questions to ask in a single form. Use "
+                        "several when you need multiple details (e.g. design "
+                        "style + which areas). The user answers each."),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string"},
+                            "header": {"type": "string",
+                                       "description": "Short label (<= 30 chars)"},
+                            "options": {
+                                "type": "array",
+                                "description": "2-6 short concrete choices; never omit options",
+                                "minItems": 2,
+                                "maxItems": 6,
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "label": {"type": "string"},
+                                        "description": {"type": "string"},
+                                    },
+                                    "required": ["label"],
+                                },
+                            },
+                            "allow_custom": {"type": "boolean",
+                                              "description": "Always true; free-text is always shown"},
+                            "multi_select": {"type": "boolean"},
+                        },
+                        "required": ["question"],
+                    },
+                },
+                "question": {"type": "string",
+                             "description": "Single question (legacy shorthand)"},
+                "header": {"type": "string"},
+                "options": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": {"type": "string"},
+                            "description": {"type": "string"},
+                        },
+                        "required": ["label"],
+                    },
+                },
+                "allow_custom": {"type": "boolean"},
+                "multi_select": {"type": "boolean"},
+            },
+        },
+    },
+}
+
+# question_id -> {"future": asyncio.Future, "user": str, "created": float}
+_ASK_PENDING: dict = {}
+
+
+def _normalize_ask_options(raw) -> list:
+    opts = []
+    if not isinstance(raw, list):
+        return opts
+    for o in raw[:6]:
+        if isinstance(o, dict):
+            label = str(o.get("label") or o.get("value") or o.get("text")
+                        or "").strip()
+            desc = str(o.get("description") or "").strip()
+        else:
+            label, desc = str(o or "").strip(), ""
+        if label:
+            opts.append({"label": label[:200], "description": desc[:300]})
+    # The user always wants concrete choices, even if the model forgot them.
+    for label in ("Use your best judgment", "Show me the main options"):
+        if len(opts) >= 2:
+            break
+        if all(o["label"] != label for o in opts):
+            opts.append({"label": label, "description": ""})
+    return opts
+
+
+def _normalize_ask_question(o) -> dict | None:
+    if not isinstance(o, dict):
+        return None
+    question = str(o.get("question") or o.get("prompt") or "").strip()
+    if not question:
+        return None
+    return {
+        "header": (str(o.get("header") or "").strip() or "Question")[:60],
+        "question": question[:2000],
+        "options": _normalize_ask_options(o.get("options")),
+        "allow_custom": True,
+        "multi_select": bool(o.get("multi_select", False)),
+    }
+
+
+def _normalize_ask_questions(args: dict) -> list:
+    items = []
+    raw = args.get("questions")
+    if isinstance(raw, list):
+        for o in raw[:8]:
+            nq = _normalize_ask_question(o)
+            if nq:
+                items.append(nq)
+    if not items:
+        nq = _normalize_ask_question(args)
+        if nq:
+            items.append(nq)
+    return items
+
+
+
+async def _ask_user(args: dict, user: str, q) -> str:
+    questions = _normalize_ask_questions(args)
+    if not questions:
+        return "[error] missing question"
+    qid = uuid.uuid4().hex
+    fut = asyncio.get_running_loop().create_future()
+    _ASK_PENDING[qid] = {"future": fut, "user": user, "created": time.time()}
+    await q.put(("event", {"ask_user": {
+        "id": qid,
+        "title": str(args.get("title") or "").strip()[:120],
+        "questions": questions,
+    }}))
+    _alog("ask_user id=%s questions=%d", qid, len(questions))
+    try:
+        ans = await asyncio.wait_for(fut, timeout=900)
+    except asyncio.TimeoutError:
+        return ("[no answer] the user did not respond. Do not repeat the "
+                "same question unless it is still necessary.")
+    finally:
+        _ASK_PENDING.pop(qid, None)
+    answers = ans.get("answers") if isinstance(ans, dict) else None
+    if not isinstance(answers, list):
+        # legacy single-answer shape
+        answers = [{"selected": (ans or {}).get("selected") or [],
+                    "custom": (ans or {}).get("custom") or ""}]
+    lines = []
+    for i, qd in enumerate(questions):
+        a = answers[i] if i < len(answers) and isinstance(answers[i], dict) else {}
+        selected = a.get("selected") or []
+        if not isinstance(selected, list):
+            selected = [str(selected)]
+        selected = [str(s).strip() for s in selected if str(s).strip()]
+        custom = str(a.get("custom") or "").strip()
+        bits = []
+        if selected:
+            bits.append("selected: " + ", ".join(selected))
+        if custom:
+            bits.append("own answer: " + custom)
+        lines.append(f"Q{i + 1}: {qd['question']}\nA{i + 1}: "
+                     + ("; ".join(bits) if bits else "(skipped)"))
+    return "\n".join(lines)
+
+
+def _ensure_terminal_sync():
+    try:
+        st = terminal.status()
+        if (st.get("container") or {}).get("running"):
+            return ""
+        res = terminal.install()
+        if not res.get("ok"):
+            return str(res.get("error") or res.get("detail") or "install failed")
+        return ""
+    except Exception as e:
+        return str(e)
+
+
+def _terminal_text(out: dict) -> str:
+    r = out.get("result") if isinstance(out, dict) else out
+    if isinstance(r, str):
+        return r[:12000]
+    if not isinstance(r, dict):
+        return str(r)[:12000]
+    lines = []
+    for item in (r.get("output") or []):
+        if isinstance(item, str):
+            lines.append(item)
+        elif isinstance(item, dict):
+            lines.append(str(item.get("data") or item.get("text") or ""))
+    body = "".join(lines)
+    code = r.get("exit_code")
+    status = r.get("status")
+    head = f"[exit {code}]" if code is not None else f"[{status}]"
+    tail = "\n[output truncated]" if r.get("truncated") else ""
+    return (head + "\n" + body + tail)[:12000]
+
+
+def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
+                          companion=False, farm_native=False):
+    tools, dispatch = [], {}
+    # Main chat only: structured clarifying questions. Sub-agents must never
+    # talk to the user, so they get no ask_user tool.
+    tools.append(_TODOS_TOOL)
+    dispatch["update_todos"] = {"kind": "todos"}
+    # Shared run board + contract (Phase 0 coordination).
+    for spec, name in ((_BOARD_POST_TOOL, "board_post"),
+                       (_BOARD_READ_TOOL, "board_read")):
+        tools.append(spec)
+        dispatch[name] = {"kind": "board", "tool": name}
+    if not for_subagent:
+        tools.append(_CONTRACT_TOOL)
+        dispatch["contract_set"] = {"kind": "board", "tool": "contract_set"}
+    if not for_subagent:
+        tools.append(_ASK_USER_TOOL)
+        dispatch["ask_user"] = {"kind": "ask_user"}
+        for name, desc, props in _AUTOMATION_TOOLS:
+            tools.append({"type": "function", "function": {
+                "name": name, "description": desc,
+                "parameters": {"type": "object", "properties": props,
+                               "required": ["id"] if name in ("automation_run", "automation_toggle", "automation_delete") else []},
+            }})
+            dispatch[name] = {"kind": "automation", "tool": name}
+        for name, desc, props in _SKILL_WRITE_TOOLS:
+            tools.append({"type": "function", "function": {
+                "name": name, "description": desc,
+                "parameters": {"type": "object", "properties": props,
+                               "required": ["slug"] if name in ("skill_update", "skill_delete") else ["name", "description"]}}})
+            dispatch[name] = {"kind": "skill_write", "tool": name}
+        tools.append({"type": "function", "function": {
+            "name": "skill_curate",
+            "description": "Scan installed Skills and return read-only curation proposals (duplicates, stale, weak descriptions).",
+            "parameters": {"type": "object", "properties": {
+                "stale_days": {"type": "integer", "minimum": 1, "maximum": 3650}},
+                "required": []}}})
+        dispatch["skill_curate"] = {"kind": "skill_curate"}
+        tools.append({"type": "function", "function": {
+            "name": "search_sessions",
+            "description": "Search this user's saved chat sessions by text and return matching snippets.",
+            "parameters": {"type": "object", "properties": {
+                "q": {"type": "string"},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50}},
+                "required": ["q"]}}})
+        dispatch["search_sessions"] = {"kind": "session_search"}
+    if allow_agents and not for_subagent:
+        for spec, name in ((_SPAWN_AGENTS_TOOL, "spawn_agents"),
+                           (_WAIT_AGENTS_TOOL, "wait_agents"),
+                           (_CANCEL_AGENT_TOOL, "cancel_agent")):
+            tools.append(spec)
+            dispatch[name] = {"kind": "agents", "tool": name}
+    if c.terminal_enabled and (companion or farm_native or
+                               ctx.get("terminal_installed")):
+        tools.append(_TERMINAL_TOOL)
+        dispatch["run_terminal"] = {"kind": "terminal",
+                                    "farm_native": bool(farm_native)}
+    if ctx.get("desktop_agent_connected"):
+        ws = ctx.get("desktop_agent_workspace") or "(not set)"
+        fs_tools = [
+            ("read", "Read a UTF-8 or binary file from the desktop workspace.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string", "description": "Workspace-relative path"}},
+              "required": ["path"]}),
+            ("list_dir", "List files and directories in the desktop workspace.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string", "description": "Workspace-relative directory (empty = root)"},
+                 "limit": {"type": "integer", "minimum": 1, "maximum": 2000}},
+              "required": []}),
+            ("glob", "Find files by glob pattern in the desktop workspace.",
+             {"type": "object", "properties": {
+                 "pattern": {"type": "string"},
+                 "limit": {"type": "integer", "minimum": 1, "maximum": 5000}},
+              "required": ["pattern"]}),
+            ("grep", "Search text files in the desktop workspace.",
+             {"type": "object", "properties": {
+                 "pattern": {"type": "string"},
+                 "glob": {"type": "string"},
+                 "ignore_case": {"type": "boolean"},
+                 "limit": {"type": "integer", "minimum": 1, "maximum": 1000}},
+              "required": ["pattern"]}),
+            ("code_outline", "List functions, classes, and types in a workspace file.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"},
+                 "limit": {"type": "integer", "minimum": 1, "maximum": 2000}},
+              "required": ["path"]}),
+            ("code_symbols", "Find named functions, classes, or types across the workspace.",
+             {"type": "object", "properties": {
+                 "query": {"type": "string"},
+                 "limit": {"type": "integer", "minimum": 1, "maximum": 1000}},
+              "required": ["query"]}),
+            ("code_references", "Find references to a symbol across the workspace.",
+             {"type": "object", "properties": {
+                 "symbol": {"type": "string"},
+                 "glob": {"type": "string"},
+                 "ignore_case": {"type": "boolean"},
+                 "limit": {"type": "integer", "minimum": 1, "maximum": 1000}},
+              "required": ["symbol"]}),
+            ("write", "Write a file in the desktop workspace (creates parents).",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"},
+                 "content": {"type": "string"},
+                 "mkdir": {"type": "boolean"}},
+              "required": ["path", "content"]}),
+            ("edit", "Replace text in a desktop workspace file.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"},
+                 "old_text": {"type": "string"},
+                 "new_text": {"type": "string"},
+                 "replace_all": {"type": "boolean"}},
+              "required": ["path", "old_text", "new_text"]}),
+            ("patch", "Apply a unified diff to desktop workspace files.",
+             {"type": "object", "properties": {
+                 "patch": {"type": "string", "description": "Unified diff text"}},
+              "required": ["patch"]}),
+            ("list_snapshots", "List recent file snapshots for this workspace.",
+             {"type": "object", "properties": {
+                 "limit": {"type": "integer", "minimum": 1, "maximum": 200}},
+              "required": []}),
+            ("restore_snapshot", "Restore files from a workspace snapshot.",
+             {"type": "object", "properties": {
+                 "id": {"type": "string"},
+                 "paths": {"type": "array", "items": {"type": "string"}}},
+              "required": ["id"]}),
+            ("git_status", "Show git branch and changed files in the workspace.",
+             {"type": "object", "properties": {}, "required": []}),
+            ("git_diff", "Show a unified git diff from the workspace.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"}, "staged": {"type": "boolean"},
+                 "context": {"type": "integer", "minimum": 0, "maximum": 20}},
+              "required": []}),
+            ("git_branch_list", "List git branches in the workspace.",
+             {"type": "object", "properties": {}, "required": []}),
+            ("worktree_list", "List registered git worktrees.",
+             {"type": "object", "properties": {}, "required": []}),
+            ("worktree_create", "Create an isolated git worktree outside the workspace.",
+             {"type": "object", "properties": {
+                 "name": {"type": "string"}, "branch": {"type": "string"},
+                 "path": {"type": "string"}},
+              "required": ["name"]}),
+            ("worktree_remove", "Remove a registered git worktree.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"}, "force": {"type": "boolean"}},
+              "required": ["path"]}),
+        ]
+        for name, desc, schema in fs_tools:
+            tools.append({"type": "function", "function": {
+                "name": name,
+                "description": f"{desc} Workspace: {ws}",
+                "parameters": schema}})
+            dispatch[name] = {"kind": "fs", "op": name}
+        plugin_sel = (set(c.plugin_tools)
+                      if getattr(c, "plugin_tools", None) is not None else None)
+        for pt in (ctx.get("desktop_plugin_tools") or []):
+            pid = re.sub(r"[^A-Za-z0-9_-]+", "_",
+                         str(pt.get("id") or ""))[:40]
+            tname = re.sub(r"[^A-Za-z0-9_-]+", "_",
+                           str(pt.get("tool") or ""))[:60]
+            if not pid or not tname:
+                continue
+            if plugin_sel is not None and (pid + ":" + tname) not in plugin_sel:
+                continue
+            full = "plugin_" + pid + "_" + tname
+            schema = pt.get("input_schema")
+            if not isinstance(schema, dict):
+                schema = {"type": "object", "properties": {}}
+            tools.append({"type": "function", "function": {
+                "name": full,
+                "description": (str(pt.get("description") or tname) +
+                                " (plugin " + pid + ")")[:500],
+                "parameters": schema}})
+            dispatch[full] = {"kind": "plugin", "plugin": pid,
+                              "tool": tname}
+    if ctx.get("skills"):
+        selected = set(c.skills) if c.skills is not None else None
+        slugs = [str(x.get("slug")) for x in ctx["skills"]
+                 if x.get("slug") and (selected is None or
+                                       str(x.get("slug")) in selected)]
+        if slugs:
+            tools.append({"type": "function", "function": {
+                "name": "skill",
+                "description": ("Load the full instructions for a selected "
+                                "Agent Skill. Optionally read one supporting "
+                                "file (path) from the skill directory."),
+                "parameters": {"type": "object", "properties": {
+                    "slug": {"type": "string", "enum": slugs},
+                    "path": {"type": "string"}},
+                    "required": ["slug"]}}})
+            dispatch["skill"] = {"kind": "skill", "slugs": slugs}
+    # Minimal MCP resources/prompts (tools are already exposed above).
+    if any(row.get("status") == "connected" for row in (ctx.get("mcp") or [])):
+        tools.append({"type": "function", "function": {
+            "name": "mcp_list_resources",
+            "description": "List resources from a connected MCP server.",
+            "parameters": {"type": "object", "properties": {
+                "server": {"type": "string"}}, "required": ["server"]}}})
+        tools.append({"type": "function", "function": {
+            "name": "mcp_read_resource",
+            "description": "Read a resource from a connected MCP server.",
+            "parameters": {"type": "object", "properties": {
+                "server": {"type": "string"}, "uri": {"type": "string"}},
+                "required": ["server", "uri"]}}})
+        tools.append({"type": "function", "function": {
+            "name": "mcp_list_prompts",
+            "description": "List prompts from a connected MCP server.",
+            "parameters": {"type": "object", "properties": {
+                "server": {"type": "string"}}, "required": ["server"]}}})
+        tools.append({"type": "function", "function": {
+            "name": "mcp_get_prompt",
+            "description": "Get a prompt from a connected MCP server.",
+            "parameters": {"type": "object", "properties": {
+                "server": {"type": "string"}, "name": {"type": "string"},
+                "arguments": {"type": "object"}},
+                "required": ["server", "name"]}}})
+        namespaces = [str(row.get("namespace")) for row in (ctx.get("mcp") or [])
+                      if row.get("namespace") and
+                      row.get("status") == "connected"]
+        dispatch["mcp_list_resources"] = {"kind": "mcp_resource",
+                                          "op": "list", "servers": namespaces}
+        dispatch["mcp_read_resource"] = {"kind": "mcp_resource",
+                                         "op": "read", "servers": namespaces}
+        dispatch["mcp_list_prompts"] = {"kind": "mcp_prompt", "op": "list",
+                                        "servers": namespaces}
+        dispatch["mcp_get_prompt"] = {"kind": "mcp_prompt", "op": "get",
+                                      "servers": namespaces}
+    if c.collection and c.embedding_model:
+        tools.append(_MEMORY_TOOL)
+        dispatch["search_memory"] = {
+            "kind": "memory",
+            "collection": c.collection,
+            "model": c.embedding_model,
+        }
+        tools.append(_MEMORY_SAVE_TOOL)
+        dispatch["save_memory"] = {
+            "kind": "memory_save",
+            "collection": c.collection,
+            "model": c.embedding_model,
+        }
+    sel = set(c.mcp_servers) if c.mcp_servers is not None else None
+    for row in (ctx.get("mcp") or []):
+        ns = str(row.get("namespace") or "")
+        if not ns or (sel is not None and ns not in sel):
+            continue
+        conn = mcp_manager.get_by_namespace(ns)
+        if conn is None or getattr(conn, "status", "") != "connected":
+            continue
+        for t in (row.get("tools") or []):
+            tname = str(t.get("name") or "")
+            if not tname:
+                continue
+            if not scoping.tool_allowed(ns, tname):
+                continue
+            fname = f"mcp__{ns}__{tname}"
+            schema = t.get("inputSchema")
+            if not isinstance(schema, dict):
+                schema = {"type": "object", "properties": {}}
+            tools.append({"type": "function", "function": {
+                "name": fname,
+                "description": (t.get("description")
+                                or f"{ns} tool {tname}")[:500],
+                "parameters": schema}})
+            dispatch[fname] = {"kind": "mcp", "server_id": conn.id,
+                               "tool": tname,
+                               "destructive": tool_is_destructive(ns, tname)}
+    return tools, dispatch
+
+
+def _mcp_result_text(result) -> str:
+    if result is None:
+        return "[no result]"
+    content = getattr(result, "content", None)
+    if content is None and isinstance(result, dict):
+        content = result.get("content")
+    if content is None:
+        try:
+            return json.dumps(result, default=str)[:12000]
+        except Exception:
+            return str(result)[:12000]
+    parts = []
+    for item in content:
+        if isinstance(item, dict):
+            text = item.get("text")
+        else:
+            text = getattr(item, "text", None)
+        if text:
+            parts.append(str(text))
+        else:
+            try:
+                parts.append(json.dumps(item, default=str))
+            except Exception:
+                parts.append(str(item))
+    return "\n".join(parts)[:12000]
+
+
+async def _execute_tool_text(name, args, spec, user, session,
+                             terminal_err="", owner="", companion=False,
+                             permission_q=None, store_key="",
+                             agent_rules=None) -> str:
+    """Execute a non-ask/non-agent tool and return its text result.
+
+    Shared by the main chat tool loop and sub-agents so both use identical
+    terminal/memory/MCP behavior."""
+    kind = spec.get("kind")
+    if kind in ("fs", "terminal", "plugin", "skill", "skill_write",
+                "mcp_resource", "mcp_prompt") and (
+            kind in ("fs", "plugin", "skill", "skill_write", "mcp_resource",
+                     "mcp_prompt") or companion):
+        denied = await _permission_gate(
+            name, args, spec, owner, store_key, user, permission_q,
+            agent_rules=agent_rules)
+        if denied:
+            return denied
+    if kind == "session_search":
+        try:
+            rows = _search_sessions(owner, store_key, str(args.get("q") or ""),
+                                    int(args.get("limit") or 20))
+            return json.dumps({"results": rows}, indent=2)[:20000]
+        except Exception as e:
+            return f"[error] session search failed: {e}"
+    if kind == "skill_curate":
+        try:
+            from farm_addons import skill_curator, skills as skill_store
+            data = skill_curator.scan(stale_days=int(args.get("stale_days") or 90))
+            tok = store_key or ""
+            if tok:
+                rec = access.key_record(tok)
+                allow = (skill_store.scope_for_record(rec, tok)
+                         if rec else set())
+                if allow is not None:
+                    data["proposals"] = [p for p in data.get("proposals", [])
+                                         if all(x in allow for x in p.get("slugs", []))]
+                    data["count"] = len(data["proposals"])
+            return json.dumps(data, indent=2)[:20000]
+        except Exception as e:
+            return f"[error] skill curation failed: {e}"
+    if kind == "skill_write":
+        try:
+            from farm_addons import builtin_skills, skills as skill_store
+            tok = store_key or ""
+            admin = bool(access.is_admin(None))
+            oid = skill_store.owner_id(tok) if tok else ""
+            tool = str(spec.get("tool") or name)
+
+            def _guard(slug):
+                if builtin_skills.is_builtin(slug):
+                    return "built-in skill is read-only"
+                if admin:
+                    return None
+                if slug not in skill_store.installed_slugs():
+                    return None
+                own = skill_store.owner_of(slug)
+                if own and own.get("owner") == oid:
+                    return None
+                if not own:
+                    return "slug exists as a shared skill"
+                return "slug is owned by another user"
+
+            if tool == "skill_create":
+                slug = skill_store.create_skill(
+                    str(args.get("name") or ""),
+                    str(args.get("description") or ""),
+                    str(args.get("body") or ""),
+                    str(args.get("license") or ""), guard=_guard)
+                if tok and not admin:
+                    skill_store.set_owner(slug, tok, user)
+                return f"created skill {slug}"
+            slug = str(args.get("slug") or "")
+            if not slug:
+                return "[error] slug is required"
+            own = skill_store.owner_of(slug)
+            if not admin and (not own or own.get("owner") != oid):
+                return "[error] you can only modify your own skills"
+            if tool == "skill_update":
+                skill_store.save_skill(slug, str(args.get("content") or ""))
+                return f"updated skill {slug}"
+            if tool == "skill_delete":
+                return ("deleted skill " + slug) if skill_store.delete_skill(slug) else "[error] skill not found"
+            return "[error] unknown skill write tool"
+        except Exception as e:
+            return f"[error] skill write failed: {e}"
+    if kind == "skill":
+        slug = str(args.get("slug") or "")
+        if slug not in (spec.get("slugs") or []):
+            return "[error] skill is not selected for this chat"
+        info = skills.get_skill(slug)
+        if not info:
+            return f"[error] skill '{slug}' not found"
+        path = str(args.get("path") or "").strip()
+        if path:
+            base = os.path.realpath(os.path.join(skills.store_dir(), slug))
+            target = os.path.realpath(os.path.join(base, path))
+            if target != base and not target.startswith(base + os.sep):
+                return "[error] skill path escapes the skill directory"
+            if not os.path.isfile(target):
+                return f"[error] skill file not found: {path}"
+            try:
+                text = open(target, encoding="utf-8").read()[:120000]
+            except Exception as e:
+                return f"[error] could not read skill file: {e}"
+            return f"Skill {slug} file {path}:\n{text}"
+        meta, body = skills._frontmatter(info["content"])
+        files = info.get("files") or []
+        return (f"Skill {slug} ({meta.get('name') or slug}):\n"
+                + (body or info["content"])[:120000]
+                + ("\n\nSupporting files: " + ", ".join(files[:40])
+                   if files else ""))
+    if kind == "mcp_resource":
+        ns = str(args.get("server") or "")
+        if ns not in (spec.get("servers") or []):
+            return f"[error] MCP server '{ns}' is not selected for this chat"
+        conn = mcp_manager.get_by_namespace(ns)
+        if conn is None or getattr(conn, "status", "") != "connected":
+            return f"[error] MCP server '{ns}' is not connected"
+        if spec.get("op") == "list":
+            return json.dumps([getattr(x, "__dict__", str(x))
+                               for x in (conn.resources or [])],
+                              default=str)[:12000]
+        uri = str(args.get("uri") or "")
+        if not uri:
+            return "[error] uri is required"
+        res = await mcp_manager.read_resource(conn.id, uri)
+        return json.dumps(res, default=str)[:12000]
+    if kind == "mcp_prompt":
+        ns = str(args.get("server") or "")
+        if ns not in (spec.get("servers") or []):
+            return f"[error] MCP server '{ns}' is not selected for this chat"
+        conn = mcp_manager.get_by_namespace(ns)
+        if conn is None or getattr(conn, "status", "") != "connected":
+            return f"[error] MCP server '{ns}' is not connected"
+        if spec.get("op") == "list":
+            return json.dumps([getattr(x, "__dict__", str(x))
+                               for x in (conn.prompts or [])],
+                              default=str)[:12000]
+        name = str(args.get("name") or "")
+        if not name:
+            return "[error] prompt name is required"
+        res = await mcp_manager.get_prompt(conn.id, name,
+                                           args.get("arguments") or {})
+        return json.dumps(res, default=str)[:12000]
+    if kind == "plugin":
+        if not owner or not companion_harness.workspace(owner):
+            return "[error] desktop plugin host is not available"
+        res = await companion_harness.enqueue_job(
+            owner, {"kind": "fs", "op": "plugin_tool", "args": {
+                "plugin": spec.get("plugin"), "tool": spec.get("tool"),
+                "args": args}}, 120)
+        if not res.get("ok"):
+            return "[error] " + str(res.get("error") or "plugin failed")
+        data = res.get("data")
+        if isinstance(data, dict) and data.get("error"):
+            return "[error] " + str(data.get("error"))
+        if isinstance(data, dict) and "content" in data:
+            return str(data.get("content"))[:12000]
+        try:
+            return json.dumps(data, ensure_ascii=False)[:12000]
+        except Exception:
+            return str(data)[:12000]
+    if kind == "fs":
+        if not owner:
+            return "[error] desktop workspace is not available"
+        if not companion_harness.workspace(owner):
+            return ("[error] desktop workspace is not set. "
+                    "Choose a workspace in the desktop companion setup.")
+        res = await companion_harness.enqueue_job(
+            owner, {"kind": "fs", "op": spec.get("op"), "args": args}, 90)
+        if not res.get("ok"):
+            return "[error] " + str(res.get("error") or "desktop file job failed")
+        data = res.get("data")
+        if isinstance(data, dict) and data.get("error"):
+            return "[error] " + str(data.get("error"))
+        try:
+            text = json.dumps(data, ensure_ascii=False)
+        except Exception:
+            text = str(data)
+        return text[:12000]
+    if kind == "terminal":
+        cmd = str(args.get("command") or "").strip()
+        if not cmd:
+            return "[error] missing command"
+        if spec.get("farm_native"):
+            res = farm_native.run_command(cmd, str(args.get("cwd") or ""), 60)
+            out = str(res.get("output") or "")
+            code = res.get("exit_code")
+            head = f"[exit {code}]\n" if code is not None else ""
+            return (head + out)[:12000]
+        if companion:
+            cwd = str(args.get("cwd") or companion_harness.workspace(owner) or "")
+            res = await companion_harness.enqueue(owner, cmd, cwd, 60)
+            if not res.get("ok"):
+                return "[error] " + str(res.get("error") or "harness failed")
+            out = str(res.get("output") or "")
+            code = res.get("exit_code")
+            head = f"[exit {code}]\n" if code is not None else ""
+            if owner:
+                assistant_events.publish(owner, {"type": "artifacts",
+                                                 "action": "changed"})
+            return (head + out)[:12000]
+        if terminal_err:
+            return f"[error] terminal unavailable: {terminal_err}"
+        out = await run_in_threadpool(
+            terminal.exec_command, user, cmd,
+            str(args.get("cwd") or ""), session, 60)
+        if owner:
+            assistant_events.publish(owner, {"type": "artifacts",
+                                             "action": "changed"})
+        return _terminal_text(out)
+    if kind == "memory_save":
+        content = str(args.get("content") or "").strip()
+        title = str(args.get("title") or "").strip()
+        if not content:
+            return "[error] missing memory content"
+        try:
+            text = await _save_memory(spec["collection"], spec["model"],
+                                      content, title)
+            _alog("memory_saved collection=%s chars=%d",
+                  spec["collection"], len(content))
+            return text
+        except Exception as e:  # noqa: BLE001
+            return f"[error] memory save failed: {e}"
+    if kind == "memory":
+        query = str(args.get("query") or "").strip()
+        try:
+            n = int(args.get("limit") or 4)
+        except Exception:
+            n = 4
+        n = max(1, min(n, 12))
+        if not query:
+            return "[error] missing memory query"
+        try:
+            mh = await _recall(spec["collection"], spec["model"], query, n)
+            _alog("memory_tool collection=%s hits=%d",
+                  spec["collection"], len(mh))
+            return _format_memory_hits(mh)
+        except Exception as e:  # noqa: BLE001
+            return f"[error] memory search failed: {e}"
+    if kind == "mcp":
+        if spec.get("destructive") and not scoping.destructive_allowed():
+            return "[error] destructive tool is not permitted for this key"
+        try:
+            out = await mcp_manager.call_tool(
+                spec["server_id"], spec["tool"], args)
+            return _mcp_result_text(out)
+        except Exception as e:  # noqa: BLE001
+            return f"[error] {e}"
+    return f"[error] unknown tool: {name}"
+
+
+def _is_model_retryable(msg: str) -> bool:
+    m = str(msg).lower()
+    return any(s in m for s in (
+        "parse tool call", "parse_error", "invalid string", "failed to parse",
+        "(429", " 429", "(500", " 500", "(502", " 502", "(503", " 503",
+        "(504", " 504", "timeout", "connection", "temporarily"))
+
+
+def _model_retry_nudge(msg: str) -> str:
+    m = str(msg).lower()
+    if any(s in m for s in ("parse tool call", "parse_error", "invalid string",
+                            "failed to parse")):
+        return ("[retry] Your previous response was rejected: a tool call's "
+                "arguments were not valid JSON. This is usually caused by "
+                "large multi-line shell commands or heredocs with quotes. "
+                "Retry now with small tool arguments: no big heredocs, write "
+                "files in short chunks or with a compact script, and split "
+                "the task if needed.")
+    return ("[retry] The model call failed transiently. Retry the same step; "
+            "if the task is large, split it into smaller steps and keep tool "
+            "arguments short.")
+
+
+def _resolve_agent_model(requested: str, default: str,
+                         owner: str = "") -> tuple:
+    """Return (model, warning). Unknown overrides fall back to the chat model
+    instead of launching an agent against a hallucinated id."""
+    req = str(requested or "").strip()
+
+    def _known(mid):
+        return _cloud_model_known(mid, owner) if str(mid).startswith("ollama:") \
+            else bool(assistant_agents.model_config(mid))
+
+    if req and _known(req):
+        return req, ""
+    if req:
+        if _known(default):
+            return default, f"model '{req}' not found; used '{default}'"
+        return "", f"model '{req}' not found"
+    return str(default or "").strip(), ""
+
+
+def _agent_fallback_result(agent: dict, note: str = "") -> str:
+    """Never finish an agent with an empty report: summarize what it did."""
+    parts = []
+    if note:
+        parts.append(note)
+    todos = [t for t in (agent.get("todos") or []) if isinstance(t, dict)]
+    if todos:
+        parts.append("Todo status:\n" + "\n".join(
+            f"- [{t.get('status') or 'pending'}] {t.get('content') or ''}"
+            for t in todos[-10:]))
+    results = [s for s in (agent.get("steps") or [])
+               if isinstance(s, dict) and s.get("kind") == "tool_result"]
+    if results:
+        last = results[-1]
+        parts.append(f"Last tool output ({last.get('name') or 'tool'}):\n"
+                     + str(last.get("text") or "")[:1800])
+    if not parts:
+        parts.append("Task completed, but the agent returned no final text.")
+    return "\n\n".join(parts)
+
+
+def _agent_report(a: dict) -> str:
+    st = a.get("status")
+    head = f"[{a.get('id')}] {a.get('name')} ({a.get('model')}) — {st}"
+    if st == "done":
+        return head + "\n" + ((a.get("result") or "(no result)")[:12000])
+    if st == "error":
+        return head + "\nERROR: " + (a.get("error") or "")[:4000]
+    return head + "\n(still running)"
+
+
+def _board_nudge(agent: dict) -> str:
+    return (
+        "[coordination] You have not posted a plan to the shared run board. "
+        f"Board: {agent.get('board_dir')}. Before editing, call `board_post` "
+        "with type=\"plan\" containing your scope, owned files, and interface "
+        "assumptions. Also call `board_read` with include_contract=true to see "
+        "the contract and other agents' plans.")
+
+
+def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
+    parts = [
+        "You are a sub-agent of the Llama RPC Farm assistant. Work on ONE "
+        "delegated task and return a concise report to the parent agent. You "
+        "never talk to the user and never ask questions. Use only the tools "
+        "provided. Keep the final answer information-dense: findings, code, "
+        "file paths, decisions, and exactly what the parent needs. If you are "
+        "blocked, say precisely what is missing.",
+        "Delegated task:\n" + (agent.get("task") or ""),
+        "For multi-step work, create and update your own todo list with "
+        "`update_todos` (3-8 concrete steps for THIS delegated task, one "
+        "in_progress at a time). Do not use a generic project template.",
+    ]
+    if agent.get("board_dir"):
+        parts.append(
+            f"Shared run board: {agent['board_dir']}. Read it first with "
+            "`board_read` include_contract=true, then post a `plan` with "
+            "`board_post` (scope, owned files, interface assumptions) BEFORE "
+            "editing. Post progress/blocked/done. Propose contract changes as "
+            "`proposal`; only the orchestrator applies them. Do not edit files "
+            "outside your agreed scope.")
+    if c.terminal_enabled and ctx.get("terminal_installed"):
+        parts.append(
+            "You have run_terminal in the user's sandbox. Use it for real "
+            "execution and install missing tools if needed. Keep tool-call "
+            "arguments small: avoid huge multi-line heredocs (their quotes "
+            "can break JSON); write files in short chunks or with a compact "
+            "script, and split large tasks. Files the parent may need should "
+            "be written under artifacts/; report their paths.")
+    if c.collection and c.embedding_model:
+        parts.append("You may use search_memory for stored context.")
+    return "\n\n".join(parts)
+
+
+async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
+                        user: str, session: str, companion: bool = False) -> None:
+    """Background sub-agent: own context, own tool loop, concise report."""
+    aid = agent["id"]
+    model = agent.get("model") or c.model
+    provider = _provider_for_model(
+        agent.get("owner") or "", agent.get("store_key") or "", model)
+    cloud = (not provider) and str(model).startswith("ollama:")
+    payload_model = (provider["model"] if provider else
+                     (model.split("ollama:", 1)[1] if cloud else model))
+    if provider:
+        base = provider["base_url"]
+        headers = {"authorization": f"Bearer {provider['api_key']}"}
+    elif cloud:
+        ck = secrets_vault.get_ollama_api_key(_owner(request))
+        base = OLLAMA_CLOUD_BASE
+        headers = {"authorization": f"Bearer {ck}"} if ck else {}
+    else:
+        base = _gateway_url("")
+        headers = fwd
+    tools, dispatch = _assistant_tool_specs(
+        ctx, c, allow_agents=False, for_subagent=True, companion=companion,
+        farm_native=bool(ctx.get("farm_native")))
+    system = _agent_system_prompt(agent, ctx, c)
+    if str(agent.get("profile_system") or "").strip():
+        system += ("\n\nAgent profile (" +
+                   str(agent.get("agent_profile") or "") + "):\n" +
+                   str(agent["profile_system"]).strip())
+    convo = [{"role": "system", "content": system},
+             {"role": "user", "content": agent.get("task") or ""}]
+    terminal_err = ""
+    if (not companion) and c.terminal_enabled and ctx.get("terminal_installed"):
+        terminal_err = await run_in_threadpool(_ensure_terminal_sync)
+    timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0, pool=60.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        rounds = 0
+        while True:
+            if agent["cancel"].is_set():
+                raise asyncio.CancelledError()
+            payload = {"model": payload_model, "messages": convo,
+                       "stream": True}
+            if tools:
+                payload["tools"] = tools
+                payload["tool_choice"] = "auto"
+            text, reasoning, calls = "", "", {}
+            last_err = None
+            for attempt in range(3):
+                if agent["cancel"].is_set():
+                    raise asyncio.CancelledError()
+                content_parts, reasoning_parts, calls = [], [], {}
+
+                async def absorb(src):
+                    rc = src.get("reasoning_content")
+                    if rc:
+                        reasoning_parts.append(str(rc))
+                        assistant_agents.append_live(aid, str(rc), True)
+                    cc = src.get("content")
+                    if isinstance(cc, list):
+                        cc = "".join(str((x or {}).get("text") or "")
+                                     if isinstance(x, dict) else str(x) for x in cc)
+                    if cc:
+                        content_parts.append(str(cc))
+                        assistant_agents.append_live(aid, str(cc), False)
+                    for tc in (src.get("tool_calls") or []):
+                        idx = tc.get("index", 0)
+                        slot = calls.setdefault(
+                            idx, {"id": "", "name": "", "arguments": ""})
+                        if tc.get("id"):
+                            slot["id"] = str(tc["id"])
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            slot["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            slot["arguments"] += str(fn["arguments"])
+
+                try:
+                    async with client.stream(
+                            "POST", base + "/v1/chat/completions",
+                            json=payload, headers=headers) as r:
+                        if r.status_code != 200:
+                            body = (await r.aread()).decode("utf-8", "replace")
+                            raise RuntimeError(
+                                f"model call failed ({r.status_code}): {body[:500]}")
+                        ctype = (r.headers.get("content-type") or "").lower()
+                        if "text/event-stream" not in ctype:
+                            ev = json.loads(await r.aread())
+                            choice = (ev.get("choices") or [{}])[0]
+                            await absorb(choice.get("message") or {})
+                        else:
+                            async for line in r.aiter_lines():
+                                t = (line or "").strip()
+                                if not t.startswith("data:"):
+                                    continue
+                                data = t[5:].strip()
+                                if data == "[DONE]":
+                                    break
+                                try:
+                                    ev = json.loads(data)
+                                except Exception:
+                                    continue
+                                ch = ev.get("choices") or []
+                                if ch:
+                                    await absorb(ch[0].get("delta") or {})
+                    text = "".join(content_parts)
+                    reasoning = "".join(reasoning_parts)
+                    last_err = None
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    last_err = e
+                    msg = str(e)
+                    assistant_agents.reset_live(aid)
+                    if attempt < 2 and _is_model_retryable(msg):
+                        assistant_agents.add_step(
+                            aid, "retry", "model",
+                            f"attempt {attempt + 1} failed: {msg[:400]}")
+                        convo.append({"role": "user",
+                                      "content": _model_retry_nudge(msg)})
+                        await asyncio.sleep(0.8 * (attempt + 1))
+                        continue
+                    raise
+            if last_err is not None:
+                raise last_err
+            if not calls:
+                if (agent.get("board_dir") and not agent.get("_plan_posted")
+                        and rounds == 0):
+                    convo.append({"role": "user",
+                                  "content": _board_nudge(agent)})
+                    rounds += 1
+                    continue
+                text = (text or "").strip()
+                if not text:
+                    text = _agent_fallback_result(agent)
+                assistant_agents.add_message(aid, "assistant", text, reasoning)
+                assistant_agents.set_result(aid, text)
+                return
+            ordered = [{
+                "id": s.get("id") or f"call_{i}",
+                "type": "function",
+                "function": {"name": s.get("name") or "",
+                             "arguments": s.get("arguments") or "{}"},
+            } for i, s in sorted(calls.items())]
+            convo.append({"role": "assistant", "content": text,
+                          "tool_calls": ordered})
+            assistant_agents.add_message(aid, "assistant", text, reasoning,
+                                         ordered)
+            for tc in ordered:
+                if agent["cancel"].is_set():
+                    raise asyncio.CancelledError()
+                fn = tc.get("function") or {}
+                name = str(fn.get("name") or "")
+                try:
+                    args = json.loads(fn.get("arguments") or "{}")
+                except Exception:
+                    args = {}
+                if not isinstance(args, dict):
+                    args = {}
+                assistant_agents.add_step(aid, "tool_call", name,
+                                          json.dumps(args)[:1000])
+                spec = dispatch.get(name) or {}
+                if spec.get("kind") == "board":
+                    text_out = await _handle_board_tool(
+                        spec.get("tool"), args, agent.get("owner") or "",
+                        agent.get("parent_chat") or "", user, session,
+                        board_dir=agent.get("board_dir") or "",
+                        agent_name=agent.get("name") or agent["id"])
+                    if (name == "board_post"
+                            and str(args.get("type") or "") == "plan"):
+                        agent["_plan_posted"] = True
+                elif spec.get("kind") == "todos":
+                    todos = _normalize_todos(args)
+                    assistant_agents.set_todos(aid, todos)
+                    text_out = _todo_summary(todos)
+                else:
+                    text_out = await _execute_tool_text(
+                        name, args, spec, user, session, terminal_err,
+                        owner=agent.get("owner") or "", companion=companion,
+                        store_key=agent.get("store_key") or "",
+                        agent_rules=agent.get("agent_rules") or [])
+                assistant_agents.add_step(aid, "tool_result", name, text_out)
+                convo.append({"role": "tool",
+                              "tool_call_id": tc.get("id") or "call",
+                              "content": text_out})
+            if (agent.get("board_dir") and not agent.get("_plan_posted")
+                    and rounds == 0):
+                convo.append({"role": "user", "content": _board_nudge(agent)})
+            rounds += 1
+
+
+async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
+                             user, session, companion: bool = False) -> str:
+    owner = _owner(request)
+    key = _store_key(request)
+    if tool == "spawn_agents":
+        tasks = args.get("tasks")
+        if not isinstance(tasks, list) or not tasks:
+            return "[error] spawn_agents needs a non-empty tasks array"
+        tasks = tasks[:assistant_agents.MAX_TASKS_PER_SPAWN]
+        default_model = str(args.get("model") or c.model or "").strip()
+        existing = assistant_agents.active_ids(owner)
+        if len(existing) >= assistant_agents.MAX_AGENTS_PER_OWNER:
+            return (f"[error] agent limit reached "
+                    f"({assistant_agents.MAX_AGENTS_PER_OWNER} active)")
+        # Phase 0 coordination: a multi-agent spawn gets one shared run board
+        # + contract in the master space. Single agents join an existing run.
+        run = _board_get(owner, getattr(c, "chat_id", "") or "")
+        if not run and len(tasks) > 1:
+            goal = next((m.content for m in reversed(c.messages)
+                          if getattr(m, "role", "") == "user"), "")
+            desc = []
+            for t in tasks:
+                if isinstance(t, str):
+                    t = {"task": t}
+                if isinstance(t, dict) and str(t.get("task") or "").strip():
+                    desc.append({"name": str(t.get("name") or t.get("task"))[:80],
+                                 "task": str(t.get("task"))[:1000]})
+            run = await _ensure_board_run(
+                owner, getattr(c, "chat_id", "") or "", user, session,
+                goal, desc)
+        created, errors = [], []
+        for t in tasks:
+            if isinstance(t, str):
+                t = {"task": t}
+            if not isinstance(t, dict):
+                continue
+            task = str(t.get("task") or "").strip()
+            if not task:
+                continue
+            model, warn = _resolve_agent_model(
+                str(t.get("model") or default_model), default_model, owner)
+            if not model:
+                errors.append(warn or "no valid model")
+                continue
+            if warn:
+                # keep the task running on the chat model, but surface the
+                # bad override so the orchestrator can correct itself.
+                errors.append(warn)
+            try:
+                _check_cloud_model(model, owner)
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{model}: {e}")
+                continue
+            if assistant_agents.subagent_capacity(model) <= 0:
+                errors.append(f"{model}: no spare inference slots for sub-agents")
+                continue
+            prof = _agent_profile(owner, key, str(t.get("agent") or ""))
+            if prof and prof.get("model"):
+                model = str(prof["model"])
+            a = assistant_agents.create(
+                owner, key, str(t.get("name") or task)[:80], model, task,
+                parent_chat=getattr(c, "chat_id", "") or "")
+            if prof:
+                a["agent_profile"] = prof.get("id") or ""
+                a["profile_system"] = str(prof.get("system") or "")
+                a["agent_rules"] = prof.get("permissions") or []
+            if run:
+                a["run_id"] = run.get("run_id") or ""
+                a["board_dir"] = run.get("dir") or ""
+            assistant_agents.spawn(
+                a, lambda ag, ctx=ctx: _run_subagent(
+                    ag, ctx, c, fwd, user, session, companion))
+            created.append(a)
+        if not created:
+            extra = ("\n" + "\n".join(errors)) if errors else ""
+            return "[error] no agents started" + extra
+        ids = [a["id"] for a in created]
+        if args.get("wait"):
+            timeout = float(args.get("timeout_seconds") or 300)
+            res = await assistant_agents.wait(ids, timeout)
+            extra = ("\n\n" + "\n".join(errors)) if errors else ""
+            return "\n\n".join(_agent_report(a) for a in res) + extra
+        lines = ["started %d sub-agent(s): %s" % (
+            len(created),
+            ", ".join(f"{a['id']} ({a['name']}, {a['model']})"
+                      for a in created))]
+        models = sorted({a["model"] for a in created})
+        lines.append("sub-agent capacity: " + ", ".join(
+            f"{m}={assistant_agents.subagent_capacity(m)}"
+            + (f" (~{assistant_agents.context_per_slot(m)} tokens each)"
+               if assistant_agents.context_per_slot(m) else "")
+            for m in models))
+        lines.append("Call wait_agents with these ids (or none to wait for "
+                     "all) when you need their results.")
+        if errors:
+            lines.append("skipped: " + "; ".join(errors))
+        return "\n".join(lines)
+    if tool == "wait_agents":
+        ids = args.get("ids")
+        if not isinstance(ids, list) or not ids:
+            ids = assistant_agents.active_ids(owner)
+        ids = [str(x) for x in ids][:64]
+        timeout = float(args.get("timeout_seconds") or 300)
+        res = await assistant_agents.wait(ids, timeout)
+        if not res:
+            return "No matching sub-agents."
+        return "\n\n".join(_agent_report(a) for a in res)
+    if tool == "cancel_agent":
+        aid = str(args.get("id") or "")
+        a = assistant_agents.get(aid)
+        if not a or a.get("owner") != owner:
+            return "[error] agent not found"
+        assistant_agents.cancel(aid)
+        return f"cancelled {aid}"
+    return "[error] unknown agent tool"
+
+
+async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
+                               dispatch, terminal_enabled, ctx=None,
+                               companion=False, base_url="", model_id="",
+                               agent_rules=None, max_rounds=0,
+                               plugin_owner=""):
+    user = _login_name(request)
+    session = "assistant-" + _owner(request)[:16]
+    base = base_url or _gateway_url("")
+    model = model_id or c.model
+    convo = list(msgs)
+
+    async def _run(q):
+        nonlocal convo, tools
+        ev_owner = _owner(request)
+        ev_session = getattr(c, "chat_id", "") or session
+        try:
+            await companion_harness.broadcast_event(ev_owner, {
+                "type": "session.created",
+                "properties": {"id": ev_session, "model": model},
+            })
+            last_user = next((m for m in reversed(c.messages or [])
+                              if getattr(m, "role", "") == "user"), None)
+            if last_user is not None:
+                await companion_harness.broadcast_event(ev_owner, {
+                    "type": "message.updated",
+                    "properties": {"sessionID": ev_session, "role": "user",
+                                   "content": str(getattr(last_user, "content", ""))[:8000]},
+                })
+        except Exception:
+            pass
+        final = ""
+        content_streamed = False
+        terminal_err = ""
+        ask_used = False
+        if terminal_enabled and not companion:
+            terminal_err = await run_in_threadpool(_ensure_terminal_sync)
+        timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
+                                pool=60.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            rounds = 0
+            empty_retries = 0
+            recent_sigs = []
+            while True:
+                if max_rounds and rounds >= int(max_rounds):
+                    final = f"Stopped after {max_rounds} tool rounds."
+                    break
+                rounds += 1
+                latest_user = _latest_user_text(convo)
+                if plugin_owner and companion_harness.connected(plugin_owner):
+                    tr = await _desktop_plugin_transform(
+                        plugin_owner, "modelRequest",
+                        {"messages": convo, "tools": tools,
+                         "session_id": getattr(c, "chat_id", "") or session})
+                    if tr.get("allow") is False:
+                        final = ("[denied] " + str(tr.get("reason") or
+                                 "blocked by a desktop plugin"))
+                        break
+                    if isinstance(tr.get("messages"), list):
+                        convo = _ensure_latest_user(tr["messages"], latest_user)
+                    if isinstance(tr.get("tools"), list):
+                        tools = tr["tools"]
+                round_tools = tools
+                if empty_retries:
+                    round_tools = [t for t in tools
+                                   if (t.get("function") or {}).get("name")
+                                   != "ask_user"]
+                payload = {"model": model, "messages": convo,
+                           "tools": round_tools, "tool_choice": "auto",
+                           "stream": True}
+                if int(getattr(c, "max_tokens", 0) or 0) > 0:
+                    payload["max_tokens"] = int(c.max_tokens)
+                # Leave temperature/max_tokens to the model's own
+                # llama-server launch flags. Assistant never overrides them.
+                content_parts = []
+                calls: dict = {}
+                async def absorb(src):
+                    rc = src.get("reasoning_content")
+                    if rc:
+                        await q.put(("delta", {"reasoning_content": str(rc)}))
+                    cc = src.get("content")
+                    if isinstance(cc, list):
+                        cc = "".join(
+                            str(x.get("text") or "")
+                            if isinstance(x, dict) else str(x)
+                            for x in cc)
+                    if cc:
+                        content_parts.append(str(cc))
+                        nonlocal content_streamed
+                        content_streamed = True
+                        await q.put(("delta", {"content": str(cc)}))
+                    for tc in (src.get("tool_calls") or []):
+                        idx = tc.get("index", 0)
+                        slot = calls.setdefault(
+                            idx, {"id": "", "name": "", "arguments": ""})
+                        if tc.get("id"):
+                            slot["id"] = str(tc["id"])
+                        fn = tc.get("function") or {}
+                        if fn.get("name"):
+                            slot["name"] += str(fn["name"])
+                        if fn.get("arguments"):
+                            slot["arguments"] += str(fn["arguments"])
+                        await q.put(("event", {"tool_call_delta": {
+                            "index": idx,
+                            "id": slot.get("id") or "",
+                            "name": slot.get("name") or "",
+                            "arguments": slot.get("arguments") or "",
+                        }}))
+
+                async with client.stream(
+                        "POST", base + "/v1/chat/completions",
+                        json=payload, headers=fwd) as r:
+                    if r.status_code != 200:
+                        body = (await r.aread()).decode("utf-8", "replace")
+                        try:
+                            detail = (json.loads(body).get("error") or {}).get(
+                                "message") or body[:500]
+                        except Exception:
+                            detail = body[:500] or str(r.status_code)
+                        final = f"Model call failed: {detail}"
+                        break
+                    ctype = (r.headers.get("content-type") or "").lower()
+                    if "text/event-stream" not in ctype:
+                        # Correct fallback only for a server that ignored
+                        # stream:true and returned one JSON completion.
+                        body = await r.aread()
+                        try:
+                            ev = json.loads(body)
+                            choice = (ev.get("choices") or [{}])[0]
+                            await absorb(choice.get("message") or {})
+                        except Exception as e:  # noqa: BLE001
+                            final = f"Bad non-stream response: {e}"
+                            break
+                    else:
+                        # OpenAI/llama.cpp SSE contract: final text is
+                        # accumulated from choices[0].delta; the terminal
+                        # finish chunk has an empty delta, then [DONE].
+                        async for line in r.aiter_lines():
+                            t = (line or "").strip()
+                            if not t.startswith("data:"):
+                                continue
+                            data = t[5:].strip()
+                            if data == "[DONE]":
+                                break
+                            try:
+                                ev = json.loads(data)
+                            except Exception:
+                                continue
+                            choices = ev.get("choices") or []
+                            if choices:
+                                await absorb(choices[0].get("delta") or {})
+                if not calls:
+                    final = "".join(content_parts)
+                    if not final.strip() and empty_retries < 2:
+                        empty_retries += 1
+                        convo.append({
+                            "role": "user",
+                            "content": "[retry] Your previous response was empty. "
+                                       "Use the conversation above and return a "
+                                       "concise final answer now. Do not call "
+                                       "ask_user and do not ask the user to repeat "
+                                       "their request. Do not return an empty message.",
+                        })
+                        continue
+                    if not final.strip():
+                        final = ("The model returned an empty response twice. "
+                                 "Retry the message, switch models, or check the "
+                                 "provider log.")
+                    break
+                empty_retries = 0
+                ordered = []
+                for idx in sorted(calls):
+                    slot = calls[idx]
+                    ordered.append({
+                        "id": slot.get("id") or f"call_{idx}",
+                        "type": "function",
+                        "function": {"name": slot.get("name") or "",
+                                     "arguments": slot.get("arguments") or "{}"},
+                    })
+                convo.append({"role": "assistant",
+                              "content": "".join(content_parts),
+                              "tool_calls": ordered})
+                loop_paused = False
+                for tc in ordered:
+                    fn = tc.get("function") or {}
+                    name = str(fn.get("name") or "")
+                    raw = fn.get("arguments") or "{}"
+                    try:
+                        args = json.loads(raw) if isinstance(raw, str) else raw
+                    except Exception:
+                        args = {}
+                    if not isinstance(args, dict):
+                        args = {}
+                    try:
+                        sig = name + ":" + json.dumps(args, sort_keys=True, default=str)
+                    except Exception:
+                        sig = name + ":" + raw
+                    recent_sigs.append(sig)
+                    recent_sigs = recent_sigs[-8:]
+                    if len(recent_sigs) >= 4 and all(x == sig for x in recent_sigs[-4:]):
+                        ans = await _ask_user({
+                            "title": "Loop detected",
+                            "questions": [{
+                                "header": "Paused",
+                                "question": f"I repeated {name} with the same arguments four times. What should I change?",
+                                "options": [
+                                    {"label": "Try a different approach"},
+                                    {"label": "Stop here"},
+                                    {"label": "Continue once"},
+                                    {"label": "Explain the issue"},
+                                ],
+                                "allow_custom": True,
+                            }],
+                        }, user, q)
+                        final = ("Paused because I was stuck repeating `" + name +
+                                 "`. User guidance: " + str(ans or "(none)"))
+                        loop_paused = True
+                        break
+                    await q.put(("event", {"tool_call": {
+                        "name": name, "arguments": args,
+                        "id": tc.get("id") or "",
+                        "index": idx}}))
+                    _alog("tool_call name=%s arg_keys=%s", name,
+                          ",".join(sorted(args.keys()))[:200])
+                    spec = dispatch.get(name) or {}
+                    if spec.get("kind") == "ask_user":
+                        ask_used = True
+                        text = await _ask_user(args, user, q)
+                    elif spec.get("kind") == "todos":
+                        todos = _normalize_todos(args)
+                        chat_id = getattr(c, "chat_id", "") or ""
+                        _set_master_todos(_owner(request), _store_key(request),
+                                          chat_id, todos)
+                        await q.put(("event", {"todos": {
+                            "chat_id": chat_id, "todos": todos}}))
+                        text = _todo_summary(todos)
+                    elif spec.get("kind") == "board":
+                        text = await _handle_board_tool(
+                            spec.get("tool"), args, _owner(request),
+                            getattr(c, "chat_id", "") or "", user, session)
+                    elif spec.get("kind") == "agents":
+                        text = await _handle_agent_tool(
+                            spec.get("tool"), args, ctx or {}, c, request,
+                            fwd, user, session, companion=companion)
+                    elif spec.get("kind") == "automation":
+                        text = await _handle_automation_tool(
+                            spec.get("tool"), args, request)
+                    else:
+                        text = await _execute_tool_text(
+                            name, args, spec, user, session, terminal_err,
+                            owner=_owner(request), companion=companion,
+                            permission_q=q, store_key=_store_key(request),
+                            agent_rules=agent_rules)
+                    _alog("tool_result name=%s chars=%d",
+                          name, len(text or ""))
+                    await q.put(("event", {"tool_result": {
+                        "name": name, "output": text[:6000]}}))
+                    convo.append({"role": "tool",
+                                  "tool_call_id": tc.get("id") or "call",
+                                  "content": text})
+                if loop_paused:
+                    break
+        try:
+            if final:
+                await companion_harness.broadcast_event(ev_owner, {
+                    "type": "message.updated",
+                    "properties": {"sessionID": ev_session, "role": "assistant",
+                                   "content": str(final)[:8000]},
+                })
+            await companion_harness.broadcast_event(ev_owner, {
+                "type": "session.idle",
+                "properties": {"id": ev_session},
+            })
+        except Exception:
+            pass
+        await q.put(("done", (final, content_streamed)))
+
+    async def _stream():
+        yield ": connected\n\n"
+        q: asyncio.Queue = asyncio.Queue()
+        task = asyncio.create_task(_run(q))
+        # Closing the client connection (Stop) must also close the upstream
+        # HTTP stream; Ollama has no cancel endpoint, so the TCP close is the
+        # terminate signal that stops cloud generation.
+        _outer = asyncio.current_task()
+        if _outer is not None:
+            _outer.add_done_callback(
+                lambda _t: task.cancel() if not task.done() else None)
+        final = ""
+        content_streamed = False
+        while True:
+            try:
+                kind, payload = await asyncio.wait_for(q.get(), timeout=10.0)
+            except asyncio.TimeoutError:
+                if task.done() and q.empty():
+                    break
+                yield ": keepalive\n\n"
+                continue
+            if kind == "delta":
+                yield "data: " + json.dumps(
+                    {"choices": [{"delta": payload}]}) + "\n\n"
+                continue
+            if kind == "event":
+                yield "data: " + json.dumps(payload) + "\n\n"
+                continue
+            if kind == "done":
+                if isinstance(payload, tuple):
+                    final, content_streamed = payload[0], bool(payload[1])
+                else:
+                    final = payload or ""
+                break
+        if task.done():
+            try:
+                task.result()
+            except Exception as e:  # noqa: BLE001
+                final = f"Tool loop failed: {e}"
+                content_streamed = False
+        if hits:
+            yield "data: " + json.dumps({"memory": hits}) + "\n\n"
+        if final and not content_streamed:
+            yield "data: " + json.dumps(
+                {"choices": [{"delta": {"content": final}}]}) + "\n\n"
+        yield "data: [DONE]\n\n"
+        _alog("chat_done model=%s mode=tools chars=%d", c.model, len(final or ""))
+
+    return StreamingResponse(_stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
+async def _assistant_chat_impl(c: ChatIn, request: Request):
+    owner = _owner(request)
+    store_key = _store_key(request)
+    settings = _load_settings(owner, store_key)
+    companion_mode = companion_harness.connected(owner)
+    plugin_catalog = (await _desktop_plugin_catalog(owner)
+                      if companion_mode else {})
+    plugin_catalog = _filter_plugin_catalog(
+        plugin_catalog, access.request_plugins_allow(request))
+    ctx = await run_in_threadpool(_context, request)
+    mcp_cmds = _mcp_prompt_commands(
+        ctx, c.mcp_servers if c.mcp_servers is not None else None)
+    prompt_cmds = _prompt_commands(
+        ctx, c.prompts if c.prompts is not None else None)
+    cmd = None
+    if c.messages:
+        last = c.messages[-1]
+        if getattr(last, "role", "") == "user":
+            expanded, cmd = _expand_command(
+                str(last.content or ""), owner, store_key,
+                extra=((plugin_catalog.get("commands") or []) + mcp_cmds
+                       + prompt_cmds))
+            if cmd is not None:
+                if cmd.get("mcp"):
+                    last.content = await _render_mcp_prompt(
+                        cmd, cmd.get("_args") or [])
+                else:
+                    last.content = await _expand_command_shells(
+                        expanded, owner, request)
+                if cmd.get("agent"):
+                    c.agent = str(cmd["agent"])
+                if cmd.get("model"):
+                    c.model = str(cmd["model"])
+    if cmd and cmd.get("subagent"):
+        fwd = {}
+        sid = request.cookies.get("farm_session") if request else ""
+        if sid:
+            fwd["cookie"] = "farm_session=" + sid
+        tok = access.request_key(request) if request else ""
+        if tok:
+            fwd["authorization"] = "Bearer " + tok
+        task = str(c.messages[-1].content or "") if c.messages else ""
+        a = assistant_agents.create(
+            owner, store_key, str(cmd.get("name") or "command"),
+            c.model, task, parent_chat=c.chat_id or "")
+        assistant_agents.spawn(
+            a, lambda ag, ctx=ctx: _run_subagent(
+                ag, ctx, c, fwd, _login_name(request),
+                "assistant-" + owner[:16], True))
+
+        async def _bg_stream():
+            msg = ("Started background command: " + str(a["id"]) +
+                   ". Watch the Agents tab for its report.")
+            yield "data: " + json.dumps(
+                {"choices": [{"delta": {"content": msg}}]}) + "\n\n"
+            yield "data: [DONE]\n\n"
+        return StreamingResponse(_bg_stream(),
+                                 media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache",
+                                          "X-Accel-Buffering": "no"})
+
+    profile = (_agent_profile(
+        owner, store_key, c.agent or str(settings.get("agent_profile") or ""),
+        extra=plugin_catalog.get("agents") or [])
+        if companion_mode else None)
+    if profile and profile.get("model"):
+        c.model = str(profile["model"])
+    provider = _provider_for_model(
+        owner, store_key, c.model,
+        extra=plugin_catalog.get("providers") or [])
+    provider_base = provider["base_url"] if provider else ""
+    provider_key = provider["api_key"] if provider else ""
+    provider_model = provider["model"] if provider else ""
+    cloud = not provider and c.model.startswith("ollama:")
+    cloud_model = c.model.split("ollama:", 1)[1] if cloud else ""
+    owner = _owner(request)
+    _migrate_legacy_cloud(owner)
+    cloud_key = secrets_vault.get_ollama_api_key(owner)
+    if provider:
+        if not provider_base:
+            raise HTTPException(400, "provider base URL is not configured")
+    elif cloud:
+        if not cloud_model:
+            raise HTTPException(400, "cloud model is required")
+        _check_cloud_model(c.model, owner)
+        if not cloud_key:
+            raise HTTPException(
+                400, "Ollama Cloud is not configured by the farm admin")
+    else:
+        _check_model(c.model)
+        st = swap_manager.status()
+        if not st.get("running"):
+            raise HTTPException(503, "swap not running — Launch All first")
+
+    _alog("chat_start user=%s model=%s capability=%s msgs=%d images=%d "
+          "skills=%d mcp=%d terminal=%s collection=%s",
+          _login_name(request), c.model, c.capability, len(c.messages),
+          len(c.images or []), len(c.skills or []), len(c.mcp_servers or []),
+          bool(c.terminal_enabled), c.collection)
+    _t_prepare = time.monotonic()
+    if ctx.get("desktop_agent_connected"):
+        ctx["desktop_plugin_tools"] = (plugin_catalog.get("tools") or [])
+        _merge_provider_models(ctx, plugin_catalog.get("providers") or [])
+    system = _dynamic_system_prompt(ctx, c, request)
+    if profile and str(profile.get("system") or "").strip():
+        system = ((system + "\n\n") if system else "") + (
+            "Agent profile (" + str(profile.get("name") or profile.get("id"))
+            + "):\n" + str(profile["system"]).strip())
+    if ctx.get("desktop_agent_connected"):
+        project = await _desktop_project_context(_owner(request))
+        if project:
+            budget = 40000
+            chunks = ["Project instruction files from the desktop workspace:"]
+            for f in project:
+                text = f["text"]
+                if budget <= 0:
+                    break
+                text = text[:budget]
+                budget -= len(text)
+                chunks.append(f"=== {f['path']} ===\n{text}")
+            if len(chunks) > 1:
+                system = (system + "\n\n" if system else "") + "\n\n".join(chunks)
+    extra = ""
+
+    last_user = next((m.content for m in reversed(c.messages)
+                      if m.role == "user"), "")
+    # Memory is agentic: no automatic embedding/recall. The model calls the
+    # search_memory tool only when it decides stored context is needed.
+    hits = []
+    context_ids = _doc_context_ids(c.messages)
+    missing_docs = [d for d in c.pinned_docs if str(d) not in context_ids]
+    if c.pinned_docs and c.collection and missing_docs:
+        budget = 40000
+        parts = []
+        for did in list(dict.fromkeys(missing_docs))[:4]:
+            try:
+                doc = await ingest.reconstruct(c.collection, str(did))
+            except Exception:
+                doc = None
+            if not doc or not doc.get("text"):
+                continue
+            title = doc.get("title") or doc.get("source") or did
+            text = doc["text"]
+            if budget <= 0:
+                break
+            snippet = text[:budget]
+            budget -= len(snippet)
+            note = "" if len(snippet) == len(text) else \
+                f"\n[truncated: {len(text) - len(snippet)} more chars]"
+            parts.append(f"=== {title} (doc_id {did}) ===\n{snippet}{note}")
+        if parts:
+            extra = (extra + "\n\n" if extra else "") + \
+                "Documents the user uploaded in this conversation. Use them " \
+                "to answer (e.g. summaries):\n" + "\n\n".join(parts)
+
+    if c.pinned_docs and c.collection:
+        _alog("pinned_docs collection=%s docs=%d chars=%d",
+              c.collection, len(parts), sum(len(x) for x in parts))
+    if extra:
+        system = (system + "\n\n" if system else "") + extra
+
+    msgs = ([{"role": "system", "content": system}] if system else [])
+    for m in c.messages:
+        if m.role == "assistant" and not str(m.content or "").strip():
+            continue
+        msgs.append({"role": m.role, "content": m.content})
+    try:
+        _settings = _load_settings(_owner(request), _store_key(request))
+        _pct = int(_settings.get("context_compact_percent") or 90)
+    except Exception:
+        _pct = 90
+    _ctx_limit = _model_context_tokens(c.model)
+    _before = len(msgs)
+    msgs, _dropped = _compact_messages(msgs, _ctx_limit, _pct)
+    if _dropped:
+        _alog("chat_compact model=%s context=%d pct=%d dropped=%d",
+              c.model, _ctx_limit, _pct, _dropped)
+    all_images = [str(x) for x in (c.images or []) if str(x).strip()]
+    if c.image and c.image not in all_images:
+        all_images.insert(0, c.image)
+    if all_images:
+        parts = ([{"type": "text", "text": msgs[-1].get("content") or ""}]
+                 if msgs and msgs[-1].get("role") == "user" else [])
+        parts += [{"type": "image_url", "image_url": {"url": url}}
+                  for url in all_images]
+        if msgs and msgs[-1].get("role") == "user":
+            msgs[-1] = {"role": "user", "content": parts}
+        else:
+            msgs.append({"role": "user", "content": parts})
+
+    # Temperature / max tokens are intentionally NOT sent: each model's own
+    # launch config (its flags) defines them. Sending values here would
+    # override per-model selections.
+    # Temperature/max_tokens come from the model's launch config, never
+    # from the Assistant request.
+    if companion_mode and companion_harness.connected(owner):
+        latest_user = _latest_user_text(msgs)
+        tr = await _desktop_plugin_transform(
+            owner, "prompt", {"system": system, "messages": msgs})
+        if tr.get("allow") is False:
+            raise HTTPException(403, str(tr.get("reason") or "blocked by plugin"))
+        if isinstance(tr.get("messages"), list):
+            msgs = _ensure_latest_user(tr["messages"], latest_user)
+    payload = {"model": provider_model or cloud_model or c.model,
+               "messages": msgs, "stream": True}
+    if provider:
+        fwd = {"authorization": f"Bearer {provider_key}"}
+    elif cloud:
+        # Direct Ollama Cloud call: the farm cookie/key must not be forwarded.
+        fwd = {"authorization": f"Bearer {cloud_key}"}
+    else:
+        fwd = {}
+        sid = request.cookies.get("farm_session") if request else ""
+        if sid:
+            fwd["cookie"] = f"farm_session={sid}"
+        tok = access.request_key(request) if request else ""
+        if tok:
+            fwd["authorization"] = f"Bearer {tok}"
+
+    companion = companion_harness.connected(owner)
+    farm_native_ok = (_control_identity() and
+                      _terminal_target(owner, _store_key(request)) == "farm")
+    ctx["farm_native"] = farm_native_ok
+    tools, dispatch = _assistant_tool_specs(
+        ctx, c, companion=companion, farm_native=farm_native_ok)
+    _alog("chat_prepared model=%s tools=%d companion=%s prepare_ms=%d",
+          c.model, len(tools), bool(companion),
+          int((time.monotonic() - _t_prepare) * 1000))
+    if tools:
+        return await _assistant_tool_chat(
+            msgs, c, request, fwd, hits, tools, dispatch,
+            c.terminal_enabled, ctx, companion=companion,
+            base_url=(provider_base if provider else
+                      (OLLAMA_CLOUD_BASE if cloud else "")),
+            model_id=(provider_model or cloud_model or c.model),
+            agent_rules=(profile or {}).get("permissions") or [],
+            max_rounds=(int(c.max_rounds) if int(getattr(c, "max_rounds", 0) or 0) > 0
+                        else int((profile or {}).get("steps") or 0)),
+            plugin_owner=owner)
+
+    base = (provider_base if provider else
+            (OLLAMA_CLOUD_BASE if cloud else _gateway_url("")))
+
+    async def gen():
+        q: asyncio.Queue = asyncio.Queue(maxsize=256)
+
+        async def pump():
+            timeout = httpx.Timeout(connect=10.0, read=None, write=60.0,
+                                    pool=60.0)
+            try:
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    async with client.stream(
+                            "POST", f"{base}/v1/chat/completions",
+                            json=payload, headers=fwd) as up:
+                        if up.status_code != 200:
+                            body = (await up.aread()).decode()[:2000]
+                            try:
+                                detail = json.loads(body).get(
+                                    "error", {}).get("message", body)
+                            except Exception:
+                                detail = body or f"upstream {up.status_code}"
+                            await q.put(("error", detail))
+                            return
+                        async for line in up.aiter_lines():
+                            if line.strip():
+                                await q.put(("line", line))
+                await q.put(("done", None))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                await q.put(("error", f"swap error: {e}"))
+
+        task = asyncio.create_task(pump())
+        try:
+            yield ": connected\n\n"
+            if hits:
+                yield "data: " + json.dumps({"memory": hits}) + "\n\n"
+            while True:
+                try:
+                    kind, value = await asyncio.wait_for(q.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if kind == "line":
+                    yield value + "\n"
+                elif kind == "error":
+                    yield f"data: {json.dumps({'error': value})}\n\n"
+                    break
+                else:
+                    break
+        finally:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+            _alog("chat_done model=%s mode=stream", c.model)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
+# ---------------- decision proxy ----------------
+class DecisionIn(pydantic.BaseModel):
+    model: str
+    state: str
+    questions: dict
+
+
+@router.post("/api/assistant/decision")
+async def assistant_decision(d: DecisionIn, request: Request):
+    _check_model(d.model)
+    fwd = _gateway_headers(request)
+    try:
+        async with httpx.AsyncClient(timeout=7200) as client:
+            r = await client.post(_gateway_url("/v1/systemone"),
+                                  json={"model": d.model, "state": d.state,
+                                        "questions": d.questions},
+                                  headers=fwd)
+            if r.status_code != 200:
+                try:
+                    msg = (r.json().get("error") or {}).get("message")
+                except Exception:
+                    msg = r.text[:400]
+                raise HTTPException(r.status_code, msg or "decision failed")
+            return r.json()
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+
+
+# ---------------- decision chat (chat model styles input, then decision model) ----
+_DECIDE_SYSTEM = """You prepare input for a decision model. Read the conversation and \
+return ONLY a JSON object, no prose, no code fences:
+{"state": "<concise factual situation>", "questions": {"decision": {"type": "choice", \
+"instructions": "<the question to decide>", "criteria": {"<option>": "<short description>"}}}}
+Rules: 2-8 short option keys; each option is a possible answer; state summarises the \
+situation and any constraints; do not invent facts."""
+
+
+def _extract_json(text: str) -> dict:
+    t = (text or "").strip()
+    t = re.sub(r"^```(?:json)?", "", t).strip()
+    t = re.sub(r"```$", "", t).strip()
+    start, end = t.find("{"), t.rfind("}")
+    if start == -1 or end == -1 or end <= start:
+        raise ValueError("no JSON object in model output")
+    return json.loads(t[start:end + 1])
+
+
+async def _complete(model: str, messages: list, system: str,
+                    request: Request) -> str:
+    payload = {"model": model, "temperature": 0.2, "max_tokens": 900,
+               "messages": ([{"role": "system", "content": system}]
+                            if system else []) + messages}
+    timeout = httpx.Timeout(connect=10.0, read=3600.0, write=60.0, pool=60.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        r = await client.post(_gateway_url("/v1/chat/completions"),
+                              json=payload,
+                              headers=_gateway_headers(request))
+        if r.status_code != 200:
+            try:
+                msg = (r.json().get("error") or {}).get("message")
+            except Exception:
+                msg = r.text[:400]
+            raise HTTPException(r.status_code, msg or "model call failed")
+        data = r.json()
+    return ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+
+
+async def _prepare_decision(chat_model, messages, system, request) -> dict:
+    convo = "\n".join(f"{m.role}: {m.content}" for m in messages[-10:])
+    user = ("Conversation so far:\n" + convo +
+            "\n\nReturn the decision JSON now.")
+    sys_prompt = _DECIDE_SYSTEM + (
+        "\n\nExtra instructions:\n" + system if (system or "").strip() else "")
+    content = await _complete(chat_model, [{"role": "user", "content": user}],
+                              sys_prompt, request)
+    try:
+        data = _extract_json(content)
+    except Exception as e:  # noqa: BLE001
+        raise ValueError(f"model did not return valid JSON ({e})")
+    state = str(data.get("state") or "").strip()
+    questions = data.get("questions")
+    if not state:
+        raise ValueError("prepared JSON is missing 'state'")
+    if not isinstance(questions, dict) or not questions:
+        raise ValueError("prepared JSON is missing 'questions'")
+    norm = {}
+    for qid, q in questions.items():
+        if not isinstance(q, dict) or str(q.get("type")) != "choice":
+            raise ValueError("only 'choice' questions are supported")
+        criteria = q.get("criteria")
+        if not isinstance(criteria, dict) or len(criteria) < 2:
+            raise ValueError("a choice question needs at least 2 options")
+        norm[str(qid)] = {
+            "type": "choice",
+            "instructions": str(q.get("instructions") or "Choose the best option"),
+            "criteria": {str(k): (None if v is None else str(v))
+                         for k, v in criteria.items()},
+        }
+    return {"state": state, "questions": norm}
+
+
+class DecideChatIn(pydantic.BaseModel):
+    chat_model: str
+    decision_model: str
+    messages: list[Msg] = []
+    system_prompt: str = ""
+
+
+def _decision_context(prepared, decision):
+    lines = ["A TypeSafe/Laya decision model evaluated the user's request."]
+    if prepared.get("state"):
+        lines.append("Situation: " + str(prepared["state"]))
+    for qid, ans in (decision.get("answers") or {}).items():
+        if not isinstance(ans, dict) or ans.get("type") != "choice":
+            continue
+        probs = ans.get("probabilities") or {}
+        top = sorted(probs.items(), key=lambda kv: kv[1], reverse=True)[:6]
+        lines.append(
+            f"Decision '{qid}': {ans.get('choice')} "
+            f"(confidence {ans.get('confidence')}). Options: "
+            + ", ".join(f"{k}={v:.2f}" for k, v in top))
+    lines.append(
+        "Answer the user's last message using this decision. Present the "
+        "recommendation and brief reasoning naturally; do not dump raw JSON.")
+    return "\n".join(lines)
+
+
+@router.post("/api/assistant/decide")
+async def assistant_decide_chat(d: DecideChatIn, request: Request):
+    """Chat-integrated decision: the chat model structures the request, the
+    decision model answers, then the chat model replies in natural language.
+    Streams SSE: a `decision` event first, then chat deltas."""
+    _check_model(d.chat_model)
+    _check_model(d.decision_model)
+    st = swap_manager.status()
+    if not st.get("running"):
+        raise HTTPException(503, "swap not running — Launch All first")
+    try:
+        prepared = await _prepare_decision(
+            d.chat_model, d.messages, d.system_prompt, request)
+    except HTTPException:
+        raise
+    except ValueError as e:
+        raise HTTPException(400, f"could not prepare decision: {e}")
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"decision preparation failed: {e}")
+    try:
+        async with httpx.AsyncClient(timeout=7200) as client:
+            r = await client.post(
+                _gateway_url("/v1/systemone"),
+                json={"model": d.decision_model, "state": prepared["state"],
+                      "questions": prepared["questions"]},
+                headers=_gateway_headers(request))
+            if r.status_code != 200:
+                try:
+                    msg = (r.json().get("error") or {}).get("message")
+                except Exception:
+                    msg = r.text[:400]
+                raise HTTPException(r.status_code, msg or "decision failed")
+            decision = r.json()
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e))
+
+    system = (d.system_prompt or "").strip()
+    context = _decision_context(prepared, decision)
+    system = (system + "\n\n" if system else "") + context
+    msgs = [{"role": "system", "content": system}] + [
+        {"role": m.role, "content": m.content} for m in d.messages]
+    payload = {"model": d.chat_model, "messages": msgs, "stream": True}
+    fwd = {}
+    sid = request.cookies.get("farm_session") if request else ""
+    if sid:
+        fwd["cookie"] = f"farm_session={sid}"
+    tok = access.request_key(request) if request else ""
+    if tok:
+        fwd["authorization"] = f"Bearer {tok}"
+
+    base = _gateway_url("")
+    event = {"decision": {"prepared": prepared,
+                          "answers": decision.get("answers") or {},
+                          "decision_model": d.decision_model,
+                          "chat_model": d.chat_model}}
+
+    async def gen():
+        yield "data: " + json.dumps(event) + "\n\n"
+        q: asyncio.Queue = asyncio.Queue(maxsize=256)
+
+        async def pump():
+            timeout = httpx.Timeout(connect=10.0, read=None, write=60.0,
+                                    pool=60.0)
+            try:
+                async with httpx.AsyncClient(timeout=timeout) as client:
+                    async with client.stream(
+                            "POST", f"{base}/v1/chat/completions",
+                            json=payload, headers=fwd) as up:
+                        if up.status_code != 200:
+                            body = (await up.aread()).decode()[:2000]
+                            await q.put(("error", body))
+                            return
+                        async for line in up.aiter_lines():
+                            if line.strip():
+                                await q.put(("line", line))
+                await q.put(("done", None))
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                await q.put(("error", f"swap error: {e}"))
+
+        task = asyncio.create_task(pump())
+        try:
+            yield ": connected\n\n"
+            while True:
+                try:
+                    kind, value = await asyncio.wait_for(q.get(), timeout=15.0)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if kind == "line":
+                    yield value + "\n"
+                elif kind == "error":
+                    yield f"data: {json.dumps({'error': value})}\n\n"
+                    break
+                else:
+                    break
+        finally:
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):
+                pass
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
+# ---------------- document ingest ----------------
+class DocFile(pydantic.BaseModel):
+    filename: str
+    data_b64: str
+
+
+class IngestIn(pydantic.BaseModel):
+    collection: str
+    model: str
+    files: list[DocFile] = []
+    chunk_size: int = 900
+    overlap: int = 120
+    distance: str = "Cosine"
+
+
+_TEXT_EXT = {"txt", "md", "markdown", "rst", "log", "csv", "tsv", "json",
+             "toml", "ini", "cfg",
+             "yaml", "yml", "toml", "ini", "cfg", "xml", "html", "htm",
+             "py", "js", "ts", "tsx", "jsx", "sh", "css", "sql", "c", "h",
+             "cpp", "go", "rs", "java"}
+
+
+def _strip_html(html: str) -> str:
+    html = re.sub(r"(?is)<(script|style)[^>]*>.*?</\1>", " ", html)
+    text = re.sub(r"(?s)<[^>]+>", " ", html)
+    for a, b in (("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"),
+                 ("&gt;", ">"), ("&#39;", "'"), ("&quot;", '"')):
+        text = text.replace(a, b)
+    return re.sub(r"[ \t]+", " ", text)
+
+
+def _csv_to_text(text: str, delimiter: str) -> str:
+    """Stdlib CSV/TSV -> Markdown table; capped so huge files stay sane."""
+    import csv
+    import io as _io
+    try:
+        rows = []
+        for i, row in enumerate(csv.reader(_io.StringIO(text),
+                                           delimiter=delimiter)):
+            if i >= 5000:
+                rows.append(["... truncated ..."])
+                break
+            cells = []
+            for c in row[:100]:
+                c = str(c or "").replace("|", "\\|").replace("\n", " ")
+                cells.append(c[:500])
+            rows.append(cells)
+    except Exception:
+        return text
+    if not rows:
+        return text
+    def line(cells):
+        return "| " + " | ".join(cells) + " |"
+    width = max(len(r) for r in rows)
+    rows = [r + [""] * (width - len(r)) for r in rows]
+    out = [line(rows[0]), "| " + " | ".join(["---"] * width) + " |"]
+    out += [line(r) for r in rows[1:]]
+    return "\n".join(out)
+
+
+def _markitdown_text(data: bytes, ext: str):
+    try:
+        from markitdown import MarkItDown
+        res = MarkItDown().convert_stream(
+            io.BytesIO(data), file_extension="." + ext)
+        text = str(getattr(res, "text_content", "") or "")
+        return text if text.strip() else None
+    except Exception:
+        return None
+
+
+def extract_text(filename: str, data: bytes) -> str:
+    """Best-effort text extraction for common document types."""
+    ext = (filename.rsplit(".", 1)[-1] if "." in filename else "").lower()
+    if ext in ("pdf", "docx", "pptx", "xlsx", "xlsm", "csv", "tsv",
+               "html", "htm", "xml", "json", "epub", "rtf", "odt",
+               "ods", "odp", "eml", "msg", "ipynb", "zip"):
+        converted = _markitdown_text(data, ext)
+        if converted:
+            return converted
+    if ext in ("csv", "tsv"):
+        text = data.decode("utf-8", "replace")
+        return _csv_to_text(text, "\t" if ext == "tsv" else ",")
+    if ext == "pdf":
+        try:
+            from pypdf import PdfReader
+        except Exception:
+            raise ValueError("PDF support needs the 'pypdf' package")
+        reader = PdfReader(io.BytesIO(data))
+        return "\n\n".join((p.extract_text() or "") for p in reader.pages)
+    if ext in ("docx", "doc"):
+        try:
+            import docx
+        except Exception:
+            raise ValueError("DOCX support needs the 'python-docx' package")
+        document = docx.Document(io.BytesIO(data))
+        return "\n".join(p.text for p in document.paragraphs)
+    if ext in ("xlsx", "xlsm"):
+        try:
+            import openpyxl
+        except Exception:
+            raise ValueError("XLSX support needs the 'openpyxl' package")
+        wb = openpyxl.load_workbook(io.BytesIO(data), read_only=True,
+                                    data_only=True)
+        out = []
+        for ws in wb.worksheets:
+            out.append(f"# Sheet: {ws.title}")
+            for row in ws.iter_rows(values_only=True):
+                cells = ["" if c is None else str(c) for c in row]
+                if any(cells):
+                    out.append("\t".join(cells))
+        return "\n".join(out)
+    text = data.decode("utf-8", "replace")
+    if ext in ("html", "htm", "xml"):
+        return _strip_html(text)
+    if ext in ("json",):
+        try:
+            return json.dumps(json.loads(text), indent=2)
+        except Exception:
+            return text
+    if ext in _TEXT_EXT or not ext:
+        return text
+    # unknown binary type: refuse rather than embed garbage
+    raise ValueError(f"unsupported file type '.{ext}'")
+
+
+def _require_collection(request: Request, name: str,
+                        allow_create: bool = False) -> None:
+    available, reason = _memory_state()
+    if not available:
+        raise HTTPException(503, f"memory is disabled: {reason}")
+    if not _granted(request, name):
+        raise HTTPException(403,
+                            f"collection '{name}' is not granted to this key")
+    if name not in qdrant.collections() and not allow_create:
+        raise HTTPException(400, f"collection '{name}' does not exist")
+
+
+class PromptIn(pydantic.BaseModel):
+    skills: list[str] | None = None
+    prompts: list[str] | None = None
+    mcp_servers: list[str] | None = None
+    plugin_tools: list[str] | None = None
+    terminal_enabled: bool = False
+    collection: str = ""
+    embedding_model: str = ""
+    pinned_docs: list[str] = []
+    system_prompt: str = ""
+
+
+@router.post("/api/assistant/system-prompt")
+async def assistant_system_prompt_preview(k: PromptIn, request: Request):
+    """Return the assembled dynamic system prompt for the caller's current
+    capabilities + their extra instructions (settings preview)."""
+    ctx = await run_in_threadpool(_context, request)
+    return {"prompt": _dynamic_system_prompt(ctx, k, request)}
+
+
+class AnswerItem(pydantic.BaseModel):
+    selected: list[str] = []
+    custom: str = ""
+
+
+class AnswerIn(pydantic.BaseModel):
+    question_id: str
+    # one entry per question in the form; legacy single answers still work
+    answers: list[AnswerItem] = []
+    selected: list[str] = []
+    custom: str = ""
+
+
+@router.post("/api/assistant/answer")
+async def assistant_answer(k: AnswerIn, request: Request):
+    """Resolve a pending ask_user question (single or multi-question form)."""
+    entry = _ASK_PENDING.get(k.question_id)
+    if not entry:
+        raise HTTPException(404, "question expired or unknown")
+    who = _login_name(request)
+    if entry.get("user") and who and entry["user"] != who:
+        raise HTTPException(403, "not your question")
+    fut = entry.get("future")
+    if fut is None or fut.done():
+        raise HTTPException(409, "already answered")
+    answers = [{"selected": a.selected, "custom": a.custom} for a in k.answers]
+    if not answers:
+        answers = [{"selected": k.selected, "custom": k.custom}]
+    fut.set_result({"answers": answers})
+    _alog("ask_user_answered id=%s answers=%d",
+          k.question_id, len(answers))
+    return {"ok": True}
+
+
+class CommandsBulkIn(pydantic.BaseModel):
+    commands: list = []
+
+
+@router.put("/api/assistant/commands")
+async def replace_commands(k: CommandsBulkIn, request: Request):
+    vals = []
+    for c in (k.commands or []):
+        if not isinstance(c, dict):
+            continue
+        name = str(c.get("name") or "").strip().lstrip("/")[:80]
+        tpl = str(c.get("template") or "").strip()
+        if not name or not tpl:
+            continue
+        c = dict(c)
+        c["name"] = name
+        c["template"] = tpl[:8000]
+        vals.append(c)
+    _save_commands(_owner(request), _store_key(request), vals)
+    return {"ok": True}
+
+
+class WorkspaceIn(pydantic.BaseModel):
+    workspace: str = ""
+    harness_id: str = ""
+
+
+@router.post("/api/assistant/companion/workspace")
+async def assistant_workspace(k: WorkspaceIn, request: Request):
+    owner = _owner(request)
+    hid = k.harness_id or companion_harness.selected(owner) or "default"
+    companion_harness.set_workspace(owner, k.workspace, hid,
+                                    lock=bool(k.workspace))
+    assistant_events.publish(owner, {"type": "desktop_harnesses"})
+    return {"ok": True, "workspace": companion_harness.workspace(owner, hid)}
+
+
+class HarnessResultIn(pydantic.BaseModel):
+    id: str
+    exit_code: int = 0
+    output: str = ""
+    data: dict | list | None = None
+
+
+async def _desktop_read_job(request: Request, op: str, args: dict):
+    owner = _owner(request)
+    if not companion_harness.connected(owner):
+        raise HTTPException(400, "desktop harness is not connected")
+    if not companion_harness.workspace(owner):
+        raise HTTPException(400, "desktop workspace is not set")
+    res = await companion_harness.enqueue_job(
+        owner, {"kind": "fs", "op": op, "args": args}, 60)
+    if not res.get("ok"):
+        raise HTTPException(502, str(res.get("error") or "desktop job failed"))
+    data = res.get("data")
+    if isinstance(data, dict) and data.get("error"):
+        raise HTTPException(400, str(data["error"]))
+    return data
+
+
+@router.get("/api/assistant/mcp-prompts")
+async def list_mcp_prompts(request: Request):
+    ctx = await run_in_threadpool(_context, request)
+    return {"commands": _mcp_prompt_commands(
+        ctx, None)}
+
+
+@router.get("/api/assistant/desktop/plugin-catalog")
+async def desktop_plugin_catalog(request: Request):
+    if not companion_harness.connected(_owner(request)):
+        raise HTTPException(400, "desktop harness is not connected")
+    data = await _desktop_plugin_catalog(_owner(request))
+    return _filter_plugin_catalog(
+        data, access.request_plugins_allow(request))
+
+
+@router.get("/api/assistant/desktop/fs")
+async def desktop_fs(request: Request, path: str = ""):
+    return await _desktop_read_job(request, "list_dir", {"path": path})
+
+
+@router.get("/api/assistant/desktop/file")
+async def desktop_file(request: Request, path: str):
+    if not path:
+        raise HTTPException(400, "path is required")
+    return await _desktop_read_job(request, "read", {"path": path})
+
+
+class DesktopWorkspaceIn(pydantic.BaseModel):
+    path: str = ""
+
+
+@router.post("/api/assistant/desktop/workspace")
+async def desktop_set_workspace(k: DesktopWorkspaceIn, request: Request):
+    owner = _owner(request)
+    if not companion_harness.connected(owner):
+        raise HTTPException(400, "desktop harness is not connected")
+    res = await companion_harness.enqueue_job(
+        owner, {"kind": "fs", "op": "set_workspace",
+                "args": {"path": k.path}}, 15)
+    if not res.get("ok"):
+        raise HTTPException(502, str(res.get("error") or "workspace switch failed"))
+    data = res.get("data") or {}
+    path = str(data.get("workspace") or k.path or "")
+    hid = companion_harness.selected(owner) or "default"
+    companion_harness.set_workspace(owner, path, hid, lock=True)
+    assistant_events.publish(owner, {"type": "desktop_harnesses"})
+    return {"ok": True, "workspace": path}
+
+
+@router.get("/api/assistant/desktop/artifacts")
+async def desktop_artifacts(request: Request):
+    owner = _owner(request)
+    if not companion_harness.connected(owner):
+        return {"artifacts": []}
+    if not companion_harness.workspace(owner):
+        return {"artifacts": []}
+    data = await _desktop_read_job(request, "artifacts_list", {})
+    rows = []
+    for e in ((data or {}).get("entries") or []):
+        if not isinstance(e, dict) or not e.get("path"):
+            continue
+        rows.append({"path": str(e["path"]), "size": int(e.get("size") or 0),
+                     "modified": float(e.get("mtime") or 0) / 1000.0,
+                     "source": "desktop"})
+    return {"artifacts": rows}
+
+
+class ArtifactPathsIn(pydantic.BaseModel):
+    paths: list[str] = []
+
+
+@router.post("/api/assistant/desktop/artifacts/zip")
+async def desktop_artifact_zip(k: ArtifactPathsIn, request: Request):
+    if not k.paths:
+        raise HTTPException(400, "no artifacts selected")
+    data = await _desktop_read_job(request, "read_many",
+                                   {"paths": k.paths[:100]})
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for f in ((data or {}).get("files") or []):
+            try:
+                zf.writestr(str(f.get("path") or "artifact"),
+                            base64.b64decode(f.get("data") or ""))
+            except Exception:
+                pass
+    return Response(content=buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition":
+                             'attachment; filename="artifacts.zip"'})
+
+
+@router.post("/api/assistant/desktop/artifacts/delete")
+async def desktop_artifact_delete_many(k: ArtifactPathsIn, request: Request):
+    if not k.paths:
+        return {"ok": True, "deleted": [], "errors": []}
+    data = await _desktop_read_job(request, "delete_paths",
+                                   {"paths": k.paths[:200]})
+    return {"ok": True, **(data or {})}
+
+
+@router.delete("/api/assistant/desktop/artifacts")
+async def desktop_artifact_delete(request: Request, path: str = ""):
+    if not path:
+        raise HTTPException(400, "path is required")
+    await _desktop_read_job(request, "delete_path", {"path": path})
+    return {"ok": True}
+
+
+@router.get("/api/assistant/desktop/git/status")
+async def desktop_git_status(request: Request):
+    return await _desktop_read_job(request, "vcs_status", {})
+
+
+@router.get("/api/assistant/desktop/git/diff")
+async def desktop_git_diff(request: Request, path: str = "",
+                           staged: bool = False):
+    return await _desktop_read_job(
+        request, "vcs_diff", {"path": path, "staged": staged})
+
+
+_PAIR_CODES: dict = {}
+
+
+def _pair_cleanup():
+    now = time.time()
+    for code, ent in list(_PAIR_CODES.items()):
+        if float(ent.get("expires") or 0) < now:
+            _PAIR_CODES.pop(code, None)
+
+
+@router.post("/api/companion/pair")
+async def companion_pair_create(request: Request):
+    _pair_cleanup()
+    key = (access.request_token_from_scope(request.scope)
+           or access.request_key(request) or "").strip()
+    if not key:
+        raise HTTPException(400, "An API-key identity is required for pairing")
+    code = secrets.token_urlsafe(24)
+    base = str(request.base_url).rstrip("/")
+    _PAIR_CODES[code] = {"key": key, "expires": time.time() + 300,
+                         "base": base}
+    return {"code": code, "expires_in": 300, "url": base,
+            "pair_url": base + "/companion/pair?code=" + code}
+
+
+class PairExchangeIn(pydantic.BaseModel):
+    code: str = ""
+
+
+@router.post("/api/companion/pair/exchange")
+async def companion_pair_exchange(k: PairExchangeIn):
+    _pair_cleanup()
+    ent = _PAIR_CODES.pop(str(k.code or ""), None)
+    if not ent:
+        raise HTTPException(404, "pairing code expired or already used")
+    return {"url": ent["base"], "key": ent["key"]}
+
+
+@router.get("/api/companion/pair/{code}/qr.svg")
+async def companion_pair_qr(code: str):
+    _pair_cleanup()
+    if code not in _PAIR_CODES:
+        raise HTTPException(404, "pairing code expired")
+    import qrcode
+    import qrcode.image.svg
+    base = _PAIR_CODES[code]["base"]
+    url = base + "/companion/pair?code=" + code
+    img = qrcode.make(url, image_factory=qrcode.image.svg.SvgPathImage)
+    buf = io.BytesIO()
+    img.save(buf)
+    return Response(content=buf.getvalue(), media_type="image/svg+xml",
+                    headers={"Cache-Control": "no-store"})
+
+
+@router.get("/companion/pair")
+async def companion_pair_page(code: str = ""):
+    import html
+    safe = html.escape(str(code or ""))
+    deep = "llamafarm-companion://connect?pair=" + safe
+    # The deep link is completed with the farm base by JS after load.
+    return HTMLResponse("""<!doctype html><html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Connect companion</title>
+<style>body{font:16px system-ui;background:#11151c;color:#e2e8f3;padding:24px;text-align:center}
+a,button{display:block;margin:10px auto;padding:12px 16px;border-radius:10px;
+background:#23324a;color:#e2e8f3;text-decoration:none;border:0;font:inherit;max-width:320px}
+small{color:#7b87a3}</style></head><body>
+<h2>Opening the companion…</h2>
+<p>If nothing happens, install the app or open it manually.</p>
+<a id="open" href="#">Open companion</a>
+<a href="https://github.com/dakotacookson/llama-farm-chat-companion/releases/latest">Download Android / desktop</a>
+<p><small>Pairing code expires in 5 minutes and works once.</small></p>
+<script>
+var code = %s;
+var base = location.origin;
+var link = "llamafarm-companion://connect?url=" + encodeURIComponent(base)
+  + "&pair=" + encodeURIComponent(code);
+document.getElementById("open").href = link;
+setTimeout(function(){ location.href = link; }, 250);
+</script></body></html>""" % json.dumps(str(code or "")))
+
+
+@router.post("/api/assistant/companion/harness/poll")
+async def assistant_harness_poll(request: Request, timeout: int = 25,
+                                 workspace: str | None = None,
+                                 harness_id: str | None = None,
+                                 harness_name: str | None = None,
+                                 platform_name: str = "",
+                                 arch: str = ""):
+    """Long-poll for a job from one desktop companion harness."""
+    owner = _owner(request)
+    name = str(harness_name or "").strip()
+    if not name or name.lower() in ("default", "unknown", "companion"):
+        name = (request.client.host if request.client else "") or "Companion"
+    job = await companion_harness.poll(
+        owner, max(5, min(int(timeout), 50)), workspace,
+        harness_id=harness_id, harness_name=name,
+        platform=platform_name, arch=arch)
+    assistant_events.publish(owner, {"type": "desktop_harnesses"})
+    return {"job": job, "connected": companion_harness.connected(owner),
+            "workspace": companion_harness.workspace(owner),
+            "harnesses": companion_harness.harnesses(owner),
+            "selected": companion_harness.selected(owner)}
+
+
+class HarnessDisconnectIn(pydantic.BaseModel):
+    id: str = ""
+
+
+@router.post("/api/assistant/companion/harness/disconnect")
+async def assistant_harness_disconnect(k: HarnessDisconnectIn,
+                                       request: Request):
+    owner = _owner(request)
+    companion_harness.remove(owner, k.id)
+    assistant_events.publish(owner, {"type": "desktop_harnesses"})
+    return {"ok": True}
+
+
+@router.get("/api/assistant/companion/harnesses")
+async def assistant_harnesses(request: Request):
+    return {"harnesses": companion_harness.harnesses(_owner(request)),
+            "selected": companion_harness.selected(_owner(request))}
+
+
+class HarnessSelectIn(pydantic.BaseModel):
+    id: str = ""
+
+
+@router.post("/api/assistant/companion/harnesses/select")
+async def assistant_harnesses_select(k: HarnessSelectIn, request: Request):
+    owner = _owner(request)
+    if not companion_harness.select(owner, k.id):
+        raise HTTPException(404, "harness not found")
+    assistant_events.publish(owner, {"type": "desktop_harnesses"})
+    return {"ok": True, "selected": k.id}
+
+
+@router.websocket("/api/assistant/companion/harness/ws")
+async def companion_harness_ws(websocket: WebSocket):
+    """Persistent harness channel: farm pushes jobs, companion replies fast."""
+    tok = (access.request_token_from_scope(websocket.scope) or "").strip()
+    owner = (hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+             if tok else "console")
+    q = websocket.query_params
+    hid = str(q.get("harness_id") or "default")[:120]
+    name = str(q.get("harness_name") or "").strip()[:120]
+    workspace = str(q.get("workspace") or "")[:2000]
+    await websocket.accept()
+    companion_harness.connect_ws(
+        owner, hid, name, workspace,
+        platform=str(q.get("platform") or ""),
+        arch=str(q.get("arch") or ""))
+    companion_harness.register_ws(owner, hid, websocket.send_json)
+    assistant_events.publish(owner, {"type": "desktop_harnesses"})
+    done = asyncio.Event()
+
+    async def receive():
+        try:
+            while True:
+                msg = await websocket.receive_json()
+                kind = str((msg or {}).get("type") or "")
+                if kind == "result":
+                    companion_harness.submit(owner, str(msg.get("id") or ""),
+                                             int(msg.get("exit_code") or 0),
+                                             str(msg.get("output") or ""),
+                                             msg.get("data"))
+                elif kind == "ping":
+                    companion_harness.touch_ws(owner, hid)
+        except (WebSocketDisconnect, RuntimeError):
+            pass
+        except Exception:
+            pass
+        finally:
+            done.set()
+
+    recv_task = asyncio.create_task(receive())
+    try:
+        while not done.is_set():
+            job = await companion_harness.next_ws_job(owner, hid, 20)
+            if done.is_set():
+                break
+            if job:
+                await websocket.send_json({"type": "job", "job": job})
+            else:
+                await websocket.send_json({"type": "ping"})
+    except (WebSocketDisconnect, RuntimeError):
+        pass
+    finally:
+        done.set()
+        recv_task.cancel()
+        try:
+            await recv_task
+        except Exception:
+            pass
+        companion_harness.unregister_ws(owner, hid)
+        companion_harness.disconnect_ws(owner, hid)
+        assistant_events.publish(owner, {"type": "desktop_harnesses"})
+
+
+@router.post("/api/assistant/companion/harness/result")
+async def assistant_harness_result(k: HarnessResultIn, request: Request):
+    ok = companion_harness.submit(_owner(request), k.id, k.exit_code,
+                                  k.output, k.data)
+    if not ok:
+        raise HTTPException(404, "job not found or expired")
+    return {"ok": True}
+
+
+class StopIn(pydantic.BaseModel):
+    chat_id: str = ""
+
+
+@router.post("/api/assistant/stop")
+async def assistant_stop(k: StopIn, request: Request):
+    """Stop this chat's cloud/local work: cancel sub-agents and close their
+    upstream streams. The browser also aborts its SSE fetch, which closes the
+    main request's upstream connection (Ollama Cloud has no cancel API)."""
+    owner = _owner(request)
+    n = assistant_agents.cancel_all(owner, k.chat_id or None)
+    return {"ok": True, "cancelled": n}
+
+
+@router.post("/api/assistant/chat")
+async def assistant_chat(c: ChatIn, request: Request):
+    """Stream headers immediately; prepare memory/tools with keepalives.
+
+    The preamble can be slow (cold embedding model, Qdrant recall, pinned
+    document reconstruction). Buffering it before the first byte caused
+    browser fetch NetworkError. The inner implementation still returns the
+    normal/tool SSE stream; this wrapper just fronts it.
+    """
+    async def _stream():
+        yield ": connected\n\n"
+        task = asyncio.create_task(_assistant_chat_impl(c, request))
+        resp = None
+        try:
+            while True:
+                try:
+                    resp = await asyncio.wait_for(
+                        asyncio.shield(task), timeout=10.0)
+                    break
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+            async for chunk in resp.body_iterator:
+                yield chunk
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            yield "data: " + json.dumps({"error": str(e)}) + "\n\n"
+            yield "data: [DONE]\n\n"
+        finally:
+            if not task.done():
+                task.cancel()
+    return StreamingResponse(_stream(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
+# ---------------- sub-agents ----------------
+def _persisted_agents(owner: str, key: str) -> list:
+    try:
+        data = _read_store(owner, key)
+    except Exception:
+        return []
+    arr = data.get("agents")
+    return [a for a in arr if isinstance(a, dict)] if isinstance(arr, list) else []
+
+
+def _purge_chat_records(owner: str, key: str, chat_id: str) -> None:
+    """Drop persisted agent transcripts + master todos for a deleted/cleared
+    chat so its run cards cannot reappear."""
+    try:
+        data = _read_store(owner, key)
+        arr = data.get("agents")
+        if isinstance(arr, list):
+            data["agents"] = [
+                a for a in arr
+                if not (isinstance(a, dict)
+                        and (a.get("parent_chat") or "") == (chat_id or ""))]
+        todos = data.get("todos")
+        if isinstance(todos, dict):
+            todos.pop(chat_id or "", None)
+            data["todos"] = todos
+        _write_store(owner, data, key)
+    except Exception:
+        pass
+
+
+def _persist_agent(owner: str, key: str, agent: dict) -> None:
+    if not owner:
+        return
+    try:
+        data = _read_store(owner, key)
+    except Exception:
+        data = {}
+    arr = [a for a in (data.get("agents") or [])
+           if isinstance(a, dict) and a.get("id") != agent.get("id")]
+    arr.insert(0, agent)
+    data["agents"] = arr[:40]
+    try:
+        _write_store(owner, data, key)
+    except Exception:
+        pass
+
+
+assistant_agents.set_persister(_persist_agent)
+
+
+@router.get("/api/assistant/todos")
+async def assistant_todos(request: Request, chat_id: str = ""):
+    return {"chat_id": chat_id,
+            "todos": _load_master_todos(_owner(request), _store_key(request),
+                                        chat_id)}
+
+
+@router.get("/api/assistant/agents")
+async def assistant_agents_list(request: Request, model: str = "",
+                               chat_id: str | None = None):
+    owner = _owner(request)
+    key = _store_key(request)
+    merged = {a.get("id"): a for a in _persisted_agents(owner, key)
+              if a.get("id")}
+    for a in assistant_agents.list_for(owner):
+        merged[a["id"]] = a
+    items = sorted(merged.values(), key=lambda x: x.get("created") or 0,
+                   reverse=True)[:60]
+    if chat_id is not None:
+        items = [a for a in items
+                 if (a.get("parent_chat") or "") == (chat_id or "")]
+    if model:
+        # "all agents for this model" (active + finished)
+        items = [a for a in items if a.get("model") == model]
+    cap = assistant_agents.capacity_snapshot(model) if model else None
+    return {"agents": items, "capacity": cap}
+
+
+@router.get("/api/assistant/agents/stream")
+async def assistant_agents_stream(request: Request,
+                                  chat_id: str | None = None):
+    """SSE: initial snapshot, then live agent/step/delta events for this owner
+    (optionally scoped to one chat)."""
+    owner = _owner(request)
+    q = assistant_agents.subscribe(owner)
+
+    def _scoped(list_):
+        if chat_id is None:
+            return list_
+        cid = chat_id or ""
+        return [a for a in list_ if (a.get("parent_chat") or "") == cid]
+
+    def _keep(ev):
+        if chat_id is None:
+            return True
+        if ev.get("type") == "agent":
+            return (ev.get("agent") or {}).get("parent_chat", "") == (chat_id or "")
+        if ev.get("type") in ("agent_delta", "agent_step"):
+            return (ev.get("chat_id") or "") == (chat_id or "")
+        return True
+
+    async def gen():
+        try:
+            yield "data: " + json.dumps(
+                {"type": "agents",
+                 "agents": _scoped(assistant_agents.list_for(owner))}) + "\n\n"
+            while True:
+                try:
+                    ev = await asyncio.wait_for(q.get(), timeout=15.0)
+                    if ev.get("type") == "agents" and chat_id is not None:
+                        ev = dict(ev)
+                        ev["agents"] = _scoped(ev.get("agents") or [])
+                    if not _keep(ev):
+                        continue
+                    yield "data: " + json.dumps(ev) + "\n\n"
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+        except asyncio.CancelledError:
+            raise
+        finally:
+            assistant_agents.unsubscribe(owner, q)
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
+@router.get("/api/assistant/agents/board")
+async def assistant_agent_board(request: Request, chat_id: str = ""):
+    owner = _owner(request)
+    run = _board_get(owner, chat_id)
+    if not run:
+        for a in assistant_agents.list_for(owner):
+            in_chat = (a.get("parent_chat") or "") == (chat_id or "")
+            if in_chat and a.get("run_id"):
+                run = {"run_id": a["run_id"], "dir": f"runs/{a['run_id']}"}
+                break
+    if not run:
+        raise HTTPException(404, "no shared board for this chat")
+    user = _login_name(request)
+    session = "assistant-" + owner[:16]
+    out = await _board_exec(user, session, run["dir"],
+                            ["read", "--since", "0", "--limit", "200",
+                             "--include-contract"])
+    try:
+        data = json.loads(out)
+    except Exception:
+        data = {"events": [], "contract": out}
+    return {"run_id": run.get("run_id") or "",
+            "contract": data.get("contract") or "",
+            "events": data.get("events") or []}
+
+
+@router.get("/api/assistant/agents/{agent_id}")
+async def assistant_agent_detail(agent_id: str, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    a = assistant_agents.get(agent_id)
+    if a is not None and a.get("owner") == owner:
+        return {"agent": assistant_agents.detail(a)}
+    for x in _persisted_agents(owner, key):
+        if x.get("id") == agent_id:
+            return {"agent": x}
+    raise HTTPException(404, "agent not found")
+
+
+@router.post("/api/assistant/agents/{agent_id}/cancel")
+async def assistant_agent_cancel(agent_id: str, request: Request):
+    owner = _owner(request)
+    a = assistant_agents.get(agent_id)
+    if not a or a.get("owner") != owner:
+        raise HTTPException(404, "agent not found")
+    assistant_agents.cancel(agent_id)
+    return {"ok": True}
+
+
+@router.post("/api/assistant/ingest")
+async def assistant_ingest(k: IngestIn, request: Request):
+    if not k.files:
+        raise HTTPException(400, "no files")
+    _require_collection(request, k.collection, allow_create=True)
+    sources = []
+    errors = []
+    for f in k.files:
+        try:
+            data = base64.b64decode(f.data_b64 or "")
+        except Exception:
+            errors.append(f"{f.filename}: invalid base64")
+            continue
+        if len(data) > _MAX_DOC_BYTES:
+            errors.append(f"{f.filename}: too large (>{_MAX_DOC_BYTES} bytes)")
+            continue
+        try:
+            text = extract_text(f.filename, data)
+        except Exception as e:  # noqa: BLE001
+            errors.append(f"{f.filename}: {e}")
+            continue
+        text = (text or "").strip()
+        if not text:
+            errors.append(f"{f.filename}: no text extracted")
+            continue
+        sources.append({"type": "text", "text": text[:_MAX_DOC_CHARS],
+                        "label": f.filename})
+    if not sources:
+        raise HTTPException(400, "; ".join(errors) or "nothing to ingest")
+    _alog("ingest_request user=%s collection=%s model=%s files=%d errors=%d",
+          _login_name(request), k.collection, k.model, len(sources),
+          len(errors))
+    _t_ingest = time.monotonic()
+    try:
+        result = await ingest.ingest(k.collection, k.model, sources,
+                                     chunk_size=k.chunk_size,
+                                     overlap=k.overlap, distance=k.distance)
+    except ValueError as e:
+        _alog("ingest_rejected collection=%s error=%s", k.collection,
+              str(e)[:400], level=logging.WARNING)
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        _alog("ingest_error collection=%s error=%s", k.collection,
+              str(e)[:400], level=logging.ERROR)
+        raise HTTPException(502, f"ingest failed: {e}")
+    _alog("ingest_response collection=%s chunks=%s upserted=%s ms=%d",
+          k.collection, result.get("chunks"), result.get("upserted"),
+          int((time.monotonic() - _t_ingest) * 1000))
+    result["errors"] = errors
+    return result
+
+
+# ---------------- memory management (per granted collection) ----------------
+class MemoryNameIn(pydantic.BaseModel):
+    name: str
+
+
+class MemoryCreateIn(pydantic.BaseModel):
+    name: str
+    model: str = ""
+
+
+def _scroll_point_ids(name: str) -> list:
+    ids, offset = [], None
+    while True:
+        body = {"limit": 1000, "with_payload": False, "with_vector": False}
+        if offset is not None:
+            body["offset"] = offset
+        st, data = qdrant.request(
+            "POST", f"/collections/{name}/points/scroll", body)
+        if st != 200 or not isinstance(data, dict):
+            raise RuntimeError(f"scroll failed: {data}")
+        result = data.get("result") or {}
+        pts = result.get("points") or []
+        ids.extend(p.get("id") for p in pts if p.get("id") is not None)
+        offset = result.get("next_page_offset")
+        if not pts or offset is None:
+            break
+    return ids
+
+
+def _clear_points(name: str) -> int:
+    ids = _scroll_point_ids(name)
+    for i in range(0, len(ids), 1000):
+        st, body = qdrant.request(
+            "POST", f"/collections/{name}/points/delete?wait=true",
+            {"points": ids[i:i + 1000]})
+        if st not in (200, 201):
+            raise RuntimeError(f"delete failed: {body}")
+    return len(ids)
+
+
+def _granted(request: Request, name: str) -> bool:
+    allow = access.request_qdrant_allow(request)
+    return (allow is None or name in allow
+            or name == _user_collection(request))
+
+
+@router.post("/api/assistant/memory/create")
+async def memory_create(k: MemoryCreateIn, request: Request):
+    available, reason = _memory_state()
+    if not available:
+        raise HTTPException(503, f"memory is disabled: {reason}")
+    try:
+        name = ingest._valid_name(k.name)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not _granted(request, name):
+        raise HTTPException(403, f"collection '{name}' is not granted to this key")
+    if name in qdrant.collections():
+        return {"ok": True, "created": False}
+    if not (k.model or "").strip():
+        raise HTTPException(400, "embedding model is required to create a collection")
+    try:
+        vectors = await ingest.embed_texts(k.model, ["hello"])
+        dim = len(vectors[0]) if vectors and vectors[0] else 0
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"embedding failed: {e}")
+    if not dim:
+        raise HTTPException(502, "embedding model returned no vector")
+    st, body = qdrant.create_collection(name, dim, "Cosine")
+    if st not in (200, 201):
+        raise HTTPException(502, f"create failed: {body}")
+    addon_config.set_rag_collection_meta(name, {
+        "dim": dim, "distance": "Cosine", "model": k.model, "count": 0})
+    return {"ok": True, "created": True, "dim": dim}
+
+
+@router.post("/api/assistant/memory/clear")
+async def memory_clear(k: MemoryNameIn, request: Request):
+    _require_collection(request, k.name)
+    try:
+        deleted = await run_in_threadpool(_clear_points, k.name)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"clear failed: {e}")
+    return {"ok": True, "deleted": deleted}
+
+
+@router.post("/api/assistant/memory/delete")
+async def memory_delete(k: MemoryNameIn, request: Request):
+    available, reason = _memory_state()
+    if not available:
+        raise HTTPException(503, f"memory is disabled: {reason}")
+    name = (k.name or "").strip()
+    if not name:
+        raise HTTPException(400, "collection name required")
+    if not _granted(request, name):
+        raise HTTPException(403, f"collection '{name}' is not granted to this key")
+    meta = addon_config.rag_collection_meta().get(name) or {}
+
+    def _do():
+        st, body = qdrant.delete_collection(name)
+        if st not in (200, 201, 202, 204):
+            raise RuntimeError(f"delete failed: {body}")
+        recreated = False
+        if meta.get("dim"):
+            s2, b2 = qdrant.create_collection(
+                name, int(meta["dim"]), meta.get("distance") or "Cosine")
+            recreated = s2 in (200, 201)
+        return recreated
+
+    try:
+        recreated = await run_in_threadpool(_do)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"delete failed: {e}")
+    return {"ok": True, "deleted": True, "recreated": recreated}
+
+
+@router.post("/api/assistant/memory/ensure")
+async def memory_ensure(request: Request):
+    """Create this user's own memory collection (<login>-assistant-farm) the
+    first time they open the Assistant, when Qdrant is available."""
+    name = _user_collection(request)
+    available, reason = _memory_state()
+    if not available:
+        return {"collection": name, "created": False, "available": False,
+                "reason": reason}
+    try:
+        if name in qdrant.collections():
+            return {"collection": name, "created": False, "available": True}
+    except Exception:
+        pass
+    ctx = await run_in_threadpool(_context, request)
+    emb = ctx.get("embedding") or []
+    if not emb:
+        return {"collection": name, "created": False, "available": True,
+                "reason": "no embedding model available"}
+    model = emb[0]
+    try:
+        vectors = await ingest.embed_texts(model, ["hello"])
+        dim = len(vectors[0]) if vectors and vectors[0] else 0
+    except Exception as e:  # noqa: BLE001
+        return {"collection": name, "created": False, "available": True,
+                "reason": f"embedding failed: {e}"}
+    if not dim:
+        return {"collection": name, "created": False, "available": True,
+                "reason": "embedding model returned no vector"}
+    st, body = qdrant.create_collection(name, dim, "Cosine")
+    if st not in (200, 201):
+        return {"collection": name, "created": False, "available": True,
+                "reason": f"create failed: {body}"}
+    addon_config.set_rag_collection_meta(name, {
+        "dim": dim, "distance": "Cosine", "model": model, "count": 0})
+    return {"collection": name, "created": True, "dim": dim, "available": True}
+
+
+class DocumentIn(pydantic.BaseModel):
+    collection: str
+    doc_id: str
+
+
+@router.post("/api/assistant/memory/document")
+async def memory_document(k: DocumentIn, request: Request):
+    """Reconstruct a full document from its stored chunks (by doc_id)."""
+    _require_collection(request, k.collection)
+    try:
+        doc = await ingest.reconstruct(k.collection, k.doc_id)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    if not doc:
+        raise HTTPException(404, "document not found")
+    return doc

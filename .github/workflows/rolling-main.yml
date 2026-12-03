@@ -1,0 +1,733 @@
+name: Rolling main build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: rolling-main
+  # Batch quick merges into ONE release: a newer main push cancels the
+  # superseded run instead of queuing another release for every merge.
+  cancel-in-progress: true
+
+jobs:
+  prepare:
+    name: Compute version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      app_commit: ${{ steps.buildinfo.outputs.app_commit }}
+      agent_commit: ${{ steps.buildinfo.outputs.agent_commit }}
+    steps:
+      # Full history: git log -1 -- <paths> finds the last commit that
+      # actually touched each component, even when this push didn't.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: buildinfo
+        name: Compute component build commits
+        run: |
+          set -euo pipefail
+          APP_PATHS=(src ui packaging scripts requirements.txt \
+            run.sh run.bat install.sh install.bat \
+            restart.sh restart-llama-swap.sh .github/workflows)
+          app_commit=$(git log -1 --format=%H -- "${APP_PATHS[@]}")
+          agent_commit=$(git log -1 --format=%H -- peer_agent)
+          echo "app_commit=${app_commit}" >> "$GITHUB_OUTPUT"
+          echo "agent_commit=${agent_commit}" >> "$GITHUB_OUTPUT"
+          echo "app=${app_commit:0:12} agent=${agent_commit:0:12}"
+      - name: Debounce burst merges
+        env:
+          DEBOUNCE_SECONDS: ${{ vars.RELEASE_DEBOUNCE_SECONDS || 60 }}
+        run: |
+          set -euo pipefail
+          echo "Waiting ${DEBOUNCE_SECONDS}s for a possible newer merge..."
+          sleep "$DEBOUNCE_SECONDS"
+      - id: version
+        name: Compute next patch version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          base=$(tr -d '[:space:]' < VERSION)
+          if ! printf '%s' "$base" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$'; then
+            echo "VERSION must be MAJOR.MINOR.PATCH (got: ${base})" >&2
+            exit 1
+          fi
+          # Every published build gets an immutable release-X.Y.Z tag. Pick
+          # the highest patch already published on this major.minor line so a
+          # number is never reused (0.1.1, 0.1.2, ...). VERSION is the floor;
+          # bump it to start a new minor/major line.
+          latest=$(gh api "repos/${GITHUB_REPOSITORY}/git/matching-refs/tags/release-" --paginate \
+            --jq '.[].ref' 2>/dev/null \
+            | sed 's#refs/tags/release-##' \
+            | grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' \
+            | sort -V | tail -1 || true)
+          next=$(python3 - "$base" "$latest" <<'PY'
+          import sys
+          base = tuple(int(p) for p in sys.argv[1].split("."))
+          latest = sys.argv[2].strip()
+          if not latest:
+              # First build on this line: VERSION is the release itself.
+              print("{}.{}.{}".format(*base))
+              raise SystemExit
+          cur = tuple(int(p) for p in latest.split("."))
+          if cur[:2] != base[:2]:
+              nxt = (base[0], base[1], base[2] + 1)
+          else:
+              nxt = (cur[0], cur[1], max(cur[2], base[2]) + 1)
+          print("{}.{}.{}".format(*nxt))
+          PY
+          )
+          echo "version=${next}" >> "$GITHUB_OUTPUT"
+          echo "Computed version ${next} (base ${base}, last release ${latest:-none})"
+
+  linux:
+    name: Build (Linux)
+    needs: prepare
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Stamp release version
+        run: python scripts/stamp_version.py "${{ needs.prepare.outputs.version }}"
+      - name: Stamp component build info
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          APP_COMMIT: ${{ needs.prepare.outputs.app_commit }}
+          AGENT_COMMIT: ${{ needs.prepare.outputs.agent_commit }}
+        run: python scripts/stamp_build_info.py
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+      - name: Test before packaging
+        run: |
+          python -m py_compile src/*.py scripts/*.py peer_agent/llama_peer_agent/*.py tests/*.py
+          node --check ui/static/app.js
+          bash -n run.sh restart-llama-swap.sh install.sh
+          python -m pytest tests -q
+      - name: Build bundled agent wheel
+        run: python -m pip wheel --no-deps -w agent-wheel ./peer_agent
+      - name: Build universal app source wheel
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python scripts/build_app_wheel.py --version "$VERSION" --out dist
+      - name: Build standalone app
+        run: pyinstaller --noconfirm --clean packaging/app.spec
+      - name: Build standalone agent
+        run: |
+          pyinstaller --noconfirm --clean --onefile \
+            --name llama-peer-agent \
+            --hidden-import llama_peer_agent.selfservice \
+            --paths peer_agent packaging/agent_entry.py
+      - name: Stage raw binaries (Linux)
+        run: |
+          cp dist/llama-peer-agent dist/llama-peer-agent-linux-x86_64
+          cp dist/llama-rpc-farm dist/llama-rpc-farm-linux-x86_64
+      - name: Package Linux
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          # app
+          mkdir -p pkg-app/DEBIAN pkg-app/usr/local/bin
+          cp dist/llama-rpc-farm pkg-app/usr/local/bin/llama-rpc-farm
+          chmod 755 pkg-app/usr/local/bin/llama-rpc-farm
+          cat > pkg-app/DEBIAN/control <<EOF
+          Package: llama-rpc-farm
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Llama RPC Farm contributors
+          Description: Web UI and cluster manager for llama.cpp RPC farms
+          EOF
+          mkdir -p pkg-app/usr/lib/systemd/user
+          cat > pkg-app/usr/lib/systemd/user/llama-rpc-farm.service <<'UNIT'
+          [Unit]
+          Description=Llama RPC Farm
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          ExecStart=/usr/local/bin/llama-rpc-farm
+          Restart=on-failure
+          RestartSec=3
+
+          [Install]
+          WantedBy=default.target
+          UNIT
+          cat > pkg-app/DEBIAN/postinst <<'POST'
+          #!/bin/sh
+          set -e
+          if command -v systemctl >/dev/null 2>&1; then
+            systemctl --global enable llama-rpc-farm.service || true
+            users=$(getent passwd | awk -F: '$3>=1000 && $3<65534 {print $1}')
+            if [ "$(echo "$users" | wc -w)" -eq 1 ]; then
+              loginctl enable-linger "$users" || true
+            fi
+          fi
+          exit 0
+          POST
+          chmod 755 pkg-app/DEBIAN/postinst
+          dpkg-deb --build pkg-app "llama-rpc-farm_${VERSION}_amd64.deb"
+          # agent
+          mkdir -p pkg-agent/DEBIAN pkg-agent/usr/local/bin
+          cp dist/llama-peer-agent pkg-agent/usr/local/bin/llama-peer-agent
+          chmod 755 pkg-agent/usr/local/bin/llama-peer-agent
+          cat > pkg-agent/DEBIAN/control <<EOF
+          Package: llama-rpc-farm-agent
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Maintainer: Llama RPC Farm contributors
+          Description: Peer agent for Llama RPC Farm
+          EOF
+          mkdir -p pkg-agent/usr/lib/systemd/user
+          cat > pkg-agent/usr/lib/systemd/user/llama-peer-agent.service <<'UNIT'
+          [Unit]
+          Description=Llama RPC Farm peer agent
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          ExecStart=/usr/local/bin/llama-peer-agent --host 0.0.0.0 --port 8198
+          Restart=on-failure
+          RestartSec=5
+
+          [Install]
+          WantedBy=default.target
+          UNIT
+          cat > pkg-agent/DEBIAN/postinst <<'POST'
+          #!/bin/sh
+          set -e
+          if command -v systemctl >/dev/null 2>&1; then
+            systemctl --global enable llama-peer-agent.service || true
+            users=$(getent passwd | awk -F: '$3>=1000 && $3<65534 {print $1}')
+            if [ "$(echo "$users" | wc -w)" -eq 1 ]; then
+              loginctl enable-linger "$users" || true
+            fi
+          fi
+          exit 0
+          POST
+          chmod 755 pkg-agent/DEBIAN/postinst
+          dpkg-deb --build pkg-agent "llama-rpc-farm-agent_${VERSION}_amd64.deb"
+          sha256sum *.deb > "llama-rpc-farm_${VERSION}_linux-x64.sha256"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.hf-cache
+          key: hf-${{ runner.os }}-qwen3-0.6b-q4
+      - name: E2E - install .deb + tiny model load
+        env:
+          HF_HOME: ${{ github.workspace }}/.hf-cache
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y ./llama-rpc-farm_*.deb ./llama-rpc-farm-agent_*.deb
+          python tests/e2e/single_node.py \
+            --app /usr/local/bin/llama-rpc-farm \
+            --agent /usr/local/bin/llama-peer-agent
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-x64
+          path: |
+            *.deb
+            *.sha256
+            dist/llama-peer-agent-linux-x86_64
+            dist/llama-rpc-farm-linux-x86_64
+            dist/llama_rpc_farm-*.whl
+            agent-wheel/*.whl
+
+  linux-arm64:
+    name: Build (Linux arm64)
+    needs: prepare
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Stamp release version
+        run: python scripts/stamp_version.py "${{ needs.prepare.outputs.version }}"
+      - name: Stamp component build info
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          APP_COMMIT: ${{ needs.prepare.outputs.app_commit }}
+          AGENT_COMMIT: ${{ needs.prepare.outputs.agent_commit }}
+        run: python scripts/stamp_build_info.py
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+      - name: Test before packaging
+        run: |
+          python -m py_compile src/*.py scripts/*.py peer_agent/llama_peer_agent/*.py tests/*.py
+          node --check ui/static/app.js
+          bash -n run.sh restart-llama-swap.sh install.sh
+          python -m pytest tests -q
+      - name: Build bundled agent wheel
+        run: python -m pip wheel --no-deps -w agent-wheel ./peer_agent
+      - name: Build universal app source wheel
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: python scripts/build_app_wheel.py --version "$VERSION" --out dist
+      - name: Build standalone app
+        run: pyinstaller --noconfirm --clean packaging/app.spec
+      - name: Build standalone agent
+        run: |
+          pyinstaller --noconfirm --clean --onefile \
+            --name llama-peer-agent \
+            --hidden-import llama_peer_agent.selfservice \
+            --paths peer_agent packaging/agent_entry.py
+      - name: Stage raw binaries (Linux arm64)
+        run: |
+          cp dist/llama-peer-agent dist/llama-peer-agent-linux-arm64
+          cp dist/llama-rpc-farm dist/llama-rpc-farm-linux-arm64
+      - name: Package Linux arm64
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          # app
+          mkdir -p pkg-app/DEBIAN pkg-app/usr/local/bin
+          cp dist/llama-rpc-farm pkg-app/usr/local/bin/llama-rpc-farm
+          chmod 755 pkg-app/usr/local/bin/llama-rpc-farm
+          cat > pkg-app/DEBIAN/control <<EOF
+          Package: llama-rpc-farm
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: arm64
+          Maintainer: Llama RPC Farm contributors
+          Description: Web UI and cluster manager for llama.cpp RPC farms
+          EOF
+          mkdir -p pkg-app/usr/lib/systemd/user
+          cat > pkg-app/usr/lib/systemd/user/llama-rpc-farm.service <<'UNIT'
+          [Unit]
+          Description=Llama RPC Farm
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          ExecStart=/usr/local/bin/llama-rpc-farm
+          Restart=on-failure
+          RestartSec=3
+
+          [Install]
+          WantedBy=default.target
+          UNIT
+          cat > pkg-app/DEBIAN/postinst <<'POST'
+          #!/bin/sh
+          set -e
+          if command -v systemctl >/dev/null 2>&1; then
+            systemctl --global enable llama-rpc-farm.service || true
+            users=$(getent passwd | awk -F: '$3>=1000 && $3<65534 {print $1}')
+            if [ "$(echo "$users" | wc -w)" -eq 1 ]; then
+              loginctl enable-linger "$users" || true
+            fi
+          fi
+          exit 0
+          POST
+          chmod 755 pkg-app/DEBIAN/postinst
+          dpkg-deb --build pkg-app "llama-rpc-farm_${VERSION}_arm64.deb"
+          # agent
+          mkdir -p pkg-agent/DEBIAN pkg-agent/usr/local/bin
+          cp dist/llama-peer-agent pkg-agent/usr/local/bin/llama-peer-agent
+          chmod 755 pkg-agent/usr/local/bin/llama-peer-agent
+          cat > pkg-agent/DEBIAN/control <<EOF
+          Package: llama-rpc-farm-agent
+          Version: ${VERSION}
+          Section: utils
+          Priority: optional
+          Architecture: arm64
+          Maintainer: Llama RPC Farm contributors
+          Description: Peer agent for Llama RPC Farm
+          EOF
+          mkdir -p pkg-agent/usr/lib/systemd/user
+          cat > pkg-agent/usr/lib/systemd/user/llama-peer-agent.service <<'UNIT'
+          [Unit]
+          Description=Llama RPC Farm peer agent
+          After=network-online.target
+          Wants=network-online.target
+
+          [Service]
+          ExecStart=/usr/local/bin/llama-peer-agent --host 0.0.0.0 --port 8198
+          Restart=on-failure
+          RestartSec=5
+
+          [Install]
+          WantedBy=default.target
+          UNIT
+          cat > pkg-agent/DEBIAN/postinst <<'POST'
+          #!/bin/sh
+          set -e
+          if command -v systemctl >/dev/null 2>&1; then
+            systemctl --global enable llama-peer-agent.service || true
+            users=$(getent passwd | awk -F: '$3>=1000 && $3<65534 {print $1}')
+            if [ "$(echo "$users" | wc -w)" -eq 1 ]; then
+              loginctl enable-linger "$users" || true
+            fi
+          fi
+          exit 0
+          POST
+          chmod 755 pkg-agent/DEBIAN/postinst
+          dpkg-deb --build pkg-agent "llama-rpc-farm-agent_${VERSION}_arm64.deb"
+          sha256sum *.deb > "llama-rpc-farm_${VERSION}_linux-arm64.sha256"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.hf-cache
+          key: hf-${{ runner.os }}-${{ runner.arch }}-qwen3-0.6b-q4
+      - name: E2E - install .deb + tiny model load
+        env:
+          HF_HOME: ${{ github.workspace }}/.hf-cache
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y ./llama-rpc-farm_*.deb ./llama-rpc-farm-agent_*.deb
+          python tests/e2e/single_node.py \
+            --app /usr/local/bin/llama-rpc-farm \
+            --agent /usr/local/bin/llama-peer-agent
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-arm64
+          path: |
+            *.deb
+            *.sha256
+            dist/llama-peer-agent-linux-arm64
+            dist/llama-rpc-farm-linux-arm64
+            dist/llama_rpc_farm-*.whl
+            agent-wheel/*.whl
+
+  macos:
+    name: Build (macOS)
+    needs: prepare
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      app_commit: ${{ needs.prepare.outputs.app_commit }}
+      agent_commit: ${{ needs.prepare.outputs.agent_commit }}
+    secrets: inherit
+
+  macos_retry_1:
+    name: Build (macOS retry 1)
+    needs: [prepare, macos]
+    if: ${{ always() && needs.macos.result != 'success' }}
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      app_commit: ${{ needs.prepare.outputs.app_commit }}
+      agent_commit: ${{ needs.prepare.outputs.agent_commit }}
+    secrets: inherit
+
+  macos_retry_2:
+    name: Build (macOS retry 2)
+    needs: [prepare, macos, macos_retry_1]
+    if: ${{ always() && needs.macos.result != 'success' && needs.macos_retry_1.result != 'success' }}
+    uses: ./.github/workflows/macos-build.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      app_commit: ${{ needs.prepare.outputs.app_commit }}
+      agent_commit: ${{ needs.prepare.outputs.agent_commit }}
+    secrets: inherit
+
+  windows:
+    name: Build (Windows)
+    needs: prepare
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Stamp release version
+        run: python scripts/stamp_version.py "${{ needs.prepare.outputs.version }}"
+      - name: Stamp component build info
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+          APP_COMMIT: ${{ needs.prepare.outputs.app_commit }}
+          AGENT_COMMIT: ${{ needs.prepare.outputs.agent_commit }}
+        run: python scripts/stamp_build_info.py
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pyinstaller
+      - name: Build bundled agent wheel
+        run: python -m pip wheel --no-deps -w agent-wheel ./peer_agent
+      - name: Build standalone app
+        run: pyinstaller --noconfirm --clean packaging/app.spec
+      - name: Build standalone agent
+        shell: bash
+        run: |
+          pyinstaller --noconfirm --clean --onefile \
+            --name llama-peer-agent \
+            --hidden-import llama_peer_agent.selfservice \
+            --paths peer_agent packaging/agent_entry.py
+      - name: Stage raw binaries (Windows)
+        shell: pwsh
+        run: |
+          Copy-Item dist\llama-peer-agent.exe dist\llama-peer-agent-windows-x64.exe
+          Copy-Item dist\llama-rpc-farm.exe dist\llama-rpc-farm-windows-x64.exe
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+      - name: Sign Windows binaries (if configured)
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERT_PFX_BASE64) {
+            Write-Host "No Windows signing certificate configured - unsigned build."
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+          $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1
+          if (-not $signtool) { throw "signtool.exe not found" }
+          foreach ($f in @("dist\llama-rpc-farm.exe", "dist\llama-peer-agent.exe")) {
+            & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD `
+              /tr http://timestamp.digicert.com /td sha256 /fd sha256 $f
+            if ($LASTEXITCODE -ne 0) { throw "sign failed: $f" }
+          }
+      - name: Package Windows (setup installers)
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          $env:APP_VERSION = $env:VERSION
+          $env:BUILD_VERSION = $env:VERSION
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          & $iscc packaging\app.iss
+          if ($LASTEXITCODE -ne 0) { throw "app installer build failed" }
+          & $iscc packaging\agent.iss
+          if ($LASTEXITCODE -ne 0) { throw "agent installer build failed" }
+      - name: Sign Windows installers + checksums (if configured)
+        shell: pwsh
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          if ($env:WINDOWS_CERT_PFX_BASE64) {
+            $pfx = Join-Path $env:RUNNER_TEMP "cert.pfx"
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+              Sort-Object FullName -Descending | Select-Object -First 1
+            foreach ($f in (Get-ChildItem dist\*setup.exe)) {
+              & $signtool.FullName sign /f $pfx /p $env:WINDOWS_CERT_PASSWORD `
+                /tr http://timestamp.digicert.com /td sha256 /fd sha256 $f.FullName
+              if ($LASTEXITCODE -ne 0) { throw "sign failed: $($f.Name)" }
+            }
+          } else {
+            Write-Host "Installer left unsigned (no cert)."
+          }
+          $files = Get-ChildItem dist\*setup.exe
+          $lines = foreach ($f in $files) {
+            (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower() + "  " + $f.Name
+          }
+          $lines | Set-Content "llama-rpc-farm_${env:VERSION}_windows-x64.sha256"
+      - uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/.hf-cache
+          key: hf-${{ runner.os }}-qwen3-0.6b-q4
+      - name: E2E - install setup.exe + tiny model load
+        shell: pwsh
+        env:
+          HF_HOME: ${{ github.workspace }}/.hf-cache
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $app = Get-ChildItem dist\llama-rpc-farm_*_windows-x64-setup.exe | Select-Object -First 1
+          $agent = Get-ChildItem dist\llama-peer-agent_*_windows-x64-setup.exe | Select-Object -First 1
+          if (-not $app -or -not $agent) { throw "Windows installer assets missing from dist\" }
+          Start-Process -Wait -FilePath $app.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
+          Start-Process -Wait -FilePath $agent.FullName -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART'
+          schtasks /End /TN LlamaRPCFarm 2>$null
+          schtasks /End /TN LlamaPeerAgent 2>$null
+          Get-Process llama-rpc-farm,llama-peer-agent -ErrorAction SilentlyContinue | Stop-Process -Force
+          python tests/e2e/single_node.py `
+            --app "C:\Program Files\LlamaRPCFarm\llama-rpc-farm.exe" `
+            --agent "C:\Program Files\LlamaRPCFarmAgent\llama-peer-agent.exe"
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            dist/*setup.exe
+            dist/llama-peer-agent-windows-x64.exe
+            dist/llama-rpc-farm-windows-x64.exe
+            *.sha256
+
+  publish:
+    name: Publish rolling releases
+    if: ${{ always() && needs.prepare.result == 'success' && needs.linux.result == 'success' && needs.linux-arm64.result == 'success' && needs.windows.result == 'success' }}
+    needs: [prepare, linux, linux-arm64, macos, macos_retry_1, macos_retry_2, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Publish versioned build + main-latest pointer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          APP_COMMIT: ${{ needs.prepare.outputs.app_commit }}
+          AGENT_COMMIT: ${{ needs.prepare.outputs.agent_commit }}
+        run: |
+          set -euo pipefail
+          REPO="$GITHUB_REPOSITORY"
+          SHA="$GITHUB_SHA"
+          PREV=$(gh api "repos/${REPO}/git/ref/tags/main-latest" --jq .object.sha 2>/dev/null || true)
+          # The tag may not exist on the first run; gh can also print an
+          # error JSON body on stdout. Only accept a real 40-char commit SHA.
+          if ! printf '%s' "$PREV" | grep -Eq '^[0-9a-fA-F]{40}$'; then
+            PREV=""
+          fi
+          if [ -n "$PREV" ] && [ "$PREV" != "$SHA" ]; then
+            COMPARE="https://github.com/${REPO}/compare/${PREV}...${SHA}"
+            gh api "repos/${REPO}/compare/${PREV}...${SHA}" \
+              --jq '.commits[0:30][] | "- " + (.commit.message | split("\n")[0]) + " (`" + .sha[0:7] + "`)"' \
+              > changes.md 2>/dev/null || : > changes.md
+          else
+            COMPARE="https://github.com/${REPO}/commits/main"
+            : > changes.md
+          fi
+          [ -s changes.md ] || echo "- No new commits since the previous rolling build." > changes.md
+
+          export REPO SHA COMPARE
+
+          python3 - <<'PY'
+          import datetime, os, pathlib
+          version = os.environ["VERSION"]
+          repo = os.environ["REPO"]
+          sha = os.environ["SHA"]
+          short = sha[:7]
+          compare = os.environ["COMPARE"]
+          changes = pathlib.Path("changes.md").read_text().strip()
+          release_notes = f"""# Llama RPC Farm — {version}
+
+          Archived snapshot of `main` at commit [`{short}`](https://github.com/{repo}/commit/{sha}).
+          This release is immutable: it is never replaced by a later build.
+
+          - **Version:** `{version}`
+          - **Built:** {datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d %H:%M UTC}
+          - **Compare:** {compare}
+
+          ## Changes since the previous roll
+
+          {changes}
+
+          ## Downloads
+
+          ### App — `llama-rpc-farm`
+
+          - **Linux x64:** `llama-rpc-farm_{version}_amd64.deb`
+          - **Linux arm64 (Raspberry Pi):** `llama-rpc-farm_{version}_arm64.deb`
+          - **macOS (Apple Silicon):** `llama-rpc-farm_{version}_macos-arm64.pkg`
+          - **Windows:** `llama-rpc-farm_{version}_windows-x64-setup.exe`
+          - **Source installs (any OS):** `llama_rpc_farm-{version}-py3-none-any.whl`
+
+          ### Peer agent — `llama-peer-agent`
+
+          - **Linux x64:** `llama-rpc-farm-agent_{version}_amd64.deb`
+          - **Linux arm64 (Raspberry Pi):** `llama-rpc-farm-agent_{version}_arm64.deb`
+          - **macOS (Apple Silicon):** `llama-peer-agent_{version}_macos-arm64.pkg`
+          - **Windows:** `llama-peer-agent_{version}_windows-x64-setup.exe`
+
+          Each platform uploads a matching `.sha256` checksum file.
+
+          ## Quick start
+
+          1. Download and run the installer for your platform.
+          2. The installer registers login auto-start; launch the app from your menu/shortcut if it is not already open.
+          3. Open http://127.0.0.1:8199 and follow `docs/setup.md`.
+
+          Builds are signed when signing secrets are configured. If yours is
+          unsigned: on macOS use **right-click → Open** the first time; on
+          Windows SmartScreen needs **More info → Run anyway** after checking
+          the `.sha256` asset. See `docs/windows-signing.md`.
+          """
+          pointer_notes = f"""# Llama RPC Farm — main rolling (current)
+
+          This tag always tracks the newest rolling build of `main`. It is a
+          pointer only: the installers live in that build's immutable release,
+          and every older build stays available under its own tag.
+
+          - **Newest build:** [`release-{version}`](https://github.com/{repo}/releases/tag/release-{version})
+          - **Commit:** [`{short}`](https://github.com/{repo}/commit/{sha})
+          - **Built:** {datetime.datetime.now(datetime.timezone.utc):%Y-%m-%d %H:%M UTC}
+          - **All rolling builds:** https://github.com/{repo}/releases?q=release-
+
+          Download the installers from the **release-{version}** release above, or browse
+          the full release history to pin an earlier build.
+          """
+          pathlib.Path("release-notes.md").write_text(release_notes)
+          pathlib.Path("pointer-notes.md").write_text(pointer_notes)
+          PY
+
+          # Component manifest: the app/agent compare their own baked build
+          # commits against this, so a release that only changed one side
+          # does not mark the other side stale.
+          python3 - <<'PY'
+          import json, os, pathlib
+          pathlib.Path("release-assets/release-manifest.json").write_text(
+              json.dumps({
+                  "release_version": os.environ["VERSION"],
+                  "app_commit": os.environ.get("APP_COMMIT", ""),
+                  "agent_commit": os.environ.get("AGENT_COMMIT", ""),
+              }, indent=2) + "\n")
+          PY
+
+          # download-artifact preserves platform subdirs (e.g. dist/), so
+          # collect FILES only — passing release-assets/* used to hand
+          # gh a directory and fail with "is a directory".
+          mapfile -d '' ASSETS < <(find release-assets -type f -print0)
+          if [ ${#ASSETS[@]} -eq 0 ]; then
+            echo "no release assets found under release-assets/" >&2
+            exit 1
+          fi
+          TAG="release-${VERSION}"
+          # 1. Immutable per-build release. Older versions are never deleted;
+          #    only a rebuild that reuses an existing tag is replaced.
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release delete "$TAG" --yes --cleanup-tag
+          fi
+          gh release create "$TAG" "${ASSETS[@]}" \
+            --target "$SHA" \
+            --title "Llama RPC Farm ${VERSION}" \
+            --notes-file release-notes.md
+
+          # 2. main-latest is a moving pointer to the newest build. It carries
+          #    no assets, so historical builds are not duplicated in storage.
+          if gh release view main-latest >/dev/null 2>&1; then
+            gh release delete main-latest --yes
+          fi
+          git tag -f main-latest "$SHA"
+          git push -f origin refs/tags/main-latest
+          gh release create main-latest \
+            --title "Llama RPC Farm (main rolling)" \
+            --notes-file pointer-notes.md
+
+          # 3. The newest immutable build is the repository's latest full
+          #    release. main-latest is a full pointer release too, so mark
+          #    the versioned build latest after creating it.
+          RELEASE_ID=$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq .id)
+          gh api --method PATCH "repos/${REPO}/releases/${RELEASE_ID}" \
+            -F prerelease=false -f make_latest=true >/dev/null

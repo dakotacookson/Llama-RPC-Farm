@@ -1,0 +1,247 @@
+# Users, API keys, and clients
+
+Every client identifies with a farm API key — there is nothing else to set
+up. Create one key per person or device in the UI (Settings → Access keys).
+Each key gets a **model allowlist**, so your kid's PC shows only the fast
+4B, your coding box shows the coder models, and an admin key sees
+everything. Keys are also how usage is attributed per user in the dashboard.
+
+![Access keys: per-key model grants, admin/user level, strict/unrestricted views](img/access-keys-2026b.png)
+
+## Connect a client
+
+The app’s **Connect** tab generates copyable configs for these clients,
+auto-fills the key for the logged-in identity, lets you switch the target
+model from a dropdown, and can run an endpoint test. Snippets are
+type-aware: vision models count as both chat and vision, audio uses the
+chat endpoint with `input_audio`, embeddings use `/v1/embeddings`, and
+TypeSafe decision models use `/v1/systemone`. Chat clients stay visible for
+every model but are marked **not applicable** when they cannot target that
+model type. The reference configs are below.
+
+Point any OpenAI- or Anthropic-compatible client at the gateway (`:8090`)
+or llama-swap directly (`:8080`):
+
+```
+baseURL: http://<master-ip>:8090/v1     # or http://<master-ip>:8080/v1
+apiKey:  <an access key from the Access settings>
+```
+
+Clients send the key as a normal auth header — same style as OpenAI:
+
+```bash
+curl http://<master-ip>:8090/v1/chat/completions \
+  -H "Authorization: Bearer sk-farm-XXXX" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "my-model-128k",
+    "messages": [{"role": "user", "content": "hi"}],
+    "stream": true
+  }'
+```
+
+`X-Api-Key: sk-...` works identically; `Authorization: Bearer` is what
+every OpenAI-compatible tool already sends, so most of the time you only
+ever paste the key once. The master (or any trusted IP) can skip the key
+entirely. List what a key can see:
+
+### Anthropic Messages API
+
+The same gateway speaks the Anthropic Messages API, with the same access
+keys, model grants, and usage attribution:
+
+```bash
+curl http://<master-ip>:8090/v1/messages \
+  -H "x-api-key: sk-farm-XXXX" \
+  -H "anthropic-version: 2023-06-01" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "my-model-128k",
+    "max_tokens": 512,
+    "messages": [{"role": "user", "content": "hi"}]
+  }'
+```
+
+`/v1/messages/count_tokens` is model-gated too. For a Claude-style client:
+
+```bash
+export ANTHROPIC_BASE_URL=http://<master-ip>:8090
+export ANTHROPIC_AUTH_TOKEN=sk-farm-XXXX
+export ANTHROPIC_MODEL=my-model-128k
+```
+
+Both `x-api-key` and `Authorization: Bearer` are accepted. The gateway
+forwards the Anthropic SSE stream verbatim and records exact
+`input_tokens`/`output_tokens` usage.
+
+```bash
+curl http://<master-ip>:8090/v1/models -H "Authorization: Bearer sk-farm-XXXX"
+```
+
+Example opencode config:
+
+```json
+"provider": {
+  "llamaswap": {
+    "npm": "@ai-sdk/openai-compatible",
+    "options": { "baseURL": "http://127.0.0.1:8090/v1", "apiKey": "<key>",
+                 "timeout": 1800000, "headerTimeout": 300000,
+                 "chunkTimeout": 600000 }
+  }
+}
+```
+
+Use generous read/chunk timeouts — local models on large contexts can sit
+minutes between streamed chunks (prefill, RPC backends, memory pressure).
+
+## What a key controls
+
+| Field | Effect |
+|---|---|
+| `name` | Label only; used for usage attribution |
+| `models` | **Exact grants**: `mid` (base model) or `mid--variant`. A bare mid grants only the base entry, not its variants |
+| `admin` | Opens control surfaces (Access tab and admin APIs) |
+| `admin_unrestricted` / `unrestricted` | When off, an admin keeps control surfaces but their **model visibility stays scoped** to the key's grants |
+| `skills` | All skills (absent) or exact skill slugs |
+| `plugins` | All desktop plugins (absent) or exact farm plugin IDs |
+| `mcp_servers` / `mcp_tools` | MCP server/tool allowlists; `null` = all |
+| `memory_pools` | `["*"]` or exact `provider:name` pools |
+| `limits` | Optional `{day, week, month}` generation-request caps; missing or `0` = unlimited |
+| `ui` | Per-key theme state |
+
+Rules:
+
+- No keys configured at all ⇒ the bootstrap window is open (pre-Access farm
+  state) so the first admin / quickstart can run.
+- Once any key exists the control plane is **default-deny**: every `/api` and
+  `/ws` request needs an access key or a web-login session cookie, **including
+  from loopback**. Unauthenticated requests get `401`.
+- Unknown or invalid key once keys exist ⇒ `401` at the gate; a valid but
+  scoped key sees only its grants, and out-of-grant models 404 like they do
+  not exist.
+- A key with no `models:` list sees everything (unless it is an
+  `admin_unrestricted: false` strict admin? — strict only affects admins).
+- **Creator auto-grant:** when a restricted key creates a new model or a new
+  `mid--variant` config, the new token is added to that key's own `models:`
+  allowlist automatically, so it is already **ON** in Access (no admin step).
+  Variants created by that key also appear in its Assistant model pickers.
+- `private: true` on a model hides it from every key-scoped request
+  regardless of grant membership; scoping can only narrow.
+
+The gateway enforces this **before** forwarding to llama-swap: it rewrites
+`/v1/models` per caller and rejects generate requests for models the key is
+not granted. It also records usage (exact llama.cpp `timings` when present,
+estimated for streams) without ever seeing the raw token in the collector.
+
+## Request limits
+
+Each key can have optional daily, weekly, and monthly **generation-request**
+limits:
+
+```yaml
+limits:
+  day: 500
+  week: 3000
+  month: 10000
+```
+
+- Missing or `0` means unlimited; new/existing keys default to unlimited.
+- The week starts Monday; windows use the farm host's local calendar.
+- Counted paths are generation requests (`/v1/chat/completions`,
+  `/v1/messages`, completions, embeddings, systemone, responses, audio,
+  images). Model lists, status, and health checks are not counted.
+- Exhausted limits return `429` with `Retry-After` and `X-RateLimit-*`
+  headers. Anthropic clients get the Anthropic error shape.
+- The User page shows used/limit and reset time for the signed-in identity.
+
+## Where keys live
+
+Access keys, views, and per-key UI state live in the per-install,
+git-ignored `config/settings.yaml` (never in git). Access keys are
+**plaintext in that file**, so the app keeps it owner-only (`0600`) and
+tightens an existing loose file at startup. Agent tokens and the HF token
+live only in the encrypted vault (see [secrets.md](secrets.md)).
+Passwords for web logins are one-way SHA-256+salt fingerprints; the vault
+never sends secrets to the browser, only `agent_token_set` / `hf_token_set`
+flags.
+
+## First login
+
+A fresh install has no default credentials. The UI opens **Create admin
+account** (or `POST /api/auth/bootstrap`) and creates the first web login
+plus its admin access key. Once any login or key exists, bootstrap is
+restricted to an authenticated admin (unauthenticated callers get `401`).
+Later logins and keys are managed from the app.
+
+## LAN, VPN, or public API
+
+- **LAN / Tailscale:** point clients at `http://<master-ip>:8090/v1` or
+  `http://<tailscale-name>:8090/v1`. Keep the UI/API on a trusted network.
+- **Public clients:** expose only HTTPS 443 through nginx to
+  `127.0.0.1:8090`; see [public-api.md](public-api.md). Never forward raw
+  `8090`, `8199`, `8198`, or RPC ports.
+- The UI/API is login-gated even on loopback, but still keep it on a trusted
+  network and bind/expose only what you need — never forward raw `8090`,
+  `8199`, `8198`, or RPC ports.
+
+API reference: [api.md](api.md). Setup walkthrough: [setup.md](setup.md).
+
+## Memory pools (RAG + Graph)
+
+Memory access is granted per key as a flat list of **pools**:
+
+```yaml
+memory_pools: ["*"]                                  # every pool
+memory_pools: ["qdrant:hermes_md_docs", "obsidian:Obsidian"]  # specific
+# absent/empty = no memory access (Memory tab hidden unless admin)
+```
+
+`GET /api/addons/memory/access` drives UI visibility. Legacy `memory` /
+`qdrant` key fields are still read for compatibility. Admins/console see all;
+provider install/config is admin-only.
+
+## Skills URLs and tokens
+
+A key also sees skills it uploaded itself (private by default); admins see
+everything. See [skills-addons.md](skills-addons.md).
+
+Skills are served at `/skills` (header auth: `Authorization: Bearer <key>`) and
+under a scoped base `/skills/k/<derived-token>`. The derived token is
+`HMAC-SHA256(settings.skills_token_secret, "skills:"+<key>)[:32]` — **not the
+API key**. Raw API keys in the URL are **rejected**. Prefer the **header + local-sync** method: fetch `/skills/export.zip` with
+`Authorization: Bearer <key>` and unzip into the client's skills folder — no
+secret is saved. If a client needs a remote catalog URL, get the scoped URL
+from `GET /api/addons/skills` (`skills_scoped_url`) — it carries a derived
+token (not the API key); revoking the key invalidates it.
+
+MCP and Memory client configs never put keys in URLs; they use `Authorization`
+headers.
+
+
+## Desktop plugin grants
+
+The key editor now includes **Plugins this key may use** with **All plugins**
+or **Selected only**. Grants are enforced in:
+
+- `GET /api/addons/plugins/bundle` (companion sync)
+- the Assistant desktop plugin catalog
+- plugin tools, commands, agents, and providers
+- the installed-plugin fallback shown in Tools
+
+Plugins are farm-managed and global; grants control which ones each key sees.
+
+## Ollama Cloud keys are per identity
+
+Ollama Cloud keys are stored per access-key identity, not farm-wide. Each key
+gets its own model list and context lengths from Ollama. Cloud models are not
+included in the general model grant grid; another key cannot use them even if
+granted model access. The legacy farm-wide key is auto-migrated to the admin
+identity on first use. The Cloud concurrency setting still reserves one slot
+for the main chat; every concurrent request gets the model's full context.
+
+## Key editor modal
+
+The key editor is a paginated modal: **Basics → Models → Tools → Memory**.
+Selections are retained across steps and one **Save key** applies the whole
+set. Destructive actions use the farm's in-app confirmation dialog; native
+browser `confirm()` is not used.

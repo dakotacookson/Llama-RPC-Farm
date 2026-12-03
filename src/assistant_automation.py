@@ -1,0 +1,477 @@
+"""Farm-owned assistant automations: cron, tasks, and heartbeats.
+
+Jobs are owned by an access-key identity and store only an encrypted key.
+Execution happens in the farm process; Open Terminal/companion commands are
+routed through their normal APIs. This is deliberately not OS cron.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import sqlite3
+import time
+import uuid
+from datetime import datetime
+
+import httpx
+
+from farm_addons import config
+
+DB_NAME = "assistant_automations.sqlite"
+_RUNNING: set[str] = set()
+_SCHEDULED: set[str] = set()
+_TASKS: set[asyncio.Task] = set()
+_SEM: asyncio.Semaphore | None = None
+_TASK = None
+_TICK = 15
+MAX_CONCURRENT = 4
+
+
+def _db_path() -> str:
+    return os.path.join(config.config_dir(), DB_NAME)
+
+
+def _conn():
+    p = _db_path()
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    c = sqlite3.connect(p)
+    c.row_factory = sqlite3.Row
+    c.execute("""CREATE TABLE IF NOT EXISTS jobs (
+        id TEXT PRIMARY KEY, owner TEXT NOT NULL, key_enc TEXT NOT NULL,
+        name TEXT NOT NULL, cron TEXT NOT NULL, kind TEXT NOT NULL,
+        target TEXT NOT NULL, command TEXT DEFAULT '', prompt TEXT DEFAULT '',
+        model TEXT DEFAULT '', harness_id TEXT DEFAULT '',
+        workspace TEXT DEFAULT '', offline_policy TEXT DEFAULT 'skip',
+        timeout INTEGER DEFAULT 60, enabled INTEGER DEFAULT 1,
+        next_run REAL DEFAULT 0, last_run REAL DEFAULT 0,
+        last_status TEXT DEFAULT '', last_output TEXT DEFAULT '',
+        state_json TEXT DEFAULT '', max_rounds INTEGER DEFAULT 0,
+        max_tokens INTEGER DEFAULT 0, trigger_type TEXT DEFAULT 'cron',
+        trigger_event TEXT DEFAULT '',
+        base TEXT DEFAULT '', user TEXT DEFAULT '', created REAL DEFAULT 0
+    )""")
+    for col, decl in (("state_json", "TEXT DEFAULT ''"),
+                      ("max_rounds", "INTEGER DEFAULT 0"),
+                      ("max_tokens", "INTEGER DEFAULT 0"),
+                      ("last_outcome", "TEXT DEFAULT ''"),
+                      ("trigger_type", "TEXT DEFAULT 'cron'"),
+                      ("trigger_event", "TEXT DEFAULT ''")):
+        try: c.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
+        except Exception: pass
+    try: c.execute("ALTER TABLE runs ADD COLUMN outcome TEXT DEFAULT ''")
+    except Exception: pass
+    c.execute("""CREATE TABLE IF NOT EXISTS runs (
+        id TEXT PRIMARY KEY, job_id TEXT NOT NULL, owner TEXT NOT NULL,
+        started REAL, finished REAL, status TEXT, output TEXT, error TEXT,
+        outcome TEXT DEFAULT ''
+    )""")
+    c.commit()
+    return c
+
+
+def _row(r):
+    return dict(r) if r else None
+
+
+def next_run(cron: str, after: float | None = None) -> float:
+    from croniter import croniter
+    base = datetime.fromtimestamp(after or time.time())
+    return croniter(str(cron).strip(), base).get_next(datetime).timestamp()
+
+
+def list_jobs(owner: str) -> list:
+    c = _conn()
+    try:
+        return [_row(r) for r in c.execute(
+            "SELECT * FROM jobs WHERE owner=? ORDER BY created DESC", (owner,))]
+    finally:
+        c.close()
+
+
+def get_job(owner: str, job_id: str):
+    c = _conn()
+    try:
+        return _row(c.execute("SELECT * FROM jobs WHERE id=? AND owner=?",
+                              (job_id, owner)).fetchone())
+    finally:
+        c.close()
+
+
+def save_job(owner: str, data: dict, job_id: str = "") -> dict:
+    now = time.time()
+    jid = job_id or uuid.uuid4().hex
+    trigger_type = str(data.get("trigger_type") or "cron").strip()
+    trigger_event = str(data.get("trigger_event") or "").strip()
+    cron = str(data.get("cron") or "").strip()
+    if trigger_type == "cron":
+        if not cron:
+            raise ValueError("cron/interval schedule is required")
+        nr = next_run(cron)
+    elif trigger_type == "once":
+        if not cron:
+            raise ValueError("one-time trigger time is required")
+        try:
+            nr = datetime.fromisoformat(cron).timestamp()
+        except Exception:
+            raise ValueError("one-time trigger must be an ISO date/time")
+    elif trigger_type == "event":
+        if not trigger_event:
+            raise ValueError("event trigger is required")
+        nr = 0
+    else:
+        raise ValueError("unsupported trigger type")
+    c = _conn()
+    try:
+        if job_id:
+            c.execute("""UPDATE jobs SET name=?,cron=?,kind=?,target=?,command=?,
+                prompt=?,model=?,harness_id=?,workspace=?,offline_policy=?,
+                timeout=?,enabled=?,next_run=?,max_rounds=?,max_tokens=?,
+                trigger_type=?,trigger_event=?
+                WHERE id=? AND owner=?""", (
+                str(data.get("name") or "Automation")[:120], cron,
+                str(data.get("kind") or "task"), str(data.get("target") or "sandbox"),
+                str(data.get("command") or ""), str(data.get("prompt") or ""),
+                str(data.get("model") or ""), str(data.get("harness_id") or ""),
+                str(data.get("workspace") or ""), str(data.get("offline_policy") or "skip"),
+                max(1, min(3600, int(data.get("timeout") or 60))),
+                1 if data.get("enabled", True) else 0, nr,
+                max(0, min(100, int(data.get("max_rounds") or 0))),
+                max(0, min(200000, int(data.get("max_tokens") or 0))),
+                trigger_type, trigger_event, jid, owner))
+        else:
+            c.execute("""INSERT INTO jobs
+                (id,owner,key_enc,name,cron,kind,target,command,prompt,model,
+                 harness_id,workspace,offline_policy,timeout,enabled,next_run,
+                 max_rounds,max_tokens,trigger_type,trigger_event,base,user,created)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                jid, owner, str(data.get("key_enc") or ""),
+                str(data.get("name") or "Automation")[:120], cron,
+                str(data.get("kind") or "task"), str(data.get("target") or "sandbox"),
+                str(data.get("command") or ""), str(data.get("prompt") or ""),
+                str(data.get("model") or ""), str(data.get("harness_id") or ""),
+                str(data.get("workspace") or ""), str(data.get("offline_policy") or "skip"),
+                max(1, min(3600, int(data.get("timeout") or 60))),
+                1 if data.get("enabled", True) else 0, nr,
+                max(0, min(100, int(data.get("max_rounds") or 0))),
+                max(0, min(200000, int(data.get("max_tokens") or 0))),
+                trigger_type, trigger_event,
+                str(data.get("base") or ""), str(data.get("user") or ""), now))
+        c.commit()
+        return get_job(owner, jid)
+    finally:
+        c.close()
+
+
+def list_runs(owner: str, job_id: str, limit: int = 50) -> list:
+    c = _conn()
+    try:
+        return [_row(r) for r in c.execute(
+            "SELECT * FROM runs WHERE owner=? AND job_id=? ORDER BY started DESC LIMIT ?",
+            (owner, job_id, max(1, min(200, limit))))]
+    finally:
+        c.close()
+
+
+def delete_job(owner: str, job_id: str) -> bool:
+    c = _conn()
+    try:
+        c.execute("DELETE FROM jobs WHERE id=? AND owner=?", (job_id, owner))
+        c.commit()
+        return c.total_changes > 0
+    finally:
+        c.close()
+
+
+def set_enabled(owner: str, job_id: str, enabled: bool) -> dict | None:
+    c = _conn()
+    try:
+        c.execute("UPDATE jobs SET enabled=? WHERE id=? AND owner=?",
+                  (1 if enabled else 0, job_id, owner))
+        c.commit()
+        return get_job(owner, job_id)
+    finally:
+        c.close()
+
+
+def _record(job: dict, started: float, status: str, output: str,
+            error: str = "", outcome: str = "", state: dict | None = None):
+    c = _conn()
+    try:
+        c.execute("""INSERT INTO runs
+            (id,job_id,owner,started,finished,status,output,error,outcome)
+            VALUES (?,?,?,?,?,?,?,?,?)""", (
+            uuid.uuid4().hex, job["id"], job["owner"], started, time.time(),
+            status, str(output or "")[:50000], str(error or "")[:4000],
+            str(outcome or "")[:40]))
+        if state is not None:
+            c.execute("""UPDATE jobs SET last_run=?,last_status=?,last_output=?,
+                last_outcome=?,state_json=?,next_run=? WHERE id=?""", (
+                time.time(), status, str(output or "")[:50000], outcome,
+                json.dumps(state, separators=(",", ":"))[:100000],
+                (next_run(job["cron"]) if job.get("trigger_type", "cron") == "cron" else 0),
+                job["id"]))
+        else:
+            c.execute("""UPDATE jobs SET last_run=?,last_status=?,last_output=?,
+                last_outcome=?,next_run=? WHERE id=?""", (
+                time.time(), status, str(output or "")[:50000], outcome,
+                (next_run(job["cron"]) if job.get("trigger_type", "cron") == "cron" else 0),
+                job["id"]))
+        if job.get("trigger_type") == "once":
+            c.execute("UPDATE jobs SET enabled=0,next_run=0 WHERE id=?", (job["id"],))
+        c.commit()
+    finally:
+        c.close()
+
+
+def _terminal_output(res: dict) -> str:
+    try:
+        r = res.get("result") if isinstance(res, dict) else None
+        if isinstance(r, dict):
+            out = r.get("output")
+            if isinstance(out, list):
+                text = "".join(str(x.get("data") or "") if isinstance(x, dict)
+                               else str(x) for x in out)
+                code = r.get("exit_code")
+                return (f"[exit {code}]\n" if code is not None else "") + text.strip()
+            if isinstance(out, str):
+                return out.strip()
+        if isinstance(res, dict) and res.get("output"):
+            return str(res.get("output")).strip()
+    except Exception:
+        pass
+    return ""
+
+
+def _heartbeat_prompt(job: dict) -> tuple[str, str]:
+    try:
+        state = json.loads(job.get("state_json") or "{}")
+    except Exception:
+        state = {}
+    system = (
+        "You are a scheduled heartbeat for a Llama RPC Farm automation. "
+        "Check only what the user asked for. Return ONLY valid JSON with this "
+        "shape: {\"outcome\":\"noop|acted|needs_attention\","
+        "\"summary\":\"short\",\"notify\":true|false,\"state\":{}}. "
+        "Use noop when nothing changed and no action is needed. Do not invent "
+        "work. Do not ask questions."
+    )
+    prompt = (
+        "Heartbeat: " + str(job.get("prompt") or "") +
+        "\nPrevious state: " + json.dumps(state, ensure_ascii=False)[:8000]
+    )
+    return system, prompt
+
+
+async def _run_agent(job: dict, key: str) -> str:
+    heartbeat = job.get("kind") == "heartbeat"
+    system, prompt = (_heartbeat_prompt(job) if heartbeat else ("", job.get("prompt") or ""))
+    body = {
+        "model": job.get("model") or "",
+        "messages": [{"role": "user", "content": prompt}],
+        "system_prompt": system,
+        "chat_id": "",
+        "max_rounds": int(job.get("max_rounds") or 0),
+        "max_tokens": int(job.get("max_tokens") or 0),
+    }
+    base = (job.get("base") or "http://127.0.0.1:8199").rstrip("/")
+    out = []
+    async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=1800)) as c:
+        async with c.stream("POST", base + "/api/assistant/chat",
+                            json=body, headers={"Authorization": "Bearer " + key}) as r:
+            if r.status_code >= 400:
+                text = (await r.aread()).decode("utf-8", "replace")
+                raise RuntimeError(f"assistant HTTP {r.status_code}: {text[:500]}")
+            async for line in r.aiter_lines():
+                t = (line or "").strip()
+                if not t.startswith("data:"):
+                    continue
+                try:
+                    ev = json.loads(t[5:].strip())
+                except Exception:
+                    continue
+                for ch in (ev.get("choices") or []):
+                    d = ch.get("delta") or {}
+                    if d.get("content"):
+                        out.append(str(d["content"]))
+    return "".join(out)
+
+
+def _heartbeat_result(job: dict, text: str) -> tuple[str, dict, str]:
+    raw = str(text or "").strip()
+    if raw.startswith("```"):
+        raw = raw.strip("`")
+        raw = raw[raw.find("{"):] if "{" in raw else raw
+    try:
+        data = json.loads(raw)
+    except Exception:
+        low = raw.lower()
+        outcome = "noop" if ("no change" in low or "noop" in low or "nothing to do" in low) else "acted"
+        return outcome, {}, raw[:1000]
+    outcome = str(data.get("outcome") or "acted")
+    if outcome not in ("noop", "acted", "needs_attention"):
+        outcome = "acted"
+    state = data.get("state") if isinstance(data.get("state"), dict) else {}
+    summary = str(data.get("summary") or raw)[:2000]
+    return outcome, state, summary
+
+
+async def _notify(job: dict, outcome: str, summary: str, failed: bool = False):
+    if not failed and job.get("kind") == "heartbeat" and outcome == "noop":
+        return
+    try:
+        import assistant_events
+        import assistant_notifications
+        import companion_harness
+        note = {
+            "type": "notification",
+            "notification": {
+                "job_id": job.get("id"), "name": job.get("name"),
+                "target": job.get("target"), "outcome": outcome,
+                "status": "failed" if failed else "succeeded",
+                "summary": summary[:1000],
+            },
+        }
+        stored = assistant_notifications.add(job["owner"], note["notification"])
+        note["notification"] = stored
+        assistant_events.publish(job["owner"], note)
+        await companion_harness.broadcast_event(job["owner"], note)
+    except Exception:
+        pass
+
+
+async def run_job(job: dict) -> dict:
+    if job["id"] in _RUNNING:
+        return {"ok": False, "error": "already running"}
+    _RUNNING.add(job["id"])
+    started = time.time()
+    try:
+        target = job.get("target") or "sandbox"
+        if target == "sandbox":
+            from farm_addons import terminal
+            res = await asyncio.to_thread(
+                terminal.exec_command, job.get("user") or "console",
+                job.get("command") or "", "", "automation",
+                int(job.get("timeout") or 60), 20000)
+            text = (_terminal_output(res) or json.dumps(res, default=str))[:20000]
+        elif target == "companion":
+            import companion_harness
+            if not companion_harness.connected(job["owner"],
+                                               job.get("harness_id") or None):
+                if (job.get("offline_policy") or "skip") == "queue":
+                    return {"ok": False, "error": "companion offline (queued)"}
+                raise RuntimeError("companion offline")
+            res = await companion_harness.enqueue(
+                job["owner"], job.get("command") or "",
+                job.get("workspace") or "", int(job.get("timeout") or 60),
+                harness_id=job.get("harness_id") or None)
+            if not res.get("ok"):
+                raise RuntimeError(str(res.get("error") or "harness failed"))
+            text = str(res.get("output") or "")
+        elif target == "agent":
+            key = __import__("secrets_vault").decrypt_value(job["key_enc"])
+            text = await _run_agent(job, key)
+        else:
+            raise RuntimeError("unsupported target: " + target)
+        outcome = ""
+        state = None
+        summary = text
+        if job.get("kind") == "heartbeat":
+            outcome, state, summary = _heartbeat_result(job, text)
+        _record(job, started, "succeeded", text, outcome=outcome, state=state)
+        await _notify(job, outcome or "acted", summary)
+        return {"ok": True, "output": text, "outcome": outcome}
+    except Exception as e:
+        _record(job, started, "failed", "", str(e))
+        await _notify(job, "failed", str(e), failed=True)
+        return {"ok": False, "error": str(e)}
+    finally:
+        _RUNNING.discard(job["id"])
+
+
+async def run_now(owner: str, job_id: str) -> dict:
+    job = get_job(owner, job_id)
+    if not job:
+        return {"ok": False, "error": "job not found"}
+    return await run_job(job)
+
+
+def _schedule(job: dict):
+    jid = str(job.get("id") or "")
+    if not jid or jid in _SCHEDULED or jid in _RUNNING:
+        return
+    _SCHEDULED.add(jid)
+
+    async def _wrapped():
+        try:
+            if _SEM is not None:
+                async with _SEM:
+                    await run_job(job)
+            else:
+                await run_job(job)
+        finally:
+            _SCHEDULED.discard(jid)
+
+    task = asyncio.create_task(_wrapped())
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+
+
+async def fire_event(owner: str, event: str, payload: dict | None = None):
+    c = _conn()
+    try:
+        jobs = [_row(r) for r in c.execute(
+            "SELECT * FROM jobs WHERE owner=? AND enabled=1 AND trigger_type='event' "
+            "AND trigger_event=?", (owner, str(event or "")))]
+    finally:
+        c.close()
+    for job in jobs:
+        _schedule(job)
+
+
+async def _tick():
+    c = _conn()
+    try:
+        due = [_row(r) for r in c.execute(
+            "SELECT * FROM jobs WHERE enabled=1 AND next_run>0 AND next_run<=?",
+            (time.time(),))]
+    finally:
+        c.close()
+    for job in due:
+        _schedule(job)
+
+
+async def _loop():
+    while True:
+        try:
+            await _tick()
+        except Exception:
+            pass
+        await asyncio.sleep(_TICK)
+
+
+async def start():
+    global _TASK, _SEM
+    _conn().close()
+    if _SEM is None:
+        _SEM = asyncio.Semaphore(MAX_CONCURRENT)
+    if _TASK is None or _TASK.done():
+        _TASK = asyncio.create_task(_loop())
+
+
+async def stop():
+    global _TASK, _SEM
+    if _TASK:
+        _TASK.cancel()
+        try:
+            await _TASK
+        except Exception:
+            pass
+        _TASK = None
+    for task in list(_TASKS):
+        task.cancel()
+    if _TASKS:
+        await asyncio.gather(*list(_TASKS), return_exceptions=True)
+    _TASKS.clear()
+    _SCHEDULED.clear()
+    _SEM = None

@@ -1,0 +1,91 @@
+import os
+import sys
+
+sys.path.insert(0, os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"))
+
+import yaml
+
+import access
+
+
+def _settings(tmp_path, data):
+    p = tmp_path / "settings.yaml"
+    p.write_text(yaml.safe_dump(data), encoding="utf-8")
+    return str(p)
+
+
+def test_group_grants_merge_without_narrowing_unrestricted_key(tmp_path, monkeypatch):
+    path = _settings(tmp_path, {
+        "access_groups": {
+            "family": {"name": "Family", "skills": ["deep-research"],
+                       "prompts": ["code-review"], "plugins": ["demo"]},
+            "dev": {"prompts": ["release-notes"], "models": ["qwen"]},
+        },
+        "access_keys": {
+            "sk-open": {"name": "Open", "groups": ["family"]},
+            "sk-scoped": {"name": "Scoped", "models": ["qwen"],
+                          "groups": ["dev"]},
+        },
+    })
+    monkeypatch.setenv("FARM_SETTINGS_FILE", path)
+    keys = access.access_keys()
+    assert keys["sk-open"]["models"] == set()
+    assert keys["sk-open"]["skills"] == {"deep-research"}
+    assert keys["sk-open"]["prompts"] == {"code-review"}
+    assert keys["sk-open"]["plugins"] == {"demo"}
+    assert keys["sk-scoped"]["prompts"] == {"release-notes"}
+
+
+def test_group_wildcard_and_admin(tmp_path, monkeypatch):
+    path = _settings(tmp_path, {
+        "access_groups": {
+            "all": {"name": "All", "models": ["*"], "skills": ["*"],
+                    "prompts": ["*"], "memory_pools": ["*"], "admin": True},
+        },
+        "access_keys": {
+            "sk-a": {"name": "A", "models": ["qwen"],
+                     "skills": ["one"], "groups": ["all"]},
+        },
+    })
+    monkeypatch.setenv("FARM_SETTINGS_FILE", path)
+    rec = access.key_record("sk-a")
+    assert rec["models"] == set()
+    assert rec["skills"] is None
+    assert rec["prompts"] is None
+    assert rec["memory_all"] is True
+    assert rec["admin"] is True
+    assert rec["groups"] == ["all"]
+
+
+def test_prompts_allow_uses_group_scope(tmp_path, monkeypatch):
+    path = _settings(tmp_path, {
+        "access_groups": {"g": {"prompts": ["one", "two"]}},
+        "access_keys": {"sk-p": {"name": "P", "groups": ["g"]}},
+    })
+    monkeypatch.setenv("FARM_SETTINGS_FILE", path)
+    rec = access.key_record("sk-p")
+    assert rec["prompts"] == {"one", "two"}
+
+
+def test_feature_and_catalog_gates(tmp_path, monkeypatch):
+    path = _settings(tmp_path, {
+        "access_keys": {
+            "sk-gated": {"name": "Gated", "assistant": False,
+                         "addons": ["skills"], "catalogs": []},
+            "sk-open": {"name": "Open"},
+        },
+    })
+    monkeypatch.setenv("FARM_SETTINGS_FILE", path)
+    rec = access.key_record("sk-gated")
+    f = access.features_for_record(rec)
+    assert f["assistant"] is False
+    assert f["addons"]["skills"] is True
+    assert f["addons"]["mcp"] is False
+    assert f["catalogs"]["skills"] is False
+    assert access.feature_denial_for_path("/api/assistant/chat", rec) == "assistant"
+    assert access.feature_denial_for_path("/api/addons/skills", rec) == ""
+    assert access.feature_denial_for_path("/api/addons/skills/catalog", rec) == "catalog:skills"
+    assert access.feature_denial_for_path("/api/addons/mcp", rec) == "mcp"
+    open_rec = access.key_record("sk-open")
+    assert access.features_for_record(open_rec)["assistant"] is True

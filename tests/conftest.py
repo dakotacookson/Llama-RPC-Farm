@@ -1,0 +1,94 @@
+"""Pytest config: make `src/` importable.
+
+Most tests target pure logic (port allocation, command building, device
+mapping, script generation) and never touch the network.
+"""
+import os
+import sys
+import types
+
+# put src/ on the path so `import rpc_manager` works from the tests dir
+SRC = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
+if SRC not in sys.path:
+    sys.path.insert(0, SRC)
+
+import pytest
+
+# Never let a developer's live config/runtime.env change test behavior.
+os.environ.setdefault("FARM_SKIP_RUNTIME_ENV", "1")
+# No background agent-token rotation during tests (would touch live peers).
+os.environ["FARM_ROTATE_SHARED_AGENT_TOKENS"] = "0"
+# IP-heal re-push must never write swap files from a unit test; the
+# dedicated test re-enables it and stubs the push.
+os.environ["FARM_IP_REPUSH_DISABLE"] = "1"
+
+
+class _FakeMachines:
+    """Resolves machine names to dicts from an in-memory map, mimicking
+    config_loader's machines.require/get/all. Lets tests build peer
+    lists by name without the real config files."""
+    def __init__(self, by_name):
+        self._by = by_name
+    def require(self, name):
+        if name not in self._by:
+            raise ValueError(f"machine '{name}' not found")
+        return self._by[name]
+    def get(self, name):
+        return self._by.get(name)
+    def all(self):
+        return list(self._by.values())
+
+
+@pytest.fixture
+def stub_cfg(monkeypatch):
+    """Patch rpc_manager.cfg.machines with an in-memory map. Returns a
+    dict you populate with machine-name -> machine-dict before calling
+    code that resolves machines by name."""
+    import rpc_manager
+    by_name = {}
+    fake = types.SimpleNamespace(machines=_FakeMachines(by_name))
+    monkeypatch.setattr(rpc_manager, "cfg", fake)
+    return by_name
+
+
+@pytest.fixture(autouse=True)
+def _default_engine_llama_cpp(monkeypatch, tmp_path):
+    """Engine determinism: every test reads engine from an ISOLATED
+    settings file defaulting to llama_cpp, not the farm's live
+    config/settings.yaml.
+
+    Before this fixture the engine leaked from the live settings, so the
+    suite silently changed behavior when the operator switched engines.
+    Tests that need a specific engine write it into their own
+    settings_file fixture (which monkeypatches SETTINGS_FILE AFTER this
+    fixture, so the test's file wins). Tests that patch load_settings
+    directly also win (their setattr runs later)."""
+    import engine_registry
+    default = tmp_path / "settings.yaml"
+    default.write_text("engine: llama_cpp\n")
+    monkeypatch.setattr(engine_registry, "SETTINGS_FILE", str(default))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_settings_store(monkeypatch, tmp_path):
+    """Keep settings_store / model_sync away from the live settings.yaml."""
+    import settings_store
+    isolated = tmp_path / "settings-store.yaml"
+    isolated.write_text("engine: llama_cpp\n", encoding="utf-8")
+    monkeypatch.setattr(settings_store, "SETTINGS_FILE", str(isolated))
+
+
+@pytest.fixture(autouse=True)
+def _isolate_access_settings(monkeypatch, tmp_path):
+    """Never let tests read the developer's live config/settings.yaml.
+
+    Access keys, private-model flags, and theme state are per-install
+    data; a test suite that silently changes behavior based on whose
+    machine it runs on is not a test. Empty settings = pre-Access farm
+    (gate open) for every test. A test that needs keys patches this
+    fixture's file or access.access_keys directly."""
+    import access
+    isolated = tmp_path / "access-settings.yaml"
+    isolated.write_text("{}\n", encoding="utf-8")
+    monkeypatch.setenv("FARM_SETTINGS_FILE", str(isolated))
+    monkeypatch.setattr(access, "_settings_path", lambda: str(isolated))
