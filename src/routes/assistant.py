@@ -2796,8 +2796,8 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "Tools are capability-scoped: use only Skills/MCP servers/tools/plugins "
         "that are selected or available to this user. Plugin tools appear as "
         "plugin_*; a hook-only plugin has no callable tools. Farm automations "
-        "use the automation_* tools — never inspect or modify Hermes cron, "
-        "~/.hermes/cron, or Hermes profiles. Use 'task' for scheduled work and "
+        "use the automation_* tools and the farm scheduler as the source of "
+        "truth. Use 'task' for scheduled work and "
         "'heartbeat' for recurring checks with a valid no-op; companion targets "
         "need a connected companion and deliberate harness/workspace/offline "
         "policy. Recommend Run now before enabling an automation.",
@@ -2862,8 +2862,8 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "If this is a Git repo, check git_status/git_diff first and do not "
             "rewrite history, force-push, or commit unless asked. If it is not "
             "a repo, do not run Git. run_terminal is available for real commands. "
-            "Plugins are farm-managed: hook-only plugins have no tools; never "
-            "inspect Claude or Hermes plugin registries to decide what exists.")
+            "Plugins are farm-managed: the Tools catalog is the source of "
+            "truth; hook-only plugins have no callable tools.")
     if ctx.get("vision"):
         parts.append("An image can be attached to a message; inspect it when "
                      "the user asks about it.")
@@ -3434,7 +3434,7 @@ _CANCEL_AGENT_TOOL = {
 
 _AUTOMATION_TOOLS = [
     ("automation_list", "List this user's scheduled tasks and heartbeats.", {}),
-    ("automation_create", "Create a farm automation. Use trigger_type cron or event; target sandbox, companion, or agent. Never use Hermes cron.",
+    ("automation_create", "Create a farm automation with the farm scheduler. Use trigger_type cron or event; target sandbox, companion, or agent.",
      {"name": {"type": "string"}, "trigger_type": {"type": "string", "enum": ["cron", "event"]},
       "trigger_event": {"type": "string", "description": "chat_created, chat_saved, or chat_deleted"},
       "cron": {"type": "string"}, "kind": {"type": "string", "enum": ["task", "heartbeat"]},
