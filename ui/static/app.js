@@ -19582,7 +19582,7 @@ function _asstToolTraceHtml(tools) {
       ? '<i class="fa-solid fa-circle-notch fa-spin"></i> running'
       : (failed ? '<i class="fa-solid fa-circle-xmark"></i> error'
                 : '<i class="fa-solid fa-circle-check"></i> done');
-    return `<details class="asst-tool-card asst-tool-trace-row ${running ? "running" : failed ? "failed" : "done"}" open>` +
+    return `<details class="asst-tool-card asst-tool-trace-row ${running ? "running" : failed ? "failed" : "done"}">` +
       `<summary><span class="asst-tool-name">${escHtml(name)}</span>` +
       (args ? `<code>${escHtml(args)}</code>` : "") +
       `<span class="asst-tool-state">${state}</span></summary>` +
@@ -19608,7 +19608,7 @@ function _asstAddMessage(role, text, images, opts = {}) {
   } else {
     const reasoning = String(opts.reasoning || "");
     const reasonHtml = reasoning
-      ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+      ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
       : "";
     div.innerHTML = reasonHtml + _asstToolTraceHtml(opts.tools) + _asstAnswerHtml(text);
     const copy = document.createElement("button");
@@ -21897,7 +21897,7 @@ async function asstSend() {
         if (!rec) {
           const card = document.createElement("details");
           card.className = "asst-tool-card asst-tool-trace-row asst-row-in";
-          card.open = true;
+          card.open = false;
           card.innerHTML = '<summary><span class="asst-tool-name"></span>' +
             '<code hidden></code><span class="asst-tool-state"></span></summary>' +
             '<div class="asst-tool-body"></div>';
@@ -21955,7 +21955,7 @@ async function asstSend() {
       const mem = document.createElement("div");
       const reason = document.createElement("details");
       reason.className = "chat-reasoning";
-      reason.open = true;
+      reason.open = false;
       reason.hidden = true;
       reason.innerHTML = '<summary>Thinking…</summary><div class="chat-reasoning-body"></div>';
       const reasonBody = reason.querySelector(".chat-reasoning-body");
@@ -22121,7 +22121,7 @@ async function asstSend() {
         ? _asstAnswerHtml(full)
         : (reasoning ? '<p class="hint">No final text was returned.</p>' : _asstAnswerHtml(full));
       holder.innerHTML = (reasoning
-        ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
         : "") + toolHtml() + memHtml() +
         `<div class="chat-answer">${finalAnswer}</div>`;
     }
@@ -22148,7 +22148,7 @@ async function asstSend() {
       /abort/i.test(String(e?.message || e));
     if (stopped) {
       holder.innerHTML = (reasoning
-        ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
         : "") + toolHtml() + memHtml() +
         `<div class="chat-answer">${_asstAnswerHtml(full || "_(stopped)_")}</div>`;
       renderMermaidIn(holder);
