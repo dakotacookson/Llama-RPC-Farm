@@ -637,3 +637,10 @@ browser localStorage.
 - **Android:** resumes refresh chats/current messages/harness/tasks/artifacts/
   agents; initial message save completes before generation so backgrounding does
   not lose the chat.
+
+
+## Design acknowledgement
+
+The Harness terminal and chat UI are heavily inspired by
+[OpenCode](https://opencode.ai)'s harness and interaction design. No OpenCode
+source code is copied or bundled; this is an independent implementation.

@@ -22,6 +22,14 @@ jobs:
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: harness-darwin-arm64
+          path: dist
+      - name: Stage Harness TUI
+        run: |
+          cp dist/harness-darwin-arm64 dist/harness
+          chmod 755 dist/harness
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -68,7 +76,8 @@ jobs:
             -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign -T /usr/bin/productsign
           security set-key-partition-list -S apple-tool:,apple:,codesign: \
             -s -k actions build.keychain
-          for bin in dist/llama-rpc-farm dist/llama-peer-agent; do
+          for bin in dist/llama-rpc-farm dist/llama-peer-agent dist/harness; do
+            [ -f "$bin" ] || continue
             codesign --force --timestamp --options runtime \
               --entitlements packaging/entitlements.plist \
               --sign "$MACOS_APP_SIGN_ID" "$bin"
@@ -82,7 +91,9 @@ jobs:
           # app .pkg
           mkdir -p pkgroot-app/usr/local/bin scripts-app
           cp dist/llama-rpc-farm pkgroot-app/usr/local/bin/llama-rpc-farm
-          chmod 755 pkgroot-app/usr/local/bin/llama-rpc-farm
+          cp dist/harness pkgroot-app/usr/local/bin/harness
+          chmod 755 pkgroot-app/usr/local/bin/llama-rpc-farm pkgroot-app/usr/local/bin/harness
+          ln -sf harness pkgroot-app/usr/local/bin/lrf
           cat > scripts-app/postinstall <<'POST'
           #!/bin/bash
           set -e
