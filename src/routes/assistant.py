@@ -154,8 +154,8 @@ _SETTINGS_KEYS = {
     "chat_model", "vision_model", "audio_model", "embedding_model",
     "collection", "system_prompt", "temperature",
     "max_tokens", "skills", "mcp_servers", "plugin_tools", "terminal",
-    "terminal_target", "context_compact_percent", "agent_profile",
-    "bypass_permissions",
+    "terminal_target", "desktop_harness", "context_compact_percent",
+    "agent_profile", "bypass_permissions",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -2154,6 +2154,14 @@ def _context(request: Request) -> dict:
         tc = tst.get("container") or {}
         terminal_installed = bool(tc.get("exists"))
         terminal_running = bool(tc.get("running"))
+    except Exception:
+        pass
+    try:
+        pref = str(_load_settings(owner, _store_key(request)).get("desktop_harness") or "")
+        if pref and not companion_harness.selected(owner):
+            if any(h.get("id") == pref for h in
+                   companion_harness.harnesses(owner, include_offline=True)):
+                companion_harness.select(owner, pref)
     except Exception:
         pass
     return {"chat": chat, "vision": vision, "audio": audio,
