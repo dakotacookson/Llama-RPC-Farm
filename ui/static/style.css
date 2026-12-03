@@ -7633,3 +7633,6 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .setup-feature .serving-ind { margin-top:7px; }
 .setup-sec { border:1px solid var(--border-soft); border-radius:12px; padding:12px 14px; background:color-mix(in srgb, var(--surface) 88%, transparent); }
 .setup-inline-form .acc-field input { width:100%; }
+.setup-action-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(210px,1fr)); gap:10px; }
+.setup-action { border:1px solid var(--border-soft); border-radius:10px; padding:10px; background:var(--inset); }
+.setup-action p { margin:6px 0 0; color:var(--muted); font-size:11px; line-height:1.45; }

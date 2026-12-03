@@ -1743,13 +1743,25 @@ technical | bugs, errors, login problems</textarea></label>
           <div id="setup-addons-grid" class="setup-feature-grid"><p class="hint">Checking addons…</p></div>
           <div class="setup-sec" style="margin-top:12px">
             <div class="acc-sec-head"><h4><i class="fa-solid fa-wand-magic-sparkles"></i> Recommended first addons</h4><p>These buttons configure the common starter set without leaving the walkthrough.</p></div>
-            <div class="row" style="gap:8px;flex-wrap:wrap">
-              <button type="button" class="small" id="setup-addons-prompts">Install starter prompts</button>
-              <button type="button" class="small" id="setup-addons-memory">Install Qdrant memory</button>
-              <button type="button" class="small" id="setup-addons-terminal">Install terminal sandbox</button>
-              <button type="button" class="small" id="setup-addons-refresh">Refresh status</button>
+            <div class="setup-action-grid">
+              <div class="setup-action">
+                <button type="button" class="small" id="setup-addons-prompts">Install starter prompts</button>
+                <p>Adds four built-in slash commands: code review, explain code, release notes, and debug plan. No catalog browsing or external prompts are installed.</p>
+              </div>
+              <div class="setup-action">
+                <button type="button" class="small" id="setup-addons-memory">Install Qdrant memory</button>
+                <p>Starts a Docker-managed Qdrant vector database for document memory and RAG. Requires Docker; admin only.</p>
+              </div>
+              <div class="setup-action">
+                <button type="button" class="small" id="setup-addons-terminal">Install terminal sandbox</button>
+                <p>Starts the per-user Open Terminal Docker sandbox so the Assistant can run real shell commands and produce artifacts.</p>
+              </div>
+              <div class="setup-action">
+                <button type="button" class="small" id="setup-addons-refresh">Refresh status</button>
+                <p>Rechecks the live addon status cards above. It does not install or change anything.</p>
+              </div>
             </div>
-            <p id="setup-addons-action-status" class="hint" style="margin:8px 0 0"></p>
+            <p id="setup-addons-action-status" class="hint" style="margin:10px 0 0"></p>
           </div>
         </div>
         <div id="setup-step-7" hidden>
