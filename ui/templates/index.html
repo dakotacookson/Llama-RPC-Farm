@@ -1512,11 +1512,13 @@ technical | bugs, errors, login problems</textarea></label>
           <div class="card" id="acc-apps-card" style="padding:10px; margin-top:6px" hidden>
             <h3 style="font-size:0.95em; margin:0 0 6px">Apps this key may open</h3>
             <p class="hint" style="margin:0 0 8px">Assistant and Farm Addons are separate permissions. Catalog access is a second, narrower gate: a key can use installed addon content without seeing catalog install/search.</p>
-            <label class="hw-chip" style="display:inline-flex; margin-bottom:10px"><input type="checkbox" id="acc-feature-assistant" checked><span class="chip-name">Chat assistant</span></label>
+            <div class="chip-group" id="chips-feature-assistant" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px">
+              <button type="button" class="hw-chip active" data-feature-assistant title="Toggle the Chat assistant tab and API"><i class="fa-solid fa-wand-magic-sparkles"></i> Chat assistant</button>
+            </div>
             <div class="hint" style="font-weight:600; margin:6px 0">Farm Addons</div>
-            <div class="acc-check-grid" id="acc-addons-grid"></div>
+            <div class="chip-group" id="acc-addons-grid" style="display:flex; gap:8px; flex-wrap:wrap"></div>
             <div class="hint" style="font-weight:600; margin:12px 0 6px">Catalogs <span class="hint">sub-gated by the addon above</span></div>
-            <div class="acc-check-grid" id="acc-catalogs-grid"></div>
+            <div class="chip-group" id="acc-catalogs-grid" style="display:flex; gap:8px; flex-wrap:wrap"></div>
           </div>
           <div class="card" id="acc-models-card" style="padding:10px; margin-top:6px">
             <h3 style="font-size:0.95em; margin:0 0 6px">Models this view may see</h3>
