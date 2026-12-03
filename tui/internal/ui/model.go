@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -1643,8 +1644,16 @@ func (m *Model) loginCmd() tea.Cmd {
 		if base == "" {
 			return errMsg{errors.New("farm URL is required")}
 		}
+		oldBase := m.client.Base
 		m.client.Base = base
 		m.opts.URL = base
+		oldU, _ := url.Parse(oldBase)
+		newU, _ := url.Parse(base)
+		if oldU == nil || newU == nil || !strings.EqualFold(oldU.Host, newU.Host) {
+			m.client.SetTLSPin("")
+		} else {
+			m.client.SetTLSPin(m.client.TLSPin())
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := m.client.Login(ctx, user, pass); err != nil {
@@ -1687,7 +1696,7 @@ func normalizeFarmURL(raw string) string {
 		return ""
 	}
 	if !strings.Contains(raw, "://") {
-		raw = "http://" + raw
+		raw = "https://" + raw
 	}
 	return strings.TrimRight(raw, "/")
 }

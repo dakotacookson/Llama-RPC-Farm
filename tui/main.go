@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	neturl "net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -146,7 +147,7 @@ func main() {
 	c := loadFileConfig()
 	companionURL, companionKey, companionPin := loadCompanionConnection()
 	shared := loadSharedAuth()
-	defaultURL := first(companionURL, first(shared.URL, first(c.URL, "http://127.0.0.1:8199")))
+	defaultURL := first(companionURL, first(shared.URL, first(c.URL, "https://127.0.0.1:8199")))
 	defaultKey := first(companionKey, first(shared.Key, c.Key))
 	defaultPin := first(companionPin, first(shared.PinSHA256, c.PinSHA256))
 	if companionURL == "" && shared.URL == "" {
@@ -164,6 +165,16 @@ func main() {
 	help := flag.Bool("help", false, "show help")
 	check := flag.Bool("check", false, "check server connectivity and print TLS/auth details")
 	flag.Parse()
+
+	if !*allowHTTP {
+		if u, err := neturl.Parse(*url); err == nil && strings.EqualFold(u.Scheme, "http") {
+			h := strings.ToLower(u.Hostname())
+			if h == "127.0.0.1" || h == "localhost" || h == "::1" {
+				u.Scheme = "https"
+				*url = strings.TrimRight(u.String(), "/")
+			}
+		}
+	}
 
 	if *help {
 		fmt.Println(ui.RenderHelp())
