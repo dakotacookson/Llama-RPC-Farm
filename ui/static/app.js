@@ -17612,6 +17612,7 @@ async function _asstSelectHarness(id) {
       _asst.cfg.terminal_target = "farm";
       _asstRenderDesktopState(_asst.cfg);
       toast("Using farm native terminal", "ok");
+      _asstScheduleSave(true);
       return;
     }
     if (id === "none") {
@@ -17622,6 +17623,7 @@ async function _asstSelectHarness(id) {
       _asst.cfg.desktop_agent_connected = false;
       _asstRenderDesktopState(_asst.cfg);
       toast("Using Open Terminal", "ok");
+      _asstScheduleSave(true);
       return;
     }
     await api("POST", "/api/assistant/terminal-target", { target: "companion" });
@@ -17638,7 +17640,8 @@ async function _asstSelectHarness(id) {
       const t = $("#asst-terminal-toggle");
       if (t && !t.checked) { t.checked = true; _asstScheduleSave(true); }
     }
-    toast(id === "none" ? "Using Open Terminal" : "Desktop selected", "ok");
+    toast("Desktop selected", "ok");
+    _asstScheduleSave(true);
     if (_asst.chatId) _asstSaveHistory();
     _asstRefreshHarnessState();
   } catch (e) { toast("Could not select desktop: " + (e.message || e), "bad"); }
@@ -21127,6 +21130,8 @@ function _asstCollectSettings() {
     mcp_servers: _asstSelectedMcp(),
     plugin_tools: _asstSelectedPluginTools(),
     terminal: !!$("#asst-terminal-toggle")?.checked,
+    terminal_target: (_asst.cfg || {}).terminal_target || "sandbox",
+    desktop_harness: (_asst.cfg || {}).desktop_agent_selected || "",
     bypass_permissions: !!$("#asst-bypass-perms")?.checked,
     context_compact_percent: Number($("#asst-compact-pct")?.value || 90) || 90,
   };
@@ -21151,6 +21156,10 @@ function _asstApplySettings(s) {
   if (Array.isArray(s.mcp_servers)) _asst.mcpSel = new Set(s.mcp_servers);
   if (Array.isArray(s.plugin_tools)) _asst.pluginSel = new Set(s.plugin_tools);
   if (s.terminal != null && $("#asst-terminal-toggle")) $("#asst-terminal-toggle").checked = !!s.terminal;
+  if (s.terminal_target && _asst.cfg) {
+    _asst.cfg.terminal_target = s.terminal_target;
+    _asstRenderDesktopState(_asst.cfg);
+  }
   if (s.bypass_permissions != null && $("#asst-bypass-perms")) $("#asst-bypass-perms").checked = !!s.bypass_permissions;
   if (s.context_compact_percent != null && $("#asst-compact-pct")) {
     $("#asst-compact-pct").value = String(s.context_compact_percent);
