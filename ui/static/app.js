@@ -2719,7 +2719,8 @@ async function _loadStatusInner() {
     // host can no longer delay every other card. A final {totals} line
     // updates the overview bars. Falls back to the bulk endpoint if the
     // stream can't be read.
-    const resp = await fetch("/api/stats/stream");
+    const resp = await fetch("/api/stats/stream",
+      _statsAbort ? { signal: _statsAbort.signal } : undefined);
     if (!resp.ok || !resp.body) throw new Error("stream unavailable");
     const reader = resp.body.getReader();
     const dec = new TextDecoder();
@@ -2878,6 +2879,7 @@ function renderLoadedBanner(banner, l) {
 }
 
 let statsTimer = null;
+let _statsAbort = null;
 function _dashboardActive() {
   return !document.hidden && !!document.querySelector("#tab-dashboard.active");
 }
@@ -2885,9 +2887,18 @@ function startAutoRefresh() {
   clearInterval(statsTimer);
   statsTimer = null;
   if (!_dashboardActive()) return;
-  statsTimer = setInterval(loadStatus, 2000);
+  try { _statsAbort?.abort(); } catch (_) {}
+  _statsAbort = new AbortController();
+  // Fetch immediately on entry, then keep a steady 2s cadence.
   loadStatus();
+  statsTimer = setInterval(loadStatus, 2000);
   loadReadiness();
+}
+function stopAutoRefresh() {
+  clearInterval(statsTimer);
+  statsTimer = null;
+  try { _statsAbort?.abort(); } catch (_) {}
+  _statsAbort = null;
 }
 // Pause polling/streams while the page is hidden or off their tab. Background
 // tabs otherwise kept rebuilding DOM and holding log/sched WebSockets forever.
@@ -2920,14 +2931,6 @@ document.addEventListener("visibilitychange", () => {
     }
   }
 });
-function stopAutoRefresh() {
-  clearInterval(statsTimer);
-  statsTimer = null;
-}
-
-/* Two-click arm (no native confirm()/alert() — those get blocked or
-   suppressed and leave dead buttons with zero feedback). First click
-   arms, second click within 6s executes. Result goes inline. */
 function dashStatus(msg) {
   console.log("[ui]", msg);
   const el = $("#dash-action-status");
