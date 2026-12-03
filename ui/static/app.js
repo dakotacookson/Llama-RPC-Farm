@@ -1066,6 +1066,14 @@ const _CATALOG_GRANTS = [
   ["prompts", "Prompt catalog", "PromptMD search/install"],
   ["plugins", "Plugin catalog", "npm/OpenCode plugins"],
 ];
+const _SURFACE_GRANTS = [
+  ["tests", "Tests", "Chat · vision · audio · embeddings · decision"],
+  ["serve", "Serve", "Launch · serve groups · activity · performance"],
+  ["logs", "Logs", "Live proxy and upstream log stream"],
+  ["code_terminals", "Code terminals", "Admin embedded terminal"],
+  ["machines", "Machines", "Fleet hardware and agent operations"],
+  ["groups", "Groups", "Fleet machine groups"],
+];
 
 function _renderGrantChecks(hostId, items, selected, prefix) {
   const host = $("#" + hostId);
@@ -1108,6 +1116,7 @@ function _renderAppGrants(k) {
   }
   _renderGrantChecks("acc-addons-grid", _ADDON_GRANTS, k.addons, "addon");
   _renderGrantChecks("acc-catalogs-grid", _CATALOG_GRANTS, k.catalogs, "catalog");
+  _renderGrantChecks("acc-surfaces-grid", _SURFACE_GRANTS, k.surfaces, "surface");
   _syncCatalogChecks();
 }
 
@@ -1130,6 +1139,7 @@ function _collectAppGrants() {
     assistant: !!document.querySelector("[data-feature-assistant]")?.classList.contains("sel"),
     addons: [...document.querySelectorAll("#acc-addons-grid .acc-model-card.sel")].map(x => x.dataset.addon),
     catalogs: [...document.querySelectorAll("#acc-catalogs-grid .acc-model-card.sel")].map(x => x.dataset.catalog),
+    surfaces: [...document.querySelectorAll("#acc-surfaces-grid .acc-model-card.sel")].map(x => x.dataset.surface),
   };
 }
 
@@ -1483,6 +1493,7 @@ async function _accessEditKeyFromMask(mask, name) {
     assistant: k.assistant !== false,
     addons: k.addons ?? null,
     catalogs: k.catalogs ?? null,
+    surfaces: k.surfaces ?? null,
     unrestricted: k.unrestricted !== false,
     limits: k.limits || {},
   });
@@ -18014,6 +18025,19 @@ function _applyFeatureTabs(me) {
       .forEach(b => { b.hidden = !ok; });
   };
   tab("assistant", !!f.assistant);
+  const surfaces = f.surfaces || {};
+  tab("chat", surfaces.tests !== false);
+  tab("vision", surfaces.tests !== false);
+  tab("audio", surfaces.tests !== false);
+  tab("embeddings", surfaces.tests !== false);
+  tab("decision", surfaces.tests !== false);
+  tab("launch", surfaces.serve !== false);
+  tab("servegroups", surfaces.serve !== false);
+  tab("swapmetrics", surfaces.serve !== false);
+  tab("perf", surfaces.serve !== false);
+  tab("logs", surfaces.logs !== false);
+  tab("machines", surfaces.machines !== false);
+  tab("groups", surfaces.groups !== false);
   const addons = f.addons || {};
   tab("addons-mcp", addons.mcp !== false);
   tab("addons-skills", addons.skills !== false);
@@ -18036,7 +18060,9 @@ function _applyFeatureTabs(me) {
 function _applyAdminTabs(me) {
   _adminTabs = !!(me && me.admin);
   const b = $("#tab-btn-terminal");
-  if (b) b.hidden = !_adminTabs;
+  const allowCode = !me?.features?.surfaces ||
+    me.features.surfaces.code_terminals !== false;
+  if (b) b.hidden = !(_adminTabs && allowCode);
   const sg = $("#tab-btn-setup-guide");
   if (sg) sg.hidden = !_adminTabs;
 }

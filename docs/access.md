@@ -256,6 +256,7 @@ access_keys:
     assistant: true                 # Chat assistant tab + /api/assistant/*
     addons: [mcp, skills, prompts, plugins, memory, terminal]
     catalogs: [mcp, skills, prompts, plugins]
+    surfaces: [tests, serve, logs, code_terminals, machines, groups]
 ```
 
 - `assistant: false` hides the tab and blocks `/api/assistant/*`.
@@ -263,6 +264,10 @@ access_keys:
 - `catalogs` is a **narrower** gate for registry/search/install endpoints.
   It only applies when the matching addon is allowed. A key can use installed
   Skills/Prompts/MCP/Plugins while being denied their catalogs.
+- `surfaces` gates the operational tabs: `tests` (chat/vision/audio/
+  embeddings/decision test tabs), `serve` (Launch/Serve Groups/Activity/
+  Performance), `logs`, `code_terminals` (admin PTY, also admin-only),
+  `machines`, and `groups`. Missing legacy fields mean all surfaces are enabled.
 - Missing legacy fields mean all surfaces are enabled. New keys should set them
   explicitly.
 

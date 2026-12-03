@@ -671,7 +671,8 @@ anything that runs shell commands:
   modal.
   Helpers: `access.access_groups`, `access._merge_group_grants`.
 - **Surface gates:** keys/groups now carry `assistant`, `addons`, and
-  `catalogs`. `access.features_for_record` and
+  `catalogs`, and `surfaces` (`tests`, `serve`, `logs`, `code_terminals`,
+  `machines`, `groups`). `access.features_for_record` and
   `access.feature_denial_for_path` are enforced by `IpGateMiddleware`;
   `/api/auth/me` returns `features` so the UI hides disabled tabs/cards.
   `catalogs` is sub-gated by the matching addon. Do not rely on UI hiding alone.
