@@ -19056,8 +19056,10 @@ function _asstAutoFmt(ts) {
 function _asstAutoSyncFields() {
   const trigger = $("#asst-auto-trigger")?.value || "cron";
   const cronWrap = $("#asst-auto-cron-wrap");
+  const onceWrap = $("#asst-auto-once-wrap");
   const eventWrap = $("#asst-auto-event-wrap");
   if (cronWrap) cronWrap.style.display = trigger === "cron" ? "" : "none";
+  if (onceWrap) onceWrap.style.display = trigger === "once" ? "" : "none";
   if (eventWrap) eventWrap.style.display = trigger === "event" ? "" : "none";
   const target = $("#asst-auto-target")?.value || "sandbox";
   const agent = target === "agent";
@@ -19090,6 +19092,7 @@ function _asstAutoOpen(job) {
   $("#asst-auto-cron").value = job?.cron || "0 3 * * *";
   $("#asst-auto-trigger").value = job?.trigger_type || "cron";
   $("#asst-auto-event").value = job?.trigger_event || "chat_created";
+  $("#asst-auto-once").value = job?.trigger_type === "once" ? (job.cron || "").slice(0, 16) : "";
   $("#asst-auto-kind").value = job?.kind || "task";
   $("#asst-auto-target").value = job?.target || "sandbox";
   $("#asst-auto-command").value = job?.command || "";
@@ -19134,7 +19137,7 @@ function _asstRenderAutomations() {
         <button class="small" data-auto-edit="${escHtml(j.id)}"><i class="fa-solid fa-pen"></i></button>
         <button class="small danger" data-auto-del="${escHtml(j.id)}"><i class="fa-solid fa-trash"></i></button>
       </div>
-      <div class="hint">${j.trigger_type === "event" ? "event: " + escHtml(j.trigger_event || "") : escHtml(j.cron || "")} · next ${escHtml(_asstAutoFmt(j.next_run))} · last ${escHtml(_asstAutoFmt(j.last_run))}${j.last_status ? " · " + escHtml(j.last_status) : ""}</div>
+      <div class="hint">${j.trigger_type === "event" ? "event: " + escHtml(j.trigger_event || "") : (j.trigger_type === "once" ? "once: " + escHtml(j.cron || "") : escHtml(j.cron || ""))} · next ${escHtml(_asstAutoFmt(j.next_run))} · last ${escHtml(_asstAutoFmt(j.last_run))}${j.last_status ? " · " + escHtml(j.last_status) : ""}</div>
       ${j.command ? `<div class="hint"><code>${escHtml(j.command.slice(0, 240))}</code></div>` : ""}
       ${j.prompt ? `<div class="hint">${escHtml(j.prompt.slice(0, 240))}</div>` : ""}
       ${j.last_output ? `<details class="hint" style="margin-top:4px"><summary>Last output</summary><pre style="max-height:180px;overflow:auto;white-space:pre-wrap">${escHtml(String(j.last_output).slice(0, 4000))}</pre></details>` : ""}
@@ -19187,7 +19190,9 @@ async function _asstSaveAutomation() {
   const target = $("#asst-auto-target")?.value || "sandbox";
   const body = {
     name: $("#asst-auto-name")?.value || "",
-    cron: $("#asst-auto-cron")?.value || "",
+    cron: (($("#asst-auto-trigger")?.value === "once")
+      ? ($("#asst-auto-once")?.value || "")
+      : ($("#asst-auto-cron")?.value || "")),
     trigger_type: $("#asst-auto-trigger")?.value || "cron",
     trigger_event: $("#asst-auto-event")?.value || "",
     kind: $("#asst-auto-kind")?.value || "task",

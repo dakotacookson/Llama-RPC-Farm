@@ -2418,10 +2418,11 @@ technical | bugs, errors, login problems</textarea></label>
                 <div class="modal-body" style="display:flex;flex-direction:column;gap:8px">
                   <label>Name <input id="asst-auto-name" placeholder="Nightly repo check"></label>
                   <div class="row" style="gap:8px">
-                    <label>Trigger <select id="asst-auto-trigger"><option value="cron">Schedule</option><option value="event">Event</option></select></label>
+                    <label>Trigger <select id="asst-auto-trigger"><option value="cron">Recurring schedule</option><option value="once">One-time</option><option value="event">Event</option></select></label>
                     <label id="asst-auto-event-wrap" style="display:none">Event <select id="asst-auto-event"><option value="chat_created">Chat created</option><option value="chat_saved">Chat saved</option><option value="chat_deleted">Chat deleted</option></select></label>
                   </div>
                   <label id="asst-auto-cron-wrap">Cron / interval <input id="asst-auto-cron" placeholder="0 3 * * *"></label>
+                  <label id="asst-auto-once-wrap" style="display:none">Run once at <input id="asst-auto-once" type="datetime-local"></label>
                   <div class="row" style="gap:8px">
                     <label>Mode <select id="asst-auto-kind"><option value="task">Task</option><option value="heartbeat">Heartbeat</option></select></label>
                     <label>Target <select id="asst-auto-target"><option value="sandbox">Open Terminal sandbox</option><option value="companion">Companion terminal</option><option value="agent">Assistant agent</option></select></label>

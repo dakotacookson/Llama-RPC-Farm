@@ -104,6 +104,13 @@ def save_job(owner: str, data: dict, job_id: str = "") -> dict:
         if not cron:
             raise ValueError("cron/interval schedule is required")
         nr = next_run(cron)
+    elif trigger_type == "once":
+        if not cron:
+            raise ValueError("one-time trigger time is required")
+        try:
+            nr = datetime.fromisoformat(cron).timestamp()
+        except Exception:
+            raise ValueError("one-time trigger must be an ISO date/time")
     elif trigger_type == "event":
         if not trigger_event:
             raise ValueError("event trigger is required")
@@ -206,6 +213,8 @@ def _record(job: dict, started: float, status: str, output: str,
                 time.time(), status, str(output or "")[:50000], outcome,
                 (next_run(job["cron"]) if job.get("trigger_type", "cron") == "cron" else 0),
                 job["id"]))
+        if job.get("trigger_type") == "once":
+            c.execute("UPDATE jobs SET enabled=0,next_run=0 WHERE id=?", (job["id"],))
         c.commit()
     finally:
         c.close()

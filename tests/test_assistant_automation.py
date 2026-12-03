@@ -70,3 +70,15 @@ def test_heartbeat_notification_uses_stored_id(monkeypatch, tmp_path):
     note = seen[0][1]["notification"]
     assert note["id"]
     assert note["id"] == n.list_for("o")[0]["id"]
+
+
+def test_one_time_trigger_sets_next_run(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_ADDONS_CONFIG_DIR", str(tmp_path))
+    import assistant_automation as a
+    j = a.save_job("owner-once", {
+        "name": "once", "trigger_type": "once",
+        "cron": "2030-01-01T09:00:00", "target": "sandbox",
+        "command": "echo hi",
+    })
+    assert j["trigger_type"] == "once"
+    assert j["next_run"] > 0
