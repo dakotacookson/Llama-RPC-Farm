@@ -53,9 +53,17 @@ and installs `requirements.txt`.
 # Linux / macOS
 ./install.sh
 
+# Linux / macOS with a local self-signed HTTPS certificate
+./install.sh --tls --tls-ip 10.0.0.104
+
 # Windows (from cmd.exe)
 install.bat
 ```
+
+Interactive source installs ask whether to enable local HTTPS. The `--tls`
+option generates a private CA/certificate and enables HTTPS on `:8199`;
+`--tls-ip` includes a LAN IP in the certificate. Users can trust the generated
+CA or pin the printed SHA-256 fingerprint in first-party clients.
 
 This installs the app and Python requirements only. Engines and llama-swap
 are installed from the UI after the app starts (step 2's setup checklist).

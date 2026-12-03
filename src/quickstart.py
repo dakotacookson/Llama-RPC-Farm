@@ -18,7 +18,9 @@ import time
 import urllib.error
 import urllib.request
 
-APP = os.environ.get("FARM_URL") or "http://127.0.0.1:8199"
+APP = (os.environ.get("FARM_URL")
+       or ("https://127.0.0.1:8199" if os.environ.get("FARM_TLS_CERT")
+           else "http://127.0.0.1:8199"))
 GATEWAY = os.environ.get("FARM_GATEWAY_URL") or "http://127.0.0.1:8090"
 
 

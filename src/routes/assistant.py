@@ -10,12 +10,14 @@ import copy
 import hashlib
 import io
 import fnmatch
+import functools
 import json
 import logging
 import os
 import platform
 import re
 import secrets
+import threading
 import time
 import uuid
 
@@ -124,6 +126,22 @@ def _user_collection(request: Request) -> str:
     base = re.sub(r"[^A-Za-z0-9_-]+", "-", _login_name(request)).strip("-_")
     base = base[:100] or "user"
     return (base + "-assistant-farm")[:128]
+
+
+_store_lock = threading.RLock()
+
+def _store_locked(fn):
+    """Serialize read-modify-write store operations.
+
+    Chat/settings/agent writes all replace the same JSON file. Without a
+    process-wide lock, two concurrent requests can both read the same old
+    snapshot and the later writer silently drops the earlier chat/metadata.
+    """
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _store_lock:
+            return fn(*args, **kwargs)
+    return wrapper
 
 
 def _history_path(owner: str) -> str:
@@ -401,6 +419,7 @@ def _load_permissions(owner: str, key: str = "") -> list:
     return [r for r in rules if isinstance(r, dict)] if isinstance(rules, list) else []
 
 
+@_store_locked
 def _save_permissions(owner: str, key: str, rules: list) -> None:
     data = _read_store(owner, key)
     data["permissions"] = rules[-500:]
@@ -568,6 +587,7 @@ def _load_agent_profiles(owner: str, key: str = "") -> list:
     return [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
 
 
+@_store_locked
 def _save_agent_profiles(owner: str, key: str, vals: list) -> None:
     data = _read_store(owner, key)
     data["agent_profiles"] = vals[-100:]
@@ -600,6 +620,7 @@ def _load_commands(owner: str, key: str = "") -> list:
     return [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
 
 
+@_store_locked
 def _save_commands(owner: str, key: str, vals: list) -> None:
     data = _read_store(owner, key)
     data["commands"] = vals[-200:]
@@ -726,6 +747,7 @@ def _load_providers(owner: str, key: str = "") -> list:
     return [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
 
 
+@_store_locked
 def _save_providers(owner: str, key: str, vals: list) -> None:
     prev = {str(p.get("id")): p for p in _load_providers(owner, key)}
     clean = []
@@ -1165,6 +1187,7 @@ def _load_history(owner: str, key: str = "") -> list:
     return _clean_messages((chat or {}).get("messages"))
 
 
+@_store_locked
 def _save_history(owner: str, messages: list, key: str = "") -> None:
     data = _read_store(owner, key)
     convs = data.get("conversations") or []
@@ -1194,6 +1217,7 @@ def _load_settings(owner: str, key: str = "") -> dict:
     return s if isinstance(s, dict) else {}
 
 
+@_store_locked
 def _save_settings(owner: str, settings: dict, key: str = "") -> None:
     clean = {}
     for k in _SETTINGS_KEYS:
@@ -1231,6 +1255,19 @@ def _find_chat(data: dict, chat_id: str):
     return None
 
 
+def _remember_deleted(data: dict, ids: list) -> None:
+    now = time.time()
+    tombstones = data.get("deleted_chats")
+    if not isinstance(tombstones, dict):
+        tombstones = {}
+    for cid in ids:
+        tombstones[str(cid)] = now
+    cutoff = now - 30 * 86400
+    data["deleted_chats"] = {k: v for k, v in tombstones.items()
+                             if float(v or 0) >= cutoff}
+
+
+@_store_locked
 def _delete_chats(owner: str, ids: list, key: str = "") -> list:
     data = _read_store(owner, key)
     wanted = {str(x) for x in (ids or [])}
@@ -1240,6 +1277,7 @@ def _delete_chats(owner: str, ids: list, key: str = "") -> list:
     if not removed:
         return []
     data["conversations"] = kept
+    _remember_deleted(data, removed)
     if data.get("active_chat") in wanted:
         data["active_chat"] = kept[0]["id"] if kept else None
     _write_store(owner, data, key)
@@ -1305,6 +1343,7 @@ def _search_sessions(owner: str, key: str = "", q: str = "",
     return out
 
 
+@_store_locked
 def _create_chat(owner: str, title: str = "", key: str = "") -> dict:
     data = _read_store(owner, key)
     now = time.time()
@@ -1318,6 +1357,7 @@ def _create_chat(owner: str, title: str = "", key: str = "") -> dict:
     return _chat_view(chat, cid)
 
 
+@_store_locked
 def _get_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
     data = _read_store(owner, key)
     chat = _find_chat(data, chat_id)
@@ -1328,6 +1368,7 @@ def _get_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
     return _chat_view(chat, chat_id)
 
 
+@_store_locked
 def _save_chat(owner: str, chat_id: str, messages: list,
                title: str | None = None, pinned_docs: list | None = None,
                key: str = "", workspace: str | None = None,
@@ -1335,7 +1376,12 @@ def _save_chat(owner: str, chat_id: str, messages: list,
     data = _read_store(owner, key)
     chat = _find_chat(data, chat_id)
     if chat is None:
-        return None
+        if chat_id in (data.get("deleted_chats") or {}):
+            return None
+        now = time.time()
+        chat = {"id": chat_id, "title": "New chat", "messages": [],
+                "pinned_docs": [], "created": now, "updated": now}
+        data.setdefault("conversations", []).insert(0, chat)
     chat["messages"] = _clean_messages(messages)
     if title is not None:
         chat["title"] = str(title or "").strip()[:120] or "New chat"
@@ -1353,6 +1399,7 @@ def _save_chat(owner: str, chat_id: str, messages: list,
     return _chat_view(chat, chat_id)
 
 
+@_store_locked
 def _clear_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
     data = _read_store(owner, key)
     chat = _find_chat(data, chat_id)
@@ -1367,6 +1414,7 @@ def _clear_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
     return _chat_view(chat, chat_id)
 
 
+@_store_locked
 def _delete_chat(owner: str, chat_id: str, key: str = "") -> bool:
     data = _read_store(owner, key)
     convs = data.get("conversations") or []
@@ -1374,6 +1422,7 @@ def _delete_chat(owner: str, chat_id: str, key: str = "") -> bool:
     if len(kept) == len(convs):
         return False
     data["conversations"] = kept
+    _remember_deleted(data, [chat_id])
     if data.get("active_chat") == chat_id:
         data["active_chat"] = kept[0]["id"] if kept else None
     _write_store(owner, data, key)
@@ -1425,7 +1474,7 @@ async def delete_chats_bulk(k: ChatsDeleteIn, request: Request):
         _purge_chat_records(owner, key, cid)
         _desktop_session_event(owner, "chat_deleted", {"chat_id": cid})
     assistant_events.publish(owner, {
-        "type": "chats", "action": "deleted",
+        "type": "chats", "action": "deleted", "chat_ids": removed,
         "client_id": assistant_events.client_id(request)})
     return {"ok": True, "deleted": removed, "chats": _list_chats(owner, key)}
 
@@ -1615,6 +1664,7 @@ async def delete_chat(chat_id: str, request: Request):
     _purge_chat_records(owner, key, chat_id)
     assistant_events.publish(owner, {
         "type": "chats", "action": "deleted", "chat_id": chat_id,
+        "chat_ids": [chat_id],
         "client_id": assistant_events.client_id(request)})
     _desktop_session_event(owner, "chat_deleted", {"chat_id": chat_id})
     await automation.fire_event(owner, "chat_deleted", {"chat_id": chat_id})
@@ -3654,6 +3704,7 @@ def _todo_summary(todos: list) -> str:
     return "\n".join(lines)[:4000]
 
 
+@_store_locked
 def _set_master_todos(owner: str, key: str, chat_id: str, todos: list) -> None:
     try:
         data = _read_store(owner, key)
@@ -6555,6 +6606,7 @@ async def assistant_harness_disconnect(k: HarnessDisconnectIn,
                                        request: Request):
     owner = _owner(request)
     companion_harness.remove(owner, k.id)
+    _invalidate_config_cache(owner)
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     return {"ok": True}
 
@@ -6574,6 +6626,7 @@ async def assistant_harnesses_select(k: HarnessSelectIn, request: Request):
     owner = _owner(request)
     if not companion_harness.select(owner, k.id):
         raise HTTPException(404, "harness not found")
+    _invalidate_config_cache(owner)
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     return {"ok": True, "selected": k.id}
 
@@ -6709,6 +6762,7 @@ def _persisted_agents(owner: str, key: str) -> list:
     return [a for a in arr if isinstance(a, dict)] if isinstance(arr, list) else []
 
 
+@_store_locked
 def _purge_chat_records(owner: str, key: str, chat_id: str) -> None:
     """Drop persisted agent transcripts + master todos for a deleted/cleared
     chat so its run cards cannot reappear."""
@@ -6729,6 +6783,7 @@ def _purge_chat_records(owner: str, key: str, chat_id: str) -> None:
         pass
 
 
+@_store_locked
 def _persist_agent(owner: str, key: str, agent: dict) -> None:
     if not owner:
         return

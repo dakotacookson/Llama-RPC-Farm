@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -42,25 +44,67 @@ func companionConfigPath() string {
 	return filepath.Join(dir, "llama-farm-chat-companion", "config.json")
 }
 
-func loadCompanionConnection() (string, string) {
-	p := companionConfigPath()
-	if p == "" {
-		return "", ""
+func sharedAuthPath() string {
+	dir, err := os.UserConfigDir()
+	if err != nil || dir == "" {
+		return ""
 	}
+	return filepath.Join(dir, "llama-farm", "auth.json")
+}
+
+type sharedAuth struct {
+	URL       string `json:"url"`
+	Key       string `json:"key"`
+	PinSHA256 string `json:"pin_sha256,omitempty"`
+}
+
+func loadSharedAuth() sharedAuth {
+	var a sharedAuth
+	p := sharedAuthPath()
+	if p == "" {
+		return a
+	}
+	_ = readJSONFile(p, &a)
+	return a
+}
+
+func saveSharedAuth(base, key, pin string) {
+	p := sharedAuthPath()
+	if p == "" || (key == "" && pin == "") {
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	a := sharedAuth{URL: strings.TrimRight(strings.TrimSpace(base), "/"),
+		Key: strings.TrimSpace(key), PinSHA256: strings.TrimSpace(pin)}
+	b, _ := json.MarshalIndent(a, "", "  ")
+	_ = os.WriteFile(p, b, 0o600)
+}
+
+func readJSONFile(p string, v any) error {
 	b, err := os.ReadFile(p)
 	if err != nil {
-		return "", ""
+		return err
+	}
+	b = bytes.TrimPrefix(b, []byte{0xEF, 0xBB, 0xBF})
+	return json.Unmarshal(b, v)
+}
+
+func loadCompanionConnection() (string, string, string) {
+	p := companionConfigPath()
+	if p == "" {
+		return "", "", ""
 	}
 	var cfg map[string]any
-	if json.Unmarshal(b, &cfg) != nil {
-		return "", ""
+	if readJSONFile(p, &cfg) != nil {
+		return "", "", ""
 	}
 	base, _ := cfg["url"].(string)
 	key := ""
 	if km, ok := cfg["key"].(map[string]any); ok {
 		key, _ = km["plain"].(string)
 	}
-	return strings.TrimRight(strings.TrimSpace(base), "/"), strings.TrimSpace(key)
+	pin, _ := cfg["pin_sha256"].(string)
+	return strings.TrimRight(strings.TrimSpace(base), "/"), strings.TrimSpace(key), strings.TrimSpace(pin)
 }
 
 func saveCompanionURL(base string) {
@@ -72,9 +116,7 @@ func saveCompanionURL(base string) {
 		return
 	}
 	cfg := map[string]any{}
-	if b, err := os.ReadFile(p); err == nil {
-		_ = json.Unmarshal(b, &cfg)
-	}
+	_ = readJSONFile(p, &cfg)
 	cfg["url"] = strings.TrimRight(strings.TrimSpace(base), "/")
 	b, _ := json.MarshalIndent(cfg, "", "  ")
 	_ = os.WriteFile(p, b, 0o600)
@@ -82,10 +124,7 @@ func saveCompanionURL(base string) {
 
 func loadFileConfig() fileConfig {
 	var c fileConfig
-	b, err := os.ReadFile(configPath())
-	if err == nil {
-		_ = json.Unmarshal(b, &c)
-	}
+	_ = readJSONFile(configPath(), &c)
 	return c
 }
 
@@ -105,12 +144,17 @@ func env(key, fallback string) string {
 
 func main() {
 	c := loadFileConfig()
-	companionURL, companionKey := loadCompanionConnection()
-	defaultURL := first(companionURL, first(c.URL, "http://127.0.0.1:8199"))
-	defaultKey := first(companionKey, c.Key)
+	companionURL, companionKey, companionPin := loadCompanionConnection()
+	shared := loadSharedAuth()
+	defaultURL := first(companionURL, first(shared.URL, first(c.URL, "http://127.0.0.1:8199")))
+	defaultKey := first(companionKey, first(shared.Key, c.Key))
+	defaultPin := first(companionPin, first(shared.PinSHA256, c.PinSHA256))
+	if companionURL == "" && shared.URL == "" {
+		defaultPin = c.PinSHA256
+	}
 	url := flag.String("url", env("FARMCTL_URL", env("FARM_URL", defaultURL)), "farm base URL")
 	key := flag.String("key", env("FARMCTL_KEY", env("FARM_API_KEY", defaultKey)), "API key")
-	pin := flag.String("pin-sha256", env("FARM_TLS_PIN", c.PinSHA256), "pin the server TLS certificate SHA-256 fingerprint")
+	pin := flag.String("pin-sha256", env("FARM_TLS_PIN", defaultPin), "pin the server TLS certificate SHA-256 fingerprint")
 	allowHTTP := flag.Bool("allow-http", c.AllowHTTP, "allow plain HTTP for a non-loopback trusted LAN host")
 	chat := flag.String("chat", c.Chat, "chat id to open")
 	model := flag.String("model", c.Model, "chat model id")
@@ -118,10 +162,20 @@ func main() {
 	pass := flag.String("password", env("FARM_PASSWORD", ""), "web login password")
 	save := flag.Bool("save", false, "save URL/key/model to user config")
 	help := flag.Bool("help", false, "show help")
+	check := flag.Bool("check", false, "check server connectivity and print TLS/auth details")
 	flag.Parse()
 
 	if *help {
 		fmt.Println(ui.RenderHelp())
+		return
+	}
+	if *check {
+		cl := api.New(*url, *key)
+		cl.AllowHTTP = *allowHTTP
+		cl.SetTLSPin(*pin)
+		var out map[string]any
+		err := cl.Get(context.Background(), "/api/version", &out)
+		fmt.Printf("url=%s pin=%q key=%t err=%v out=%v\n", *url, *pin, *key != "", err, out)
 		return
 	}
 	currentURL := *url
@@ -148,6 +202,25 @@ func main() {
 		SaveURL: func(base string) {
 			currentURL = base
 			saveCompanionURL(base)
+		},
+		SavePin: func(p string) {
+			*pin = p
+			saveSharedAuth(currentURL, *key, p)
+			saveFileConfig(fileConfig{URL: currentURL, Key: *key, Chat: *chat, Model: *model,
+				PinSHA256: p, AllowHTTP: *allowHTTP,
+				Theme: c.Theme, ThemeMode: c.ThemeMode, Cookies: c.Cookies})
+		},
+		SaveAuth: func(base, k, p string) {
+			currentURL = base
+			*key = k
+			if p != "" {
+				*pin = p
+			}
+			saveSharedAuth(base, k, *pin)
+			saveCompanionURL(base)
+			saveFileConfig(fileConfig{URL: base, Key: k, Chat: *chat, Model: *model,
+				PinSHA256: *pin, AllowHTTP: *allowHTTP,
+				Theme: c.Theme, ThemeMode: c.ThemeMode, Cookies: c.Cookies})
 		},
 	}), tea.WithAltScreen(), tea.WithMouseCellMotion())
 	final, err := p.Run()

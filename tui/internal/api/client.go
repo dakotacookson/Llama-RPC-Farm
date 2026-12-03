@@ -26,6 +26,7 @@ type Client struct {
 	HTTP      *http.Client
 	PinSHA256 string
 	AllowHTTP bool
+	OnTLSPin  func(string)
 }
 
 type HTTPError struct {
@@ -64,7 +65,9 @@ func (c *Client) SetTLSPin(pin string) {
 	c.PinSHA256 = normalizePin(pin)
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	if c.PinSHA256 != "" {
+	u, _ := url.Parse(c.Base)
+	https := u != nil && strings.EqualFold(u.Scheme, "https")
+	if c.PinSHA256 != "" || https {
 		tlsCfg.InsecureSkipVerify = true
 		tlsCfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
 			if len(rawCerts) == 0 {
@@ -72,6 +75,13 @@ func (c *Client) SetTLSPin(pin string) {
 			}
 			sum := sha256.Sum256(rawCerts[0])
 			got := hex.EncodeToString(sum[:])
+			if c.PinSHA256 == "" {
+				c.PinSHA256 = got
+				if c.OnTLSPin != nil {
+					c.OnTLSPin(got)
+				}
+				return nil
+			}
 			if got != c.PinSHA256 {
 				return fmt.Errorf("TLS certificate fingerprint mismatch: got %s", got)
 			}
@@ -81,6 +91,8 @@ func (c *Client) SetTLSPin(pin string) {
 	tr.TLSClientConfig = tlsCfg
 	c.HTTP.Transport = tr
 }
+
+func (c *Client) TLSPin() string { return c.PinSHA256 }
 
 func isLoopbackHost(host string) bool {
 	h := strings.Trim(host, "[]")
@@ -211,6 +223,15 @@ func (c *Client) LoadCookies(in []SavedCookie) {
 func (c *Client) Login(ctx context.Context, user, pass string) error {
 	var out map[string]any
 	return c.Post(ctx, "/api/auth/login", map[string]any{"username": user, "password": pass}, &out)
+}
+
+func (c *Client) MyKey(ctx context.Context) (string, error) {
+	var out map[string]any
+	if err := c.Get(ctx, "/api/auth/my-key", &out); err != nil {
+		return "", err
+	}
+	key, _ := out["key"].(string)
+	return strings.TrimSpace(key), nil
 }
 
 func (c *Client) Stream(ctx context.Context, path string, body any, onEvent func(map[string]any) error) error {
