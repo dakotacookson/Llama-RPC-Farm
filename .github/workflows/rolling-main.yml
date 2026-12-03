@@ -551,6 +551,8 @@ jobs:
         env:
           HF_HOME: ${{ github.workspace }}/.hf-cache
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PYTHONIOENCODING: utf-8
+          PYTHONUTF8: "1"
         run: |
           $app = Get-ChildItem dist\llama-rpc-farm_*_windows-x64-setup.exe | Select-Object -First 1
           $agent = Get-ChildItem dist\llama-peer-agent_*_windows-x64-setup.exe | Select-Object -First 1
