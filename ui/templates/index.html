@@ -1494,6 +1494,11 @@ technical | bugs, errors, login problems</textarea></label>
                 <button type="button" class="small" id="acc-apply-group-defaults">Apply group defaults</button>
                 <span class="hint">Copies the first listed group's grants into this key so you can edit them.</span>
               </div>
+              <div id="acc-web-login-row" class="acc-grid2" style="margin-top:10px">
+                <label class="acc-field">Optional web login username <input id="acc-web-username" placeholder="family" autocomplete="off"></label>
+                <label class="acc-field">Web login password <input id="acc-web-password" type="password" placeholder="8+ characters" autocomplete="new-password"></label>
+              </div>
+              <p class="hint" id="acc-web-login-hint" style="margin:4px 0 0">Optional: create a human login mapped to this new key. Web users sign in with username/password; API clients use the key.</p>
               <div class="row hidden acc-key-reveal" id="acc-edit-key-row" style="align-items:center; gap:10px; margin-top:10px">
                 <span class="hint"><i class="fa-solid fa-key"></i> this user's key:</span>
                 <code id="acc-edit-key" style="user-select:all; background:var(--bg-dim,#0002); padding:5px 10px; border-radius:6px; font-size:0.85em"></code>

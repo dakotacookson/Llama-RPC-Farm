@@ -1156,6 +1156,13 @@ function accessLoadIntoEditor(k) {
   $("#acc-edit-key-row")?.classList.add("hidden");
   $("#acc-group-id-row").hidden = !isGroup;
   $("#acc-key-groups-row").hidden = isGroup;
+  const showLogin = !isGroup && !accessEditingMasked;
+  $("#acc-web-login-row").hidden = !showLogin;
+  $("#acc-web-login-hint").hidden = !showLogin;
+  if (showLogin) {
+    if ($("#acc-web-username")) $("#acc-web-username").value = "";
+    if ($("#acc-web-password")) $("#acc-web-password").value = "";
+  }
   if (isGroup && $("#acc-group-id")) $("#acc-group-id").value = k.id || "";
   $("#acc-vw-name").value = k.name || "";
   const groupsEl = $("#acc-key-groups");
@@ -1642,11 +1649,25 @@ on("#acc-key-generate", "click", async () => {
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
       const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
+      const loginUser = String($("#acc-web-username")?.value || "").trim();
+      const loginPass = String($("#acc-web-password")?.value || "");
+      let loginMsg = "";
+      if (loginUser && loginPass) {
+        try {
+          await api("POST", "/api/users", {
+            username: loginUser, password: loginPass,
+            access_key_name: r.name, admin: false,
+          });
+          loginMsg = ` Web login ${loginUser} created.`;
+        } catch (e) {
+          loginMsg = ` Web login failed: ${e.message || e}`;
+        }
+      }
       // the ONE time the raw token is shown — modal with copy button
       $("#acc-new-token").textContent = r.token;
       $("#acc-token-modal").classList.remove("hidden");
       $("#acc-vw-name").value = r.name;
-      toast(`key ${r.name} generated`, "ok");
+      toast(`key ${r.name} generated.${loginMsg}`, loginMsg.includes("failed") ? "bad" : "ok");
     }
     try { sessionStorage.setItem("acc-mode-saved", "1"); } catch (_) {}
     setTimeout(() => window.location.reload(), accessEditingMasked ? 600 : 60);

@@ -224,7 +224,9 @@ Groups are reusable **permission defaults** stored in `access_groups:` in
 `settings.yaml`. A key lists groups with `groups: [family, developers]`.
 Group grants fill fields the key has not set; once a key has an explicit value
 (including an empty list), the key wins. The Access editor can copy the first
-listed group's defaults onto a key so they can be edited individually.
+listed group's defaults onto a key so they can be edited individually. A new
+key can also create an optional web login mapped to it, so the same action
+creates the human account and the API/companion key.
 
 Group fields include models, skills, prompts, plugins, MCP servers/tools,
 memory pools, limits, terminal, assistant, addons, and catalogs. The Access tab
