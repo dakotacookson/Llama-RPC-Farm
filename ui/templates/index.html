@@ -1723,12 +1723,31 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="setup-feature"><b><i class="fa-solid fa-shield-halved"></i> Apps</b><p>Gate the Assistant, MCP, Skills, Prompts, Plugins, Memory, and Terminals per user/group.</p></div>
             <div class="setup-feature"><b><i class="fa-solid fa-box-open"></i> Catalogs</b><p>Allow installed addon content without allowing registry browsing or installs.</p></div>
           </div>
-          <div class="row" style="margin-top:10px"><button type="button" class="small" data-setup-open="access">Open Access</button></div>
+          <div class="acc-basics setup-inline-form" style="margin-top:10px">
+            <div class="acc-grid2">
+              <label class="acc-field">Group id <input id="setup-access-group" value="family" autocomplete="off"></label>
+              <label class="acc-field">First key name <input id="setup-access-key-name" value="family-key" autocomplete="off"></label>
+            </div>
+            <div class="row" style="margin-top:8px">
+              <button type="button" class="small" id="setup-access-create" style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)">Create recommended group + key</button>
+              <span id="setup-access-status" class="hint"></span>
+            </div>
+            <pre id="setup-access-token" class="log-box" style="display:none;margin-top:8px;white-space:pre-wrap"></pre>
+          </div>
         </div>
         <div id="setup-step-6" hidden>
           <p class="hint" style="margin-top:0">Farm Addons are optional but powerful. Add only what you need; every addon and its catalog is separately permissioned.</p>
           <div id="setup-addons-grid" class="setup-feature-grid"><p class="hint">Checking addons…</p></div>
-          <div class="row" style="margin-top:10px"><button type="button" class="small" data-setup-open="addons-mcp">Open Addons</button></div>
+          <div class="setup-sec" style="margin-top:12px">
+            <div class="acc-sec-head"><h4><i class="fa-solid fa-wand-magic-sparkles"></i> Recommended first addons</h4><p>These buttons configure the common starter set without leaving the walkthrough.</p></div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="small" id="setup-addons-prompts">Install starter prompts</button>
+              <button type="button" class="small" id="setup-addons-memory">Install Qdrant memory</button>
+              <button type="button" class="small" id="setup-addons-terminal">Install terminal sandbox</button>
+              <button type="button" class="small" id="setup-addons-refresh">Refresh status</button>
+            </div>
+            <p id="setup-addons-action-status" class="hint" style="margin:8px 0 0"></p>
+          </div>
         </div>
         <div id="setup-step-7" hidden>
           <p class="hint" style="margin-top:0">The Chat Assistant is the farm's agent surface. It uses the models and access you just configured, with per-chat tool selection.</p>
@@ -1740,9 +1759,13 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="setup-feature"><b><i class="fa-solid fa-laptop-code"></i> Desktop agent</b><p>Connect the companion for workspace files, LSP code intelligence, native shell, and plugins.</p></div>
             <div class="setup-feature"><b><i class="fa-solid fa-robot"></i> Models</b><p>Pick chat, vision, audio, embedding, and decision models; choose which one the agent uses.</p></div>
           </div>
-          <div class="row" style="margin-top:10px">
-            <button type="button" class="small" data-setup-open="assistant">Open Assistant</button>
-            <button type="button" class="small" data-setup-open="client-config">Client config</button>
+          <div class="setup-sec" style="margin-top:12px">
+            <div class="acc-sec-head"><h4><i class="fa-solid fa-sliders"></i> Recommended assistant defaults</h4><p>Select all currently available Skills, prompt commands, and MCP servers, then enable the terminal backend.</p></div>
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <button type="button" class="small" id="setup-assistant-enable" style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)">Enable all available tools + terminal</button>
+              <button type="button" class="small" id="setup-assistant-refresh">Refresh capability check</button>
+            </div>
+            <p id="setup-assistant-status" class="hint" style="margin:8px 0 0"></p>
           </div>
         </div>
         <div id="setup-step-8" hidden>

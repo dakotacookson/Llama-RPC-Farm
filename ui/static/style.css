@@ -7631,3 +7631,5 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .setup-feature b i { color:var(--accent); font-size:11px; }
 .setup-feature p { margin:5px 0 0; color:var(--muted); font-size:11.5px; line-height:1.45; }
 .setup-feature .serving-ind { margin-top:7px; }
+.setup-sec { border:1px solid var(--border-soft); border-radius:12px; padding:12px 14px; background:color-mix(in srgb, var(--surface) 88%, transparent); }
+.setup-inline-form .acc-field input { width:100%; }

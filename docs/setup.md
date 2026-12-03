@@ -93,11 +93,14 @@ is still pending), the setup walkthrough continues:
    the config, launches llama-swap, and warms it.
 4. **Access** — explains the new group-first model: groups hold reusable
    grants, keys live inside groups, **Apps** gates whole surfaces, and
-   **Catalogs** is a narrower registry/install gate.
+   **Catalogs** is a narrower registry/install gate. A recommended
+   **family** group + first key can be created inline; the key is shown once.
 5. **Farm Addons** — status for MCP, Skills, Prompts, Plugins, Memory, and
-   Terminals with direct Open buttons. Configure only what you need.
+   Terminals, plus inline starter actions: install starter prompts, Qdrant
+   memory, or the terminal sandbox. Configure only what you need.
 6. **Assistant** — overview of chat models, per-chat tools, prompt commands,
-   sub-agents, automations, and the desktop agent connection.
+   sub-agents, automations, and the desktop agent connection. One click can
+   select all available Skills/prompts/MCP servers and enable the terminal.
 7. **Ready** — copy the OpenAI/Anthropic endpoints and the generated key,
    run the safety check, and open Chat or Connect. The check distinguishes
    LAN/VPN reachability from internet exposure: for public clients expose

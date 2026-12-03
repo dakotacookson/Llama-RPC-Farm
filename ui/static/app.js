@@ -6522,6 +6522,7 @@ function setupStep(n) {
   if (n === 4) { loadSetupRecipes().catch(() => {}); }
   if (n === 5) { loadSetupAccess().catch(() => {}); }
   if (n === 6) { loadSetupAddons().catch(() => {}); }
+  if (n === 7) { loadSetupAssistantStatus().catch(() => {}); }
   if (n === 8) { finishSetupReady().catch(() => {}); }
   api("POST", "/api/onboarding/mark", { event: `setup_step_${n}` }).catch(() => {});
 }
@@ -6716,6 +6717,117 @@ async function loadSetupAddons() {
   ).join("");
 }
 
+async function setupCreateRecommendedAccess() {
+  const gid = String($("#setup-access-group")?.value || "").trim();
+  const keyName = String($("#setup-access-key-name")?.value || "").trim() || "family-key";
+  const status = $("#setup-access-status");
+  const out = $("#setup-access-token");
+  if (!gid) { if (status) status.textContent = "Group id is required."; return; }
+  const btn = $("#setup-access-create");
+  if (btn) { btn.disabled = true; btn.textContent = "Creating…"; }
+  if (status) status.textContent = "Creating recommended group and key…";
+  try {
+    await api("POST", "/api/views/groups/" + encodeURIComponent(gid), {
+      name: gid,
+      models: [],
+      assistant: true,
+      addons: ["mcp", "skills", "prompts", "plugins", "memory", "terminal"],
+      catalogs: ["mcp", "skills", "prompts", "plugins"],
+      skills: ["*"],
+      prompts: ["*"],
+      plugins: ["*"],
+      memory_pools: ["*"],
+      terminal: true,
+      limits: {},
+    });
+    const r = await api("POST", "/api/views/keys/generate", {
+      name: keyName,
+      groups: [gid],
+      models: [],
+      admin: false,
+      unrestricted: true,
+      limits: {},
+    });
+    if (status) status.textContent = `Created group ${gid} and key ${r.name}.`;
+    if (out) {
+      out.style.display = "";
+      out.textContent = "Access key (shown once):\n" + (r.token || "") +
+        "\n\nGive this key to the companion app or API client.";
+    }
+    await loadSetupAccess();
+  } catch (e) {
+    if (status) status.textContent = "Could not create access: " + (e.message || e);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Create recommended group + key"; }
+  }
+}
+
+async function setupInstallStarterPrompts() {
+  const st = $("#setup-addons-action-status");
+  if (st) st.textContent = "Installing starter prompts…";
+  try {
+    const ids = ["code-review", "explain-code", "release-notes", "debug-plan"];
+    let installed = [];
+    for (const id of ids) {
+      const r = await api("POST", "/api/addons/prompts/install", { id });
+      installed = installed.concat(r.installed || []);
+    }
+    if (st) st.textContent = installed.length
+      ? "Installed prompts: " + installed.join(", ")
+      : "Starter prompts already present or unavailable.";
+    await loadSetupAddons();
+  } catch (e) {
+    if (st) st.textContent = "Prompt install failed: " + (e.message || e);
+  }
+}
+
+async function setupInstallAddon(action) {
+  const st = $("#setup-addons-action-status");
+  const labels = { qdrant: "Qdrant memory", terminal: "terminal sandbox" };
+  if (st) st.textContent = `Installing ${labels[action] || action}… this can take a while.`;
+  try {
+    if (action === "qdrant") await api("POST", "/api/addons/qdrant/install", {});
+    else if (action === "terminal") await api("POST", "/api/addons/terminal/install", {});
+    if (st) st.textContent = `${labels[action] || action} install requested. Refreshing status…`;
+    await loadSetupAddons();
+  } catch (e) {
+    if (st) st.textContent = `Could not install ${labels[action] || action}: ` + (e.message || e);
+  }
+}
+
+async function setupEnableAssistantDefaults() {
+  const st = $("#setup-assistant-status");
+  if (st) st.textContent = "Loading available assistant capabilities…";
+  try {
+    const cfg = await api("GET", "/api/assistant/config");
+    const settings = {
+      skills: (cfg.skills || []).map(s => s.slug).filter(Boolean),
+      prompts: (cfg.prompts || []).map(p => p.slug).filter(Boolean),
+      mcp_servers: (cfg.mcp || []).map(s => s.namespace).filter(Boolean),
+      terminal: true,
+    };
+    await api("POST", "/api/assistant/settings", { settings });
+    if (st) st.textContent = `Assistant defaults saved: ${settings.skills.length} Skill(s), ${settings.prompts.length} prompt(s), ${settings.mcp_servers.length} MCP server(s), terminal enabled.`;
+  } catch (e) {
+    if (st) st.textContent = "Could not save Assistant defaults: " + (e.message || e);
+  }
+}
+
+async function loadSetupAssistantStatus() {
+  const st = $("#setup-assistant-status");
+  if (!st) return;
+  try {
+    const cfg = await api("GET", "/api/assistant/config");
+    const sk = (cfg.skills || []).length;
+    const pr = (cfg.prompts || []).length;
+    const mc = (cfg.mcp || []).length;
+    const term = cfg.terminal_installed ? "terminal installed" : "terminal not installed";
+    st.textContent = `${sk} Skill(s) · ${pr} prompt(s) · ${mc} MCP server(s) · ${term}.`;
+  } catch (e) {
+    st.textContent = "Could not load Assistant capabilities: " + (e.message || e);
+  }
+}
+
 async function openSetupTab(tab) {
   await completeSetup();
   document.querySelector(`nav button[data-tab="${tab}"]`)?.click();
@@ -6779,6 +6891,14 @@ on("#setup-open-connect", "click", async () => {
   document.querySelector('nav button[data-tab="client-config"]')?.click();
   _endpointsSubtab("connect");
 });
+on("#setup-access-create", "click", setupCreateRecommendedAccess);
+on("#setup-addons-prompts", "click", setupInstallStarterPrompts);
+on("#setup-addons-memory", "click", () => setupInstallAddon("qdrant"));
+on("#setup-addons-terminal", "click", () => setupInstallAddon("terminal"));
+on("#setup-addons-refresh", "click", () => loadSetupAddons());
+on("#setup-assistant-enable", "click", setupEnableAssistantDefaults);
+on("#setup-assistant-refresh", "click", () => loadSetupAssistantStatus());
+
 on("#set-setup-guide", "click", () => showSetupWizard(2));
 document.addEventListener("click", (e) => {
   const b = e.target.closest("[data-setup-open]");
