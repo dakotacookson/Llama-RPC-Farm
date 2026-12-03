@@ -287,7 +287,7 @@ def test_prompt_defaults_to_rendering_in_chat(monkeypatch):
     assert "ask the user instead of guessing" in out
     assert "not a special case" in out
     assert "ask_user" in out
-    assert "batch several independent questions" in out
+    assert "Batch several independent questions" in out
     assert "Tool and delegation decision policy" in out
     assert "4-15x the tokens" in out
     assert "rate your confidence" in out
@@ -313,11 +313,10 @@ def test_terminal_prompt_covers_real_tasks_and_installs(monkeypatch):
         pinned_docs=[], terminal_enabled=True, system_prompt="")
     out = assistant._dynamic_system_prompt(
         {"skills": [], "mcp": [], "terminal_installed": True}, c, None)
-    assert "Use it proactively" in out
-    assert "install it instead of refusing" in out
-    assert "converting files" in out
-    assert "zipping artifacts" in out
-    assert "pip3 install --user" in out
+    assert "Use it for real execution" in out
+    assert "Install missing packages" in out
+    assert "conversion" in out
+    assert "archives" in out
 
 
 def test_terminal_tool_description_mentions_installing():
