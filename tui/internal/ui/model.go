@@ -3133,6 +3133,136 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			}
 			return commandDoneMsg{text: "history cleared", reload: true}
 		}
+	case "providers":
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			if len(out.Providers) == 0 {
+				return noticeMsg{"no custom providers"}
+			}
+			var b strings.Builder
+			for _, p := range out.Providers {
+				models := ""
+				if raw, ok := p["models"].([]any); ok {
+					parts := make([]string, 0, len(raw))
+					for _, x := range raw {
+						parts = append(parts, fmt.Sprint(x))
+					}
+					models = strings.Join(parts, ", ")
+				}
+				b.WriteString(fmt.Sprintf("%s  %s\n  %s\n  %s\n\n",
+					fmt.Sprint(p["id"]), fmt.Sprint(p["name"]),
+					fmt.Sprint(p["base_url"]), models))
+			}
+			return noticeMsg{strings.TrimRight(b.String(), "\n")}
+		}
+	case "provider-add":
+		parts := strings.SplitN(arg, "|", 6)
+		if len(parts) < 5 {
+			return m.noticeCmd("usage: /provider-add id | name | base_url | api_key | model1,model2 | context")
+		}
+		id := strings.TrimSpace(parts[0])
+		name := strings.TrimSpace(parts[1])
+		base := strings.TrimSpace(parts[2])
+		key := strings.TrimSpace(parts[3])
+		models := strings.Split(strings.TrimSpace(parts[4]), ",")
+		ctxLimit := 32768
+		if len(parts) > 5 {
+			if n, err := strconv.Atoi(strings.TrimSpace(parts[5])); err == nil {
+				ctxLimit = n
+			}
+		}
+		if id == "" || base == "" || len(models) == 0 {
+			return m.noticeCmd("provider id, base URL, and models are required")
+		}
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			next := make([]map[string]any, 0, len(out.Providers)+1)
+			for _, p := range out.Providers {
+				if fmt.Sprint(p["id"]) != id {
+					next = append(next, p)
+				}
+			}
+			next = append(next, map[string]any{
+				"id": id, "name": name, "base_url": base, "api_key": key,
+				"models": models, "context": ctxLimit,
+			})
+			if err := m.client.Put(ctx, "/api/assistant/providers",
+				map[string]any{"providers": next}, nil); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: "provider saved: " + id, reload: true}
+		}
+	case "provider-remove":
+		id := strings.TrimSpace(arg)
+		if id == "" {
+			return m.noticeCmd("usage: /provider-remove id")
+		}
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			next := make([]map[string]any, 0, len(out.Providers))
+			for _, p := range out.Providers {
+				if fmt.Sprint(p["id"]) != id {
+					next = append(next, p)
+				}
+			}
+			if err := m.client.Put(ctx, "/api/assistant/providers",
+				map[string]any{"providers": next}, nil); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: "provider removed: " + id, reload: true}
+		}
+	case "provider-models":
+		parts := strings.SplitN(arg, " ", 2)
+		if len(parts) < 2 {
+			return m.noticeCmd("usage: /provider-models id model1,model2")
+		}
+		id, models := strings.TrimSpace(parts[0]), strings.Split(strings.TrimSpace(parts[1]), ",")
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			found := false
+			for _, p := range out.Providers {
+				if fmt.Sprint(p["id"]) == id {
+					p["models"] = models
+					found = true
+				}
+			}
+			if !found {
+				return noticeMsg{"provider not found: " + id}
+			}
+			if err := m.client.Put(ctx, "/api/assistant/providers",
+				map[string]any{"providers": out.Providers}, nil); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: "provider models updated: " + id, reload: true}
+		}
 	case "model":
 		if len(fields) < 2 {
 			m.modelPicker = true
@@ -3437,6 +3567,10 @@ const helpText = `Harness terminal commands:
   /clear                  clear active history
   /model [id]             pick/show chat model
   /decision [id]          pick/show decision model
+  /providers              list custom cloud providers
+  /provider-add id | name | base_url | api_key | model1,model2 | context
+  /provider-models id m1,m2  replace a provider model list
+  /provider-remove id     delete a provider
   /skills [a,b]           select skills (empty = list)
   /mcp [a,b]              select MCP servers
   /prompts [a,b]          select prompt commands

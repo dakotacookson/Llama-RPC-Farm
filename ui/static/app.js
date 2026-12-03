@@ -18394,7 +18394,6 @@ function _asstRenderConfig() {
   if (c.desktop_agent) {
     _asstLoadAgentProfiles();
     _asstLoadCustomEditors();
-    _asstLoadProviders();
     _asstLoadPluginCatalog();
   }
   const chatSel = $("#asst-chat");
@@ -18431,11 +18430,14 @@ function _asstRenderConfig() {
   const cloudSec = document.querySelector('[data-asst-sec="cloud"]');
   const cloudPanel = document.querySelector('[data-asst-panel="cloud"]');
   const admin = !!c.cloud_admin;
-  if (cloudSec) cloudSec.hidden = !admin;
-  if (cloudPanel && !admin) cloudPanel.hidden = true;
+  if (cloudSec) cloudSec.hidden = false;
+  if (cloudPanel) cloudPanel.hidden = false;
+  const ollamaAdmin = $("#asst-ollama-admin");
+  if (ollamaAdmin) ollamaAdmin.hidden = !admin;
   const conc = $("#asst-cloud-concurrency");
   if (conc && c.cloud_concurrency) conc.value = c.cloud_concurrency;
   if (admin) _asstRenderCloudAdmin(!!c.cloud_configured);
+  _asstLoadProviders();
 }
 
 async function _asstLoadPluginCatalog() {
@@ -18818,24 +18820,116 @@ async function _asstDesktopRead(path) {
 }
 
 async function _asstLoadProviders() {
-  const el = $("#asst-providers");
-  if (!el) return;
   try {
     const r = await api("GET", "/api/assistant/providers");
-    el.value = JSON.stringify(r.providers || [], null, 2);
-  } catch (_) {}
+    _asst.providers = Array.isArray(r.providers) ? r.providers : [];
+    _asstRenderProviders();
+  } catch (_) {
+    _asst.providers = [];
+    _asstRenderProviders();
+  }
 }
 
-async function _asstSaveProviders() {
+function _asstProviderModels(v) {
+  return String(v || "").split(/[,\n]/).map(x => x.trim()).filter(Boolean);
+}
+
+function _asstRenderProviders() {
+  const host = $("#asst-provider-list");
+  if (!host) return;
+  const rows = _asst.providers || [];
+  host.innerHTML = rows.length ? rows.map(p => `
+    <div class="server-chip" style="display:flex;align-items:center;gap:8px;padding:8px 10px;margin-bottom:6px">
+      <i class="fa-solid fa-cloud" style="color:var(--accent)"></i>
+      <b>${escHtml(p.name || p.id)}</b>
+      <span class="chip-sub" style="flex:1;overflow-wrap:anywhere">${escHtml(p.base_url || "")} · ${(p.models || []).length} model(s)</span>
+      <button type="button" class="small" data-provider-edit="${escHtml(p.id)}">Edit</button>
+      <button type="button" class="small danger" data-provider-del="${escHtml(p.id)}">Delete</button>
+    </div>`).join("") : '<span class="hint">No custom cloud providers yet.</span>';
+  host.querySelectorAll("[data-provider-edit]").forEach(b => {
+    b.onclick = () => _asstEditProvider(b.dataset.providerEdit);
+  });
+  host.querySelectorAll("[data-provider-del]").forEach(b => {
+    b.onclick = () => _asstDeleteProvider(b.dataset.providerDel);
+  });
+}
+
+function _asstProviderReset() {
+  for (const id of ["asst-provider-id", "asst-provider-name", "asst-provider-url", "asst-provider-key", "asst-provider-models"]) {
+    const el = $("#" + id); if (el) el.value = "";
+  }
+  const ctx = $("#asst-provider-context"); if (ctx) ctx.value = "32768";
+  const hint = $("#asst-provider-hint"); if (hint) hint.textContent = "";
+}
+
+function _asstEditProvider(id) {
+  const p = (_asst.providers || []).find(x => x.id === id);
+  if (!p) return;
+  $("#asst-provider-id").value = p.id || "";
+  $("#asst-provider-name").value = p.name || "";
+  $("#asst-provider-url").value = p.base_url || "";
+  $("#asst-provider-key").value = "";
+  $("#asst-provider-models").value = (p.models || []).join(", ");
+  $("#asst-provider-context").value = p.context || 32768;
+  const hint = $("#asst-provider-hint");
+  if (hint) hint.textContent = p.api_key_set ? "Saved key kept unless you enter a new one." : "";
+}
+
+async function _asstDiscoverProviderModels() {
+  const base_url = ($("#asst-provider-url")?.value || "").trim();
+  const api_key = ($("#asst-provider-key")?.value || "").trim();
+  const hint = $("#asst-provider-hint");
+  if (!base_url) { toast("Enter a provider base URL", "bad"); return; }
+  if (hint) hint.textContent = "Discovering…";
   try {
-    const data = JSON.parse($("#asst-providers")?.value || "[]");
-    if (!Array.isArray(data)) throw new Error("JSON must be an array");
-    await api("PUT", "/api/assistant/providers", { providers: data });
+    const r = await api("POST", "/api/assistant/providers/discover", { base_url, api_key });
+    const models = r.models || [];
+    $("#asst-provider-models").value = models.join(", ");
+    if (hint) hint.textContent = "Found " + models.length + " model(s)";
+  } catch (e) {
+    if (hint) hint.textContent = "Discovery failed";
+    toast("Model discovery failed: " + (e.message || e), "bad");
+  }
+}
+
+async function _asstSaveProvider() {
+  const id = ($("#asst-provider-id")?.value || "").trim();
+  const name = ($("#asst-provider-name")?.value || "").trim() || id;
+  const base_url = ($("#asst-provider-url")?.value || "").trim();
+  const api_key = ($("#asst-provider-key")?.value || "").trim();
+  const models = _asstProviderModels($("#asst-provider-models")?.value);
+  const context = Number($("#asst-provider-context")?.value || 32768) || 32768;
+  if (!id || !base_url || !models.length) {
+    toast("Provider ID, base URL, and at least one model are required", "bad");
+    return;
+  }
+  const entry = { id, name, base_url, api_key, models, context };
+  const next = (_asst.providers || []).filter(p => p.id !== id).concat(entry);
+  try {
+    const r = await api("PUT", "/api/assistant/providers", { providers: next });
+    _asst.providers = r.providers || next;
     _asst.cfg = await api("GET", "/api/assistant/config");
     _asstRenderConfig();
-    await _asstLoadProviders();
-    toast("Providers saved", "ok");
-  } catch (e) { toast("Provider save failed: " + (e.message || e), "bad"); }
+    _asstProviderReset();
+    toast("Provider saved", "ok");
+  } catch (e) {
+    toast("Provider save failed: " + (e.message || e), "bad");
+  }
+}
+
+async function _asstDeleteProvider(id) {
+  if (!id) return;
+  const next = (_asst.providers || []).filter(p => p.id !== id);
+  try {
+    const r = await api("PUT", "/api/assistant/providers", { providers: next });
+    _asst.providers = r.providers || next;
+    _asst.cfg = await api("GET", "/api/assistant/config");
+    _asstRenderConfig();
+    _asstProviderReset();
+    toast("Provider deleted", "ok");
+  } catch (e) {
+    toast("Provider delete failed: " + (e.message || e), "bad");
+  }
 }
 
 async function _asstLoadCustomEditors() {
@@ -18869,7 +18963,9 @@ async function _asstLoadPermissions() {
   } catch (_) {}
 }
 
-on("#asst-providers-save", "click", _asstSaveProviders);
+on("#asst-provider-save", "click", _asstSaveProvider);
+on("#asst-provider-discover", "click", _asstDiscoverProviderModels);
+on("#asst-provider-reset", "click", _asstProviderReset);
 on("#asst-custom-agents-save", "click", () => _asstSaveCustom("agents"));
 on("#asst-harness-cards", "click", (e) => {
   const card = e.target.closest("[data-harness-id]");
