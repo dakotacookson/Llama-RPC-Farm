@@ -36,6 +36,7 @@ import companion_harness
 import config_loader as cfg
 import engine_registry
 import features
+import farm_native
 import runtime_paths
 import secrets_vault
 import settings_store
@@ -134,6 +135,11 @@ def _history_path(owner: str) -> str:
     return os.path.join(d, owner + ".json")
 
 
+def _terminal_target(owner: str, key: str = "") -> str:
+    t = str(_load_settings(owner, key).get("terminal_target") or "sandbox")
+    return t if t in ("sandbox", "farm", "companion") else "sandbox"
+
+
 _ASSISTANT_CONFIG_CACHE: dict = {}
 
 
@@ -148,7 +154,8 @@ _SETTINGS_KEYS = {
     "chat_model", "vision_model", "audio_model", "embedding_model",
     "collection", "system_prompt", "temperature",
     "max_tokens", "skills", "mcp_servers", "plugin_tools", "terminal",
-    "context_compact_percent", "agent_profile", "bypass_permissions",
+    "terminal_target", "context_compact_percent", "agent_profile",
+    "bypass_permissions",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -1497,6 +1504,26 @@ async def delete_chat(chat_id: str, request: Request):
     return {"ok": True, "chats": _list_chats(owner, key)}
 
 
+class TerminalTargetIn(pydantic.BaseModel):
+    target: str = "sandbox"
+
+
+@router.post("/api/assistant/terminal-target")
+async def set_terminal_target(k: TerminalTargetIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    target = str(k.target or "").strip()
+    if target not in ("sandbox", "farm", "companion"):
+        raise HTTPException(400, "invalid terminal target")
+    if target == "farm" and not _control_identity():
+        raise HTTPException(403, "farm native terminal is admin-only")
+    settings = _load_settings(owner, key)
+    settings["terminal_target"] = target
+    _save_settings(owner, settings, key)
+    _invalidate_config_cache(owner)
+    return {"ok": True, "target": target}
+
+
 class AutomationIn(pydantic.BaseModel):
     name: str = ""
     cron: str = ""
@@ -2141,6 +2168,8 @@ def _context(request: Request) -> dict:
             "terminal_running": terminal_running,
             "cloud_admin": _control_identity(),
             "cloud_configured": secrets_vault.ollama_api_key_set(owner),
+            "farm_native_admin": bool(_control_identity()),
+            "terminal_target": _terminal_target(owner, _store_key(request)),
             "cloud_concurrency": assistant_agents.cloud_concurrency(),
             "cloud_contexts": assistant_agents.cloud_contexts(),
             **_desktop_agent_state(request),
@@ -3615,7 +3644,7 @@ def _terminal_text(out: dict) -> str:
 
 
 def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
-                          companion=False):
+                          companion=False, farm_native=False):
     tools, dispatch = [], {}
     # Main chat only: structured clarifying questions. Sub-agents must never
     # talk to the user, so they get no ask_user tool.
@@ -3638,9 +3667,11 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                            (_CANCEL_AGENT_TOOL, "cancel_agent")):
             tools.append(spec)
             dispatch[name] = {"kind": "agents", "tool": name}
-    if c.terminal_enabled and (companion or ctx.get("terminal_installed")):
+    if c.terminal_enabled and (companion or farm_native or
+                               ctx.get("terminal_installed")):
         tools.append(_TERMINAL_TOOL)
-        dispatch["run_terminal"] = {"kind": "terminal"}
+        dispatch["run_terminal"] = {"kind": "terminal",
+                                    "farm_native": bool(farm_native)}
     if ctx.get("desktop_agent_connected"):
         ws = ctx.get("desktop_agent_workspace") or "(not set)"
         fs_tools = [
@@ -3978,6 +4009,12 @@ async def _execute_tool_text(name, args, spec, user, session,
         cmd = str(args.get("command") or "").strip()
         if not cmd:
             return "[error] missing command"
+        if spec.get("farm_native"):
+            res = farm_native.run_command(cmd, str(args.get("cwd") or ""), 60)
+            out = str(res.get("output") or "")
+            code = res.get("exit_code")
+            head = f"[exit {code}]\n" if code is not None else ""
+            return (head + out)[:12000]
         if companion:
             cwd = str(args.get("cwd") or companion_harness.workspace(owner) or "")
             res = await companion_harness.enqueue(owner, cmd, cwd, 60)
@@ -4177,7 +4214,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
         base = _gateway_url("")
         headers = fwd
     tools, dispatch = _assistant_tool_specs(
-        ctx, c, allow_agents=False, for_subagent=True, companion=companion)
+        ctx, c, allow_agents=False, for_subagent=True, companion=companion,
+        farm_native=bool(ctx.get("farm_native")))
     system = _agent_system_prompt(agent, ctx, c)
     if str(agent.get("profile_system") or "").strip():
         system += ("\n\nAgent profile (" +
@@ -4952,7 +4990,11 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
             fwd["authorization"] = f"Bearer {tok}"
 
     companion = companion_harness.connected(owner)
-    tools, dispatch = _assistant_tool_specs(ctx, c, companion=companion)
+    farm_native_ok = (_control_identity() and
+                      _terminal_target(owner, _store_key(request)) == "farm")
+    ctx["farm_native"] = farm_native_ok
+    tools, dispatch = _assistant_tool_specs(
+        ctx, c, companion=companion, farm_native=farm_native_ok)
     _alog("chat_prepared model=%s tools=%d companion=%s prepare_ms=%d",
           c.model, len(tools), bool(companion),
           int((time.monotonic() - _t_prepare) * 1000))
