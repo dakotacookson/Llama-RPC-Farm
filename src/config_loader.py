@@ -5,6 +5,7 @@ folder is ever written to.
 """
 import json
 import os
+import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -22,6 +23,44 @@ _mtp_cache = {}
 # Keyed by the config's store:// path; a network store has high per-read
 # latency, so this cache is what makes the model list fast after boot.
 _meta_cache = {}
+_meta_disk = None
+_meta_lock = threading.Lock()
+
+
+def _meta_cache_path():
+    return os.path.join(data_dir(), "generated", "model_meta_cache.json")
+
+
+def _load_meta_disk():
+    global _meta_disk
+    with _meta_lock:
+        if _meta_disk is not None:
+            return _meta_disk
+        try:
+            with open(_meta_cache_path(), "r", encoding="utf-8") as f:
+                raw = json.load(f) or {}
+            _meta_disk = {str(k): (str(v[0]), str(v[1]))
+                          for k, v in raw.items()
+                          if isinstance(v, (list, tuple)) and len(v) >= 2}
+        except Exception:
+            _meta_disk = {}
+        return _meta_disk
+
+
+def _save_meta_disk():
+    global _meta_disk
+    with _meta_lock:
+        data = _meta_disk or {}
+        path = _meta_cache_path()
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + f".tmp.{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump({k: [v[0], v[1]] for k, v in data.items()},
+                          f, separators=(",", ":"))
+            os.replace(tmp, path)
+        except Exception:
+            pass
 
 
 def _get_model_meta(gguf_path):
@@ -29,6 +68,10 @@ def _get_model_meta(gguf_path):
         return "unknown", ""
     if gguf_path in _meta_cache:
         return _meta_cache[gguf_path]
+    disk = _load_meta_disk()
+    if gguf_path in disk:
+        _meta_cache[gguf_path] = disk[gguf_path]
+        return disk[gguf_path]
     arch, dtype = "unknown", ""
     try:
         meta = gguf_inspect.metadata(path_resolver.resolve_local(gguf_path))
@@ -40,6 +83,11 @@ def _get_model_meta(gguf_path):
     except Exception:
         pass
     _meta_cache[gguf_path] = (arch, dtype)
+    try:
+        with _meta_lock:
+            disk[gguf_path] = (arch, dtype)
+    except Exception:
+        pass
     return arch, dtype
 
 
@@ -51,6 +99,7 @@ def _bulk_model_meta(paths):
         return
     with ThreadPoolExecutor(max_workers=min(16, len(unique))) as pool:
         list(pool.map(_get_model_meta, unique))
+    _save_meta_disk()
 
 
 def _get_model_architecture(gguf_path):

@@ -141,13 +141,23 @@ def current_key_record():
     return _raw_key_record.get()
 
 
+_SETTINGS_CACHE = {"key": None, "data": {}}
+
+
 def _load_settings():
     try:
         import yaml
 
         p = os.environ.get("FARM_SETTINGS_FILE") or _settings_path()
+        st = os.stat(p)
+        key = (p, st.st_mtime_ns, st.st_size)
+        if _SETTINGS_CACHE.get("key") == key:
+            return _SETTINGS_CACHE["data"]
         with open(p, "r", encoding="utf-8") as f:
-            return yaml.safe_load(f) or {}
+            data = yaml.safe_load(f) or {}
+        _SETTINGS_CACHE["key"] = key
+        _SETTINGS_CACHE["data"] = data
+        return data
     except Exception:
         return {}
 

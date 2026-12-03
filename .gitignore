@@ -12,6 +12,7 @@ config/swap_groups.yaml
 config/models/*.yaml
 config/model_icons.json
 generated/tune-history.csv
+generated/model_meta_cache.json
 generated/tune-priors.json
 generated/net-probe.json
 generated/*.py
