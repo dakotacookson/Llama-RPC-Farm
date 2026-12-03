@@ -19681,7 +19681,12 @@ function _asstSetStop(mode) {
     stop.hidden = hidden;
     stop.disabled = mode !== "enabled";
   }
-  if (send) send.style.display = hidden ? "" : "none";
+  if (send) {
+    send.style.display = "";
+    send.title = hidden ? "Send" : "Queue message";
+    send.setAttribute("aria-label", hidden ? "Send message" : "Queue message");
+    send.classList.toggle("asst-send-queueing", !hidden);
+  }
 }
 
 function _asstFmtBytes(n) {
@@ -21337,23 +21342,53 @@ function _asstOutboxSave() {
 function _asstOutboxRender() {
   const el = $("#asst-outbox");
   if (!el) return;
-  const n = (_asst.outbox || []).length;
+  const items = _asst.outbox || [];
+  const n = items.length;
   el.hidden = !n;
   if (!n) { el.innerHTML = ""; return; }
-  el.innerHTML = `<span><i class="fa-solid fa-cloud-arrow-up"></i> ` +
-    `${n} queued message${n === 1 ? "" : "s"} — waiting for network</span>` +
-    `<span><button type="button" id="asst-outbox-send">Send</button> ` +
-    `<button type="button" id="asst-outbox-clear">Clear</button></span>`;
+  const offline = items.some(x => x.reason === "offline");
+  const note = offline ? "Waiting for network"
+    : _asst.busy ? "Sends after the current reply"
+    : "Ready to send";
+  el.innerHTML = `
+    <div class="asst-queue-head">
+      <span class="asst-queue-title">
+        <i class="fa-solid fa-layer-group"></i> Queued
+        <span class="asst-queue-count">${n}</span>
+      </span>
+      <span class="asst-queue-note">${escHtml(note)}</span>
+      <span class="asst-queue-head-actions">
+        ${(!_asst.busy && navigator.onLine) ? '<button type="button" id="asst-outbox-send">Send next</button>' : ""}
+        <button type="button" id="asst-outbox-clear">Clear all</button>
+      </span>
+    </div>
+    <div class="asst-queue-list">
+      ${items.map((item, i) => `
+        <div class="asst-queue-item">
+          <span class="asst-queue-index">${i + 1}</span>
+          <span class="asst-queue-text" title="${escHtml(item.text)}">${escHtml(item.text)}</span>
+          <button type="button" class="asst-queue-remove" data-outbox-remove="${i}" title="Remove from queue" aria-label="Remove queued message">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>`).join("")}
+    </div>`;
+  el.querySelectorAll("[data-outbox-remove]").forEach(b => {
+    b.addEventListener("click", () => {
+      _asst.outbox.splice(Number(b.dataset.outboxRemove), 1);
+      _asstOutboxSave(); _asstOutboxRender();
+    });
+  });
   $("#asst-outbox-send")?.addEventListener("click", _asstOutboxFlush);
   $("#asst-outbox-clear")?.addEventListener("click", () => {
     _asst.outbox = []; _asstOutboxSave(); _asstOutboxRender();
   });
 }
 
-function _asstOutboxAdd(text) {
+function _asstOutboxAdd(text, reason = "") {
   const t = String(text || "").trim();
   if (!t) return;
-  _asst.outbox.push({ text: t, ts: Date.now(), chat: _asst.chatId || "" });
+  _asst.outbox.push({ text: t, ts: Date.now(), chat: _asst.chatId || "",
+                      reason: reason || (navigator.onLine ? "busy" : "offline") });
   _asstOutboxSave();
   _asstOutboxRender();
 }
@@ -21377,9 +21412,18 @@ try {
 } catch (_) { _asst.outbox = []; }
 
 async function asstSend() {
-  if (_asst.busy || _asst.requestActive || _asst.streaming) return;
   const input = $("#asst-input");
   let text = (input?.value || "").trim();
+  if (_asst.busy || _asst.requestActive || _asst.streaming) {
+    if (text && !(_asst.images || []).length && !(_asst.docs || []).length && !_asst.audio) {
+      _asstOutboxAdd(text, "busy");
+      if (input) { input.value = ""; _asstAutoGrow(); }
+      toast("Message queued — it will send after this reply", "ok");
+    } else if (text) {
+      toast("Wait for this reply before attaching new content", "warn");
+    }
+    return;
+  }
   if (!navigator.onLine) {
     if (text) {
       _asstOutboxAdd(text);
@@ -21418,7 +21462,8 @@ async function asstSend() {
   _asst.requestActive = true;
   _asst.abort = new AbortController();
   _asstSetStop("enabled");
-  if (sendBtn) sendBtn.disabled = true;
+  // Keep Send enabled while a reply is active: clicking/Enter queues a message.
+  if (sendBtn) sendBtn.disabled = false;
 
   const memColl = $("#asst-collection")?.value || "";
   const memEmbed = $("#asst-embed")?.value || "";
@@ -21874,6 +21919,7 @@ async function asstSend() {
       toast(e.message, "bad");
     }
   } finally {
+    const stopped = _asst.stopRequested;
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     _asstAskClose();
     _asstStopThinking();
@@ -21884,6 +21930,9 @@ async function asstSend() {
     _asst.busy = false;
     if (sendBtn) sendBtn.disabled = false;
     if (!$("#asst-side-artifacts")?.hidden) _asstLoadArtifacts();
+    if (!stopped && navigator.onLine && (_asst.outbox || []).length) {
+      setTimeout(() => { _asstOutboxFlush().catch(() => {}); }, 250);
+    }
   }
 }
 
@@ -21956,7 +22005,7 @@ on("#asst-send", "click", asstSend);
 on("#asst-input", "keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
-    if (!_asst.busy && !_asst.requestActive && !_asst.streaming) asstSend();
+    asstSend();
   }
 });
 on("#asst-stop-btn", "click", () => {

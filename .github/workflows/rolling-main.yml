@@ -9,9 +9,9 @@ permissions:
   contents: write
 
 concurrency:
-  group: rolling-main
-  # Batch quick merges into ONE release: a newer main push cancels the
-  # superseded run instead of queuing another release for every merge.
+  # Keep staging and main builds independent. Within one ref, batch quick
+  # pushes into a single release instead of queuing every intermediate commit.
+  group: rolling-main-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
