@@ -1168,6 +1168,7 @@ function accessLoadIntoEditor(k) {
   $("#acc-group-id-row").hidden = !isGroup;
   $("#acc-key-groups-row").hidden = isGroup;
   const showLogin = !isGroup && !accessEditingMasked;
+  $("#acc-group-defaults-row").hidden = isGroup;
   $("#acc-web-login-row").hidden = !showLogin;
   $("#acc-web-login-hint").hidden = !showLogin;
   if (showLogin) {
