@@ -594,6 +594,24 @@ async def wait(agent_ids: list, timeout: float = 300.0) -> list:
     return [_public(AGENTS[i], detail=True) for i in agent_ids if i in AGENTS]
 
 
+def remove(owner: str, agent_id: str) -> bool:
+    """Remove one agent from memory. Persistence is handled by the route."""
+    a = AGENTS.get(str(agent_id or ""))
+    if not a or a.get("owner") != owner:
+        return False
+    AGENTS.pop(a["id"], None)
+    a["_purged"] = True
+    try:
+        a["cancel"].set()
+    except Exception:
+        pass
+    t = _TASKS.pop(a["id"], None)
+    if t is not None:
+        t.cancel()
+    publish(owner, {"type": "agents", "agents": list_for(owner)})
+    return True
+
+
 def purge_chat(owner: str, chat_id: str) -> list:
     """Cancel + remove agents tied to one chat (delete/clear chat)."""
     chat_id = chat_id or ""

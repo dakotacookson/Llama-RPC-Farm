@@ -2990,6 +2990,14 @@ def _compact_messages(messages, limit: int, percent: int = 90):
     return out, dropped
 
 
+def _terminal_harness(request: Request | None) -> bool:
+    try:
+        ua = str(request.headers.get("user-agent") or "").lower() if request else ""
+        return "llama-harness-tui" in ua
+    except Exception:
+        return False
+
+
 def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     """Build the assistant system prompt from THIS user's live capabilities.
 
@@ -3006,6 +3014,19 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "scanability. For three or more distinct points, steps, options, or "
         "caveats, use a short intro plus bullets or numbers. Use headings only "
         "for multiple sections, bold sparingly, and keep simple chat simple.",
+        ("Answer shape: lead with the direct answer in the first sentence. "
+         "Use at most three short sections and separate sections with a blank "
+         "line. Prefer bullets for parallel points and short fenced code blocks "
+         "with a language tag. Do not repeat the question, narrate the tool "
+         "calls, dump raw JSON, or turn the reply into a wall of text. End with "
+         "the next actionable step only when it is genuinely useful."
+         + (" This is the terminal Harness: keep paragraphs short, keep lines "
+            "comfortable for a terminal, avoid tables wider than three columns, "
+            "nested lists, images, HTML, and Mermaid diagrams. Use simple "
+            "Markdown and fenced code that renders cleanly in a terminal."
+            if _terminal_harness(request) else
+            " This is the GUI Harness: use the richer Markdown/table/diagram "
+            "features only when they materially improve the answer.")),
         "Put code in fenced blocks WITH a language tag (`python`, `bash`, "
         "`json`, etc.); use backticks for inline code. Render diagrams with a "
         "```mermaid fenced block. When asked for code, markdown, a diagram, a "
@@ -4716,7 +4737,7 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
         base = provider["base_url"]
         headers = {"authorization": f"Bearer {provider['api_key']}"}
     elif cloud:
-        ck = secrets_vault.get_ollama_api_key(_owner(request))
+        ck = secrets_vault.get_ollama_api_key(agent.get("owner") or "")
         base = OLLAMA_CLOUD_BASE
         headers = {"authorization": f"Bearer {ck}"} if ck else {}
     else:
@@ -4754,7 +4775,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                 content_parts, reasoning_parts, calls = [], [], {}
 
                 async def absorb(src):
-                    rc = src.get("reasoning_content")
+                    rc = (src.get("reasoning_content") or src.get("reasoning")
+                          or src.get("thinking"))
                     if rc:
                         reasoning_parts.append(str(rc))
                         assistant_agents.append_live(aid, str(rc), True)
@@ -5085,7 +5107,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 content_parts = []
                 calls: dict = {}
                 async def absorb(src):
-                    rc = src.get("reasoning_content")
+                    rc = (src.get("reasoning_content") or src.get("reasoning")
+                          or src.get("thinking"))
                     if rc:
                         await q.put(("delta", {"reasoning_content": str(rc)}))
                     cc = src.get("content")
@@ -6140,11 +6163,12 @@ class HarnessResultIn(pydantic.BaseModel):
     data: dict | list | None = None
 
 
-async def _desktop_read_job(request: Request, op: str, args: dict):
+async def _desktop_read_job(request: Request, op: str, args: dict,
+                             allow_home: bool = False):
     owner = _owner(request)
     if not companion_harness.connected(owner):
         raise HTTPException(400, "desktop harness is not connected")
-    if not companion_harness.workspace(owner):
+    if not companion_harness.workspace(owner) and not allow_home:
         raise HTTPException(400, "desktop workspace is not set")
     res = await companion_harness.enqueue_job(
         owner, {"kind": "fs", "op": op, "args": args}, 60)
@@ -6181,7 +6205,7 @@ async def desktop_fs(request: Request, path: str = ""):
 async def desktop_file(request: Request, path: str):
     if not path:
         raise HTTPException(400, "path is required")
-    return await _desktop_read_job(request, "read", {"path": path})
+    return await _desktop_read_job(request, "read", {"path": path}, allow_home=True)
 
 
 class DesktopWorkspaceIn(pydantic.BaseModel):
@@ -6206,14 +6230,103 @@ async def desktop_set_workspace(k: DesktopWorkspaceIn, request: Request):
     return {"ok": True, "workspace": path}
 
 
+# ---------------- farm-native artifacts ----------------
+class NativeArtifactPathsIn(pydantic.BaseModel):
+    paths: list[str] = []
+
+
+def _native_artifacts_dir() -> str:
+    return os.environ.get("FARM_NATIVE_ARTIFACTS") or os.path.join(os.getcwd(), "artifacts")
+
+
+def _native_artifact_path(rel: str) -> tuple[str, str]:
+    base = os.path.realpath(_native_artifacts_dir())
+    clean = str(rel or "").replace("\\", "/").lstrip("/")
+    if not clean or ".." in clean.split("/"):
+        raise HTTPException(400, "invalid artifact path")
+    full = os.path.realpath(os.path.join(base, clean))
+    if full != base and not full.startswith(base + os.sep):
+        raise HTTPException(400, "invalid artifact path")
+    return base, full
+
+
+def _native_artifact_rows() -> list:
+    base = _native_artifacts_dir()
+    rows = []
+    if not os.path.isdir(base):
+        return rows
+    for root, _dirs, files in os.walk(base):
+        for name in files:
+            full = os.path.join(root, name)
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            rel = os.path.relpath(full, base).replace(os.sep, "/")
+            rows.append({"path": rel, "size": st.st_size, "modified": st.st_mtime})
+    rows.sort(key=lambda r: r["modified"], reverse=True)
+    return rows[:500]
+
+
+@router.get("/api/assistant/native/artifacts")
+async def native_artifacts(request: Request):
+    if not _control_identity():
+        raise HTTPException(404, "not found")
+    return {"artifacts": await run_in_threadpool(_native_artifact_rows)}
+
+
+@router.get("/api/assistant/native/artifacts/download")
+async def native_artifact_download(request: Request, path: str = ""):
+    if not _control_identity():
+        raise HTTPException(404, "not found")
+    base, full = _native_artifact_path(path)
+    if not os.path.isfile(full):
+        raise HTTPException(404, "artifact not found")
+    return Response(content=open(full, "rb").read(), media_type="application/octet-stream",
+                    headers={"Content-Disposition": 'attachment; filename="' +
+                             os.path.basename(full).replace('"', '') + '"'})
+
+
+@router.post("/api/assistant/native/artifacts/zip")
+async def native_artifact_zip(k: NativeArtifactPathsIn, request: Request):
+    if not _control_identity():
+        raise HTTPException(404, "not found")
+    if not k.paths:
+        raise HTTPException(400, "no artifacts selected")
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for rel in k.paths[:200]:
+            _base, full = _native_artifact_path(rel)
+            if os.path.isfile(full):
+                zf.write(full, rel)
+    return Response(content=buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": 'attachment; filename="artifacts.zip"'})
+
+
+@router.delete("/api/assistant/native/artifacts")
+async def native_artifact_delete(request: Request, path: str = ""):
+    if not _control_identity():
+        raise HTTPException(404, "not found")
+    _base, full = _native_artifact_path(path)
+    if not os.path.isfile(full):
+        raise HTTPException(404, "artifact not found")
+    os.remove(full)
+    try:
+        parent = os.path.dirname(full)
+        while parent != _base and not os.listdir(parent):
+            os.rmdir(parent); parent = os.path.dirname(parent)
+    except OSError:
+        pass
+    return {"ok": True}
+
+
 @router.get("/api/assistant/desktop/artifacts")
 async def desktop_artifacts(request: Request):
     owner = _owner(request)
     if not companion_harness.connected(owner):
         return {"artifacts": []}
-    if not companion_harness.workspace(owner):
-        return {"artifacts": []}
-    data = await _desktop_read_job(request, "artifacts_list", {})
+    data = await _desktop_read_job(request, "artifacts_list", {}, allow_home=True)
     rows = []
     for e in ((data or {}).get("entries") or []):
         if not isinstance(e, dict) or not e.get("path"):
@@ -6233,7 +6346,7 @@ async def desktop_artifact_zip(k: ArtifactPathsIn, request: Request):
     if not k.paths:
         raise HTTPException(400, "no artifacts selected")
     data = await _desktop_read_job(request, "read_many",
-                                   {"paths": k.paths[:100]})
+                                   {"paths": k.paths[:100]}, allow_home=True)
     import zipfile
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -6253,7 +6366,7 @@ async def desktop_artifact_delete_many(k: ArtifactPathsIn, request: Request):
     if not k.paths:
         return {"ok": True, "deleted": [], "errors": []}
     data = await _desktop_read_job(request, "delete_paths",
-                                   {"paths": k.paths[:200]})
+                                   {"paths": k.paths[:200]}, allow_home=True)
     return {"ok": True, **(data or {})}
 
 
@@ -6261,7 +6374,7 @@ async def desktop_artifact_delete_many(k: ArtifactPathsIn, request: Request):
 async def desktop_artifact_delete(request: Request, path: str = ""):
     if not path:
         raise HTTPException(400, "path is required")
-    await _desktop_read_job(request, "delete_path", {"path": path})
+    await _desktop_read_job(request, "delete_path", {"path": path}, allow_home=True)
     return {"ok": True}
 
 
@@ -6686,6 +6799,26 @@ async def assistant_agent_board(request: Request, chat_id: str = ""):
     return {"run_id": run.get("run_id") or "",
             "contract": data.get("contract") or "",
             "events": data.get("events") or []}
+
+
+@router.delete("/api/assistant/agents/{agent_id}")
+async def delete_agent(agent_id: str, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    assistant_agents.remove(owner, agent_id)
+    try:
+        data = _read_store(owner, key)
+        arr = data.get("agents")
+        if isinstance(arr, list):
+            data["agents"] = [a for a in arr
+                              if not (isinstance(a, dict)
+                                      and a.get("id") == agent_id)]
+            _write_store(owner, data, key)
+    except Exception:
+        pass
+    assistant_agents.publish(owner, {
+        "type": "agents", "agents": assistant_agents.list_for(owner)})
+    return {"ok": True}
 
 
 @router.get("/api/assistant/agents/{agent_id}")

@@ -18937,6 +18937,15 @@ async function _asstLoadCommands() {
       const m = await api("GET", "/api/assistant/mcp-prompts");
       rows = rows.concat(m.commands || []);
     } catch (_) {}
+    if (!rows.some(c => c.name === "back")) {
+      rows.unshift({ name: "back", description: "Return from a sub-agent to the main chat" });
+    }
+    if (!rows.some(c => c.name === "new")) {
+      rows.unshift({ name: "new", description: "Start a new chat" });
+    }
+    if (!rows.some(c => c.name === "model")) {
+      rows.splice(1, 0, { name: "model", description: "Switch the base chat model" });
+    }
     _asst.commands = rows;
   } catch (_) { _asst.commands = []; }
 }
@@ -18963,6 +18972,59 @@ function _asstCommandMenu() {
     });
   });
   menu.hidden = false;
+}
+
+function _asstOpenModelPicker() {
+  document.getElementById("asst-model-picker")?.remove();
+  const models = ((_asst.cfg || {}).chat || []).filter(Boolean);
+  if (!models.length) { toast("No chat models available", "bad"); return; }
+  const cur = $("#asst-chat")?.value || "";
+  const back = document.createElement("div");
+  back.id = "asst-model-picker";
+  back.className = "modal";
+  back.innerHTML = `
+    <div class="modal-backdrop" data-model-close></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-label="Choose chat model" style="max-width:620px">
+      <div class="modal-header"><h3><i class="fa-solid fa-microchip"></i> Base chat model</h3>
+        <button type="button" class="small" data-model-close><i class="fa-solid fa-xmark"></i></button></div>
+      <div class="modal-body">
+        <input id="asst-model-filter" placeholder="Filter models…" autocomplete="off" style="width:100%;margin-bottom:10px">
+        <div id="asst-model-list" style="display:flex;flex-direction:column;gap:5px;max-height:55vh;overflow:auto"></div>
+      </div>
+    </div>`;
+  document.body.appendChild(back);
+  const input = back.querySelector("#asst-model-filter");
+  const list = back.querySelector("#asst-model-list");
+  const paint = () => {
+    const q = String(input.value || "").trim().toLowerCase();
+    const shown = models.filter(m => !q || m.toLowerCase().includes(q));
+    list.innerHTML = shown.map(m => `
+      <button type="button" class="small" data-model-pick="${escHtml(m)}"
+        style="text-align:left;justify-content:flex-start;${m === cur ? "border-color:var(--accent);color:var(--accent)" : ""}">
+        <i class="fa-solid fa-${m === cur ? "circle-check" : "circle"}"></i> ${escHtml(m)}
+      </button>`).join("") || '<div class="hint">No matches.</div>';
+    list.querySelectorAll("[data-model-pick]").forEach(b => b.addEventListener("click", () => {
+      const sel = $("#asst-chat");
+      if (sel) {
+        sel.value = b.dataset.modelPick;
+        sel.dispatchEvent(new Event("change", { bubbles: true }));
+      }
+      close();
+      toast("Model: " + b.dataset.modelPick, "ok");
+    }));
+  };
+  const close = () => back.remove();
+  back.querySelectorAll("[data-model-close]").forEach(el => el.addEventListener("click", close));
+  input.addEventListener("input", paint);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); close(); }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      list.querySelector("[data-model-pick]")?.click();
+    }
+  });
+  paint();
+  setTimeout(() => input.focus(), 20);
 }
 
 function _asstSelectedSkills() {
@@ -19748,8 +19810,8 @@ function _asstArtifactUpdateBulk() {
   if (del) del.disabled = !n;
 }
 
-function _asstArtifactSelectedPaths() {
-  return _asstArtifactRows.filter(a => _asstArtifactSel.has(a.path)).map(a => a.path);
+function _asstArtifactSelectedRows() {
+  return _asstArtifactRows.filter(a => _asstArtifactSel.has(a.key || a.path));
 }
 
 function _asstArtifactPaintRow(row, on) {
@@ -19758,9 +19820,9 @@ function _asstArtifactPaintRow(row, on) {
   row.setAttribute("aria-checked", on ? "true" : "false");
 }
 
-function _asstArtifactToggle(path) {
-  if (_asstArtifactSel.has(path)) _asstArtifactSel.delete(path);
-  else _asstArtifactSel.add(path);
+function _asstArtifactToggle(key) {
+  if (_asstArtifactSel.has(key)) _asstArtifactSel.delete(key);
+  else _asstArtifactSel.add(key);
   const on = _asstArtifactSel.has(path);
   document.querySelectorAll("[data-artifact-row]").forEach(r => {
     if (r.dataset.artifactRow === path) _asstArtifactPaintRow(r, on);
@@ -19783,20 +19845,19 @@ async function _asstLoadArtifacts() {
   if (!host) return;
   host.innerHTML = '<span class="hint">Loading…</span>';
   try {
-    const termP = api("GET", "/api/addons/terminal/artifacts")
-      .then(r => r.artifacts || []).catch(() => []);
-    const deskP = (_asst.cfg || {}).desktop_agent_connected
-      ? api("GET", "/api/assistant/desktop/artifacts")
-          .then(r => r.artifacts || []).catch(() => [])
-      : Promise.resolve([]);
-    const [term, desk] = await Promise.all([termP, deskP]);
-    const rows = [
-      ...term.map(a => Object.assign({}, a, { source: "terminal" })),
-      ...desk.map(a => Object.assign({}, a, { source: "desktop" })),
+    const cfg = _asst.cfg || {};
+    const sources = [
+      ["terminal", "/api/addons/terminal/artifacts"],
     ];
+    if (cfg.farm_native_admin) sources.push(["native", "/api/assistant/native/artifacts"]);
+    if (cfg.desktop_agent_connected) sources.push(["desktop", "/api/assistant/desktop/artifacts"]);
+    const lists = await Promise.all(sources.map(([src, url]) =>
+      api("GET", url).then(r => (r.artifacts || []).map(a =>
+        Object.assign({}, a, { source: src, key: src + ":" + a.path }))).catch(() => [])));
+    const rows = lists.flat();
     _asstArtifactRows = rows;
-    _asstArtifactSource = new Map(rows.map(a => [a.path, a.source || "terminal"]));
-    const live = new Set(rows.map(a => a.path));
+    _asstArtifactSource = new Map(rows.map(a => [a.key || a.path, a.source || "terminal"]));
+    const live = new Set(rows.map(a => a.key || a.path));
     [..._asstArtifactSel].forEach(p => { if (!live.has(p)) _asstArtifactSel.delete(p); });
     if (!rows.length) {
       host.innerHTML = '<span class="hint">No artifacts yet. Ask the assistant to save a file under <code>artifacts/</code>.</span>';
@@ -19804,28 +19865,30 @@ async function _asstLoadArtifacts() {
       return;
     }
     host.innerHTML = rows.map(a => {
-      const sel = _asstArtifactSel.has(a.path);
+      const key = a.key || a.path;
+      const sel = _asstArtifactSel.has(key);
       return `
-      <div class="asst-artifact selectable${sel ? " selected" : ""}" data-artifact-row="${escHtml(a.path)}" role="checkbox" aria-checked="${sel ? "true" : "false"}" tabindex="0">
+      <div class="asst-artifact selectable${sel ? " selected" : ""}" data-artifact-row="${escHtml(key)}" role="checkbox" aria-checked="${sel ? "true" : "false"}" tabindex="0">
         <div class="asst-artifact-main">
           <div class="asst-artifact-name">${escHtml(a.path)}</div>
-          <div class="asst-artifact-meta">${_asstFmtBytes(a.size)} · ${_asstChatAgo(a.modified)} · ${a.source === "desktop" ? "companion" : "sandbox"}</div>
+          <div class="asst-artifact-meta">${_asstFmtBytes(a.size)} · ${_asstChatAgo(a.modified)} · ${a.source === "desktop" ? "companion" : a.source === "native" ? "native" : "sandbox"}</div>
         </div>
         <div class="asst-artifact-actions">
-          <button type="button" data-artifact-dl="${escHtml(a.path)}" title="Download"><i class="fa-solid fa-download"></i></button>
-          <button type="button" class="del" data-artifact-del="${escHtml(a.path)}" title="Delete"><i class="fa-solid fa-trash"></i></button>
+          <button type="button" data-artifact-dl="${escHtml(key)}" title="Download"><i class="fa-solid fa-download"></i></button>
+          <button type="button" class="del" data-artifact-del="${escHtml(key)}" title="Delete"><i class="fa-solid fa-trash"></i></button>
         </div>
       </div>`;
     }).join("");
     host.querySelectorAll("[data-artifact-row]").forEach(row => {
       row.addEventListener("click", (ev) => {
         if (ev.target.closest(".asst-artifact-actions")) return;
-        const path = row.dataset.artifactRow;
+        const key = row.dataset.artifactRow;
+        const item = _asstArtifactRows.find(a => (a.key || a.path) === key);
         if (!_asstArtifactSelectMode) {
-          _asstDownloadArtifact(path);
+          if (item) _asstDownloadArtifact(item);
           return;
         }
-        _asstArtifactToggle(path);
+        _asstArtifactToggle(key);
       });
       row.addEventListener("keydown", (ev) => {
         if (ev.key === "Enter" || ev.key === " ") {
@@ -19835,10 +19898,16 @@ async function _asstLoadArtifacts() {
       });
     });
     host.querySelectorAll("[data-artifact-dl]").forEach(b => {
-      b.addEventListener("click", () => _asstDownloadArtifact(b.dataset.artifactDl));
+      b.addEventListener("click", () => {
+        const item = _asstArtifactRows.find(a => (a.key || a.path) === b.dataset.artifactDl);
+        if (item) _asstDownloadArtifact(item);
+      });
     });
     host.querySelectorAll("[data-artifact-del]").forEach(b => {
-      b.addEventListener("click", () => _asstDeleteArtifact(b.dataset.artifactDel));
+      b.addEventListener("click", () => {
+        const item = _asstArtifactRows.find(a => (a.key || a.path) === b.dataset.artifactDel);
+        if (item) _asstDeleteArtifacts([item]);
+      });
     });
     _asstArtifactUpdateBulk();
   } catch (e) {
@@ -19846,9 +19915,17 @@ async function _asstLoadArtifacts() {
   }
 }
 
-async function _asstDownloadArtifact(path) {
+async function _asstDownloadArtifact(item) {
   try {
-    const source = _asstArtifactSource.get(path) || "terminal";
+    const path = item.path;
+    const source = item.source || "terminal";
+    if (source === "native") {
+      const r = await fetch("/api/assistant/native/artifacts/download?path=" + encodeURIComponent(path),
+        { headers: _addonsAuthHeaders(), credentials: "include", cache: "no-store" });
+      if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
+      _asstArtifactSaveBlob(await r.blob(), String(path).split("/").pop() || "artifact");
+      return;
+    }
     if (source === "desktop") {
       const f = await api("GET", "/api/assistant/desktop/file?path=" +
         encodeURIComponent(path));
@@ -19873,14 +19950,23 @@ async function _asstDownloadArtifact(path) {
 }
 
 async function _asstDownloadSelectedArtifacts() {
-  const paths = _asstArtifactSelectedPaths();
-  if (!paths.length) return;
-  if (paths.length === 1) return _asstDownloadArtifact(paths[0]);
-  const desktop = paths.filter(p =>
-    (_asstArtifactSource.get(p) || "terminal") === "desktop");
-  const terminal = paths.filter(p =>
-    (_asstArtifactSource.get(p) || "terminal") !== "desktop");
+  const rows = _asstArtifactSelectedRows();
+  if (!rows.length) return;
+  if (rows.length === 1) return _asstDownloadArtifact(rows[0]);
+  const native = rows.filter(a => a.source === "native").map(a => a.path);
+  const desktop = rows.filter(a => a.source === "desktop").map(a => a.path);
+  const terminal = rows.filter(a => !["desktop", "native"].includes(a.source)).map(a => a.path);
   try {
+    if (native.length) {
+      const r = await fetch("/api/assistant/native/artifacts/zip", {
+        method: "POST",
+        headers: _addonsAuthHeaders({ "Content-Type": "application/json" }),
+        credentials: "include", cache: "no-store",
+        body: JSON.stringify({ paths: native }),
+      });
+      if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
+      _asstArtifactSaveBlob(await r.blob(), "native-artifacts.zip");
+    }
     if (desktop.length) {
       const r = await fetch("/api/assistant/desktop/artifacts/zip", {
         method: "POST",
@@ -19906,13 +19992,21 @@ async function _asstDownloadSelectedArtifacts() {
   }
 }
 
-async function _asstDeleteArtifacts(paths) {
-  if (!paths.length) return;
+async function _asstDeleteArtifacts(items) {
+  if (!items.length) return;
   let ok = 0, fail = 0;
-  const desktop = paths.filter(p =>
-    (_asstArtifactSource.get(p) || "terminal") === "desktop");
-  const terminal = paths.filter(p =>
-    (_asstArtifactSource.get(p) || "terminal") !== "desktop");
+  const native = items.filter(a => a.source === "native").map(a => a.path);
+  const desktop = items.filter(a => a.source === "desktop").map(a => a.path);
+  const terminal = items.filter(a => !["desktop", "native"].includes(a.source)).map(a => a.path);
+  for (const p of native) {
+    try {
+      const r = await fetch("/api/assistant/native/artifacts?path=" + encodeURIComponent(p),
+        { method: "DELETE", headers: _addonsAuthHeaders(), credentials: "include", cache: "no-store" });
+      if (!r.ok) throw new Error((await r.text()).slice(0, 300) || r.statusText);
+      ok++;
+      _asstArtifactSel.delete(p);
+    } catch (_) { fail++; }
+  }
   if (desktop.length) {
     try {
       const r = await api("POST", "/api/assistant/desktop/artifacts/delete",
@@ -19939,8 +20033,8 @@ async function _asstDeleteArtifacts(paths) {
   _asstLoadArtifacts();
 }
 
-function _asstDeleteArtifact(path) {
-  return _asstDeleteArtifacts([path]);
+function _asstDeleteArtifact(item) {
+  return _asstDeleteArtifacts([item]);
 }
 
 let _asstNotifications = [];
@@ -20276,16 +20370,18 @@ let _asstAgentSel = null;
 let _asstAgentStream = null;
 let _asstAgentModal = null;
 let _asstAgentRefreshTimer = null;
+let _asstAgentSelectMode = false;
+let _asstAgentSelIds = new Set();
+let _asstAgentVisibleIds = new Set();
+const _asstAgentReported = new Set();
 
 function _asstAgentTerminal(st) {
   return st === "done" || st === "error" || st === "cancelled";
 }
 
 function _asstAgentVisible(a) {
-  if (!a) return false;
-  if (!_asst.chatId) return true;
-  // legacy agents without a chat id stay visible; new ones are chat-scoped
-  return !a.parent_chat || a.parent_chat === _asst.chatId;
+  if (!a || !_asst.chatId) return false;
+  return a.parent_chat === _asst.chatId;
 }
 
 function _asstFmtTokens(n) {
@@ -20398,7 +20494,7 @@ async function _asstLoadAgents(silent) {
     if (_asst.chatId) qs.push("chat_id=" + encodeURIComponent(_asst.chatId));
     const r = await api("GET", "/api/assistant/agents" +
       (qs.length ? "?" + qs.join("&") : ""));
-    _asstAgentRows = r.agents || [];
+    _asstAgentRows = (r.agents || []).filter(_asstAgentVisible);
     _asstAgentCap = r.capacity || null;
     const capEl = $("#asst-agents-cap");
     if (capEl) {
@@ -20410,6 +20506,7 @@ async function _asstLoadAgents(silent) {
     }
     if (silent) _asstPatchAgents();
     else _asstRenderAgents();
+    _asstRenderAgentLive();
   } catch (e) {
     if (!silent) host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
   }
@@ -20459,6 +20556,29 @@ function _asstPatchAgents() {
   });
 }
 
+function _asstRenderAgentLive() {
+  const host = $("#asst-agent-live");
+  if (!host) return;
+  const rows = (_asstAgentRows || []).filter(_asstAgentVisible);
+  host.hidden = !rows.length;
+  if (!rows.length) { host.innerHTML = ""; return; }
+  host.innerHTML = '<span class="asst-agent-live-label">Sub-agents</span>' +
+    rows.map((a) => {
+      const st = a.status || "queued";
+      const running = !_asstAgentTerminal(st);
+      const icon = running
+        ? '<i class="fa-solid fa-circle-notch fa-spin"></i>'
+        : st === "error" ? '<i class="fa-solid fa-circle-xmark"></i>'
+        : '<i class="fa-solid fa-circle-check"></i>';
+      return `<button type="button" class="asst-agent-live-card ${escHtml(st)}" data-live-agent="${escHtml(a.id)}" title="${escHtml(a.task || a.name || "")}">` +
+        icon + `<span class="name">${escHtml(a.name || a.id)}</span>` +
+        `<span class="status">${escHtml(st)}</span></button>`;
+    }).join("");
+  host.querySelectorAll("[data-live-agent]").forEach(b => {
+    b.addEventListener("click", () => _asstOpenAgent(b.dataset.liveAgent));
+  });
+}
+
 function _asstRenderAgents() {
   _asstAgentSlotSig = "";
   _asstRenderAgentSlots();
@@ -20468,12 +20588,28 @@ function _asstRenderAgents() {
     host.innerHTML = '<span class="hint">No sub-agents yet. Ask for parallel work and the model can spawn them.</span>';
     return;
   }
-  host.innerHTML = _asstAgentRows.map(a =>
-    `<div class="asst-agent" data-agent-id="${escHtml(a.id)}">${_asstAgentCardInner(a)}</div>`
-  ).join("");
+  _asstAgentRows = _asstAgentRows.filter(_asstAgentVisible);
+  _asstAgentVisibleIds = new Set(_asstAgentRows.map(a => a.id));
+  _asstAgentSelIds = new Set([..._asstAgentSelIds].filter(id => _asstAgentVisibleIds.has(id)));
+  host.innerHTML = _asstAgentRows.map(a => {
+    const sel = _asstAgentSelectMode && _asstAgentSelIds.has(a.id) ? " selected" : "";
+    return `<div class="asst-agent${sel}" data-agent-id="${escHtml(a.id)}">${_asstAgentCardInner(a)}</div>`;
+  }).join("");
   host.querySelectorAll("[data-agent-id]").forEach(el => {
-    el.addEventListener("click", () => _asstOpenAgent(el.dataset.agentId));
+    el.addEventListener("click", () => {
+      if (_asstAgentSelectMode) {
+        const id = el.dataset.agentId;
+        if (_asstAgentSelIds.has(id)) _asstAgentSelIds.delete(id);
+        else _asstAgentSelIds.add(id);
+        el.classList.toggle("selected", _asstAgentSelIds.has(id));
+        _asstAgentBulkRender();
+        return;
+      }
+      _asstOpenAgent(el.dataset.agentId);
+    });
   });
+  _asstAgentBulkRender();
+  _asstRenderAgentLive();
 }
 
 // Patch one card in place (SSE-live). Returns false when the card is new and
@@ -20517,11 +20653,62 @@ function _asstPatchAgentCard(a) {
   return true;
 }
 
+function _asstAgentBulkRender() {
+  const toggle = $("#asst-agent-select-toggle");
+  if (toggle) toggle.innerHTML = _asstAgentSelectMode
+    ? '<i class="fa-solid fa-xmark"></i> Cancel'
+    : '<i class="fa-solid fa-square-check"></i> Select';
+  const del = $("#asst-agent-delete");
+  if (del) {
+    del.disabled = !_asstAgentSelIds.size;
+    del.innerHTML = `<i class="fa-solid fa-trash"></i> Delete${_asstAgentSelIds.size ? ` (${_asstAgentSelIds.size})` : ""}`;
+  }
+}
+
+function _asstSelectAllAgents() {
+  _asstAgentSelectMode = true;
+  _asstAgentSelIds = new Set(_asstAgentVisibleIds);
+  document.querySelectorAll("#asst-agents-list [data-agent-id]").forEach(el => {
+    el.classList.toggle("selected", _asstAgentSelIds.has(el.dataset.agentId));
+  });
+  _asstAgentBulkRender();
+}
+
+async function _asstDeleteSelectedAgents() {
+  const ids = [..._asstAgentSelIds];
+  if (!ids.length) return;
+  if (!await uiConfirm(`Delete ${ids.length} agent${ids.length === 1 ? "" : "s"}?`)) return;
+  let ok = 0;
+  for (const id of ids) {
+    try { await api("DELETE", "/api/assistant/agents/" + encodeURIComponent(id)); ok++; }
+    catch (_) {}
+  }
+  _asstAgentRows = _asstAgentRows.filter(a => !ids.includes(a.id));
+  _asstAgentSelIds.clear();
+  _asstAgentSelectMode = false;
+  if (_asstAgentSel && ids.includes(_asstAgentSel)) _asstAgentClose();
+  _asstRenderAgents();
+  toast(`${ok} agent${ok === 1 ? "" : "s"} deleted`, ok === ids.length ? "ok" : "bad");
+}
+
 function _asstAgentsUpsert(a) {
   if (!a || !a.id) return;
   const i = _asstAgentRows.findIndex(x => x.id === a.id);
   if (i >= 0) _asstAgentRows[i] = Object.assign({}, _asstAgentRows[i], a);
   else _asstAgentRows.unshift(a);
+  if (_asstAgentTerminal(a.status) && _asstAgentVisible(a) &&
+      !_asstAgentReported.has(a.id)) {
+    const report = String(a.result || a.error || "").trim();
+    if (report) {
+      _asstAgentReported.add(a.id);
+      const who = a.name || a.id || "Sub-agent";
+      const label = a.status === "error" ? "failed" : "finished";
+      const msg = `**Sub-agent ${who} ${label}**\n\n${report}`;
+      _asstAddMessage("assistant", msg);
+      _asst.history.push({ role: "assistant", content: msg });
+      _asstSaveHistory();
+    }
+  }
   const cap = _asstAgentCap;
   const capEl = $("#asst-agents-cap");
   if (capEl && cap) {
@@ -20531,13 +20718,21 @@ function _asstAgentsUpsert(a) {
   }
   _asstRenderAgentSlotsIfChanged();
   if (!_asstPatchAgentCard(a)) _asstRenderAgents();
+  else _asstRenderAgentLive();
 }
 
 function _asstAgentsEvent(ev) {
   if (!ev || !ev.type) return;
   if (ev.type === "agents") {
-    _asstAgentRows = (ev.agents || []).filter(_asstAgentVisible);
+    const incoming = (ev.agents || []).filter(_asstAgentVisible);
+    const ids = new Set(incoming.map(a => a.id));
+    // The stream snapshot only carries live in-memory agents. Keep completed
+    // cards that came from persisted history so they are not wiped on reload.
+    const keep = _asstAgentRows.filter(a =>
+      _asstAgentVisible(a) && !ids.has(a.id) && _asstAgentTerminal(a.status));
+    _asstAgentRows = [...incoming, ...keep];
     _asstRenderAgents();
+    _asstRenderAgentLive();
     return;
   }
   if (ev.type === "agent") {
@@ -20632,8 +20827,36 @@ function _asstAgentRenderLog(a) {
 }
 
 function _asstAgentClose() {
-  if (_asstAgentModal) { _asstAgentModal.remove(); _asstAgentModal = null; }
+  const main = $("#asst-main");
+  if (main) main.classList.remove("agent-view-open");
+  const view = $("#asst-agent-view");
+  if (view) view.hidden = true;
   _asstAgentSel = null;
+}
+
+function _asstAgentFillView(a) {
+  const view = $("#asst-agent-view");
+  if (!view) return;
+  const title = view.querySelector("#asst-agent-view-title");
+  const chip = view.querySelector("#asst-agent-view-chip");
+  const sub = view.querySelector("#asst-agent-view-sub");
+  const log = view.querySelector("#asst-agent-view-log");
+  const cancelBtn = view.querySelector("#asst-agent-view-cancel");
+  if (title) title.textContent = a.name || "agent";
+  if (chip) {
+    chip.textContent = a.status || "";
+    chip.className = "agent-chip " + (a.status || "");
+  }
+  const ctxA = (a.context_budget || a.context_used)
+    ? ` · ${_asstFmtTokens(a.context_used || 0)} / ${_asstFmtTokens(a.context_budget || 0)} ctx`
+    : "";
+  if (sub) sub.textContent = `${a.model || ""}${ctxA}${a.task ? " · " + a.task : ""}`;
+  if (cancelBtn) cancelBtn.disabled = _asstAgentTerminal(a.status);
+  if (log) {
+    const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
+    log.innerHTML = _asstAgentRenderLog(a);
+    if (near) log.scrollTop = log.scrollHeight;
+  }
 }
 
 async function _asstOpenAgent(id) {
@@ -20644,64 +20867,35 @@ async function _asstOpenAgent(id) {
     toast("Could not open agent: " + (e.message || e), "bad");
     return;
   }
-  _asstAgentClose();
   _asstAgentSel = id;
-  const back = document.createElement("div");
-  back.className = "agent-backdrop";
-  back.innerHTML = `
-    <div class="agent-modal" role="dialog" aria-modal="true" aria-labelledby="agent-title">
-      <div class="agent-head"><span class="agent-title" id="agent-title"></span><span class="agent-chip"></span></div>
-      <div class="agent-sub"></div>
-      <div class="agent-log"></div>
-      <div class="agent-actions">
-        <button type="button" class="small agent-close">Close</button>
-        <button type="button" class="small danger agent-cancel">Cancel agent</button>
-      </div>
-    </div>`;
-  back.querySelector(".agent-title").textContent = a.name || "agent";
-  const ctxA = (a.context_budget || a.context_used)
-    ? ` · ${_asstFmtTokens(a.context_used || 0)} / ${_asstFmtTokens(a.context_budget || 0)} ctx`
-    : "";
-  back.querySelector(".agent-sub").textContent = `${a.model || ""}${ctxA}${a.task ? " · " + a.task : ""}`;
-  const log = back.querySelector(".agent-log");
-  log.innerHTML = _asstAgentRenderLog(a);
-  const chip = back.querySelector(".agent-chip");
-  chip.textContent = a.status || "";
-  chip.className = "agent-chip " + (a.status || "");
-  const cancelBtn = back.querySelector(".agent-cancel");
-  cancelBtn.disabled = _asstAgentTerminal(a.status);
-  cancelBtn.onclick = async () => {
-    try {
-      await api("POST", "/api/assistant/agents/" + encodeURIComponent(id) + "/cancel", {});
-    } catch (e) { toast(e.message || e, "bad"); }
+  const main = $("#asst-main");
+  const view = $("#asst-agent-view");
+  if (!main || !view) return;
+  main.classList.add("agent-view-open");
+  view.hidden = false;
+  _asstAgentFillView(a);
+  const back = view.querySelector("#asst-agent-back");
+  if (back) back.onclick = _asstAgentClose;
+  const cancelBtn = view.querySelector("#asst-agent-view-cancel");
+  if (cancelBtn) cancelBtn.onclick = async () => {
+    try { await api("POST", "/api/assistant/agents/" + encodeURIComponent(id) + "/cancel", {}); }
+    catch (e) { toast(e.message || e, "bad"); }
   };
-  back.querySelector(".agent-close").onclick = _asstAgentClose;
-  back.addEventListener("keydown", (e) => { if (e.key === "Escape") _asstAgentClose(); });
-  document.body.appendChild(back);
-  _asstAgentModal = back;
-  log.scrollTop = log.scrollHeight;
+  const log = view.querySelector("#asst-agent-view-log");
+  if (log) log.scrollTop = log.scrollHeight;
 }
 
 async function _asstAgentRefreshDetail() {
-  if (!_asstAgentSel || !_asstAgentModal) return;
+  if (!_asstAgentSel) return;
+  const view = $("#asst-agent-view");
+  if (!view || view.hidden) return;
   try {
     const a = (await api("GET", "/api/assistant/agents/" +
       encodeURIComponent(_asstAgentSel))).agent;
-    const log = _asstAgentModal.querySelector(".agent-log");
-    const near = log.scrollHeight - log.scrollTop - log.clientHeight < 80;
-    log.innerHTML = _asstAgentRenderLog(a);
-    const chip = _asstAgentModal.querySelector(".agent-chip");
-    chip.textContent = a.status || "";
-    chip.className = "agent-chip " + (a.status || "");
-    _asstAgentModal.querySelector(".agent-cancel").disabled = _asstAgentTerminal(a.status);
-    const ctxA = (a.context_budget || a.context_used)
-      ? ` · ${_asstFmtTokens(a.context_used || 0)} / ${_asstFmtTokens(a.context_budget || 0)} ctx`
-      : "";
-    _asstAgentModal.querySelector(".agent-sub").textContent =
-      `${a.model || ""}${ctxA}${a.task ? " · " + a.task : ""}`;
-    if (near) log.scrollTop = log.scrollHeight;
+    _asstAgentFillView(a);
   } catch (_) {}
 }
+
 
 async function _asstOpenBoard() {
   try {
@@ -20738,6 +20932,16 @@ async function _asstOpenBoard() {
 }
 
 on("#asst-agents-refresh", "click", _asstLoadAgents);
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && _asstAgentSel) _asstAgentClose();
+});
+on("#asst-agent-select-toggle", "click", () => {
+  _asstAgentSelectMode = !_asstAgentSelectMode;
+  if (!_asstAgentSelectMode) _asstAgentSelIds.clear();
+  _asstRenderAgents();
+});
+on("#asst-agent-select-all", "click", _asstSelectAllAgents);
+on("#asst-agent-delete", "click", _asstDeleteSelectedAgents);
 on("#asst-agents-board", "click", _asstOpenBoard);
 
 function _asstChatAgo(ts) {
@@ -20955,8 +21159,10 @@ async function _asstSelectChat(id) {
     _asstLoadTodos();
     _asstAgentClose();
     _asstAgentRows = [];
+  _asstAgentReported.clear();
     _asstRenderAgents();
-    if (!$("#asst-side-agents")?.hidden) _asstLoadAgents();
+    _asstLoadAgents();
+    _asstAgentsEnsureStream();
   } catch (e) {
     toast("Could not open chat: " + (e.message || e), "bad");
   }
@@ -20995,7 +21201,10 @@ async function _asstNewChat() {
     _asstRenderTodos();
     _asstAgentClose();
     _asstAgentRows = [];
+  _asstAgentReported.clear();
     _asstRenderAgents();
+    _asstLoadAgents();
+    _asstAgentsEnsureStream();
     _asstRenderHistory();
     _asstRenderAttachments();
     _asstRenderChatList();
@@ -21070,6 +21279,7 @@ async function _asstClearChat() {
     _asstRenderTodos();
     _asstAgentClose();
     _asstAgentRows = [];
+  _asstAgentReported.clear();
     _asstRenderAgents();
     _asstRenderHistory();
     _asstRenderAttachments();
@@ -21085,6 +21295,7 @@ async function _asstDeleteChat(id = "") {
   if (!cid) return;
   _asstAgentClose();
   _asstAgentRows = [];
+  _asstAgentReported.clear();
   _asstRenderAgents();
   await _asstAnimateChatOut(cid);
   try {
@@ -21442,6 +21653,34 @@ try {
 async function asstSend() {
   const input = $("#asst-input");
   let text = (input?.value || "").trim();
+  if (text === "/back" && _asstAgentSel) {
+    if (input) { input.value = ""; _asstAutoGrow(); }
+    _asstAgentClose();
+    return;
+  }
+  if (text === "/new" || text === "/chat") {
+    if (input) { input.value = ""; _asstAutoGrow(); }
+    await _asstNewChat();
+    return;
+  }
+  if (text === "/model" || text === "/models") {
+    if (input) { input.value = ""; _asstAutoGrow(); }
+    _asstOpenModelPicker();
+    return;
+  }
+  if (text.startsWith("/model ")) {
+    const id = text.slice(7).trim();
+    if (input) { input.value = ""; _asstAutoGrow(); }
+    const sel = $("#asst-chat");
+    if (sel && [...sel.options].some(o => o.value === id)) {
+      sel.value = id;
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+      toast("Model: " + id, "ok");
+    } else {
+      toast("Unknown chat model: " + id, "bad");
+    }
+    return;
+  }
   if (_asst.busy || _asst.requestActive || _asst.streaming) {
     if (text && !(_asst.images || []).length && !(_asst.docs || []).length && !_asst.audio) {
       _asstOutboxAdd(text, "busy");

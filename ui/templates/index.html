@@ -2642,12 +2642,12 @@ technical | bugs, errors, login problems</textarea></label>
             <p class="hint" style="margin:0">Artifacts live in <code>~/artifacts</code>. Ask the assistant to create or save files there.</p>
             <div class="asst-artifact-bulk" id="asst-artifacts-bulk" hidden>
               <span class="hint" id="asst-artifacts-selcount">0 selected</span>
-              <span class="asst-artifact-bulk-actions">
-                <button type="button" class="small" id="asst-artifacts-download" title="Download selected" disabled><i class="fa-solid fa-download"></i> Download</button>
-                <button type="button" class="small danger" id="asst-artifacts-delete" title="Delete selected" disabled><i class="fa-solid fa-trash"></i> Delete</button>
-              </span>
             </div>
             <div id="asst-artifacts-list" class="asst-artifact-list"><span class="hint">Loading…</span></div>
+            <div class="asst-chat-foot asst-artifact-foot">
+              <button type="button" class="small" id="asst-artifacts-download" title="Download selected" disabled><i class="fa-solid fa-download"></i> Download</button>
+              <button type="button" class="small danger" id="asst-artifacts-delete" title="Delete selected" disabled><i class="fa-solid fa-trash"></i> Delete</button>
+            </div>
           </div>
           <div class="asst-side-pane" id="asst-side-automations" role="tabpanel" hidden>
             <div class="asst-side-toolbar">
@@ -2715,6 +2715,8 @@ technical | bugs, errors, login problems</textarea></label>
           <div class="asst-side-pane" id="asst-side-agents" role="tabpanel" hidden>
             <div class="asst-side-toolbar">
               <span class="hint" id="asst-agents-cap">Sub-agents</span>
+              <button type="button" class="asst-tool-act" id="asst-agent-select-toggle" title="Select multiple agents"><i class="fa-solid fa-square-check"></i> Select</button>
+              <button type="button" class="asst-tool-act" id="asst-agent-select-all" title="Select all visible agents"><i class="fa-solid fa-list-check"></i> All</button>
               <button type="button" class="asst-tool-act" id="asst-agents-refresh" title="Refresh agents"><i class="fa-solid fa-rotate"></i></button>
               <button type="button" class="asst-tool-act" id="asst-agents-board" title="Shared run board"><i class="fa-solid fa-clipboard-list"></i></button>
             </div>
@@ -2722,9 +2724,23 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="asst-agents-slots" id="asst-agents-slots"></div>
             <p class="hint" style="margin:0">Each slot is one inference slot for this model. Main is reserved for chat; sub-agent slots idle/running. Click an agent to watch it live.</p>
             <div id="asst-agents-list" class="asst-agent-list"><span class="hint">Loading…</span></div>
+            <div class="asst-chat-foot asst-agent-foot">
+              <button type="button" class="small danger" id="asst-agent-delete" disabled><i class="fa-solid fa-trash"></i> Delete</button>
+            </div>
           </div>
         </aside>
-        <div class="asst-main">
+        <div class="asst-main" id="asst-main">
+          <div id="asst-agent-view" class="asst-agent-view" hidden>
+            <div class="asst-agent-view-head">
+              <button type="button" class="small" id="asst-agent-back"><i class="fa-solid fa-arrow-left"></i> Back to chat</button>
+              <span class="asst-agent-view-title" id="asst-agent-view-title"></span>
+              <span class="agent-chip" id="asst-agent-view-chip"></span>
+              <span style="flex:1"></span>
+              <button type="button" class="small danger" id="asst-agent-view-cancel">Cancel agent</button>
+            </div>
+            <div class="asst-agent-view-sub" id="asst-agent-view-sub"></div>
+            <div class="asst-agent-view-log" id="asst-agent-view-log"></div>
+          </div>
           <div id="asst-log" class="asst-log" role="log" aria-live="polite" aria-relevant="additions text"></div>
           <div id="asst-todos" class="asst-todos" hidden>
             <div class="asst-todos-head">
@@ -2733,6 +2749,7 @@ technical | bugs, errors, login problems</textarea></label>
             </div>
             <div id="asst-todos-list" class="asst-todos-list"></div>
           </div>
+          <div id="asst-agent-live" class="asst-agent-live" hidden></div>
           <div id="asst-attachments" class="asst-attachments"></div>
           <div id="asst-outbox" class="asst-outbox" hidden></div>
           <div class="asst-composer">
