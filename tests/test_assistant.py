@@ -901,3 +901,54 @@ def test_terminal_target_defaults_to_sandbox(monkeypatch):
     monkeypatch.setattr(assistant, "_load_settings",
                         lambda owner, key="": {"terminal_target": "farm"})
     assert assistant._terminal_target("owner") == "farm"
+
+
+def test_decision_layer_is_injected_only_when_configured(monkeypatch):
+    import types
+    monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
+
+    def cfg(decision_model):
+        return types.SimpleNamespace(
+            collection="", embedding_model="", skills=[], mcp_servers=[],
+            pinned_docs=[], terminal_enabled=False, system_prompt="",
+            decision_model=decision_model)
+
+    ctx = {"skills": [], "mcp": [], "terminal_installed": False,
+           "decision": ["laya"]}
+    with_dec = assistant._dynamic_system_prompt(ctx, cfg("laya"), None)
+    without = assistant._dynamic_system_prompt(ctx, cfg(""), None)
+    assert "Decision layer" in with_dec and "ask_decision" in with_dec
+    assert "fall back" in with_dec and "below 0.5" in with_dec
+    assert "Decision layer" not in without
+
+    tools, dispatch = assistant._assistant_tool_specs(ctx, cfg("laya"))
+    names = {t["function"]["name"] for t in tools}
+    assert "ask_decision" in names
+    assert dispatch["ask_decision"] == {"kind": "decision", "model": "laya"}
+    tools, dispatch = assistant._assistant_tool_specs(ctx, cfg(""))
+    assert "ask_decision" not in {t["function"]["name"] for t in tools}
+
+
+def test_decision_tool_returns_confidence_and_fallback(monkeypatch):
+    class Resp:
+        status_code = 200
+        def json(self):
+            return {"answers": {"decision": {
+                "choice": "route-a", "confidence": 0.72,
+                "probabilities": {"route-a": 0.72, "route-b": 0.28}}}}
+
+    class Client:
+        async def __aenter__(self): return self
+        async def __aexit__(self, *a): return False
+        async def post(self, *a, **k): return Resp()
+
+    monkeypatch.setattr(assistant.httpx, "AsyncClient", lambda *a, **k: Client())
+    monkeypatch.setattr(assistant, "_gateway_url", lambda p: "http://x" + p)
+    monkeypatch.setattr(assistant, "_gateway_headers", lambda r: {})
+    out = json.loads(__import__("asyncio").run(assistant._handle_decision_tool(
+        {"state": "two jobs", "question": "which?", "options": ["route-a", "route-b"]},
+        "laya", None)))
+    assert out["choice"] == "route-a"
+    assert out["confidence"] == 0.72
+    assert out["inconclusive"] is False
+    assert "first-pass" in out["guidance"]
