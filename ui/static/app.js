@@ -17556,8 +17556,9 @@ function _asstRenderDesktopState(c) {
   const host = $("#asst-harness-cards");
   const list = c.desktop_agent_harnesses || [];
   const sel = c.desktop_agent_selected || "";
-  const noneSel = c.desktop_agent_selected === "none" ||
-    !c.desktop_agent_connected;
+  const target = c.terminal_target || "sandbox";
+  const noneSel = target === "sandbox";
+  const farmSel = target === "farm" && !!c.farm_native_admin;
   const sig = JSON.stringify({
     sel, noneSel,
     list: list.map(h => [h.id, h.name, h.workspace, h.connected]),
@@ -17565,10 +17566,15 @@ function _asstRenderDesktopState(c) {
   if (host && sig !== _asstHarnessCardsSig) {
     _asstHarnessCardsSig = sig;
     const none = `<div class="asst-harness-card${noneSel ? " sel" : ""}" data-harness-id="none" role="button" tabindex="0">
-      <div class="hn"><span class="asst-harness-dot live"></span>None — use Open Terminal</div>
-      <div class="hd">farm Docker sandbox</div></div>`;
+      <div class="hn"><span class="asst-harness-dot live"></span>Open Terminal</div>
+      <div class="hd">farm Docker sandbox</div></div>` +
+      (c.farm_native_admin
+        ? `<div class="asst-harness-card${farmSel ? " sel" : ""}" data-harness-id="farm-native" role="button" tabindex="0">
+            <div class="hn"><span class="asst-harness-dot live"></span>Farm native (admin)</div>
+            <div class="hd">farm host shell · service user</div></div>`
+        : "");
     const cards = list.map(h => {
-      const cls = "asst-harness-card" + (h.id === sel ? " sel" : "");
+      const cls = "asst-harness-card" + (h.id === sel && target === "companion" ? " sel" : "");
       return `<div class="${cls}" data-harness-id="${escHtml(h.id)}" role="button" tabindex="0">
         <div class="hn"><span class="asst-harness-dot live"></span>${escHtml(h.name || h.id)}</div>
         <div class="hd">online${h.workspace ? " · " + escHtml(h.workspace) : " · terminal home (no workspace)"}</div>
@@ -17578,8 +17584,10 @@ function _asstRenderDesktopState(c) {
   }
   const hint = $("#asst-desktop-agent-hint");
   if (hint) {
-    if (noneSel) {
-      hint.textContent = "Using the farm Open Terminal sandbox (no companion selected).";
+    if (farmSel) {
+      hint.textContent = "Using the farm host native shell (admin). Commands run as the farm service user, not in Docker.";
+    } else if (noneSel) {
+      hint.textContent = "Using the farm Open Terminal sandbox.";
     } else if (c.desktop_agent_connected) {
       hint.textContent = c.desktop_agent_workspace
         ? "Workspace: " + c.desktop_agent_workspace
@@ -17599,11 +17607,30 @@ function _asstRenderDesktopState(c) {
 
 async function _asstSelectHarness(id) {
   try {
+    if (id === "farm-native") {
+      await api("POST", "/api/assistant/terminal-target", { target: "farm" });
+      _asst.cfg.terminal_target = "farm";
+      _asstRenderDesktopState(_asst.cfg);
+      toast("Using farm native terminal", "ok");
+      return;
+    }
+    if (id === "none") {
+      await api("POST", "/api/assistant/terminal-target", { target: "sandbox" });
+      _asst.cfg.terminal_target = "sandbox";
+      await api("POST", "/api/assistant/companion/harnesses/select", { id: "none" });
+      _asst.cfg.desktop_agent_selected = "none";
+      _asst.cfg.desktop_agent_connected = false;
+      _asstRenderDesktopState(_asst.cfg);
+      toast("Using Open Terminal", "ok");
+      return;
+    }
+    await api("POST", "/api/assistant/terminal-target", { target: "companion" });
     await api("POST", "/api/assistant/companion/harnesses/select", { id });
     const cfg = _asst.cfg || {};
     const list = cfg.desktop_agent_harnesses || [];
     const h = list.find(x => x.id === id);
     cfg.desktop_agent_selected = id;
+    cfg.terminal_target = "companion";
     cfg.desktop_agent_connected = id !== "none" && !!(h && h.connected);
     cfg.desktop_agent_workspace = h ? (h.workspace || "") : "";
     _asstRenderDesktopState(cfg);
