@@ -2,7 +2,7 @@ name: Docker
 
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
     tags: ["release-*"]
   pull_request:
   workflow_dispatch:
@@ -41,8 +41,13 @@ jobs:
             echo "agent_tags=${{ env.AGENT_IMAGE }}:pr-${{ github.event.number }}" >> "$GITHUB_OUTPUT"
           else
             echo "push=true" >> "$GITHUB_OUTPUT"
-            echo "tags=${{ env.FARM_IMAGE }}:latest,${{ env.FARM_IMAGE }}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
-            echo "agent_tags=${{ env.AGENT_IMAGE }}:latest,${{ env.AGENT_IMAGE }}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
+            if [ "${{ github.ref }}" = "refs/heads/staging" ]; then
+              echo "tags=${{ env.FARM_IMAGE }}:stage,${{ env.FARM_IMAGE }}:stage-${{ github.sha }}" >> "$GITHUB_OUTPUT"
+              echo "agent_tags=${{ env.AGENT_IMAGE }}:stage,${{ env.AGENT_IMAGE }}:stage-${{ github.sha }}" >> "$GITHUB_OUTPUT"
+            else
+              echo "tags=${{ env.FARM_IMAGE }}:latest,${{ env.FARM_IMAGE }}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
+              echo "agent_tags=${{ env.AGENT_IMAGE }}:latest,${{ env.AGENT_IMAGE }}:${{ github.sha }}" >> "$GITHUB_OUTPUT"
+            fi
           fi
 
       - name: Build farm image

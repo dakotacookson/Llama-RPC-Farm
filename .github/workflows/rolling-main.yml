@@ -2,7 +2,7 @@ name: Rolling main build
 
 on:
   push:
-    branches: [main]
+    branches: [main, staging]
   workflow_dispatch:
 
 permissions:
@@ -575,7 +575,7 @@ jobs:
 
   publish:
     name: Publish rolling releases
-    if: ${{ always() && needs.prepare.result == 'success' && needs.linux.result == 'success' && needs.linux-arm64.result == 'success' && needs.windows.result == 'success' }}
+    if: ${{ github.ref == 'refs/heads/main' && always() && needs.prepare.result == 'success' && needs.linux.result == 'success' && needs.linux-arm64.result == 'success' && needs.windows.result == 'success' }}
     needs: [prepare, linux, linux-arm64, macos, macos_retry_1, macos_retry_2, windows]
     runs-on: ubuntu-latest
     steps:
@@ -731,3 +731,58 @@ jobs:
           RELEASE_ID=$(gh api "repos/${REPO}/releases/tags/${TAG}" --jq .id)
           gh api --method PATCH "repos/${REPO}/releases/${RELEASE_ID}" \
             -F prerelease=false -f make_latest=true >/dev/null
+
+  stage-publish:
+    name: Publish staging build
+    if: ${{ github.ref == 'refs/heads/staging' && always() && needs.prepare.result == 'success' && needs.linux.result == 'success' && needs.linux-arm64.result == 'success' && needs.windows.result == 'success' }}
+    needs: [prepare, linux, linux-arm64, macos, macos_retry_1, macos_retry_2, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: stage-assets
+          merge-multiple: true
+      - name: Publish stage prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare.outputs.version }}
+          APP_COMMIT: ${{ needs.prepare.outputs.app_commit }}
+          AGENT_COMMIT: ${{ needs.prepare.outputs.agent_commit }}
+        run: |
+          set -euo pipefail
+          REPO="$GITHUB_REPOSITORY"
+          SHA="$GITHUB_SHA"
+          TAG="stage-${VERSION}-${GITHUB_RUN_NUMBER}"
+          cat > stage-manifest.json <<EOF
+          {
+            "stage_version": "${VERSION}",
+            "tag": "${TAG}",
+            "commit": "${SHA}",
+            "app_commit": "${APP_COMMIT}",
+            "agent_commit": "${AGENT_COMMIT}",
+            "built_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          }
+          EOF
+          cp stage-manifest.json stage-assets/
+          cat > stage-notes.md <<EOF
+          # Llama RPC Farm — staging ${VERSION}
+
+          Test build from the \`staging\` branch. **Not a production release.**
+
+          - Commit: \`${SHA}\`
+          - Stage tag: \`${TAG}\`
+          - Production tags and \`main-latest\` are not touched.
+
+          Download and test the installers below before promoting staging to main.
+          EOF
+          mapfile -d '' ASSETS < <(find stage-assets -type f -print0)
+          if [ ${#ASSETS[@]} -eq 0 ]; then
+            echo "no stage assets found" >&2
+            exit 1
+          fi
+          gh release create "$TAG" "${ASSETS[@]}" \
+            --target "$SHA" \
+            --title "Llama RPC Farm staging ${VERSION} (${GITHUB_RUN_NUMBER})" \
+            --prerelease \
+            --notes-file stage-notes.md
