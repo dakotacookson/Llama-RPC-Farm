@@ -854,11 +854,6 @@ _PROVIDER_CATALOG = [
     {"id": "opencode", "name": "OpenCode Cloud",
      "base_url": "https://opencode.ai/inference/v1", "auth": "bearer",
      "models": ["kimi-k2.5"], "docs": "https://opencode.ai/docs"},
-    {"id": "anthropic-litellm", "name": "Anthropic Claude (via LiteLLM)",
-     "base_url": "http://127.0.0.1:4000", "auth": "bearer",
-     "models": ["anthropic/claude-sonnet-4-5", "anthropic/claude-haiku-4-5"],
-     "docs": "https://docs.litellm.ai/docs/providers/anthropic",
-     "note": "Claude native uses a different API shape, so route it through the local LiteLLM proxy."},
 ]
 
 def _merge_provider_models(ctx: dict, providers) -> None:
