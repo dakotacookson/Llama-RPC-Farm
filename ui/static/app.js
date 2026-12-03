@@ -18438,6 +18438,7 @@ function _asstRenderConfig() {
   if (conc && c.cloud_concurrency) conc.value = c.cloud_concurrency;
   if (admin) _asstRenderCloudAdmin(!!c.cloud_configured);
   _asstLoadProviders();
+  if (!_asst.providerCatalog) _asstLoadProviderCatalog().catch(() => {});
 }
 
 async function _asstLoadPluginCatalog() {
@@ -18828,6 +18829,52 @@ async function _asstLoadProviders() {
     _asst.providers = [];
     _asstRenderProviders();
   }
+  if (!_asst.providerCatalog) _asstLoadProviderCatalog().catch(() => {});
+}
+
+async function _asstLoadProviderCatalog() {
+  const host = $("#asst-provider-catalog");
+  if (!host) return;
+  try {
+    const r = await api("GET", "/api/assistant/providers/catalog");
+    _asst.providerCatalog = r.providers || [];
+  } catch (_) {
+    _asst.providerCatalog = [];
+  }
+  const presets = (_asst.providerCatalog || []).map(p => `
+    <button type="button" class="server-chip" data-provider-preset="${escHtml(p.id)}"
+      style="text-align:left;align-items:flex-start;flex-direction:column;gap:3px;min-height:74px">
+      <b>${escHtml(p.name)}</b>
+      <span class="chip-sub">${escHtml(p.base_url)}</span>
+      <span class="hint" style="font-size:11px">${escHtml(p.note || (p.models || []).slice(0, 2).join(", "))}</span>
+    </button>`).join("");
+  host.innerHTML = presets + `
+    <button type="button" class="server-chip" data-provider-preset="__custom"
+      style="text-align:left;align-items:flex-start;flex-direction:column;gap:3px;min-height:74px">
+      <b>Custom provider</b>
+      <span class="chip-sub">any OpenAI-compatible base URL</span>
+    </button>`;
+  host.querySelectorAll("[data-provider-preset]").forEach(b => {
+    b.onclick = () => _asstConfigureProvider(b.dataset.providerPreset);
+  });
+}
+
+function _asstConfigureProvider(id) {
+  const hint = $("#asst-provider-hint");
+  if (id === "__custom") {
+    _asstProviderReset();
+    if (hint) hint.textContent = "Enter any OpenAI-compatible base URL.";
+    return;
+  }
+  const p = (_asst.providerCatalog || []).find(x => x.id === id);
+  if (!p) return;
+  $("#asst-provider-id").value = p.id || "";
+  $("#asst-provider-name").value = p.name || "";
+  $("#asst-provider-url").value = p.base_url || "";
+  $("#asst-provider-key").value = "";
+  $("#asst-provider-models").value = (p.models || []).join(", ");
+  $("#asst-provider-context").value = /claude|gemini|gpt-4|openrouter/i.test((p.models || []).join(" ")) ? 128000 : 32768;
+  if (hint) hint.textContent = (p.note ? p.note + " " : "") + (p.docs ? "Docs: " + p.docs : "");
 }
 
 function _asstProviderModels(v) {

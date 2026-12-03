@@ -831,6 +831,40 @@ def _openai_models_urls(base: str) -> list[str]:
     return [b + "/v1/models", b + "/models"]
 
 
+_PROVIDER_CATALOG = [
+    {"id": "openrouter", "name": "OpenRouter",
+     "base_url": "https://openrouter.ai/api/v1", "auth": "bearer",
+     "models": ["anthropic/claude-sonnet-4", "openai/gpt-4o", "google/gemini-2.5-pro"],
+     "docs": "https://openrouter.ai/docs", "note": "OpenAI-compatible. One key, many models."},
+    {"id": "openai", "name": "OpenAI",
+     "base_url": "https://api.openai.com/v1", "auth": "bearer",
+     "models": ["gpt-4o", "gpt-4o-mini"], "docs": "https://platform.openai.com/docs"},
+    {"id": "deepseek", "name": "DeepSeek",
+     "base_url": "https://api.deepseek.com", "auth": "bearer",
+     "models": ["deepseek-chat", "deepseek-reasoner"],
+     "docs": "https://api-docs.deepseek.com"},
+    {"id": "qwen", "name": "Qwen / DashScope",
+     "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "auth": "bearer",
+     "models": ["qwen-plus", "qwen-max"],
+     "docs": "https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope"},
+    {"id": "gemini", "name": "Google Gemini",
+     "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "auth": "bearer",
+     "models": ["gemini-2.5-flash", "gemini-2.5-pro"],
+     "docs": "https://ai.google.dev/gemini-api/docs/openai"},
+    {"id": "opencode", "name": "OpenCode Cloud",
+     "base_url": "https://opencode.ai/inference/v1", "auth": "bearer",
+     "models": ["kimi-k2.5"], "docs": "https://opencode.ai/docs"},
+    {"id": "anthropic-litellm", "name": "Anthropic Claude (via LiteLLM)",
+     "base_url": "http://127.0.0.1:4000", "auth": "bearer",
+     "models": ["anthropic/claude-sonnet-4-5", "anthropic/claude-haiku-4-5"],
+     "docs": "https://docs.litellm.ai/docs/providers/anthropic",
+     "note": "Claude native uses a different API shape, so route it through the local LiteLLM proxy."},
+    {"id": "litellm", "name": "LiteLLM Proxy",
+     "base_url": "http://127.0.0.1:4000", "auth": "bearer",
+     "models": [], "docs": "https://docs.litellm.ai/docs/proxy/quick_start",
+     "note": "Use one local proxy for any mix of cloud providers."},
+]
+
 def _merge_provider_models(ctx: dict, providers) -> None:
     chat = ctx.setdefault("chat", [])
     for p in (providers or []):
@@ -2186,6 +2220,11 @@ class ProvidersIn(pydantic.BaseModel):
 async def list_assistant_providers(request: Request):
     return {"providers": _public_providers(_owner(request),
                                            _store_key(request))}
+
+
+@router.get("/api/assistant/providers/catalog")
+async def assistant_provider_catalog(request: Request):
+    return {"providers": _PROVIDER_CATALOG}
 
 
 @router.put("/api/assistant/providers")

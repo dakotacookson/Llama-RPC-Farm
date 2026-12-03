@@ -3162,6 +3162,76 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			}
 			return noticeMsg{strings.TrimRight(b.String(), "\n")}
 		}
+	case "provider-catalog":
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers/catalog", &out); err != nil {
+				return errMsg{err}
+			}
+			var b strings.Builder
+			for _, p := range out.Providers {
+				b.WriteString(fmt.Sprintf("%-18s %s\n  %s\n", fmt.Sprint(p["id"]),
+					fmt.Sprint(p["name"]), fmt.Sprint(p["base_url"])))
+			}
+			b.WriteString("\nUse /provider-setup <id> <api_key>")
+			return noticeMsg{b.String()}
+		}
+	case "provider-setup":
+		parts := strings.SplitN(strings.TrimSpace(arg), " ", 2)
+		if len(parts) < 2 {
+			return m.noticeCmd("usage: /provider-setup <catalog-id> <api_key>")
+		}
+		id, key := parts[0], strings.TrimSpace(parts[1])
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var cat struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers/catalog", &cat); err != nil {
+				return errMsg{err}
+			}
+			var preset map[string]any
+			for _, p := range cat.Providers {
+				if fmt.Sprint(p["id"]) == id {
+					preset = p
+					break
+				}
+			}
+			if preset == nil {
+				return noticeMsg{"unknown provider catalog id: " + id}
+			}
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			next := make([]map[string]any, 0, len(out.Providers)+1)
+			for _, p := range out.Providers {
+				if fmt.Sprint(p["id"]) != id {
+					next = append(next, p)
+				}
+			}
+			models := preset["models"]
+			if models == nil {
+				models = []any{}
+			}
+			next = append(next, map[string]any{
+				"id": id, "name": fmt.Sprint(preset["name"]),
+				"base_url": fmt.Sprint(preset["base_url"]), "api_key": key,
+				"models": models, "context": 128000,
+			})
+			if err := m.client.Put(ctx, "/api/assistant/providers",
+				map[string]any{"providers": next}, nil); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: "provider configured: " + id, reload: true}
+		}
 	case "provider-add":
 		parts := strings.SplitN(arg, "|", 6)
 		if len(parts) < 5 {
@@ -3568,6 +3638,8 @@ const helpText = `Harness terminal commands:
   /model [id]             pick/show chat model
   /decision [id]          pick/show decision model
   /providers              list custom cloud providers
+  /provider-catalog       list built-in provider presets
+  /provider-setup id key  add a preset provider (e.g. openrouter sk-...)
   /provider-add id | name | base_url | api_key | model1,model2 | context
   /provider-models id m1,m2  replace a provider model list
   /provider-remove id     delete a provider
