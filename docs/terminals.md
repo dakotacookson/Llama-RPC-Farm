@@ -6,7 +6,7 @@ separate:
 | Feature | Scope | Platform |
 |---|---|---|
 | **Agents terminal** | Admin-only xterm.js + real PTY on the farm host for OpenCode, Hermes, and other agent CLIs | Linux/macOS. **Windows is not supported.** |
-| **Open Terminal addon** | Per-user Docker sandbox for Assistant tool calls and the Terminals page | Linux/macOS/Windows host with Docker; ARM needs an amd64 Docker host unless the image supports your arch |
+| **Open Terminal addon** | Per-user Docker sandbox for Harness tool calls and the Terminals page | Linux/macOS/Windows host with Docker; ARM needs an amd64 Docker host unless the image supports your arch |
 
 For addon platform/arch support, see [addons-compatibility.md](addons-compatibility.md).
 
@@ -162,7 +162,7 @@ binding (`pywinpty`) is not enabled yet — the endpoint reports
 **Farm Addons → Terminals** manages a Docker container running
 [Open Terminal](https://github.com/open-webui/open-terminal) in multi-user
 mode. It gives each farm user a separate Linux account and home directory for
-running commands, scripts, and code from the Assistant or the Terminals page.
+running commands, scripts, and code from the Harness or the Terminals page.
 
 - Backend: `src/farm_addons/terminal.py`
 - Routes: `src/routes/addons_terminal.py`
@@ -181,11 +181,11 @@ running commands, scripts, and code from the Assistant or the Terminals page.
 | Read/send the user's shell | `GET /api/addons/terminal/user/output`, `POST /api/addons/terminal/user/input` |
 | Client config | `GET /api/addons/terminal/client-config` |
 
-The Assistant uses the same sandbox with a native `run_terminal` tool. It
+The Harness uses the same sandbox with a native `run_terminal` tool. It
 maps the farm identity to `X-User-Id` and the conversation to
 `X-Session-Id`; Open Terminal provisions an OS user, a `0700` home, and a
 session-scoped working directory. Files written under `artifacts/` are
-exposed in the Assistant's **Artifacts** tab for download/delete. Rows are
+exposed in the Harness's **Artifacts** tab for download/delete. Rows are
 whole-card selects (no radio/checkbox control): click any row to toggle it,
 use **All** to select everything, then **Download** (one zip for multiple) or
 **Delete** (immediate, no confirm prompt). The Artifacts tab and terminal tool
@@ -204,7 +204,7 @@ The addon installs:
 - limits: memory, CPUs, PID limit; loopback-only host bind
 
 Uninstall removes the container; per-user home data is kept unless **Purge
-data on uninstall** is checked. The Assistant auto-installs the container on
+data on uninstall** is checked. The Harness auto-installs the container on
 first terminal-tool use if it is missing.
 
 ### Security and best practices

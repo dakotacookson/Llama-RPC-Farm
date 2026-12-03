@@ -1147,8 +1147,8 @@ function _renderAppGrants(k) {
     const on = k.assistant === undefined ? true : !!k.assistant;
     asst.innerHTML = `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-feature-assistant>
       <input type="checkbox" tabindex="-1" ${on ? "checked" : ""}>
-      <span class="chip-name">Chat assistant</span>
-      <span class="chip-sub">Chat tab + Assistant API</span>
+      <span class="chip-name">Harness</span>
+      <span class="chip-sub">Chat tab + Harness API</span>
     </div>`;
     asst.querySelector("[data-feature-assistant]")?.addEventListener("click", (e) => {
       const card = e.currentTarget;
@@ -6875,7 +6875,7 @@ async function loadSetupAccess() {
   host.innerHTML = `
     <div class="setup-feature"><b><i class="fa-solid fa-users"></i> Groups</b><p>${groups.length} group${groups.length === 1 ? "" : "s"} configured. Reusable grants for models, skills, prompts, MCP, memory, plugins, and limits.</p></div>
     <div class="setup-feature"><b><i class="fa-solid fa-layer-group"></i> Keys</b><p>${keys.length} active key${keys.length === 1 ? "" : "s"}. Each key belongs to groups and can add its own grants.</p></div>
-    <div class="setup-feature"><b><i class="fa-solid fa-shield-halved"></i> Apps</b><p>Gate the Assistant, MCP, Skills, Prompts, Plugins, Memory, and Terminals per user/group.</p></div>
+    <div class="setup-feature"><b><i class="fa-solid fa-shield-halved"></i> Apps</b><p>Gate the Harness, MCP, Skills, Prompts, Plugins, Memory, and Terminals per user/group.</p></div>
     <div class="setup-feature"><b><i class="fa-solid fa-box-open"></i> Catalogs</b><p>Allow installed addon content without allowing registry browsing or installs.</p></div>`;
 }
 
@@ -7024,9 +7024,9 @@ async function setupEnableAssistantDefaults() {
       terminal: true,
     };
     await api("POST", "/api/assistant/settings", { settings });
-    if (st) st.textContent = `Assistant defaults saved: ${settings.skills.length} Skill(s), ${settings.prompts.length} prompt(s), ${settings.mcp_servers.length} MCP server(s), terminal enabled.`;
+    if (st) st.textContent = `Harness defaults saved: ${settings.skills.length} Skill(s), ${settings.prompts.length} prompt(s), ${settings.mcp_servers.length} MCP server(s), terminal enabled.`;
   } catch (e) {
-    if (st) st.textContent = "Could not save Assistant defaults: " + (e.message || e);
+    if (st) st.textContent = "Could not save Harness defaults: " + (e.message || e);
   }
 }
 
@@ -7041,7 +7041,7 @@ async function loadSetupAssistantStatus() {
     const term = cfg.terminal_installed ? "terminal installed" : "terminal not installed";
     st.textContent = `${sk} Skill(s) · ${pr} prompt(s) · ${mc} MCP server(s) · ${term}.`;
   } catch (e) {
-    st.textContent = "Could not load Assistant capabilities: " + (e.message || e);
+    st.textContent = "Could not load Harness capabilities: " + (e.message || e);
   }
 }
 
@@ -9560,7 +9560,7 @@ async function loadSettings() {
       const n = Array.isArray(s.ollama_models) ? s.ollama_models.length : 0;
       ohint.textContent = s.ollama_api_key_set
         ? `Key saved${n ? ` — ${n} cloud model(s) loaded` : " — load models to refresh"}.`
-        : "Not configured — the Assistant stays on local models.";
+        : "Not configured — the Harness stays on local models.";
     }
     if (s.ollama_api_key_set) loadOllamaStatus();
     else {
@@ -9742,7 +9742,7 @@ on("#set-ollama-clear", "click", async (e) => {
     await api("DELETE", "/api/assistant/cloud/models");
     const hint = $("#set-ollama-hint");
     if (hint) hint.textContent =
-      "Not configured — the Assistant stays on local models.";
+      "Not configured — the Harness stays on local models.";
     const usage = $("#set-ollama-usage");
     if (usage) usage.textContent = "";
     toast("Ollama Cloud key cleared", "warn");
@@ -18596,7 +18596,7 @@ function _asstRenderCloudAdmin(configured) {
   if (!hint) return;
   hint.textContent = configured
     ? "Key saved in the vault — cloud models are available to grant in Access."
-    : "Not configured — the Assistant stays on local models.";
+    : "Not configured — the Harness stays on local models.";
   const usage = $("#asst-cloud-usage");
   if (configured) _asstLoadCloudAdminStatus();
   else if (usage) usage.textContent = "";
@@ -21538,6 +21538,7 @@ async function asstSend() {
 
   const body = {
     model, capability,
+    decision_model: $("#asst-decision")?.value || "",
     agent: $("#asst-agent")?.value || "",
     messages: _asst.history
       .filter(m => m.role !== "assistant" || String(m.content || "").trim())

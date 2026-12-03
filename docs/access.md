@@ -124,7 +124,7 @@ Rules:
 - **Creator auto-grant:** when a restricted key creates a new model or a new
   `mid--variant` config, the new token is added to that key's own `models:`
   allowlist automatically, so it is already **ON** in Access (no admin step).
-  Variants created by that key also appear in its Assistant model pickers.
+  Variants created by that key also appear in its Harness model pickers.
 - `private: true` on a model hides it from every key-scoped request
   regardless of grant membership; scoping can only narrow.
 
@@ -253,7 +253,7 @@ Two layers control whole surfaces:
 ```yaml
 access_keys:
   sk-user:
-    assistant: true                 # Chat assistant tab + /api/assistant/*
+    assistant: true                 # Harness tab + /api/assistant/*
     addons: [mcp, skills, prompts, plugins, memory, terminal]
     catalogs: [mcp, skills, prompts, plugins]
     surfaces: [tests, serve, logs, code_terminals, machines, groups]
@@ -284,7 +284,7 @@ The key editor now includes **Plugins this key may use** with **All plugins**
 or **Selected only**. Grants are enforced in:
 
 - `GET /api/addons/plugins/bundle` (companion sync)
-- the Assistant desktop plugin catalog
+- the Harness desktop plugin catalog
 - plugin tools, commands, agents, and providers
 - the installed-plugin fallback shown in Tools
 

@@ -7216,7 +7216,7 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
 .asst-chat-foot { display:grid; grid-template-columns:repeat(3, minmax(0,1fr)); gap:4px; border-top:1px solid var(--border-soft); padding-top:8px; flex:0 0 auto; }
 .asst-chat-foot .small { width:100%; justify-content:center; }
 
-/* Chat assistant interaction polish */
+/* Harness interaction polish */
 .asst-chat-search { width:100%; margin:0 0 6px; padding:6px 8px; font-size:.8em; }
 .asst-side-toolbar { flex-wrap:wrap; }
 .asst-stop-btn { color:var(--bad); border-color:var(--bad); background:var(--bad-dim, rgba(255,99,99,.12)); }
@@ -7507,10 +7507,10 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
   #tab-assistant .asst-header .addon-hero-icon { display:none; }
   #tab-assistant .asst-header {
     display:grid;
-    grid-template-columns:auto minmax(0,1fr) auto auto;
-    grid-template-areas:"menu title status settings";
+    grid-template-columns:auto minmax(0,1fr) auto auto auto;
+    grid-template-areas:"menu title status settings notif";
     align-items:center;
-    column-gap:6px; row-gap:0;
+    column-gap:4px; row-gap:0;
   }
   #tab-assistant #asst-side-toggle { grid-area:menu; }
   #tab-assistant .asst-head-copy { grid-area:title; min-width:0 !important; }
@@ -7518,10 +7518,11 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
     font-size:1.05em; white-space:nowrap; overflow:hidden;
     text-overflow:ellipsis;
   }
-  #tab-assistant #asst-status { font-size:11px; padding-left:7px; padding-right:7px; }
-  #tab-assistant #asst-settings-btn { padding-left:8px; padding-right:8px; }
+  #tab-assistant #asst-status { font-size:11px; padding-left:6px; padding-right:6px; }
+  #tab-assistant #asst-settings-btn { padding-left:7px; padding-right:7px; }
   #tab-assistant #asst-status { grid-area:status; justify-self:end; }
   #tab-assistant #asst-settings-btn { grid-area:settings; justify-self:end; }
+  #tab-assistant #asst-notif-btn { grid-area:notif; justify-self:end; padding-left:7px; padding-right:7px; }
 }
 
 .asst-composer { position:relative; }

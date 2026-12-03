@@ -178,7 +178,7 @@ APIs: `/api/machines`, `/api/models?full=1`, `/api/rpc-map`,
 
 API: `/api/models/{id}/tune/{estimate,defaults,start,status,cancel,seed,drift}`.
 
-## Assistant
+## Harness
 
 ```bash
 ./farmctl assistant --config

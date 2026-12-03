@@ -1,6 +1,6 @@
-# Chat assistant: one per-user chat for every model type
+# Harness: one per-user chat for every model type
 
-The **Chat assistant** tab (under **User**) is a single chat that combines the farm's model
+The **Harness** tab (under **User**) is a single chat that combines the farm's model
 capabilities with the user's Farm Addons context. Everything is scoped to the
 caller's access key / login session: model visibility, Skills and MCP grants,
 Qdrant collections, the terminal sandbox identity, and the stored conversation.
@@ -13,7 +13,7 @@ Qdrant collections, the terminal sandbox identity, and the stored conversation.
   unlabeled fences fall back to auto-detection; inline code stays plain.
   ```` ```mermaid ```` fences render as diagrams via a lazy-loaded Mermaid
   bundle (fetched only when a message contains one; `securityLevel: strict`).
-  The native Chat tab uses the same full Markdown renderer as the Assistant.
+  The native Chat tab uses the same full Markdown renderer as the Harness.
   The dynamic system prompt tells the model to use Markdown structure
   (headings, lists, GFM tables), always language-tag code fences, and use
   Mermaid fences for diagrams (never inside another code fence).
@@ -45,7 +45,7 @@ Qdrant collections, the terminal sandbox identity, and the stored conversation.
   reply continues. Skip resolves it immediately (no timeout wait).
 - Feature flag: `features.assistant` in `settings.yaml` (or
   `FARM_ASSISTANT_ENABLED`). Off hides the tab and returns 404 from the
-  Assistant APIs.
+  Harness APIs.
 
 ## Capabilities
 
@@ -96,7 +96,7 @@ Qdrant collections, the terminal sandbox identity, and the stored conversation.
 - The composer auto-grows up to a cap; the message column is capped at a
   readable width.
 - A **Stop** button replaces Send while generating; stopping keeps any partial
-  answer. Assistant replies have a hover **Copy** action.
+  answer. Harness replies have a hover **Copy** action.
 - The message log sticks to the bottom only when already near it, so scrolling
   up to read doesn't get yanked back.
 - Chats can be searched by title; an empty chat shows starter suggestions.
@@ -105,7 +105,7 @@ Qdrant collections, the terminal sandbox identity, and the stored conversation.
 
 ## Todo lists
 
-The Assistant has an OpenCode-style task list. The `update_todos` tool replaces
+The Harness has an OpenCode-style task list. The `update_todos` tool replaces
 a list of items (`content`, `status` = pending/in_progress/completed/cancelled,
 optional `priority`); the model is prompted to break multi-step work into 3–8
 concrete steps with exactly one `in_progress`.
@@ -118,12 +118,26 @@ concrete steps with exactly one `in_progress`.
 - `GET /api/assistant/todos?chat_id=` returns the master list.
 - Skipped for one-step requests.
 
+## Decision-model layer (optional)
+
+When a user selects a **Decision** model in Harness → Settings → Models, the
+Harness injects a decision-layer policy into the live system prompt and exposes
+the `ask_decision` tool. The tool sends a concise state, a routing/sorting
+question, and 2–8 concrete options to the configured TypeSafe `/v1/systemone`
+model, then returns the winning option, probabilities, and confidence.
+
+Use it as a cheap first pass for classification, sorting, ranking, or routing —
+especially before heavier automation, heartbeat, or sub-agent reasoning. The
+Harness treats confidence below `0.5`, ambiguous options, or a tool failure as
+inconclusive and falls back to the active chat or automation model. An explicit
+user instruction always wins over the decision model.
+
 ## Ollama Cloud provider (optional)
 
-The Assistant can also run on **Ollama Cloud** without changing any other
+The Harness can also run on **Ollama Cloud** without changing any other
 farm feature.
 
-- **Setup:** Assistant → Settings → **Cloud**. The key is stored per
+- **Setup:** Harness → Settings → **Cloud**. The key is stored per
   access-key identity in the secrets vault; another identity cannot see or use
   it, even if granted model access. The legacy farm-wide key is migrated to the
   admin identity on first use.
@@ -132,7 +146,7 @@ farm feature.
   Vision comes from Ollama's `capabilities` metadata, not name guessing.
 - **No model grants:** cloud models are not part of the general Access model
   grid. Possession of that identity's Ollama key is the gate.
-- **Scope:** only the Assistant/companion chat uses the provider. Launch,
+- **Scope:** only the Harness/companion chat uses the provider. Launch,
   downloads, the Chat test tab, and every other farm surface stay local.
 - **Tools, Skills, MCP, memory, terminal:** unchanged — they execute on the
   farm; only inference goes to `https://ollama.com/v1`.
@@ -164,7 +178,7 @@ native shell).
 
 ## Sub-agents
 
-The Assistant can delegate independent subtasks to background **sub-agents**
+The Harness can delegate independent subtasks to background **sub-agents**
 (orchestrator-worker). Each runs with its own context and tool loop, returns a
 concise report to the parent, and never talks to the user, asks questions, or
 spawns more agents. The main chat folds their reports into one answer.
@@ -179,7 +193,7 @@ spawns more agents. The main chat folds their reports into one answer.
   Load balancing adds independent replicas with their own full ctx-size, so it
   does **not** shrink per-slot context — raising `parallel` does. Example:
   128k with `parallel 2` → **64k per agent**; LB to 2 machines × 2 → 4 slots,
-  still ~64k each. The Assistant's context compaction uses this per-slot
+  still ~64k each. The Harness's context compaction uses this per-slot
   budget, not the headline ctx-size.
 - **Shared run board (Phase 0)**: a spawn with more than one agent creates a
   run directory in the master user's space (`runs/<run_id>/`) with
@@ -221,10 +235,10 @@ spawns more agents. The main chat folds their reports into one answer.
 
 Anyone signed in to the farm can use a **live** desktop companion’s terminal
 and workspace by opening the **Desktop** tab; the companion must be connected
-with the harness enabled. When connected with a workspace, the Assistant gets a
+with the harness enabled. When connected with a workspace, the Harness gets a
 gated code toolset: `read`, `list_dir`, `glob`, `grep`, `write`, `edit`, and
 `patch`. These tools run only on the companion machine, are confined to the
-selected workspace, and are omitted entirely for the web Assistant and Android.
+selected workspace, and are omitted entirely for the web Harness and Android.
 
 - `/api/assistant/config` exposes `desktop_agent`, `desktop_agent_connected`,
   and `desktop_agent_workspace`.
@@ -234,9 +248,9 @@ selected workspace, and are omitted entirely for the web Assistant and Android.
 - If a companion has no workspace, its terminal still runs in the companion
   home folder; file/git buttons stay disabled until a workspace is chosen.
 - A **None — use Open Terminal** card disables companion routing and switches
-  the Assistant back to the farm’s Docker Open Terminal sandbox.
+  the Harness back to the farm’s Docker Open Terminal sandbox.
 - Permissions, saved approvals, and custom profiles/commands live in
-  **Assistant Settings → Desktop**, not the Desktop tab.
+  **Harness Settings → Desktop**, not the Desktop tab.
 - Harness polls carry the workspace root; filesystem jobs run in the companion
   and return structured data.
 - The dynamic prompt tells the model to inspect before editing and report paths
@@ -246,7 +260,7 @@ selected workspace, and are omitted entirely for the web Assistant and Android.
 ## Desktop agent permissions (companion only)
 ### Full bypass
 
-Assistant Settings → Desktop includes **Full bypass — trust every tool
+Harness Settings → Desktop includes **Full bypass — trust every tool
 action**. It skips desktop permission approvals for edits, shell, plugins,
 Skills, and MCP resources. It is per-user, saved encrypted, and intentionally
 loud; it does not bypass model access, authentication, or workspace sandboxing.
@@ -258,19 +272,19 @@ offers **Allow once**, **Always allow**, and **Reject**; “always” saves a
 project-scoped pattern (exact path or command prefix). Saved approvals are
 owner-scoped and can be listed/cleared from **Tools → Desktop agent**.
 
-Web Assistant and Android keep their existing terminal/MCP gates.
+Web Harness and Android keep their existing terminal/MCP gates.
 
 ## Desktop agent undo and snapshots (companion only)
 
 Every desktop `write`, `edit`, and `patch` takes a file snapshot before it
-runs. The Assistant can list and restore snapshots with `list_snapshots` and
+runs. The Harness can list and restore snapshots with `list_snapshots` and
 `restore_snapshot`; snapshots live on the companion, outside the workspace.
 Chats also support **Undo last turn** (`POST /api/assistant/chats/{id}/revert`)
 to drop the latest user/assistant exchange and continue from a clean boundary.
 
 ## Desktop project instructions (companion only)
 
-In desktop-agent mode the Assistant reads `AGENTS.md` files from the selected
+In desktop-agent mode the Harness reads `AGENTS.md` files from the selected
 workspace (root plus nested directories) and adds them to the system prompt.
 Reads are cached briefly and refreshed per turn. Web and Android sessions do
 not discover local project files.
@@ -284,7 +298,7 @@ them. Background command subagents are not enabled yet.
 
 
 Desktop sessions can select an agent profile (Build, Plan, Explore, Review,
-or a custom profile) from **Assistant Settings → Models**. Profiles add a
+or a custom profile) from **Harness Settings → Models**. Profiles add a
 system prompt, optional model, step budget, and ordered permission rules;
 `spawn_agents` tasks can request a profile by name.
 
@@ -345,7 +359,7 @@ sub-gated by the `catalogs` grant.
 
 ## Skill creation and curation
 
-The Assistant can propose `skill_create`, `skill_update`, and `skill_delete`
+The Harness can propose `skill_create`, `skill_update`, and `skill_delete`
 actions. They reuse the existing Farm Addons Skills store/endpoints and pass
 through the desktop permission gate (`skill_write`, default **Ask**); no
 parallel skill store exists. `skill_curate` runs a read-only scan for duplicate,
@@ -354,7 +368,7 @@ a skill automatically.
 
 ## Language server (LSP) code intelligence
 
-When a desktop companion is connected, the Assistant can use real language
+When a desktop companion is connected, the Harness can use real language
 servers through the companion harness:
 
 - `lsp_symbols` / `lsp_workspace_symbols`
@@ -381,7 +395,7 @@ durable preferences/decisions, never secrets or ordinary chat.
 
 Access keys/groups now gate whole surfaces, not just model grants:
 
-- `assistant` — the Chat assistant tab and `/api/assistant/*`
+- `assistant` — the Harness tab and `/api/assistant/*`
 - `addons` — `mcp`, `skills`, `prompts`, `plugins`, `memory`, `terminal`
 - `catalogs` — `mcp`, `skills`, `prompts`, `plugins`; effective only when the
   matching addon is allowed
@@ -436,7 +450,7 @@ the chat response.
 ## MCP instructions
 
 Connected MCP servers’ initialization instructions are included in the
-Assistant prompt for selected servers. MCP resources/prompts are available as
+Harness prompt for selected servers. MCP resources/prompts are available as
 tools; prompt-as-slash-command, elicitation, and OAuth UI remain open.
 
 MCP prompts are exposed as slash commands using `<namespace>:<prompt>` with
@@ -445,7 +459,7 @@ in the composer command menu while the server is connected.
 
 ## Offline message queue
 
-When the browser is offline, Assistant text messages are queued locally and a
+When the browser is offline, Harness text messages are queued locally and a
 banner offers Send/Clear. Queued messages are not sent automatically; the user
 flushes them when back online. Attachments are not queued yet.
 
@@ -469,7 +483,7 @@ the code is then invalidated.
 
 Settings are per owner, not per tab. A model, skill, MCP, terminal, context,
 or system-prompt change saves to the encrypted owner store and is immediately
-broadcast over `/api/assistant/settings/stream` to every other open Assistant
+broadcast over `/api/assistant/settings/stream` to every other open Harness
 client for that owner (web tab, companion, phone). The originating client
 ignores its own event via a per-page `client_id`; other clients apply the new
 settings without a reload.
@@ -509,9 +523,9 @@ collection, system prompt, temperature, max tokens, `decision_model`,
 `skills` (slugs), `prompts` (slugs),
 `mcp_servers` (namespaces), and `terminal` (bool). They are saved on change
 and restored on open; the settings flush is guarded so an unopened/empty
-Assistant page can never overwrite saved preferences.
+Harness page can never overwrite saved preferences.
 
-The Assistant never shares conversations, settings, collections, or sandbox
+The Harness never shares conversations, settings, collections, or sandbox
 workspaces across keys.
 
 ## Endpoints
@@ -524,8 +538,8 @@ workspaces across keys.
 | GET/POST/DELETE | `/api/assistant/chats/{id}` | Open/save/delete one chat |
 | POST | `/api/assistant/chats/{id}/clear` | Clear a chat's messages |
 | GET/POST/DELETE | `/api/assistant/history` | Legacy active-chat alias |
-| GET/POST | `/api/assistant/settings` | Per-owner Assistant settings (including tool selections) |
-| GET | `/api/assistant/settings/stream` | Owner-scoped SSE: settings changes pushed to every open Assistant client |
+| GET/POST | `/api/assistant/settings` | Per-owner Harness settings (including tool selections) |
+| GET | `/api/assistant/settings/stream` | Owner-scoped SSE: settings changes pushed to every open Harness client |
 | POST | `/api/assistant/chat` | Streaming chat (SSE; `memory`, `tool_call`, `tool_result` events) |
 | POST | `/api/assistant/stop` | Cancel sub-agents + close upstream streams for a chat |
 | POST/DELETE | `/api/assistant/cloud/models` | Admin: save/refresh or clear Ollama Cloud key + model cache |
@@ -533,7 +547,7 @@ workspaces across keys.
 | POST | `/api/assistant/ingest` | Extract + embed uploaded documents |
 | POST | `/api/assistant/memory/create` / `clear` / `delete` | Manage a granted collection |
 | POST | `/api/assistant/memory/document` | Reconstruct a document from its chunks (by doc_id) |
-| POST | `/api/assistant/decide`, `/api/assistant/decision` | Legacy/standalone decision helpers; not part of the Assistant composer |
+| POST | `/api/assistant/decide`, `/api/assistant/decision` | Legacy/standalone decision helpers; not part of the Harness composer |
 
 Conversations are capped and stored server-side; history is never put in
 browser localStorage.
@@ -564,11 +578,11 @@ browser localStorage.
   PDF/DOCX/PPTX/XLSX/CSV/TSV/HTML/XML/JSON/EPUB/RTF/ODT/ODS/ODP/EML/IPYNB/
   ZIP; without it, pypdf/python-docx/openpyxl and a stdlib CSV/TSV →
   Markdown table fallback cover the older formats.
-- **Per-user collection:** when a logged-in user opens the Assistant and
+- **Per-user collection:** when a logged-in user opens the Harness and
   Qdrant is running, `<login>-assistant-farm` is created automatically and
   selected by default.
-- **Temperature and max tokens are not sent by the Assistant.** Each model's
-  own launch flags define them; the Assistant never overrides per-model
+- **Temperature and max tokens are not sent by the Harness.** Each model's
+  own launch flags define them; the Harness never overrides per-model
   sampling.
 - The **Chat** list includes vision-capable models (they handle text too);
   Audio/embedding models are excluded from Chat.
@@ -610,7 +624,7 @@ browser localStorage.
   identity. Cloud models are not part of the general model-grant grid; legacy
   farm-wide keys migrate to the admin identity. Context is fetched from
   Ollama `/api/show`; concurrency still reserves one slot for chat.
-- **Assistant UX:** full-width vertical messages; Markdown only when useful;
+- **Harness UX:** full-width vertical messages; Markdown only when useful;
   structured short paragraphs/lists for multi-part answers; ask_user always has
   2+ options plus free text; prose offers are no longer auto-modalized; no fixed
   tool-round cap by default; tool calls stream arguments live.

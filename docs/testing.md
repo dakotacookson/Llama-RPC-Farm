@@ -63,6 +63,6 @@ FARM_LIVE_SMALL_MODEL=qwen3-0-6b-demo \
 ```
 
 It covers qwen 4B chat streaming, embeddings, Laya decision, ASR audio,
-Assistant SSE, and `farmctl` tune/assistant/terminal contracts. A real
+Harness SSE, and `farmctl` tune/assistant/terminal contracts. A real
 small-model tune is separately gated with `FARM_LIVE_TUNE=1` because it
 restarts peers and can take minutes.

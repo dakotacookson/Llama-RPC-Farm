@@ -30,7 +30,7 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
 · [Quick start](#quick-start) · [Documentation](#documentation) ·
 [Discussions](https://github.com/dakotacookson/Llama-RPC-Farm/discussions)
 
-**Companion apps:** [Android + desktop clients for the Assistant](https://github.com/dakotacookson/llama-farm-chat-companion)
+**Companion apps:** [Android + desktop clients for the Harness](https://github.com/dakotacookson/llama-farm-chat-companion)
 · [Companion releases](https://github.com/dakotacookson/llama-farm-chat-companion/releases)
 
 ## What it does
@@ -59,21 +59,21 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
   [Skills addons](docs/skills-addons.md), [Memory addons](docs/memory-addons.md),
   and [Terminals](docs/terminals.md).
 
-- **Chat assistant** — one per-user chat across chat, vision, audio dictation,
+- **Harness** — one per-user chat across chat, vision, audio dictation,
   document memory, and tools. Pick which Skills and MCP servers the model may
   use, optionally enable the per-user terminal sandbox, and watch the tool
   calls it makes. Settings and history stay scoped to the signed-in user.
-  See [Assistant](docs/assistant.md) and the
+  See [Harness](docs/assistant.md) and the
   [Android/desktop companion apps](https://github.com/dakotacookson/llama-farm-chat-companion).
 
   <p align="center">
-    <img src="docs/img/assistant-chat.png" alt="Chat assistant with tools, memory, and sub-agents" width="90%">
+    <img src="docs/img/assistant-chat.png" alt="Harness with tools, memory, and sub-agents" width="90%">
   </p>
   <p align="center">
-    <img src="docs/img/assistant-panels.png" alt="Assistant Tools & Skills panel and Agents cards" width="80%">
+    <img src="docs/img/assistant-panels.png" alt="Harness Tools & Skills panel and Agents cards" width="80%">
   </p>
   <p align="center">
-    <img src="docs/img/assistant-cloud.png" alt="Assistant settings: optional Ollama Cloud provider" width="65%">
+    <img src="docs/img/assistant-cloud.png" alt="Harness settings: optional Ollama Cloud provider" width="65%">
   </p>
 
 - **Watch the cluster think** — the Flow Visualizer shows real per-tensor
@@ -172,7 +172,7 @@ login and include the embedded gateway.
 ./farmctl start                       # start llama-swap (loads on demand)
 ./farmctl launch --model my-model     # warm ONE model
 ./farmctl tune my-model --start --wait # estimate, benchmark, save winner
-./farmctl assistant --config          # Assistant models/tools/memory
+./farmctl assistant --config          # Harness models/tools/memory
 ./farmctl ask "Summarize this" --model my-model  # stream one reply
 ./farmctl terminal --status           # Open Terminal addon
 ./farmctl addons --compatibility      # Linux/macOS/Windows/ARM support
@@ -221,7 +221,7 @@ Point any OpenAI- or Anthropic-compatible client at the gateway (`:8090`)
 or llama-swap directly (`:8080`). The in-app **Connect** tab generates
 copyable configs and can test the endpoint. **User → Client config** shows
 every system that identity can actually use (models, Qdrant proxy, MCP,
-Skills, Obsidian, Terminal, Assistant) with per-system copy/download cards
+Skills, Obsidian, Terminal, Harness) with per-system copy/download cards
 and an all-in-one AI setup config. Keys, per-user model grants, optional
 daily/weekly/monthly request limits, and client configs:
 **[docs/access.md](docs/access.md)**.
@@ -342,7 +342,7 @@ control over where every layer runs. More:
 | [docs/configuration.md](docs/configuration.md) | Every config file, what owns it — incl. `storage_mode` / model sync and engine selection |
 | [docs/api.md](docs/api.md) | Full HTTP/WebSocket endpoint reference |
 | [docs/staging.md](docs/staging.md) | Staging build prereleases, download testing, and manual promotion to main |
-| [docs/assistant.md](docs/assistant.md) | Chat assistant tab (under User): per-user chat, dictation, memory, selected Skills/MCP tools, optional terminal sandbox, agentic memory and document context |
+| [docs/assistant.md](docs/assistant.md) | Harness tab (under User): per-user chat, dictation, memory, selected Skills/MCP tools, optional terminal sandbox, agentic memory and document context |
 | [docs/terminals.md](docs/terminals.md) | All terminal surfaces: admin Agent PTY (Linux/macOS) and per-user Open Terminal Docker sandbox, artifacts, platform limits |
 | [docs/cli.md](docs/cli.md) | `farmctl` commands for tune, assistant/ask, terminal, addons, machines and groups |
 | [docs/addons-compatibility.md](docs/addons-compatibility.md) | Addon support matrix for Linux, macOS, Windows, ARM/Raspberry Pi |
