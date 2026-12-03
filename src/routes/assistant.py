@@ -2227,6 +2227,19 @@ def _ids_with_variants(models) -> list:
     return out
 
 
+_STATUS_CACHE: dict = {}
+
+
+def _cached_status(key: str, fn, ttl: float = 8.0):
+    now = time.time()
+    hit = _STATUS_CACHE.get(key)
+    if hit and now - hit[0] < ttl:
+        return hit[1]
+    val = fn()
+    _STATUS_CACHE[key] = (now, val)
+    return val
+
+
 def _memory_state():
     """Whether the memory stack (Qdrant) is usable right now."""
     try:
@@ -2349,7 +2362,7 @@ def _context(request: Request) -> dict:
         pass
 
     qallow = access.request_qdrant_allow(request)
-    mem_available, mem_reason = _memory_state()
+    mem_available, mem_reason = _cached_status("memory", _memory_state, 8.0)
     user_coll = _user_collection(request)
     try:
         colls = qdrant.collections() if mem_available else []
@@ -2363,7 +2376,7 @@ def _context(request: Request) -> dict:
     terminal_installed = False
     terminal_running = False
     try:
-        tst = terminal.status()
+        tst = _cached_status("terminal", terminal.status, 8.0)
         tc = tst.get("container") or {}
         terminal_installed = bool(tc.get("exists"))
         terminal_running = bool(tc.get("running"))
