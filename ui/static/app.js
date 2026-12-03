@@ -76,7 +76,10 @@ async function api(method, url, body, signal) {
     // Session expired / not signed in: surface the login modal instead of a
     // wall of failing calls. (Don't loop on the login call's own 401.)
     if (res.status === 401 && url !== "/api/auth/login") {
-      try { if (typeof showLogin === "function") showLogin(true, false); } catch (_) {}
+      const lm = $("#login-modal");
+      if (!lm || lm.classList.contains("hidden")) {
+        try { if (typeof showLogin === "function") showLogin(true, false); } catch (_) {}
+      }
     }
     const detail = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(detail.detail || res.statusText);
@@ -6468,6 +6471,12 @@ function showLogin(force, setupMode) {
   const m = $("#login-modal");
   if (!m) return;
   const setup = Boolean(setupMode);
+  const mode = setup ? "setup" : "login";
+  if (!m.classList.contains("hidden") && m.dataset.mode === mode) return;
+  m.dataset.mode = mode;
+  try { stopAutoRefresh(); } catch (_) {}
+  try { if (typeof logsDisconnect === "function") logsDisconnect(); } catch (_) {}
+  try { if (typeof faultWs !== "undefined" && faultWs) faultWs.close(); } catch (_) {}
   const title = $("#login-title");
   if (title) title.innerHTML = setup
     ? '<i class="fa-solid fa-user-plus"></i> Create admin account'
