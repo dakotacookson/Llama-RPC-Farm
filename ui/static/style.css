@@ -7557,3 +7557,13 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .asst-harness-card .hd { font-size:.72em; color:var(--muted); margin-top:2px; }
 .asst-harness-dot { width:8px; height:8px; border-radius:50%; background:var(--muted); }
 .asst-harness-dot.live { background:var(--ok); }
+
+/* Assistant notification inbox */
+.notif-list { display:flex; flex-direction:column; gap:8px; }
+.notif-card { display:flex; gap:10px; align-items:flex-start; padding:10px 12px; border:1px solid var(--border-soft); border-radius:10px; background:var(--inset); }
+.notif-card .notif-main { flex:1; min-width:0; }
+.notif-card .notif-name { font-weight:650; font-size:.9em; }
+.notif-card .notif-sum { color:var(--text-2); font-size:.82em; line-height:1.4; margin-top:3px; white-space:pre-wrap; }
+.notif-card .notif-meta { color:var(--muted); font-size:.72em; margin-top:4px; }
+.notif-card .notif-actions { display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end; }
+#asst-notif-badge { margin-left:3px; }

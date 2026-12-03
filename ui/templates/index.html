@@ -2313,6 +2313,7 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <button class="small" id="asst-side-toggle" title="Show/hide Chats and Tools" aria-label="Toggle chats and tools"><i class="fa-solid fa-table-columns"></i></button>
         <span id="asst-status" class="serving-ind">idle</span>
+        <button class="small" id="asst-notif-btn" title="Notifications" aria-label="Notifications"><i class="fa-solid fa-bell"></i> <span id="asst-notif-badge" class="badge" hidden>0</span></button>
         <button class="small" id="asst-settings-btn" title="Assistant settings" aria-label="Assistant settings"><i class="fa-solid fa-gear"></i> Settings</button>
         <button class="small" id="asst-new"><i class="fa-solid fa-plus"></i> New chat</button>
       </div>
@@ -2416,7 +2417,11 @@ technical | bugs, errors, login problems</textarea></label>
                   <button type="button" class="small" id="asst-auto-close"><i class="fa-solid fa-xmark"></i></button></div>
                 <div class="modal-body" style="display:flex;flex-direction:column;gap:8px">
                   <label>Name <input id="asst-auto-name" placeholder="Nightly repo check"></label>
-                  <label>Cron / interval <input id="asst-auto-cron" placeholder="0 3 * * *"></label>
+                  <div class="row" style="gap:8px">
+                    <label>Trigger <select id="asst-auto-trigger"><option value="cron">Schedule</option><option value="event">Event</option></select></label>
+                    <label id="asst-auto-event-wrap" style="display:none">Event <select id="asst-auto-event"><option value="chat_created">Chat created</option><option value="chat_saved">Chat saved</option><option value="chat_deleted">Chat deleted</option></select></label>
+                  </div>
+                  <label id="asst-auto-cron-wrap">Cron / interval <input id="asst-auto-cron" placeholder="0 3 * * *"></label>
                   <div class="row" style="gap:8px">
                     <label>Mode <select id="asst-auto-kind"><option value="task">Task</option><option value="heartbeat">Heartbeat</option></select></label>
                     <label>Target <select id="asst-auto-target"><option value="sandbox">Open Terminal sandbox</option><option value="companion">Companion terminal</option><option value="agent">Assistant agent</option></select></label>

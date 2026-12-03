@@ -18951,6 +18951,99 @@ function _asstDeleteArtifact(path) {
   return _asstDeleteArtifacts([path]);
 }
 
+let _asstNotifications = [];
+
+function _asstNotifBadge() {
+  const b = $("#asst-notif-badge");
+  if (!b) return;
+  b.hidden = !_asstNotifications.length;
+  b.textContent = String(_asstNotifications.length);
+}
+
+async function _asstLoadNotifications() {
+  try {
+    const r = await api("GET", "/api/assistant/notifications");
+    _asstNotifications = r.notifications || [];
+    _asstNotifBadge();
+    if ($("#asst-notif-modal")) _asstRenderNotifications();
+  } catch (_) {}
+}
+
+function _asstCloseNotifications() {
+  $("#asst-notif-modal")?.remove();
+}
+
+function _asstRenderNotifications() {
+  const m = $("#asst-notif-modal");
+  if (!m) return;
+  const host = m.querySelector(".asst-notif-list");
+  if (!host) return;
+  if (!_asstNotifications.length) {
+    host.innerHTML = '<div class="hint">No notifications.</div>';
+    return;
+  }
+  host.innerHTML = _asstNotifications.map(n => `
+    <div class="notif-card" data-notif="${escHtml(n.id)}">
+      <div class="notif-main">
+        <div class="notif-name">${escHtml(n.name || "Automation")}</div>
+        <div class="notif-sum">${escHtml(n.summary || n.status || "")}</div>
+        <div class="notif-meta">${escHtml(n.status || "")}${n.outcome ? " · " + escHtml(n.outcome) : ""} · ${_asstChatAgo((n.ts || 0) / 1000)}</div>
+      </div>
+      <div class="notif-actions">
+        <button type="button" class="small" data-notif-open="${escHtml(n.id)}">Open chat</button>
+        <button type="button" class="small" data-notif-dismiss="${escHtml(n.id)}">Dismiss</button>
+      </div>
+    </div>`).join("");
+  host.querySelectorAll("[data-notif-open]").forEach(b => b.onclick = () => {
+    const n = _asstNotifications.find(x => x.id === b.dataset.notifOpen);
+    _asstCloseNotifications();
+    const input = $("#asst-input");
+    if (input) {
+      input.value = "Scheduled automation: " + (n?.name || "Automation") +
+        "\n" + (n?.summary || n?.status || "") +
+        "\n\nInvestigate this and suggest the next step.";
+      input.focus();
+      _asstAutoGrow();
+    }
+  });
+  host.querySelectorAll("[data-notif-dismiss]").forEach(b => b.onclick = async () => {
+    try {
+      await api("DELETE", "/api/assistant/notifications/" +
+        encodeURIComponent(b.dataset.notifDismiss));
+      _asstNotifications = _asstNotifications.filter(x => x.id !== b.dataset.notifDismiss);
+      _asstNotifBadge();
+      _asstRenderNotifications();
+    } catch (e) { toast(e.message || e, "bad"); }
+  });
+}
+
+async function _asstOpenNotifications() {
+  _asstCloseNotifications();
+  const back = document.createElement("div");
+  back.id = "asst-notif-modal";
+  back.className = "modal";
+  back.innerHTML = `
+    <div class="modal-backdrop" data-notif-close></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-label="Notifications" style="max-width:760px">
+      <div class="modal-header"><h3><i class="fa-solid fa-bell"></i> Notifications</h3>
+        <div style="display:flex;gap:6px"><button type="button" class="small" id="asst-notif-clear">Clear all</button>
+        <button type="button" class="small" data-notif-close><i class="fa-solid fa-xmark"></i></button></div></div>
+      <div class="modal-body"><div class="asst-notif-list notif-list"></div></div>
+    </div>`;
+  document.body.appendChild(back);
+  back.querySelectorAll("[data-notif-close]").forEach(el =>
+    el.onclick = _asstCloseNotifications);
+  back.querySelector("#asst-notif-clear").onclick = async () => {
+    try {
+      await api("DELETE", "/api/assistant/notifications");
+      _asstNotifications = [];
+      _asstNotifBadge();
+      _asstRenderNotifications();
+    } catch (e) { toast(e.message || e, "bad"); }
+  };
+  _asstRenderNotifications();
+}
+
 let _asstAutoJobs = [];
 let _asstAutoEditId = "";
 
@@ -18961,6 +19054,11 @@ function _asstAutoFmt(ts) {
 }
 
 function _asstAutoSyncFields() {
+  const trigger = $("#asst-auto-trigger")?.value || "cron";
+  const cronWrap = $("#asst-auto-cron-wrap");
+  const eventWrap = $("#asst-auto-event-wrap");
+  if (cronWrap) cronWrap.style.display = trigger === "cron" ? "" : "none";
+  if (eventWrap) eventWrap.style.display = trigger === "event" ? "" : "none";
   const target = $("#asst-auto-target")?.value || "sandbox";
   const agent = target === "agent";
   const companion = target === "companion";
@@ -18990,6 +19088,8 @@ function _asstAutoOpen(job) {
     (job ? "Edit automation" : "New automation");
   $("#asst-auto-name").value = job?.name || "";
   $("#asst-auto-cron").value = job?.cron || "0 3 * * *";
+  $("#asst-auto-trigger").value = job?.trigger_type || "cron";
+  $("#asst-auto-event").value = job?.trigger_event || "chat_created";
   $("#asst-auto-kind").value = job?.kind || "task";
   $("#asst-auto-target").value = job?.target || "sandbox";
   $("#asst-auto-command").value = job?.command || "";
@@ -19034,7 +19134,7 @@ function _asstRenderAutomations() {
         <button class="small" data-auto-edit="${escHtml(j.id)}"><i class="fa-solid fa-pen"></i></button>
         <button class="small danger" data-auto-del="${escHtml(j.id)}"><i class="fa-solid fa-trash"></i></button>
       </div>
-      <div class="hint">${escHtml(j.cron || "")} · next ${escHtml(_asstAutoFmt(j.next_run))} · last ${escHtml(_asstAutoFmt(j.last_run))}${j.last_status ? " · " + escHtml(j.last_status) : ""}</div>
+      <div class="hint">${j.trigger_type === "event" ? "event: " + escHtml(j.trigger_event || "") : escHtml(j.cron || "")} · next ${escHtml(_asstAutoFmt(j.next_run))} · last ${escHtml(_asstAutoFmt(j.last_run))}${j.last_status ? " · " + escHtml(j.last_status) : ""}</div>
       ${j.command ? `<div class="hint"><code>${escHtml(j.command.slice(0, 240))}</code></div>` : ""}
       ${j.prompt ? `<div class="hint">${escHtml(j.prompt.slice(0, 240))}</div>` : ""}
       ${j.last_output ? `<details class="hint" style="margin-top:4px"><summary>Last output</summary><pre style="max-height:180px;overflow:auto;white-space:pre-wrap">${escHtml(String(j.last_output).slice(0, 4000))}</pre></details>` : ""}
@@ -19088,6 +19188,8 @@ async function _asstSaveAutomation() {
   const body = {
     name: $("#asst-auto-name")?.value || "",
     cron: $("#asst-auto-cron")?.value || "",
+    trigger_type: $("#asst-auto-trigger")?.value || "cron",
+    trigger_event: $("#asst-auto-event")?.value || "",
     kind: $("#asst-auto-kind")?.value || "task",
     target,
     command: $("#asst-auto-command")?.value || "",
@@ -20058,6 +20160,7 @@ async function loadAssistant() {
     _asst.cfg = await api("GET", "/api/assistant/config");
     _asstRenderConfig();
     await _asstLoadSettings();
+    _asstLoadNotifications();
     _asstStartSettingsStream();
     if (!_asst.harnessTimer) {
       _asst.harnessTimer = setInterval(_asstRefreshHarnessState, 3000);
@@ -20913,10 +21016,12 @@ on("#asst-chat-select-toggle", "click", () => {
 on("#asst-chat-select-all", "click", _asstSelectAllVisibleChats);
 
 on("#asst-chat-refresh", "click", _asstRefreshChatList);
+on("#asst-notif-btn", "click", _asstOpenNotifications);
 on("#asst-auto-refresh", "click", _asstLoadAutomations);
 on("#asst-auto-new", "click", () => _asstAutoOpen(null));
 on("#asst-auto-close", "click", _asstAutoClose);
 on("#asst-auto-backdrop", "click", _asstAutoClose);
+on("#asst-auto-trigger", "change", _asstAutoSyncFields);
 on("#asst-auto-target", "change", _asstAutoSyncFields);
 on("#asst-auto-harness", "change", () => {
   const id = $("#asst-auto-harness")?.value || "";
@@ -21279,6 +21384,10 @@ function _asstStartSettingsStream() {
         }
         if (msg.type === "notification" && msg.notification) {
           const n = msg.notification;
+          _asstNotifications.unshift(Object.assign({ id: n.id || String(Date.now()) },
+            n, { ts: n.ts || Date.now() / 1000 }));
+          _asstNotifBadge();
+          if ($("#asst-notif-modal")) _asstRenderNotifications();
           toast(String(n.summary || n.name || "Automation update"),
                 n.status === "failed" ? "bad" : "ok");
           return;

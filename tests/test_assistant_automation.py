@@ -23,3 +23,21 @@ def test_heartbeat_result_contract():
     assert outcome == "noop"
     outcome, _, _ = a._heartbeat_result(job, "created a report")
     assert outcome == "acted"
+
+
+def test_event_trigger_fires_matching_jobs(monkeypatch, tmp_path):
+    import asyncio
+    monkeypatch.setenv("FARM_ADDONS_CONFIG_DIR", str(tmp_path))
+    import assistant_automation as a
+    seen = []
+    async def fake(job):
+        seen.append(job["id"])
+        return {"ok": True}
+    monkeypatch.setattr(a, "run_job", fake)
+    j = a.save_job("owner-e", {
+        "name": "on create", "trigger_type": "event",
+        "trigger_event": "chat_created", "target": "sandbox",
+        "command": "echo ok",
+    })
+    asyncio.run(a.fire_event("owner-e", "chat_created"))
+    assert seen == [j["id"]]
