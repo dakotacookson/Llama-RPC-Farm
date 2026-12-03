@@ -20908,6 +20908,7 @@ async function _asstSelectChat(id) {
   if (!id) return;
   try {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
+    _asst.activeChatMeta = c;
     _asst.chatId = c.id;
     _asst.history = c.messages || [];
     _asst.pinnedDocs = c.pinned_docs || [];
@@ -21116,13 +21117,27 @@ async function loadAssistant() {
       "Loading history, tools, and settings…");
   }
   try {
-    if (!_asst.loaded) {
-      _asst.loaded = true;
-      await _asstLoadChats();
-    }
-    _asst.cfg = await api("GET", "/api/assistant/config");
+    const wasLoaded = _asst.loaded;
+    _asst.loaded = true;
+    // Independent reads: start them together instead of paying four serial
+    // round-trips (chats list -> active chat -> config -> settings).
+    const cfgP = api("GET", "/api/assistant/config");
+    const chatsP = wasLoaded ? Promise.resolve() : _asstLoadChats();
+    const settingsP = api("GET", "/api/assistant/settings").catch(() => null);
+    const cfg = await cfgP;
+    _asst.cfg = cfg;
     _asstRenderConfig();
-    await _asstLoadSettings();
+    // A chat may have loaded before cfg; now that desktop capabilities are
+    // known, apply the active chat's harness/workspace selection.
+    if (_asst.activeChatMeta) {
+      _asstRestoreChatDesktop(_asst.activeChatMeta).catch(() => {});
+    }
+    const sr = await settingsP;
+    if (sr) {
+      _asstApplySettings(sr.settings || {});
+      _asst.settingsReady = true;
+    }
+    await chatsP;
     _asstLoadNotifications();
     _asstStartSettingsStream();
     if (!_asst.harnessTimer) {
@@ -21688,7 +21703,9 @@ async function asstSend() {
         }
       }
       if (full) {
+        _asstStopThinking();
         s.md.classList.remove("asst-thinking-host");
+        delete s.md.dataset.thinkingShown;
         if (!s.md.dataset.answerStarted) {
           s.md.dataset.answerStarted = "1";
           s.md.classList.add("asst-answer-in");
@@ -21699,7 +21716,12 @@ async function asstSend() {
         holder.classList.add("answering");
       } else {
         s.md.classList.add("asst-thinking-host");
-        s.md.innerHTML = _asstThinkingHtml();
+        // Render the thinking host once. Replacing it on every memory/tool
+        // event restarted the animation and made "Gathering context" flash.
+        if (!s.md.dataset.thinkingShown) {
+          s.md.dataset.thinkingShown = "1";
+          s.md.innerHTML = _asstThinkingHtml();
+        }
         holder.classList.add("thinking");
       }
       if (stick) logEl.scrollTop = logEl.scrollHeight;
