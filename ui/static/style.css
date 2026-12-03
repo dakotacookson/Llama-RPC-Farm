@@ -7792,3 +7792,30 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
 .asst-agent-view-title { font-weight:650; color:var(--text); min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .asst-agent-view-sub { padding:6px 12px; color:var(--muted); font-size:.75em; border-bottom:1px solid var(--border-soft); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:0 0 auto; }
 .asst-agent-view-log { flex:1; min-height:0; overflow:auto; display:flex; flex-direction:column; gap:8px; padding:12px; }
+
+
+/* Harness cloud-provider preset cards */
+#asst-provider-catalog { align-items: stretch; }
+#asst-provider-catalog .asst-provider-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+  min-height: 74px;
+  padding: 10px;
+  text-align: left;
+  white-space: normal;
+  overflow: hidden;
+}
+#asst-provider-catalog .asst-provider-card b,
+#asst-provider-catalog .asst-provider-card .chip-sub {
+  display: block;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}

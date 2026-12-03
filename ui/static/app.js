@@ -18842,8 +18842,7 @@ async function _asstLoadProviderCatalog() {
     _asst.providerCatalog = [];
   }
   const presets = (_asst.providerCatalog || []).map(p => `
-    <button type="button" class="server-chip" data-provider-preset="${escHtml(p.id)}"
-      style="text-align:left;align-items:flex-start;flex-direction:column;gap:3px;min-height:74px">
+    <button type="button" class="server-chip asst-provider-card" data-provider-preset="${escHtml(p.id)}">
       <b>${escHtml(p.name)}</b>
       <span class="chip-sub">${escHtml(p.base_url)}</span>
       <span class="hint" style="font-size:11px">${escHtml(p.note || (p.models || []).slice(0, 2).join(", "))}</span>
