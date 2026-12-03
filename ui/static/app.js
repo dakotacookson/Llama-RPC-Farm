@@ -19493,6 +19493,33 @@ function _asstAnswerHtml(src) {
     : `<div class="asst-plain">${escHtml(t).replace(/\n/g, "<br>")}</div>`;
 }
 
+function _asstToolTraceHtml(tools) {
+  const list = Array.isArray(tools) ? tools : [];
+  if (!list.length) return "";
+  const rows = list.map(t => {
+    const name = String(t?.name || "tool");
+    let args = t?.args;
+    if (args && typeof args === "object") {
+      try { args = JSON.stringify(args); } catch (_) { args = String(args); }
+    }
+    args = String(args || "").trim();
+    const output = String(t?.output || "");
+    const failed = /^\[error\]|^\[exit [1-9]/i.test(output.trim());
+    const state = failed
+      ? '<i class="fa-solid fa-circle-xmark"></i>'
+      : '<i class="fa-solid fa-circle-check"></i>';
+    return `<div class="asst-tool-trace-row ${failed ? "failed" : "done"}">` +
+      `<div class="asst-tool-head"><b>${escHtml(name)}</b>` +
+      (args ? `<code>${escHtml(args)}</code>` : "") +
+      `<span class="asst-tool-state">${state}</span></div>` +
+      (output ? `<div class="asst-tool-out"><pre>${escHtml(output.slice(0, 4000))}</pre></div>` : "") +
+      `</div>`;
+  }).join("");
+  return `<details class="asst-tool-trace" open><summary>` +
+    `<i class="fa-solid fa-terminal"></i> ${list.length} tool call${list.length === 1 ? "" : "s"}` +
+    `</summary>${rows}</details>`;
+}
+
 function _asstAddMessage(role, text, images, opts = {}) {
   const log = $("#asst-log");
   if (!log) return null;
@@ -19510,7 +19537,7 @@ function _asstAddMessage(role, text, images, opts = {}) {
     const reasonHtml = reasoning
       ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
       : "";
-    div.innerHTML = reasonHtml + _asstAnswerHtml(text);
+    div.innerHTML = _asstToolTraceHtml(opts.tools) + reasonHtml + _asstAnswerHtml(text);
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "asst-msg-copy";
@@ -19556,7 +19583,7 @@ function _asstRenderHistory() {
         String(m.content || "").startsWith("[farm-doc-context]")) return;
     _asstAddMessage(
       m.role === "assistant" ? "assistant" : "user",
-      m.content, m.images, { reasoning: m.reasoning });
+      m.content, m.images, { reasoning: m.reasoning, tools: m.tools });
   });
 }
 
@@ -21096,6 +21123,7 @@ async function _asstSaveHistory() {
       messages: _asst.history.map(m => ({
         role: m.role, content: m.content,
         ...(m.reasoning ? { reasoning: m.reasoning } : {}),
+        ...(Array.isArray(m.tools) && m.tools.length ? { tools: m.tools } : {}),
       })),
       pinned_docs: (_asst.pinnedDocs || []).map(d => d.doc_id),
       workspace: String((_asst.cfg || {}).desktop_agent_workspace || ""),
@@ -21890,7 +21918,11 @@ async function asstSend() {
     meta.textContent = `${model} · ${secs}s`;
     holder.appendChild(meta);
     _asst.history.push({ role: "assistant", content: full,
-                         ...(reasoning ? { reasoning } : {}) });
+                         ...(reasoning ? { reasoning } : {}),
+                         ...(toolTrace.length ? { tools: toolTrace.map(t => ({
+                           name: t.name || "tool", args: t.args || {},
+                           output: String(t.output || "").slice(0, 8000),
+                         })) } : {}) });
     _asstSaveHistory();
     _asstSetStatus("ready", "status-ok");
   } catch (e) {
@@ -21907,7 +21939,11 @@ async function asstSend() {
       renderMermaidIn(holder);
       if (full || reasoning) {
         _asst.history.push({ role: "assistant", content: full,
-                             ...(reasoning ? { reasoning } : {}) });
+                             ...(reasoning ? { reasoning } : {}),
+                             ...(toolTrace.length ? { tools: toolTrace.map(t => ({
+                               name: t.name || "tool", args: t.args || {},
+                               output: String(t.output || "").slice(0, 8000),
+                             })) } : {}) });
         await _asstSaveHistory();
       }
       _asstSetStatus("stopped", "status-warn");

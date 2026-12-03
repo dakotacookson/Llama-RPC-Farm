@@ -960,3 +960,16 @@ def test_decision_tool_returns_confidence_and_fallback(monkeypatch):
     assert "chat/completions" not in seen["url"]
     assert seen["json"]["questions"]["route"]["criteria"] == {
         "route-a": None, "route-b": None}
+
+
+def test_clean_messages_preserves_sanitized_tool_trace():
+    out = assistant._clean_messages([{
+        "role": "assistant", "content": "done",
+        "tools": [{"name": "ask_decision",
+                  "args": {"state": "x", "options": ["a", "b"]},
+                  "output": "{\"choice\":\"a\"}"}],
+    }])
+    tools = out[0]["tools"]
+    assert tools[0]["name"] == "ask_decision"
+    assert '"options"' in tools[0]["args"]
+    assert tools[0]["output"] == '{"choice":"a"}'

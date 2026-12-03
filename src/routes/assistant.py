@@ -1031,6 +1031,25 @@ def _clean_messages(messages) -> list:
             reasoning = m.get("reasoning")
             if reasoning:
                 item["reasoning"] = str(reasoning)[:200_000]
+            tools = m.get("tools")
+            if isinstance(tools, list) and tools:
+                kept = []
+                for t in tools[:40]:
+                    if not isinstance(t, dict):
+                        continue
+                    args = t.get("args")
+                    if isinstance(args, (dict, list)):
+                        try:
+                            args = json.dumps(args, ensure_ascii=False)[:8000]
+                        except Exception:
+                            args = ""
+                    kept.append({
+                        "name": str(t.get("name") or "tool")[:120],
+                        "args": str(args or "")[:8000],
+                        "output": str(t.get("output") or "")[:12000],
+                    })
+                if kept:
+                    item["tools"] = kept
         clean.append(item)
     return clean
 
