@@ -25,6 +25,41 @@ try {
   _farmSession = localStorage.getItem("farm-session") || null;
 } catch (_) {}
 
+const _VENDOR_ASSET_V = (() => {
+  try {
+    const s = [...document.scripts].find(x => /\/static\/app\.js/.test(x.src));
+    return s ? (new URL(s.src).searchParams.get("v") || "") : "";
+  } catch (_) { return ""; }
+})();
+const _vendorLoads = {};
+function loadVendor(name) {
+  if (_vendorLoads[name]) return _vendorLoads[name];
+  const files = {
+    highlight: [["hljs", "/static/vendor/highlight/highlight.min.js"]],
+    xterm: [["Terminal", "/static/vendor/xterm/xterm.js"],
+            ["FitAddon", "/static/vendor/xterm/addon-fit.js"]],
+    ace: [["ace", "/static/vendor/ace/ace.min.js"],
+          [null, "/static/vendor/ace/ext-searchbox.min.js"],
+          [null, "/static/vendor/ace/mode-json.min.js"],
+          [null, "/static/vendor/ace/mode-yaml.min.js"],
+          [null, "/static/vendor/ace/theme-monokai.min.js"]],
+  }[name] || [];
+  _vendorLoads[name] = (async () => {
+    for (const [globalName, src] of files) {
+      if (globalName && window[globalName]) continue;
+      await new Promise((resolve, reject) => {
+        const el = document.createElement("script");
+        el.src = src + (_VENDOR_ASSET_V ? "?v=" + encodeURIComponent(_VENDOR_ASSET_V) : "");
+        el.onload = resolve;
+        el.onerror = () => reject(new Error("failed to load " + src));
+        document.head.appendChild(el);
+      });
+    }
+    return true;
+  })();
+  return _vendorLoads[name];
+}
+
 function setFarmSession(s) {
   _farmSession = (s || "").trim() || null;
   try {
@@ -12589,7 +12624,12 @@ document.addEventListener("click", (e) => {
 
 /* ---------------- init ---------------- */
 startAutoRefresh();
-initFaultWatch();  // global persistent load-failure notices (top right)
+initFaultWatch();
+// Heavy, feature-specific vendor bundles load after first paint. The dashboard
+// and login do not need either one.
+setTimeout(() => loadVendor("highlight").catch(() => {}), 900);
+setTimeout(() => loadVendor("xterm").catch(() => {}), 1800);
+setTimeout(() => loadVendor("ace").catch(() => {}), 2600);  // global persistent load-failure notices (top right)
 // Random applies to the background style, not the color theme. Pick a new
 // one on every page load when enabled (None is intentionally excluded).
 if (themeRandomOn()) {
@@ -14421,6 +14461,7 @@ async function loadAddonCompatibility(tabEl) {
 }
 
 async function loadAddonsMcp() {
+  try { await loadVendor("ace"); } catch (_) {}
   const statusEl = $("#addons-status");
   try {
     const st = await api("GET", "/api/addons/status");
@@ -18532,6 +18573,7 @@ async function _asstSelectHarness(id) {
 
 async function _asstRefreshHarnessState() {
   if (!_asst.loaded) return;
+  if (document.hidden || !document.querySelector("#tab-assistant.active")) return;
   try {
     const r = await api("GET", "/api/assistant/companion/harnesses");
     const cfg = _asst.cfg || {};
@@ -21084,7 +21126,7 @@ async function loadAssistant() {
     _asstLoadNotifications();
     _asstStartSettingsStream();
     if (!_asst.harnessTimer) {
-      _asst.harnessTimer = setInterval(_asstRefreshHarnessState, 3000);
+      _asst.harnessTimer = setInterval(_asstRefreshHarnessState, 5000);
     }
     _asstSetStatus("ready", "status-ok");
     _asstSetLoading(false);

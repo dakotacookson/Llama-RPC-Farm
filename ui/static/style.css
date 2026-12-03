@@ -6929,6 +6929,14 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .asst-shell { display:flex; padding:0; overflow:hidden; height:72vh; min-height:480px; position:relative; }
 .asst-loading { position:absolute; inset:0; z-index:30; display:flex; align-items:center; justify-content:center; padding:24px; background:color-mix(in srgb, var(--bg) 82%, transparent); backdrop-filter:blur(3px); }
 .asst-loading.hidden { display:none; }
+/* Block all page interactions while the Assistant first-loads, except the
+   left navigation so the user can leave the tab. */
+body.asst-loading-active .asst-loading {
+  position:fixed; left:var(--sidebar-w); right:0; top:0; bottom:0;
+  z-index:45; background:color-mix(in srgb, var(--bg) 88%, transparent);
+  backdrop-filter:blur(4px);
+}
+body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
 .asst-loading-card { width:min(420px,100%); padding:24px; text-align:center; border:1px solid var(--border-soft); border-radius:14px; background:var(--surface); box-shadow:0 16px 50px rgba(0,0,0,.25); }
 .asst-loading-card h3 { margin:10px 0 4px; }
 .asst-loading-card p { margin:0 0 12px; }
