@@ -6962,7 +6962,13 @@ on("#setup-addons-refresh", "click", () => loadSetupAddons());
 on("#setup-assistant-enable", "click", setupEnableAssistantDefaults);
 on("#setup-assistant-refresh", "click", () => loadSetupAssistantStatus());
 
-on("#set-setup-guide", "click", () => showSetupWizard(2));
+on("#setup-guide-open", "click", () => showSetupWizard(2));
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-setup-step]");
+  if (!b) return;
+  const n = Number(b.dataset.setupStep);
+  if (n >= 2 && n <= 8) showSetupWizard(n);
+});
 async function loadRpcSecurityStatus() {
   const st = $("#set-rpc-security-status");
   const btn = $("#set-rpc-security");
@@ -17981,6 +17987,8 @@ function _applyAdminTabs(me) {
   _adminTabs = !!(me && me.admin);
   const b = $("#tab-btn-terminal");
   if (b) b.hidden = !_adminTabs;
+  const sg = $("#tab-btn-setup-guide");
+  if (sg) sg.hidden = !_adminTabs;
 }
 if (window.__me) { _applyAdminTabs(window.__me); _applyFeatureTabs(window.__me); }
 api("GET", "/api/auth/me").then((me) => {

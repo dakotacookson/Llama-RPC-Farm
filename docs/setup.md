@@ -112,7 +112,7 @@ is still pending), the setup walkthrough continues:
 
 The walkthrough is recorded as `setup_wizard_done` in
 `config/settings.yaml`; existing installs are not prompted. Reopen it
-any time from **Settings → Setup guide**.
+any time from **System → Setup guide** (admin only).
 
 - The dialog appears whenever `/api/auth/me` reports `needs_setup: true`
   (no web logins and no access keys).
