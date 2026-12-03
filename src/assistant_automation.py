@@ -211,6 +211,25 @@ def _record(job: dict, started: float, status: str, output: str,
         c.close()
 
 
+def _terminal_output(res: dict) -> str:
+    try:
+        r = res.get("result") if isinstance(res, dict) else None
+        if isinstance(r, dict):
+            out = r.get("output")
+            if isinstance(out, list):
+                text = "".join(str(x.get("data") or "") if isinstance(x, dict)
+                               else str(x) for x in out)
+                code = r.get("exit_code")
+                return (f"[exit {code}]\n" if code is not None else "") + text.strip()
+            if isinstance(out, str):
+                return out.strip()
+        if isinstance(res, dict) and res.get("output"):
+            return str(res.get("output")).strip()
+    except Exception:
+        pass
+    return ""
+
+
 def _heartbeat_prompt(job: dict) -> tuple[str, str]:
     try:
         state = json.loads(job.get("state_json") or "{}")
@@ -300,7 +319,8 @@ async def _notify(job: dict, outcome: str, summary: str, failed: bool = False):
                 "summary": summary[:1000],
             },
         }
-        assistant_notifications.add(job["owner"], note["notification"])
+        stored = assistant_notifications.add(job["owner"], note["notification"])
+        note["notification"] = stored
         assistant_events.publish(job["owner"], note)
         await companion_harness.broadcast_event(job["owner"], note)
     except Exception:
@@ -320,7 +340,7 @@ async def run_job(job: dict) -> dict:
                 terminal.exec_command, job.get("user") or "console",
                 job.get("command") or "", "", "automation",
                 int(job.get("timeout") or 60), 20000)
-            text = json.dumps(res, default=str)[:20000]
+            text = (_terminal_output(res) or json.dumps(res, default=str))[:20000]
         elif target == "companion":
             import companion_harness
             if not companion_harness.connected(job["owner"],

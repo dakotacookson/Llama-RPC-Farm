@@ -41,3 +41,32 @@ def test_event_trigger_fires_matching_jobs(monkeypatch, tmp_path):
     })
     asyncio.run(a.fire_event("owner-e", "chat_created"))
     assert seen == [j["id"]]
+
+
+def test_terminal_output_is_human_readable():
+    import assistant_automation as a
+    res = {"status": 200, "result": {
+        "exit_code": 0,
+        "output": [{"type": "output", "data": "Hello\r\n"}],
+    }}
+    assert a._terminal_output(res) == "[exit 0]\nHello"
+
+
+def test_heartbeat_notification_uses_stored_id(monkeypatch, tmp_path):
+    import asyncio
+    monkeypatch.setenv("FARM_ADDONS_CONFIG_DIR", str(tmp_path))
+    import assistant_automation as a
+    import assistant_notifications as n
+    import assistant_events
+    import companion_harness
+    seen = []
+    monkeypatch.setattr(assistant_events, "publish",
+                        lambda owner, msg: seen.append((owner, msg)))
+    async def noop(owner, msg): pass
+    monkeypatch.setattr(companion_harness, "broadcast_event", noop)
+    job = {"owner": "o", "id": "j", "name": "Hello", "target": "sandbox",
+           "kind": "task"}
+    asyncio.run(a._notify(job, "acted", "done"))
+    note = seen[0][1]["notification"]
+    assert note["id"]
+    assert note["id"] == n.list_for("o")[0]["id"]

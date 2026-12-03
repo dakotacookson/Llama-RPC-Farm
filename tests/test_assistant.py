@@ -893,3 +893,11 @@ def test_automation_tools_are_exposed():
     assert {"automation_list", "automation_create", "automation_run",
             "automation_toggle", "automation_delete"} <= names
     assert dispatch["automation_create"]["kind"] == "automation"
+
+
+def test_terminal_target_defaults_to_sandbox(monkeypatch):
+    monkeypatch.setattr(assistant, "_load_settings", lambda owner, key="": {})
+    assert assistant._terminal_target("owner") == "sandbox"
+    monkeypatch.setattr(assistant, "_load_settings",
+                        lambda owner, key="": {"terminal_target": "farm"})
+    assert assistant._terminal_target("owner") == "farm"

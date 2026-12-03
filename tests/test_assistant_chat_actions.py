@@ -30,3 +30,10 @@ def test_chat_clear_is_immediate():
     body = _fn(js, "_asstClearChat")
     assert "confirm(" not in body, "chat clear must not wait on native confirm()"
     assert "/clear" in body
+
+
+def test_first_message_save_does_not_clear_history():
+    js = open(os.path.join(HERE, "ui", "static", "app.js"), encoding="utf-8").read()
+    body = _fn(js, "_asstSaveHistory")
+    assert "_asstNewChat" not in body, "saving must not clear the message being sent"
+    assert '"/api/assistant/chats"' in body
