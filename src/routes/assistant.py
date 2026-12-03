@@ -4565,6 +4565,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         async with httpx.AsyncClient(timeout=timeout) as client:
             rounds = 0
             empty_retries = 0
+            recent_sigs = []
             while True:
                 if max_rounds and rounds >= int(max_rounds):
                     final = f"Stopped after {max_rounds} tool rounds."
@@ -4704,6 +4705,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 convo.append({"role": "assistant",
                               "content": "".join(content_parts),
                               "tool_calls": ordered})
+                loop_paused = False
                 for tc in ordered:
                     fn = tc.get("function") or {}
                     name = str(fn.get("name") or "")
@@ -4714,6 +4716,31 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         args = {}
                     if not isinstance(args, dict):
                         args = {}
+                    try:
+                        sig = name + ":" + json.dumps(args, sort_keys=True, default=str)
+                    except Exception:
+                        sig = name + ":" + raw
+                    recent_sigs.append(sig)
+                    recent_sigs = recent_sigs[-8:]
+                    if len(recent_sigs) >= 4 and all(x == sig for x in recent_sigs[-4:]):
+                        ans = await _ask_user({
+                            "title": "Loop detected",
+                            "questions": [{
+                                "header": "Paused",
+                                "question": f"I repeated {name} with the same arguments four times. What should I change?",
+                                "options": [
+                                    {"label": "Try a different approach"},
+                                    {"label": "Stop here"},
+                                    {"label": "Continue once"},
+                                    {"label": "Explain the issue"},
+                                ],
+                                "allow_custom": True,
+                            }],
+                        }, user, q)
+                        final = ("Paused because I was stuck repeating `" + name +
+                                 "`. User guidance: " + str(ans or "(none)"))
+                        loop_paused = True
+                        break
                     await q.put(("event", {"tool_call": {
                         "name": name, "arguments": args,
                         "id": tc.get("id") or "",
@@ -4756,6 +4783,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     convo.append({"role": "tool",
                                   "tool_call_id": tc.get("id") or "call",
                                   "content": text})
+                if loop_paused:
+                    break
         try:
             if final:
                 await companion_harness.broadcast_event(ev_owner, {
