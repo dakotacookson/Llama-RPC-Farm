@@ -34,6 +34,10 @@ except Exception:  # pragma: no cover - Windows
 router = APIRouter()
 
 DEFAULT_AGENTS = {
+    # LRF Harness is the farm-native terminal client and should be the
+    # default option in Code Terminals. It uses this host's local farm URL
+    # and shared login state, so no extra key/URL setup is needed.
+    "lfr": ["lrf"],
     "opencode": ["opencode"],
     # bare `hermes` opens the web dashboard; `hermes chat` is the TUI
     "hermes": ["hermes", "chat"],
@@ -52,6 +56,7 @@ DEFAULT_AGENTS = {
 }
 
 DEFAULT_LABELS = {
+    "lfr": "LRF Harness",
     "opencode": "OpenCode",
     "hermes": "Hermes Agent",
     "openclaw": "OpenClaw",

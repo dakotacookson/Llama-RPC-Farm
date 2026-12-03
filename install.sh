@@ -19,6 +19,37 @@ MIN_MINOR=11   # we need >= 3.11
 log() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 die() { printf '\n\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
+# ---------------------------------------------------------------- options
+TLS_MODE="${FARM_TLS:-}"
+TLS_IP="${FARM_TLS_IP:-}"
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --tls) TLS_MODE=1 ;;
+    --no-tls) TLS_MODE=0 ;;
+    --tls-ip)
+      TLS_MODE=1
+      [ "$#" -ge 2 ] || die "--tls-ip needs an IP address"
+      TLS_IP="$2"; shift ;;
+    -h|--help)
+      cat <<'HELP'
+Usage: ./install.sh [--tls] [--tls-ip IP] [--no-tls]
+  --tls         generate a local CA/certificate and enable HTTPS
+  --tls-ip IP   include a LAN IP in the certificate
+HELP
+      exit 0 ;;
+    *) die "unknown option: $1" ;;
+  esac
+  shift
+done
+if [ -z "$TLS_MODE" ] && [ -t 0 ]; then
+  printf '\nEnable local HTTPS with a private CA? [y/N] '
+  read -r answer || answer=""
+  case "$answer" in
+    y|Y|yes|YES) TLS_MODE=1 ;;
+    *) TLS_MODE=0 ;;
+  esac
+fi
+
 python_ok() {
   # $1 = python binary; succeeds if version >= 3.$MIN_MINOR
   local v
@@ -99,6 +130,11 @@ BIN_DIR="${XDG_BIN_HOME:-$HOME/.local/bin}"
 mkdir -p "$BIN_DIR"
 cat > "$BIN_DIR/farmctl" <<EOF
 #!/usr/bin/env bash
+if [ -f "$SCRIPT_DIR/config/runtime.env" ]; then
+  set -a
+  . "$SCRIPT_DIR/config/runtime.env"
+  set +a
+fi
 exec "$VENV_PY" "$SCRIPT_DIR/src/farmctl.py" "\$@"
 EOF
 chmod +x "$BIN_DIR/farmctl"
@@ -107,9 +143,23 @@ case ":$PATH:" in
   *) log "NOTE: add $BIN_DIR to PATH to run 'farmctl' without ./" ;;
 esac
 
+if [ "$TLS_MODE" = "1" ]; then
+  log "Generating local HTTPS certificate"
+  FARM_TLS_IP="$TLS_IP" "$SCRIPT_DIR/scripts/farm-tls.sh"
+  mkdir -p "$SCRIPT_DIR/config"
+  touch "$SCRIPT_DIR/config/runtime.env"
+  if ! grep -q 'llama-farm/tls/farm.env' "$SCRIPT_DIR/config/runtime.env" 2>/dev/null; then
+    printf '\n. %s/.config/llama-farm/tls/farm.env\n' "$HOME" >> "$SCRIPT_DIR/config/runtime.env"
+  fi
+fi
+
 log "Done."
 echo
 echo "Next steps:"
 echo "  $SCRIPT_DIR/run.sh          # start the web UI (background, survives logout)"
 echo "  farmctl status              # headless CLI over the same API"
-echo "  http://127.0.0.1:8199"
+if [ "$TLS_MODE" = "1" ]; then
+  echo "  https://127.0.0.1:8199"
+else
+  echo "  http://127.0.0.1:8199"
+fi

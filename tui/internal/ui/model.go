@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -55,6 +56,8 @@ type Options struct {
 	SaveSession func([]api.SavedCookie)
 	SaveTheme   func(string, string)
 	SaveURL     func(string)
+	SavePin     func(string)
+	SaveAuth    func(string, string, string)
 }
 
 type Model struct {
@@ -356,6 +359,7 @@ func New(opts Options) *Model {
 	lp.EchoCharacter = '•'
 	client := api.New(opts.URL, opts.Key)
 	client.AllowHTTP = opts.AllowHTTP
+	client.OnTLSPin = opts.SavePin
 	client.SetTLSPin(opts.PinSHA256)
 	client.LoadCookies(opts.Cookies)
 	themes := localThemes()
@@ -794,6 +798,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case chatLoadedMsg:
 		m.chat = msg.chat
+		if msg.chat.ID != "" {
+			found := false
+			for i := range m.chats {
+				if m.chats[i].ID == msg.chat.ID {
+					m.chats[i] = msg.chat
+					found = true
+					break
+				}
+			}
+			if !found {
+				m.chats = append([]api.Chat{msg.chat}, m.chats...)
+			}
+		}
 		m.toolTrace = nil
 		m.curIndex = -1
 		m.agents = nil
@@ -860,9 +877,65 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case syncMsg:
 		m.handleSync(msg.ev)
-		if m.eventsCh != nil {
-			return m, waitForStream(m.eventsCh)
+		if t, _ := msg.ev["type"].(string); t == "chats" {
+			action, _ := msg.ev["action"].(string)
+			var ids []string
+			if raw, ok := msg.ev["chat_ids"].([]any); ok {
+				for _, v := range raw {
+					if id := fmt.Sprint(v); id != "" && id != "<nil>" {
+						ids = append(ids, id)
+					}
+				}
+			}
+			if id := fmt.Sprint(msg.ev["chat_id"]); id != "" && id != "<nil>" {
+				ids = append(ids, id)
+			}
+			deletedActive := false
+			if action == "deleted" && m.chat.ID != "" {
+				for _, id := range ids {
+					if id == m.chat.ID {
+						deletedActive = true
+						break
+					}
+				}
+			}
+			if deletedActive {
+				if m.streamCancel != nil {
+					m.streamCancel()
+					m.streamCancel = nil
+					m.streamCh = nil
+				}
+				m.busy = false
+				m.chat = api.Chat{}
+				m.toolTrace = nil
+				m.curIndex = -1
+				m.agents = nil
+				m.err = ""
+				m.notice = "Chat deleted"
+				m.status = "chat deleted"
+				deleted := make(map[string]bool, len(ids))
+				for _, id := range ids {
+					deleted[id] = true
+				}
+				kept := make([]api.Chat, 0, len(m.chats))
+				for _, c := range m.chats {
+					if !deleted[c.ID] {
+						kept = append(kept, c)
+					}
+				}
+				m.chats = kept
+				cmds = append(cmds, m.newChatCmd(""))
+			} else if action == "created" || action == "deleted" {
+				cmds = append(cmds, m.loadChats())
+			}
 		}
+		if m.eventsCh != nil {
+			cmds = append(cmds, waitForStream(m.eventsCh))
+		}
+		if len(cmds) > 0 {
+			return m, tea.Batch(cmds...)
+		}
+		return m, nil
 
 	case syncClosedMsg:
 		m.eventsCh = nil
@@ -1571,8 +1644,16 @@ func (m *Model) loginCmd() tea.Cmd {
 		if base == "" {
 			return errMsg{errors.New("farm URL is required")}
 		}
+		oldBase := m.client.Base
 		m.client.Base = base
 		m.opts.URL = base
+		oldU, _ := url.Parse(oldBase)
+		newU, _ := url.Parse(base)
+		if oldU == nil || newU == nil || !strings.EqualFold(oldU.Host, newU.Host) {
+			m.client.SetTLSPin("")
+		} else {
+			m.client.SetTLSPin(m.client.TLSPin())
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		if err := m.client.Login(ctx, user, pass); err != nil {
@@ -1581,6 +1662,12 @@ func (m *Model) loginCmd() tea.Cmd {
 		m.loginURL.SetValue(base)
 		if m.opts.SaveURL != nil {
 			m.opts.SaveURL(base)
+		}
+		if key, err := m.client.MyKey(ctx); err == nil && key != "" {
+			m.client.Key = key
+			if m.opts.SaveAuth != nil {
+				m.opts.SaveAuth(base, key, m.client.TLSPin())
+			}
 		}
 		if m.opts.SaveSession != nil {
 			m.opts.SaveSession(m.client.SaveCookies())
@@ -1609,7 +1696,7 @@ func normalizeFarmURL(raw string) string {
 		return ""
 	}
 	if !strings.Contains(raw, "://") {
-		raw = "http://" + raw
+		raw = "https://" + raw
 	}
 	return strings.TrimRight(raw, "/")
 }
@@ -1798,6 +1885,10 @@ func (m *Model) saveChatCmd() tea.Cmd {
 			"pinned_docs": m.chat.PinnedDocs,
 		}, nil)
 		if err != nil {
+			var he *api.HTTPError
+			if errors.As(err, &he) && he.Status == 404 {
+				return nil
+			}
 			return errMsg{err}
 		}
 		return nil

@@ -1,5 +1,8 @@
 """Web logins, users, usage telemetry, and auth bootstrap."""
+import hashlib
+import os
 import secrets
+import ssl
 
 import pydantic
 from fastapi import APIRouter, HTTPException, Request, Response
@@ -77,6 +80,40 @@ async def auth_me(request: Request, response: Response):
             "setup_wizard_required": setup_required}
 
 
+def _tls_pin() -> str:
+    pin = str(os.environ.get("FARM_TLS_PIN") or "").strip()
+    if pin:
+        return pin
+    cert = str(os.environ.get("FARM_TLS_CERT") or "").strip()
+    if not cert:
+        return ""
+    try:
+        der = ssl.PEM_cert_to_DER_cert(open(cert, encoding="ascii").read())
+        digest = hashlib.sha256(der).hexdigest().upper()
+        return ":".join(digest[i:i + 2] for i in range(0, len(digest), 2))
+    except Exception:
+        return ""
+
+
+def _tls_ca_pem() -> str:
+    path = str(os.environ.get("FARM_TLS_CA") or "").strip()
+    if not path:
+        return ""
+    try:
+        return open(path, encoding="ascii").read()
+    except OSError:
+        return ""
+
+
+@router.get("/api/tls/ca.crt")
+async def tls_ca(request: Request):
+    pem = _tls_ca_pem()
+    if not pem:
+        raise HTTPException(404, "no local CA configured")
+    return Response(content=pem, media_type="application/x-pem-file",
+                    headers={"Cache-Control": "no-store, max-age=0"})
+
+
 @router.get("/api/auth/my-key")
 async def auth_my_key(request: Request):
     """THE requester's own raw access key — for the User page's copy
@@ -101,7 +138,11 @@ async def auth_my_key(request: Request):
         raise HTTPException(404, "not found")
     return JSONResponse(
         status_code=200,
-        content={"name": rec.get("name") or "", "key": tok},
+        content={"name": rec.get("name") or "", "key": tok,
+                 "url": str(request.base_url).rstrip("/"),
+                 "tls_pin": _tls_pin(),
+                 "tls_ca_url": (str(request.base_url).rstrip("/") + "/api/tls/ca.crt"
+                                if _tls_ca_pem() else "")},
         headers={"Cache-Control": "no-store, max-age=0"})
 
 

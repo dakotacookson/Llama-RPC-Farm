@@ -10,6 +10,11 @@ set -euo pipefail
 REPO="${LLAMA_FARM_REPO:-https://github.com/dakotacookson/Llama-RPC-Farm.git}"
 DEST="${LLAMA_FARM_DIR:-$HOME/Llama-RPC-Farm}"
 APP_URL="${FARM_URL:-http://127.0.0.1:8199}"
+if [ "${FARM_TLS:-0}" = "1" ] && [ -z "${FARM_URL:-}" ]; then
+  APP_URL="https://127.0.0.1:8199"
+fi
+CURL_INSECURE=""
+if [ "${FARM_TLS:-0}" = "1" ]; then CURL_INSECURE="-k"; fi
 
 say() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 
@@ -26,17 +31,26 @@ else
 fi
 
 cd "$DEST"
+if [ -f "$DEST/config/runtime.env" ]; then
+  set -a
+  . "$DEST/config/runtime.env"
+  set +a
+fi
+if [ "${FARM_TLS:-0}" != "1" ] && [ -n "${FARM_TLS_CERT:-}" ] && [ -z "${FARM_URL:-}" ]; then
+  APP_URL="https://127.0.0.1:8199"
+  CURL_INSECURE="-k"
+fi
 
 if [ ! -x ".venv/bin/python" ] && [ ! -x ".venv/Scripts/python.exe" ]; then
   say "Installing the farm app (one time)"
   ./install.sh
 fi
 
-if ! curl -fsS --max-time 3 "$APP_URL/api/machines" >/dev/null 2>&1; then
+if ! curl $CURL_INSECURE -fsS --max-time 3 "$APP_URL/api/machines" >/dev/null 2>&1; then
   say "Starting the farm UI"
   ./run.sh >/dev/null
   for _ in $(seq 1 60); do
-    curl -fsS --max-time 3 "$APP_URL/api/machines" >/dev/null 2>&1 && break
+    curl $CURL_INSECURE -fsS --max-time 3 "$APP_URL/api/machines" >/dev/null 2>&1 && break
     sleep 1
   done
 fi

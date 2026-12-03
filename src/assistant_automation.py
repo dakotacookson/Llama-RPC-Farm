@@ -274,7 +274,9 @@ async def _run_agent(job: dict, key: str) -> str:
         "max_rounds": int(job.get("max_rounds") or 0),
         "max_tokens": int(job.get("max_tokens") or 0),
     }
-    base = (job.get("base") or "http://127.0.0.1:8199").rstrip("/")
+    default_base = ("https://127.0.0.1:8199" if os.environ.get("FARM_TLS_CERT")
+                    else "http://127.0.0.1:8199")
+    base = (job.get("base") or default_base).rstrip("/")
     out = []
     async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=1800)) as c:
         async with c.stream("POST", base + "/api/assistant/chat",

@@ -28,8 +28,8 @@ demand, so starting the daemon does not load every configured model. Use
 `launch --model` for the model you actually want warm.
 
 Auth: loopback is trusted by the app. From another host pass --key or set
-FARMCTL_KEY / FARM_API_KEY. Base URL: --url or FARMCTL_URL (default
-http://127.0.0.1:8199).
+FARMCTL_KEY / FARM_API_KEY. Base URL: --url or FARMCTL_URL (defaults to https when
+FARM_TLS_CERT is set, otherwise http://127.0.0.1:8199).
 
 Examples:
     ./farmctl status
@@ -45,6 +45,7 @@ Examples:
 import argparse
 import json
 import os
+import ssl
 import sys
 import time
 import urllib.error
@@ -54,14 +55,25 @@ from concurrent.futures import ThreadPoolExecutor
 
 from secret_fields import is_secret_key
 
-DEFAULT_URL = "http://127.0.0.1:8199"
+DEFAULT_URL = ("https://127.0.0.1:8199"
+               if os.environ.get("FARM_TLS_CERT")
+               else "http://127.0.0.1:8199")
 _ENV_URLS = ("FARMCTL_URL", "FARM_URL", "LLAMA_FARM_URL")
 _ENV_KEYS = ("FARMCTL_KEY", "FARM_API_KEY", "FARM_ACCESS_KEY")
 
 
 def _opener():
     """Fresh opener per request: no shared mutable opener across threads."""
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    handlers = [urllib.request.ProxyHandler({})]
+    cafile = _first_env(("FARMCTL_CA", "FARM_TLS_CA"))
+    insecure = bool(_first_env(("FARMCTL_INSECURE", "FARM_TLS_INSECURE")))
+    if insecure:
+        ctx = ssl._create_unverified_context()
+        handlers.append(urllib.request.HTTPSHandler(context=ctx))
+    elif cafile:
+        ctx = ssl.create_default_context(cafile=cafile)
+        handlers.append(urllib.request.HTTPSHandler(context=ctx))
+    return urllib.request.build_opener(*handlers)
 
 
 class FarmError(RuntimeError):

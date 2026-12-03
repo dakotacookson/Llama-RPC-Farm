@@ -4,6 +4,7 @@ set -eu
 DIR="${FARM_TLS_DIR:-$HOME/.config/llama-farm/tls}"
 HOST="${FARM_TLS_HOST:-$(hostname 2>/dev/null || echo farm)}"
 IP="${FARM_TLS_IP:-}"
+EXTRA="${FARM_TLS_EXTRA_SANS:-}"
 mkdir -p "$DIR"
 chmod 700 "$DIR"
 
@@ -22,6 +23,7 @@ if [ ! -f "$DIR/server.key" ] || [ "${FARM_TLS_FORCE:-0}" = "1" ]; then
     -subj "/CN=$HOST/O=Llama RPC Farm"
   SAN="DNS:localhost,DNS:$HOST,IP:127.0.0.1"
   if [ -n "$IP" ]; then SAN="$SAN,IP:$IP"; fi
+  if [ -n "$EXTRA" ]; then SAN="$SAN,$EXTRA"; fi
   cat > "$DIR/server.ext" <<EXT
 basicConstraints=CA:FALSE
 keyUsage=digitalSignature,keyEncipherment

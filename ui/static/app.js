@@ -117,7 +117,9 @@ async function api(method, url, body, signal) {
       }
     }
     const detail = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(detail.detail || res.statusText);
+    const err = new Error(detail.detail || res.statusText);
+    err.status = res.status;
+    throw err;
   }
   return res.json();
 }
@@ -821,18 +823,6 @@ document.querySelectorAll("#user-subtabs [data-utab]").forEach(b => {
   b.addEventListener("click", () => userSubTab(b.dataset.utab));
 });
 
-on("#user-pair-qr", "click", async () => {
-  const box = $("#user-pair-box");
-  try {
-    const r = await api("POST", "/api/companion/pair", {});
-    $("#user-pair-img").src = `/api/companion/pair/${encodeURIComponent(r.code)}/qr.svg`;
-    $("#user-pair-link").textContent = r.pair_url || "";
-    $("#user-pair-open").href = r.pair_url || "#";
-    box.hidden = false;
-  } catch (e) {
-    toast("Could not create pairing QR: " + (e.message || e), "bad");
-  }
-});
 on("#user-logout", "click", doLogout);
 
 /* ---------------- access (per-IP model visibility) ----------------
@@ -864,6 +854,8 @@ on("#acc-my-key-copy", "click", async () => {
     toast("key copied", "ok");
   } catch (_) { toast("clipboard unavailable — click the key text and Ctrl+C", "bad"); }
 });
+
+
    // selected model tokens (model_id for whole-model, model_id--variant
 // for a single variant) — mirrors the launch-grid card selection idiom
 let accessModelSel = new Set();
@@ -18299,6 +18291,7 @@ const _asst = { cfg: null, history: [], images: [], audio: null, docs: [],
   settingsStream: null, commands: [], outbox: [],
   drawerPushed: false,
   chatId: null, chatList: [], chatFilter: "", abort: null,
+  deletedChatIds: new Set(),
   stopRequested: false, requestActive: false };
 
 let _assistantMarkedRenderer = null;
@@ -21035,6 +21028,7 @@ async function _asstDeleteSelectedChats() {
   if (!ids.length) return;
   if (!await uiConfirm(`Delete ${ids.length} chat${ids.length === 1 ? "" : "s"}?`)) return;
   let last = null;
+  for (const id of ids) _asst.deletedChatIds.add(id);
   try { last = await api("POST", "/api/assistant/chats/bulk-delete", { ids }); }
   catch (_) {}
   _asstChatSel.clear();
@@ -21207,6 +21201,40 @@ async function _asstLoadChats(startNew = false) {
   }
 }
 
+async function _asstHandleRemoteChatDeleted(ids) {
+  const deleted = (ids || []).map(String).filter(Boolean);
+  if (!deleted.length) {
+    _asstRefreshChatList();
+    return;
+  }
+  for (const id of deleted) _asst.deletedChatIds.add(id);
+  _asst.chatList = (_asst.chatList || []).filter(c => !_asst.deletedChatIds.has(c.id));
+  if (!deleted.includes(_asst.chatId)) {
+    _asstRenderChatList();
+    return;
+  }
+  try { _asst.abort?.abort(); } catch (_) {}
+  _asst.abort = null;
+  _asst.busy = false;
+  _asst.streaming = false;
+  _asst.requestActive = false;
+  _asst.chatId = null;
+  _asst.activeChatMeta = null;
+  _asst.history = [];
+  _asst.pinnedDocs = [];
+  _asstTodos = [];
+  _asstAgentClose();
+  _asstAgentRows = [];
+  _asstAgentReported.clear();
+  _asstRenderTodos();
+  _asstRenderHistory();
+  _asstRenderAttachments();
+  _asstRenderAgents();
+  _asstRenderChatList();
+  toast("Chat deleted", "warn");
+  await _asstNewChat(true);
+}
+
 async function _asstNewChat(silent = false) {
   try {
     const c = await api("POST", "/api/assistant/chats", { title: "" });
@@ -21315,6 +21343,7 @@ async function _asstDeleteChat(id = "") {
   _asstAgentReported.clear();
   _asstRenderAgents();
   await _asstAnimateChatOut(cid);
+  _asst.deletedChatIds.add(cid);
   try {
     const r = await api("DELETE", `/api/assistant/chats/${encodeURIComponent(cid)}`);
     _asst.chatList = (r.chats && r.chats.chats) || [];
@@ -21340,6 +21369,17 @@ async function _asstDeleteChat(id = "") {
 }
 
 async function _asstSaveHistory() {
+  if (_asst.chatId && _asst.deletedChatIds.has(_asst.chatId)) return;
+  const payload = () => ({
+    messages: _asst.history.map(m => ({
+      role: m.role, content: m.content,
+      ...(m.reasoning ? { reasoning: m.reasoning } : {}),
+      ...(Array.isArray(m.tools) && m.tools.length ? { tools: m.tools } : {}),
+    })),
+    pinned_docs: (_asst.pinnedDocs || []).map(d => d.doc_id),
+    workspace: String((_asst.cfg || {}).desktop_agent_workspace || ""),
+    harness_id: String((_asst.cfg || {}).desktop_agent_selected || ""),
+  });
   try {
     if (!_asst.chatId) {
       // Create the backing chat without clearing the message we are saving.
@@ -21347,16 +21387,19 @@ async function _asstSaveHistory() {
       _asst.chatId = c.id;
       _asst.chatList = [c, ...(_asst.chatList || []).filter(x => x.id !== c.id)];
     }
-    await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}`, {
-      messages: _asst.history.map(m => ({
-        role: m.role, content: m.content,
-        ...(m.reasoning ? { reasoning: m.reasoning } : {}),
-        ...(Array.isArray(m.tools) && m.tools.length ? { tools: m.tools } : {}),
-      })),
-      pinned_docs: (_asst.pinnedDocs || []).map(d => d.doc_id),
-      workspace: String((_asst.cfg || {}).desktop_agent_workspace || ""),
-      harness_id: String((_asst.cfg || {}).desktop_agent_selected || ""),
-    });
+    try {
+      await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}`, payload());
+    } catch (e) {
+      if (e.status !== 404) throw e;
+      // Local state is authoritative: the server lost this chat (restart,
+      // compaction, sync race). Recreate the backing chat and replay the
+      // local messages instead of dropping the conversation.
+      const c = await api("POST", "/api/assistant/chats", { title: _asst.activeChatMeta?.title || "" });
+      _asst.chatId = c.id;
+      _asst.activeChatMeta = c;
+      _asst.chatList = [c, ...(_asst.chatList || []).filter(x => x.id !== c.id)];
+      await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}`, payload());
+    }
     _asstRefreshChatList();
   } catch (_) {}
 }
@@ -22690,10 +22733,15 @@ function _asstStartSettingsStream() {
         }
         if (msg.type === "chats") {
           if (mine || !_asst.loaded) return;
+          if (msg.action === "deleted") {
+            const ids = Array.isArray(msg.chat_ids) && msg.chat_ids.length
+              ? msg.chat_ids : (msg.chat_id ? [msg.chat_id] : []);
+            _asstHandleRemoteChatDeleted(ids).catch(() => {});
+            return;
+          }
           _asstRefreshChatList();
           if (msg.chat_id && msg.chat_id === _asst.chatId) {
-            if (msg.action === "deleted") _asstLoadChats();
-            else if (msg.action === "cleared") _asstSelectChat(msg.chat_id);
+            if (msg.action === "cleared") _asstSelectChat(msg.chat_id);
             else if (msg.action === "saved" &&
                      !_asst.busy && !_asst.streaming) {
               _asstSelectChat(msg.chat_id);
