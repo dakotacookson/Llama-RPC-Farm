@@ -2793,6 +2793,14 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "There is no fixed tool-round limit. After every tool result, decide "
         "whether another call is needed and continue until the request is "
         "complete; do not stop with a plan while steps remain.",
+        "Tools are capability-scoped: use only Skills/MCP servers/tools/plugins "
+        "that are selected or available to this user. Plugin tools appear as "
+        "plugin_*; a hook-only plugin has no callable tools. Farm automations "
+        "use the automation_* tools — never inspect or modify Hermes cron, "
+        "~/.hermes/cron, or Hermes profiles. Use 'task' for scheduled work and "
+        "'heartbeat' for recurring checks with a valid no-op; companion targets "
+        "need a connected companion and deliberate harness/workspace/offline "
+        "policy. Recommend Run now before enabling an automation.",
         "Tool and delegation decision policy: (1) clarify below 0.5 "
         "confidence; (2) use `run_terminal` for real execution, scripts, bulk "
         "work, builds, conversion, or many files; (3) delegate only independent "
@@ -2806,19 +2814,6 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "Use `update_todos` for multi-step work: 3-8 concrete steps, exactly "
         "one in progress, completed as you finish. Skip it for one-step tasks.",
     ]
-    recent = " ".join(str(getattr(m, "content", "")) for m in
-                      (getattr(c, "messages", None) or [])[-3:]).lower()
-    if any(w in recent for w in ("automation", "cron", "heartbeat",
-                                 "scheduled task", "schedule a")):
-        parts.append(
-            "For farm automations use the automation_* tools. Never inspect "
-            "or modify Hermes cron, ~/.hermes/cron, or Hermes profiles. Use "
-            "'task' for scheduled work and 'heartbeat' for recurring checks "
-            "where no-op is valid. Companion targets require a connected "
-            "companion; choose the harness, workspace, and offline policy "
-            "deliberately. Avoid destructive unattended commands and use small "
-            "heartbeat budgets. Recommend Run now once before enabling."
-        )
     try:
         cap_total = assistant_agents.capacity_for_model(c.model)
         cap_sub = assistant_agents.subagent_capacity(c.model)
