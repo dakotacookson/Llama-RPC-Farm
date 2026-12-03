@@ -94,6 +94,9 @@ generated/agent-wheel/
 src/build_info.py
 peer_agent/llama_peer_agent/build_info.py
 
+# generated backups / prompt snapshots
+config/backups/
+
 # Farm Addons runtime state (MCP servers, encrypted env, skills, logs)
 config/farm_addons/
 config/assistant/
