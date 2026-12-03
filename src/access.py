@@ -671,7 +671,7 @@ def _surface_for_path(path: str) -> str:
     return ""
 
 
-def feature_denial_for_path(path: str, rec: dict) -> str:
+def feature_denial_for_path(path: str, rec: dict, method: str = "") -> str:
     if not rec or rec.get("admin"):
         return ""
     p = str(path or "")
@@ -692,6 +692,11 @@ def feature_denial_for_path(path: str, rec: dict) -> str:
     if surface:
         allowed = rec.get("surfaces")
         if allowed is not None and surface not in allowed:
+            # Visualizer/dashboard need read-only machine topology even when
+            # the Machines editor is not granted. Mutations stay blocked.
+            if (surface == "machines" and p.startswith("/api/machines")
+                    and str(method or "").upper() in ("GET", "HEAD")):
+                return ""
             return surface
     return ""
 

@@ -211,12 +211,15 @@ async def save_settings(s: AppSettingsIn, r: Request):
     _control_identity = (access.gate_open() and access.view_allow() is None) \
         or access.is_admin(None)
     _key_name_for_ui = access.key_display_name()
-    if not _control_identity and (s.engine is not None
-                                  or s.hf_token or s.clear_hf_token
-                                  or s.model_sync_enabled is not None
-                                  or s.model_sync_default_dir is not None
-                                  or s.storage_mode is not None
-                                  or s.skills_dir is not None):
+    if not _control_identity and (
+            "model_dir" in s.model_fields_set
+            or "llama_bin" in s.model_fields_set
+            or s.engine is not None
+            or s.hf_token or s.clear_hf_token
+            or s.model_sync_enabled is not None
+            or s.model_sync_default_dir is not None
+            or s.storage_mode is not None
+            or s.skills_dir is not None):
         raise HTTPException(404, "not found")
     # merge over the CURRENT FILE so unknown/future keys survive the write;
     # loaded via the comment-preserving persister (B9c) — a plain
@@ -224,6 +227,9 @@ async def save_settings(s: AppSettingsIn, r: Request):
     current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
     engine_changed = False
     update = s.model_dump()
+    if not _control_identity:
+        update.pop("model_dir", None)
+        update.pop("llama_bin", None)
     theme_event = any(update.get(k) is not None for k in
                       ("theme_family", "theme_mode", "ribbon_mode",
                        "ribbon_random"))

@@ -96,6 +96,7 @@ def test_operation_surface_gates(tmp_path, monkeypatch):
         "access_keys": {
             "sk-ops": {"name": "Ops", "surfaces": ["tests", "logs", "machines"]},
             "sk-all": {"name": "All"},
+            "sk-nomachines": {"name": "No machines", "surfaces": ["tests"]},
         },
     })
     monkeypatch.setenv("FARM_SETTINGS_FILE", path)
@@ -107,6 +108,10 @@ def test_operation_surface_gates(tmp_path, monkeypatch):
     assert access.feature_denial_for_path("/api/statistics", rec) == ""
     assert access.feature_denial_for_path("/ws/logs/stream", rec) == ""
     assert access.feature_denial_for_path("/api/machines", rec) == ""
+    assert access.feature_denial_for_path("/api/machines", rec, "GET") == ""
+    no_m = access.key_record("sk-nomachines")
+    assert access.feature_denial_for_path("/api/machines", no_m, "GET") == ""
+    assert access.feature_denial_for_path("/api/machines", no_m, "POST") == "machines"
     assert access.feature_denial_for_path("/api/groups", rec) == "groups"
     assert access.feature_denial_for_path("/ws/terminal", rec) == "code_terminals"
     assert access.features_for_record(access.key_record("sk-all"))["surfaces"]["serve"] is True

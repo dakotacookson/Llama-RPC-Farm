@@ -601,7 +601,8 @@ class IpGateMiddleware:
                 await _deny_unauthenticated(scope, receive, send)
                 return
             denied = access.feature_denial_for_path(
-                scope.get("path", ""), access.current_key_record() or {})
+                scope.get("path", ""), access.current_key_record() or {},
+                scope.get("method", ""))
             if denied:
                 await _deny_feature(scope, receive, send, denied)
                 return
