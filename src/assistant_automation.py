@@ -42,11 +42,22 @@ def _conn():
         timeout INTEGER DEFAULT 60, enabled INTEGER DEFAULT 1,
         next_run REAL DEFAULT 0, last_run REAL DEFAULT 0,
         last_status TEXT DEFAULT '', last_output TEXT DEFAULT '',
+        state_json TEXT DEFAULT '', max_rounds INTEGER DEFAULT 0,
+        max_tokens INTEGER DEFAULT 0,
         base TEXT DEFAULT '', user TEXT DEFAULT '', created REAL DEFAULT 0
     )""")
+    for col, decl in (("state_json", "TEXT DEFAULT ''"),
+                      ("max_rounds", "INTEGER DEFAULT 0"),
+                      ("max_tokens", "INTEGER DEFAULT 0"),
+                      ("last_outcome", "TEXT DEFAULT ''")):
+        try: c.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
+        except Exception: pass
+    try: c.execute("ALTER TABLE runs ADD COLUMN outcome TEXT DEFAULT ''")
+    except Exception: pass
     c.execute("""CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY, job_id TEXT NOT NULL, owner TEXT NOT NULL,
-        started REAL, finished REAL, status TEXT, output TEXT, error TEXT
+        started REAL, finished REAL, status TEXT, output TEXT, error TEXT,
+        outcome TEXT DEFAULT ''
     )""")
     c.commit()
     return c
@@ -92,20 +103,24 @@ def save_job(owner: str, data: dict, job_id: str = "") -> dict:
         if job_id:
             c.execute("""UPDATE jobs SET name=?,cron=?,kind=?,target=?,command=?,
                 prompt=?,model=?,harness_id=?,workspace=?,offline_policy=?,
-                timeout=?,enabled=?,next_run=? WHERE id=? AND owner=?""", (
+                timeout=?,enabled=?,next_run=?,max_rounds=?,max_tokens=?
+                WHERE id=? AND owner=?""", (
                 str(data.get("name") or "Automation")[:120], cron,
                 str(data.get("kind") or "task"), str(data.get("target") or "sandbox"),
                 str(data.get("command") or ""), str(data.get("prompt") or ""),
                 str(data.get("model") or ""), str(data.get("harness_id") or ""),
                 str(data.get("workspace") or ""), str(data.get("offline_policy") or "skip"),
                 max(1, min(3600, int(data.get("timeout") or 60))),
-                1 if data.get("enabled", True) else 0, nr, jid, owner))
+                1 if data.get("enabled", True) else 0, nr,
+                max(0, min(100, int(data.get("max_rounds") or 0))),
+                max(0, min(200000, int(data.get("max_tokens") or 0))),
+                jid, owner))
         else:
             c.execute("""INSERT INTO jobs
                 (id,owner,key_enc,name,cron,kind,target,command,prompt,model,
                  harness_id,workspace,offline_policy,timeout,enabled,next_run,
-                 base,user,created)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                 max_rounds,max_tokens,base,user,created)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 jid, owner, str(data.get("key_enc") or ""),
                 str(data.get("name") or "Automation")[:120], cron,
                 str(data.get("kind") or "task"), str(data.get("target") or "sandbox"),
@@ -114,9 +129,21 @@ def save_job(owner: str, data: dict, job_id: str = "") -> dict:
                 str(data.get("workspace") or ""), str(data.get("offline_policy") or "skip"),
                 max(1, min(3600, int(data.get("timeout") or 60))),
                 1 if data.get("enabled", True) else 0, nr,
+                max(0, min(100, int(data.get("max_rounds") or 0))),
+                max(0, min(200000, int(data.get("max_tokens") or 0))),
                 str(data.get("base") or ""), str(data.get("user") or ""), now))
         c.commit()
         return get_job(owner, jid)
+    finally:
+        c.close()
+
+
+def list_runs(owner: str, job_id: str, limit: int = 50) -> list:
+    c = _conn()
+    try:
+        return [_row(r) for r in c.execute(
+            "SELECT * FROM runs WHERE owner=? AND job_id=? ORDER BY started DESC LIMIT ?",
+            (owner, job_id, max(1, min(200, limit))))]
     finally:
         c.close()
 
@@ -142,28 +169,61 @@ def set_enabled(owner: str, job_id: str, enabled: bool) -> dict | None:
         c.close()
 
 
-def _record(job: dict, started: float, status: str, output: str, error: str = ""):
+def _record(job: dict, started: float, status: str, output: str,
+            error: str = "", outcome: str = "", state: dict | None = None):
     c = _conn()
     try:
         c.execute("""INSERT INTO runs
-            (id,job_id,owner,started,finished,status,output,error)
-            VALUES (?,?,?,?,?,?,?,?)""", (
+            (id,job_id,owner,started,finished,status,output,error,outcome)
+            VALUES (?,?,?,?,?,?,?,?,?)""", (
             uuid.uuid4().hex, job["id"], job["owner"], started, time.time(),
-            status, str(output or "")[:50000], str(error or "")[:4000]))
-        c.execute("""UPDATE jobs SET last_run=?,last_status=?,last_output=?,
-            next_run=? WHERE id=?""", (
-            time.time(), status, str(output or "")[:50000],
-            next_run(job["cron"]), job["id"]))
+            status, str(output or "")[:50000], str(error or "")[:4000],
+            str(outcome or "")[:40]))
+        if state is not None:
+            c.execute("""UPDATE jobs SET last_run=?,last_status=?,last_output=?,
+                last_outcome=?,state_json=?,next_run=? WHERE id=?""", (
+                time.time(), status, str(output or "")[:50000], outcome,
+                json.dumps(state, separators=(",", ":"))[:100000],
+                next_run(job["cron"]), job["id"]))
+        else:
+            c.execute("""UPDATE jobs SET last_run=?,last_status=?,last_output=?,
+                last_outcome=?,next_run=? WHERE id=?""", (
+                time.time(), status, str(output or "")[:50000], outcome,
+                next_run(job["cron"]), job["id"]))
         c.commit()
     finally:
         c.close()
 
 
+def _heartbeat_prompt(job: dict) -> tuple[str, str]:
+    try:
+        state = json.loads(job.get("state_json") or "{}")
+    except Exception:
+        state = {}
+    system = (
+        "You are a scheduled heartbeat for a Llama RPC Farm automation. "
+        "Check only what the user asked for. Return ONLY valid JSON with this "
+        "shape: {\"outcome\":\"noop|acted|needs_attention\","
+        "\"summary\":\"short\",\"notify\":true|false,\"state\":{}}. "
+        "Use noop when nothing changed and no action is needed. Do not invent "
+        "work. Do not ask questions."
+    )
+    prompt = (
+        "Heartbeat: " + str(job.get("prompt") or "") +
+        "\nPrevious state: " + json.dumps(state, ensure_ascii=False)[:8000]
+    )
+    return system, prompt
+
+
 async def _run_agent(job: dict, key: str) -> str:
+    heartbeat = job.get("kind") == "heartbeat"
+    system, prompt = (_heartbeat_prompt(job) if heartbeat else ("", job.get("prompt") or ""))
     body = {
         "model": job.get("model") or "",
-        "messages": [{"role": "user", "content": job.get("prompt") or ""}],
+        "messages": [{"role": "user", "content": prompt}],
+        "system_prompt": system,
         "chat_id": "",
+        "max_rounds": int(job.get("max_rounds") or 0),
     }
     base = (job.get("base") or "http://127.0.0.1:8199").rstrip("/")
     out = []
@@ -186,6 +246,46 @@ async def _run_agent(job: dict, key: str) -> str:
                     if d.get("content"):
                         out.append(str(d["content"]))
     return "".join(out)
+
+
+def _heartbeat_result(job: dict, text: str) -> tuple[str, dict, str]:
+    raw = str(text or "").strip()
+    if raw.startswith("```"):
+        raw = raw.strip("`")
+        raw = raw[raw.find("{"):] if "{" in raw else raw
+    try:
+        data = json.loads(raw)
+    except Exception:
+        low = raw.lower()
+        outcome = "noop" if ("no change" in low or "noop" in low or "nothing to do" in low) else "acted"
+        return outcome, {}, raw[:1000]
+    outcome = str(data.get("outcome") or "acted")
+    if outcome not in ("noop", "acted", "needs_attention"):
+        outcome = "acted"
+    state = data.get("state") if isinstance(data.get("state"), dict) else {}
+    summary = str(data.get("summary") or raw)[:2000]
+    return outcome, state, summary
+
+
+async def _notify(job: dict, outcome: str, summary: str, failed: bool = False):
+    if not failed and job.get("kind") == "heartbeat" and outcome == "noop":
+        return
+    try:
+        import assistant_events
+        import companion_harness
+        note = {
+            "type": "notification",
+            "notification": {
+                "job_id": job.get("id"), "name": job.get("name"),
+                "target": job.get("target"), "outcome": outcome,
+                "status": "failed" if failed else "succeeded",
+                "summary": summary[:1000],
+            },
+        }
+        assistant_events.publish(job["owner"], note)
+        await companion_harness.broadcast_event(job["owner"], note)
+    except Exception:
+        pass
 
 
 async def run_job(job: dict) -> dict:
@@ -221,10 +321,17 @@ async def run_job(job: dict) -> dict:
             text = await _run_agent(job, key)
         else:
             raise RuntimeError("unsupported target: " + target)
-        _record(job, started, "succeeded", text)
-        return {"ok": True, "output": text}
+        outcome = ""
+        state = None
+        summary = text
+        if job.get("kind") == "heartbeat":
+            outcome, state, summary = _heartbeat_result(job, text)
+        _record(job, started, "succeeded", text, outcome=outcome, state=state)
+        await _notify(job, outcome or "acted", summary)
+        return {"ok": True, "output": text, "outcome": outcome}
     except Exception as e:
         _record(job, started, "failed", "", str(e))
+        await _notify(job, "failed", str(e), failed=True)
         return {"ok": False, "error": str(e)}
     finally:
         _RUNNING.discard(job["id"])
