@@ -20924,7 +20924,7 @@ async function _asstSelectChat(id) {
     _asstAgentClose();
     _asstAgentRows = [];
     _asstRenderAgents();
-    _asstLoadAgents();
+    if (!$("#asst-side-agents")?.hidden) _asstLoadAgents();
   } catch (e) {
     toast("Could not open chat: " + (e.message || e), "bad");
   }

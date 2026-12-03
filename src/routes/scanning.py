@@ -31,7 +31,7 @@ router = APIRouter()
 # collection per machine is slow, esp. Windows). The detail modal forces a
 # fresh collection on demand.
 _stats_cache = {}  # key -> {"ts": ..., "data": ...}
-_STATS_TTL = 10.0  # seconds
+_STATS_TTL = 1.5  # seconds: dashboard poll cadence is 2s
 
 
 @router.get("/api/stats")
