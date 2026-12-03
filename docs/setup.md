@@ -94,7 +94,8 @@ is still pending), the setup walkthrough continues:
 4. **Access** — explains the new group-first model: groups hold reusable
    grants, keys live inside groups, **Apps** gates whole surfaces, and
    **Catalogs** is a narrower registry/install gate. A recommended
-   **family** group + first key can be created inline; the key is shown once.
+   **family** group, first key, and optional web login can be created inline.
+   The key is shown once; the login maps a human username/password to that key.
 5. **Farm Addons** — status for MCP, Skills, Prompts, Plugins, Memory, and
    Terminals, plus inline starter actions: install starter prompts, Qdrant
    memory, or the terminal sandbox. Configure only what you need.

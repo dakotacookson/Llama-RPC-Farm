@@ -6748,17 +6748,26 @@ async function setupCreateRecommendedAccess() {
       unrestricted: true,
       limits: {},
     });
-    if (status) status.textContent = `Created group ${gid} and key ${r.name}.`;
+    const username = String($("#setup-access-username")?.value || "").trim();
+    const password = String($("#setup-access-password")?.value || "");
+    let loginMsg = "Key only; add a web login later from the User page.";
+    if (username && password) {
+      await api("POST", "/api/users", {
+        username, password, access_key_name: r.name, admin: false,
+      });
+      loginMsg = `Web login ${username} created and mapped to key ${r.name}.`;
+    }
+    if (status) status.textContent = `Created group ${gid}, key ${r.name}. ${loginMsg}`;
     if (out) {
       out.style.display = "";
       out.textContent = "Access key (shown once):\n" + (r.token || "") +
-        "\n\nGive this key to the companion app or API client.";
+        "\n\n" + loginMsg;
     }
     await loadSetupAccess();
   } catch (e) {
     if (status) status.textContent = "Could not create access: " + (e.message || e);
   } finally {
-    if (btn) { btn.disabled = false; btn.textContent = "Create recommended group + key"; }
+    if (btn) { btn.disabled = false; btn.textContent = "Create group, key, and login"; }
   }
 }
 

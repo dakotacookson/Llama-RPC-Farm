@@ -1727,9 +1727,12 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="acc-grid2">
               <label class="acc-field">Group id <input id="setup-access-group" value="family" autocomplete="off"></label>
               <label class="acc-field">First key name <input id="setup-access-key-name" value="family-key" autocomplete="off"></label>
+              <label class="acc-field">Web login username <input id="setup-access-username" value="family" autocomplete="off"></label>
+              <label class="acc-field">Web login password <input id="setup-access-password" type="password" placeholder="8+ characters" autocomplete="new-password"></label>
             </div>
+            <p class="hint" style="margin:6px 0 0">The key is for API clients and the companion. The web login maps a human username/password to that key. Leave the password blank to create only the key.</p>
             <div class="row" style="margin-top:8px">
-              <button type="button" class="small" id="setup-access-create" style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)">Create recommended group + key</button>
+              <button type="button" class="small" id="setup-access-create" style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)">Create group, key, and login</button>
               <span id="setup-access-status" class="hint"></span>
             </div>
             <pre id="setup-access-token" class="log-box" style="display:none;margin-top:8px;white-space:pre-wrap"></pre>
