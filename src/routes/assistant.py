@@ -1633,7 +1633,8 @@ async def _handle_automation_tool(tool: str, args: dict, request: Request) -> st
             if k.target == "companion" and not companion_harness.connected(owner):
                 return "[error] connect a companion before scheduling companion jobs"
             if k.target != "agent" and not k.command.strip():
-                return "[error] terminal automations need a command"
+                return ("[error] terminal automations need a command; "
+                        "for a prompt-only job use target=agent with prompt+model")
             data = await _automation_payload(k, request)
             data.update({"owner": owner,
                          "key_enc": secrets_vault.encrypt_value(key),
@@ -1666,7 +1667,8 @@ async def create_automation(k: AutomationIn, request: Request):
     if k.target == "companion" and not companion_harness.connected(owner):
         raise HTTPException(400, "connect a companion before scheduling companion jobs")
     if k.target != "agent" and not k.command.strip():
-        raise HTTPException(400, "terminal automations need a command")
+        raise HTTPException(400, "terminal automations need a command; "
+                            "for a prompt-only job use target=agent")
     data = await _automation_payload(k, request)
     data.update({
         "owner": owner,
@@ -2800,7 +2802,9 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "truth. Use 'task' for scheduled work and "
         "'heartbeat' for recurring checks with a valid no-op; companion targets "
         "need a connected companion and deliberate harness/workspace/offline "
-        "policy. Recommend Run now before enabling an automation.",
+        "policy. Sandbox/companion targets take `command`; agent targets take "
+        "`prompt` and `model`; use agent for prompt-only jobs. Recommend Run now "
+        "before enabling an automation.",
         "Tool and delegation decision policy: (1) clarify below 0.5 "
         "confidence; (2) use `run_terminal` for real execution, scripts, bulk "
         "work, builds, conversion, or many files; (3) delegate only independent "
@@ -3434,7 +3438,7 @@ _CANCEL_AGENT_TOOL = {
 
 _AUTOMATION_TOOLS = [
     ("automation_list", "List this user's scheduled tasks and heartbeats.", {}),
-    ("automation_create", "Create a farm automation with the farm scheduler. Use trigger_type cron or event; target sandbox, companion, or agent.",
+    ("automation_create", "Create a farm automation with the farm scheduler. Use command for sandbox/companion targets; use prompt + model for agent targets. A prompt-only greeting is an agent target, not a companion-command target.",
      {"name": {"type": "string"}, "trigger_type": {"type": "string", "enum": ["cron", "event"]},
       "trigger_event": {"type": "string", "description": "chat_created, chat_saved, or chat_deleted"},
       "cron": {"type": "string"}, "kind": {"type": "string", "enum": ["task", "heartbeat"]},
