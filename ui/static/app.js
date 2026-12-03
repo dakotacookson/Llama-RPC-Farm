@@ -18031,6 +18031,15 @@ on("#term-refresh", "click", loadTerminalStatus);
 /* Agents terminal is admin-only (single-box tool): reveal its tab only for an
    admin identity. The backend enforces the same rule on /ws/terminal and the
    status/install endpoints. */
+function _applyNavSectionVisibility() {
+  document.querySelectorAll("nav .nav-sec.collapsible").forEach(sec => {
+    const tabs = [...sec.querySelectorAll("button[data-tab]")];
+    if (!tabs.length) return;
+    const anyVisible = tabs.some(b => !b.hidden && getComputedStyle(b).display !== "none");
+    sec.hidden = !anyVisible;
+  });
+}
+
 function _applyFeatureTabs(me) {
   const f = me && me.features;
   if (!f) return;
@@ -18069,6 +18078,7 @@ function _applyFeatureTabs(me) {
   hideCard("#addons-skills-reg-q", catalog.skills !== false);
   hideCard("#addons-prompts-cat-q", catalog.prompts !== false);
   hideCard("#addons-plugins-reg-q", catalog.plugins !== false);
+  _applyNavSectionVisibility();
 }
 
 function _applyAdminTabs(me) {
@@ -18079,6 +18089,7 @@ function _applyAdminTabs(me) {
   if (b) b.hidden = !(_adminTabs && allowCode);
   const sg = $("#tab-btn-setup-guide");
   if (sg) sg.hidden = !_adminTabs;
+  _applyNavSectionVisibility();
 }
 if (window.__me) { _applyAdminTabs(window.__me); _applyFeatureTabs(window.__me); }
 api("GET", "/api/auth/me").then((me) => {
