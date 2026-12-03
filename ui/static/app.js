@@ -21337,23 +21337,39 @@ function _asstOutboxSave() {
 function _asstOutboxRender() {
   const el = $("#asst-outbox");
   if (!el) return;
-  const n = (_asst.outbox || []).length;
+  const items = _asst.outbox || [];
+  const n = items.length;
   el.hidden = !n;
   if (!n) { el.innerHTML = ""; return; }
-  el.innerHTML = `<span><i class="fa-solid fa-cloud-arrow-up"></i> ` +
-    `${n} queued message${n === 1 ? "" : "s"} — waiting for network</span>` +
-    `<span><button type="button" id="asst-outbox-send">Send</button> ` +
+  const reasons = new Set(items.map(x => x.reason || "queued"));
+  const why = reasons.has("offline") ? "waiting for network"
+    : "waiting for the current reply";
+  el.innerHTML = `<div class="asst-outbox-main"><span><i class="fa-solid fa-clock"></i> ` +
+    `${n} queued message${n === 1 ? "" : "s"} — ${escHtml(why)}</span>` +
+    `<div class="asst-outbox-list">` +
+    items.map((item, i) =>
+      `<div class="asst-outbox-item"><span title="${escHtml(item.text)}">${escHtml(String(item.text).slice(0, 120))}</span>` +
+      `<button type="button" data-outbox-remove="${i}" title="Remove queued message">×</button></div>`
+    ).join("") + `</div></div>` +
+    `<span class="asst-outbox-actions"><button type="button" id="asst-outbox-send">Send next</button> ` +
     `<button type="button" id="asst-outbox-clear">Clear</button></span>`;
+  el.querySelectorAll("[data-outbox-remove]").forEach(b => {
+    b.addEventListener("click", () => {
+      _asst.outbox.splice(Number(b.dataset.outboxRemove), 1);
+      _asstOutboxSave(); _asstOutboxRender();
+    });
+  });
   $("#asst-outbox-send")?.addEventListener("click", _asstOutboxFlush);
   $("#asst-outbox-clear")?.addEventListener("click", () => {
     _asst.outbox = []; _asstOutboxSave(); _asstOutboxRender();
   });
 }
 
-function _asstOutboxAdd(text) {
+function _asstOutboxAdd(text, reason = "") {
   const t = String(text || "").trim();
   if (!t) return;
-  _asst.outbox.push({ text: t, ts: Date.now(), chat: _asst.chatId || "" });
+  _asst.outbox.push({ text: t, ts: Date.now(), chat: _asst.chatId || "",
+                      reason: reason || (navigator.onLine ? "busy" : "offline") });
   _asstOutboxSave();
   _asstOutboxRender();
 }
@@ -21377,9 +21393,18 @@ try {
 } catch (_) { _asst.outbox = []; }
 
 async function asstSend() {
-  if (_asst.busy || _asst.requestActive || _asst.streaming) return;
   const input = $("#asst-input");
   let text = (input?.value || "").trim();
+  if (_asst.busy || _asst.requestActive || _asst.streaming) {
+    if (text && !(_asst.images || []).length && !(_asst.docs || []).length && !_asst.audio) {
+      _asstOutboxAdd(text, "busy");
+      if (input) { input.value = ""; _asstAutoGrow(); }
+      toast("Message queued — it will send after this reply", "ok");
+    } else if (text) {
+      toast("Wait for this reply before attaching new content", "warn");
+    }
+    return;
+  }
   if (!navigator.onLine) {
     if (text) {
       _asstOutboxAdd(text);
@@ -21418,7 +21443,8 @@ async function asstSend() {
   _asst.requestActive = true;
   _asst.abort = new AbortController();
   _asstSetStop("enabled");
-  if (sendBtn) sendBtn.disabled = true;
+  // Keep Send enabled while a reply is active: clicking/Enter queues a message.
+  if (sendBtn) sendBtn.disabled = false;
 
   const memColl = $("#asst-collection")?.value || "";
   const memEmbed = $("#asst-embed")?.value || "";
@@ -21874,6 +21900,7 @@ async function asstSend() {
       toast(e.message, "bad");
     }
   } finally {
+    const stopped = _asst.stopRequested;
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     _asstAskClose();
     _asstStopThinking();
@@ -21884,6 +21911,9 @@ async function asstSend() {
     _asst.busy = false;
     if (sendBtn) sendBtn.disabled = false;
     if (!$("#asst-side-artifacts")?.hidden) _asstLoadArtifacts();
+    if (!stopped && navigator.onLine && (_asst.outbox || []).length) {
+      setTimeout(() => { _asstOutboxFlush().catch(() => {}); }, 250);
+    }
   }
 }
 
@@ -21956,7 +21986,7 @@ on("#asst-send", "click", asstSend);
 on("#asst-input", "keydown", (e) => {
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
-    if (!_asst.busy && !_asst.requestActive && !_asst.streaming) asstSend();
+    asstSend();
   }
 });
 on("#asst-stop-btn", "click", () => {

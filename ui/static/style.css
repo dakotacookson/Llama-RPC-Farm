@@ -7646,3 +7646,12 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
 .setup-action p { margin:6px 0 0; color:var(--muted); font-size:11px; line-height:1.45; }
 .hw-chip.disabled { opacity:.38; pointer-events:none; }
 .acc-model-card.disabled { opacity:.38; pointer-events:none; }
+
+/* Assistant queued-message tray */
+.asst-outbox { align-items:flex-start; }
+.asst-outbox-main { display:flex; flex-direction:column; gap:4px; min-width:0; flex:1; }
+.asst-outbox-list { display:flex; flex-direction:column; gap:2px; max-height:92px; overflow:auto; }
+.asst-outbox-item { display:flex; align-items:center; gap:6px; min-width:0; }
+.asst-outbox-item span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; max-width:60vw; }
+.asst-outbox-item button { padding:0 5px; line-height:16px; }
+.asst-outbox-actions { display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end; }
