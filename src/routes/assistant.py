@@ -4540,6 +4540,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                 pool=60.0)
         async with httpx.AsyncClient(timeout=timeout) as client:
             rounds = 0
+            empty_retries = 0
             while True:
                 if max_rounds and rounds >= int(max_rounds):
                     final = f"Stopped after {max_rounds} tool rounds."
@@ -4644,7 +4645,21 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                 await absorb(choices[0].get("delta") or {})
                 if not calls:
                     final = "".join(content_parts)
+                    if not final.strip() and empty_retries < 2:
+                        empty_retries += 1
+                        convo.append({
+                            "role": "user",
+                            "content": "[retry] Your previous response was empty. "
+                                       "Return a concise final answer now, or explain "
+                                       "what blocked you. Do not return an empty message.",
+                        })
+                        continue
+                    if not final.strip():
+                        final = ("The model returned an empty response twice. "
+                                 "Retry the message, switch models, or check the "
+                                 "provider log.")
                     break
+                empty_retries = 0
                 ordered = []
                 for idx in sorted(calls):
                     slot = calls[idx]

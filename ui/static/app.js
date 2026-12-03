@@ -20725,7 +20725,7 @@ async function asstSend() {
     toolTrace.forEach((t) => {
       if (t.output == null) t.output = "[finished — no output returned]";
     });
-    if (!full && !reasoning) full = "[no output]";
+    if (!full && !reasoning) full = "The model returned no text. Retry the message or switch models.";
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     if (streamSkel) {
       patchTrace(streamSkel);
