@@ -20013,8 +20013,12 @@ async function _asstDeleteChat(id = "") {
 
 async function _asstSaveHistory() {
   try {
-    if (!_asst.chatId) await _asstNewChat();
-    if (!_asst.chatId) return;
+    if (!_asst.chatId) {
+      // Create the backing chat without clearing the message we are saving.
+      const c = await api("POST", "/api/assistant/chats", { title: "" });
+      _asst.chatId = c.id;
+      _asst.chatList = [c, ...(_asst.chatList || []).filter(x => x.id !== c.id)];
+    }
     await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}`, {
       messages: _asst.history.map(m => ({
         role: m.role, content: m.content,
