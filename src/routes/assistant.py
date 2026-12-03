@@ -433,6 +433,8 @@ def _permission_action_resource(name: str, args: dict, spec: dict):
         return "skill_write", str(args.get("slug") or args.get("name") or "*")
     if kind == "mcp_resource":
         return "mcp_resource", str(args.get("uri") or "*")
+    if kind == "mcp_info":
+        return "mcp_resource", "*"
     if kind == "mcp_prompt":
         return "mcp_prompt", str(args.get("name") or "*")
     if kind == "terminal":
@@ -2529,27 +2531,31 @@ def _context_prompt(ctx: dict, use_skills: bool, use_mcp: bool,
         picked = [s for s in ctx["skills"]
                   if sel is None or s.get("slug") in sel]
         if picked:
-            lines.append("Available skills (Agent Skills you may follow). "
-                         "Use the `skill` tool to load full instructions "
-                         "before applying one:")
-            for s in picked:
-                lines.append(f"- {s['name']}: {s['description']}")
+            lines.append(
+                f"Selected Skills: {len(picked)}. Call `skill_list` to discover "
+                "them, then `skill` to load one before applying it.")
     if use_mcp and ctx.get("mcp"):
         sel = set(mcp_sel) if mcp_sel is not None else None
         picked = [s for s in ctx["mcp"]
                   if sel is None or s.get("namespace") in sel]
-        if picked:
-            lines.append("Available MCP tools hosted by this farm "
-                         "(namespaced server__tool):")
-            for s in picked:
-                if s.get("instructions"):
-                    lines.append(
-                        f"MCP server {s['namespace']} instructions:\n"
-                        + str(s["instructions"]))
-                for t in s["tools"][:60]:
-                    desc = (f" — {t['description']}"
-                            if t.get("description") else "")
-                    lines.append(f"- {s['namespace']}__{t['name']}{desc}")
+        rows = []
+        for s in picked:
+            ns = str(s.get("namespace") or "").strip()
+            if not ns:
+                continue
+            tools = [t for t in (s.get("tools") or [])
+                     if t.get("name") and scoping.tool_allowed(
+                         ns, str(t.get("name")))]
+            if not tools:
+                continue
+            rows.append(f"- {ns} ({len(tools)} tools)")
+        if rows:
+            lines.append(
+                "Available MCP servers. Their tools are exposed directly as "
+                "`mcp__<server>__<tool>`; call them when needed. Use "
+                "`mcp_server_instructions` only when you need that server's "
+                "specific guidance:")
+            lines.extend(rows)
     return "\n".join(lines)
 
 
@@ -3006,7 +3012,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     """
     user = _login_name(request)
     parts = [
-        f"You are the Llama RPC Farm assistant for {user}.",
+        "You are the Llama RPC Farm assistant.",
         "Be concise, practical, and honest about what you can access. Use a "
         "tool only when it is available and genuinely needed.",
         "Write like a thoughtful expert: short paragraphs, clear opening "
@@ -3034,24 +3040,14 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "reply by default. Do NOT write it to a file unless the user asks for "
         "a file/download, asks you to save it, or it is clearly meant to "
         "persist. 'show me' means inline; 'save/download' means a file.",
-        "When unsure, ask the user instead of guessing. Use the `ask_user` "
-        "tool so they get clickable options plus free text. EVERY question "
-        "must include 2-6 concrete options; never ask a free-text-only "
-        "question. Batch several independent questions in one call when "
-        "useful. Choosing inline vs file is one example of this, not a "
-        "special case.",
-        "Confidence rule: privately rate your confidence in understanding the "
-        "request. If it is BELOW 0.5, ask clarifying questions first with "
-        "`ask_user`; at 0.5 or higher, proceed. Only ask when the answer would "
-        "materially change what you do. Skip the check for trivial or obvious "
-        "requests. Keep the numeric score internal unless the user asks for "
-        "it.",
-        "Questions belong in the UI, not prose: when you need information to "
-        "continue, you MUST call the `ask_user` tool; never list choices in "
-        "prose. Never end a reply with a question written as chat text. A brief "
-        "optional offer of next steps after a completed answer is fine as "
-        "plain text. Do not ask for the sake of asking when the request is "
-        "already unambiguous.",
+        "Clarify only when it materially changes the work. Use `ask_user` for "
+        "questions; include 2-6 concrete options per question, batch independent "
+        "questions, and let the tool provide free text. Never list choices in "
+        "prose or end a reply with a chat-text question. For trivial or "
+        "unambiguous requests, proceed without asking; a brief optional offer "
+        "of next steps is fine.",
+        "Confidence rule: keep a private score. Below 0.5, ask with `ask_user` "
+        "first; at 0.5 or higher, proceed. Keep the score internal unless asked.",
         "If your previous reply was empty or failed to render, do not ask the "
         "user to repeat their request and do not call ask_user. Re-answer from "
         "existing conversation context.",
@@ -3086,9 +3082,8 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "work, builds, conversion, or many files; (3) delegate only independent "
         "reasoning-heavy work to sub-agents and collect reports with "
         "`wait_agents`; (4) otherwise do the work yourself; (5) use memory or "
-        "MCP only when they provide the needed capability. Sub-agents cost "
-        "roughly 4-15x the tokens of a normal turn: never spawn them just to "
-        "fill slots. Never invent model IDs for `spawn_agents`.",
+        "MCP only when they provide the needed capability. Never invent model "
+        "IDs for `spawn_agents`.",
         "After `wait_agents`, fold every sub-agent report into the final "
         "answer. Never end a turn empty or with only a status update.",
         "Use `update_todos` for multi-step work: 3-8 concrete steps, exactly "
@@ -3128,6 +3123,8 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         parts.append(
             "Delegation: no spare inference slots beyond this chat. Do not "
             "spawn sub-agents; do the work yourself.")
+    if user:
+        parts.append(f"Current user: {user}.")
     catalog = _context_prompt(ctx, True, True, c.skills, c.mcp_servers)
     if catalog:
         parts.append(catalog)
@@ -4239,6 +4236,18 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                  if x.get("slug") and (selected is None or
                                        str(x.get("slug")) in selected)]
         if slugs:
+            metas = [{"slug": str(x.get("slug")), "name": str(x.get("name") or ""),
+                      "description": str(x.get("description") or "")}
+                     for x in ctx["skills"]
+                     if x.get("slug") and (selected is None or
+                                           str(x.get("slug")) in selected)]
+            tools.append({"type": "function", "function": {
+                "name": "skill_list",
+                "description": "List the Skills selected for this chat with "
+                               "their short descriptions.",
+                "parameters": {"type": "object", "properties": {},
+                               "required": []}}})
+            dispatch["skill_list"] = {"kind": "skill_list", "skills": metas}
             tools.append({"type": "function", "function": {
                 "name": "skill",
                 "description": ("Load the full instructions for a selected "
@@ -4277,6 +4286,22 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         namespaces = [str(row.get("namespace")) for row in (ctx.get("mcp") or [])
                       if row.get("namespace") and
                       row.get("status") == "connected"]
+        instructions = {
+            str(row.get("namespace")): str(row.get("instructions") or "").strip()
+            for row in (ctx.get("mcp") or [])
+            if row.get("namespace") and row.get("instructions")
+        }
+        if instructions:
+            tools.append({"type": "function", "function": {
+                "name": "mcp_server_instructions",
+                "description": "Read a connected MCP server's own usage "
+                               "instructions. Omit server to read all selected "
+                               "servers.",
+                "parameters": {"type": "object", "properties": {
+                    "server": {"type": "string"}}, "required": []}}})
+            dispatch["mcp_server_instructions"] = {
+                "kind": "mcp_info", "instructions": instructions,
+                "servers": namespaces}
         dispatch["mcp_list_resources"] = {"kind": "mcp_resource",
                                           "op": "list", "servers": namespaces}
         dispatch["mcp_read_resource"] = {"kind": "mcp_resource",
@@ -4364,9 +4389,9 @@ async def _execute_tool_text(name, args, spec, user, session,
     terminal/memory/MCP behavior."""
     kind = spec.get("kind")
     if kind in ("fs", "terminal", "plugin", "skill", "skill_write",
-                "mcp_resource", "mcp_prompt") and (
+                "mcp_resource", "mcp_prompt", "mcp_info") and (
             kind in ("fs", "plugin", "skill", "skill_write", "mcp_resource",
-                     "mcp_prompt") or companion):
+                     "mcp_prompt", "mcp_info") or companion):
         denied = await _permission_gate(
             name, args, spec, owner, store_key, user, permission_q,
             agent_rules=agent_rules)
@@ -4440,6 +4465,14 @@ async def _execute_tool_text(name, args, spec, user, session,
             return "[error] unknown skill write tool"
         except Exception as e:
             return f"[error] skill write failed: {e}"
+    if kind == "skill_list":
+        rows = spec.get("skills") or []
+        if not rows:
+            return "No Skills are selected for this chat."
+        return "\n".join(
+            f"- {r.get('slug')}: {r.get('name') or r.get('slug')} — "
+            f"{r.get('description') or 'no description'}"
+            for r in rows)
     if kind == "skill":
         slug = str(args.get("slug") or "")
         if slug not in (spec.get("slugs") or []):
@@ -4466,6 +4499,17 @@ async def _execute_tool_text(name, args, spec, user, session,
                 + (body or info["content"])[:120000]
                 + ("\n\nSupporting files: " + ", ".join(files[:40])
                    if files else ""))
+    if kind == "mcp_info":
+        data = spec.get("instructions") or {}
+        ns = str(args.get("server") or "").strip()
+        if ns:
+            if ns not in (spec.get("servers") or []):
+                return f"[error] MCP server '{ns}' is not selected for this chat"
+            text = str(data.get(ns) or "").strip()
+            if not text:
+                return f"MCP server {ns} has no additional instructions."
+            return f"MCP server {ns} instructions:\n{text}"
+        return json.dumps(data, indent=2)[:12000]
     if kind == "mcp_resource":
         ns = str(args.get("server") or "")
         if ns not in (spec.get("servers") or []):
