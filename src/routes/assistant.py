@@ -1602,6 +1602,50 @@ async def _automation_payload(k: AutomationIn, request: Request) -> dict:
     return data
 
 
+async def _handle_automation_tool(tool: str, args: dict, request: Request) -> str:
+    owner = _owner(request)
+    key = (access.request_token_from_scope(request.scope)
+           or access.request_key(request) or "").strip()
+    if not key:
+        return "[error] an API-key identity is required for automations"
+    if tool == "automation_list":
+        return json.dumps({"jobs": [_automation_public(j)
+                                    for j in automation.list_jobs(owner)]},
+                          indent=2)[:12000]
+    if tool == "automation_run":
+        job_id = str(args.get("id") or "")
+        res = await automation.run_now(owner, job_id)
+        return json.dumps(res, default=str)[:12000]
+    if tool == "automation_delete":
+        ok = automation.delete_job(owner, str(args.get("id") or ""))
+        return "deleted" if ok else "[error] automation not found"
+    if tool == "automation_toggle":
+        jid = str(args.get("id") or "")
+        job = automation.get_job(owner, jid)
+        if not job:
+            return "[error] automation not found"
+        out = automation.set_enabled(owner, jid, not bool(job["enabled"]))
+        return json.dumps(_automation_public(out), indent=2)
+    if tool == "automation_create":
+        try:
+            k = AutomationIn(**{key: args[key] for key in args
+                                if key in AutomationIn.model_fields})
+            if k.target == "companion" and not companion_harness.connected(owner):
+                return "[error] connect a companion before scheduling companion jobs"
+            if k.target != "agent" and not k.command.strip():
+                return "[error] terminal automations need a command"
+            data = await _automation_payload(k, request)
+            data.update({"owner": owner,
+                         "key_enc": secrets_vault.encrypt_value(key),
+                         "base": str(request.base_url).rstrip("/"),
+                         "user": _login_name(request)})
+            job = automation.save_job(owner, data)
+            return json.dumps(_automation_public(job), indent=2)[:12000]
+        except Exception as e:
+            return "[error] " + str(e)
+    return "[error] unknown automation tool"
+
+
 def _automation_public(j: dict) -> dict:
     return {k: v for k, v in j.items() if k not in ("key_enc",)}
 
@@ -2771,6 +2815,9 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "whether another tool call is needed and continue until the request is "
         "actually complete. Do not stop with a plan or summary while steps "
         "remain; only stop when no further action is needed.",
+        "Use the automation_* tools for all farm automations. Never inspect, "
+        "create, edit, or trigger Hermes cron jobs, ~/.hermes/cron, or Hermes "
+        "profiles — that is a separate system and not this farm's scheduler.",
         "Automations are farm-owned scheduled jobs in Chat Assistant → "
         "Automations. Use them only when the user explicitly wants recurring "
         "or unattended work. Do not create or suggest one without clear intent. "
@@ -3490,6 +3537,23 @@ _CANCEL_AGENT_TOOL = {
 }
 
 
+_AUTOMATION_TOOLS = [
+    ("automation_list", "List this user's scheduled tasks and heartbeats.", {}),
+    ("automation_create", "Create a farm automation. Use trigger_type cron or event; target sandbox, companion, or agent. Never use Hermes cron.",
+     {"name": {"type": "string"}, "trigger_type": {"type": "string", "enum": ["cron", "event"]},
+      "trigger_event": {"type": "string", "description": "chat_created, chat_saved, or chat_deleted"},
+      "cron": {"type": "string"}, "kind": {"type": "string", "enum": ["task", "heartbeat"]},
+      "target": {"type": "string", "enum": ["sandbox", "companion", "agent"]},
+      "command": {"type": "string"}, "prompt": {"type": "string"}, "model": {"type": "string"},
+      "harness_id": {"type": "string"}, "workspace": {"type": "string"},
+      "offline_policy": {"type": "string", "enum": ["skip", "queue"]},
+      "timeout": {"type": "integer"}, "max_rounds": {"type": "integer"},
+      "max_tokens": {"type": "integer"}, "enabled": {"type": "boolean"}}),
+    ("automation_run", "Run an automation immediately.", {"id": {"type": "string"}}),
+    ("automation_toggle", "Pause or resume an automation.", {"id": {"type": "string"}}),
+    ("automation_delete", "Delete an automation.", {"id": {"type": "string"}}),
+]
+
 _ASK_USER_TOOL = {
     "type": "function",
     "function": {
@@ -3719,6 +3783,13 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
     if not for_subagent:
         tools.append(_ASK_USER_TOOL)
         dispatch["ask_user"] = {"kind": "ask_user"}
+        for name, desc, props in _AUTOMATION_TOOLS:
+            tools.append({"type": "function", "function": {
+                "name": name, "description": desc,
+                "parameters": {"type": "object", "properties": props,
+                               "required": ["id"] if name in ("automation_run", "automation_toggle", "automation_delete") else []},
+            }})
+            dispatch[name] = {"kind": "automation", "tool": name}
     if allow_agents and not for_subagent:
         for spec, name in ((_SPAWN_AGENTS_TOOL, "spawn_agents"),
                            (_WAIT_AGENTS_TOOL, "wait_agents"),
@@ -4774,6 +4845,9 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         text = await _handle_agent_tool(
                             spec.get("tool"), args, ctx or {}, c, request,
                             fwd, user, session, companion=companion)
+                    elif spec.get("kind") == "automation":
+                        text = await _handle_automation_tool(
+                            spec.get("tool"), args, request)
                     else:
                         text = await _execute_tool_text(
                             name, args, spec, user, session, terminal_err,

@@ -882,3 +882,15 @@ def test_plugin_transform_cannot_drop_latest_user_message():
     out = assistant._ensure_latest_user([], "inspect my home files")
     assert out == [{"role": "user", "content": "inspect my home files"}]
     assert assistant._ensure_latest_user(msgs, "inspect my home files") == msgs
+
+
+def test_automation_tools_are_exposed():
+    import types
+    c = types.SimpleNamespace(collection="", embedding_model="", skills=[],
+                              mcp_servers=[], terminal_enabled=False)
+    ctx = {"terminal_installed": False, "mcp": []}
+    tools, dispatch = assistant._assistant_tool_specs(ctx, c)
+    names = {t["function"]["name"] for t in tools}
+    assert {"automation_list", "automation_create", "automation_run",
+            "automation_toggle", "automation_delete"} <= names
+    assert dispatch["automation_create"]["kind"] == "automation"
