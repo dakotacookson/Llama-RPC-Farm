@@ -394,9 +394,14 @@ async function ensureSwapUp() {
 }
 
 document.querySelectorAll("nav button").forEach((btn) => {
-  btn.addEventListener("click", () => {
+  btn.addEventListener("click", (ev) => {
     const tabName = btn.dataset.tab;
     if (!tabName) return;
+    if (btn.hidden || btn.closest(".nav-sec.collapsible")?.hidden) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      return;
+    }
     const tabEl = $(`#tab-${tabName}`);
     if (!tabEl) return;               // non-tab nav button / stale panel
     document.querySelectorAll("nav button").forEach(b => b.classList.remove("active"));
@@ -18031,6 +18036,13 @@ on("#term-refresh", "click", loadTerminalStatus);
 /* Agents terminal is admin-only (single-box tool): reveal its tab only for an
    admin identity. The backend enforces the same rule on /ws/terminal and the
    status/install endpoints. */
+function _ensureVisibleActiveTab() {
+  const active = document.querySelector("nav button[data-tab].active");
+  if (active && !active.hidden && !active.closest(".nav-sec.collapsible")?.hidden) return;
+  const dash = document.querySelector('nav button[data-tab="dashboard"]');
+  if (dash && !dash.hidden) dash.click();
+}
+
 function _applyNavSectionVisibility() {
   document.querySelectorAll("nav .nav-sec.collapsible").forEach(sec => {
     const tabs = [...sec.querySelectorAll("button[data-tab]")];
@@ -18038,6 +18050,7 @@ function _applyNavSectionVisibility() {
     const anyVisible = tabs.some(b => !b.hidden && getComputedStyle(b).display !== "none");
     sec.hidden = !anyVisible;
   });
+  _ensureVisibleActiveTab();
 }
 
 function _applyFeatureTabs(me) {
@@ -18089,6 +18102,8 @@ function _applyAdminTabs(me) {
   if (b) b.hidden = !(_adminTabs && allowCode);
   const sg = $("#tab-btn-setup-guide");
   if (sg) sg.hidden = !_adminTabs;
+  const defaults = $("#settings-defaults-card");
+  if (defaults) defaults.hidden = !_adminTabs;
   _applyNavSectionVisibility();
 }
 if (window.__me) { _applyAdminTabs(window.__me); _applyFeatureTabs(window.__me); }
