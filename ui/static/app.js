@@ -2664,7 +2664,8 @@ function _streamedCards() {
 async function _loadStatusInner() {
   // poll only while the dashboard is the visible page
   if (document.hidden || !document.querySelector("#tab-dashboard.active")) return;
-  await refreshConnectionCaps();
+  // Connection capability probes are cosmetic; do not block first paint/stream.
+  refreshConnectionCaps().catch(() => {});
   const grid = $("#status-grid");
   // cold start with a cache: paint the last-good cards IMMEDIATELY, then
   // refresh in place when the fetch returns (no dead spinner, no flicker)
@@ -6534,14 +6535,22 @@ function renderLoginChip(me) {
   }
 }
 
-async function doLogout() {
-  try { await api("POST", "/api/auth/logout", {}); } catch (_) {}
+function doLogout() {
+  // Do not block the UI on the logout round-trip. Clear local identity and
+  // replace immediately; the keepalive request finishes server-side.
+  try {
+    fetch("/api/auth/logout", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: "{}", keepalive: true,
+    }).catch(() => {});
+  } catch (_) {}
   for (const k of ["ui-theme-family", "ui-theme-mode", "ui-ribbons-mode",
                    "ui-ribbons", "ui-theme-random", "theme-genre"]) {
     localStorage.removeItem(k);
   }
   setFarmSession("");
-  window.location.href = "/";
+  setAccessKey("");
+  window.location.replace("/");
 }
 
 async function doLogin() {
@@ -6555,17 +6564,10 @@ async function doLogin() {
     if (lr && lr.session) setFarmSession(lr.session);
     // old localStorage API key would shadow the cookie session
     setAccessKey("");
-    // verify the cookie actually landed BEFORE reloading — Firefox
-    // HTTPS-only upgrades / cookie denials would otherwise loop
-    const me = await api("GET", "/api/auth/me");
-    if (me.logged_in) {
-      $("#login-modal")?.classList.add("hidden");
-      window.location.reload();
-    } else {
-      throw new Error(
-        `sign-in did not stick (cookie not accepted — ` +
-        `check HTTPS-Only mode / cookie settings for this host)`);
-    }
+    // The login response already set the cookie. Skip the extra /auth/me
+    // round-trip; if the browser rejected the cookie, reload returns to login.
+    $("#login-modal")?.classList.add("hidden");
+    window.location.replace("/");
   } catch (e) {
     if (err) { err.textContent = e.message; err.hidden = false; }
     if (btn) btn.disabled = false;
