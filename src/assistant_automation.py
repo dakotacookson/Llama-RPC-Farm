@@ -224,6 +224,7 @@ async def _run_agent(job: dict, key: str) -> str:
         "system_prompt": system,
         "chat_id": "",
         "max_rounds": int(job.get("max_rounds") or 0),
+        "max_tokens": int(job.get("max_tokens") or 0),
     }
     base = (job.get("base") or "http://127.0.0.1:8199").rstrip("/")
     out = []
