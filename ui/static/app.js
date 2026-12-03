@@ -19681,7 +19681,12 @@ function _asstSetStop(mode) {
     stop.hidden = hidden;
     stop.disabled = mode !== "enabled";
   }
-  if (send) send.style.display = hidden ? "" : "none";
+  if (send) {
+    send.style.display = "";
+    send.title = hidden ? "Send" : "Queue message";
+    send.setAttribute("aria-label", hidden ? "Send message" : "Queue message");
+    send.classList.toggle("asst-send-queueing", !hidden);
+  }
 }
 
 function _asstFmtBytes(n) {
@@ -21341,18 +21346,32 @@ function _asstOutboxRender() {
   const n = items.length;
   el.hidden = !n;
   if (!n) { el.innerHTML = ""; return; }
-  const reasons = new Set(items.map(x => x.reason || "queued"));
-  const why = reasons.has("offline") ? "waiting for network"
-    : "waiting for the current reply";
-  el.innerHTML = `<div class="asst-outbox-main"><span><i class="fa-solid fa-clock"></i> ` +
-    `${n} queued message${n === 1 ? "" : "s"} — ${escHtml(why)}</span>` +
-    `<div class="asst-outbox-list">` +
-    items.map((item, i) =>
-      `<div class="asst-outbox-item"><span title="${escHtml(item.text)}">${escHtml(String(item.text).slice(0, 120))}</span>` +
-      `<button type="button" data-outbox-remove="${i}" title="Remove queued message">×</button></div>`
-    ).join("") + `</div></div>` +
-    `<span class="asst-outbox-actions"><button type="button" id="asst-outbox-send">Send next</button> ` +
-    `<button type="button" id="asst-outbox-clear">Clear</button></span>`;
+  const offline = items.some(x => x.reason === "offline");
+  const note = offline ? "Waiting for network"
+    : _asst.busy ? "Sends after the current reply"
+    : "Ready to send";
+  el.innerHTML = `
+    <div class="asst-queue-head">
+      <span class="asst-queue-title">
+        <i class="fa-solid fa-layer-group"></i> Queued
+        <span class="asst-queue-count">${n}</span>
+      </span>
+      <span class="asst-queue-note">${escHtml(note)}</span>
+      <span class="asst-queue-head-actions">
+        ${(!_asst.busy && navigator.onLine) ? '<button type="button" id="asst-outbox-send">Send next</button>' : ""}
+        <button type="button" id="asst-outbox-clear">Clear all</button>
+      </span>
+    </div>
+    <div class="asst-queue-list">
+      ${items.map((item, i) => `
+        <div class="asst-queue-item">
+          <span class="asst-queue-index">${i + 1}</span>
+          <span class="asst-queue-text" title="${escHtml(item.text)}">${escHtml(item.text)}</span>
+          <button type="button" class="asst-queue-remove" data-outbox-remove="${i}" title="Remove from queue" aria-label="Remove queued message">
+            <i class="fa-solid fa-xmark"></i>
+          </button>
+        </div>`).join("")}
+    </div>`;
   el.querySelectorAll("[data-outbox-remove]").forEach(b => {
     b.addEventListener("click", () => {
       _asst.outbox.splice(Number(b.dataset.outboxRemove), 1);
