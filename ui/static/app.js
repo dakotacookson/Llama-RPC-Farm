@@ -1019,6 +1019,7 @@ async function renderAccessKeys(keys) {
 let accessEditingMasked = "";
 let accessGroupMode = false;
 let accessEditingGroup = "";
+let _accGroupIdManual = false;
 
 function _splitToolPatterns(text) {
   return String(text || "").split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
@@ -1174,6 +1175,7 @@ function accessLoadIntoEditor(k) {
     if ($("#acc-web-password")) $("#acc-web-password").value = "";
   }
   if (isGroup && $("#acc-group-id")) $("#acc-group-id").value = k.id || "";
+  _accGroupIdManual = !!(isGroup && k.id);
   $("#acc-vw-name").value = k.name || "";
   const groupsEl = $("#acc-key-groups");
   if (groupsEl) {
@@ -1603,6 +1605,13 @@ on("#acc-group-new", "click", () => {
   _accOpenEditor("New group");
 });
 
+on("#acc-group-id", "input", () => { _accGroupIdManual = true; });
+on("#acc-vw-name", "input", () => {
+  if (!accessGroupMode || _accGroupIdManual) return;
+  const slug = String($("#acc-vw-name")?.value || "")
+    .toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+  if ($("#acc-group-id")) $("#acc-group-id").value = slug;
+});
 on("#acc-apply-group-defaults", "click", accessApplyGroupDefaults);
 on("#acc-key-generate", "click", async () => {
   const name = $("#acc-vw-name").value.trim();
