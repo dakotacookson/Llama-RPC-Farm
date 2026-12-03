@@ -498,11 +498,20 @@ def seed_local_master():
 
 
 class NoCacheStaticFiles(StaticFiles):
-    """Static assets must always revalidate — a stale cached app.js made
-    every button/comet look broken after UI fixes."""
+    """Versioned app assets are immutable; other static files get a short cache.
+
+    app.js/style.css carry ?v=<mtime>-<boot>, so their URL changes whenever
+    either file or the daemon changes. Re-downloading ~1.3 MB of JS/CSS on every
+    page load was the biggest perceived-slowness source.
+    """
     def file_response(self, *args, **kwargs):
         resp = super().file_response(*args, **kwargs)
-        resp.headers["Cache-Control"] = "no-cache, must-revalidate"
+        path = kwargs.get("path") or (args[0] if args else "")
+        name = os.path.basename(str(path)).lower()
+        if name in ("app.js", "style.css"):
+            resp.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            resp.headers["Cache-Control"] = "public, max-age=3600"
         return resp
 
 app.mount("/static", NoCacheStaticFiles(directory=os.path.join(ASSET_DIR, "ui", "static")), name="static")
@@ -601,7 +610,8 @@ class IpGateMiddleware:
                 await _deny_unauthenticated(scope, receive, send)
                 return
             denied = access.feature_denial_for_path(
-                scope.get("path", ""), access.current_key_record() or {})
+                scope.get("path", ""), access.current_key_record() or {},
+                scope.get("method", ""))
             if denied:
                 await _deny_feature(scope, receive, send, denied)
                 return
@@ -622,12 +632,10 @@ app.add_middleware(IpGateMiddleware)
 # ---------------- pages ----------------
 @app.middleware("http")
 async def _no_cache_static(request: Request, call_next):
-    """Static assets are versioned by ?v=mtime+boot, but Firefox can still
-    serve a stale app.js after an upgrade and keep using old login logic.
-    Force revalidation for every static file."""
+    """Keep API responses live; static assets use the cache policy from
+    NoCacheStaticFiles (versioned app.js/style.css are immutable)."""
     resp = await call_next(request)
-    if (request.url.path.startswith("/static/")
-            or request.url.path.startswith("/api/")):
+    if request.url.path.startswith("/api/"):
         # API responses are live probes (agent/engine versions, jobs,
         # stats). Firefox will otherwise heuristically cache GETs and pin
         # buttons to stale "on latest"/disabled states after a release.

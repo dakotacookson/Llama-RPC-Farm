@@ -191,6 +191,11 @@ def _skills(request, base):
 
 
 def _prompts(request, base):
+    try:
+        if not access.features_for_request(request)["addons"].get("prompts", False):
+            return None
+    except Exception:
+        pass
     tok = (access.request_key(request)
            or access.request_token_from_scope(request.scope) or "").strip()
     if tok:
@@ -200,17 +205,23 @@ def _prompts(request, base):
         allow = None if (access.first_run() or access.is_admin(None)) else set()
     items = [p for p in prompts.list_prompts()
              if allow is None or p.get("slug") in allow]
-    if not items:
-        return None
+    endpoints = [
+        _ep("Prompt catalog", base + "/prompts/index.json"),
+        _ep("Prompt client config",
+            base + "/api/addons/prompts/client-config"),
+    ]
+    if tok:
+        try:
+            from routes.prompts_host import derive
+            endpoints.append(_ep("Scoped prompt catalog",
+                                 base + "/prompts/k/" + derive(tok)))
+        except Exception:
+            pass
     return {
         "id": "prompts", "name": "Prompt library", "icon": "fa-message",
         "description": f"{len(items)} prompt(s) available to this key",
         "slugs": [p["slug"] for p in items],
-        "endpoints": [
-            _ep("Prompt catalog", base + "/prompts/index.json"),
-            _ep("Prompt client config",
-                base + "/api/addons/prompts/client-config"),
-        ],
+        "endpoints": endpoints,
     }
 
 
@@ -426,6 +437,19 @@ async def endpoints(request: Request):
                 _ep("Assistant config", base + "/api/assistant/config"),
             ],
         })
+    feats = access.features_for_request(request)
+    addons = feats.get("addons") or {}
+    mapping = {
+        "skills": addons.get("skills", False),
+        "prompts": addons.get("prompts", False),
+        "mcp": addons.get("mcp", False),
+        "plugins": addons.get("plugins", False),
+        "qdrant": addons.get("memory", False),
+        "obsidian": addons.get("memory", False),
+        "terminal": addons.get("terminal", False),
+        "assistant": bool(feats.get("assistant", False)),
+    }
+    systems = [s for s in systems if mapping.get(s.get("id"), True)]
     for s in systems:
         s["config_text"] = _system_text(s)
     return {"base": base, "gateway": gateway, "user": user,

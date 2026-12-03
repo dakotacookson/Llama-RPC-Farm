@@ -218,6 +218,66 @@ MCP and Memory client configs never put keys in URLs; they use `Authorization`
 headers.
 
 
+## Access groups
+
+Groups are reusable **permission defaults** stored in `access_groups:` in
+`settings.yaml`. A key lists groups with `groups: [family, developers]`.
+Group grants fill fields the key has not set; once a key has an explicit value
+(including an empty list), the key wins. The Access editor can copy the first
+listed group's defaults onto a key so they can be edited individually. A new
+key can also create an optional web login mapped to it, so the same action
+creates the human account and the API/companion key.
+
+Group fields include models, skills, prompts, plugins, MCP servers/tools,
+memory pools, limits, terminal, assistant, addons, and catalogs. The Access tab
+has a group-first list: keys are shown inside their groups, with Edit/Revoke,
+and a dedicated paginated editor (Basics / Apps / Models / Tools / Memory).
+
+```yaml
+access_groups:
+  family:
+    name: Family
+    models: ["qwen3-5-4b-q4-0"]
+    skills: ["deep-research"]
+    prompts: ["code-review"]
+    memory_pools: ["qdrant:family-docs"]
+    addons: ["skills", "prompts", "memory"]
+    catalogs: ["skills"]
+    assistant: true
+```
+
+## App and catalog gates
+
+Two layers control whole surfaces:
+
+```yaml
+access_keys:
+  sk-user:
+    assistant: true                 # Chat assistant tab + /api/assistant/*
+    addons: [mcp, skills, prompts, plugins, memory, terminal]
+    catalogs: [mcp, skills, prompts, plugins]
+    surfaces: [tests, serve, logs, code_terminals, machines, groups]
+```
+
+- `assistant: false` hides the tab and blocks `/api/assistant/*`.
+- `addons` controls the Farm Addons tabs/endpoints.
+- `catalogs` is a **narrower** gate for registry/search/install endpoints.
+  It only applies when the matching addon is allowed. A key can use installed
+  Skills/Prompts/MCP/Plugins while being denied their catalogs.
+- `surfaces` gates the operational tabs: `tests` (chat/vision/audio/
+  embeddings/decision test tabs), `serve` (Launch/Serve Groups/Activity/
+  Performance), `logs`, `code_terminals` (admin PTY, also admin-only),
+  `machines`, and `groups`. Missing legacy fields mean all surfaces are enabled.
+- Missing legacy fields mean all surfaces are enabled. New keys should set them
+  explicitly.
+
+## Prompt grants
+
+`prompts: null | [slugs]` works like Skills. Non-admin keys always see shared
+prompts plus their own private prompts; explicit grants add specific shared
+prompts. Catalog install/search is separately gated by `catalogs: [prompts]`.
+The hosted catalog is `/prompts` with a scoped path `/prompts/k/<token>`.
+
 ## Desktop plugin grants
 
 The key editor now includes **Plugins this key may use** with **All plugins**

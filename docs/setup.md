@@ -91,7 +91,20 @@ is still pending), the setup walkthrough continues:
    llama-swap on this machine. Peers can still use the Machines page.
 3. **First model** — pick a curated recipe; the farm downloads it, writes
    the config, launches llama-swap, and warms it.
-4. **Ready** — copy the OpenAI/Anthropic endpoints and the generated key,
+4. **Access** — explains the new group-first model: groups hold reusable
+   grants, keys live inside groups, **Apps** gates whole surfaces, and
+   **Catalogs** is a narrower registry/install gate. The admin login/key
+   already exist; the wizard shows your identity and lets you create a
+   recommended **family** group. New people are created on the **User** page,
+   then mapped to an access key from Access.
+5. **Farm Addons** — status for MCP, Skills, Prompts, Plugins, Memory, and
+   Terminals, plus inline starter actions: create starter Skills, add a Time
+   MCP server, install starter prompts, Qdrant memory, or the terminal
+   sandbox. Configure only what you need.
+6. **Assistant** — overview of chat models, per-chat tools, prompt commands,
+   sub-agents, automations, and the desktop agent connection. One click can
+   select all available Skills/prompts/MCP servers and enable the terminal.
+7. **Ready** — copy the OpenAI/Anthropic endpoints and the generated key,
    run the safety check, and open Chat or Connect. The check distinguishes
    LAN/VPN reachability from internet exposure: for public clients expose
    only HTTPS 443 via nginx ([public-api.md](public-api.md)), never raw
@@ -99,7 +112,7 @@ is still pending), the setup walkthrough continues:
 
 The walkthrough is recorded as `setup_wizard_done` in
 `config/settings.yaml`; existing installs are not prompted. Reopen it
-any time from **Settings → Setup guide**.
+any time from **System → Setup guide** (admin only).
 
 - The dialog appears whenever `/api/auth/me` reports `needs_setup: true`
   (no web logins and no access keys).

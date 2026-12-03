@@ -6,7 +6,7 @@ tests pin the fix so a future refactor cannot silently regress to an
 unstyled escaped wall of code:
 
 * highlight.js is vendored as a browser UMD bundle (no CommonJS `require`).
-* The template loads it before app.js.
+* app.js lazy-loads it after first paint (it is not on the critical path).
 * `chatCodeHtml` is the single fenced-code renderer and drives `hljs`.
 * `chatMd` and the marked renderer used by `assistantMd` both call it.
 * style.css maps `.hljs-*` tokens onto the active theme variables.
@@ -32,12 +32,13 @@ def test_highlightjs_vendored_as_browser_bundle():
     assert os.path.getsize(path) > 600_000, "expected the full multi-language bundle"
 
 
-def test_template_loads_highlighter_before_appjs():
+def test_highlighter_is_lazy_loaded():
     tpl = _src(os.path.join("ui", "templates", "index.html"))
-    hl = tpl.find("/static/vendor/highlight/highlight.min.js")
-    app = tpl.find("/static/app.js")
-    assert hl != -1, "highlight.js is not loaded by the template"
-    assert app != -1 and hl < app, "highlight.js must load before app.js"
+    js = _src(os.path.join("ui", "static", "app.js"))
+    assert "/static/vendor/highlight/highlight.min.js" not in tpl, (
+        "highlight.js is heavy and must not block first paint")
+    assert 'highlight: [["hljs", "/static/vendor/highlight/highlight.min.js"]]' in js
+    assert 'setTimeout(() => loadVendor("highlight")' in js
 
 
 def test_chat_code_uses_hljs():

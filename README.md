@@ -341,6 +341,7 @@ control over where every layer runs. More:
 | [docs/rpc-model.md](docs/rpc-model.md) | RPC numbering, device tokens, ports, generated scripts |
 | [docs/configuration.md](docs/configuration.md) | Every config file, what owns it — incl. `storage_mode` / model sync and engine selection |
 | [docs/api.md](docs/api.md) | Full HTTP/WebSocket endpoint reference |
+| [docs/staging.md](docs/staging.md) | Staging build prereleases, download testing, and manual promotion to main |
 | [docs/assistant.md](docs/assistant.md) | Chat assistant tab (under User): per-user chat, dictation, memory, selected Skills/MCP tools, optional terminal sandbox, agentic memory and document context |
 | [docs/terminals.md](docs/terminals.md) | All terminal surfaces: admin Agent PTY (Linux/macOS) and per-user Open Terminal Docker sandbox, artifacts, platform limits |
 | [docs/cli.md](docs/cli.md) | `farmctl` commands for tune, assistant/ask, terminal, addons, machines and groups |

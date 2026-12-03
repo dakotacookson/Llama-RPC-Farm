@@ -65,6 +65,8 @@ async def list_views(r: Request):
                     if e.get("addons") is not None else None),
          "catalogs": (sorted(e["catalogs"])
                       if e.get("catalogs") is not None else None),
+         "surfaces": (sorted(e["surfaces"])
+                      if e.get("surfaces") is not None else None),
          "terminal": e.get("terminal", True),
          "groups": e.get("groups") or [],
          "qdrant": (sorted(e["qdrant"])
@@ -147,6 +149,7 @@ class KeyIn(pydantic.BaseModel):
     assistant: bool | None = None
     addons: list[str] | None = None
     catalogs: list[str] | None = None
+    surfaces: list[str] | None = None
     terminal: bool | None = None          # None = legacy default (allowed)
     groups: list[str] | None = None       # access group ids
     qdrant: list[str] | None = None       # legacy single-provider grant
@@ -198,6 +201,8 @@ async def key_generate(k: KeyIn, r: Request):
         ent["addons"] = [a.strip() for a in k.addons if a.strip()]
     if k.catalogs is not None:
         ent["catalogs"] = [a.strip() for a in k.catalogs if a.strip()]
+    if k.surfaces is not None:
+        ent["surfaces"] = [a.strip() for a in k.surfaces if a.strip()]
     if k.groups is not None:
         ent["groups"] = [g.strip() for g in k.groups if g.strip()]
     if k.terminal is not None:
@@ -266,6 +271,10 @@ async def key_update(token_masked: str, k: KeyIn, r: Request):
             new_ent["catalogs"] = [a.strip() for a in k.catalogs if a.strip()]
         elif "catalogs" in ent:
             new_ent["catalogs"] = ent.get("catalogs")
+        if k.surfaces is not None:
+            new_ent["surfaces"] = [a.strip() for a in k.surfaces if a.strip()]
+        elif "surfaces" in ent:
+            new_ent["surfaces"] = ent.get("surfaces")
         if k.mcp_servers is None:
             if "mcp_servers" in ent:
                 new_ent["mcp_servers"] = ent.get("mcp_servers")

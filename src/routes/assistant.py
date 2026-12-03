@@ -2227,6 +2227,19 @@ def _ids_with_variants(models) -> list:
     return out
 
 
+_STATUS_CACHE: dict = {}
+
+
+def _cached_status(key: str, fn, ttl: float = 8.0):
+    now = time.time()
+    hit = _STATUS_CACHE.get(key)
+    if hit and now - hit[0] < ttl:
+        return hit[1]
+    val = fn()
+    _STATUS_CACHE[key] = (now, val)
+    return val
+
+
 def _memory_state():
     """Whether the memory stack (Qdrant) is usable right now."""
     try:
@@ -2349,7 +2362,7 @@ def _context(request: Request) -> dict:
         pass
 
     qallow = access.request_qdrant_allow(request)
-    mem_available, mem_reason = _memory_state()
+    mem_available, mem_reason = _cached_status("memory", _memory_state, 8.0)
     user_coll = _user_collection(request)
     try:
         colls = qdrant.collections() if mem_available else []
@@ -2363,7 +2376,7 @@ def _context(request: Request) -> dict:
     terminal_installed = False
     terminal_running = False
     try:
-        tst = terminal.status()
+        tst = _cached_status("terminal", terminal.status, 8.0)
         tc = tst.get("container") or {}
         terminal_installed = bool(tc.get("exists"))
         terminal_running = bool(tc.get("running"))
@@ -2805,6 +2818,30 @@ def _model_context_tokens(model_id: str) -> int:
     return 8192
 
 
+def _context_too_large_text(model: str, used: int, limit: int) -> str:
+    return (f"Prompt too large for {model}: about {used:,} tokens, but this "
+            f"model's context window is {limit:,} tokens. Start a new chat, "
+            "remove attachments or pinned documents, or choose a model with a "
+            "larger context window.")
+
+
+def _model_failure_text(detail: str, model: str) -> str:
+    text = str(detail or "")
+    low = text.lower()
+    markers = (
+        "exceed_context_size", "exceeds the available context",
+        "context size", "context window", "n_ctx", "prompt is too long",
+        "too many tokens", "maximum context", "max context",
+        "requested tokens exceed",
+    )
+    if any(m in low for m in markers):
+        return (f"Prompt too large for {model}. The model rejected the request "
+                "because it exceeds its context window. Start a new chat, remove "
+                "attachments or pinned documents, or choose a model with a larger "
+                "context window.")
+    return "Model call failed: " + text
+
+
 def _estimate_tokens(messages) -> int:
     # Conservative, dependency-free estimate. Four chars/token and a small
     # per-message overhead; tool/image payloads are not counted here.
@@ -2858,15 +2895,18 @@ def _compact_messages(messages, limit: int, percent: int = 90):
         used += t
     kept.reverse()
     dropped = len(convo) - len(kept)
-    out = [({"role": m.get("role", ""), "content": _content(m)}
-            if not isinstance(m, dict) else m) for m in system]
+    # Qwen-family chat templates reject a system message anywhere except the
+    # first message. Combine all system context (and the compaction marker)
+    # into ONE leading system message instead of emitting a second system
+    # message ahead of the kept conversation.
+    sys_text = "\n\n".join(
+        c for c in (_content(m).strip() for m in system) if c)
     if dropped:
-        out.append({
-            "role": "system",
-            "content": (f"[context compacted] {dropped} earlier conversation "
-                        "message(s) omitted to fit this model's configured "
-                        f"context window ({limit} tokens, {pct}% budget)."),
-        })
+        marker = (f"[context compacted] {dropped} earlier conversation "
+                  "message(s) omitted to fit this model's configured "
+                  f"context window ({limit} tokens, {pct}% budget).")
+        sys_text = (sys_text + "\n\n" + marker) if sys_text else marker
+    out = [{"role": "system", "content": sys_text}] if sys_text else []
     out.extend(kept)
     return out, dropped
 
@@ -3021,7 +3061,11 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "rewrite history, force-push, or commit unless asked. If it is not "
             "a repo, do not run Git. run_terminal is available for real commands. "
             "Plugins are farm-managed: the Tools catalog is the source of "
-            "truth; hook-only plugins have no callable tools.")
+            "truth; hook-only plugins have no callable tools. "
+            "For code work, prefer language-server tools "
+            "(`lsp_symbols`, `lsp_definition`, `lsp_references`, `lsp_hover`, "
+            "`lsp_diagnostics`) when a language server is installed; fall back "
+            "to regex outline/symbol/reference tools when it is not.")
     if ctx.get("vision"):
         parts.append("An image can be attached to a message; inspect it when "
                      "the user asks about it.")
@@ -3933,6 +3977,30 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                  "ignore_case": {"type": "boolean"},
                  "limit": {"type": "integer", "minimum": 1, "maximum": 1000}},
               "required": ["symbol"]}),
+            ("lsp_symbols", "Use the workspace language server to list document symbols.",
+             {"type": "object", "properties": {"path": {"type": "string"}},
+              "required": ["path"]}),
+            ("lsp_workspace_symbols", "Ask the language server for workspace symbols by name.",
+             {"type": "object", "properties": {"query": {"type": "string"}},
+              "required": ["query"]}),
+            ("lsp_definition", "Go to a symbol definition using the language server.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"}, "line": {"type": "integer", "minimum": 1},
+                 "character": {"type": "integer", "minimum": 1}},
+              "required": ["path", "line", "character"]}),
+            ("lsp_references", "Find references using the language server.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"}, "line": {"type": "integer", "minimum": 1},
+                 "character": {"type": "integer", "minimum": 1}},
+              "required": ["path", "line", "character"]}),
+            ("lsp_hover", "Get type/signature/docs for a symbol using the language server.",
+             {"type": "object", "properties": {
+                 "path": {"type": "string"}, "line": {"type": "integer", "minimum": 1},
+                 "character": {"type": "integer", "minimum": 1}},
+              "required": ["path", "line", "character"]}),
+            ("lsp_diagnostics", "Get language-server diagnostics for a file.",
+             {"type": "object", "properties": {"path": {"type": "string"}},
+              "required": ["path"]}),
             ("write", "Write a file in the desktop workspace (creates parents).",
              {"type": "object", "properties": {
                  "path": {"type": "string"},
@@ -4579,8 +4647,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                             json=payload, headers=headers) as r:
                         if r.status_code != 200:
                             body = (await r.aread()).decode("utf-8", "replace")
-                            raise RuntimeError(
-                                f"model call failed ({r.status_code}): {body[:500]}")
+                            raise RuntimeError(_model_failure_text(
+                                f"HTTP {r.status_code}: {body[:500]}", model))
                         ctype = (r.headers.get("content-type") or "").lower()
                         if "text/event-stream" not in ctype:
                             ev = json.loads(await r.aread())
@@ -4923,7 +4991,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                 "message") or body[:500]
                         except Exception:
                             detail = body[:500] or str(r.status_code)
-                        final = f"Model call failed: {detail}"
+                        final = _model_failure_text(detail, model)
                         break
                     ctype = (r.headers.get("content-type") or "").lower()
                     if "text/event-stream" not in ctype:
@@ -5311,6 +5379,19 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     if _dropped:
         _alog("chat_compact model=%s context=%d pct=%d dropped=%d",
               c.model, _ctx_limit, _pct, _dropped)
+    _used_estimate = _estimate_tokens(msgs)
+    if _ctx_limit and _used_estimate > _ctx_limit:
+        _alog("chat_too_large model=%s used=%d limit=%d",
+              c.model, _used_estimate, _ctx_limit, level=logging.WARNING)
+        _too_big = _context_too_large_text(c.model, _used_estimate, _ctx_limit)
+
+        async def _too_big_stream():
+            yield "data: " + json.dumps({"error": _too_big}) + "\n\n"
+            yield "data: [DONE]\n\n"
+        return StreamingResponse(_too_big_stream(),
+                                 media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-cache",
+                                          "X-Accel-Buffering": "no"})
     all_images = [str(x) for x in (c.images or []) if str(x).strip()]
     if c.image and c.image not in all_images:
         all_images.insert(0, c.image)
@@ -5395,7 +5476,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                                     "error", {}).get("message", body)
                             except Exception:
                                 detail = body or f"upstream {up.status_code}"
-                            await q.put(("error", detail))
+                            await q.put(("error", _model_failure_text(detail, c.model)))
                             return
                         async for line in up.aiter_lines():
                             if line.strip():

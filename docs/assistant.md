@@ -208,8 +208,8 @@ spawns more agents. The main chat folds their reports into one answer.
   and avoid large heredocs. Unknown per-task `model` overrides fall back to the
   chat model with a warning instead of launching against a hallucinated id.
   The orchestrator is told to split failed work into smaller tasks and retry;
-  tool loops allow up to 10 rounds.
-- **Decision policy** (dynamic prompt): clarify below 0.8 confidence →
+  tool loops are uncapped by default; profile step budgets or request max_rounds can cap them.
+- **Decision policy** (dynamic prompt): clarify below 0.5 confidence →
   terminal for real execution/bulk work → sub-agents only for independent,
   reasoning-heavy, context-bloating subtasks within the slot budget → do it
   yourself for single/sequential tasks. Agents cost ~4-15× the tokens of a
@@ -322,6 +322,73 @@ Full internal event streams, TUI/terminal-UI, OAuth/provider-login, LSP/editor
 integrations, and plugins requiring the full OpenCode runtime are not supported.
 Catalog entries are not guaranteed to work, and installing OpenCode separately
 does not extend the companion adapter.
+
+## Prompt library and slash commands
+
+**Farm Addons → Prompts** installs prompt templates from PromptMD, a URL, an
+upload, or a hand-written prompt. Prompts can be private to the creating key,
+shared by an admin, or granted through access groups. They are markdown files
+with frontmatter (`name`, `description`, tags, optional model/agent) and
+`$ARGUMENTS` placeholders.
+
+Installed prompts do **not** get injected into every chat. They appear as
+`/prompt-slug` options in the composer command menu; the server expands the
+template only when the user sends that slash command. Prompt bodies are never
+added to the ordinary system prompt. Prompt grants and catalog access are
+separate: a key can use installed prompts while being denied the PromptMD
+catalog and vice versa.
+
+The Prompt Library serves a scoped catalog at `/prompts` and
+`/prompts/k/<derived-token>`, mirroring Skills. Access rules live in
+`access_keys.prompts` and `access_groups.*.prompts`; catalog install/search is
+sub-gated by the `catalogs` grant.
+
+## Skill creation and curation
+
+The Assistant can propose `skill_create`, `skill_update`, and `skill_delete`
+actions. They reuse the existing Farm Addons Skills store/endpoints and pass
+through the desktop permission gate (`skill_write`, default **Ask**); no
+parallel skill store exists. `skill_curate` runs a read-only scan for duplicate,
+stale, or weakly described skills and returns proposals. Curation never mutates
+a skill automatically.
+
+## Language server (LSP) code intelligence
+
+When a desktop companion is connected, the Assistant can use real language
+servers through the companion harness:
+
+- `lsp_symbols` / `lsp_workspace_symbols`
+- `lsp_definition`
+- `lsp_references`
+- `lsp_hover`
+- `lsp_diagnostics`
+
+The companion auto-detects common servers by file type: TypeScript/JavaScript
+(`typescript-language-server`), Python (`pyright-langserver`), Go (`gopls`),
+Rust (`rust-analyzer`), and C/C++ (`clangd`). Missing servers return an install
+hint. The regex-based `code_outline` / `code_symbols` / `code_references` tools
+remain as a fallback.
+
+## Session search and memory nudges
+
+`GET /api/assistant/sessions/search?q=` searches the caller's saved chats and
+returns matching snippets. The model can call `search_sessions` with the same
+owner-scoped behavior. Memory nudges are emitted every ten user turns when a
+memory collection is configured; the model is told to `save_memory` only for
+durable preferences/decisions, never secrets or ordinary chat.
+
+## App and catalog permissions
+
+Access keys/groups now gate whole surfaces, not just model grants:
+
+- `assistant` — the Chat assistant tab and `/api/assistant/*`
+- `addons` — `mcp`, `skills`, `prompts`, `plugins`, `memory`, `terminal`
+- `catalogs` — `mcp`, `skills`, `prompts`, `plugins`; effective only when the
+  matching addon is allowed
+
+The Access modal has a dedicated **Apps** page for these toggles. The middleware
+returns 403 for a disabled surface, and the nav/tab/catalog cards are hidden for
+that key.
 
 ## Progressive Skills and MCP resources
 
@@ -438,7 +505,8 @@ authenticated read. Keyless console history uses a separate install-local
 0600 secret.
 
 Settings include selected chat/vision/audio/embedding models, memory
-collection, system prompt, temperature, max tokens, `skills` (slugs),
+collection, system prompt, temperature, max tokens, `decision_model`,
+`skills` (slugs), `prompts` (slugs),
 `mcp_servers` (namespaces), and `terminal` (bool). They are saved on change
 and restored on open; the settings flush is guarded so an unopened/empty
 Assistant page can never overwrite saved preferences.

@@ -267,6 +267,17 @@ and should use the Docker-backed Open Terminal addon.
 | `POST /api/assistant/chats/{id}/clear` | Clear one chat's messages |
 | `GET/POST /api/assistant/settings` | Per-user models, skills, MCP servers, terminal preference |
 | `POST /api/assistant/system-prompt` | Preview the assembled dynamic system prompt for current capabilities + extra instructions |
+| `GET /api/assistant/sessions/search?q=` | Search this owner's saved chats; returns chat ids, titles, and snippets |
+| `GET /api/addons/prompts` | Installed prompt templates allowed for this key |
+| `POST /api/addons/prompts` | Create a private prompt template |
+| `GET/PUT/DELETE /api/addons/prompts/{slug}` | Read/update/delete a prompt (owner/admin rules) |
+| `GET /api/addons/prompts/catalog` | PromptMD catalog with q/page/per_page/category/industry/usecase/sort |
+| `POST /api/addons/prompts/install` | Install a prompt by catalog id or URL |
+| `GET /api/addons/prompts/client-config` | Scoped prompt catalog/client instructions |
+| `GET /api/addons/skills/curator` | Read-only skill curation proposals |
+| `POST /api/addons/skills/curator/scan` | Run the skill curator (stale_days) |
+| `GET /prompts`, `/prompts/index.json` | Prompt catalog for clients (header auth) |
+| `GET /prompts/k/{token}/index.json` | Scoped prompt catalog (derived token in path) |
 | `POST /api/assistant/companion/harness/poll` | Desktop companion long-poll: fetch the next terminal job |
 | `POST /api/assistant/companion/harness/result` | Desktop companion: submit a harness job result |
 | `GET /api/assistant/todos?chat_id=` | Master todo list for a chat |

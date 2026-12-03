@@ -25,6 +25,41 @@ try {
   _farmSession = localStorage.getItem("farm-session") || null;
 } catch (_) {}
 
+const _VENDOR_ASSET_V = (() => {
+  try {
+    const s = [...document.scripts].find(x => /\/static\/app\.js/.test(x.src));
+    return s ? (new URL(s.src).searchParams.get("v") || "") : "";
+  } catch (_) { return ""; }
+})();
+const _vendorLoads = {};
+function loadVendor(name) {
+  if (_vendorLoads[name]) return _vendorLoads[name];
+  const files = {
+    highlight: [["hljs", "/static/vendor/highlight/highlight.min.js"]],
+    xterm: [["Terminal", "/static/vendor/xterm/xterm.js"],
+            ["FitAddon", "/static/vendor/xterm/addon-fit.js"]],
+    ace: [["ace", "/static/vendor/ace/ace.min.js"],
+          [null, "/static/vendor/ace/ext-searchbox.min.js"],
+          [null, "/static/vendor/ace/mode-json.min.js"],
+          [null, "/static/vendor/ace/mode-yaml.min.js"],
+          [null, "/static/vendor/ace/theme-monokai.min.js"]],
+  }[name] || [];
+  _vendorLoads[name] = (async () => {
+    for (const [globalName, src] of files) {
+      if (globalName && window[globalName]) continue;
+      await new Promise((resolve, reject) => {
+        const el = document.createElement("script");
+        el.src = src + (_VENDOR_ASSET_V ? "?v=" + encodeURIComponent(_VENDOR_ASSET_V) : "");
+        el.onload = resolve;
+        el.onerror = () => reject(new Error("failed to load " + src));
+        document.head.appendChild(el);
+      });
+    }
+    return true;
+  })();
+  return _vendorLoads[name];
+}
+
 function setFarmSession(s) {
   _farmSession = (s || "").trim() || null;
   try {
@@ -76,7 +111,10 @@ async function api(method, url, body, signal) {
     // Session expired / not signed in: surface the login modal instead of a
     // wall of failing calls. (Don't loop on the login call's own 401.)
     if (res.status === 401 && url !== "/api/auth/login") {
-      try { if (typeof showLogin === "function") showLogin(true, false); } catch (_) {}
+      const lm = $("#login-modal");
+      if (!lm || lm.classList.contains("hidden")) {
+        try { if (typeof showLogin === "function") showLogin(true, false); } catch (_) {}
+      }
     }
     const detail = await res.json().catch(() => ({ detail: res.statusText }));
     throw new Error(detail.detail || res.statusText);
@@ -394,9 +432,14 @@ async function ensureSwapUp() {
 }
 
 document.querySelectorAll("nav button").forEach((btn) => {
-  btn.addEventListener("click", () => {
+  btn.addEventListener("click", (ev) => {
     const tabName = btn.dataset.tab;
     if (!tabName) return;
+    if (btn.hidden || btn.closest(".nav-sec.collapsible")?.hidden) {
+      ev.preventDefault();
+      ev.stopImmediatePropagation();
+      return;
+    }
     const tabEl = $(`#tab-${tabName}`);
     if (!tabEl) return;               // non-tab nav button / stale panel
     document.querySelectorAll("nav button").forEach(b => b.classList.remove("active"));
@@ -1019,6 +1062,7 @@ async function renderAccessKeys(keys) {
 let accessEditingMasked = "";
 let accessGroupMode = false;
 let accessEditingGroup = "";
+let _accGroupIdManual = false;
 
 function _splitToolPatterns(text) {
   return String(text || "").split(/[\s,]+/).map(s => s.trim()).filter(Boolean);
@@ -1053,12 +1097,26 @@ function _readAccessTools() {
 }
 
 const _ADDON_GRANTS = [
-  ["mcp", "MCP"], ["skills", "Skills"], ["prompts", "Prompts"],
-  ["plugins", "Plugins"], ["memory", "Memory"], ["terminal", "Terminals"],
+  ["mcp", "MCP", "Keyed tools endpoint"],
+  ["skills", "Skills", "Agent Skills"],
+  ["prompts", "Prompts", "Slash-command library"],
+  ["plugins", "Plugins", "Desktop plugins"],
+  ["memory", "Memory", "Qdrant + Obsidian"],
+  ["terminal", "Terminals", "Sandbox shell"],
 ];
 const _CATALOG_GRANTS = [
-  ["mcp", "MCP registry"], ["skills", "Skills catalog"],
-  ["prompts", "Prompt catalog"], ["plugins", "Plugin catalog"],
+  ["mcp", "MCP registry", "Search/install servers"],
+  ["skills", "Skills catalog", "Search/install Skills"],
+  ["prompts", "Prompt catalog", "PromptMD search/install"],
+  ["plugins", "Plugin catalog", "npm/OpenCode plugins"],
+];
+const _SURFACE_GRANTS = [
+  ["tests", "Tests", "Chat · vision · audio · embeddings · decision"],
+  ["serve", "Serve", "Launch · serve groups · activity · performance"],
+  ["logs", "Logs", "Live proxy and upstream log stream"],
+  ["code_terminals", "Code terminals", "Admin embedded terminal"],
+  ["machines", "Machines", "Fleet hardware and agent operations"],
+  ["groups", "Groups", "Fleet machine groups"],
 ];
 
 function _renderGrantChecks(hostId, items, selected, prefix) {
@@ -1066,39 +1124,82 @@ function _renderGrantChecks(hostId, items, selected, prefix) {
   if (!host) return;
   const all = selected == null;
   const sel = new Set(all ? items.map(x => x[0]) : selected);
-  host.innerHTML = items.map(([id, name]) => `
-    <label data-${prefix}-item="${escHtml(id)}"><input type="checkbox" data-${prefix}="${escHtml(id)}" ${sel.has(id) ? "checked" : ""}><span>${escHtml(name)}</span></label>`).join("");
-  host.querySelectorAll(`[data-${prefix}]`).forEach(cb => {
-    cb.addEventListener("change", () => _syncCatalogChecks());
+  host.innerHTML = items.map(([id, name, sub]) => `
+    <div class="server-chip acc-model-card${sel.has(id) ? " sel" : ""}" data-${prefix}="${escHtml(id)}">
+      <input type="checkbox" tabindex="-1" ${sel.has(id) ? "checked" : ""}>
+      <span class="chip-name">${escHtml(name)}</span>
+      <span class="chip-sub">${escHtml(sub || "")}</span>
+    </div>`).join("");
+  host.querySelectorAll(`[data-${prefix}]`).forEach(card => {
+    card.addEventListener("click", () => {
+      const on = !card.classList.contains("sel");
+      card.classList.toggle("sel", on);
+      const cb = card.querySelector("input");
+      if (cb) cb.checked = on;
+      _syncCatalogChecks();
+    });
   });
 }
 
 function _renderAppGrants(k) {
-  const asst = $("#acc-feature-assistant");
-  if (asst) asst.checked = k.assistant === undefined ? true : !!k.assistant;
+  const asst = $("#acc-assistant-grid");
+  if (asst) {
+    const on = k.assistant === undefined ? true : !!k.assistant;
+    asst.innerHTML = `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-feature-assistant>
+      <input type="checkbox" tabindex="-1" ${on ? "checked" : ""}>
+      <span class="chip-name">Chat assistant</span>
+      <span class="chip-sub">Chat tab + Assistant API</span>
+    </div>`;
+    asst.querySelector("[data-feature-assistant]")?.addEventListener("click", (e) => {
+      const card = e.currentTarget;
+      const next = !card.classList.contains("sel");
+      card.classList.toggle("sel", next);
+      const cb = card.querySelector("input");
+      if (cb) cb.checked = next;
+    });
+  }
   _renderGrantChecks("acc-addons-grid", _ADDON_GRANTS, k.addons, "addon");
   _renderGrantChecks("acc-catalogs-grid", _CATALOG_GRANTS, k.catalogs, "catalog");
+  _renderGrantChecks("acc-surfaces-grid", _SURFACE_GRANTS, k.surfaces, "surface");
   _syncCatalogChecks();
 }
 
 function _syncCatalogChecks() {
-  const addons = new Set([...document.querySelectorAll("[data-addon]:checked")]
+  const addons = new Set([...document.querySelectorAll("#acc-addons-grid .acc-model-card.sel")]
     .map(x => x.dataset.addon));
-  document.querySelectorAll("#acc-catalogs-grid label").forEach(label => {
-    const id = label.dataset.catalogItem;
-    const allowed = addons.has(id);
-    label.classList.toggle("disabled", !allowed);
-    const cb = label.querySelector("input");
-    if (cb) { cb.disabled = !allowed; if (!allowed) cb.checked = false; }
+  document.querySelectorAll("#acc-catalogs-grid .acc-model-card").forEach(card => {
+    const allowed = addons.has(card.dataset.catalog);
+    card.classList.toggle("disabled", !allowed);
+    if (!allowed) {
+      card.classList.remove("sel");
+      const cb = card.querySelector("input");
+      if (cb) cb.checked = false;
+    }
   });
 }
 
 function _collectAppGrants() {
   return {
-    assistant: !!$("#acc-feature-assistant")?.checked,
-    addons: [...document.querySelectorAll("[data-addon]:checked")].map(x => x.dataset.addon),
-    catalogs: [...document.querySelectorAll("[data-catalog]:checked")].map(x => x.dataset.catalog),
+    assistant: !!document.querySelector("[data-feature-assistant]")?.classList.contains("sel"),
+    addons: [...document.querySelectorAll("#acc-addons-grid .acc-model-card.sel")].map(x => x.dataset.addon),
+    catalogs: [...document.querySelectorAll("#acc-catalogs-grid .acc-model-card.sel")].map(x => x.dataset.catalog),
+    surfaces: [...document.querySelectorAll("#acc-surfaces-grid .acc-model-card.sel")].map(x => x.dataset.surface),
   };
+}
+
+function accessApplyGroupDefaults() {
+  const gids = String($("#acc-key-groups")?.value || "").split(/[\s,]+/).filter(Boolean);
+  if (!gids.length) { toast("Enter a group id first", "bad"); return; }
+  const g = (window._accessGroups || {})[gids[0]];
+  if (!g) { toast("Group not loaded; reopen Access and try again", "bad"); return; }
+  const grants = g.grants || {};
+  accessLoadIntoEditor(Object.assign({}, grants, {
+    token_masked: accessEditingMasked,
+    name: $("#acc-vw-name")?.value || "",
+    groups: gids,
+    pools: grants.memory_pools || ["*"],
+  }));
+  toast("group defaults applied — adjust anything before saving", "ok");
 }
 
 function accessLoadIntoEditor(k) {
@@ -1109,7 +1210,16 @@ function accessLoadIntoEditor(k) {
   $("#acc-edit-key-row")?.classList.add("hidden");
   $("#acc-group-id-row").hidden = !isGroup;
   $("#acc-key-groups-row").hidden = isGroup;
+  const showLogin = !isGroup && !accessEditingMasked;
+  $("#acc-group-defaults-row").hidden = isGroup;
+  $("#acc-web-login-row").hidden = !showLogin;
+  $("#acc-web-login-hint").hidden = !showLogin;
+  if (showLogin) {
+    if ($("#acc-web-username")) $("#acc-web-username").value = "";
+    if ($("#acc-web-password")) $("#acc-web-password").value = "";
+  }
   if (isGroup && $("#acc-group-id")) $("#acc-group-id").value = k.id || "";
+  _accGroupIdManual = !!(isGroup && k.id);
   $("#acc-vw-name").value = k.name || "";
   const groupsEl = $("#acc-key-groups");
   if (groupsEl) {
@@ -1429,6 +1539,7 @@ async function _accessEditKeyFromMask(mask, name) {
     assistant: k.assistant !== false,
     addons: k.addons ?? null,
     catalogs: k.catalogs ?? null,
+    surfaces: k.surfaces ?? null,
     unrestricted: k.unrestricted !== false,
     limits: k.limits || {},
   });
@@ -1512,8 +1623,15 @@ async function loadAccessGroups() {
       });
       host.querySelectorAll("[data-group-add-key]").forEach(b => {
         b.onclick = () => {
-          accessLoadIntoEditor({groups: [b.dataset.groupAddKey]});
-          _accOpenEditor("New key in " + b.dataset.groupAddKey);
+          const gid = b.dataset.groupAddKey;
+          const g = (window._accessGroups || {})[gid] || {};
+          const grants = g.grants || {};
+          accessLoadIntoEditor(Object.assign({}, grants, {
+            groups: [gid],
+            pools: grants.memory_pools || ["*"],
+            name: "",
+          }));
+          _accOpenEditor("New key in " + gid);
         };
       });
     }
@@ -1531,6 +1649,14 @@ on("#acc-group-new", "click", () => {
   _accOpenEditor("New group");
 });
 
+on("#acc-group-id", "input", () => { _accGroupIdManual = true; });
+on("#acc-vw-name", "input", () => {
+  if (!accessGroupMode || _accGroupIdManual) return;
+  const slug = String($("#acc-vw-name")?.value || "")
+    .toLowerCase().trim().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80);
+  if ($("#acc-group-id")) $("#acc-group-id").value = slug;
+});
+on("#acc-apply-group-defaults", "click", accessApplyGroupDefaults);
 on("#acc-key-generate", "click", async () => {
   const name = $("#acc-vw-name").value.trim();
   if (accessGroupMode) {
@@ -1587,11 +1713,25 @@ on("#acc-key-generate", "click", async () => {
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
       const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
+      const loginUser = String($("#acc-web-username")?.value || "").trim();
+      const loginPass = String($("#acc-web-password")?.value || "");
+      let loginMsg = "";
+      if (loginUser && loginPass) {
+        try {
+          await api("POST", "/api/users", {
+            username: loginUser, password: loginPass,
+            access_key_name: r.name, admin: false,
+          });
+          loginMsg = ` Web login ${loginUser} created.`;
+        } catch (e) {
+          loginMsg = ` Web login failed: ${e.message || e}`;
+        }
+      }
       // the ONE time the raw token is shown — modal with copy button
       $("#acc-new-token").textContent = r.token;
       $("#acc-token-modal").classList.remove("hidden");
       $("#acc-vw-name").value = r.name;
-      toast(`key ${r.name} generated`, "ok");
+      toast(`key ${r.name} generated.${loginMsg}`, loginMsg.includes("failed") ? "bad" : "ok");
     }
     try { sessionStorage.setItem("acc-mode-saved", "1"); } catch (_) {}
     setTimeout(() => window.location.reload(), accessEditingMasked ? 600 : 60);
@@ -2559,7 +2699,8 @@ function _streamedCards() {
 async function _loadStatusInner() {
   // poll only while the dashboard is the visible page
   if (document.hidden || !document.querySelector("#tab-dashboard.active")) return;
-  await refreshConnectionCaps();
+  // Connection capability probes are cosmetic; do not block first paint/stream.
+  refreshConnectionCaps().catch(() => {});
   const grid = $("#status-grid");
   // cold start with a cache: paint the last-good cards IMMEDIATELY, then
   // refresh in place when the fetch returns (no dead spinner, no flicker)
@@ -2578,7 +2719,8 @@ async function _loadStatusInner() {
     // host can no longer delay every other card. A final {totals} line
     // updates the overview bars. Falls back to the bulk endpoint if the
     // stream can't be read.
-    const resp = await fetch("/api/stats/stream");
+    const resp = await fetch("/api/stats/stream",
+      _statsAbort ? { signal: _statsAbort.signal } : undefined);
     if (!resp.ok || !resp.body) throw new Error("stream unavailable");
     const reader = resp.body.getReader();
     const dec = new TextDecoder();
@@ -2737,6 +2879,7 @@ function renderLoadedBanner(banner, l) {
 }
 
 let statsTimer = null;
+let _statsAbort = null;
 function _dashboardActive() {
   return !document.hidden && !!document.querySelector("#tab-dashboard.active");
 }
@@ -2744,9 +2887,18 @@ function startAutoRefresh() {
   clearInterval(statsTimer);
   statsTimer = null;
   if (!_dashboardActive()) return;
-  statsTimer = setInterval(loadStatus, 2000);
+  try { _statsAbort?.abort(); } catch (_) {}
+  _statsAbort = new AbortController();
+  // Fetch immediately on entry, then keep a steady 2s cadence.
   loadStatus();
+  statsTimer = setInterval(loadStatus, 2000);
   loadReadiness();
+}
+function stopAutoRefresh() {
+  clearInterval(statsTimer);
+  statsTimer = null;
+  try { _statsAbort?.abort(); } catch (_) {}
+  _statsAbort = null;
 }
 // Pause polling/streams while the page is hidden or off their tab. Background
 // tabs otherwise kept rebuilding DOM and holding log/sched WebSockets forever.
@@ -2779,14 +2931,6 @@ document.addEventListener("visibilitychange", () => {
     }
   }
 });
-function stopAutoRefresh() {
-  clearInterval(statsTimer);
-  statsTimer = null;
-}
-
-/* Two-click arm (no native confirm()/alert() — those get blocked or
-   suppressed and leave dead buttons with zero feedback). First click
-   arms, second click within 6s executes. Result goes inline. */
 function dashStatus(msg) {
   console.log("[ui]", msg);
   const el = $("#dash-action-status");
@@ -6130,6 +6274,27 @@ function manifestHasSection(secId) {
 function manifestHiddenPanels() {
   return engineManifest().hidden_panels || [];
 }
+function _featureTabAllowed(tab) {
+  const f = window.__me && window.__me.features;
+  if (!f) return true;
+  if (tab === "assistant") return !!f.assistant;
+  const addon = {
+    "addons-mcp": "mcp", "addons-skills": "skills",
+    "addons-prompts": "prompts", "addons-plugins": "plugins",
+    "addons-rag": "memory", "addons-terminal": "terminal",
+  }[tab];
+  if (addon) return f.addons ? f.addons[addon] !== false : true;
+  const surface = {
+    chat: "tests", vision: "tests", audio: "tests",
+    embeddings: "tests", decision: "tests",
+    launch: "serve", servegroups: "serve", swapmetrics: "serve",
+    perf: "serve", logs: "logs", terminal: "code_terminals",
+    machines: "machines", groups: "groups",
+  }[tab];
+  if (surface) return f.surfaces ? f.surfaces[surface] !== false : true;
+  return true;
+}
+
 function applyEngineHints(s) {
   if (!s) return;
   const engine = s.engine || "llama_cpp";
@@ -6160,18 +6325,20 @@ function applyEngineHints(s) {
   // (accessGateCheck / loadAccess), not engine-gated — without this
   // exclusion a settings load re-unhid it for restricted users.
   const hiddenTabs = hints.hidden_tabs || [];
+  const _adminOrTrustGated = new Set(["access", "terminal", "setup-guide"]);
   document.querySelectorAll("nav button[data-tab]").forEach(el => {
-    if (el.dataset.tab === "access") return;  // trust-gated, not engine-gated
-    el.hidden = hiddenTabs.includes(el.dataset.tab);
+    if (_adminOrTrustGated.has(el.dataset.tab)) return;  // trust/admin gated
+    el.hidden = hiddenTabs.includes(el.dataset.tab) ||
+      !_featureTabAllowed(el.dataset.tab);
   });
   document.querySelectorAll("section.tab[id^='tab-']").forEach(el => {
     const name = el.id.slice(4);
-    if (name === "access") {
-      // trust-gated (accessGateCheck), never engine-affected — an
-      // engine manifest must not resurrect a hidden Access tab
+    if (_adminOrTrustGated.has(name)) {
+      // trust/admin-gated, never engine-affected — an engine manifest must
+      // not resurrect Access, Code Terminals, or Setup guide.
       return;
     }
-    if (hiddenTabs.includes(name)) {
+    if (hiddenTabs.includes(name) || !_featureTabAllowed(name)) {
       el.hidden = true;
       el.classList.remove("active");
       document.querySelectorAll(`nav button[data-tab="${name}"]`).forEach(b => b.classList.remove("active"));
@@ -6235,6 +6402,9 @@ function applyEngineHints(s) {
     startAll.title = "Start RPC servers on every machine, then llama-swap";
   }
   renderFlagPresets();
+  // Engine manifests must never resurrect admin-gated tabs. Re-apply the
+  // admin gate after the generic nav loop.
+  if (window.__me) _applyAdminTabs(window.__me);
 }
 
 /* Preset chips in the flags editor, built from ui_manifest.flag_presets.
@@ -6340,6 +6510,12 @@ function showLogin(force, setupMode) {
   const m = $("#login-modal");
   if (!m) return;
   const setup = Boolean(setupMode);
+  const mode = setup ? "setup" : "login";
+  if (!m.classList.contains("hidden") && m.dataset.mode === mode) return;
+  m.dataset.mode = mode;
+  try { stopAutoRefresh(); } catch (_) {}
+  try { if (typeof logsDisconnect === "function") logsDisconnect(); } catch (_) {}
+  try { if (typeof faultWs !== "undefined" && faultWs) faultWs.close(); } catch (_) {}
   const title = $("#login-title");
   if (title) title.innerHTML = setup
     ? '<i class="fa-solid fa-user-plus"></i> Create admin account'
@@ -6397,14 +6573,22 @@ function renderLoginChip(me) {
   }
 }
 
-async function doLogout() {
-  try { await api("POST", "/api/auth/logout", {}); } catch (_) {}
+function doLogout() {
+  // Do not block the UI on the logout round-trip. Clear local identity and
+  // replace immediately; the keepalive request finishes server-side.
+  try {
+    fetch("/api/auth/logout", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: "{}", keepalive: true,
+    }).catch(() => {});
+  } catch (_) {}
   for (const k of ["ui-theme-family", "ui-theme-mode", "ui-ribbons-mode",
                    "ui-ribbons", "ui-theme-random", "theme-genre"]) {
     localStorage.removeItem(k);
   }
   setFarmSession("");
-  window.location.href = "/";
+  setAccessKey("");
+  window.location.replace("/");
 }
 
 async function doLogin() {
@@ -6418,17 +6602,10 @@ async function doLogin() {
     if (lr && lr.session) setFarmSession(lr.session);
     // old localStorage API key would shadow the cookie session
     setAccessKey("");
-    // verify the cookie actually landed BEFORE reloading — Firefox
-    // HTTPS-only upgrades / cookie denials would otherwise loop
-    const me = await api("GET", "/api/auth/me");
-    if (me.logged_in) {
-      $("#login-modal")?.classList.add("hidden");
-      window.location.reload();
-    } else {
-      throw new Error(
-        `sign-in did not stick (cookie not accepted — ` +
-        `check HTTPS-Only mode / cookie settings for this host)`);
-    }
+    // The login response already set the cookie. Skip the extra /auth/me
+    // round-trip; if the browser rejected the cookie, reload returns to login.
+    $("#login-modal")?.classList.add("hidden");
+    window.location.replace("/");
   } catch (e) {
     if (err) { err.textContent = e.message; err.hidden = false; }
     if (btn) btn.disabled = false;
@@ -6495,8 +6672,9 @@ function syncSetupStorageFields() {
   if (shared) shared.hidden = mode !== "shared";
   if (sync) sync.hidden = mode !== "sync";
 }
+const _SETUP_STEPS = [2, 3, 4, 5, 6, 7, 8];
 function setupStep(n) {
-  for (const i of [2, 3, 4, 5]) {
+  for (const i of _SETUP_STEPS) {
     const el = $(`#setup-step-${i}`);
     if (el) el.hidden = i !== n;
   }
@@ -6504,10 +6682,10 @@ function setupStep(n) {
   const finish = $("#setup-finish");
   if (back) back.style.display = n > 2 ? "" : "none";
   if (next) {
-    next.style.display = n < 5 ? "" : "none";
+    next.style.display = n < 8 ? "" : "none";
     next.textContent = n === 2 ? "Save & continue" : "Continue";
   }
-  if (finish) finish.style.display = n === 5 ? "" : "none";
+  if (finish) finish.style.display = n === 8 ? "" : "none";
   const machines = $("#setup-machines");
   if (machines) machines.style.display = "none";
   $$("#setup-steps .setup-step").forEach((el) => {
@@ -6519,7 +6697,10 @@ function setupStep(n) {
   if (err) { err.hidden = true; err.textContent = ""; }
   if (n === 3) { loadReadiness(true).catch(() => {}); }
   if (n === 4) { loadSetupRecipes().catch(() => {}); }
-  if (n === 5) { finishSetupReady().catch(() => {}); }
+  if (n === 5) { loadSetupAccess().catch(() => {}); }
+  if (n === 6) { loadSetupAddons().catch(() => {}); }
+  if (n === 7) { loadSetupAssistantStatus().catch(() => {}); }
+  if (n === 8) { finishSetupReady().catch(() => {}); }
   api("POST", "/api/onboarding/mark", { event: `setup_step_${n}` }).catch(() => {});
 }
 async function showSetupWizard(step = 2) {
@@ -6667,6 +6848,203 @@ async function _waitRecipeJob(id, onUpdate) {
     await new Promise(r => setTimeout(r, 1200));
   }
 }
+async function loadSetupAccess() {
+  const host = $("#setup-access-summary");
+  if (!host) return;
+  let keys = [], groups = [], me = null;
+  try {
+    const [k, g, m] = await Promise.all([
+      api("GET", "/api/views").catch(() => ({ keys: [] })),
+      api("GET", "/api/views/groups").catch(() => ({ groups: [] })),
+      api("GET", "/api/auth/me").catch(() => null),
+    ]);
+    keys = k.keys || [];
+    groups = g.groups || [];
+    me = m;
+  } catch (_) {}
+  const identity = $("#setup-access-identity");
+  if (identity) {
+    const user = (me && (me.user || me.name)) || "admin";
+    const mine = me && me.name ? keys.find(k => k.name === me.name) : null;
+    identity.innerHTML = `<b>You are signed in as ${escHtml(user)}.</b> ` +
+      (mine
+        ? `Your key <code>${escHtml(mine.name)}</code> is ${mine.groups && mine.groups.length ? "in group " + escHtml(mine.groups.join(", ")) : "currently ungrouped"}.`
+        : `Your admin login already exists; your key is managed on the Access page.`) +
+      ` New users are created on the <b>User</b> page, then mapped to an access key.`;
+  }
+  host.innerHTML = `
+    <div class="setup-feature"><b><i class="fa-solid fa-users"></i> Groups</b><p>${groups.length} group${groups.length === 1 ? "" : "s"} configured. Reusable grants for models, skills, prompts, MCP, memory, plugins, and limits.</p></div>
+    <div class="setup-feature"><b><i class="fa-solid fa-layer-group"></i> Keys</b><p>${keys.length} active key${keys.length === 1 ? "" : "s"}. Each key belongs to groups and can add its own grants.</p></div>
+    <div class="setup-feature"><b><i class="fa-solid fa-shield-halved"></i> Apps</b><p>Gate the Assistant, MCP, Skills, Prompts, Plugins, Memory, and Terminals per user/group.</p></div>
+    <div class="setup-feature"><b><i class="fa-solid fa-box-open"></i> Catalogs</b><p>Allow installed addon content without allowing registry browsing or installs.</p></div>`;
+}
+
+async function loadSetupAddons() {
+  const get = (url, fallback) => api("GET", url).catch(() => fallback);
+  const [mcp, skills, prompts, plugins, mem, term] = await Promise.all([
+    get("/api/addons/mcp/servers", { servers: [] }),
+    get("/api/addons/skills", { skills: [] }),
+    get("/api/addons/prompts", { prompts: [] }),
+    get("/api/addons/plugins", { plugins: [] }),
+    get("/api/addons/memory/access", { show: false, qdrant: false, obsidian: false }),
+    get("/api/addons/terminal/status", { container: {} }),
+  ]);
+  const t = term.container || {};
+  const set = (id, text) => { const el = $(id); if (el) el.textContent = text; };
+  set("#setup-addon-skills-status", `${(skills.skills || []).length} Skill(s) available`);
+  set("#setup-addon-mcp-status", `${(mcp.servers || []).length} MCP server(s)`);
+  set("#setup-addon-prompts-status", `${(prompts.prompts || []).length} prompt(s) installed`);
+  set("#setup-addon-memory-status", mem.show ? "configured" : "not configured");
+  set("#setup-addon-terminal-status", t.exists ? (t.running ? "running" : "installed") : "not installed");
+  const summary = $("#setup-addons-action-status");
+  if (summary && !summary.textContent) {
+    summary.textContent = `${(mcp.servers || []).length} MCP server(s) · ${(skills.skills || []).length} Skill(s) · ${(plugins.plugins || []).length} plugin(s) available.`;
+  }
+}
+
+async function setupCreateRecommendedAccess() {
+  const gid = String($("#setup-access-group")?.value || "").trim();
+  const status = $("#setup-access-status");
+  if (!gid) { if (status) status.textContent = "Group name is required."; return; }
+  const btn = $("#setup-access-create");
+  if (btn) { btn.disabled = true; btn.textContent = "Creating…"; }
+  if (status) status.textContent = "Creating recommended group…";
+  try {
+    await api("POST", "/api/views/groups/" + encodeURIComponent(gid), {
+      name: gid,
+      models: [],
+      assistant: true,
+      addons: ["mcp", "skills", "prompts", "plugins", "memory", "terminal"],
+      catalogs: ["mcp", "skills", "prompts", "plugins"],
+      skills: ["*"],
+      prompts: ["*"],
+      plugins: ["*"],
+      memory_pools: ["*"],
+      terminal: true,
+      limits: {},
+    });
+    if (status) status.textContent = `Created group ${gid}. Assign keys to it from Access; create new human logins on the User page.`;
+    await loadSetupAccess();
+  } catch (e) {
+    if (status) status.textContent = "Could not create group: " + (e.message || e);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = "Create recommended group"; }
+  }
+}
+
+async function setupInstallStarterSkills() {
+  const st = $("#setup-addons-action-status");
+  if (st) st.textContent = "Creating starter skills…";
+  const starters = [
+    ["code-review", "Review code for correctness, regressions, security, and missing tests.", "Inspect the requested code or diff. Report findings by severity with file/line references. Focus on correctness, regressions, security, and missing tests. Do not rewrite unrelated code."],
+    ["debugging", "Diagnose bugs with hypotheses, checks, and evidence.", "Make a focused debugging plan. List hypotheses, the fastest checks, and what evidence confirms each. Prefer read-only inspection before changes."],
+    ["release-notes", "Turn commits and changes into concise release notes.", "Write concise release notes grouped into Features, Fixes, and Other. Do not invent changes."],
+  ];
+  try {
+    const created = [];
+    const errors = [];
+    for (const [name, description, body] of starters) {
+      try {
+        const r = await api("POST", "/api/addons/skills", { name, description, body });
+        if (r.slug) created.push(r.slug);
+      } catch (e) { errors.push(name + ": " + (e.message || e)); }
+    }
+    if (st) st.textContent = created.length
+      ? "Starter skills ready: " + created.join(", ") + (errors.length ? " · " + errors.join("; ") : "")
+      : "Starter skills already exist or could not be created.";
+    await loadSetupAddons();
+  } catch (e) {
+    if (st) st.textContent = "Skill setup failed: " + (e.message || e);
+  }
+}
+
+async function setupAddStarterMcp() {
+  const st = $("#setup-addons-action-status");
+  if (st) st.textContent = "Adding time MCP server…";
+  try {
+    await api("POST", "/api/addons/mcp/servers", {
+      display_name: "Time",
+      namespace: "time",
+      source: "starter",
+      transport: "stdio",
+      runtime: "uvx",
+      command: "uvx",
+      args: ["mcp-server-time"],
+      enabled: true,
+    });
+    if (st) st.textContent = "Time MCP server added. Start it from the MCP addon after setup if it is not running.";
+    await loadSetupAddons();
+  } catch (e) {
+    if (st) st.textContent = "Could not add time MCP server: " + (e.message || e);
+  }
+}
+
+async function setupInstallStarterPrompts() {
+  const st = $("#setup-addons-action-status");
+  if (st) st.textContent = "Installing starter prompts…";
+  try {
+    const ids = ["code-review", "explain-code", "release-notes", "debug-plan"];
+    let installed = [];
+    for (const id of ids) {
+      const r = await api("POST", "/api/addons/prompts/install", { id });
+      installed = installed.concat(r.installed || []);
+    }
+    if (st) st.textContent = installed.length
+      ? "Installed prompts: " + installed.join(", ")
+      : "Starter prompts already present or unavailable.";
+    await loadSetupAddons();
+  } catch (e) {
+    if (st) st.textContent = "Prompt install failed: " + (e.message || e);
+  }
+}
+
+async function setupInstallAddon(action) {
+  const st = $("#setup-addons-action-status");
+  const labels = { qdrant: "Qdrant memory", terminal: "terminal sandbox" };
+  if (st) st.textContent = `Installing ${labels[action] || action}… this can take a while.`;
+  try {
+    if (action === "qdrant") await api("POST", "/api/addons/qdrant/install", {});
+    else if (action === "terminal") await api("POST", "/api/addons/terminal/install", {});
+    if (st) st.textContent = `${labels[action] || action} install requested. Refreshing status…`;
+    await loadSetupAddons();
+  } catch (e) {
+    if (st) st.textContent = `Could not install ${labels[action] || action}: ` + (e.message || e);
+  }
+}
+
+async function setupEnableAssistantDefaults() {
+  const st = $("#setup-assistant-status");
+  if (st) st.textContent = "Loading available assistant capabilities…";
+  try {
+    const cfg = await api("GET", "/api/assistant/config");
+    const settings = {
+      skills: (cfg.skills || []).map(s => s.slug).filter(Boolean),
+      prompts: (cfg.prompts || []).map(p => p.slug).filter(Boolean),
+      mcp_servers: (cfg.mcp || []).map(s => s.namespace).filter(Boolean),
+      terminal: true,
+    };
+    await api("POST", "/api/assistant/settings", { settings });
+    if (st) st.textContent = `Assistant defaults saved: ${settings.skills.length} Skill(s), ${settings.prompts.length} prompt(s), ${settings.mcp_servers.length} MCP server(s), terminal enabled.`;
+  } catch (e) {
+    if (st) st.textContent = "Could not save Assistant defaults: " + (e.message || e);
+  }
+}
+
+async function loadSetupAssistantStatus() {
+  const st = $("#setup-assistant-status");
+  if (!st) return;
+  try {
+    const cfg = await api("GET", "/api/assistant/config");
+    const sk = (cfg.skills || []).length;
+    const pr = (cfg.prompts || []).length;
+    const mc = (cfg.mcp || []).length;
+    const term = cfg.terminal_installed ? "terminal installed" : "terminal not installed";
+    st.textContent = `${sk} Skill(s) · ${pr} prompt(s) · ${mc} MCP server(s) · ${term}.`;
+  } catch (e) {
+    st.textContent = "Could not load Assistant capabilities: " + (e.message || e);
+  }
+}
+
 async function finishSetupReady() {
   const host = window.location.hostname || "127.0.0.1";
   const openai = `http://${host}:8090/v1`;
@@ -6700,13 +7078,13 @@ async function openSetupMachines() {
   if (btn) btn.click();
 }
 async function setupNext() {
-  const n = [2, 3, 4, 5].find(i => !$(`#setup-step-${i}`)?.hidden) || 2;
+  const n = _SETUP_STEPS.find(i => !$(`#setup-step-${i}`)?.hidden) || 2;
   if (n === 2) return saveSetupStorage();
-  if (n < 5) return setupStep(n + 1);
+  if (n < 8) return setupStep(n + 1);
 }
 on("#setup-next", "click", setupNext);
 on("#setup-back", "click", () => {
-  const n = [2, 3, 4, 5].find(i => !$(`#setup-step-${i}`)?.hidden) || 2;
+  const n = _SETUP_STEPS.find(i => !$(`#setup-step-${i}`)?.hidden) || 2;
   setupStep(Math.max(2, n - 1));
 });
 on("#setup-machines", "click", openSetupMachines);
@@ -6725,7 +7103,23 @@ on("#setup-open-connect", "click", async () => {
   document.querySelector('nav button[data-tab="client-config"]')?.click();
   _endpointsSubtab("connect");
 });
-on("#set-setup-guide", "click", () => showSetupWizard(2));
+on("#setup-access-create", "click", setupCreateRecommendedAccess);
+on("#setup-addons-skills", "click", setupInstallStarterSkills);
+on("#setup-addons-mcp", "click", setupAddStarterMcp);
+on("#setup-addons-prompts", "click", setupInstallStarterPrompts);
+on("#setup-addons-memory", "click", () => setupInstallAddon("qdrant"));
+on("#setup-addons-terminal", "click", () => setupInstallAddon("terminal"));
+on("#setup-addons-refresh", "click", () => loadSetupAddons());
+on("#setup-assistant-enable", "click", setupEnableAssistantDefaults);
+on("#setup-assistant-refresh", "click", () => loadSetupAssistantStatus());
+
+on("#setup-guide-open", "click", () => showSetupWizard(2));
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("[data-setup-step]");
+  if (!b) return;
+  const n = Number(b.dataset.setupStep);
+  if (n >= 2 && n <= 8) showSetupWizard(n);
+});
 async function loadRpcSecurityStatus() {
   const st = $("#set-rpc-security-status");
   const btn = $("#set-rpc-security");
@@ -12233,7 +12627,12 @@ document.addEventListener("click", (e) => {
 
 /* ---------------- init ---------------- */
 startAutoRefresh();
-initFaultWatch();  // global persistent load-failure notices (top right)
+initFaultWatch();
+// Heavy, feature-specific vendor bundles load after first paint. The dashboard
+// and login do not need either one.
+setTimeout(() => loadVendor("highlight").catch(() => {}), 900);
+setTimeout(() => loadVendor("xterm").catch(() => {}), 1800);
+setTimeout(() => loadVendor("ace").catch(() => {}), 2600);  // global persistent load-failure notices (top right)
 // Random applies to the background style, not the color theme. Pick a new
 // one on every page load when enabled (None is intentionally excluded).
 if (themeRandomOn()) {
@@ -14065,6 +14464,7 @@ async function loadAddonCompatibility(tabEl) {
 }
 
 async function loadAddonsMcp() {
+  try { await loadVendor("ace"); } catch (_) {}
   const statusEl = $("#addons-status");
   try {
     const st = await api("GET", "/api/addons/status");
@@ -17713,6 +18113,23 @@ on("#term-refresh", "click", loadTerminalStatus);
 /* Agents terminal is admin-only (single-box tool): reveal its tab only for an
    admin identity. The backend enforces the same rule on /ws/terminal and the
    status/install endpoints. */
+function _ensureVisibleActiveTab() {
+  const active = document.querySelector("nav button[data-tab].active");
+  if (active && !active.hidden && !active.closest(".nav-sec.collapsible")?.hidden) return;
+  const dash = document.querySelector('nav button[data-tab="dashboard"]');
+  if (dash && !dash.hidden) dash.click();
+}
+
+function _applyNavSectionVisibility() {
+  document.querySelectorAll("nav .nav-sec.collapsible").forEach(sec => {
+    const tabs = [...sec.querySelectorAll("button[data-tab]")];
+    if (!tabs.length) return;
+    const anyVisible = tabs.some(b => !b.hidden && getComputedStyle(b).display !== "none");
+    sec.hidden = !anyVisible;
+  });
+  _ensureVisibleActiveTab();
+}
+
 function _applyFeatureTabs(me) {
   const f = me && me.features;
   if (!f) return;
@@ -17721,6 +18138,19 @@ function _applyFeatureTabs(me) {
       .forEach(b => { b.hidden = !ok; });
   };
   tab("assistant", !!f.assistant);
+  const surfaces = f.surfaces || {};
+  tab("chat", surfaces.tests !== false);
+  tab("vision", surfaces.tests !== false);
+  tab("audio", surfaces.tests !== false);
+  tab("embeddings", surfaces.tests !== false);
+  tab("decision", surfaces.tests !== false);
+  tab("launch", surfaces.serve !== false);
+  tab("servegroups", surfaces.serve !== false);
+  tab("swapmetrics", surfaces.serve !== false);
+  tab("perf", surfaces.serve !== false);
+  tab("logs", surfaces.logs !== false);
+  tab("machines", surfaces.machines !== false);
+  tab("groups", surfaces.groups !== false);
   const addons = f.addons || {};
   tab("addons-mcp", addons.mcp !== false);
   tab("addons-skills", addons.skills !== false);
@@ -17738,12 +18168,20 @@ function _applyFeatureTabs(me) {
   hideCard("#addons-skills-reg-q", catalog.skills !== false);
   hideCard("#addons-prompts-cat-q", catalog.prompts !== false);
   hideCard("#addons-plugins-reg-q", catalog.plugins !== false);
+  _applyNavSectionVisibility();
 }
 
 function _applyAdminTabs(me) {
   _adminTabs = !!(me && me.admin);
   const b = $("#tab-btn-terminal");
-  if (b) b.hidden = !_adminTabs;
+  const allowCode = !me?.features?.surfaces ||
+    me.features.surfaces.code_terminals !== false;
+  if (b) b.hidden = !(_adminTabs && allowCode);
+  const sg = $("#tab-btn-setup-guide");
+  if (sg) sg.hidden = !_adminTabs;
+  const defaults = $("#settings-defaults-card");
+  if (defaults) defaults.hidden = !_adminTabs;
+  _applyNavSectionVisibility();
 }
 if (window.__me) { _applyAdminTabs(window.__me); _applyFeatureTabs(window.__me); }
 api("GET", "/api/auth/me").then((me) => {
@@ -18138,6 +18576,7 @@ async function _asstSelectHarness(id) {
 
 async function _asstRefreshHarnessState() {
   if (!_asst.loaded) return;
+  if (document.hidden || !document.querySelector("#tab-assistant.active")) return;
   try {
     const r = await api("GET", "/api/assistant/companion/harnesses");
     const cfg = _asst.cfg || {};
@@ -20472,6 +20911,7 @@ async function _asstSelectChat(id) {
   if (!id) return;
   try {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
+    _asst.activeChatMeta = c;
     _asst.chatId = c.id;
     _asst.history = c.messages || [];
     _asst.pinnedDocs = c.pinned_docs || [];
@@ -20479,12 +20919,12 @@ async function _asstSelectChat(id) {
     _asstRenderAttachments();
     _asstRenderChatList();
     _asstRestoreChatDesktop(c);
-    await _asstEnsureDocContext();
+    _asstEnsureDocContext().catch(() => {});
     _asstLoadTodos();
     _asstAgentClose();
     _asstAgentRows = [];
     _asstRenderAgents();
-    _asstLoadAgents();
+    if (!$("#asst-side-agents")?.hidden) _asstLoadAgents();
   } catch (e) {
     toast("Could not open chat: " + (e.message || e), "bad");
   }
@@ -20664,6 +21104,7 @@ function _asstSetLoading(show, title, detail, retry = false) {
   const el = $("#asst-loading");
   if (!el) return;
   el.classList.toggle("hidden", !show);
+  document.body.classList.toggle("asst-loading-active", !!show);
   const t = $("#asst-loading-title");
   const d = $("#asst-loading-detail");
   const r = $("#asst-loading-retry");
@@ -20679,21 +21120,35 @@ async function loadAssistant() {
       "Loading history, tools, and settings…");
   }
   try {
-    if (!_asst.loaded) {
-      _asst.loaded = true;
-      await _asstLoadChats();
-    }
-    _asst.cfg = await api("GET", "/api/assistant/config");
+    const wasLoaded = _asst.loaded;
+    _asst.loaded = true;
+    // Independent reads: start them together instead of paying four serial
+    // round-trips (chats list -> active chat -> config -> settings).
+    const cfgP = api("GET", "/api/assistant/config");
+    const chatsP = wasLoaded ? Promise.resolve() : _asstLoadChats();
+    const settingsP = api("GET", "/api/assistant/settings").catch(() => null);
+    const cfg = await cfgP;
+    _asst.cfg = cfg;
     _asstRenderConfig();
-    await _asstLoadSettings();
+    // A chat may have loaded before cfg; now that desktop capabilities are
+    // known, apply the active chat's harness/workspace selection.
+    if (_asst.activeChatMeta) {
+      _asstRestoreChatDesktop(_asst.activeChatMeta).catch(() => {});
+    }
+    const sr = await settingsP;
+    if (sr) {
+      _asstApplySettings(sr.settings || {});
+      _asst.settingsReady = true;
+    }
+    await chatsP;
     _asstLoadNotifications();
     _asstStartSettingsStream();
     if (!_asst.harnessTimer) {
-      _asst.harnessTimer = setInterval(_asstRefreshHarnessState, 3000);
+      _asst.harnessTimer = setInterval(_asstRefreshHarnessState, 5000);
     }
-    await _asstEnsureDocContext();
     _asstSetStatus("ready", "status-ok");
     _asstSetLoading(false);
+    _asstEnsureDocContext().catch(() => {});
     _asstEnsureCollection();
   } catch (e) {
     _asst.loaded = false;
@@ -20922,7 +21377,7 @@ try {
 } catch (_) { _asst.outbox = []; }
 
 async function asstSend() {
-  if (_asst.busy) return;
+  if (_asst.busy || _asst.requestActive || _asst.streaming) return;
   const input = $("#asst-input");
   let text = (input?.value || "").trim();
   if (!navigator.onLine) {
@@ -20933,7 +21388,9 @@ async function asstSend() {
     }
     return;
   }
-  await _asstFlushSettings();
+  // Saving settings should never delay the visible send/thinking state; the
+  // chat payload carries the current selections explicitly.
+  _asstFlushSettings().catch(() => {});
   const chatModel = $("#asst-chat")?.value || "";
   const visionModel = $("#asst-vision")?.value || "";
   const audioModel = $("#asst-audio")?.value || "";
@@ -20972,21 +21429,12 @@ async function asstSend() {
     ...(((_asst.docs || []).length) ? [memEmbed] : []),
   ])].filter(Boolean);
   if (warmModels.length) {
-    _asstSetStatus("warming " + warmModels.join(", ") + "…", "status-warn");
-    try {
-      await api("POST", "/api/assistant/warm", { models: warmModels },
-                _asst.abort.signal);
-    } catch (e) {
-      if (e?.name === "AbortError" || _asst.stopRequested) {
-        _asstSetStatus("stopped", "status-warn");
-        resetSend();
-        return;
-      }
-      toast("model warm failed: " + ((e && e.message) || e), "bad");
-      _asstSetStatus("error", "status-bad");
-      resetSend();
-      return;
-    }
+    // Kick off the cold load in the background. The chat request itself waits
+    // on llama-swap, so the user sees the message + thinking state immediately
+    // instead of staring at an unchanged composer during model warmup.
+    _asstSetStatus("starting " + warmModels.join(", ") + "…", "status-warn");
+    api("POST", "/api/assistant/warm", { models: warmModels },
+        _asst.abort.signal).catch(() => {});
   }
 
   if (_asst.audio) {
@@ -21258,7 +21706,9 @@ async function asstSend() {
         }
       }
       if (full) {
+        _asstStopThinking();
         s.md.classList.remove("asst-thinking-host");
+        delete s.md.dataset.thinkingShown;
         if (!s.md.dataset.answerStarted) {
           s.md.dataset.answerStarted = "1";
           s.md.classList.add("asst-answer-in");
@@ -21269,7 +21719,12 @@ async function asstSend() {
         holder.classList.add("answering");
       } else {
         s.md.classList.add("asst-thinking-host");
-        s.md.innerHTML = _asstThinkingHtml();
+        // Render the thinking host once. Replacing it on every memory/tool
+        // event restarted the animation and made "Gathering context" flash.
+        if (!s.md.dataset.thinkingShown) {
+          s.md.dataset.thinkingShown = "1";
+          s.md.innerHTML = _asstThinkingHtml();
+        }
         holder.classList.add("thinking");
       }
       if (stick) logEl.scrollTop = logEl.scrollHeight;
@@ -21499,7 +21954,10 @@ async function _asstIngestDocs(quiet = false) {
 on("#asst-loading-retry", "click", () => { _asst.loaded = false; loadAssistant(); });
 on("#asst-send", "click", asstSend);
 on("#asst-input", "keydown", (e) => {
-  if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); asstSend(); }
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    if (!_asst.busy && !_asst.requestActive && !_asst.streaming) asstSend();
+  }
 });
 on("#asst-stop-btn", "click", () => {
   if (!_asst.busy || !_asst.requestActive) return;

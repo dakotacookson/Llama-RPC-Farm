@@ -590,8 +590,11 @@ anything that runs shell commands:
   `setup_wizard_done: false` only for a genuinely fresh install (no logins
   and no keys). `/api/setup/complete` sets it true; `/api/setup/status`,
   `/api/setup/storage` drive the storage step. Never reset the marker on
-  existing installs (that would re-prompt them); Settings → Setup guide
-  reopens it client-side. The account step is the existing
+  existing installs (that would re-prompt them); System → Setup guide
+  reopens it client-side. That tab is admin-only; it can jump to any of the
+  8 walkthrough steps (Storage, Engines, Model, Access, Addons, Assistant,
+  Ready) and includes inline recommended group, starter Skills/MCP/prompts,
+  Qdrant/terminal, and Assistant-default actions. The account step is the existing
   `/api/auth/bootstrap` form, not a second wizard.
 - **Model paths for a launch must go through `model_sync.resolve_model_path()`**
   (it applies the target machine's `model_dir` / the opt-in
@@ -657,3 +660,53 @@ anything that runs shell commands:
 - **Android companion:** resume hook refreshes chats/messages/harness/tasks/
   artifacts/agents; first message save completes before generation so
   backgrounding cannot lose the chat. Bulk chat delete is one request.
+
+## 2026-12-03 prompts, access surfaces, LSP, staging
+
+- **Access groups:** `access_groups` in `settings.yaml`; keys carry
+  `groups: [id]`. Group grants are defaults for absent key fields; explicit
+  key fields (including empty lists) win. `New key here` and the key editor's
+  **Apply group defaults** copy a group's grants into the key for editing.
+  Group and key editors share the paginated Basics/Apps/Models/Tools/Memory
+  modal.
+  Helpers: `access.access_groups`, `access._merge_group_grants`.
+- **Surface gates:** keys/groups now carry `assistant`, `addons`, and
+  `catalogs`, and `surfaces` (`tests`, `serve`, `logs`, `code_terminals`,
+  `machines`, `groups`). `access.features_for_record` and
+  `access.feature_denial_for_path` are enforced by `IpGateMiddleware`;
+  `/api/auth/me` returns `features` so the UI hides disabled tabs/cards.
+  `catalogs` is sub-gated by the matching addon. Do not rely on UI hiding alone.
+- **Prompt library:** `farm_addons/prompts.py`, `routes/addons_prompts.py`,
+  `routes/prompts_host.py`. Storage is `config/farm_addons/prompts/`; owner
+  metadata in `prompt_owners.yaml`. Catalog is PromptMD (public Supabase,
+  cached 5 min) with page/search/category/industry/usecase/sort. Hosted
+  catalog is `/prompts` + `/prompts/k/<derived-token>`. Prompt bodies are never
+  injected into ordinary chat; installed prompts are slash commands expanded
+  only on `/slug`. Settings key: `prompts`.
+- **Assistant tools:** `skill_create/update/delete` reuse the Skills store and
+  pass the `skill_write` permission gate (Ask by default). `skill_curate`
+  returns duplicate/stale/weak-description proposals without mutating skills.
+  `search_sessions` searches the caller's saved chats. Memory nudges fire every
+  10 user turns when a collection is configured.
+- **LSP:** companion owns real JSON-RPC language-server integration
+  (`desktop/lib/lsp.js`), exposed to the farm as `lsp_symbols`,
+  `lsp_workspace_symbols`, `lsp_definition`, `lsp_references`, `lsp_hover`,
+  `lsp_diagnostics`. Auto-detects typescript-language-server,
+  pyright-langserver, gopls, rust-analyzer, clangd. Regex
+  `code_outline/code_symbols/code_references` remain fallback.
+- **Decision model:** Assistant settings now persist `decision_model` (saved,
+  not yet used by normal chat turns).
+- **Scheduler:** due/event jobs are scheduled concurrently with a semaphore;
+  event triggers no longer block chat save/create/delete.
+- **Staging:** `staging` branch is the integration branch. Push staging builds
+  a `stage-*` prerelease with installers and never touches `release-*` or
+  `main-latest`; site staging builds a `site-stage` artifact. Manual
+  `Promote staging to main` opens/merges the PR. See `docs/staging.md`.
+- **Onboarding:** Settings no longer owns Setup guide; it is a separate
+  admin-only System tab. The 8-step modal configures Access groups, starter
+  Skills/MCP/prompts, Qdrant/terminal, and Assistant defaults inline without
+  leaving the modal. Keep the walkthrough and `docs/setup.md` in sync.
+- **Tests:** add `tests/test_access_groups.py`, `tests/test_prompts.py`,
+  `tests/test_session_search.py`, `tests/test_skill_curator.py`. Companion has
+  LSP tests with a fake server and `tools/coding-eval.js`. Keep
+  `node --check` for `lib/lsp.js`.

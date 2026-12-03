@@ -52,6 +52,7 @@ KEYS_SETTINGS_KEY = "access_keys"
 GROUPS_SETTINGS_KEY = "access_groups"
 ADDON_IDS = ("mcp", "skills", "prompts", "plugins", "memory", "terminal")
 CATALOG_IDS = ("mcp", "skills", "prompts", "plugins")
+SURFACE_IDS = ("tests", "serve", "logs", "code_terminals", "machines", "groups")
 QUOTA_WINDOWS = ("day", "week", "month")
 
 
@@ -140,13 +141,23 @@ def current_key_record():
     return _raw_key_record.get()
 
 
+_SETTINGS_CACHE = {"key": None, "data": {}}
+
+
 def _load_settings():
     try:
         import yaml
 
         p = os.environ.get("FARM_SETTINGS_FILE") or _settings_path()
+        st = os.stat(p)
+        key = (p, st.st_mtime_ns, st.st_size)
+        if _SETTINGS_CACHE.get("key") == key:
+            return _SETTINGS_CACHE["data"]
         with open(p, "r", encoding="utf-8") as f:
-            return yaml.safe_load(f) or {}
+            data = yaml.safe_load(f) or {}
+        _SETTINGS_CACHE["key"] = key
+        _SETTINGS_CACHE["data"] = data
+        return data
     except Exception:
         return {}
 
@@ -224,6 +235,11 @@ def _merge_allow(current, incoming):
 
 
 def _merge_group_grants(ent: dict, groups: dict) -> dict:
+    """Apply group grants as DEFAULTS for absent key fields.
+
+    Once a key has an explicit value (including an empty list), the key wins.
+    This lets the UI copy a group's defaults into a new key and then edit them.
+    """
     gids = ent.get("groups") or []
     if isinstance(gids, str):
         gids = [gids]
@@ -234,94 +250,67 @@ def _merge_group_grants(ent: dict, groups: dict) -> dict:
     out["groups"] = gids
     group_defs = [groups.get(gid) or {} for gid in gids]
 
-    # Models: a group that names models turns the effective grant into the
-    # union of those models (a key with no model list was unrestricted).
-    model_groups = [g.get("models") for g in group_defs if "models" in g]
-    if model_groups:
-        star = any(_as_list(v) is None or "*" in (_as_list(v) or [])
-                   for v in model_groups)
-        if star:
-            out["models"] = []
-        else:
-            cur = _as_list(out.get("models")) or []
-            merged = set(cur)
-            for v in model_groups:
-                merged.update(_as_list(v) or [])
-            out["models"] = sorted(merged)
+    if not out.get("models"):
+        model_groups = [g.get("models") for g in group_defs if "models" in g]
+        if model_groups:
+            star = any(_as_list(v) is None or "*" in (_as_list(v) or [])
+                       for v in model_groups)
+            if star:
+                out["models"] = []
+            else:
+                merged = set()
+                for v in model_groups:
+                    merged.update(_as_list(v) or [])
+                out["models"] = sorted(merged)
 
     for field in ("skills", "plugins", "mcp_servers", "prompts"):
-        field_groups = [g.get(field) for g in group_defs if field in g]
-        if not field_groups:
+        if out.get(field) is not None:
+            continue
+        vals = [g.get(field) for g in group_defs if field in g]
+        if not vals:
             continue
         star = any(_as_list(v) is None or "*" in (_as_list(v) or [])
-                   for v in field_groups)
+                   for v in vals)
         if star:
             out[field] = None
         else:
-            cur = _as_list(out.get(field))
-            merged = set(cur or [])
-            for v in field_groups:
+            merged = set()
+            for v in vals:
                 merged.update(_as_list(v) or [])
             out[field] = sorted(merged)
 
-    mcp_groups = [g.get("mcp_tools") for g in group_defs if "mcp_tools" in g]
-    for inc in mcp_groups:
-        if inc is None or inc == "*":
-            out["mcp_tools"] = None
-            continue
-        if isinstance(inc, list):
-            inc = {"allow": inc, "deny": []}
-        if not isinstance(inc, dict):
-            continue
-        cur = out.get("mcp_tools")
-        if not isinstance(cur, dict):
-            cur = {"allow": _as_list(cur), "deny": []}
-        allow = _merge_allow(cur.get("allow"), inc.get("allow"))
-        deny = sorted(set(cur.get("deny") or []) |
-                      set(_as_list(inc.get("deny")) or []))
-        out["mcp_tools"] = {"allow": allow, "deny": deny}
+    if out.get("mcp_tools") is None:
+        for g in group_defs:
+            if "mcp_tools" not in g:
+                continue
+            inc = g.get("mcp_tools")
+            if inc is None or inc == "*":
+                out["mcp_tools"] = None
+                continue
+            if isinstance(inc, list):
+                inc = {"allow": inc, "deny": []}
+            if isinstance(inc, dict):
+                out["mcp_tools"] = {"allow": _as_list(inc.get("allow")),
+                                    "deny": _as_list(inc.get("deny")) or []}
 
     for g in group_defs:
-        if "mcp_destructive" in g and not bool(g.get("mcp_destructive")):
-            out["mcp_destructive"] = False
-        if "memory_pools" in g:
+        if "mcp_destructive" in g and "mcp_destructive" not in out:
+            out["mcp_destructive"] = bool(g.get("mcp_destructive"))
+        if "memory_pools" in g and not out.get("memory_pools"):
             vals = _as_list(g.get("memory_pools"))
-            if vals is None or "*" in (vals or []):
-                out["memory_pools"] = ["*"]
-            else:
-                cur = _as_list(out.get("memory_pools")) or []
-                out["memory_pools"] = sorted(set(cur) | set(vals))
-        if "assistant" in g:
-            if not bool(g.get("assistant")):
-                out["assistant"] = False
-            elif "assistant" not in out:
-                out["assistant"] = True
-        for field, valid in (("addons", ADDON_IDS), ("catalogs", CATALOG_IDS)):
-            if field in g:
+            out["memory_pools"] = ["*"] if vals is None or "*" in (vals or []) else vals
+        if "admin" in g and "admin" not in out:
+            out["admin"] = bool(g.get("admin"))
+        if "terminal" in g and "terminal" not in out:
+            out["terminal"] = bool(g.get("terminal"))
+        if "assistant" in g and "assistant" not in out:
+            out["assistant"] = bool(g.get("assistant"))
+        for field in ("addons", "catalogs", "surfaces"):
+            if field in g and field not in out:
                 vals = _as_list(g.get(field))
-                if vals is None or "*" in (vals or []):
-                    out[field] = None
-                else:
-                    cur = _as_list(out.get(field))
-                    merged = set(cur or [])
-                    merged.update(v for v in vals if v in valid)
-                    out[field] = sorted(merged)
-        if "admin" in g and bool(g.get("admin")):
-            out["admin"] = True
-        if "terminal" in g and not bool(g.get("terminal")):
-            out["terminal"] = False
-        elif "terminal" in g:
-            out["terminal"] = True
-        if isinstance(g.get("limits"), dict):
-            cur = dict(out.get("limits") or {})
-            for k, v in g["limits"].items():
-                try:
-                    n = int(v)
-                except (TypeError, ValueError):
-                    continue
-                if n > 0:
-                    cur[k] = min(int(cur.get(k) or n), n)
-            out["limits"] = cur
+                out[field] = None if vals is None or "*" in (vals or []) else vals
+        if isinstance(g.get("limits"), dict) and "limits" not in out:
+            out["limits"] = dict(g["limits"])
     return out
 
 def access_keys():
@@ -389,6 +378,13 @@ def access_keys():
             vals = ([catalogs] if isinstance(catalogs, str) else list(catalogs or []))
             catalogs_set = {str(x).strip() for x in vals
                             if str(x).strip() in CATALOG_IDS}
+        surfaces = ent.get("surfaces")
+        if surfaces is None:
+            surfaces_set = None
+        else:
+            vals = ([surfaces] if isinstance(surfaces, str) else list(surfaces or []))
+            surfaces_set = {str(x).strip() for x in vals
+                            if str(x).strip() in SURFACE_IDS}
         memory_pools = ent.get("memory_pools")
         mem = {}
         mem_all = False
@@ -445,6 +441,7 @@ def access_keys():
                     "assistant": bool(ent.get("assistant", True)),
                     "addons": addons_set,
                     "catalogs": catalogs_set,
+                    "surfaces": surfaces_set,
                     "terminal": bool(ent.get("terminal", True)),
                     "groups": ent.get("groups") or [],
                     "memory": mem,
@@ -565,7 +562,7 @@ def key_record(token: str):
                                      "memory_all": False, "qdrant": None,
                                      "prompts": None, "terminal": True,
                                      "assistant": True, "addons": None,
-                                     "catalogs": None,
+                                     "catalogs": None, "surfaces": None,
                                      "groups": [], "admin": False}
     # the chip writes `admin_unrestricted` (legacy name for the same
     # switch); expose BOTH spellings so every consumer sees one truth
@@ -581,14 +578,18 @@ def features_for_record(rec: dict) -> dict:
     if rec.get("admin"):
         return {"assistant": True,
                 "addons": {x: True for x in ADDON_IDS},
-                "catalogs": {x: True for x in CATALOG_IDS}}
+                "catalogs": {x: True for x in CATALOG_IDS},
+                "surfaces": {x: True for x in SURFACE_IDS}}
     addons = rec.get("addons")
     catalogs = rec.get("catalogs")
+    surfaces = rec.get("surfaces")
     addons_map = {x: (addons is None or x in addons) for x in ADDON_IDS}
     cat_map = {x: (catalogs is None or x in catalogs) and addons_map.get(x, False)
                for x in CATALOG_IDS}
+    surface_map = {x: (surfaces is None or x in surfaces) for x in SURFACE_IDS}
     return {"assistant": bool(rec.get("assistant", True)),
-            "addons": addons_map, "catalogs": cat_map}
+            "addons": addons_map, "catalogs": cat_map,
+            "surfaces": surface_map}
 
 
 def features_for_request(request) -> dict:
@@ -597,7 +598,8 @@ def features_for_request(request) -> dict:
     if not tok:
         return {"assistant": True,
                 "addons": {x: True for x in ADDON_IDS},
-                "catalogs": {x: True for x in CATALOG_IDS}}
+                "catalogs": {x: True for x in CATALOG_IDS},
+                "surfaces": {x: True for x in SURFACE_IDS}}
     rec = key_record(tok)
     return features_for_record(rec) if rec else {
         "assistant": False,
@@ -639,23 +641,73 @@ def _catalog_for_path(path: str, addon: str) -> str:
     return ""
 
 
-def feature_denial_for_path(path: str, rec: dict) -> str:
+def _surface_for_path(path: str) -> str:
+    p = str(path or "")
+    if p.startswith("/api/assistant"):
+        return ""
+    # Farm Addon endpoints have their own gate above; don't classify /api/addons/terminal.
+    if p.startswith("/api/addons") or p.startswith("/skills") or p.startswith("/prompts"):
+        return ""
+    if p == "/ws/logs/stream" or p.startswith("/ws/logs"):
+        return "logs"
+    if p == "/ws/terminal" or p.startswith("/api/terminal"):
+        return "code_terminals"
+    if (p.startswith("/api/chat") or p.startswith("/api/vision")
+            or p.startswith("/api/audio") or p.startswith("/api/embeddings")
+            or p.startswith("/api/decision")
+            or (p.startswith("/api/models/") and p.endswith("/test"))):
+        return "tests"
+    if (p.startswith("/api/launch") or p.startswith("/api/swap-groups")
+            or p.startswith("/api/stats/history")
+            or p.startswith("/api/swap/activity")
+            or p.startswith("/api/swap/launch")
+            or p.startswith("/api/swap/stop")
+            or p.startswith("/api/swap/load")
+            or p.startswith("/api/swap/evict")
+            or p.startswith("/api/swap/push")
+            or p.startswith("/api/swap/preview")
+            or p.startswith("/api/swap/settings")
+            or p.startswith("/api/swap/reload-status")
+            or p.startswith("/api/swap/capture")
+            or (p.startswith("/api/models/") and (p.endswith("/pin") or p.endswith("/swap-disable")))):
+        return "serve"
+    if (p.startswith("/api/machines") or p.startswith("/api/discover")
+            or p.startswith("/api/hardware") or p.startswith("/api/readiness")
+            or p.startswith("/api/tools/install") or p.startswith("/api/model-sync")
+            or p.startswith("/api/install-llama-cpp")):
+        return "machines"
+    if p.startswith("/api/groups"):
+        return "groups"
+    return ""
+
+
+def feature_denial_for_path(path: str, rec: dict, method: str = "") -> str:
     if not rec or rec.get("admin"):
         return ""
     p = str(path or "")
     if p.startswith("/api/assistant") and not bool(rec.get("assistant", True)):
         return "assistant"
     addon = _addon_for_path(p)
-    if not addon:
+    if addon:
+        allowed = rec.get("addons")
+        if allowed is not None and addon not in allowed:
+            return addon
+        cat = _catalog_for_path(p, addon)
+        if cat:
+            cats = rec.get("catalogs")
+            if cats is not None and cat not in cats:
+                return "catalog:" + cat
         return ""
-    allowed = rec.get("addons")
-    if allowed is not None and addon not in allowed:
-        return addon
-    cat = _catalog_for_path(p, addon)
-    if cat:
-        cats = rec.get("catalogs")
-        if cats is not None and cat not in cats:
-            return "catalog:" + cat
+    surface = _surface_for_path(p)
+    if surface:
+        allowed = rec.get("surfaces")
+        if allowed is not None and surface not in allowed:
+            # Visualizer/dashboard need read-only machine topology even when
+            # the Machines editor is not granted. Mutations stay blocked.
+            if (surface == "machines" and p.startswith("/api/machines")
+                    and str(method or "").upper() in ("GET", "HEAD")):
+                return ""
+            return surface
     return ""
 
 

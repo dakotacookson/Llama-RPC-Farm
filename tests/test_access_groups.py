@@ -50,8 +50,8 @@ def test_group_wildcard_and_admin(tmp_path, monkeypatch):
     })
     monkeypatch.setenv("FARM_SETTINGS_FILE", path)
     rec = access.key_record("sk-a")
-    assert rec["models"] == set()
-    assert rec["skills"] is None
+    assert rec["models"] == {"qwen"}
+    assert rec["skills"] == {"one"}
     assert rec["prompts"] is None
     assert rec["memory_all"] is True
     assert rec["admin"] is True
@@ -89,3 +89,29 @@ def test_feature_and_catalog_gates(tmp_path, monkeypatch):
     assert access.feature_denial_for_path("/api/addons/mcp", rec) == "mcp"
     open_rec = access.key_record("sk-open")
     assert access.features_for_record(open_rec)["assistant"] is True
+
+
+def test_operation_surface_gates(tmp_path, monkeypatch):
+    path = _settings(tmp_path, {
+        "access_keys": {
+            "sk-ops": {"name": "Ops", "surfaces": ["tests", "logs", "machines"]},
+            "sk-all": {"name": "All"},
+            "sk-nomachines": {"name": "No machines", "surfaces": ["tests"]},
+        },
+    })
+    monkeypatch.setenv("FARM_SETTINGS_FILE", path)
+    rec = access.key_record("sk-ops")
+    f = access.features_for_record(rec)
+    assert f["surfaces"]["tests"] is True
+    assert f["surfaces"]["serve"] is False
+    assert access.feature_denial_for_path("/api/swap/launch", rec) == "serve"
+    assert access.feature_denial_for_path("/api/statistics", rec) == ""
+    assert access.feature_denial_for_path("/ws/logs/stream", rec) == ""
+    assert access.feature_denial_for_path("/api/machines", rec) == ""
+    assert access.feature_denial_for_path("/api/machines", rec, "GET") == ""
+    no_m = access.key_record("sk-nomachines")
+    assert access.feature_denial_for_path("/api/machines", no_m, "GET") == ""
+    assert access.feature_denial_for_path("/api/machines", no_m, "POST") == "machines"
+    assert access.feature_denial_for_path("/api/groups", rec) == "groups"
+    assert access.feature_denial_for_path("/ws/terminal", rec) == "code_terminals"
+    assert access.features_for_record(access.key_record("sk-all"))["surfaces"]["serve"] is True
