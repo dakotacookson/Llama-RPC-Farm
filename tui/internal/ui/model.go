@@ -80,44 +80,46 @@ type Model struct {
 	sidebarCursor int
 	pendingQ      *question
 
-	pendingImages    []string
-	themes           []api.Theme
-	themeFamily      string
-	themeMode        string
-	themeBG          string
-	themeFG          string
-	surfaceHex       string
-	surfaceUserHex   string
-	themePicker      bool
-	themeCursor      int
-	themePrevFamily  string
-	themePrevMode    string
-	modelPicker      bool
-	modelCursor      int
-	chatPicker       bool
-	chatCursor       int
-	cmdCursor        int
-	cmdOpen          bool
-	toolDetails      bool
-	thinkingOpen     map[int]bool
-	toolOpen         map[int]bool
-	clickRegions     []clickRegion
-	agentModalID     string
-	agentData        map[string]any
-	agentVP          viewport.Model
-	agentErr         string
-	agentPanel       bool
-	agentPanelCursor int
-	agentSel         map[string]bool
-	agentViewID      string
-	sideAgentHits    []agentHit
-	spinner          int
-	spinning         bool
-	queue            []string
-	listPicker       *listPicker
-	artifactSources  map[string]string
-	filePicker       *filePicker
-	automationForm   *automationForm
+	pendingImages     []string
+	pendingImageNames []string
+	pendingDocs       []string
+	themes            []api.Theme
+	themeFamily       string
+	themeMode         string
+	themeBG           string
+	themeFG           string
+	surfaceHex        string
+	surfaceUserHex    string
+	themePicker       bool
+	themeCursor       int
+	themePrevFamily   string
+	themePrevMode     string
+	modelPicker       bool
+	modelCursor       int
+	chatPicker        bool
+	chatCursor        int
+	cmdCursor         int
+	cmdOpen           bool
+	toolDetails       bool
+	thinkingOpen      map[int]bool
+	toolOpen          map[int]bool
+	clickRegions      []clickRegion
+	agentModalID      string
+	agentData         map[string]any
+	agentVP           viewport.Model
+	agentErr          string
+	agentPanel        bool
+	agentPanelCursor  int
+	agentSel          map[string]bool
+	agentViewID       string
+	sideAgentHits     []agentHit
+	spinner           int
+	spinning          bool
+	queue             []string
+	listPicker        *listPicker
+	artifactSources   map[string]string
+	filePicker        *filePicker
+	automationForm    *automationForm
 
 	loginNeeded bool
 	loginUser   textinput.Model
@@ -195,11 +197,13 @@ type filePickerItem struct {
 }
 
 type filePicker struct {
-	Title   string
-	Purpose string
-	Dir     string
-	Items   []filePickerItem
-	Cursor  int
+	Title    string
+	Purpose  string
+	Dir      string
+	Items    []filePickerItem
+	Cursor   int
+	Selected map[string]bool
+	Marked   map[string]bool
 }
 
 type formField struct {
@@ -1114,6 +1118,15 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		case "left", "backspace":
 			m.filePickerUp()
 			return m, nil
+		case " ":
+			if fp.Purpose == "image" || fp.Purpose == "attach" {
+				if fp.Cursor >= 0 && fp.Cursor < len(fp.Items) && !fp.Items[fp.Cursor].IsDir {
+					path := fp.Items[fp.Cursor].Path
+					fp.Marked[path] = !fp.Marked[path]
+					m.refresh()
+				}
+			}
+			return m, nil
 		case "enter", "right":
 			return m, m.filePickerEnter()
 		}
@@ -1513,10 +1526,12 @@ func (m *Model) beginSend(text string) tea.Cmd {
 	m.notice = ""
 	m.toolTrace = nil
 	images := append([]string(nil), m.pendingImages...)
-	if text == "" && len(images) > 0 {
-		text = "[image]"
+	if text == "" && (len(images) > 0 || len(m.pendingDocs) > 0) {
+		text = "[attachment]"
 	}
 	m.pendingImages = nil
+	m.pendingImageNames = nil
+	m.pendingDocs = nil
 	m.chat.Messages = append(m.chat.Messages, api.Message{Role: "user", Content: text})
 	m.curIndex = len(m.chat.Messages)
 	m.chat.Messages = append(m.chat.Messages, api.Message{Role: "assistant"})
@@ -1537,6 +1552,7 @@ func (m *Model) beginSend(text string) tea.Cmd {
 		"collection":       m.settings.Collection,
 		"embedding_model":  m.settings.EmbeddingModel,
 		"chat_id":          chatID,
+		"images":           images,
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	m.streamCancel = cancel
@@ -3155,8 +3171,8 @@ const helpText = `Harness terminal commands:
   /terminal [on|off]      terminal tool (empty = picker)
   /collection <name>      memory collection
   /settings /config       show settings/config
-  /image [path]           attach image (empty = file picker)
-  /attach [path]          ingest doc (empty = file picker)
+  /image [path]           attach image(s) (empty = picker)
+  /attach [path]          attach file(s) (empty = picker)
   /theme                  show Osaka Jade theme
   /notifications [clear]  notifications
   /artifacts              artifacts
@@ -3451,7 +3467,8 @@ func (m *Model) imageAttachCmd(path string) tea.Cmd {
 			mime = "image/webp"
 		}
 		m.pendingImages = append(m.pendingImages, "data:"+mime+";base64,"+base64.StdEncoding.EncodeToString(b))
-		return noticeMsg{fmt.Sprintf("image attached (%d). Type a message or press enter to send.", len(m.pendingImages))}
+		m.pendingImageNames = append(m.pendingImageNames, filepath.Base(path))
+		return noticeMsg{fmt.Sprintf("image attached (%d). Add more or send when ready.", len(m.pendingImages))}
 	}
 }
 
@@ -3489,7 +3506,8 @@ func (m *Model) openFilePicker(purpose string) tea.Cmd {
 	if err != nil {
 		return func() tea.Msg { return errMsg{err} }
 	}
-	fp := &filePicker{Title: title, Purpose: purpose, Dir: dir}
+	fp := &filePicker{Title: title, Purpose: purpose, Dir: dir,
+		Selected: map[string]bool{}, Marked: map[string]bool{}}
 	if err := fp.load(dir); err != nil {
 		return func() tea.Msg { return errMsg{err} }
 	}
@@ -3527,17 +3545,37 @@ func (m *Model) filePickerEnter() tea.Cmd {
 		return nil
 	}
 	purpose := fp.Purpose
-	path := it.Path
+	if purpose == "image" || purpose == "attach" {
+		paths := []string{it.Path}
+		if len(fp.Marked) > 0 {
+			paths = paths[:0]
+			for path, on := range fp.Marked {
+				if on {
+					paths = append(paths, path)
+				}
+			}
+			sort.Strings(paths)
+		}
+		var cmds []tea.Cmd
+		for _, path := range paths {
+			fp.Selected[path] = true
+			if purpose == "image" {
+				cmds = append(cmds, m.imageAttachCmd(path))
+			} else {
+				cmds = append(cmds, m.attachDocCmd(path))
+			}
+		}
+		fp.Marked = map[string]bool{}
+		m.refresh()
+		return tea.Batch(cmds...)
+	}
+	if purpose == "import" {
+		m.filePicker = nil
+		m.refresh()
+		return m.importChatCmd(it.Path)
+	}
 	m.filePicker = nil
 	m.refresh()
-	switch purpose {
-	case "image":
-		return m.imageAttachCmd(path)
-	case "attach":
-		return m.attachDocCmd(path)
-	case "import":
-		return m.importChatCmd(path)
-	}
 	return nil
 }
 
@@ -3597,8 +3635,12 @@ func (fp *filePicker) allowed(name string) bool {
 
 func renderFilePicker(fp *filePicker, limit int) string {
 	var b strings.Builder
+	hint := "↑/↓ choose · enter open · ← parent · esc close"
+	if fp.Purpose == "image" || fp.Purpose == "attach" {
+		hint = "↑/↓ choose · space select · enter attach · ← parent · esc done"
+	}
 	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(fp.Title) + "  " +
-		lipgloss.NewStyle().Foreground(muted).Render("↑/↓ choose · enter open · ← parent · esc close") + "\n")
+		lipgloss.NewStyle().Foreground(muted).Render(hint) + "\n")
 	b.WriteString(lipgloss.NewStyle().Foreground(muted).Render(truncate(fp.Dir, 76)) + "\n\n")
 	if len(fp.Items) == 0 {
 		b.WriteString(lipgloss.NewStyle().Foreground(muted).Render("No matching files."))
@@ -3615,7 +3657,17 @@ func renderFilePicker(fp *filePicker, limit int) string {
 		if it.IsDir {
 			icon = "▸"
 		}
-		line := mark + icon + " " + truncate(it.Name, 68)
+		check := " "
+		if fp.Purpose == "image" || fp.Purpose == "attach" {
+			check = "[ ]"
+			if fp.Marked[it.Path] {
+				check = "[x]"
+			}
+		}
+		if fp.Selected[it.Path] {
+			icon = "✓"
+		}
+		line := mark + check + " " + icon + " " + truncate(it.Name, 64)
 		if i == fp.Cursor {
 			line = highlightSelected(line)
 		}
@@ -3882,6 +3934,7 @@ func (m *Model) attachDocCmd(path string) tea.Cmd {
 			}
 			titles = append(titles, title)
 		}
+		m.pendingDocs = append(m.pendingDocs, filepath.Base(path))
 		return noticeMsg{fmt.Sprintf("attached %s (%d chunks)", strings.Join(titles, ", "), out.Upserted)}
 	}
 }
@@ -4517,6 +4570,19 @@ func (m *Model) View() string {
 		}
 		queueView = modalBox(strings.TrimRight(qb.String(), "\n"), min(90, max(40, m.width-10)), m.surfaceHex) + "\n"
 	}
+	attachView := ""
+	if len(m.pendingImageNames) > 0 || len(m.pendingDocs) > 0 {
+		var ab strings.Builder
+		ab.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(fmt.Sprintf("Attachments %d", len(m.pendingImageNames)+len(m.pendingDocs))) +
+			lipgloss.NewStyle().Foreground(muted).Render("  sent with the next message"))
+		for _, name := range m.pendingImageNames {
+			ab.WriteString("\n" + lipgloss.NewStyle().Foreground(muted).Render("[image] ") + truncate(name, max(20, m.width-20)))
+		}
+		for _, name := range m.pendingDocs {
+			ab.WriteString("\n" + lipgloss.NewStyle().Foreground(muted).Render("[file]  ") + truncate(name, max(20, m.width-20)))
+		}
+		attachView = modalBox(ab.String(), min(90, max(40, m.width-10)), m.surfaceHex) + "\n"
+	}
 	composerInner := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(borderCol).
@@ -4538,7 +4604,7 @@ func (m *Model) View() string {
 		gap = 1
 	}
 	statusLine += hints + strings.Repeat(" ", gap) + rightInfo
-	inner := header + "\n" + body + "\n" + queueView + composer + "\n" + statusLine
+	inner := header + "\n" + body + "\n" + queueView + attachView + composer + "\n" + statusLine
 	if modal, ok := m.modal(); ok {
 		inner = overlayCentered(inner, modal, m.width-4, m.height)
 	}
