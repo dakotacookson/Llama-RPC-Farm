@@ -12,6 +12,8 @@ Frontend is vanilla JS; all state lives in `config/*.yaml`.
 | [quickstart.md](quickstart.md) | One-command solo demo, Docker, starter recipes, endpoints |
 | [assistant.md](assistant.md) | Chat assistant tab (under User): per-user chat with vision/audio dictation/memory + selected Skills/MCP tools + optional terminal sandbox |
 | [setup.md](setup.md) | Full setup & installation guide: prerequisites, vault, machines, stores, llama.cpp build, llama-swap, gateway, client config, troubleshooting |
+| [staging.md](staging.md) | Staging branch, downloaded test builds, and manual promotion to main |
+
 | [raspberry-pi.md](raspberry-pi.md) | Raspberry Pi / Linux arm64: Bookworm vs Trixie install routes, agent, CPU-only RPC peers |
 | [jetson.md](jetson.md) | NVIDIA Jetson/Tegra: GPU support by JetPack generation, CPU-only RPC on JetPack 4 (Nano/TX) |
 | [topologies.md](topologies.md) | Single-box, RPC, peer-local, custom, MLX; deployment recipes and anti-patterns |

@@ -590,8 +590,11 @@ anything that runs shell commands:
   `setup_wizard_done: false` only for a genuinely fresh install (no logins
   and no keys). `/api/setup/complete` sets it true; `/api/setup/status`,
   `/api/setup/storage` drive the storage step. Never reset the marker on
-  existing installs (that would re-prompt them); Settings → Setup guide
-  reopens it client-side. The account step is the existing
+  existing installs (that would re-prompt them); System → Setup guide
+  reopens it client-side. That tab is admin-only; it can jump to any of the
+  8 walkthrough steps (Storage, Engines, Model, Access, Addons, Assistant,
+  Ready) and includes inline recommended group, starter Skills/MCP/prompts,
+  Qdrant/terminal, and Assistant-default actions. The account step is the existing
   `/api/auth/bootstrap` form, not a second wizard.
 - **Model paths for a launch must go through `model_sync.resolve_model_path()`**
   (it applies the target machine's `model_dir` / the opt-in
@@ -695,6 +698,10 @@ anything that runs shell commands:
   a `stage-*` prerelease with installers and never touches `release-*` or
   `main-latest`; site staging builds a `site-stage` artifact. Manual
   `Promote staging to main` opens/merges the PR. See `docs/staging.md`.
+- **Onboarding:** Settings no longer owns Setup guide; it is a separate
+  admin-only System tab. The 8-step modal configures Access groups, starter
+  Skills/MCP/prompts, Qdrant/terminal, and Assistant defaults inline without
+  leaving the modal. Keep the walkthrough and `docs/setup.md` in sync.
 - **Tests:** add `tests/test_access_groups.py`, `tests/test_prompts.py`,
   `tests/test_session_search.py`, `tests/test_skill_curator.py`. Companion has
   LSP tests with a fake server and `tools/coding-eval.js`. Keep
