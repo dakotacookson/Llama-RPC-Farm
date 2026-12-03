@@ -7167,8 +7167,8 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 
 /* Assistant combined side window */
 .asst-side-window { display:flex; flex-direction:column; flex:0 0 350px; width:350px; min-width:0; padding:0; border-right:1px solid var(--border-soft); overflow:hidden; background:var(--surface); }
-.asst-side-tabs { display:flex; border-bottom:1px solid var(--border-soft); flex:0 0 auto; }
-.asst-side-tabs button { flex:1; background:none; border:0; border-bottom:2px solid transparent; padding:9px 8px; color:var(--muted); font-size:.82em; font-weight:600; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; }
+.asst-side-tabs { display:flex; flex-wrap:wrap; border-bottom:1px solid var(--border-soft); flex:0 0 auto; }
+.asst-side-tabs button { flex:1 0 22%; min-width:74px; background:none; border:0; border-bottom:2px solid transparent; padding:9px 8px; color:var(--muted); font-size:.82em; font-weight:600; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:6px; }
 .asst-side-tabs button:hover { color:var(--text); background:var(--hover); }
 .asst-side-tabs button.active { color:var(--accent); border-bottom-color:var(--accent); }
 .asst-side-tabs .asst-side-collapse { flex:0 0 30px; padding:9px 0; border-bottom:0; color:var(--muted); }
