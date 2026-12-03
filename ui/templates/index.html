@@ -1535,33 +1535,19 @@ technical | bugs, errors, login problems</textarea></label>
           </div>
           <div id="acc-apps-card" hidden>
             <div class="card" style="padding:10px; margin-top:6px">
-              <h3 style="font-size:0.95em; margin:0 0 6px">Chat assistant</h3>
-              <p class="hint" style="margin:0 0 8px">Allow this key to open the Chat assistant tab and call <code>/api/assistant/*</code>.</p>
-              <div class="chip-group" id="chips-feature-assistant" style="display:flex; gap:8px; flex-wrap:wrap">
-                <button type="button" class="hw-chip active" data-feature-assistant title="Toggle the Chat assistant tab and API"><i class="fa-solid fa-wand-magic-sparkles"></i> Chat assistant</button>
-              </div>
+              <h3 style="font-size:0.95em; margin:0 0 6px">Assistant this key may open</h3>
+              <p class="hint" style="margin:0 0 6px">Click the card to toggle. Disabling it hides the Chat assistant tab and blocks <code>/api/assistant/*</code>.</p>
+              <div class="launch-grid" id="acc-assistant-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
             </div>
             <div class="card" style="padding:10px; margin-top:6px">
-              <div class="row" style="align-items:center; gap:8px; justify-content:space-between">
-                <h3 style="font-size:0.95em; margin:0">Farm Addons</h3>
-                <span class="row" style="gap:4px; margin:0">
-                  <button type="button" class="small" id="acc-addons-all">All</button>
-                  <button type="button" class="small" id="acc-addons-none">None</button>
-                </span>
-              </div>
-              <p class="hint" style="margin:4px 0 8px">Choose which Farm Addons this key may open. These are separate from the model, tool, and memory grants.</p>
-              <div class="chip-group" id="acc-addons-grid" style="display:flex; gap:8px; flex-wrap:wrap"></div>
+              <h3 style="font-size:0.95em; margin:0 0 6px">Farm Addons this key may open</h3>
+              <p class="hint" style="margin:0 0 6px">Click cards to toggle. A card grants that addon surface only; it does not grant its catalog or the tools inside it.</p>
+              <div class="launch-grid" id="acc-addons-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
             </div>
             <div class="card" style="padding:10px; margin-top:6px">
-              <div class="row" style="align-items:center; gap:8px; justify-content:space-between">
-                <h3 style="font-size:0.95em; margin:0">Catalogs</h3>
-                <span class="row" style="gap:4px; margin:0">
-                  <button type="button" class="small" id="acc-catalogs-all">All</button>
-                  <button type="button" class="small" id="acc-catalogs-none">None</button>
-                </span>
-              </div>
-              <p class="hint" style="margin:4px 0 8px">Catalog install/search is a second, narrower gate. A key can use installed addon content without seeing its registry. A catalog chip is only available when its addon is enabled.</p>
-              <div class="chip-group" id="acc-catalogs-grid" style="display:flex; gap:8px; flex-wrap:wrap"></div>
+              <h3 style="font-size:0.95em; margin:0 0 6px">Catalogs this key may search/install</h3>
+              <p class="hint" style="margin:0 0 6px">Catalog access is a second, narrower gate. A key can use installed addon content without seeing its registry. Catalog cards are disabled when their addon card is off.</p>
+              <div class="launch-grid" id="acc-catalogs-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
             </div>
           </div>
           <div class="card" id="acc-models-card" style="padding:10px; margin-top:6px">

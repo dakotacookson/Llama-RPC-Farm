@@ -1053,12 +1053,18 @@ function _readAccessTools() {
 }
 
 const _ADDON_GRANTS = [
-  ["mcp", "MCP"], ["skills", "Skills"], ["prompts", "Prompts"],
-  ["plugins", "Plugins"], ["memory", "Memory"], ["terminal", "Terminals"],
+  ["mcp", "MCP", "Keyed tools endpoint"],
+  ["skills", "Skills", "Agent Skills"],
+  ["prompts", "Prompts", "Slash-command library"],
+  ["plugins", "Plugins", "Desktop plugins"],
+  ["memory", "Memory", "Qdrant + Obsidian"],
+  ["terminal", "Terminals", "Sandbox shell"],
 ];
 const _CATALOG_GRANTS = [
-  ["mcp", "MCP registry"], ["skills", "Skills catalog"],
-  ["prompts", "Prompt catalog"], ["plugins", "Plugin catalog"],
+  ["mcp", "MCP registry", "Search/install servers"],
+  ["skills", "Skills catalog", "Search/install Skills"],
+  ["prompts", "Prompt catalog", "PromptMD search/install"],
+  ["plugins", "Plugin catalog", "npm/OpenCode plugins"],
 ];
 
 function _renderGrantChecks(hostId, items, selected, prefix) {
@@ -1066,39 +1072,64 @@ function _renderGrantChecks(hostId, items, selected, prefix) {
   if (!host) return;
   const all = selected == null;
   const sel = new Set(all ? items.map(x => x[0]) : selected);
-  host.innerHTML = items.map(([id, name]) => `
-    <button type="button" class="hw-chip${sel.has(id) ? " active" : ""}" data-${prefix}="${escHtml(id)}">${escHtml(name)}</button>`).join("");
-  host.querySelectorAll(`[data-${prefix}]`).forEach(btn => {
-    btn.addEventListener("click", () => {
-      btn.classList.toggle("active");
+  host.innerHTML = items.map(([id, name, sub]) => `
+    <div class="server-chip acc-model-card${sel.has(id) ? " sel" : ""}" data-${prefix}="${escHtml(id)}">
+      <input type="checkbox" tabindex="-1" ${sel.has(id) ? "checked" : ""}>
+      <span class="chip-name">${escHtml(name)}</span>
+      <span class="chip-sub">${escHtml(sub || "")}</span>
+    </div>`).join("");
+  host.querySelectorAll(`[data-${prefix}]`).forEach(card => {
+    card.addEventListener("click", () => {
+      const on = !card.classList.contains("sel");
+      card.classList.toggle("sel", on);
+      const cb = card.querySelector("input");
+      if (cb) cb.checked = on;
       _syncCatalogChecks();
     });
   });
 }
 
 function _renderAppGrants(k) {
-  const asst = document.querySelector("[data-feature-assistant]");
-  if (asst) asst.classList.toggle("active", k.assistant === undefined ? true : !!k.assistant);
+  const asst = $("#acc-assistant-grid");
+  if (asst) {
+    const on = k.assistant === undefined ? true : !!k.assistant;
+    asst.innerHTML = `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-feature-assistant>
+      <input type="checkbox" tabindex="-1" ${on ? "checked" : ""}>
+      <span class="chip-name">Chat assistant</span>
+      <span class="chip-sub">Chat tab + Assistant API</span>
+    </div>`;
+    asst.querySelector("[data-feature-assistant]")?.addEventListener("click", (e) => {
+      const card = e.currentTarget;
+      const next = !card.classList.contains("sel");
+      card.classList.toggle("sel", next);
+      const cb = card.querySelector("input");
+      if (cb) cb.checked = next;
+    });
+  }
   _renderGrantChecks("acc-addons-grid", _ADDON_GRANTS, k.addons, "addon");
   _renderGrantChecks("acc-catalogs-grid", _CATALOG_GRANTS, k.catalogs, "catalog");
   _syncCatalogChecks();
 }
 
 function _syncCatalogChecks() {
-  const addons = new Set([...document.querySelectorAll("[data-addon].active")]
+  const addons = new Set([...document.querySelectorAll("#acc-addons-grid .acc-model-card.sel")]
     .map(x => x.dataset.addon));
-  document.querySelectorAll("[data-catalog]").forEach(btn => {
-    const allowed = addons.has(btn.dataset.catalog);
-    btn.classList.toggle("disabled", !allowed);
-    if (!allowed) btn.classList.remove("active");
+  document.querySelectorAll("#acc-catalogs-grid .acc-model-card").forEach(card => {
+    const allowed = addons.has(card.dataset.catalog);
+    card.classList.toggle("disabled", !allowed);
+    if (!allowed) {
+      card.classList.remove("sel");
+      const cb = card.querySelector("input");
+      if (cb) cb.checked = false;
+    }
   });
 }
 
 function _collectAppGrants() {
   return {
-    assistant: !!document.querySelector("[data-feature-assistant]")?.classList.contains("active"),
-    addons: [...document.querySelectorAll("[data-addon].active")].map(x => x.dataset.addon),
-    catalogs: [...document.querySelectorAll("[data-catalog].active")].map(x => x.dataset.catalog),
+    assistant: !!document.querySelector("[data-feature-assistant]")?.classList.contains("sel"),
+    addons: [...document.querySelectorAll("#acc-addons-grid .acc-model-card.sel")].map(x => x.dataset.addon),
+    catalogs: [...document.querySelectorAll("#acc-catalogs-grid .acc-model-card.sel")].map(x => x.dataset.catalog),
   };
 }
 
@@ -1310,31 +1341,6 @@ function wireKeyEditorChips() {
       const el = $("#acc-mcp-restrict");
       if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
       syncMcpAccessChips();
-    });
-  });
-  document.querySelectorAll("[data-feature-assistant]").forEach(b => {
-    b.addEventListener("click", () => b.classList.toggle("active"));
-  });
-  on("#acc-addons-all", "click", () => {
-    document.querySelectorAll("[data-addon]").forEach(b => {
-      b.classList.add("active");
-    });
-    _syncCatalogChecks();
-  });
-  on("#acc-addons-none", "click", () => {
-    document.querySelectorAll("[data-addon]").forEach(b => {
-      b.classList.remove("active");
-    });
-    _syncCatalogChecks();
-  });
-  on("#acc-catalogs-all", "click", () => {
-    document.querySelectorAll("[data-catalog]:not(.disabled)").forEach(b => {
-      b.classList.add("active");
-    });
-  });
-  on("#acc-catalogs-none", "click", () => {
-    document.querySelectorAll("[data-catalog]").forEach(b => {
-      b.classList.remove("active");
     });
   });
   document.querySelectorAll("#chips-skills-access .hw-chip").forEach(b => {

@@ -7637,3 +7637,4 @@ body.login-locked #login-modal * { pointer-events: auto !important; }
 .setup-action { border:1px solid var(--border-soft); border-radius:10px; padding:10px; background:var(--inset); }
 .setup-action p { margin:6px 0 0; color:var(--muted); font-size:11px; line-height:1.45; }
 .hw-chip.disabled { opacity:.38; pointer-events:none; }
+.acc-model-card.disabled { opacity:.38; pointer-events:none; }
