@@ -22,14 +22,16 @@ jobs:
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-go@v5
         with:
-          name: harness-darwin-arm64
-          path: dist
-      - name: Stage Harness TUI
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+      - name: Build Harness TUI
+        working-directory: tui
         run: |
-          cp dist/harness-darwin-arm64 dist/harness
-          chmod 755 dist/harness
+          mkdir -p ../dist
+          CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath \
+            -ldflags "-s -w" -o ../dist/harness .
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

@@ -127,14 +127,20 @@ jobs:
 
   linux:
     name: Build (Linux)
-    needs: [prepare, tui]
+    needs: prepare
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-go@v5
         with:
-          name: harness-linux-amd64
-          path: dist
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+      - name: Build Harness TUI
+        working-directory: tui
+        run: |
+          mkdir -p ../dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath \
+            -ldflags "-s -w" -o ../dist/harness-linux-amd64 .
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -461,7 +467,7 @@ jobs:
 
   macos:
     name: Build (macOS)
-    needs: [prepare, tui]
+    needs: prepare
     uses: ./.github/workflows/macos-build.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
@@ -471,7 +477,7 @@ jobs:
 
   macos_retry_1:
     name: Build (macOS retry 1)
-    needs: [prepare, tui, macos]
+    needs: [prepare, macos]
     if: ${{ always() && needs.macos.result != 'success' }}
     uses: ./.github/workflows/macos-build.yml
     with:
@@ -482,7 +488,7 @@ jobs:
 
   macos_retry_2:
     name: Build (macOS retry 2)
-    needs: [prepare, tui, macos, macos_retry_1]
+    needs: [prepare, macos, macos_retry_1]
     if: ${{ always() && needs.macos.result != 'success' && needs.macos_retry_1.result != 'success' }}
     uses: ./.github/workflows/macos-build.yml
     with:
@@ -493,14 +499,20 @@ jobs:
 
   windows:
     name: Build (Windows)
-    needs: [prepare, tui]
+    needs: prepare
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/setup-go@v5
         with:
-          name: harness-windows-amd64
-          path: dist
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+      - name: Build Harness TUI
+        working-directory: tui
+        run: |
+          mkdir -p ../dist
+          CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath `
+            -ldflags "-s -w" -o ../dist/harness-windows-amd64.exe .
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
