@@ -8,7 +8,7 @@ version = "2.0.23"
 description = "Optional token-authenticated peer agent for Llama RPC Farm"
 readme = "README.md"
 requires-python = ">=3.10"
-license = {text = "Apache-2.0"}
+license = {text = "AGPL-3.0-only"}
 authors = [{name = "Llama RPC Farm contributors"}]
 dependencies = []
 

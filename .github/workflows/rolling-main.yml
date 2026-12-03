@@ -188,9 +188,10 @@ jobs:
         run: |
           set -euo pipefail
           # app
-          mkdir -p pkg-app/DEBIAN pkg-app/usr/local/bin
+          mkdir -p pkg-app/DEBIAN pkg-app/usr/local/bin pkg-app/usr/share/doc/llama-rpc-farm
           cp dist/llama-rpc-farm pkg-app/usr/local/bin/llama-rpc-farm
           cp dist/harness-linux-amd64 pkg-app/usr/local/bin/harness
+          cp packaging/EULA.txt pkg-app/usr/share/doc/llama-rpc-farm/EULA.txt
           chmod 755 pkg-app/usr/local/bin/llama-rpc-farm pkg-app/usr/local/bin/harness
           ln -sf harness pkg-app/usr/local/bin/lrf
           cat > pkg-app/DEBIAN/control <<EOF
@@ -363,9 +364,10 @@ jobs:
         run: |
           set -euo pipefail
           # app
-          mkdir -p pkg-app/DEBIAN pkg-app/usr/local/bin
+          mkdir -p pkg-app/DEBIAN pkg-app/usr/local/bin pkg-app/usr/share/doc/llama-rpc-farm
           cp dist/llama-rpc-farm pkg-app/usr/local/bin/llama-rpc-farm
           cp dist/harness-linux-arm64 pkg-app/usr/local/bin/harness
+          cp packaging/EULA.txt pkg-app/usr/share/doc/llama-rpc-farm/EULA.txt
           chmod 755 pkg-app/usr/local/bin/llama-rpc-farm pkg-app/usr/local/bin/harness
           ln -sf harness pkg-app/usr/local/bin/lrf
           cat > pkg-app/DEBIAN/control <<EOF
@@ -668,6 +670,7 @@ jobs:
           VERSION: ${{ needs.prepare.outputs.version }}
           APP_COMMIT: ${{ needs.prepare.outputs.app_commit }}
           AGENT_COMMIT: ${{ needs.prepare.outputs.agent_commit }}
+          RELEASE_SIGNING_KEY_B64: ${{ secrets.RELEASE_SIGNING_KEY_B64 }}
         run: |
           set -euo pipefail
           REPO="$GITHUB_REPOSITORY"
@@ -778,6 +781,20 @@ jobs:
                   "agent_commit": os.environ.get("AGENT_COMMIT", ""),
               }, indent=2) + "\n")
           PY
+
+          if [ -z "${RELEASE_SIGNING_KEY_B64:-}" ]; then
+            echo "RELEASE_SIGNING_KEY_B64 secret is required" >&2
+            exit 1
+          fi
+          printf '%s' "$RELEASE_SIGNING_KEY_B64" | base64 -d > /tmp/release-signing-key.pem
+          cp "$GITHUB_WORKSPACE/release-signing-public.pem" release-assets/release-signing-public.pem
+          (
+            cd release-assets
+            sha256sum ./* > SHA256SUMS.txt
+            openssl pkeyutl -sign -rawin -inkey /tmp/release-signing-key.pem \
+              -in SHA256SUMS.txt -out SHA256SUMS.sig
+          )
+          rm -f /tmp/release-signing-key.pem
 
           # download-artifact preserves platform subdirs (e.g. dist/), so
           # collect FILES only — passing release-assets/* used to hand

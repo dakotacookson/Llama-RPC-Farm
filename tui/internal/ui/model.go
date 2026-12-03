@@ -48,6 +48,8 @@ type Options struct {
 	User        string
 	Pass        string
 	Cookies     []api.SavedCookie
+	PinSHA256   string
+	AllowHTTP   bool
 	Theme       string
 	ThemeMode   string
 	SaveSession func([]api.SavedCookie)
@@ -255,6 +257,7 @@ var localCommands = []commandSpec{
 	{"mcp", "List or select MCP servers", false},
 	{"prompts", "List or select prompt commands", false},
 	{"terminal", "Choose terminal on or off", false},
+	{"machine", "Choose the terminal machine backend", false},
 	{"collection", "Choose a memory collection", false},
 	{"memory", "Choose a memory action", false},
 	{"image", "Pick an image to attach", false},
@@ -352,6 +355,8 @@ func New(opts Options) *Model {
 	lp.EchoMode = textinput.EchoPassword
 	lp.EchoCharacter = '•'
 	client := api.New(opts.URL, opts.Key)
+	client.AllowHTTP = opts.AllowHTTP
+	client.SetTLSPin(opts.PinSHA256)
 	client.LoadCookies(opts.Cookies)
 	themes := localThemes()
 	family := opts.Theme
@@ -2669,6 +2674,11 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			return m.automationActionCmd(lp.Kind, ids[0])
 		}
 		return nil
+	case "machine":
+		if len(ids) > 0 {
+			return m.setMachineCmd(ids[0])
+		}
+		return nil
 	case "terminal":
 		if len(ids) > 0 {
 			m.settings.Terminal = ids[0] == "on"
@@ -3090,6 +3100,19 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		}
 		m.settings.Terminal = strings.EqualFold(arg, "on") || strings.EqualFold(arg, "true") || arg == "1"
 		return m.saveSettingsCmd(fmt.Sprintf("terminal %v", m.settings.Terminal))
+	case "machine":
+		if arg == "" {
+			return m.openMachinePicker()
+		}
+		if arg == "sandbox" || arg == "farm" {
+			return m.setMachineCmd(arg)
+		}
+		for _, h := range m.cfgData.DesktopHarnesses {
+			if h.ID == arg || strings.EqualFold(h.Name, arg) {
+				return m.setMachineCmd("companion:" + h.ID)
+			}
+		}
+		return m.noticeCmd("unknown machine: " + arg)
 	case "collection":
 		if len(fields) < 2 {
 			return m.openListPicker("collection")
@@ -3327,6 +3350,7 @@ const helpText = `Harness terminal commands:
   /mcp [a,b]              select MCP servers
   /prompts [a,b]          select prompt commands
   /terminal [on|off]      terminal tool (empty = picker)
+  /machine [id]           choose terminal machine backend
   /collection <name>      memory collection
   /settings /config       show settings/config
   /image [path]           attach image(s) (empty = picker)
@@ -3354,7 +3378,8 @@ const helpText = `Harness terminal commands:
   /quit                   exit
 
 Keys: enter send · shift+enter newline · esc stop · ctrl+n new chat
-      ctrl+b sessions · ctrl+a info · ctrl+t tools · alt+up/down scroll`
+      ctrl+b sessions · ctrl+a info · ctrl+t tools · alt+up/down scroll
+Flags: --url URL --key KEY --pin-sha256 FP --allow-http --user NAME`
 
 func (m *Model) saveSettingsCmd(text string) tea.Cmd {
 	s := m.settings
@@ -3415,6 +3440,73 @@ func promptList(cfg api.Config, s api.Settings) string {
 }
 
 func (m *Model) noticeCmd(s string) tea.Cmd { return func() tea.Msg { return noticeMsg{s} } }
+
+func (m *Model) openMachinePicker() tea.Cmd {
+	lp := &listPicker{Kind: "machine", Title: "Terminal machine"}
+	target := m.cfgData.TerminalTarget
+	mk := func(id, label, desc string, selected bool) {
+		lp.Items = append(lp.Items, pickerItem{ID: id, Label: label, Desc: desc, Selected: selected})
+	}
+	mk("sandbox", "Open Terminal", "farm Docker sandbox", target == "sandbox")
+	if m.cfgData.FarmNativeAdmin {
+		mk("farm", "Farm native", "farm host shell · service user", target == "farm")
+	}
+	for _, h := range m.cfgData.DesktopHarnesses {
+		label := h.Name
+		if label == "" {
+			label = h.ID
+		}
+		desc := "companion"
+		if h.Online {
+			desc += " · online"
+		} else {
+			desc += " · offline"
+		}
+		if h.Workspace != "" {
+			desc += " · " + h.Workspace
+		}
+		mk("companion:"+h.ID, label, desc,
+			target == "companion" && m.cfgData.DesktopSelected == h.ID)
+	}
+	for i, it := range lp.Items {
+		if it.Selected {
+			lp.Cursor = i
+			break
+		}
+	}
+	return func() tea.Msg { return listPickerMsg{lp} }
+}
+
+func (m *Model) setMachineCmd(id string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if id == "sandbox" {
+			if err := m.client.Post(ctx, "/api/assistant/terminal-target", map[string]any{"target": "sandbox"}, nil); err != nil {
+				return errMsg{err}
+			}
+			_ = m.client.Post(ctx, "/api/assistant/companion/harnesses/select", map[string]any{"id": "none"}, nil)
+			return commandDoneMsg{text: "terminal machine: Open Terminal sandbox", reload: true}
+		}
+		if id == "farm" {
+			if err := m.client.Post(ctx, "/api/assistant/terminal-target", map[string]any{"target": "farm"}, nil); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: "terminal machine: farm native", reload: true}
+		}
+		if strings.HasPrefix(id, "companion:") {
+			hid := strings.TrimPrefix(id, "companion:")
+			if err := m.client.Post(ctx, "/api/assistant/terminal-target", map[string]any{"target": "companion"}, nil); err != nil {
+				return errMsg{err}
+			}
+			if err := m.client.Post(ctx, "/api/assistant/companion/harnesses/select", map[string]any{"id": hid}, nil); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: "terminal machine: " + hid, reload: true}
+		}
+		return errMsg{errors.New("unknown machine: " + id)}
+	}
+}
 
 func (m *Model) artifactSource() string {
 	switch m.settings.TerminalTarget {

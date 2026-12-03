@@ -4,10 +4,15 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
@@ -16,9 +21,11 @@ import (
 )
 
 type Client struct {
-	Base string
-	Key  string
-	HTTP *http.Client
+	Base      string
+	Key       string
+	HTTP      *http.Client
+	PinSHA256 string
+	AllowHTTP bool
 }
 
 type HTTPError struct {
@@ -46,7 +53,59 @@ func New(base, key string) *Client {
 	}
 }
 
+func normalizePin(pin string) string {
+	pin = strings.ToLower(strings.TrimSpace(pin))
+	pin = strings.ReplaceAll(pin, ":", "")
+	pin = strings.ReplaceAll(pin, " ", "")
+	return pin
+}
+
+func (c *Client) SetTLSPin(pin string) {
+	c.PinSHA256 = normalizePin(pin)
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if c.PinSHA256 != "" {
+		tlsCfg.InsecureSkipVerify = true
+		tlsCfg.VerifyPeerCertificate = func(rawCerts [][]byte, _ [][]*x509.Certificate) error {
+			if len(rawCerts) == 0 {
+				return errors.New("TLS server returned no certificate")
+			}
+			sum := sha256.Sum256(rawCerts[0])
+			got := hex.EncodeToString(sum[:])
+			if got != c.PinSHA256 {
+				return fmt.Errorf("TLS certificate fingerprint mismatch: got %s", got)
+			}
+			return nil
+		}
+	}
+	tr.TLSClientConfig = tlsCfg
+	c.HTTP.Transport = tr
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.Trim(host, "[]")
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func (c *Client) checkTransport() error {
+	u, err := url.Parse(c.Base)
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(u.Scheme, "http") && !isLoopbackHost(u.Hostname()) && !c.AllowHTTP {
+		return errors.New("plain HTTP is disabled for non-loopback hosts; use HTTPS with --pin-sha256, or pass --allow-http for a trusted LAN")
+	}
+	return nil
+}
+
 func (c *Client) do(ctx context.Context, method, path string, body any, accept string) (*http.Response, error) {
+	if err := c.checkTransport(); err != nil {
+		return nil, err
+	}
 	var r io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)

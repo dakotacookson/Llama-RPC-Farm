@@ -21,6 +21,8 @@ type fileConfig struct {
 	Model     string            `json:"model"`
 	Theme     string            `json:"theme,omitempty"`
 	ThemeMode string            `json:"theme_mode,omitempty"`
+	PinSHA256 string            `json:"pin_sha256,omitempty"`
+	AllowHTTP bool              `json:"allow_http,omitempty"`
 	Cookies   []api.SavedCookie `json:"cookies,omitempty"`
 }
 
@@ -108,6 +110,8 @@ func main() {
 	defaultKey := first(companionKey, c.Key)
 	url := flag.String("url", env("FARMCTL_URL", env("FARM_URL", defaultURL)), "farm base URL")
 	key := flag.String("key", env("FARMCTL_KEY", env("FARM_API_KEY", defaultKey)), "API key")
+	pin := flag.String("pin-sha256", env("FARM_TLS_PIN", c.PinSHA256), "pin the server TLS certificate SHA-256 fingerprint")
+	allowHTTP := flag.Bool("allow-http", c.AllowHTTP, "allow plain HTTP for a non-loopback trusted LAN host")
 	chat := flag.String("chat", c.Chat, "chat id to open")
 	model := flag.String("model", c.Model, "chat model id")
 	user := flag.String("user", "", "web login username")
@@ -122,20 +126,23 @@ func main() {
 	}
 	currentURL := *url
 	if *save {
-		saveFileConfig(fileConfig{URL: currentURL, Key: *key, Chat: *chat, Model: *model, Cookies: c.Cookies})
+		saveFileConfig(fileConfig{URL: currentURL, Key: *key, Chat: *chat, Model: *model,
+			PinSHA256: *pin, AllowHTTP: *allowHTTP, Cookies: c.Cookies})
 		saveCompanionURL(currentURL)
 	}
 	p := tea.NewProgram(ui.New(ui.Options{
 		URL: *url, Key: *key, Chat: *chat, Model: *model, User: *user, Pass: *pass,
-		Cookies: c.Cookies,
-		Theme:   c.Theme, ThemeMode: c.ThemeMode,
+		Cookies: c.Cookies, PinSHA256: *pin, AllowHTTP: *allowHTTP,
+		Theme: c.Theme, ThemeMode: c.ThemeMode,
 		SaveSession: func(cookies []api.SavedCookie) {
 			saveFileConfig(fileConfig{URL: currentURL, Key: *key, Chat: *chat, Model: *model,
+				PinSHA256: *pin, AllowHTTP: *allowHTTP,
 				Theme: c.Theme, ThemeMode: c.ThemeMode, Cookies: cookies})
 		},
 		SaveTheme: func(theme, mode string) {
 			c.Theme, c.ThemeMode = theme, mode
 			saveFileConfig(fileConfig{URL: currentURL, Key: *key, Chat: *chat, Model: *model,
+				PinSHA256: *pin, AllowHTTP: *allowHTTP,
 				Theme: theme, ThemeMode: mode, Cookies: c.Cookies})
 		},
 		SaveURL: func(base string) {

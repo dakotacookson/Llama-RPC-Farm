@@ -9,6 +9,7 @@
 #endif
 
 [Setup]
+LicenseFile=EULA.txt
 AppId={{A3E1B7C2-5F4D-4E8A-9B6C-2D1E0F7A8B91}
 AppName=Llama RPC Farm
 AppVersion={#MyAppVersion}
@@ -33,6 +34,7 @@ Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription:
 
 [Files]
 Source: "..\dist\llama-rpc-farm.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\harness.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\lrf.exe"; DestDir: "{app}"; Flags: ignoreversion
 

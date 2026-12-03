@@ -9,6 +9,7 @@
 #endif
 
 [Setup]
+LicenseFile=EULA.txt
 AppId={{C7F2D9A4-8E3B-4A15-8D6E-6B4F1C2A9E73}
 AppName=Llama RPC Farm Agent
 AppVersion={#MyAppVersion}
@@ -28,6 +29,7 @@ UninstallDisplayName=Llama RPC Farm Agent
 
 [Files]
 Source: "..\dist\llama-peer-agent.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "EULA.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [Run]
 Filename: "{app}\llama-peer-agent.exe"; Parameters: "--install-service"; Flags: runhidden waituntilterminated; StatusMsg: "Registering login auto-start and firewall rules..."

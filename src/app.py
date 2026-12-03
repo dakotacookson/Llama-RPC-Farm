@@ -742,4 +742,10 @@ if __name__ == "__main__":
               file=sys.stderr, flush=True)
         raise SystemExit(2)
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=8199, reload=False)
+    tls_cert = os.environ.get("FARM_TLS_CERT", "").strip()
+    tls_key = os.environ.get("FARM_TLS_KEY", "").strip()
+    tls_kwargs = {}
+    if tls_cert and tls_key:
+        tls_kwargs = {"ssl_certfile": tls_cert, "ssl_keyfile": tls_key}
+        print("[farm] HTTPS enabled")
+    uvicorn.run(app, host="0.0.0.0", port=8199, reload=False, **tls_kwargs)
