@@ -1743,6 +1743,16 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="acc-sec-head"><h4><i class="fa-solid fa-wand-magic-sparkles"></i> Recommended first addons</h4><p>These stay inside the walkthrough. They do not open other tabs or change access permissions.</p></div>
             <div class="setup-action-grid">
               <div class="setup-action">
+                <button type="button" class="small" id="setup-addons-skills">Install starter skills</button>
+                <p>Creates three private starter skills: code review, debugging, and release notes. They appear in the Assistant Skills picker.</p>
+                <span id="setup-addon-skills-status" class="serving-ind">checking…</span>
+              </div>
+              <div class="setup-action">
+                <button type="button" class="small" id="setup-addons-mcp">Add time MCP server</button>
+                <p>Adds a simple local MCP server with time/timezone tools using <code>uvx mcp-server-time</code>. Requires uv/uvx.</p>
+                <span id="setup-addon-mcp-status" class="serving-ind">checking…</span>
+              </div>
+              <div class="setup-action">
                 <button type="button" class="small" id="setup-addons-prompts">Install starter prompts</button>
                 <p>Adds four built-in slash commands: code review, explain code, release notes, and debug plan. No catalog browsing or external prompts are installed.</p>
                 <span id="setup-addon-prompts-status" class="serving-ind">checking…</span>

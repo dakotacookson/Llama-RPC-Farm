@@ -6718,6 +6718,8 @@ async function loadSetupAddons() {
   ]);
   const t = term.container || {};
   const set = (id, text) => { const el = $(id); if (el) el.textContent = text; };
+  set("#setup-addon-skills-status", `${(skills.skills || []).length} Skill(s) available`);
+  set("#setup-addon-mcp-status", `${(mcp.servers || []).length} MCP server(s)`);
   set("#setup-addon-prompts-status", `${(prompts.prompts || []).length} prompt(s) installed`);
   set("#setup-addon-memory-status", mem.show ? "configured" : "not configured");
   set("#setup-addon-terminal-status", t.exists ? (t.running ? "running" : "installed") : "not installed");
@@ -6754,6 +6756,53 @@ async function setupCreateRecommendedAccess() {
     if (status) status.textContent = "Could not create group: " + (e.message || e);
   } finally {
     if (btn) { btn.disabled = false; btn.textContent = "Create recommended group"; }
+  }
+}
+
+async function setupInstallStarterSkills() {
+  const st = $("#setup-addons-action-status");
+  if (st) st.textContent = "Creating starter skills…";
+  const starters = [
+    ["code-review", "Review code for correctness, regressions, security, and missing tests.", "Inspect the requested code or diff. Report findings by severity with file/line references. Focus on correctness, regressions, security, and missing tests. Do not rewrite unrelated code."],
+    ["debugging", "Diagnose bugs with hypotheses, checks, and evidence.", "Make a focused debugging plan. List hypotheses, the fastest checks, and what evidence confirms each. Prefer read-only inspection before changes."],
+    ["release-notes", "Turn commits and changes into concise release notes.", "Write concise release notes grouped into Features, Fixes, and Other. Do not invent changes."],
+  ];
+  try {
+    const created = [];
+    const errors = [];
+    for (const [name, description, body] of starters) {
+      try {
+        const r = await api("POST", "/api/addons/skills", { name, description, body });
+        if (r.slug) created.push(r.slug);
+      } catch (e) { errors.push(name + ": " + (e.message || e)); }
+    }
+    if (st) st.textContent = created.length
+      ? "Starter skills ready: " + created.join(", ") + (errors.length ? " · " + errors.join("; ") : "")
+      : "Starter skills already exist or could not be created.";
+    await loadSetupAddons();
+  } catch (e) {
+    if (st) st.textContent = "Skill setup failed: " + (e.message || e);
+  }
+}
+
+async function setupAddStarterMcp() {
+  const st = $("#setup-addons-action-status");
+  if (st) st.textContent = "Adding time MCP server…";
+  try {
+    await api("POST", "/api/addons/mcp/servers", {
+      display_name: "Time",
+      namespace: "time",
+      source: "starter",
+      transport: "stdio",
+      runtime: "uvx",
+      command: "uvx",
+      args: ["mcp-server-time"],
+      enabled: true,
+    });
+    if (st) st.textContent = "Time MCP server added. Start it from the MCP addon after setup if it is not running.";
+    await loadSetupAddons();
+  } catch (e) {
+    if (st) st.textContent = "Could not add time MCP server: " + (e.message || e);
   }
 }
 
@@ -6882,6 +6931,8 @@ on("#setup-open-connect", "click", async () => {
   _endpointsSubtab("connect");
 });
 on("#setup-access-create", "click", setupCreateRecommendedAccess);
+on("#setup-addons-skills", "click", setupInstallStarterSkills);
+on("#setup-addons-mcp", "click", setupAddStarterMcp);
 on("#setup-addons-prompts", "click", setupInstallStarterPrompts);
 on("#setup-addons-memory", "click", () => setupInstallAddon("qdrant"));
 on("#setup-addons-terminal", "click", () => setupInstallAddon("terminal"));
