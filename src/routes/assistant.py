@@ -13,6 +13,7 @@ import fnmatch
 import json
 import logging
 import os
+import platform
 import re
 import secrets
 import time
@@ -947,6 +948,8 @@ def _desktop_agent_state(request: Request) -> dict:
         "desktop_agent_connected": connected,
         "desktop_agent_workspace": (str(active.get("workspace") or "")
                                     if active else ""),
+        "desktop_agent_os": (str(active.get("platform") or "") if active else ""),
+        "desktop_agent_arch": (str(active.get("arch") or "") if active else ""),
     }
 
 def _store_key(request: Request) -> str:
@@ -2815,7 +2818,10 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "'heartbeat' for recurring checks with a valid no-op; companion targets "
         "need a connected companion and deliberate harness/workspace/offline "
         "policy. Sandbox/companion targets take `command`; agent targets take "
-        "`prompt` and `model`; use agent for prompt-only jobs. If the user does "
+        "`prompt` and `model`; use agent for prompt-only jobs. Automation "
+        "notifications appear only in the farm Notification inbox and companion "
+        "Alerts; do not invent OS toast, Telegram, Slack, or other delivery "
+        "targets unless an integration is explicitly configured. If the user does "
         "not give a schedule, offer one-time vs recurring and ask before "
         "creating; a one-time trigger uses ISO date-time in `cron`. If the user "
         "does not specify agentic vs script-only, ask. Default the harness and "
@@ -2867,7 +2873,18 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "Documents pinned to this conversation are provided below; treat "
             "them as the user's current working context.")
     if c.terminal_enabled and ctx.get("terminal_installed"):
+        target = str(ctx.get("terminal_target") or "sandbox")
+        if target == "farm":
+            backend = ("farm native shell on "
+                       + platform.system() + " as the farm service user")
+        elif target == "companion" and ctx.get("desktop_agent_connected"):
+            osname = str(ctx.get("desktop_agent_os") or "the companion OS")
+            backend = "companion native shell on " + osname
+        else:
+            backend = "Open Terminal Docker sandbox (Linux)"
         parts.append(
+            "Active terminal backend: " + backend + ". Commands run there, not "
+            "on another OS. Do not assume a different shell or host.\n"
             "You have a run_terminal tool. Use it for real execution, scripts, "
             "bulk/data work, builds, conversion, and archives. Install missing "
             "packages when needed. Keep commands and tool arguments short; avoid "
@@ -5872,7 +5889,9 @@ setTimeout(function(){ location.href = link; }, 250);
 async def assistant_harness_poll(request: Request, timeout: int = 25,
                                  workspace: str | None = None,
                                  harness_id: str | None = None,
-                                 harness_name: str | None = None):
+                                 harness_name: str | None = None,
+                                 platform_name: str = "",
+                                 arch: str = ""):
     """Long-poll for a job from one desktop companion harness."""
     owner = _owner(request)
     name = str(harness_name or "").strip()
@@ -5880,7 +5899,8 @@ async def assistant_harness_poll(request: Request, timeout: int = 25,
         name = (request.client.host if request.client else "") or "Companion"
     job = await companion_harness.poll(
         owner, max(5, min(int(timeout), 50)), workspace,
-        harness_id=harness_id, harness_name=name)
+        harness_id=harness_id, harness_name=name,
+        platform=platform_name, arch=arch)
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     return {"job": job, "connected": companion_harness.connected(owner),
             "workspace": companion_harness.workspace(owner),
@@ -5931,7 +5951,10 @@ async def companion_harness_ws(websocket: WebSocket):
     name = str(q.get("harness_name") or "").strip()[:120]
     workspace = str(q.get("workspace") or "")[:2000]
     await websocket.accept()
-    companion_harness.connect_ws(owner, hid, name, workspace)
+    companion_harness.connect_ws(
+        owner, hid, name, workspace,
+        platform=str(q.get("platform") or ""),
+        arch=str(q.get("arch") or ""))
     companion_harness.register_ws(owner, hid, websocket.send_json)
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     done = asyncio.Event()
