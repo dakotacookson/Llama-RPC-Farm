@@ -3065,8 +3065,11 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "is below 0.5, the options are ambiguous, or the tool fails, treat "
             "it as inconclusive and fall back to your own reasoning with the "
             "active chat/automation model. You build the Laya request "
-            "yourself from context; never ask the user to format it. Never let "
-            "the decision model override an explicit user instruction.")
+            "yourself from context; never ask the user to format it. Prefer "
+            "`ask_decision` over any Laya/decision skill or raw curl/"
+            "`run_terminal` instructions; the tool uses the farm gateway with "
+            "the current key's scoping and usage accounting. Never let the "
+            "decision model override an explicit user instruction.")
     try:
         cap_total = assistant_agents.capacity_for_model(c.model)
         cap_sub = assistant_agents.subagent_capacity(c.model)
