@@ -1589,6 +1589,14 @@ class AutomationIn(pydantic.BaseModel):
 
 async def _automation_payload(k: AutomationIn, request: Request) -> dict:
     data = k.model_dump()
+    if data.get("target") in ("agent", "companion"):
+        owner = _owner(request)
+        sel = companion_harness.selected(owner)
+        if sel and sel != "none":
+            if not str(data.get("harness_id") or "").strip():
+                data["harness_id"] = sel
+            if not str(data.get("workspace") or "").strip():
+                data["workspace"] = companion_harness.workspace(owner, sel)
     if data.get("target") == "agent":
         if not str(data.get("prompt") or "").strip():
             data["prompt"] = str(data.get("name") or "Scheduled task")
@@ -1628,6 +1636,10 @@ async def _handle_automation_tool(tool: str, args: dict, request: Request) -> st
         return json.dumps(_automation_public(out), indent=2)
     if tool == "automation_create":
         try:
+            args = dict(args)
+            if "target" not in args:
+                sel = companion_harness.selected(owner)
+                args["target"] = "companion" if sel and sel != "none" else "sandbox"
             k = AutomationIn(**{key: args[key] for key in args
                                 if key in AutomationIn.model_fields})
             if k.target == "companion" and not companion_harness.connected(owner):
@@ -2803,8 +2815,12 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "'heartbeat' for recurring checks with a valid no-op; companion targets "
         "need a connected companion and deliberate harness/workspace/offline "
         "policy. Sandbox/companion targets take `command`; agent targets take "
-        "`prompt` and `model`; use agent for prompt-only jobs. Recommend Run now "
-        "before enabling an automation.",
+        "`prompt` and `model`; use agent for prompt-only jobs. If the user does "
+        "not give a schedule, offer one-time vs recurring and ask before "
+        "creating; a one-time trigger uses ISO date-time in `cron`. If the user "
+        "does not specify agentic vs script-only, ask. Default the harness and "
+        "workspace to the companion they already selected unless they specify "
+        "another. Recommend Run now before enabling an automation.",
         "Tool and delegation decision policy: (1) clarify below 0.5 "
         "confidence; (2) use `run_terminal` for real execution, scripts, bulk "
         "work, builds, conversion, or many files; (3) delegate only independent "
@@ -3441,7 +3457,8 @@ _AUTOMATION_TOOLS = [
     ("automation_create", "Create a farm automation with the farm scheduler. Use command for sandbox/companion targets; use prompt + model for agent targets. A prompt-only greeting is an agent target, not a companion-command target.",
      {"name": {"type": "string"}, "trigger_type": {"type": "string", "enum": ["cron", "event"]},
       "trigger_event": {"type": "string", "description": "chat_created, chat_saved, or chat_deleted"},
-      "cron": {"type": "string"}, "kind": {"type": "string", "enum": ["task", "heartbeat"]},
+      "cron": {"type": "string", "description": "Cron/interval for cron; ISO date-time for once"},
+      "kind": {"type": "string", "enum": ["task", "heartbeat"]},
       "target": {"type": "string", "enum": ["sandbox", "companion", "agent"]},
       "command": {"type": "string"}, "prompt": {"type": "string"}, "model": {"type": "string"},
       "harness_id": {"type": "string"}, "workspace": {"type": "string"},
