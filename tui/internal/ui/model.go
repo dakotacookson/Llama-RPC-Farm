@@ -275,6 +275,7 @@ var localCommands = []commandSpec{
 	{"quit", "Exit the terminal", false},
 }
 
+type layoutMsg struct{}
 type chatsMsg struct{ chats []api.Chat }
 type configMsg struct{ cfg api.Config }
 type settingsMsg struct{ settings api.Settings }
@@ -580,6 +581,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = "signed in"
 		cmds = append(cmds, m.loadChats(), m.loadConfig(), m.loadSettings())
 
+	case layoutMsg:
+		m.layout()
+		return m, nil
+
 	case chatsMsg:
 		m.chats = msg.chats
 		if m.chat.ID == "" && len(m.chats) > 0 {
@@ -838,9 +843,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.reload {
 			cmds = append(cmds, m.loadChats(), m.loadConfig(), m.loadSettings())
 		}
+		cmds = append(cmds, func() tea.Msg { return layoutMsg{} })
 
 	case noticeMsg:
 		m.notice = msg.text
+		cmds = append(cmds, func() tea.Msg { return layoutMsg{} })
 
 	case errMsg:
 		if m.loginBusy {
@@ -909,7 +916,14 @@ func waitForStream(ch <-chan tea.Msg) tea.Cmd {
 }
 
 func (m *Model) layout() {
-	h := m.height - 8
+	fixed := 9
+	if len(m.queue) > 0 {
+		fixed += len(m.queue) + 6
+	}
+	if n := len(m.pendingImageNames) + len(m.pendingDocs); n > 0 {
+		fixed += n + 6
+	}
+	h := m.height - fixed
 	if h < 5 {
 		h = 5
 	}
@@ -1570,7 +1584,7 @@ func (m *Model) beginSend(text string) tea.Cmd {
 		})
 		ch <- streamDoneMsg{err}
 	}()
-	m.refresh()
+	m.layout()
 	return tea.Batch(waitForStream(ch), tea.Tick(2400*time.Millisecond,
 		func(time.Time) tea.Msg { return thinkTickMsg{} }))
 }
