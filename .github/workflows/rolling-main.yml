@@ -32,7 +32,7 @@ jobs:
         name: Compute component build commits
         run: |
           set -euo pipefail
-          APP_PATHS=(src ui packaging scripts requirements.txt \
+          APP_PATHS=(src ui tui packaging scripts requirements.txt \
             run.sh run.bat install.sh install.bat \
             restart.sh restart-llama-swap.sh .github/workflows)
           app_commit=$(git log -1 --format=%H -- "${APP_PATHS[@]}")
@@ -85,6 +85,45 @@ jobs:
           )
           echo "version=${next}" >> "$GITHUB_OUTPUT"
           echo "Computed version ${next} (base ${base}, last release ${latest:-none})"
+
+  tui:
+    name: Build Harness TUI (${{ matrix.goos }}/${{ matrix.goarch }})
+    needs: prepare
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { goos: linux,  goarch: amd64, asset: harness-linux-amd64 }
+          - { goos: linux,  goarch: arm64, asset: harness-linux-arm64 }
+          - { goos: darwin, goarch: amd64, asset: harness-darwin-amd64 }
+          - { goos: darwin, goarch: arm64, asset: harness-darwin-arm64 }
+          - { goos: windows, goarch: amd64, asset: harness-windows-amd64 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+      - name: Build static Harness terminal binary
+        working-directory: tui
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          ASSET: ${{ matrix.asset }}
+        run: |
+          set -euo pipefail
+          mkdir -p ../dist
+          ext=""
+          if [ "$GOOS" = "windows" ]; then ext=".exe"; fi
+          CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" \
+            -o "../dist/${ASSET}${ext}" .
+          (cd ../dist && sha256sum "${ASSET}${ext}" > "${ASSET}${ext}.sha256")
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}*
+          if-no-files-found: error
 
   linux:
     name: Build (Linux)
@@ -577,8 +616,8 @@ jobs:
 
   publish:
     name: Publish rolling releases
-    if: ${{ github.ref == 'refs/heads/main' && always() && needs.prepare.result == 'success' && needs.linux.result == 'success' && needs.linux-arm64.result == 'success' && needs.windows.result == 'success' }}
-    needs: [prepare, linux, linux-arm64, macos, macos_retry_1, macos_retry_2, windows]
+    if: ${{ github.ref == 'refs/heads/main' && always() && needs.prepare.result == 'success' && needs.tui.result == 'success' && needs.linux.result == 'success' && needs.linux-arm64.result == 'success' && needs.windows.result == 'success' }}
+    needs: [prepare, tui, linux, linux-arm64, macos, macos_retry_1, macos_retry_2, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -645,6 +684,12 @@ jobs:
           - **macOS (Apple Silicon):** `llama-rpc-farm_{version}_macos-arm64.pkg`
           - **Windows:** `llama-rpc-farm_{version}_windows-x64-setup.exe`
           - **Source installs (any OS):** `llama_rpc_farm-{version}-py3-none-any.whl`
+
+          ### Harness terminal — `harness`
+
+          - **Linux x64 / arm64:** `harness-linux-amd64`, `harness-linux-arm64`
+          - **macOS Intel / Apple Silicon:** `harness-darwin-amd64`, `harness-darwin-arm64`
+          - **Windows:** `harness-windows-amd64.exe`
 
           ### Peer agent — `llama-peer-agent`
 
@@ -736,8 +781,8 @@ jobs:
 
   stage-publish:
     name: Publish staging build
-    if: ${{ github.ref == 'refs/heads/staging' && always() && needs.prepare.result == 'success' && needs.linux.result == 'success' && needs.linux-arm64.result == 'success' && needs.windows.result == 'success' }}
-    needs: [prepare, linux, linux-arm64, macos, macos_retry_1, macos_retry_2, windows]
+    if: ${{ github.ref == 'refs/heads/staging' && always() && needs.prepare.result == 'success' && needs.tui.result == 'success' && needs.linux.result == 'success' && needs.linux-arm64.result == 'success' && needs.windows.result == 'success' }}
+    needs: [prepare, tui, linux, linux-arm64, macos, macos_retry_1, macos_retry_2, windows]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

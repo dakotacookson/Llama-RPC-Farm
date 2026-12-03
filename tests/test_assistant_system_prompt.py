@@ -49,3 +49,16 @@ def test_frontend_prompt_inspector_contract():
     css = _src(os.path.join("ui", "static", "style.css"))
     assert ".sp-modal" in css
     assert ".sp-preview" in css
+
+
+def test_terminal_harness_gets_tui_specific_formatting(monkeypatch):
+    monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
+    c = types.SimpleNamespace(
+        collection="", embedding_model="", skills=[], mcp_servers=[],
+        pinned_docs=[], terminal_enabled=False, system_prompt="")
+    ctx = {"skills": [], "mcp": [], "terminal_installed": False}
+    req = types.SimpleNamespace(headers={"user-agent": "llama-harness-tui/1"})
+    out = assistant._dynamic_system_prompt(ctx, c, req)
+    assert "terminal Harness" in out
+    assert "avoid tables wider than three columns" in out
+    assert "fenced code" in out
