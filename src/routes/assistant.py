@@ -4355,6 +4355,21 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                 "path": {"type": "string", "description": "Desktop workspace path to a prompt file or folder of prompts"}},
                 "required": ["path"]}}})
         dispatch["prompt_import"] = {"kind": "prompt_write", "tool": "prompt_import"}
+        for name, desc, props in [
+            ("prompt_create", "Create a private reusable prompt for this user. Requires user approval.",
+             {"name": {"type": "string"}, "description": {"type": "string"},
+              "body": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}},
+              "model": {"type": "string"}, "agent": {"type": "string"}}),
+            ("prompt_update", "Update a prompt owned by this user. Requires user approval.",
+             {"slug": {"type": "string"}, "content": {"type": "string"}}),
+            ("prompt_delete", "Delete a prompt owned by this user. Requires explicit user approval.",
+             {"slug": {"type": "string"}}),
+        ]:
+            tools.append({"type": "function", "function": {
+                "name": name, "description": desc,
+                "parameters": {"type": "object", "properties": props,
+                               "required": (["slug"] if name in ("prompt_update", "prompt_delete") else ["name"])}}})
+            dispatch[name] = {"kind": "prompt_write", "tool": name}
         tools.append({"type": "function", "function": {
             "name": "skill_curate",
             "description": "Scan installed Skills and return read-only curation proposals (duplicates, stale, weak descriptions).",
@@ -4821,15 +4836,55 @@ async def _execute_tool_text(name, args, spec, user, session,
         try:
             from farm_addons import prompts as prompt_store
             tok = store_key or ""
-            data = await _desktop_zip_tree(owner, str(args.get("path") or ""))
-            installed, errors = prompt_store.install_zip_bytes(data)
-            if tok:
-                for slug in installed:
+            admin = bool(access.is_admin(None))
+            tool = str(spec.get("tool") or name)
+            oid = prompt_store.owner_id(tok) if tok else ""
+
+            def _pg(slug):
+                if admin:
+                    return None
+                if slug not in {p["slug"] for p in prompt_store.list_prompts()}:
+                    return None
+                own = prompt_store.owner_of(slug)
+                if own and own.get("owner") == oid:
+                    return None
+                if not own:
+                    return "slug already exists as a shared prompt"
+                return "slug is owned by another user"
+
+            if tool == "prompt_import":
+                data = await _desktop_zip_tree(owner, str(args.get("path") or ""))
+                installed, errors = prompt_store.install_zip_bytes(data, guard=_pg)
+                if tok:
+                    for slug in installed:
+                        prompt_store.set_owner(slug, tok, user)
+                return json.dumps({"installed": installed, "errors": errors},
+                                  indent=2)[:4000]
+            if tool == "prompt_create":
+                slug = prompt_store.create_prompt(
+                    str(args.get("name") or ""),
+                    str(args.get("description") or ""),
+                    str(args.get("body") or ""),
+                    args.get("tags") if isinstance(args.get("tags"), list) else [],
+                    str(args.get("model") or ""), str(args.get("agent") or ""),
+                    guard=_pg)
+                if tok:
                     prompt_store.set_owner(slug, tok, user)
-            return json.dumps({"installed": installed, "errors": errors},
-                              indent=2)[:4000]
+                return f"created prompt {slug}"
+            slug = str(args.get("slug") or "")
+            if not slug:
+                return "[error] slug is required"
+            own = prompt_store.owner_of(slug)
+            if not admin and (not own or own.get("owner") != oid):
+                return "[error] you can only modify your own prompts"
+            if tool == "prompt_update":
+                prompt_store.save_prompt(slug, str(args.get("content") or ""))
+                return f"updated prompt {slug}"
+            if tool == "prompt_delete":
+                return ("deleted prompt " + slug) if prompt_store.delete_prompt(slug) else "[error] prompt not found"
+            return "[error] unknown prompt write tool"
         except Exception as e:
-            return f"[error] prompt import failed: {e}"
+            return f"[error] prompt write failed: {e}"
     if kind == "skill_list":
         rows = spec.get("skills") or []
         if not rows:

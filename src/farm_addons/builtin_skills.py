@@ -109,7 +109,9 @@ Built-in skills (including this guide) cannot be deleted.
 
 ## Import prompts
 
-Prompts use the same private ownership model. In the Harness agent, call:
+Prompts use the same private ownership model. In the Harness agent you can
+create one directly with `prompt_create`, update/delete with
+`prompt_update`/`prompt_delete`, or import existing files with:
 
 ```json
 {"path": "Downloads/prompts/my-prompt.md"}
