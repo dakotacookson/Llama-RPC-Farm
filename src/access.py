@@ -727,7 +727,8 @@ def request_skills_allow(request):
         return set()
     if rec.get("admin"):
         return None
-    return rec.get("skills")  # None = all, set = allowlist
+    from farm_addons import skills
+    return skills.scope_for_record(rec, tok)
 
 
 def request_plugins_allow(request):
@@ -744,7 +745,8 @@ def request_plugins_allow(request):
         return set()
     if rec.get("admin"):
         return None
-    return rec.get("plugins")
+    val = rec.get("plugins")
+    return set(val or [])
 
 
 def request_prompts_allow(request):
@@ -761,7 +763,8 @@ def request_prompts_allow(request):
         return set()
     if rec.get("admin"):
         return None
-    return rec.get("prompts")
+    val = rec.get("prompts")
+    return set(val or [])
 
 
 def request_memory_allow(request, provider):
@@ -1132,7 +1135,10 @@ def restrict_scope_from_key(scope, token: str) -> bool:
     _raw_key_record.set(rec)
     set_key_name(rec["name"])
     set_key_admin(rec["admin"])
-    set_mcp_allow(rec.get("mcp_servers"))
+    mcp_scope = rec.get("mcp_servers")
+    if not rec.get("admin") and mcp_scope is None:
+        mcp_scope = set()
+    set_mcp_allow(mcp_scope)
     set_mcp_tools(rec)
     # strict-vs-unrestricted chip: sync the contextvar so
     # admin_sees_everything() reflects THE KEY's choice (the default is
