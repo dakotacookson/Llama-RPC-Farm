@@ -10,7 +10,9 @@ import asyncio
 import json
 import os
 import sqlite3
+import ssl
 import time
+import urllib.parse
 import uuid
 from datetime import datetime
 
@@ -263,6 +265,64 @@ def _heartbeat_prompt(job: dict) -> tuple[str, str]:
     return system, prompt
 
 
+# The farm's own HTTPS listener uses a local CA (see FARM_TLS_CA) that is not
+# in the system trust store, so httpx's default verify would fail with
+# CERTIFICATE_VERIFY_FAILED. Trust that CA explicitly, and fall back to the
+# system store when the farm is served over plain HTTP or the CA is absent.
+def _client_verify():
+    """Trust the farm's own local CA, which is not in the system store."""
+    cafile = (os.environ.get("FARM_TLS_CA") or "").strip()
+    if not cafile or not os.path.isfile(cafile):
+        return True
+    try:
+        return ssl.create_default_context(cafile=cafile)
+    except (ssl.SSLError, OSError):
+        # Unreadable/invalid CA: degrade to the system store instead of
+        # taking down every agent job.
+        return True
+
+
+def _local_base() -> str:
+    """The farm's own listener, reached over loopback.
+
+    Jobs run inside the farm process, so the stored base is only a record of
+    the URL the job was created from. That URL can be a public/Tailscale
+    address the local cert does not cover, which fails verification with a
+    hostname mismatch. Loopback is always covered (IP 127.0.0.1 is in the
+    cert SAN) and never leaves the machine.
+    """
+    if (os.environ.get("FARM_TLS_CERT") or "").strip():
+        return "https://127.0.0.1:" + _farm_port()
+    return "http://127.0.0.1:" + _farm_port()
+
+
+def _farm_port() -> str:
+    # Source installs use FARM_UI_PORT (app.py/Qdrant proxy); packaged builds
+    # bind LLAMA_FARM_PORT (packaging/app_entry.py). Fall back to the default.
+    for name in ("FARM_UI_PORT", "LLAMA_FARM_PORT"):
+        val = (os.environ.get(name) or "").strip()
+        if val:
+            return val
+    return "8199"
+
+
+def _resolve_base(job: dict) -> str:
+    """Use the stored base only when it points somewhere other than this farm.
+
+    A stored base aimed at the farm's own port is rewritten to loopback so
+    cert-hostname mismatches cannot break self-calls.
+    """
+    stored = str(job.get("base") or "").strip().rstrip("/")
+    if not stored:
+        return _local_base()
+    try:
+        parts = urllib.parse.urlsplit(stored)
+        port = str(parts.port or (443 if parts.scheme == "https" else 80))
+    except ValueError:
+        return _local_base()
+    return _local_base() if port == _farm_port() else stored
+
+
 async def _run_agent(job: dict, key: str) -> str:
     heartbeat = job.get("kind") == "heartbeat"
     system, prompt = (_heartbeat_prompt(job) if heartbeat else ("", job.get("prompt") or ""))
@@ -274,11 +334,10 @@ async def _run_agent(job: dict, key: str) -> str:
         "max_rounds": int(job.get("max_rounds") or 0),
         "max_tokens": int(job.get("max_tokens") or 0),
     }
-    default_base = ("https://127.0.0.1:8199" if os.environ.get("FARM_TLS_CERT")
-                    else "http://127.0.0.1:8199")
-    base = (job.get("base") or default_base).rstrip("/")
+    base = _resolve_base(job)
     out = []
-    async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=1800)) as c:
+    async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=1800),
+                                   verify=_client_verify()) as c:
         async with c.stream("POST", base + "/api/assistant/chat",
                             json=body, headers={"Authorization": "Bearer " + key}) as r:
             if r.status_code >= 400:

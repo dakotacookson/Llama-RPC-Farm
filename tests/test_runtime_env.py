@@ -34,3 +34,23 @@ def test_real_environment_wins(monkeypatch, tmp_path):
                                      encoding="utf-8")
     runtime_paths.load_runtime_env()
     assert os.environ["FARM_REQUIRE_AUTH"] == "0"
+
+
+def test_load_runtime_env_follows_source_directive(monkeypatch, tmp_path):
+    """Packaged builds must load '. <file>' TLS includes like the shell does."""
+    monkeypatch.setattr(runtime_paths, "data_dir", lambda: str(tmp_path))
+    monkeypatch.delenv("FARM_SKIP_RUNTIME_ENV", raising=False)
+    for k in ("FARM_TLS_CA", "FARM_TLS_CERT"):
+        monkeypatch.delenv(k, raising=False)
+    cfg = tmp_path / "config"
+    cfg.mkdir()
+    tls = tmp_path / "farm.env"
+    tls.write_text(
+        'export FARM_TLS_CA="/tmp/ca.crt"\n'
+        'export FARM_TLS_CERT="/tmp/server.crt"\n', encoding="utf-8")
+    (cfg / "runtime.env").write_text("# local env\n. %s\n" % tls, encoding="utf-8")
+    runtime_paths.load_runtime_env()
+    assert os.environ["FARM_TLS_CA"] == "/tmp/ca.crt"
+    assert os.environ["FARM_TLS_CERT"] == "/tmp/server.crt"
+    monkeypatch.delenv("FARM_TLS_CA", raising=False)
+    monkeypatch.delenv("FARM_TLS_CERT", raising=False)
