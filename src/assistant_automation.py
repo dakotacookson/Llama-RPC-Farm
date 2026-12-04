@@ -369,8 +369,9 @@ _AUTOMATION_SYSTEM = (
     "tools as needed, then end with the deliverable itself: a concise, "
     "structured summary (short heading + bullets) unless the automation asks "
     "for a file/artifact or a connected service, in which case produce that "
-    "and summarize it. If the requested delivery format or target is unclear, "
-    "use ask_user instead of guessing."
+    "and summarize it. Take as many search/tool steps as you need; do not stop "
+    "early or skip verification to save rounds. If the requested delivery "
+    "format or target is unclear, use ask_user instead of guessing."
 )
 
 
@@ -380,12 +381,17 @@ async def _run_agent(job: dict, key: str) -> str:
         system, prompt = _heartbeat_prompt(job)
     else:
         system, prompt = _AUTOMATION_SYSTEM, (job.get("prompt") or "")
+    # Automations are long-running research jobs; a 1M-context model should not
+    # be stopped by an arbitrary tool-round cap (a low cap truncated a digest
+    # mid-research and stored only the opening narration). 0 = unlimited in the
+    # chat loop; the run can still be stopped from the UI.
+    _rounds = 0
     body = {
         "model": job.get("model") or "",
         "messages": [{"role": "user", "content": prompt}],
         "system_prompt": system,
         "chat_id": "",
-        "max_rounds": int(job.get("max_rounds") or 0),
+        "max_rounds": _rounds,
         "max_tokens": int(job.get("max_tokens") or 0),
     }
     base = _resolve_base(job)

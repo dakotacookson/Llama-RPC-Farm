@@ -3387,8 +3387,10 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "how it is delivered: a concise structured summary in the notification "
         "(default), a file/artifact, or a connected service the user names. If "
         "the user has not specified, ask before creating. The run must end with "
-        "that deliverable, never just process narration. Recommend Run now "
-        "before enabling an automation.",
+        "that deliverable, never just process narration. Leave `max_rounds` "
+        "at 0 (no fixed cap) for research/agentic automations; the model may "
+        "have a very large context and should use as many tool rounds as the "
+        "work needs. Recommend Run now before enabling an automation.",
         "Tool and delegation decision policy: (1) clarify below 0.5 "
         "confidence; (2) use `run_terminal` for real execution, scripts, bulk "
         "work, builds, conversion, or many files; (3) delegate only independent "
