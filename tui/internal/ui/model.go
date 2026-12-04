@@ -4577,6 +4577,8 @@ func (m *Model) openProviderForm(existing map[string]any) {
 	fields[0].Input.SetValue(editID)
 	fields[1].Input.SetValue(name)
 	if internal {
+		fields[0].Hidden = true
+		fields[1].Hidden = true
 		fields[2].Hidden = true
 		fields[2].Input.SetValue("Farm-managed bridge")
 	} else {
