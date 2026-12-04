@@ -6962,6 +6962,7 @@ async def assistant_harness_poll(request: Request, timeout: int = 25,
         owner, max(5, min(int(timeout), 50)), workspace,
         harness_id=harness_id, harness_name=name,
         platform=platform_name, arch=arch)
+    _invalidate_config_cache(owner)
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     return {"job": job, "connected": companion_harness.connected(owner),
             "workspace": companion_harness.workspace(owner),
@@ -7019,6 +7020,7 @@ async def companion_harness_ws(websocket: WebSocket):
         platform=str(q.get("platform") or ""),
         arch=str(q.get("arch") or ""))
     companion_harness.register_ws(owner, hid, websocket.send_json)
+    _invalidate_config_cache(owner)
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     done = asyncio.Event()
 
@@ -7062,6 +7064,7 @@ async def companion_harness_ws(websocket: WebSocket):
             pass
         companion_harness.unregister_ws(owner, hid)
         companion_harness.disconnect_ws(owner, hid)
+        _invalidate_config_cache(owner)
         assistant_events.publish(owner, {"type": "desktop_harnesses"})
 
 
