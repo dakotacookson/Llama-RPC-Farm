@@ -20738,6 +20738,52 @@ function _asstAutoPollStop() {
   if (_asstAutoPollTimer) { clearInterval(_asstAutoPollTimer); _asstAutoPollTimer = null; }
 }
 
+function _asstCloseAutoHistory() {
+  $("#asst-auto-history-modal")?.remove();
+}
+async function _asstOpenAutomationHistory(jobId, jobName) {
+  let runs = [];
+  try {
+    const r = await api("GET", `/api/assistant/automations/${encodeURIComponent(jobId)}/runs`);
+    runs = r.runs || [];
+  } catch (e) { toast(e.message || e, "bad"); return; }
+  _asstCloseAutoHistory();
+  const total = runs.length;
+  const rows = runs.map((x, i) => {
+    const n = total - i;   // newest run = highest number
+    const when = new Date((x.started || 0) * 1000).toLocaleString();
+    const status = [x.status, x.outcome].filter(Boolean).join(" · ");
+    const preview = String(x.output || x.error || "").replace(/\s+/g, " ").trim().slice(0, 140);
+    return `<div class="notif-card" data-history-run="${i}" style="cursor:pointer">
+      <div class="notif-main">
+        <div class="notif-name">Run ${n} · ${escHtml(when)}</div>
+        <div class="notif-sum">${escHtml(status)}${preview ? " — " + escHtml(preview) : ""}</div>
+      </div>
+    </div>`;
+  }).join("") || '<div class="hint">No runs yet.</div>';
+  const back = document.createElement("div");
+  back.id = "asst-auto-history-modal";
+  back.className = "modal";
+  back.innerHTML = `
+    <div class="modal-backdrop" data-history-close></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:820px; width:min(96vw,820px)">
+      <div class="modal-header"><h3><i class="fa-solid fa-list"></i> ${escHtml(jobName || "Automation")} · History</h3>
+        <button type="button" class="small" data-history-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+      <div class="modal-body" style="max-height:70vh; overflow:auto"><div class="notif-list">${rows}</div></div>
+    </div>`;
+  document.body.appendChild(back);
+  back.querySelectorAll("[data-history-close]").forEach(el => el.onclick = _asstCloseAutoHistory);
+  back.querySelectorAll("[data-history-run]").forEach(el => el.onclick = () => {
+    const i = Number(el.dataset.historyRun);
+    const x = runs[i] || {};
+    _asstOpenRunResult({
+      name: `${jobName || "Automation"} · Run ${total - i}`,
+      summary: x.output || x.error || "(no output)",
+      status: x.status, outcome: x.outcome, ts: x.started,
+    });
+  });
+}
+
 function _asstRenderAutomations() {
   const host = $("#asst-auto-list");
   if (!host) return;
@@ -20782,18 +20828,9 @@ function _asstRenderAutomations() {
     try { await api("POST", "/api/assistant/automations/" + encodeURIComponent(b.dataset.autoToggle) + "/toggle", {}); _asstLoadAutomations(); }
     catch (e) { toast(e.message || e, "bad"); }
   });
-  host.querySelectorAll("[data-auto-history]").forEach(b => b.onclick = async () => {
-    try {
-      const r = await api("GET", "/api/assistant/automations/" +
-        encodeURIComponent(b.dataset.autoHistory) + "/runs");
-      const rows = r.runs || [];
-      const text = rows.length ? rows.map(x => {
-        const when = new Date((x.started || 0) * 1000).toLocaleString();
-        return `${when} · ${x.status || ""}${x.outcome ? " · " + x.outcome : ""}\n` +
-          `${x.output || x.error || ""}`.slice(0, 4000);
-      }).join("\n\n---\n\n") : "No runs yet.";
-      showAddonsTextModal("Automation history", text, "Recent runs for this automation.");
-    } catch (e) { toast(e.message || e, "bad"); }
+  host.querySelectorAll("[data-auto-history]").forEach(b => b.onclick = () => {
+    const j = _asstAutoJobs.find(x => x.id === b.dataset.autoHistory);
+    _asstOpenAutomationHistory(b.dataset.autoHistory, j?.name || "Automation");
   });
   host.querySelectorAll("[data-auto-card]").forEach(card => {
     card.onclick = (e) => {
