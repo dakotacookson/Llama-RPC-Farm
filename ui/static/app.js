@@ -18595,45 +18595,49 @@ function _asstRenderDesktopState(c) {
 }
 
 async function _asstSelectHarness(id) {
+  const cfg = _asst.cfg || (_asst.cfg = {});
   try {
+    // Paint the selection immediately; backend sync is not on the critical path.
     if (id === "farm-native") {
-      await api("POST", "/api/assistant/terminal-target", { target: "farm" });
-      _asst.cfg.terminal_target = "farm";
-      _asstRenderDesktopState(_asst.cfg);
-      toast("Using farm native terminal", "ok");
+      cfg.terminal_target = "farm";
+      _asstRenderDesktopState(cfg);
       _asstScheduleSave(true);
+      toast("Using farm native terminal", "ok");
+      await api("POST", "/api/assistant/terminal-target", { target: "farm" });
       return;
     }
     if (id === "none") {
-      await api("POST", "/api/assistant/terminal-target", { target: "sandbox" });
-      _asst.cfg.terminal_target = "sandbox";
-      await api("POST", "/api/assistant/companion/harnesses/select", { id: "none" });
-      _asst.cfg.desktop_agent_selected = "none";
-      _asst.cfg.desktop_agent_connected = false;
-      _asstRenderDesktopState(_asst.cfg);
-      toast("Using Open Terminal", "ok");
+      cfg.terminal_target = "sandbox";
+      cfg.desktop_agent_selected = "none";
+      cfg.desktop_agent_connected = false;
+      _asstRenderDesktopState(cfg);
       _asstScheduleSave(true);
+      toast("Using Open Terminal", "ok");
+      await api("POST", "/api/assistant/terminal-target", { target: "sandbox" });
+      await api("POST", "/api/assistant/companion/harnesses/select", { id: "none" });
       return;
     }
-    await api("POST", "/api/assistant/terminal-target", { target: "companion" });
-    await api("POST", "/api/assistant/companion/harnesses/select", { id });
-    const cfg = _asst.cfg || {};
-    const list = cfg.desktop_agent_harnesses || [];
-    const h = list.find(x => x.id === id);
+    const h = (cfg.desktop_agent_harnesses || []).find(x => x.id === id);
     cfg.desktop_agent_selected = id;
     cfg.terminal_target = "companion";
     cfg.desktop_agent_connected = id !== "none" && !!(h && h.connected);
     cfg.desktop_agent_workspace = h ? (h.workspace || "") : "";
     _asstRenderDesktopState(cfg);
-    if (id !== "none") {
-      const t = $("#asst-terminal-toggle");
-      if (t && !t.checked) { t.checked = true; _asstScheduleSave(true); }
-    }
-    toast("Machine selected", "ok");
+    const t = $("#asst-terminal-toggle");
+    if (t && !t.checked) t.checked = true;
     _asstScheduleSave(true);
+    toast("Machine selected", "ok");
     if (_asst.chatId) _asstSaveHistory();
     _asstRefreshHarnessState();
-  } catch (e) { toast("Could not select machine: " + (e.message || e), "bad"); }
+    await api("POST", "/api/assistant/terminal-target", { target: "companion" });
+    await api("POST", "/api/assistant/companion/harnesses/select", { id });
+  } catch (e) {
+    toast("Could not select machine: " + (e.message || e), "bad");
+    try {
+      _asst.cfg = await api("GET", "/api/assistant/config");
+      _asstRenderConfig();
+    } catch (_) {}
+  }
 }
 
 async function _asstRefreshHarnessState() {
