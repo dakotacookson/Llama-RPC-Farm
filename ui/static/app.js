@@ -18913,7 +18913,6 @@ function _asstOpenProviderCard(id) {
   $("#asst-provider-url").value = source.base_url || "";
   $("#asst-provider-key").value = "";
   $("#asst-provider-models").value = (source.models || []).map(m => typeof m === "string" ? m : (m.id || "")).filter(Boolean).join(", ");
-  $("#asst-provider-context").value = source.context || 32768;
   _asst.providerModelDetails = Object.assign({}, (saved && saved.model_contexts) || {});
   const hint = $("#asst-provider-hint");
   const detected = Object.keys(_asst.providerModelDetails).length;
@@ -18930,7 +18929,6 @@ function _asstProviderReset() {
   for (const id of ["asst-provider-id", "asst-provider-name", "asst-provider-url", "asst-provider-key", "asst-provider-models"]) {
     const el = $("#" + id); if (el) el.value = "";
   }
-  const ctx = $("#asst-provider-context"); if (ctx) ctx.value = "32768";
   _asst.providerModelDetails = {};
   const hint = $("#asst-provider-hint"); if (hint) hint.textContent = "";
 }
@@ -18964,15 +18962,17 @@ async function _asstSaveProvider() {
   const base_url = ($("#asst-provider-url")?.value || "").trim();
   const api_key = ($("#asst-provider-key")?.value || "").trim();
   const models = _asstProviderModels($("#asst-provider-models")?.value);
-  const context = Number($("#asst-provider-context")?.value || 32768) || 32768;
   if (!id || !base_url || !models.length) {
     toast("Provider ID, base URL, and at least one model are required", "bad");
     return;
   }
-  const model_details = models.map(m => ({
-    id: m, context: Number(_asst.providerModelDetails?.[m] || context) || context
-  }));
-  const entry = { id, name, base_url, api_key, models, model_details, context };
+  const model_details = models.map(m => {
+    const d = { id: m };
+    const ctx = Number(_asst.providerModelDetails?.[m] || 0);
+    if (ctx > 0) d.context = ctx;
+    return d;
+  });
+  const entry = { id, name, base_url, api_key, models, model_details };
   const next = (_asst.providers || []).filter(p => p.id !== id).concat(entry);
   try {
     const r = await api("PUT", "/api/assistant/providers", { providers: next });

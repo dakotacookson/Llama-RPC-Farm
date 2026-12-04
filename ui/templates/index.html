@@ -2850,7 +2850,7 @@ technical | bugs, errors, login problems</textarea></label>
                 <div class="asst-sec" data-asst-panel="cloud" hidden>
                   <h3>Model providers</h3>
                   <p class="hint">Click a provider card to configure, verify, save, or clear it. Configured providers are added to your Chat model list.</p>
-                  <div id="asst-provider-cards" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px"></div>
+                  <div id="asst-provider-cards" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(158px,1fr));gap:10px"></div>
                   <div id="asst-provider-modal" class="modal hidden" aria-hidden="true">
                     <div class="modal-backdrop" data-provider-close></div>
                     <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="asst-provider-modal-title" style="max-width:640px">
@@ -2886,7 +2886,6 @@ technical | bugs, errors, login problems</textarea></label>
                               <span id="asst-provider-hint" class="hint"></span>
                             </div>
                             <label>Models <textarea id="asst-provider-models" rows="3" placeholder="model-a, model-b"></textarea></label>
-                            <label>Default context <input id="asst-provider-context" type="number" min="1024" max="1048576" value="32768" style="width:120px"></label>
                             <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap">
                               <button type="button" class="small" id="asst-provider-save"><i class="fa-solid fa-floppy-disk"></i> Save provider</button>
                               <button type="button" class="small danger" id="asst-provider-delete">Clear provider</button>

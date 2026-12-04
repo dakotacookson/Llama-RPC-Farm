@@ -3348,21 +3348,15 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			m.openProviderForm(nil)
 			return nil
 		}
-		parts := strings.SplitN(arg, "|", 6)
+		parts := strings.SplitN(arg, "|", 5)
 		if len(parts) < 5 {
-			return m.noticeCmd("usage: /provider-add id | name | base_url | api_key | model1,model2 | context")
+			return m.noticeCmd("usage: /provider-add id | name | base_url | api_key | model1,model2")
 		}
 		id := strings.TrimSpace(parts[0])
 		name := strings.TrimSpace(parts[1])
 		base := strings.TrimSpace(parts[2])
 		key := strings.TrimSpace(parts[3])
 		models := strings.Split(strings.TrimSpace(parts[4]), ",")
-		ctxLimit := 32768
-		if len(parts) > 5 {
-			if n, err := strconv.Atoi(strings.TrimSpace(parts[5])); err == nil {
-				ctxLimit = n
-			}
-		}
 		if id == "" || base == "" || len(models) == 0 {
 			return m.noticeCmd("provider id, base URL, and models are required")
 		}
@@ -3383,7 +3377,7 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			}
 			next = append(next, map[string]any{
 				"id": id, "name": name, "base_url": base, "api_key": key,
-				"models": models, "context": ctxLimit,
+				"models": models,
 			})
 			if err := m.client.Put(ctx, "/api/assistant/providers",
 				map[string]any{"providers": next}, nil); err != nil {
@@ -3755,7 +3749,7 @@ const helpText = `Harness terminal commands:
   /providers              list custom cloud providers
   /provider-catalog       list built-in provider presets
   /provider-setup id key  add a preset provider (e.g. openrouter sk-...)
-  /provider-add id | name | base_url | api_key | model1,model2 | context
+  /provider-add id | name | base_url | api_key | model1,model2
   /provider-models id m1,m2  replace a provider model list
   /provider-remove id     delete a provider
   /skills [a,b]           select skills (empty = list)
@@ -4407,7 +4401,7 @@ func (m *Model) createAutomationCmd(payload map[string]any) tea.Cmd {
 }
 
 func (m *Model) openProviderForm(existing map[string]any) {
-	name, base, key, models, ctx := "", "", "", "", "32768"
+	name, base, key, models := "", "", "", ""
 	editID := ""
 	if existing != nil {
 		editID = fmt.Sprint(existing["id"])
@@ -4421,9 +4415,6 @@ func (m *Model) openProviderForm(existing map[string]any) {
 			}
 			models = strings.Join(parts, ", ")
 		}
-		if c := existing["context"]; c != nil {
-			ctx = fmt.Sprint(c)
-		}
 	}
 	fields := []formField{
 		{Label: "Provider ID", Input: newFormInput("openrouter")},
@@ -4431,14 +4422,12 @@ func (m *Model) openProviderForm(existing map[string]any) {
 		{Label: "Base URL", Input: newFormInput("https://...")},
 		{Label: "API key", Input: newFormInput("sk-...")},
 		{Label: "Models (comma separated)", Input: newFormInput("model-a, model-b")},
-		{Label: "Default context", Input: newFormInput("32768")},
 	}
 	fields[0].Input.SetValue(editID)
 	fields[1].Input.SetValue(name)
 	fields[2].Input.SetValue(base)
 	fields[3].Input.SetValue(key)
 	fields[4].Input.SetValue(models)
-	fields[5].Input.SetValue(ctx)
 	f := &providerForm{Fields: fields, EditID: editID}
 	if base != "" {
 		f.Focus = 3
@@ -4477,10 +4466,6 @@ func (m *Model) submitProviderForm() tea.Cmd {
 	base := strings.TrimSpace(f.Fields[2].Input.Value())
 	key := strings.TrimSpace(f.Fields[3].Input.Value())
 	modelText := strings.TrimSpace(f.Fields[4].Input.Value())
-	ctxLimit, _ := strconv.Atoi(strings.TrimSpace(f.Fields[5].Input.Value()))
-	if ctxLimit <= 0 {
-		ctxLimit = 32768
-	}
 	var models []string
 	for _, x := range strings.Split(modelText, ",") {
 		if x = strings.TrimSpace(x); x != "" {
@@ -4510,7 +4495,7 @@ func (m *Model) submitProviderForm() tea.Cmd {
 		}
 		next = append(next, map[string]any{
 			"id": id, "name": name, "base_url": base, "api_key": key,
-			"models": models, "context": ctxLimit,
+			"models": models,
 		})
 		if err := m.client.Put(ctx, "/api/assistant/providers",
 			map[string]any{"providers": next}, nil); err != nil {
