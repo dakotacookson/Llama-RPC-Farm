@@ -5568,7 +5568,7 @@ func (m *Model) welcomeView() string {
 	main := lipgloss.NewStyle().Width(m.width).Height(max(8, m.height-2)).
 		Align(lipgloss.Center, lipgloss.Center).Render(body)
 	left := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ LRF") +
-		lipgloss.NewStyle().Foreground(muted).Render("  Harness · connected · "+m.client.Base)
+		lipgloss.NewStyle().Foreground(muted).Render("  Harness · "+m.currentMachineLabel()+" · connected · "+m.client.Base)
 	right := lipgloss.NewStyle().Foreground(muted).Render("terminal · " + m.themeFamily)
 	gap := m.width - 4 - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 1 {
@@ -5576,6 +5576,22 @@ func (m *Model) welcomeView() string {
 	}
 	footer := left + strings.Repeat(" ", gap) + right
 	return main + "\n" + footer
+}
+
+func (m *Model) currentMachineLabel() string {
+	hid := strings.TrimSpace(m.settings.DesktopHarness)
+	if hid == "" || hid == "none" {
+		return "Farm"
+	}
+	for _, h := range m.cfgData.DesktopHarnesses {
+		if h.ID == hid {
+			if strings.TrimSpace(h.Name) != "" {
+				return h.Name
+			}
+			return hid
+		}
+	}
+	return hid
 }
 
 func (m *Model) ExitResumeCommand() string {
@@ -5610,7 +5626,7 @@ func (m *Model) View() string {
 		statusDot = lipgloss.NewStyle().Foreground(bad).Render("●")
 	}
 	left := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ LRF") +
-		" " + lipgloss.NewStyle().Foreground(muted).Render("Harness")
+		" " + lipgloss.NewStyle().Foreground(muted).Render("Harness · "+m.currentMachineLabel())
 	title := ""
 	if m.chat.Title != "" {
 		title = lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(truncate(m.chat.Title, 52))

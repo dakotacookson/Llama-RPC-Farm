@@ -7921,3 +7921,19 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
   #asst-provider-form label:nth-of-type(5),
   #asst-provider-form .field > .row { grid-column: auto; }
 }
+
+
+.asst-machine-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--inset);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.asst-machine-chip i { color: var(--accent); }

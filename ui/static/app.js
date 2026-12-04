@@ -18519,7 +18519,27 @@ async function _asstLoadPluginCatalog() {
 let _asstHarnessCardsSig = "";
 let _asstPluginCatalogSig = "";
 
+function _asstRenderMachineChip(c) {
+  const chip = $("#asst-machine-chip");
+  if (!chip) return;
+  const target = (c && c.terminal_target) || "sandbox";
+  let label = "Farm";
+  if (target === "sandbox") {
+    label = "Farm · Open Terminal";
+  } else if (target === "farm") {
+    label = "Farm native";
+  } else {
+    const hid = String((c && c.desktop_agent_selected) || "");
+    const h = ((c && c.desktop_agent_harnesses) || []).find(x => x.id === hid);
+    label = (h && (h.name || h.host)) || hid || "Farm";
+  }
+  const text = chip.querySelector("span");
+  if (text) text.textContent = label;
+  chip.title = "Current machine: " + label;
+}
+
 function _asstRenderDesktopState(c) {
+  _asstRenderMachineChip(c);
   const desktop = $("#asst-desktop-agent");
   if (desktop) desktop.hidden = false;
   const host = $("#asst-harness-cards");
