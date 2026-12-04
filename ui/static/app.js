@@ -20548,6 +20548,7 @@ async function _asstOpenNotifications() {
 }
 
 let _asstAutoJobs = [];
+let _asstAutoSig = "";
 let _asstAutoEditId = "";
 
 function _asstAutoFmt(ts) {
@@ -20678,7 +20679,7 @@ function _asstAutoPollStart() {
   _asstAutoPollTimer = setInterval(() => {
     const pane = $("#asst-side-automations");
     if (!pane || pane.hidden || document.visibilityState === "hidden") return;
-    _asstLoadAutomations();
+    _asstLoadAutomations(true);
   }, 4000);
 }
 function _asstAutoPollStop() {
@@ -20690,8 +20691,14 @@ function _asstRenderAutomations() {
   if (!host) return;
   if (!_asstAutoJobs.length) {
     host.innerHTML = '<span class="hint">No automations yet. Create one to run a task or heartbeat on a schedule.</span>';
+    host.dataset.autoRendered = "1";
+    _asstAutoSig = "";
     return;
   }
+  const sig = JSON.stringify(_asstAutoJobs.map(j =>
+    [j.id, !!j.running, !!j.enabled, j.last_status, j.last_run, j.next_run]));
+  if (sig === _asstAutoSig && host.dataset.autoRendered === "1") return;
+  _asstAutoSig = sig;
   host.innerHTML = _asstAutoJobs.map(j => `
     <div class="server-chip${j.running ? " auto-running" : ""}" data-auto-card="${escHtml(j.id)}" style="display:block;margin-bottom:6px;padding:8px 10px">
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
@@ -20711,6 +20718,7 @@ function _asstRenderAutomations() {
       ${j.prompt ? `<div class="hint">${escHtml(j.prompt.slice(0, 240))}</div>` : ""}
       ${j.last_output ? `<details class="hint" style="margin-top:4px"><summary>Last output</summary><pre style="max-height:180px;overflow:auto;white-space:pre-wrap">${escHtml(String(j.last_output).slice(0, 4000))}</pre></details>` : ""}
     </div>`).join("");
+  host.dataset.autoRendered = "1";
   host.querySelectorAll("[data-auto-edit]").forEach(b => b.onclick = () =>
     _asstAutoOpen(_asstAutoJobs.find(j => j.id === b.dataset.autoEdit)));
   host.querySelectorAll("[data-auto-del]").forEach(b => b.onclick = async () => {
@@ -20749,15 +20757,18 @@ function _asstRenderAutomations() {
   });
 }
 
-async function _asstLoadAutomations() {
+async function _asstLoadAutomations(silent) {
   const host = $("#asst-auto-list");
-  if (host) host.textContent = "Loading…";
+  if (host && !silent) {
+    host.textContent = "Loading…";
+    host.dataset.autoRendered = "";
+  }
   try {
     const r = await api("GET", "/api/assistant/automations");
     _asstAutoJobs = r.jobs || [];
     _asstRenderAutomations();
   } catch (e) {
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
+    if (host && !silent) host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
   }
 }
 
