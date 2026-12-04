@@ -16,9 +16,9 @@ on:
 jobs:
   build:
     name: Build (macOS)
-    # Use the current macOS arm64 image (macos-26). If GitHub capacity
-    # becomes scarce, switch this label to macos-15.
-    runs-on: macos-latest
+    # macos-15 is the arm64 image with usable hosted capacity; macos-latest
+    # (macos-26) frequently failed to be acquired under load.
+    runs-on: macos-15
     timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4

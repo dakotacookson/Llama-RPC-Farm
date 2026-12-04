@@ -144,10 +144,10 @@ Opt out with
 ## Signing & notarization
 
 Builds are signed and notarized when the repository has the signing secrets.
-macOS release builds now **fail closed**: if the macOS secrets are missing the
-build stops instead of publishing unsigned, Gatekeeper-blocked artifacts. Set
-the repository variable `ALLOW_UNSIGNED_MACOS=1` only for a deliberate unsigned
-test build.
+If the macOS secrets are missing the macOS build job is skipped and the rest of
+the release still publishes; no unsigned, Gatekeeper-blocked `.pkg` is uploaded.
+Set the repository variable `ALLOW_UNSIGNED_MACOS=1` only for a deliberate
+unsigned test build.
 
 ### macOS (removes Gatekeeper warnings)
 

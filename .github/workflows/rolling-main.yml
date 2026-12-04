@@ -22,12 +22,40 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       app_commit: ${{ steps.buildinfo.outputs.app_commit }}
       agent_commit: ${{ steps.buildinfo.outputs.agent_commit }}
+      mac_signing: ${{ steps.maccfg.outputs.enabled }}
     steps:
       # Full history: git log -1 -- <paths> finds the last commit that
       # actually touched each component, even when this push didn't.
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - id: maccfg
+        name: Detect macOS signing secrets
+        env:
+          MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          MACOS_APP_SIGN_ID: ${{ secrets.MACOS_APP_SIGN_ID }}
+          MACOS_INSTALLER_SIGN_ID: ${{ secrets.MACOS_INSTALLER_SIGN_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          ALLOW_UNSIGNED_MACOS: ${{ vars.ALLOW_UNSIGNED_MACOS }}
+        run: |
+          set -euo pipefail
+          enabled=false
+          if [ "${ALLOW_UNSIGNED_MACOS:-}" = "1" ]; then
+            enabled=true
+          elif [ -n "${MACOS_CERT_P12_BASE64:-}" ] \
+             && [ -n "${MACOS_CERT_PASSWORD:-}" ] \
+             && [ -n "${MACOS_APP_SIGN_ID:-}" ] \
+             && [ -n "${MACOS_INSTALLER_SIGN_ID:-}" ] \
+             && [ -n "${APPLE_ID:-}" ] \
+             && [ -n "${APPLE_TEAM_ID:-}" ] \
+             && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
+            enabled=true
+          fi
+          echo "enabled=${enabled}" >> "$GITHUB_OUTPUT"
+          echo "macOS build enabled: ${enabled}"
       - id: buildinfo
         name: Compute component build commits
         run: |
@@ -480,6 +508,7 @@ jobs:
   macos:
     name: Build (macOS)
     needs: prepare
+    if: ${{ needs.prepare.outputs.mac_signing == 'true' }}
     uses: ./.github/workflows/macos-build.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
@@ -490,7 +519,7 @@ jobs:
   macos_retry_1:
     name: Build (macOS retry 1)
     needs: [prepare, macos]
-    if: ${{ always() && needs.macos.result != 'success' }}
+    if: ${{ always() && needs.prepare.outputs.mac_signing == 'true' && needs.macos.result != 'success' }}
     uses: ./.github/workflows/macos-build.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
@@ -501,7 +530,7 @@ jobs:
   macos_retry_2:
     name: Build (macOS retry 2)
     needs: [prepare, macos, macos_retry_1]
-    if: ${{ always() && needs.macos.result != 'success' && needs.macos_retry_1.result != 'success' }}
+    if: ${{ always() && needs.prepare.outputs.mac_signing == 'true' && needs.macos.result != 'success' && needs.macos_retry_1.result != 'success' }}
     uses: ./.github/workflows/macos-build.yml
     with:
       version: ${{ needs.prepare.outputs.version }}
