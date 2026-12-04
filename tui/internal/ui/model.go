@@ -265,13 +265,8 @@ var localCommands = []commandSpec{
 	{"export", "Export the active session", true},
 	{"search", "Search saved sessions", true},
 	{"model", "Switch the base chat model", false},
-	{"provider", "Pick a cloud provider model", false},
-	{"providers", "List custom cloud providers", false},
 	{"provider-catalog", "List provider presets", false},
-	{"provider-add", "Add a custom provider", true},
-	{"provider-setup", "Configure a provider preset", true},
-	{"provider-models", "Replace provider model list", true},
-	{"provider-remove", "Delete a provider", true},
+	{"provider-remove", "Choose a provider to remove", false},
 	{"decision", "Switch the decision model", false},
 	{"settings", "Show Harness settings", false},
 	{"config", "Show capability config", false},
@@ -2874,6 +2869,32 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			return m.setModelCmd(ids[0])
 		}
 		return nil
+	case "provider-remove":
+		if len(ids) == 0 {
+			return nil
+		}
+		removeID := ids[0]
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			next := make([]map[string]any, 0, len(out.Providers))
+			for _, p := range out.Providers {
+				if fmt.Sprint(p["id"]) != removeID {
+					next = append(next, p)
+				}
+			}
+			if err := m.client.Put(ctx, "/api/assistant/providers",
+				map[string]any{"providers": next}, nil); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: "provider removed: " + removeID, reload: true}
+		}
 	case "provider-model":
 		if len(ids) > 0 {
 			m.settings.ChatModel = ids[0]
@@ -3346,7 +3367,7 @@ func (m *Model) runCommand(line string) tea.Cmd {
 				}
 			}
 			if len(lp.Items) == 0 {
-				return noticeMsg{"no provider models configured — use /provider-catalog or /provider-add"}
+				return noticeMsg{"no provider models configured — use /provider-catalog"}
 			}
 			return listPickerMsg{lp: lp}
 		}
@@ -3510,7 +3531,27 @@ func (m *Model) runCommand(line string) tea.Cmd {
 	case "provider-remove":
 		id := strings.TrimSpace(arg)
 		if id == "" {
-			return m.noticeCmd("usage: /provider-remove id")
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				var out struct {
+					Providers []map[string]any `json:"providers"`
+				}
+				if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+					return errMsg{err}
+				}
+				lp := &listPicker{Kind: "provider-remove", Title: "Remove provider", Multi: false}
+				for _, p := range out.Providers {
+					lp.Items = append(lp.Items, pickerItem{
+						ID: fmt.Sprint(p["id"]), Label: fmt.Sprint(p["name"]),
+						Desc: fmt.Sprint(p["base_url"]),
+					})
+				}
+				if len(lp.Items) == 0 {
+					return noticeMsg{"no configured providers"}
+				}
+				return listPickerMsg{lp: lp}
+			}
 		}
 		return func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -3895,12 +3936,8 @@ const helpText = `Harness terminal commands:
   /clear                  clear active history
   /model [id]             pick/show chat model
   /decision [id]          pick/show decision model
-  /providers              list custom cloud providers
-  /provider-catalog       list built-in provider presets
-  /provider-setup id key  add a preset provider (e.g. openrouter sk-...)
-  /provider-add id | name | base_url | api_key | model1,model2
-  /provider-models id m1,m2  replace a provider model list
-  /provider-remove id     delete a provider
+  /provider-catalog       choose a provider and configure it
+  /provider-remove        choose a configured provider to remove
   /skills [a,b]           select skills (empty = list)
   /mcp [a,b]              select MCP servers
   /prompts [a,b]          select prompt commands
