@@ -4595,6 +4595,10 @@ func (m *Model) openProviderForm(existing map[string]any) {
 		name = fmt.Sprint(existing["name"])
 		base = fmt.Sprint(existing["base_url"])
 		internal, _ = existing["internal"].(bool)
+		label := strings.ToLower(editID + " " + name)
+		if strings.Contains(label, "anthropic") || strings.Contains(label, "claude") {
+			internal = true
+		}
 		models = ""
 		if raw, ok := existing["models"].([]any); ok {
 			parts := make([]string, 0, len(raw))

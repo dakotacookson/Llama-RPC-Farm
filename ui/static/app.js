@@ -18968,10 +18968,11 @@ function _asstOpenProviderCard(id) {
   $("#asst-provider-id").value = source.id || "";
   $("#asst-provider-name").value = source.name || "";
   $("#asst-provider-url").value = source.base_url || "";
-  const internal = !!source.internal || source.id === "anthropic";
+  const internal = !!source.internal || source.id === "anthropic" ||
+    /anthropic|claude/i.test(String(source.id || "") + " " + String(source.name || ""));
   for (const sel of ["#asst-provider-id", "#asst-provider-name", "#asst-provider-url"]) {
     const label = $(sel)?.closest("label");
-    if (label) label.hidden = internal;
+    if (label) label.style.display = internal ? "none" : "";
   }
   $("#asst-provider-key").value = "";
   $("#asst-provider-models").value = (source.models || []).map(m => typeof m === "string" ? m : (m.id || "")).filter(Boolean).join(", ");
