@@ -18437,8 +18437,7 @@ function _asstRenderConfig() {
   const conc = $("#asst-cloud-concurrency");
   if (conc && c.cloud_concurrency) conc.value = c.cloud_concurrency;
   if (admin) _asstRenderCloudAdmin(!!c.cloud_configured);
-  _asstLoadProviders();
-  _asstLoadProviderCatalog().catch(() => {});
+  _asstLoadProviders().catch(() => {});
 }
 
 async function _asstLoadPluginCatalog() {
@@ -18824,93 +18823,107 @@ async function _asstLoadProviders() {
   try {
     const r = await api("GET", "/api/assistant/providers");
     _asst.providers = Array.isArray(r.providers) ? r.providers : [];
-    _asstRenderProviders();
   } catch (_) {
     _asst.providers = [];
-    _asstRenderProviders();
   }
-  if (!_asst.providerCatalog) _asstLoadProviderCatalog().catch(() => {});
+  if (!_asst.providerCatalog) await _asstLoadProviderCatalog();
+  else _asstRenderProviderCards();
 }
 
 async function _asstLoadProviderCatalog() {
-  const host = $("#asst-provider-catalog");
-  if (!host) return;
   try {
     const r = await api("GET", "/api/assistant/providers/catalog");
     _asst.providerCatalog = r.providers || [];
   } catch (_) {
     _asst.providerCatalog = [];
   }
+  _asstRenderProviderCards();
+}
+
+function _asstRenderProviderCards() {
+  const host = $("#asst-provider-cards");
+  if (!host) return;
+  const configured = new Map((_asst.providers || []).map(p => [p.id, p]));
+  const rows = [...(_asst.providerCatalog || [])];
+  for (const p of (_asst.providers || [])) {
+    if (!rows.some(x => x.id === p.id)) rows.push(p);
+  }
   const ollamaOn = !!(_asst.cfg && _asst.cfg.cloud_configured);
-  const presets = (_asst.providerCatalog || []).map(p => {
+  host.innerHTML = rows.map(p => {
     const isOllama = p.id === "ollama";
-    const connected = isOllama && ollamaOn;
+    const saved = configured.get(p.id);
+    const connected = isOllama ? ollamaOn : !!saved;
     const status = isOllama
-      ? (connected ? '<span class="asst-provider-status on"><span class="pulse"></span> connected</span>'
-                   : '<span class="asst-provider-status">not configured</span>')
-      : "";
-    return `<button type="button" class="server-chip asst-provider-card${connected ? " connected" : ""}" data-provider-preset="${escHtml(p.id)}">
-      <b>${escHtml(p.name)}</b>
-      <span class="chip-sub">${escHtml(p.base_url)}</span>
+      ? (ollamaOn ? '<span class="asst-provider-status on"><span class="pulse"></span> connected</span>'
+                  : '<span class="asst-provider-status">not configured</span>')
+      : saved
+        ? `<span class="asst-provider-status on"><span class="pulse"></span> ${(saved.models || []).length} model(s)</span>`
+        : '<span class="asst-provider-status">not configured</span>';
+    return `<button type="button" class="server-chip asst-provider-card${connected ? " connected" : ""}" data-provider-card="${escHtml(p.id)}">
+      <b>${escHtml(p.name || p.id)}</b>
+      <span class="chip-sub">${escHtml(p.base_url || "")}</span>
       ${status}
       <span class="hint" style="font-size:11px">${escHtml(p.note || (p.models || []).slice(0, 2).join(", "))}</span>
     </button>`;
   }).join("");
-  host.innerHTML = presets;
-  host.querySelectorAll("[data-provider-preset]").forEach(b => {
-    b.onclick = () => _asstConfigureProvider(b.dataset.providerPreset);
+  host.querySelectorAll("[data-provider-card]").forEach(b => {
+    b.onclick = () => _asstOpenProviderCard(b.dataset.providerCard);
   });
 }
 
-function _asstConfigureProvider(id) {
-  const hint = $("#asst-provider-hint");
+function _asstOpenProviderModal() {
+  const m = $("#asst-provider-modal");
+  if (!m) return;
+  m.classList.remove("hidden");
+  m.setAttribute("aria-hidden", "false");
+}
+
+function _asstCloseProviderModal() {
+  const m = $("#asst-provider-modal");
+  if (!m) return;
+  m.classList.add("hidden");
+  m.setAttribute("aria-hidden", "true");
+}
+
+function _asstOpenProviderCard(id) {
+  const modalTitle = $("#asst-provider-modal-title");
   if (id === "ollama") {
     const admin = !!(_asst.cfg && _asst.cfg.cloud_admin);
-    const box = $("#asst-ollama-admin");
-    if (admin && box) {
-      box.hidden = false;
-      box.scrollIntoView({ behavior: "smooth", block: "nearest" });
-      if (hint) hint.textContent = "Configure Ollama Cloud below.";
-    } else if (hint) {
-      hint.textContent = (_asst.cfg && _asst.cfg.cloud_configured)
+    if (!admin) {
+      toast((_asst.cfg && _asst.cfg.cloud_configured)
         ? "Ollama Cloud is connected and managed by the farm admin."
-        : "Ollama Cloud has not been configured by the farm admin.";
+        : "Ollama Cloud has not been configured by the farm admin.", "warn");
+      return;
     }
+    if (modalTitle) modalTitle.innerHTML = '<i class="fa-solid fa-cloud"></i> Ollama Cloud';
+    $("#asst-ollama-admin").hidden = false;
+    $("#asst-provider-form").hidden = true;
+    _asstOpenProviderModal();
     return;
   }
-  const p = (_asst.providerCatalog || []).find(x => x.id === id);
-  if (!p) return;
-  $("#asst-provider-id").value = p.id || "";
-  $("#asst-provider-name").value = p.name || "";
-  $("#asst-provider-url").value = p.base_url || "";
+  const saved = (_asst.providers || []).find(p => p.id === id);
+  const preset = (_asst.providerCatalog || []).find(p => p.id === id);
+  const source = saved || preset;
+  if (!source) return;
+  if (modalTitle) modalTitle.textContent = (source.name || source.id) + " provider";
+  $("#asst-ollama-admin").hidden = true;
+  $("#asst-provider-form").hidden = false;
+  $("#asst-provider-id").value = source.id || "";
+  $("#asst-provider-name").value = source.name || "";
+  $("#asst-provider-url").value = source.base_url || "";
   $("#asst-provider-key").value = "";
-  $("#asst-provider-models").value = (p.models || []).join(", ");
-  $("#asst-provider-context").value = /claude|gemini|gpt-4|openrouter/i.test((p.models || []).join(" ")) ? 128000 : 32768;
-  if (hint) hint.textContent = (p.note ? p.note + " " : "") + (p.docs ? "Docs: " + p.docs : "");
+  $("#asst-provider-models").value = (source.models || []).map(m => typeof m === "string" ? m : (m.id || "")).filter(Boolean).join(", ");
+  $("#asst-provider-context").value = source.context || 32768;
+  _asst.providerModelDetails = Object.assign({}, (saved && saved.model_contexts) || {});
+  const hint = $("#asst-provider-hint");
+  const detected = Object.keys(_asst.providerModelDetails).length;
+  if (hint) hint.textContent = ((saved && saved.api_key_set) ? "Saved key kept unless you enter a new one. " : "") +
+    (detected ? detected + " model context size(s) saved." : (source.note || ""));
+  _asstOpenProviderModal();
 }
 
 function _asstProviderModels(v) {
   return String(v || "").split(/[,\n]/).map(x => x.trim()).filter(Boolean);
-}
-
-function _asstRenderProviders() {
-  const host = $("#asst-provider-list");
-  if (!host) return;
-  const rows = _asst.providers || [];
-  host.innerHTML = rows.length ? rows.map(p => `
-    <div class="server-chip" style="display:flex;align-items:center;gap:8px;padding:8px 10px;margin-bottom:6px">
-      <i class="fa-solid fa-cloud" style="color:var(--accent)"></i>
-      <b>${escHtml(p.name || p.id)}</b>
-      <span class="chip-sub" style="flex:1;overflow-wrap:anywhere">${escHtml(p.base_url || "")} · ${(p.models || []).length} model(s)</span>
-      <button type="button" class="small" data-provider-edit="${escHtml(p.id)}">Edit</button>
-      <button type="button" class="small danger" data-provider-del="${escHtml(p.id)}">Delete</button>
-    </div>`).join("") : '<span class="hint">No custom cloud providers yet.</span>';
-  host.querySelectorAll("[data-provider-edit]").forEach(b => {
-    b.onclick = () => _asstEditProvider(b.dataset.providerEdit);
-  });
-  host.querySelectorAll("[data-provider-del]").forEach(b => {
-    b.onclick = () => _asstDeleteProvider(b.dataset.providerDel);
-  });
 }
 
 function _asstProviderReset() {
@@ -18920,22 +18933,6 @@ function _asstProviderReset() {
   const ctx = $("#asst-provider-context"); if (ctx) ctx.value = "32768";
   _asst.providerModelDetails = {};
   const hint = $("#asst-provider-hint"); if (hint) hint.textContent = "";
-}
-
-function _asstEditProvider(id) {
-  const p = (_asst.providers || []).find(x => x.id === id);
-  if (!p) return;
-  $("#asst-provider-id").value = p.id || "";
-  $("#asst-provider-name").value = p.name || "";
-  $("#asst-provider-url").value = p.base_url || "";
-  $("#asst-provider-key").value = "";
-  $("#asst-provider-models").value = (p.models || []).join(", ");
-  $("#asst-provider-context").value = p.context || 32768;
-  _asst.providerModelDetails = Object.assign({}, p.model_contexts || {});
-  const hint = $("#asst-provider-hint");
-  const detected = Object.keys(_asst.providerModelDetails).length;
-  if (hint) hint.textContent = (p.api_key_set ? "Saved key kept unless you enter a new one. " : "") +
-    (detected ? detected + " model context size(s) saved." : "");
 }
 
 async function _asstDiscoverProviderModels() {
@@ -18983,6 +18980,7 @@ async function _asstSaveProvider() {
     _asst.cfg = await api("GET", "/api/assistant/config");
     _asstRenderConfig();
     _asstProviderReset();
+    _asstCloseProviderModal();
     toast("Provider saved", "ok");
   } catch (e) {
     toast("Provider save failed: " + (e.message || e), "bad");
@@ -18998,6 +18996,7 @@ async function _asstDeleteProvider(id) {
     _asst.cfg = await api("GET", "/api/assistant/config");
     _asstRenderConfig();
     _asstProviderReset();
+    _asstCloseProviderModal();
     toast("Provider deleted", "ok");
   } catch (e) {
     toast("Provider delete failed: " + (e.message || e), "bad");
@@ -19038,6 +19037,9 @@ async function _asstLoadPermissions() {
 on("#asst-provider-save", "click", _asstSaveProvider);
 on("#asst-provider-discover", "click", _asstDiscoverProviderModels);
 on("#asst-provider-reset", "click", _asstProviderReset);
+on("#asst-provider-delete", "click", () => _asstDeleteProvider(($("#asst-provider-id")?.value || "").trim()));
+on("#asst-provider-close", "click", _asstCloseProviderModal);
+document.querySelectorAll("[data-provider-close]").forEach(el => el.addEventListener("click", _asstCloseProviderModal));
 on("#asst-custom-agents-save", "click", () => _asstSaveCustom("agents"));
 on("#asst-harness-cards", "click", (e) => {
   const card = e.target.closest("[data-harness-id]");
@@ -22971,6 +22973,7 @@ on("#asst-cloud-save", "click", async (e) => {
     if (hint) {
       hint.textContent = `Key saved — ${r.models.length} cloud model(s). Grant them in Access.`;
     }
+    _asstCloseProviderModal();
     toast(`Ollama Cloud ready (${r.models.length} models)`, "ok");
   } catch (err) {
     if (hint) hint.textContent = "Ollama Cloud: " + err.message;
@@ -22985,6 +22988,7 @@ on("#asst-cloud-clear", "click", async (e) => {
     await api("DELETE", "/api/assistant/cloud/models");
     _asst.cfg = await api("GET", "/api/assistant/config");
     _asstRenderConfig();
+    _asstCloseProviderModal();
     toast("Ollama Cloud key cleared", "warn");
   } catch (err) { toast(err.message, "bad"); }
   btn.disabled = false;

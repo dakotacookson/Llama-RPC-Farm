@@ -2848,42 +2848,53 @@ technical | bugs, errors, login problems</textarea></label>
                   </details>
                 </div>
                 <div class="asst-sec" data-asst-panel="cloud" hidden>
-                  <div id="asst-ollama-admin" hidden>
-                    <h3>Ollama Cloud (admin)</h3>
-                    <p class="hint">Farm-wide Ollama Cloud key. Cloud models appear in Chat under <b>Cloud</b> and are granted per user in <b>Access</b>.</p>
-                    <label>Ollama API key
-                      <input type="password" id="asst-cloud-key" autocomplete="off" spellcheck="false" placeholder="Create one at ollama.com/settings/keys">
-                    </label>
-                    <label style="margin-top:8px">Concurrent cloud requests
-                      <input type="number" id="asst-cloud-concurrency" min="1" max="64" step="1" value="3" style="width:90px">
-                    </label>
-                    <p class="hint">Use <b>3</b> for Pay as you go/Pro, <b>10</b> for Max/Team. One slot is reserved for the main chat.</p>
-                    <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap; align-items:center">
-                      <button type="button" class="small" id="asst-cloud-save"><i class="fa-solid fa-cloud-arrow-up"></i> Save &amp; load models</button>
-                      <button type="button" class="small danger" id="asst-cloud-clear">Clear</button>
-                      <span id="asst-cloud-hint" class="hint"></span>
-                    </div>
-                    <div id="asst-cloud-usage" class="hint" style="margin-top:8px"></div>
-                    <hr style="border:0;border-top:1px solid var(--border-soft);margin:16px 0">
-                  </div>
-                  <h3>Cloud providers</h3>
-                  <p class="hint">Add OpenAI-compatible endpoints or a LiteLLM proxy. Provider models are added to your Chat model list automatically.</p>
-                  <div id="asst-provider-catalog" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px;margin-bottom:12px"></div>
-                  <div id="asst-provider-list" class="hint">loading…</div>
-                  <div class="field" style="margin-top:10px">
-                    <label>Provider ID <input id="asst-provider-id" placeholder="litellm" autocomplete="off"></label>
-                    <label>Name <input id="asst-provider-name" placeholder="LiteLLM" autocomplete="off"></label>
-                    <label>Base URL <input id="asst-provider-url" placeholder="http://127.0.0.1:4000" autocomplete="off"></label>
-                    <label>API key <input id="asst-provider-key" type="password" autocomplete="off" placeholder="sk-... (blank keeps saved key)"></label>
-                    <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap; align-items:center">
-                      <button type="button" class="small" id="asst-provider-discover"><i class="fa-solid fa-magnifying-glass"></i> Discover models</button>
-                      <span id="asst-provider-hint" class="hint"></span>
-                    </div>
-                    <label>Models <textarea id="asst-provider-models" rows="3" placeholder="model-a, model-b"></textarea></label>
-                    <label>Context <input id="asst-provider-context" type="number" min="1024" max="1048576" value="32768" style="width:120px"></label>
-                    <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap">
-                      <button type="button" class="small" id="asst-provider-save"><i class="fa-solid fa-floppy-disk"></i> Save provider</button>
-                      <button type="button" class="small" id="asst-provider-reset">Clear form</button>
+                  <h3>Model providers</h3>
+                  <p class="hint">Click a provider card to configure, verify, save, or clear it. Configured providers are added to your Chat model list.</p>
+                  <div id="asst-provider-cards" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px"></div>
+                  <div id="asst-provider-modal" class="modal hidden" aria-hidden="true">
+                    <div class="modal-backdrop" data-provider-close></div>
+                    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="asst-provider-modal-title" style="max-width:640px">
+                      <div class="modal-header">
+                        <h3 id="asst-provider-modal-title"><i class="fa-solid fa-cloud"></i> Provider</h3>
+                        <button type="button" class="small" id="asst-provider-close" aria-label="Close">✕</button>
+                      </div>
+                      <div class="modal-body">
+                        <div id="asst-ollama-admin" hidden>
+                          <p class="hint">Farm-wide Ollama Cloud key. Cloud models appear in Chat under <b>Cloud</b> and are granted per user in <b>Access</b>.</p>
+                          <label>Ollama API key
+                            <input type="password" id="asst-cloud-key" autocomplete="off" spellcheck="false" placeholder="Create one at ollama.com/settings/keys">
+                          </label>
+                          <label style="margin-top:8px">Concurrent cloud requests
+                            <input type="number" id="asst-cloud-concurrency" min="1" max="64" step="1" value="3" style="width:90px">
+                          </label>
+                          <p class="hint">Use <b>3</b> for Pay as you go/Pro, <b>10</b> for Max/Team. One slot is reserved for the main chat.</p>
+                          <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap; align-items:center">
+                            <button type="button" class="small" id="asst-cloud-save"><i class="fa-solid fa-cloud-arrow-up"></i> Verify &amp; save</button>
+                            <button type="button" class="small danger" id="asst-cloud-clear">Clear</button>
+                            <span id="asst-cloud-hint" class="hint"></span>
+                          </div>
+                          <div id="asst-cloud-usage" class="hint" style="margin-top:8px"></div>
+                        </div>
+                        <div id="asst-provider-form">
+                          <div class="field">
+                            <label>Provider ID <input id="asst-provider-id" placeholder="openrouter" autocomplete="off"></label>
+                            <label>Name <input id="asst-provider-name" placeholder="OpenRouter" autocomplete="off"></label>
+                            <label>Base URL <input id="asst-provider-url" placeholder="https://openrouter.ai/api/v1" autocomplete="off"></label>
+                            <label>API key <input id="asst-provider-key" type="password" autocomplete="off" placeholder="sk-... (blank keeps saved key)"></label>
+                            <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap; align-items:center">
+                              <button type="button" class="small" id="asst-provider-discover"><i class="fa-solid fa-magnifying-glass"></i> Verify &amp; discover models</button>
+                              <span id="asst-provider-hint" class="hint"></span>
+                            </div>
+                            <label>Models <textarea id="asst-provider-models" rows="3" placeholder="model-a, model-b"></textarea></label>
+                            <label>Default context <input id="asst-provider-context" type="number" min="1024" max="1048576" value="32768" style="width:120px"></label>
+                            <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap">
+                              <button type="button" class="small" id="asst-provider-save"><i class="fa-solid fa-floppy-disk"></i> Save provider</button>
+                              <button type="button" class="small danger" id="asst-provider-delete">Clear provider</button>
+                              <button type="button" class="small" id="asst-provider-reset">Clear form</button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
