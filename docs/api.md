@@ -256,6 +256,17 @@ the caller's auth.
 Agent PTY (`/ws/terminal`) is POSIX-only; Windows is explicitly unsupported
 and should use the Docker-backed Open Terminal addon.
 
+## Host dependencies (main machine)
+
+| Method + Path | Purpose |
+|---|---|
+| `GET /api/host-deps` | Host dependency report for the app machine: `platform`, distro family, `arch`, per-dependency `{id,name,present,ready,satisfied,version,installable,install_command,url,required_by,reason}`, `missing` list |
+| `GET /api/host-deps/{id}` | One dependency's status (`python`, `docker`, `node`, `uv`, `pipx`, `git`) |
+| `POST /api/host-deps/{id}/install` | Install one dependency; streams NDJSON `{"event":"log"|"done"}`. Body `{"dry_run": true}` prints the OS/distro command only. Admin key required. |
+
+Separate from peer engine installs (`/api/tools/install`): this resolves
+dependencies on the machine running the app. See `docs/host-dependencies.md`.
+
 ## Harness
 
 | Method + Path | Purpose |
@@ -311,3 +322,73 @@ plus the first-run window before any access key exists. `/docs`, `/redoc`,
 and `/openapi.json` are disabled. Secrets never cross the API:
 agent tokens appear only as `agent_token_set`, the HF token as
 `hf_token_set`, and model configs as `private: true/false`-filtered.
+
+## Farm Addons — Skills, Prompts, Plugins, Providers
+
+### Providers
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/assistant/providers` | caller's providers (keys masked) |
+| GET | `/api/assistant/providers/catalog` | built-in provider cards/presets |
+| PUT | `/api/assistant/providers` | replace caller's provider list |
+| POST | `/api/assistant/providers/discover` | verify base URL/key and discover models + contexts |
+| POST/DELETE | `/api/assistant/cloud/models` | admin Ollama Cloud key/models |
+| GET | `/api/assistant/cloud/status` | admin Ollama usage/balance |
+
+Provider model IDs are `prov:<provider>:<model>`; contexts are stored per model.
+The Anthropic card uses an internal loopback bridge; users never configure it.
+
+### Skills
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/addons/skills` | scoped skill list + scoped catalog URL |
+| GET | `/api/addons/skills/export.zip` | scoped export |
+| POST | `/api/addons/skills` | create private skill |
+| POST | `/api/addons/skills/upload` | upload zip (Windows paths/CRLF accepted) |
+| POST | `/api/addons/skills/install` | admin URL/path install |
+| GET/PUT/DELETE | `/api/addons/skills/{slug}` | read/update/delete with owner check |
+| GET | `/api/addons/skills/catalog` | remote registry catalog |
+| GET | `/api/addons/skills/index` | local registry index |
+
+### Prompts
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/addons/prompts` | scoped prompts |
+| POST | `/api/addons/prompts` | create private prompt |
+| POST | `/api/addons/prompts/upload` | upload prompt zip |
+| POST | `/api/addons/prompts/install` | install from URL/catalog id |
+| GET | `/api/addons/prompts/export.zip` | scoped export |
+| GET | `/api/addons/prompts/client-config` | client snippet + scoped URL |
+| GET/PUT/DELETE | `/api/addons/prompts/{slug}` | read/update/delete with owner check |
+
+### Plugins
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/addons/plugins` | admin installed plugins |
+| POST | `/api/addons/plugins/install` | admin npm/url/path install |
+| POST | `/api/addons/plugins` | admin save plugin |
+| POST | `/api/addons/plugins/import` | admin zip import |
+| GET | `/api/addons/plugins/{id}/download` | admin zip download |
+| DELETE | `/api/addons/plugins/{id}` | admin delete |
+| GET | `/api/addons/plugins/bundle` | companion bundle, filtered by key grant |
+| GET/PUT | `/api/addons/commands` | shared commands |
+
+Non-admin keys default to no plugins/MCP unless explicitly granted.
+
+### Addon status/endpoints/backup
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/api/addons/status` | addon status |
+| GET | `/api/addons/compatibility` | OS/arch compatibility matrix |
+| GET | `/api/addons/endpoint` | configured addon endpoint |
+| PATCH | `/api/addons/endpoint` | update addon endpoint |
+| GET | `/api/addons/clients` | client config snippets |
+| GET | `/api/addons/skill-md` | SkillMD catalog helper |
+| GET | `/api/addons/backup.zip` | per-key scoped backup |
+| POST | `/api/addons/backup/restore` | restore (config admin-only) |
+| GET | `/api/endpoints` | all advertised API/WebSocket endpoints |

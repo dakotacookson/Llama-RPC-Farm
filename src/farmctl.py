@@ -20,6 +20,7 @@ Commands:
     ask TEXT --model ID    stream one Assistant reply
     terminal               Open Terminal status/install/exec/artifacts
     addons                 Addons status/compatibility/MCP lifecycle
+    deps [--install ID]    host dependency status / OS-aware install
     machine ACTION         list/delete/detect machines
     groups ACTION          list/delete machine groups
 
@@ -863,6 +864,55 @@ def cmd_addons(args, client):
     return 0
 
 
+def cmd_deps(args, client):
+    """Host dependency status, or install one with --install ID."""
+    if args.install:
+        dep = args.install
+        stream = client.stream(
+            "POST", "/api/host-deps/" + _quote(dep) + "/install",
+            {"dry_run": bool(args.dry_run)}, timeout=args.timeout)
+        ok = False
+        try:
+            for raw in stream:
+                line = raw.decode("utf-8", "replace").strip()
+                if not line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    print(line)
+                    continue
+                if ev.get("event") == "log":
+                    print(ev.get("message", ""))
+                elif ev.get("event") == "done":
+                    ok = bool(ev.get("ok"))
+                    if args.json:
+                        _print_json(ev)
+                    else:
+                        if ev.get("dry_run"):
+                            print("dry-run: no changes made")
+                        print(f"{dep}: {'OK' if ok else 'FAILED'}")
+        finally:
+            stream.close()
+        return 0 if ok else 1
+
+    data = client.get("/api/host-deps", timeout=args.timeout)
+    if args.json:
+        _print_json(data)
+        return 0
+    print(f"host: {data.get('platform')}/{data.get('distro')}/"
+          f"{data.get('arch')}")
+    for d in data.get("deps") or []:
+        mark = "ok" if d.get("satisfied") else "MISSING"
+        print(f"  {str(d.get('id')):8} {mark:8} {d.get('version') or ''}".rstrip())
+        if not d.get("satisfied"):
+            if d.get("reason"):
+                print(f"           {d['reason']}")
+            if d.get("install_command"):
+                print(f"           install: {d['install_command']}")
+    return 0
+
+
 def cmd_machine(args, client):
     action = args.action
     if action == "list":
@@ -1058,6 +1108,15 @@ def build_parser():
     p.add_argument("--mcp-restart", metavar="ID")
     p.add_argument("--mcp-setup", metavar="ID")
     p.set_defaults(func=cmd_addons)
+
+    # --- host dependencies ---
+    p = sub.add_parser("deps", parents=[common],
+                       help="host dependency status / OS-aware install")
+    p.add_argument("--install", metavar="ID", default="",
+                   help="install one host dependency (docker, node, uv, pipx, git)")
+    p.add_argument("--dry-run", action="store_true",
+                   help="print the install command without running it")
+    p.set_defaults(func=cmd_deps)
 
     # --- machine/group ---
     p = sub.add_parser("machine", parents=[common],

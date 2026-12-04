@@ -145,6 +145,22 @@ writes to stdout.
 APIs: `/api/machines`, `/api/models?full=1`, `/api/rpc-map`,
 `/api/swap/*`, `/api/stats`, `/api/settings`, `/api/readiness`.
 
+### `deps [--install ID] [--dry-run]`
+
+Host dependency status for the **main machine** (the app host): Python, Docker,
+Node, uv, pipx, git, resolved for the host OS/distro/arch. `--install ID`
+runs the OS-aware installer and streams its log; `--dry-run` prints the command
+without running it. Exit `1` if the installed dependency is still not usable.
+
+```bash
+./farmctl deps
+./farmctl deps --json
+./farmctl deps --install docker
+./farmctl deps --install node --dry-run
+```
+
+APIs: `/api/host-deps`, `/api/host-deps/{id}`, `/api/host-deps/{id}/install`.
+
 ## Exit codes
 
 | Code | Meaning |

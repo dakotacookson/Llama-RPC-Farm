@@ -90,7 +90,7 @@ type Harness struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Host      string `json:"host"`
-	Online    bool   `json:"online"`
+	Online    bool   `json:"connected"`
 	Workspace string `json:"workspace"`
 }
 

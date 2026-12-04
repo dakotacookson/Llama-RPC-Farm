@@ -15,8 +15,8 @@ clients as a catalog, or as a single zip to sync locally. Access is scoped per
 farm access key. Manage the store in **Addons → Skills**.
 
 A built-in, read-only guide (`farm-skills-api`) teaches connected agents how to
-upload, edit, and delete their own skills. It is always present and cannot be
-deleted.
+upload, import, create, edit, and delete their own skills and prompts. It is
+always present and cannot be deleted.
 
 ## Where skills live
 
@@ -37,6 +37,7 @@ The Skills tab can:
 - search the SkillMD catalog (and `skills.sh` as a fallback),
 - install from a URL — a zip, a GitHub repo, or a raw `SKILL.md`,
 - upload a zip,
+- import an existing desktop folder/file through the agent (`skill_import`),
 - import a local directory,
 - create a skill by hand (name, description, body, license),
 - edit or delete an installed skill,
@@ -130,6 +131,12 @@ curl -fsS -X POST \
   http://aibox1:8199/api/addons/skills
 ```
 
+Import/upload is cross-platform: Windows-created zips using backslash entry
+names are normalized, CRLF/BOM input is accepted, and hand-written frontmatter
+that is not strict YAML falls back to simple `name`/`description` parsing.
+Descriptions have no length cap beyond the 25 MiB upload limit. Prompt files use
+the same import path and the `prompt_import` tool.
+
 Owners can replace or delete their own skills with `PUT` / `DELETE
 /api/addons/skills/{slug}`. You cannot overwrite a shared skill or another
 user's private skill. Installing from a server-side URL or local path
@@ -195,10 +202,10 @@ Header-capable clients can instead use `http://aibox1:8199/skills` with
 | GET | `/.well-known/skills` | header/cookie | well-known manifest alias |
 | GET | `/api/addons/skills` | farm key | installed skills + `skills_scoped_url` |
 | GET | `/api/addons/skills/export.zip` | farm key | scoped zip |
-| POST | `/api/addons/skills` | admin | create custom skill |
+| POST | `/api/addons/skills` | farm key | create private skill |
 | POST | `/api/addons/skills/install` | admin | install from URL or path |
-| POST | `/api/addons/skills/upload` | admin | upload zip |
-| PUT/DELETE | `/api/addons/skills/{slug}` | admin | edit / delete |
+| POST | `/api/addons/skills/upload` | farm key | upload zip |
+| PUT/DELETE | `/api/addons/skills/{slug}` | owner/admin | edit / delete |
 | GET | `/api/addons/skills/catalog` | farm key | registry catalog |
 | GET | `/api/addons/skills/index` | farm key | full local index (paged) |
 | POST | `/api/addons/skills/index/build` | admin | build/refresh the index |

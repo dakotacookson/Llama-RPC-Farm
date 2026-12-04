@@ -6699,10 +6699,10 @@ function setupStep(n) {
   });
   const err = $("#setup-err");
   if (err) { err.hidden = true; err.textContent = ""; }
-  if (n === 3) { loadReadiness(true).catch(() => {}); }
+  if (n === 3) { loadReadiness(true).catch(() => {}); loadHostDepsPanel("#setup-host-deps-list").catch(() => {}); }
   if (n === 4) { loadSetupRecipes().catch(() => {}); }
   if (n === 5) { loadSetupAccess().catch(() => {}); }
-  if (n === 6) { loadSetupAddons().catch(() => {}); }
+  if (n === 6) { loadSetupAddons().catch(() => {}); loadHostDepsPanel("#setup-host-deps-addons-list").catch(() => {}); }
   if (n === 7) { loadSetupAssistantStatus().catch(() => {}); }
   if (n === 8) { finishSetupReady().catch(() => {}); }
   api("POST", "/api/onboarding/mark", { event: `setup_step_${n}` }).catch(() => {});
@@ -6756,6 +6756,96 @@ async function saveSetupStorage() {
     err.hidden = false;
   }
 }
+function _hostDepRow(d) {
+  const ok = !!d.satisfied;
+  const badge = ok
+    ? '<span class="status-ok"><i class="fa-solid fa-circle-check"></i> ok</span>'
+    : '<span class="status-warn"><i class="fa-solid fa-triangle-exclamation"></i> missing</span>';
+  const ver = d.version ? ` <span class="hint">${escHtml(String(d.version))}</span>` : "";
+  let action = "";
+  if (!ok && d.installable) {
+    action = `<button type="button" class="small" data-host-dep-install="${escHtml(d.id)}"><i class="fa-solid fa-download"></i> Install</button>`;
+  } else if (!ok && d.url) {
+    action = `<a class="small" href="${escHtml(d.url)}" target="_blank" rel="noopener">Guide</a>`;
+  }
+  const reason = (!ok && d.reason)
+    ? `<div class="hint" style="margin:2px 0 0">${escHtml(d.reason)}${d.install_command ? ` <code>${escHtml(d.install_command)}</code>` : ""}</div>`
+    : "";
+  return `<div data-host-dep-row="${escHtml(d.id)}" style="display:flex;gap:8px;align-items:flex-start;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)">
+    <div style="min-width:0"><div><b>${escHtml(d.name)}</b> ${badge}${ver}</div>${reason}</div>
+    <div style="flex:none;display:flex;gap:6px;align-items:center">${action}</div>
+  </div>`;
+}
+
+async function loadHostDepsPanel(sel) {
+  const box = typeof sel === "string" ? $(sel) : sel;
+  if (!box) return;
+  try {
+    const data = await api("GET", "/api/host-deps");
+    const deps = (data && data.deps) || [];
+    box.innerHTML = deps.map(_hostDepRow).join("") || '<p class="hint" style="margin:0">No dependencies.</p>';
+  } catch (e) {
+    box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(e.message)}</p>`;
+  }
+}
+
+async function installHostDep(id, btn) {
+  if (!id) return;
+  const row = document.querySelector(`[data-host-dep-row="${CSS.escape(id)}"]`);
+  const log = document.createElement("pre");
+  log.style.cssText = "margin:6px 0 0;max-height:120px;overflow:auto;font-size:11px;white-space:pre-wrap";
+  if (row) row.appendChild(log);
+  if (btn) { btn.disabled = true; btn.textContent = "Installing…"; }
+  const headers = { "Content-Type": "application/json" };
+  if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
+  if (_farmSession) headers["X-Farm-Session"] = _farmSession;
+  headers["X-Assistant-Client"] = _assistantClientId;
+  let ok = false;
+  try {
+    const res = await fetch(`/api/host-deps/${encodeURIComponent(id)}/install`, {
+      method: "POST", headers, body: JSON.stringify({ dry_run: false }),
+    });
+    if (!res.ok || !res.body) throw new Error(`install failed (${res.status})`);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl); buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        let ev; try { ev = JSON.parse(line); } catch (_) { continue; }
+        if (ev.event === "log") log.textContent += (ev.message || "") + "\n";
+        else if (ev.event === "done") ok = !!ev.ok;
+        log.scrollTop = log.scrollHeight;
+      }
+    }
+  } catch (e) {
+    log.textContent += `error: ${e.message}\n`;
+  }
+  toast(ok ? `${id}: installed` : `${id}: not ready — see the install log`, ok ? "ok" : "warn");
+  loadHostDepsPanel("#setup-host-deps-list").catch(() => {});
+  loadHostDepsPanel("#setup-host-deps-addons-list").catch(() => {});
+  if (!ok && btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-download"></i> Install'; }
+}
+
+document.body.addEventListener("click", (e) => {
+  const btn = e.target.closest("[data-host-dep-install]");
+  if (btn) {
+    e.preventDefault();
+    installHostDep(btn.dataset.hostDepInstall, btn).catch(() => {});
+    return;
+  }
+  const refresh = e.target.closest("[data-host-deps-refresh]");
+  if (refresh) {
+    e.preventDefault();
+    loadHostDepsPanel(`#${refresh.dataset.hostDepsRefresh}`).catch(() => {});
+  }
+});
+
 async function installSetupEngines() {
   const btn = $("#setup-install-engines");
   const box = $("#setup-engine-status");

@@ -32,6 +32,7 @@ _IMPORTABLE_MODULES = [
     "path_resolver",
     "rpc_manager",
     "stats_collector",
+    "host_deps",
     # app.py starts uvicorn at import time in some configurations — skip.
     # hf_browse / hf_downloader / llamacpp_installer / tuner / steps /
     # swap_manager / gguf_inspect may require other optional deps; they

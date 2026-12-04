@@ -132,36 +132,71 @@ Harness treats confidence below `0.5`, ambiguous options, or a tool failure as
 inconclusive and falls back to the active chat or automation model. An explicit
 user instruction always wins over the decision model.
 
-## Ollama Cloud provider (optional)
+## Cloud providers and per-model context
 
-The Harness can also run on **Ollama Cloud** without changing any other
-farm feature.
+Harness → Settings → **Cloud** exposes provider presets instead of a manual
+base-URL form:
 
-- **Setup:** Harness → Settings → **Cloud**. The key is stored per
-  access-key identity in the secrets vault; another identity cannot see or use
-  it, even if granted model access. The legacy farm-wide key is migrated to the
-  admin identity on first use.
-- **Model list:** loaded per identity from `https://ollama.com/api/tags` with
-  that key; Chat and Vision pickers show them under a **Cloud** optgroup.
-  Vision comes from Ollama's `capabilities` metadata, not name guessing.
-- **No model grants:** cloud models are not part of the general Access model
-  grid. Possession of that identity's Ollama key is the gate.
-- **Scope:** only the Harness/companion chat uses the provider. Launch,
-  downloads, the Chat test tab, and every other farm surface stay local.
-- **Tools, Skills, MCP, memory, terminal:** unchanged — they execute on the
-  farm; only inference goes to `https://ollama.com/v1`.
-- **Sub-agents:** Ollama exposes no plan API for concurrency; set the plan
-  limit in the Cloud panel (3 for Pay as you go/Pro, 10 for Max/Team). Cloud
-  sub-agents use **limit − 1** slots. Context per model is fetched dynamically
-  from Ollama `/api/show`; every concurrent request gets the model's full
-  context (no fixed 32k budget).
-- **Stop:** Ollama has no cancel endpoint. Stop aborts the browser SSE stream
-  (closing the upstream HTTP connection terminates generation), cancels
-  sub-agents, and closes their upstream streams.
+- Ollama Cloud (farm-managed admin key)
+- OpenRouter
+- OpenAI
+- DeepSeek
+- Qwen / DashScope
+- Google Gemini (OpenAI-compatible endpoint)
+- OpenCode Cloud
+- Anthropic Claude (farm-managed native bridge)
 
-Cloud endpoints: `POST/DELETE /api/assistant/cloud/models` (admin key +
-cached model capabilities), `GET /api/assistant/cloud/status` (admin balance
-and 24h usage; cached 60s), and `POST /api/assistant/stop`.
+Each card opens a modal to add/edit/verify/save/clear that provider. Users only
+enter the fields they can configure; fixed provider IDs and internal bridge URLs
+are hidden. `POST /api/assistant/providers/discover` verifies credentials and
+imports the provider's model list. Model contexts are stored per model in
+`model_contexts`, so discovering many models does not force one shared context.
+
+Provider records live in the encrypted per-user assistant store. Custom OpenAI-
+compatible providers remain supported through the API. The farm keeps a
+loopback OpenAI-compatible bridge for Anthropic's native API; users configure
+only their Anthropic key, never LiteLLM.
+
+### Ollama Cloud
+
+The Ollama card remains admin-managed:
+
+- Key stored in the secrets vault for the admin identity.
+- Models are granted per user in Access and grouped under **Ollama Cloud** in
+  the pickers.
+- Plan concurrency is configured in the cloud modal.
+- Context comes from Ollama model metadata, not a user-entered default.
+
+Cloud endpoints: `POST/DELETE /api/assistant/cloud/models`,
+`GET /api/assistant/cloud/status`, and `POST /api/assistant/stop`.
+
+## Skills and prompts
+
+The Harness can list, create, update, delete, and import existing skill/prompt
+files:
+
+- `skill_create`, `skill_update`, `skill_delete`, `skill_import`
+- `prompt_create`, `prompt_update`, `prompt_delete`, `prompt_import`
+
+`skill_import` / `prompt_import` take a desktop workspace path and upload the
+existing files byte-for-byte; they do not rewrite frontmatter or reconstruct
+content. Imports accept Windows-created zips (backslash paths), CRLF/BOM files,
+and hand-written frontmatter that is not strict YAML. Skill descriptions have no
+length cap beyond the upload limit. Import errors are relayed as-is; the agent
+must not fall back to `skill_create` unless the user explicitly asks.
+
+## Chat view and sync
+
+- Refreshing or opening Harness starts a fresh local chat; it never auto-creates
+  an empty server chat. The server chat is created only when the first message
+  is sent.
+- Deleting a chat is local-first: the card disappears and the active chat resets
+  immediately; the server delete syncs in the background and broadcasts to other
+  connected clients.
+- Chat history stores the harness/workspace used by that chat. The web list and
+  TUI session picker show the backend machine and workspace when known.
+- Assistant text and tool calls are persisted as ordered `segments`; interleaved
+  narration/tool output re-renders in the original order after reload.
 
 ## Companion terminal harness
 

@@ -10,7 +10,12 @@ Frontend is vanilla JS; all state lives in `config/*.yaml`.
 | Doc | What it covers |
 |-----|----------------|
 | [quickstart.md](quickstart.md) | One-command solo demo, Docker, starter recipes, endpoints |
-| [assistant.md](assistant.md) | Harness tab (under User): per-user chat with vision/audio dictation/memory + selected Skills/MCP tools + optional terminal sandbox |
+| [assistant.md](assistant.md) | Harness tab: per-user chat, tools/memory/terminal, cloud provider catalog, per-model contexts, ordered chat sync |
+| [cloud-providers.md](cloud-providers.md) | Provider presets, discovery, per-model contexts, Anthropic bridge, provider endpoints |
+| [prompts-addons.md](prompts-addons.md) | Prompt store, ownership, create/import/lifecycle tools, HTTP endpoints |
+| [plugins-addons.md](plugins-addons.md) | Farm-managed desktop plugin catalog, runtime shims, per-key default-deny |
+| [harness-terminal.md](harness-terminal.md) | LRF TUI (`harness`/`lrf`): login, provider/model picker, machine header, stop controls, parity with the web Harness |
+| [litellm-proxy.md](litellm-proxy.md) | Trial LiteLLM cloud gateway and the farm-managed Anthropic bridge |
 | [setup.md](setup.md) | Full setup & installation guide: prerequisites, vault, machines, stores, llama.cpp build, llama-swap, gateway, client config, troubleshooting |
 | [staging.md](staging.md) | Staging branch, downloaded test builds, and manual promotion to main |
 
@@ -25,6 +30,7 @@ Frontend is vanilla JS; all state lives in `config/*.yaml`.
 | [architecture.md](architecture.md) | Module map, request flow, data flow, what owns what |
 | [api.md](api.md) | HTTP + WebSocket endpoints, grouped by tab |
 | [cli.md](cli.md) | `farmctl`: headless CLI over the same API — status, models, start/stop, launch/unload, tune, assistant/ask, terminal/addons, machines/groups, doctor, snapshot |
+| [host-dependencies.md](host-dependencies.md) | Main-machine host deps (Docker, Node, uv, git): OS/distro/arch-aware detection + install, API/CLI |
 | [configuration.md](configuration.md) | All `config/` files: what each stores, who writes it, safe-to-edit rules |
 | [secrets.md](secrets.md) | The Fernet vault, agent tokens, `.env` keys, sidecar, injection tests |
 | [../SECURITY.md](../SECURITY.md) | Threat model, trusted-network rules, vulnerability reporting, hardening |
@@ -36,7 +42,9 @@ Frontend is vanilla JS; all state lives in `config/*.yaml`.
 | [memory-addons.md](memory-addons.md) | Memory tab: Qdrant RAG + Obsidian graph providers, memory-pool key grants, Points/Brain visualizer, activity, client configs |
 | [terminals.md](terminals.md) | All terminal surfaces: admin Agent PTY (Linux/macOS only) and per-user Open Terminal sandbox (Docker; platform limits), security, artifacts |
 | [mcp-addons.md](mcp-addons.md) | MCP host: one keyed `/mcp` endpoint, registry install, runtime detection, Docker dependencies, per-key server grants, client configs |
-| [skills-addons.md](skills-addons.md) | Skills host: central catalog, install/export zip, per-key scopes, derived-token URLs, OpenCode sync |
+| [skills-addons.md](skills-addons.md) | Skills host: central catalog, private ownership, file/import flow, per-key scopes, derived-token URLs |
+| [prompts-addons.md](prompts-addons.md) | Prompt library: private ownership, import/export, client catalog |
+| [plugins-addons.md](plugins-addons.md) | Desktop plugin catalog, local execution, compatibility shims, grants |
 | [addons-compatibility.md](addons-compatibility.md) | Linux/macOS/Windows and ARM compatibility matrix for each addon |
 | [models-and-variants.md](models-and-variants.md) | Model configs, flags, device_order, variants, serve groups |
 | [model-loading.md](model-loading.md) | **Start here: how a model can load** — single, remote-local, RPC split, load-balanced replicas |

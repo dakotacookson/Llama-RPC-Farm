@@ -51,18 +51,24 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
 
   ![Cluster dashboard: live per-machine GPU/VRAM/temp status](docs/img/dashboard-2026b.png)
 
-- **Farm Addons: MCP, Skills, Memory, Terminals** — host MCP servers behind
-  one keyed endpoint, serve Agent Skills to any client from a scoped catalog,
-  run a RAG/memory stack (Docker-managed Qdrant, Obsidian graph, live
-  Points/Brain visualizer), and give each user a Docker-managed Open Terminal
-  sandbox. Access is per-key. See [MCP addons](docs/mcp-addons.md),
-  [Skills addons](docs/skills-addons.md), [Memory addons](docs/memory-addons.md),
-  and [Terminals](docs/terminals.md).
+- **Farm Addons: MCP, Skills, Prompts, Plugins, Memory, Terminals** — host MCP
+  servers behind one keyed endpoint; serve private Agent Skills and reusable
+  prompts; publish a farm-managed desktop plugin catalog; run a RAG/memory stack
+  (Docker-managed Qdrant, Obsidian graph, live Points/Brain visualizer); and give
+  each user a Docker-managed Open Terminal sandbox. Access is per-key, with
+  default-deny plugin/MCP grants. See [MCP addons](docs/mcp-addons.md),
+  [Skills addons](docs/skills-addons.md),
+  [Prompts addons](docs/prompts-addons.md),
+  [Plugins addons](docs/plugins-addons.md),
+  [Memory addons](docs/memory-addons.md), and [Terminals](docs/terminals.md).
 
 - **Harness** — one per-user chat across chat, vision, audio dictation,
   document memory, and tools. Pick which Skills and MCP servers the model may
   use, optionally enable the per-user terminal sandbox, and watch the tool
-  calls it makes. Settings and history stay scoped to the signed-in user.
+  calls it makes. Cloud providers are configured per user from a preset card
+  list (Ollama Cloud, OpenRouter, OpenAI, DeepSeek, Qwen, Gemini, OpenCode,
+  Anthropic through a farm-managed bridge), with discovered per-model contexts.
+  Settings and history stay scoped to the signed-in user.
   See [Harness](docs/assistant.md) and the
   [Android/desktop companion apps](https://github.com/dakotacookson/llama-farm-chat-companion).
 
@@ -176,6 +182,7 @@ login and include the embedded gateway.
 ./farmctl ask "Summarize this" --model my-model  # stream one reply
 ./farmctl terminal --status           # Open Terminal addon
 ./farmctl addons --compatibility      # Linux/macOS/Windows/ARM support
+./farmctl deps                        # host deps (Docker/Node/uv); --install ID
 ./farmctl doctor                      # readiness checklist
 ```
 
@@ -339,6 +346,7 @@ control over where every layer runs. More:
 | [docs/faq.md](docs/faq.md) | RPC speed, matching GPUs, Windows, security, and common questions |
 | [docs/architecture.md](docs/architecture.md) | Module map, request/data flow |
 | [docs/rpc-model.md](docs/rpc-model.md) | RPC numbering, device tokens, ports, generated scripts |
+| [docs/host-dependencies.md](docs/host-dependencies.md) | Main-machine host deps (Docker/Node/uv/git): OS-aware detection and one-click install |
 | [docs/configuration.md](docs/configuration.md) | Every config file, what owns it — incl. `storage_mode` / model sync and engine selection |
 | [docs/api.md](docs/api.md) | Full HTTP/WebSocket endpoint reference |
 | [docs/staging.md](docs/staging.md) | Staging build prereleases, download testing, and manual promotion to main |

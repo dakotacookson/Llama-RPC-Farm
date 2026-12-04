@@ -134,3 +134,26 @@ def test_websocket_event_broadcast():
         ch.unregister_ws(owner, "ws-event")
         ch.disconnect_ws(owner, "ws-event")
     asyncio.run(run())
+
+
+def test_harness_list_exposes_online_alias():
+    """The Go TUI reads `online`; the API must expose it (connected is canonical)."""
+    import time
+    owner = "harness-online-alias"
+    st = ch._owner_state(owner)
+    st["harnesses"]["h1"] = {
+        "queue": None, "last_poll": time.time(), "name": "mainrig",
+        "workspace": "", "platform": "windows", "arch": "amd64",
+    }
+    out = ch.harnesses(owner)
+    assert out and out[0]["name"] == "mainrig"
+    assert out[0]["connected"] is True
+    assert out[0]["online"] is True
+
+    st["harnesses"]["h2"] = {
+        "queue": None, "last_poll": 0.0, "name": "old",
+        "workspace": "", "platform": "", "arch": "",
+    }
+    offline = {h["id"]: h for h in ch.harnesses(owner, include_offline=True)}
+    assert offline["h2"]["connected"] is False
+    assert offline["h2"]["online"] is False

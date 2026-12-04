@@ -36,8 +36,9 @@ lrf --url http://127.0.0.1:8199 --key sk-farm-...
 lrf --url https://farm.example --user zazi
 ```
 
-Loopback connections may be trusted. From another machine pass `--key`, or use
-`--user`/`--password` for a web login. If the farm answers `401`, the terminal
+Bare hosts and loopback HTTP default to HTTPS. Self-signed certificates use
+trust-on-first-use, then stay pinned. From another machine use a web login;
+shared auth from the companion app is reused automatically. If the farm answers `401`, the terminal
 automatically opens a sign-in screen; successful login saves the session cookie
 to the platform config directory (`llama-farm/harness.json`) and later launches
 reconnect without prompting. Use `--save` to persist URL/key/model changes.
@@ -48,17 +49,24 @@ Every install creates the short alias `lrf` (and `LRF` where the filesystem is c
 GUI through commands and a chat-first interface:
 
 - chats: `/new`, `/open`, `/delete`, `/fork`, `/archive`, `/import`, `/export`, `/search`
-- models/settings: `/model`, `/decision`, `/settings`, `/config`
+- models/settings: `/model` (provider picker first, then that provider's model list), `/decision`, `/settings`, `/config`
+- providers: `/provider-catalog` (choose a preset, then configure it in a modal), `/provider-remove`
 - tools: `/skills`, `/mcp`, `/prompts`, `/terminal`
 - memory: `/collection`, `/memory ensure|create|clear|delete`
-- artifacts/agents: `/artifacts`, `/artifact-download`, `/artifact-delete`, `/agents`, `/agent-cancel`
+- artifacts/agents: `/artifacts`, `/artifact-download`, `/artifact-delete`; sub-agents appear in the live side panel
 - automations/notifications: `/automations`, `/automation-run`, `/automation-toggle`, `/automation-delete`, `/notifications`
+- stop: `/stop` or `esc`/`ctrl+x`
 - `/reload` resynchronizes from the farm
 
 ## Keys
 
-`enter` send · `ctrl+j` newline · `esc` stop · `ctrl+n` new chat ·
-`ctrl+b` toggle chat list · `pgup`/`pgdown` scroll · `ctrl+r` reload.
+`enter` send · `ctrl+j` newline · `esc`/`ctrl+x` stop · `ctrl+n` new chat ·
+`ctrl+b` toggle chat list · `ctrl+a` toggle the live agent side panel ·
+`pgup`/`pgdown` scroll · `ctrl+r` reload.
+
+The header always shows the current machine (`Farm`, `Farm native`, or the
+selected companion harness). While generating, the footer shows the stop keys.
+Assistant text and tool cards render in their original interleaved order.
 
 ## Long chats
 

@@ -1749,6 +1749,13 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <div id="setup-step-3" hidden>
           <p class="hint" style="margin-top:0">Install stock llama.cpp + <code>ggml-rpc-server</code> and llama-swap on this machine. One click; no terminal.</p>
+          <div class="card" style="margin:10px 0;padding:8px 10px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <p class="hint" style="margin:0">Host dependencies on <b>this machine</b> (Docker, Node, uv, git) — resolved for its OS.</p>
+              <button type="button" class="small" data-host-deps-refresh="setup-host-deps-list">Refresh</button>
+            </div>
+            <div id="setup-host-deps-list" style="margin-top:6px"><p class="hint" style="margin:0">Checking…</p></div>
+          </div>
           <div class="row">
             <button type="button" class="small" id="setup-install-engines" style="background:var(--accent-dim);color:var(--accent);border-color:var(--accent)"><i class="fa-solid fa-download"></i> Install engines on this machine</button>
             <button type="button" class="small" id="setup-engines-machines">Open Machines</button>
@@ -1783,6 +1790,13 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <div id="setup-step-6" hidden>
           <p class="hint" style="margin-top:0">Farm Addons are optional. Add only what you need now; everything can be changed later. Every addon and its catalog is separately permissioned.</p>
+          <div class="card" style="margin:10px 0;padding:8px 10px">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+              <p class="hint" style="margin:0">Memory and Terminal addons use <b>Docker</b>; MCP npm servers use Node. Install them here if needed.</p>
+              <button type="button" class="small" data-host-deps-refresh="setup-host-deps-addons-list">Refresh</button>
+            </div>
+            <div id="setup-host-deps-addons-list" style="margin-top:6px"><p class="hint" style="margin:0">Checking…</p></div>
+          </div>
           <div class="setup-sec">
             <div class="acc-sec-head"><h4><i class="fa-solid fa-wand-magic-sparkles"></i> Recommended first addons</h4><p>These stay inside the walkthrough. They do not open other tabs or change access permissions.</p></div>
             <div class="setup-action-grid">

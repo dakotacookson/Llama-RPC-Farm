@@ -27,3 +27,20 @@ jobs:
 
       - name: Run tests
         run: python -m pytest tests
+
+  tui:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: tui
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+      - name: Vet, build, and test Harness TUI
+        run: |
+          go vet ./...
+          go build ./...
+          go test ./...

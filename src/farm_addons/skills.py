@@ -173,15 +173,34 @@ def _slug(text: str) -> str:
     return re.sub(r"-{2,}", "-", s)[:64]
 
 
+def _simple_frontmatter(block: str) -> dict:
+    """Best-effort YAML fallback for common hand-written SKILL.md files."""
+    meta = {}
+    for line in (block or "").splitlines():
+        m = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
+        if not m:
+            continue
+        key, val = m.group(1), m.group(2).strip()
+        if key not in ("name", "description", "license", "version"):
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        meta[key] = val
+    return meta
+
+
 def _frontmatter(text: str):
-    m = re.match(r"^---\n(.*?)\n---\n?", text or "", re.S)
+    raw = str(text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    m = re.match(r"^---\n(.*?)\n---(?:\n|$)", raw, re.S)
     if not m:
-        return {}, text or ""
+        return {}, raw
     try:
         meta = yaml.safe_load(m.group(1)) or {}
+        if not isinstance(meta, dict):
+            meta = {}
     except Exception:
-        meta = {}
-    return (meta if isinstance(meta, dict) else {}), (text or "")[m.end():]
+        meta = _simple_frontmatter(m.group(1))
+    return meta, raw[m.end():]
 
 
 def validate(text: str):
@@ -192,8 +211,8 @@ def validate(text: str):
     desc = str(meta.get("description") or "").strip()
     if not _NAME_RE.match(name) or len(name) > 64:
         errors.append("name must be lowercase a-z0-9 with hyphens, <=64")
-    if not (1 <= len(desc) <= 1024):
-        errors.append("description must be 1..1024 characters")
+    if not desc:
+        errors.append("description is required")
     return meta, errors
 
 
@@ -278,8 +297,8 @@ def create_skill(name: str, description: str, body: str, license: str = "",
     desc = (description or "").strip()
     if not _NAME_RE.match(slug):
         raise ValueError("name must produce a valid slug")
-    if not (1 <= len(desc) <= 1024):
-        raise ValueError("description must be 1..1024 characters")
+    if not desc:
+        raise ValueError("description is required")
     if guard:
         err = guard(slug)
         if err:
@@ -310,12 +329,24 @@ def install_single(text: str, fallback: str = "") -> str:
 
 
 def _safe_extract(zf: zipfile.ZipFile, dest: str):
+    """Extract with Windows-created zip paths normalized to POSIX.
+
+    Compress-Archive and many Windows tools write entries like
+    ``skill\\SKILL.md``. On Linux that backslash is a filename character, so
+    extractall() creates one flat file and the skill folder is never found.
+    """
     base = os.path.realpath(dest)
-    for n in zf.namelist():
-        target = os.path.realpath(os.path.join(dest, n))
+    for info in zf.infolist():
+        name = info.filename.replace("\\", "/").lstrip("/")
+        target = os.path.realpath(os.path.join(dest, name))
         if target != base and not target.startswith(base + os.sep):
-            raise ValueError("unsafe zip path: " + n)
-    zf.extractall(dest)
+            raise ValueError("unsafe zip path: " + info.filename)
+        if info.is_dir() or name.endswith("/"):
+            os.makedirs(target, exist_ok=True)
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with zf.open(info) as src, open(target, "wb") as out:
+            shutil.copyfileobj(src, out)
 
 
 def install_zip_bytes(data: bytes, subdir: str = "", guard=None):
