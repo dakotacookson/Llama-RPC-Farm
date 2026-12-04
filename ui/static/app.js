@@ -21576,32 +21576,23 @@ async function _asstClearChat() {
 async function _asstDeleteChat(id = "") {
   const cid = id || _asst.chatId;
   if (!cid) return;
-  _asstAgentClose();
-  _asstAgentRows = [];
-  _asstAgentReported.clear();
-  _asstRenderAgents();
-  await _asstAnimateChatOut(cid);
+  const wasActive = cid === _asst.chatId;
   _asst.deletedChatIds.add(cid);
+  _asst.chatList = (_asst.chatList || []).filter(c => c.id !== cid);
+  if (wasActive) {
+    // Local-first: remove the chat and open a fresh local chat immediately.
+    await _asstNewChat(true);
+  } else {
+    _asstRenderChatList();
+  }
+  toast("Chat deleted", "warn");
   try {
     const r = await api("DELETE", `/api/assistant/chats/${encodeURIComponent(cid)}`);
-    _asst.chatList = (r.chats && r.chats.chats) || [];
-    const next = (r.chats && r.chats.active) ||
-      (_asst.chatList[0] && _asst.chatList[0].id) || "";
-    if (next) {
-      await _asstSelectChat(next);
-    } else {
-      _asst.chatId = null;
-      _asst.history = [];
-      _asst.pinnedDocs = [];
-      _asstTodos = [];
-      _asstRenderTodos();
-      _asstRenderHistory();
-      _asstRenderAttachments();
-      _asstRenderChatList();
-    }
-    toast("Chat deleted", "ok");
+    _asst.chatList = (r.chats && r.chats.chats) || _asst.chatList;
+    _asstRenderChatList();
   } catch (e) {
     toast("Could not delete chat: " + (e.message || e), "bad");
+    _asst.deletedChatIds.delete(cid);
     _asstRefreshChatList();
   }
 }

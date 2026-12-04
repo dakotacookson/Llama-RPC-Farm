@@ -3272,6 +3272,26 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		if len(fields) > 1 {
 			id = fields[1]
 		}
+		if id == "" {
+			return m.noticeCmd("no active chat")
+		}
+		kept := make([]api.Chat, 0, len(m.chats))
+		for _, c := range m.chats {
+			if c.ID != id {
+				kept = append(kept, c)
+			}
+		}
+		m.chats = kept
+		if m.chat.ID == id {
+			m.chat = api.Chat{}
+			m.toolTrace = nil
+			m.curIndex = -1
+			m.agents = nil
+			m.busy = false
+		}
+		m.notice = "Chat deleted"
+		m.status = "chat deleted"
+		m.refresh()
 		return func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
