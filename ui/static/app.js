@@ -21410,16 +21410,16 @@ async function _asstLoadChats() {
   try {
     const r = await api("GET", "/api/assistant/chats");
     _asst.chatList = r.chats || [];
-    let id = r.active || (_asst.chatList[0] && _asst.chatList[0].id);
-    if (!id) {
-      _asst.chatId = null;
-      _asst.history = [];
-      _asst.pinnedDocs = [];
-      _asstRenderHistory();
-      _asstRenderChatList();
-      return;
-    }
-    await _asstSelectChat(id);
+    // Always open a fresh local chat. History is not created on the server
+    // until the user sends the first message.
+    _asst.chatId = null;
+    _asst.activeChatMeta = null;
+    _asst.history = [];
+    _asst.pinnedDocs = [];
+    _asstTodos = [];
+    _asstRenderTodos();
+    _asstRenderHistory();
+    _asstRenderAttachments();
     _asstRenderChatList();
   } catch (_) {
     _asst.history = [];
@@ -21463,27 +21463,20 @@ async function _asstHandleRemoteChatDeleted(ids) {
 }
 
 async function _asstNewChat(silent = false) {
-  try {
-    const c = await api("POST", "/api/assistant/chats", { title: "" });
-    _asst.chatId = c.id;
-    _asst.chatList = [c, ...(_asst.chatList || []).filter(x => x.id !== c.id)];
-    _asst.history = [];
-    _asst.pinnedDocs = [];
-    _asstTodos = [];
-    _asstRenderTodos();
-    _asstAgentClose();
-    _asstAgentRows = [];
+  _asst.chatId = null;
+  _asst.activeChatMeta = null;
+  _asst.history = [];
+  _asst.pinnedDocs = [];
+  _asstTodos = [];
+  _asstRenderTodos();
+  _asstAgentClose();
+  _asstAgentRows = [];
   _asstAgentReported.clear();
-    _asstRenderAgents();
-    _asstLoadAgents();
-    _asstAgentsEnsureStream();
-    _asstRenderHistory();
-    _asstRenderAttachments();
-    _asstRenderChatList();
-    if (!silent) toast("New chat", "ok");
-  } catch (e) {
-    toast("Could not create chat: " + (e.message || e), "bad");
-  }
+  _asstRenderAgents();
+  _asstRenderHistory();
+  _asstRenderAttachments();
+  _asstRenderChatList();
+  if (!silent) toast("New chat", "ok");
 }
 
 async function _asstUndoChat() {

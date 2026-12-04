@@ -648,9 +648,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if !found {
 				m.chat = api.Chat{}
 			}
-		} else if m.chat.ID == "" && len(m.chats) > 0 {
-			m.chat = m.chats[0]
-			cmds = append(cmds, m.loadChat(m.chat.ID))
 		}
 		m.status = "ready"
 		if !m.eventsStarted && !m.loginNeeded {
@@ -1964,15 +1961,14 @@ func (m *Model) saveChatCmd() tea.Cmd {
 }
 
 func (m *Model) newChatCmd(title string) tea.Cmd {
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		var c api.Chat
-		if err := m.client.Post(ctx, "/api/assistant/chats", map[string]any{"title": title}, &c); err != nil {
-			return errMsg{err}
-		}
-		return chatLoadedMsg{c}
-	}
+	m.chat = api.Chat{}
+	m.toolTrace = nil
+	m.curIndex = -1
+	m.agents = nil
+	m.err = ""
+	m.notice = "new chat"
+	m.refresh()
+	return nil
 }
 
 func (m *Model) handleSync(ev map[string]any) {
