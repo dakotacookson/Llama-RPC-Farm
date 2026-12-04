@@ -21305,6 +21305,18 @@ function _asstAnimateChatOut(id) {
   });
 }
 
+function _asstChatBackend(c) {
+  let name = "Farm";
+  const hid = String(c.harness_id || "");
+  if (hid) {
+    const h = ((_asst.cfg || {}).desktop_agent_harnesses || []).find(x => x.id === hid);
+    name = h ? (h.name || h.host || hid) : hid;
+  }
+  const ws = String(c.workspace || "");
+  if (ws) name += " · " + ws;
+  return name;
+}
+
 function _asstRenderChatList() {
   const host = $("#asst-chat-list");
   if (!host) return;
@@ -21329,6 +21341,7 @@ function _asstRenderChatList() {
       <div class="asst-chat-item-main">
         <div class="asst-chat-item-title">${escHtml(c.title || "New chat")}</div>
         <div class="asst-chat-item-meta">${c.message_count || 0} msg · ${_asstChatAgo(c.updated)}</div>
+        <div class="asst-chat-item-meta" title="${escHtml(_asstChatBackend(c))}">${escHtml(_asstChatBackend(c))}</div>
       </div>
       <button type="button" class="asst-chat-item-del" data-chat-del="${escHtml(c.id)}" title="Delete chat"><i class="fa-solid fa-xmark"></i></button>
     </div>`;

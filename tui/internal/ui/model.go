@@ -1939,6 +1939,14 @@ func (m *Model) upsertTool(tc map[string]any, delta bool) {
 func (m *Model) saveChatCmd() tea.Cmd {
 	chatID := m.chat.ID
 	messages := append([]api.Message(nil), m.chat.Messages...)
+	harnessID := strings.TrimSpace(m.settings.DesktopHarness)
+	workspace := ""
+	for _, h := range m.cfgData.DesktopHarnesses {
+		if h.ID == harnessID {
+			workspace = h.Workspace
+			break
+		}
+	}
 	return func() tea.Msg {
 		if chatID == "" {
 			return nil
@@ -1948,6 +1956,8 @@ func (m *Model) saveChatCmd() tea.Cmd {
 		err := m.client.Post(ctx, "/api/assistant/chats/"+chatID, map[string]any{
 			"messages":    messages,
 			"pinned_docs": m.chat.PinnedDocs,
+			"workspace":   workspace,
+			"harness_id":  harnessID,
 		}, nil)
 		if err != nil {
 			var he *api.HTTPError
@@ -2340,7 +2350,15 @@ func renderChatPicker(chats []api.Chat, current string, cursor, limit int) strin
 		if c.ID == current {
 			tag = lipgloss.NewStyle().Foreground(good).Render("  current")
 		}
-		line := mark + title + tag
+		backend := "Farm"
+		if c.HarnessID != "" {
+			backend = c.HarnessID
+		}
+		if c.Workspace != "" {
+			backend += " · " + c.Workspace
+		}
+		line := mark + title + tag + "\n    " +
+			lipgloss.NewStyle().Foreground(muted).Render(truncate(backend, 72))
 		if i == cursor {
 			line = highlightSelected(line)
 		}
@@ -3225,7 +3243,14 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		if arg == "list" {
 			var b strings.Builder
 			for i, c := range m.chats {
-				b.WriteString(fmt.Sprintf("%2d  %s  %s\n", i+1, c.ID, c.Title))
+				backend := "farm"
+				if c.HarnessID != "" {
+					backend = c.HarnessID
+				}
+				if c.Workspace != "" {
+					backend += " · " + c.Workspace
+				}
+				b.WriteString(fmt.Sprintf("%2d  %s  %s  [%s]\n", i+1, c.ID, c.Title, backend))
 			}
 			return func() tea.Msg { return noticeMsg{b.String()} }
 		}

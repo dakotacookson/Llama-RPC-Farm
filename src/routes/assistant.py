@@ -1409,6 +1409,8 @@ def _list_chats(owner: str, key: str = "") -> dict:
         chats.append({"id": c["id"], "title": c.get("title") or "New chat",
                       "message_count": len(c.get("messages") or []),
                       "updated": c.get("updated"),
+                      "workspace": str(c.get("workspace") or ""),
+                      "harness_id": str(c.get("harness_id") or ""),
                       "archived": bool(c.get("archived")),
                       "active": c["id"] == active})
     return {"active": active, "chats": chats}
