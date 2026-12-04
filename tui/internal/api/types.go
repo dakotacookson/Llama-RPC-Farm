@@ -12,10 +12,19 @@ type Chat struct {
 }
 
 type Message struct {
-	Role      string `json:"role"`
-	Content   string `json:"content"`
-	Reasoning string `json:"reasoning,omitempty"`
-	Tools     []Tool `json:"tools,omitempty"`
+	Role      string    `json:"role"`
+	Content   string    `json:"content"`
+	Reasoning string    `json:"reasoning,omitempty"`
+	Tools     []Tool    `json:"tools,omitempty"`
+	Segments  []Segment `json:"segments,omitempty"`
+}
+
+type Segment struct {
+	Type   string `json:"type"`
+	Text   string `json:"text,omitempty"`
+	Name   string `json:"name,omitempty"`
+	Args   string `json:"args,omitempty"`
+	Output string `json:"output,omitempty"`
 }
 
 type Tool struct {
