@@ -30,6 +30,7 @@ Frontend is vanilla JS; all state lives in `config/*.yaml`.
 | [architecture.md](architecture.md) | Module map, request flow, data flow, what owns what |
 | [api.md](api.md) | HTTP + WebSocket endpoints, grouped by tab |
 | [cli.md](cli.md) | `farmctl`: headless CLI over the same API — status, models, start/stop, launch/unload, tune, assistant/ask, terminal/addons, machines/groups, doctor, snapshot |
+| [host-dependencies.md](host-dependencies.md) | Main-machine host deps (Docker, Node, uv, git): OS/distro/arch-aware detection + install, API/CLI |
 | [configuration.md](configuration.md) | All `config/` files: what each stores, who writes it, safe-to-edit rules |
 | [secrets.md](secrets.md) | The Fernet vault, agent tokens, `.env` keys, sidecar, injection tests |
 | [../SECURITY.md](../SECURITY.md) | Threat model, trusted-network rules, vulnerability reporting, hardening |

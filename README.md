@@ -182,6 +182,7 @@ login and include the embedded gateway.
 ./farmctl ask "Summarize this" --model my-model  # stream one reply
 ./farmctl terminal --status           # Open Terminal addon
 ./farmctl addons --compatibility      # Linux/macOS/Windows/ARM support
+./farmctl deps                        # host deps (Docker/Node/uv); --install ID
 ./farmctl doctor                      # readiness checklist
 ```
 
@@ -345,6 +346,7 @@ control over where every layer runs. More:
 | [docs/faq.md](docs/faq.md) | RPC speed, matching GPUs, Windows, security, and common questions |
 | [docs/architecture.md](docs/architecture.md) | Module map, request/data flow |
 | [docs/rpc-model.md](docs/rpc-model.md) | RPC numbering, device tokens, ports, generated scripts |
+| [docs/host-dependencies.md](docs/host-dependencies.md) | Main-machine host deps (Docker/Node/uv/git): OS-aware detection and one-click install |
 | [docs/configuration.md](docs/configuration.md) | Every config file, what owns it — incl. `storage_mode` / model sync and engine selection |
 | [docs/api.md](docs/api.md) | Full HTTP/WebSocket endpoint reference |
 | [docs/staging.md](docs/staging.md) | Staging build prereleases, download testing, and manual promotion to main |

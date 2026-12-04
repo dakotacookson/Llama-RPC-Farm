@@ -23,14 +23,20 @@ def _arch() -> str:
 
 
 def _docker() -> bool:
-    b = shutil.which("docker") or shutil.which("docker.exe")
-    if not b:
-        return False
+    # Single source of truth for "Docker is usable" lives in host_deps so the
+    # compatibility matrix and the host-dependency panel cannot disagree.
     try:
-        return subprocess.run([b, "info"], capture_output=True,
-                              timeout=10).returncode == 0
+        import host_deps
+        return host_deps.docker_available()
     except Exception:
-        return False
+        b = shutil.which("docker") or shutil.which("docker.exe")
+        if not b:
+            return False
+        try:
+            return subprocess.run([b, "info"], capture_output=True,
+                                  timeout=10).returncode == 0
+        except Exception:
+            return False
 
 
 def matrix() -> dict:
@@ -55,14 +61,16 @@ def matrix() -> dict:
         "id": "memory", "name": "Memory (Qdrant/RAG)", "mode": "auto",
         "supported": docker, "platforms": ["linux", "macos", "windows"],
         "reason": ("" if docker else
-                   "Docker is required. Install Docker/Desktop and start it."),
+                   "Docker is required. Install it from the host-dependencies "
+                   "panel (Setup → Engines, or Farm Addons), then start it."),
     })
     addons.append({
         "id": "terminals", "name": "Open Terminal sandbox", "mode": "auto",
         "supported": bool(docker and not arm),
         "platforms": ["linux", "macos", "windows"],
         "reason": ("" if docker and not arm else
-                   ("Docker is required." if not docker else
+                   ("Docker is required. Install it from the host-dependencies "
+                    "panel, then start it." if not docker else
                     "The Open Terminal image is not officially supported on "
                     "ARM; use an amd64 Docker host.")),
     })

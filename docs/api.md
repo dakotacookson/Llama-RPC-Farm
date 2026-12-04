@@ -256,6 +256,17 @@ the caller's auth.
 Agent PTY (`/ws/terminal`) is POSIX-only; Windows is explicitly unsupported
 and should use the Docker-backed Open Terminal addon.
 
+## Host dependencies (main machine)
+
+| Method + Path | Purpose |
+|---|---|
+| `GET /api/host-deps` | Host dependency report for the app machine: `platform`, distro family, `arch`, per-dependency `{id,name,present,ready,satisfied,version,installable,install_command,url,required_by,reason}`, `missing` list |
+| `GET /api/host-deps/{id}` | One dependency's status (`python`, `docker`, `node`, `uv`, `pipx`, `git`) |
+| `POST /api/host-deps/{id}/install` | Install one dependency; streams NDJSON `{"event":"log"|"done"}`. Body `{"dry_run": true}` prints the OS/distro command only. Admin key required. |
+
+Separate from peer engine installs (`/api/tools/install`): this resolves
+dependencies on the machine running the app. See `docs/host-dependencies.md`.
+
 ## Harness
 
 | Method + Path | Purpose |

@@ -431,3 +431,79 @@ def test_ask_streams_content(monkeypatch, capsys):
     cap = capsys.readouterr()
     assert "hello" in cap.out
     assert "think" in cap.err
+
+
+def test_deps_status_renders_host_report(monkeypatch, capsys):
+    data = {
+        "platform": "linux", "distro": "debian", "arch": "amd64",
+        "deps": [
+            {"id": "docker", "name": "Docker", "satisfied": False,
+             "version": None, "reason": "Docker is not installed.",
+             "install_command": "sudo apt-get install -y docker.io"},
+            {"id": "python", "name": "Python", "satisfied": True,
+             "version": "3.12.0", "reason": "", "install_command": None},
+        ],
+        "missing": ["docker"], "satisfied": False,
+    }
+    fake, _ = _fake({"/api/host-deps": data})
+    monkeypatch.setattr(farmctl.Client, "request", fake)
+    assert farmctl.main(["deps"]) == 0
+    out = capsys.readouterr().out
+    assert "host: linux/debian/amd64" in out
+    assert "docker" in out and "MISSING" in out
+    assert "apt-get" in out
+    assert "python" in out and "ok" in out
+
+
+class _NdjsonStream:
+    def __init__(self, lines):
+        self._lines = lines
+
+    def __iter__(self):
+        return iter(self._lines)
+
+    def close(self):
+        pass
+
+
+def test_deps_install_streams_ndjson(monkeypatch, capsys):
+    events = [
+        json.dumps({"event": "log", "message": "Docker: preparing"}).encode(),
+        json.dumps({"event": "done", "ok": True, "id": "docker",
+                    "status": {"satisfied": True}}).encode(),
+    ]
+    captured = {}
+
+    def fake_stream(self, method, path, body=None, timeout=None):
+        captured.update(method=method, path=path, body=body)
+        return _NdjsonStream(events)
+
+    monkeypatch.setattr(farmctl.Client, "stream", fake_stream)
+    assert farmctl.main(["deps", "--install", "docker"]) == 0
+    assert captured["method"] == "POST"
+    assert captured["path"] == "/api/host-deps/docker/install"
+    assert captured["body"] == {"dry_run": False}
+    out = capsys.readouterr().out
+    assert "Docker: preparing" in out
+    assert "docker: OK" in out
+
+
+def test_deps_install_dry_run_and_failure(monkeypatch, capsys):
+    events = [
+        json.dumps({"event": "log", "message": "$ winget install"}).encode(),
+        json.dumps({"event": "done", "ok": False, "id": "node",
+                    "dry_run": True}).encode(),
+    ]
+    captured = {}
+
+    def fake_stream(self, method, path, body=None, timeout=None):
+        captured.update(path=path, body=body)
+        return _NdjsonStream(events)
+
+    monkeypatch.setattr(farmctl.Client, "stream", fake_stream)
+    assert farmctl.main(["deps", "--install", "node", "--dry-run"]) == 1
+    assert captured["path"] == "/api/host-deps/node/install"
+    assert captured["body"] == {"dry_run": True}
+    out = capsys.readouterr().out
+    assert "dry-run: no changes made" in out
+    assert "node: FAILED" in out

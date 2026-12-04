@@ -42,3 +42,12 @@ def test_skills_and_mcp_are_cross_platform(monkeypatch):
         m = _matrix(monkeypatch, platform=plat)
         assert m["skills"]["supported"] is True
         assert m["mcp"]["supported"] is True
+
+
+def test_docker_probe_delegates_to_host_deps(monkeypatch):
+    """compat and the host-dependency panel must share one Docker probe."""
+    import host_deps
+    monkeypatch.setattr(host_deps, "docker_available", lambda: True)
+    assert compat._docker() is True
+    monkeypatch.setattr(host_deps, "docker_available", lambda: False)
+    assert compat._docker() is False
