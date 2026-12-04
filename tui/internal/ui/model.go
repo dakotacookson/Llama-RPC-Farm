@@ -130,6 +130,7 @@ type Model struct {
 	artifactSources   map[string]string
 	filePicker        *filePicker
 	automationForm    *automationForm
+	providerForm      *providerForm
 
 	loginNeeded bool
 	loginURL    textinput.Model
@@ -226,6 +227,14 @@ type automationForm struct {
 	Fields []formField
 	Focus  int
 	Err    string
+}
+
+type providerForm struct {
+	Fields []formField
+	Focus  int
+	Err    string
+	EditID string
+	Preset bool
 }
 
 type commandSpec struct {
@@ -332,6 +341,7 @@ type automationsPickerMsg struct {
 	kind string
 }
 type listPickerMsg struct{ lp *listPicker }
+type providerPresetMsg struct{ preset map[string]any }
 type agentsDeletedMsg struct{ n int }
 type todosMsg struct{ todos []api.Todo }
 type capacityMsg struct {
@@ -964,6 +974,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		cmds = append(cmds, func() tea.Msg { return layoutMsg{} })
 
+	case providerPresetMsg:
+		m.openProviderForm(msg.preset)
+
 	case noticeMsg:
 		m.notice = msg.text
 		cmds = append(cmds, func() tea.Msg { return layoutMsg{} })
@@ -1214,6 +1227,30 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		default:
 			m.loginPass, cmd = m.loginPass.Update(msg)
 		}
+		return m, cmd
+	}
+	if m.providerForm != nil {
+		f := m.providerForm
+		switch k {
+		case "esc":
+			m.providerForm = nil
+			m.refresh()
+			return m, nil
+		case "tab", "down":
+			f.Fields[f.Focus].Input.Blur()
+			f.Focus = (f.Focus + 1) % len(f.Fields)
+			f.Fields[f.Focus].Input.Focus()
+			return m, textinput.Blink
+		case "shift+tab", "up":
+			f.Fields[f.Focus].Input.Blur()
+			f.Focus = (f.Focus - 1 + len(f.Fields)) % len(f.Fields)
+			f.Fields[f.Focus].Input.Focus()
+			return m, textinput.Blink
+		case "enter":
+			return m, m.submitProviderForm()
+		}
+		var cmd tea.Cmd
+		f.Fields[f.Focus].Input, cmd = f.Fields[f.Focus].Input.Update(msg)
 		return m, cmd
 	}
 	if m.automationForm != nil {
@@ -2725,6 +2762,27 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			m.settings.Collection = ""
 		}
 		return m.saveSettingsCmd("collection updated")
+	case "provider-catalog":
+		if len(ids) > 0 {
+			id := ids[0]
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				var out struct {
+					Providers []map[string]any `json:"providers"`
+				}
+				if err := m.client.Get(ctx, "/api/assistant/providers/catalog", &out); err != nil {
+					return errMsg{err}
+				}
+				for _, p := range out.Providers {
+					if fmt.Sprint(p["id"]) == id {
+						return providerPresetMsg{preset: p}
+					}
+				}
+				return errMsg{fmt.Errorf("provider preset not found: %s", id)}
+			}
+		}
+		return nil
 	case "provider-model":
 		if len(ids) > 0 {
 			m.settings.ChatModel = ids[0]
@@ -3213,21 +3271,14 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			if err := m.client.Get(ctx, "/api/assistant/providers/catalog", &out); err != nil {
 				return errMsg{err}
 			}
-			var b strings.Builder
+			lp := &listPicker{Kind: "provider-catalog", Title: "Add provider", Multi: false}
 			for _, p := range out.Providers {
-				status := ""
-				if fmt.Sprint(p["id"]) == "ollama" {
-					if m.cfgData.CloudConfigured {
-						status = "  ● connected"
-					} else {
-						status = "  not configured"
-					}
-				}
-				b.WriteString(fmt.Sprintf("%-18s %s%s\n  %s\n", fmt.Sprint(p["id"]),
-					fmt.Sprint(p["name"]), status, fmt.Sprint(p["base_url"])))
+				lp.Items = append(lp.Items, pickerItem{
+					ID: fmt.Sprint(p["id"]), Label: fmt.Sprint(p["name"]),
+					Desc: fmt.Sprint(p["base_url"]),
+				})
 			}
-			b.WriteString("\nUse /provider-setup <id> <api_key>")
-			return noticeMsg{b.String()}
+			return listPickerMsg{lp: lp}
 		}
 	case "provider-setup":
 		parts := strings.SplitN(strings.TrimSpace(arg), " ", 2)
@@ -3293,6 +3344,10 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			return commandDoneMsg{text: "provider configured: " + id, reload: true}
 		}
 	case "provider-add":
+		if strings.TrimSpace(arg) == "" {
+			m.openProviderForm(nil)
+			return nil
+		}
 		parts := strings.SplitN(arg, "|", 6)
 		if len(parts) < 5 {
 			return m.noticeCmd("usage: /provider-add id | name | base_url | api_key | model1,model2 | context")
@@ -4351,6 +4406,120 @@ func (m *Model) createAutomationCmd(payload map[string]any) tea.Cmd {
 	}
 }
 
+func (m *Model) openProviderForm(existing map[string]any) {
+	name, base, key, models, ctx := "", "", "", "", "32768"
+	editID := ""
+	if existing != nil {
+		editID = fmt.Sprint(existing["id"])
+		name = fmt.Sprint(existing["name"])
+		base = fmt.Sprint(existing["base_url"])
+		models = ""
+		if raw, ok := existing["models"].([]any); ok {
+			parts := make([]string, 0, len(raw))
+			for _, x := range raw {
+				parts = append(parts, fmt.Sprint(x))
+			}
+			models = strings.Join(parts, ", ")
+		}
+		if c := existing["context"]; c != nil {
+			ctx = fmt.Sprint(c)
+		}
+	}
+	fields := []formField{
+		{Label: "Provider ID", Input: newFormInput("openrouter")},
+		{Label: "Name", Input: newFormInput("OpenRouter")},
+		{Label: "Base URL", Input: newFormInput("https://...")},
+		{Label: "API key", Input: newFormInput("sk-...")},
+		{Label: "Models (comma separated)", Input: newFormInput("model-a, model-b")},
+		{Label: "Default context", Input: newFormInput("32768")},
+	}
+	fields[0].Input.SetValue(editID)
+	fields[1].Input.SetValue(name)
+	fields[2].Input.SetValue(base)
+	fields[3].Input.SetValue(key)
+	fields[4].Input.SetValue(models)
+	fields[5].Input.SetValue(ctx)
+	f := &providerForm{Fields: fields, EditID: editID}
+	if base != "" {
+		f.Focus = 3
+	}
+	f.Fields[f.Focus].Input.Focus()
+	m.providerForm = f
+	m.refresh()
+}
+
+func renderProviderForm(f *providerForm, limit int) string {
+	var b strings.Builder
+	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Cloud provider") + "  " +
+		lipgloss.NewStyle().Foreground(muted).Render("tab next · enter save · esc cancel") + "\n\n")
+	limit = max(3, min(limit, len(f.Fields)))
+	for i := 0; i < len(f.Fields); i++ {
+		mark := "  "
+		if i == f.Focus {
+			mark = "▸ "
+		}
+		b.WriteString(mark + lipgloss.NewStyle().Foreground(muted).Render(f.Fields[i].Label) + "\n  " +
+			f.Fields[i].Input.View() + "\n\n")
+	}
+	if f.Err != "" {
+		b.WriteString(lipgloss.NewStyle().Foreground(bad).Render(f.Err))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func (m *Model) submitProviderForm() tea.Cmd {
+	f := m.providerForm
+	if f == nil {
+		return nil
+	}
+	id := strings.TrimSpace(f.Fields[0].Input.Value())
+	name := strings.TrimSpace(f.Fields[1].Input.Value())
+	base := strings.TrimSpace(f.Fields[2].Input.Value())
+	key := strings.TrimSpace(f.Fields[3].Input.Value())
+	modelText := strings.TrimSpace(f.Fields[4].Input.Value())
+	ctxLimit, _ := strconv.Atoi(strings.TrimSpace(f.Fields[5].Input.Value()))
+	if ctxLimit <= 0 {
+		ctxLimit = 32768
+	}
+	var models []string
+	for _, x := range strings.Split(modelText, ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			models = append(models, x)
+		}
+	}
+	if id == "" || base == "" || len(models) == 0 {
+		f.Err = "provider ID, base URL, and models are required"
+		m.refresh()
+		return nil
+	}
+	m.providerForm = nil
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		var out struct {
+			Providers []map[string]any `json:"providers"`
+		}
+		if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+			return errMsg{err}
+		}
+		next := make([]map[string]any, 0, len(out.Providers)+1)
+		for _, p := range out.Providers {
+			if fmt.Sprint(p["id"]) != id {
+				next = append(next, p)
+			}
+		}
+		next = append(next, map[string]any{
+			"id": id, "name": name, "base_url": base, "api_key": key,
+			"models": models, "context": ctxLimit,
+		})
+		if err := m.client.Put(ctx, "/api/assistant/providers",
+			map[string]any{"providers": next}, nil); err != nil {
+			return errMsg{err}
+		}
+		return commandDoneMsg{text: "provider saved: " + id, reload: true}
+	}
+}
+
 func renderAutomationForm(f *automationForm, limit int) string {
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("New automation") + "  " +
@@ -4746,6 +4915,8 @@ func (m *Model) modal() (string, bool) {
 		content = renderQuestion(m.pendingQ)
 	case m.automationForm != nil:
 		content = renderAutomationForm(m.automationForm, limit)
+	case m.providerForm != nil:
+		content = renderProviderForm(m.providerForm, limit)
 	case m.filePicker != nil:
 		content = renderFilePicker(m.filePicker, limit)
 	case m.listPicker != nil:
