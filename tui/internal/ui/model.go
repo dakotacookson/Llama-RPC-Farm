@@ -234,6 +234,7 @@ type providerForm struct {
 	Fields       []formField
 	Focus        int
 	Err          string
+	Title        string
 	EditID       string
 	Preset       bool
 	Internal     bool
@@ -4617,7 +4618,7 @@ func (m *Model) openProviderForm(existing map[string]any) {
 	}
 	fields[0].Input.SetValue(editID)
 	fields[1].Input.SetValue(name)
-	if internal {
+	if existing != nil {
 		fields[0].Hidden = true
 		fields[1].Hidden = true
 		fields[2].Hidden = true
@@ -4627,7 +4628,12 @@ func (m *Model) openProviderForm(existing map[string]any) {
 	}
 	fields[3].Input.SetValue(key)
 	fields[4].Input.SetValue(models)
-	f := &providerForm{Fields: fields, EditID: editID, Internal: internal, InternalBase: base}
+	title := "Custom provider"
+	if existing != nil {
+		title = name
+	}
+	f := &providerForm{Fields: fields, Title: title, EditID: editID,
+		Internal: internal, InternalBase: base}
 	if base != "" {
 		f.Focus = 3
 	}
@@ -4638,7 +4644,11 @@ func (m *Model) openProviderForm(existing map[string]any) {
 
 func renderProviderForm(f *providerForm, limit int) string {
 	var b strings.Builder
-	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Cloud provider") + "  " +
+	title := f.Title
+	if title == "" {
+		title = "Cloud provider"
+	}
+	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(title) + "  " +
 		lipgloss.NewStyle().Foreground(muted).Render("tab next · enter save · esc cancel") + "\n\n")
 	limit = max(3, min(limit, len(f.Fields)))
 	for i := 0; i < len(f.Fields); i++ {
@@ -4666,7 +4676,7 @@ func (m *Model) submitProviderForm() tea.Cmd {
 	id := strings.TrimSpace(f.Fields[0].Input.Value())
 	name := strings.TrimSpace(f.Fields[1].Input.Value())
 	base := strings.TrimSpace(f.Fields[2].Input.Value())
-	if f.Internal && f.InternalBase != "" {
+	if f.InternalBase != "" {
 		base = f.InternalBase
 	}
 	key := strings.TrimSpace(f.Fields[3].Input.Value())
