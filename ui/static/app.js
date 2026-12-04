@@ -20072,7 +20072,8 @@ function _asstSideTab(name) {
   const autos = $("#asst-side-automations");
   if (autos) autos.hidden = name !== "automations";
   if (name === "artifacts") _asstLoadArtifacts();
-  if (name === "automations") _asstLoadAutomations();
+  if (name === "automations") { _asstLoadAutomations(); _asstAutoPollStart(); }
+  else { _asstAutoPollStop(); }
   if (name === "agents") {
     _asstLoadAgents();
     _asstAgentsEnsureStream();
@@ -20656,6 +20657,19 @@ async function _asstAutoLive(jobId) {
   _asstAutoLiveTimer = setInterval(tick, 1000);
 }
 
+let _asstAutoPollTimer = null;
+function _asstAutoPollStart() {
+  if (_asstAutoPollTimer) return;
+  _asstAutoPollTimer = setInterval(() => {
+    const pane = $("#asst-side-automations");
+    if (!pane || pane.hidden || document.visibilityState === "hidden") return;
+    _asstLoadAutomations();
+  }, 4000);
+}
+function _asstAutoPollStop() {
+  if (_asstAutoPollTimer) { clearInterval(_asstAutoPollTimer); _asstAutoPollTimer = null; }
+}
+
 function _asstRenderAutomations() {
   const host = $("#asst-auto-list");
   if (!host) return;
@@ -20664,13 +20678,13 @@ function _asstRenderAutomations() {
     return;
   }
   host.innerHTML = _asstAutoJobs.map(j => `
-    <div class="server-chip" style="display:block;margin-bottom:6px;padding:8px 10px">
+    <div class="server-chip${j.running ? " auto-running" : ""}" data-auto-card="${escHtml(j.id)}" style="display:block;margin-bottom:6px;padding:8px 10px">
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
         <b>${escHtml(j.name || "Automation")}</b>
         <span class="serving-ind">${escHtml(j.target || "sandbox")}${j.harness_id ? " · " + escHtml(j.harness_id) : ""}</span>
+        ${j.running ? '<span class="serving-ind auto-live-ind" title="Running now — click the card to watch live"><i class="fa-solid fa-circle-notch fa-spin"></i> running</span>' : ""}
         <span class="hint">${escHtml(j.kind || "task")} · ${j.enabled ? "enabled" : "paused"}</span>
         <span style="flex:1"></span>
-        ${j.running ? `<button class="small" data-auto-live="${escHtml(j.id)}" title="Watch the running automation"><i class="fa-solid fa-tower-broadcast"></i> Live</button>` : ""}
         <button class="small" data-auto-run="${escHtml(j.id)}"><i class="fa-solid fa-play"></i> Run</button>
         <button class="small" data-auto-history="${escHtml(j.id)}"><i class="fa-solid fa-list"></i> History</button>
         <button class="small" data-auto-toggle="${escHtml(j.id)}">${j.enabled ? "Pause" : "Resume"}</button>
@@ -20706,14 +20720,16 @@ function _asstRenderAutomations() {
       showAddonsTextModal("Automation history", text);
     } catch (e) { toast(e.message || e, "bad"); }
   });
-  host.querySelectorAll("[data-auto-live]").forEach(b => b.onclick = () =>
-    _asstAutoLive(b.dataset.autoLive));
+  host.querySelectorAll("[data-auto-card]").forEach(card => {
+    card.onclick = (e) => {
+      if (e.target.closest("button, a, summary, input, select")) return;
+      const j = _asstAutoJobs.find(x => x.id === card.dataset.autoCard);
+      if (j && j.running) _asstAutoLive(j.id);
+    };
+  });
   host.querySelectorAll("[data-auto-run]").forEach(b => b.onclick = async () => {
-    const id = b.dataset.autoRun;
     toast("Running automation…", "info");
-    const runP = api("POST", "/api/assistant/automations/" + encodeURIComponent(id) + "/run", {});
-    setTimeout(() => _asstAutoLive(id), 300);
-    try { await runP; toast("Automation finished", "ok"); _asstLoadAutomations(); }
+    try { await api("POST", "/api/assistant/automations/" + encodeURIComponent(b.dataset.autoRun) + "/run", {}); toast("Automation finished", "ok"); _asstLoadAutomations(); }
     catch (e) { toast(e.message || e, "bad"); }
   });
 }
