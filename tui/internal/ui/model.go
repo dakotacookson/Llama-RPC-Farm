@@ -3690,6 +3690,18 @@ func (m *Model) runCommand(line string) tea.Cmd {
 					}
 					lp.Items = append(lp.Items, pickerItem{ID: "prov:" + pid, Label: name, Desc: pid})
 				}
+				for _, p := range provs.Providers {
+					pid := fmt.Sprint(p["id"])
+					if pid == "" || seen[pid] {
+						continue
+					}
+					seen[pid] = true
+					name := fmt.Sprint(p["name"])
+					if name == "" {
+						name = pid
+					}
+					lp.Items = append(lp.Items, pickerItem{ID: "prov:" + pid, Label: name, Desc: pid})
+				}
 				return listPickerMsg{lp: lp}
 			}
 		}
