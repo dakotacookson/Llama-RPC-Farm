@@ -259,6 +259,7 @@ var localCommands = []commandSpec{
 	{"chats", "Open the session picker", false},
 	{"open", "Open a session picker, or by id/number", false},
 	{"delete", "Delete the active session", true},
+	{"stop", "Stop the current model response", false},
 	{"clear", "Clear the active session history", false},
 	{"fork", "Fork the active session", true},
 	{"archive", "Archive the active session", true},
@@ -1444,7 +1445,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if k == "esc" {
+	if k == "ctrl+x" || (k == "esc" && m.streamCancel != nil) {
 		if m.streamCancel != nil {
 			m.status = "stopped"
 			m.streamCancel()
@@ -3292,6 +3293,12 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			}
 			return commandDoneMsg{text: "deleted " + id, reload: true}
 		}
+	case "stop":
+		if m.streamCancel != nil {
+			m.status = "stopped"
+			m.streamCancel()
+		}
+		return m.noticeCmd("stopped")
 	case "clear":
 		return func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -3903,6 +3910,7 @@ const helpText = `Harness terminal commands:
   /sessions               session picker (/chats list for text)
   /open [id|number]       open chat (empty = picker)
   /delete [id]            delete chat
+  /stop                   stop the current model response
   /clear                  clear active history
   /model [id]             pick/show chat model
   /decision [id]          pick/show decision model
@@ -3937,7 +3945,7 @@ const helpText = `Harness terminal commands:
   /reload                 reload from farm
   /quit                   exit
 
-Keys: enter send · shift+enter newline · esc stop · ctrl+n new chat
+Keys: enter send · shift+enter newline · esc/ctrl+x stop · ctrl+n new chat
       ctrl+b sessions · ctrl+a info · ctrl+t tools · alt+up/down scroll
 Flags: --url URL --key KEY --pin-sha256 FP --allow-http --user NAME`
 
@@ -5657,7 +5665,11 @@ func (m *Model) View() string {
 	} else if m.notice != "" {
 		statusLine = lipgloss.NewStyle().Foreground(muted).MaxWidth(m.width).Render(m.notice) + "\n"
 	}
-	hints := lipgloss.NewStyle().Foreground(muted).Render("enter send · shift+enter newline · click thinking/tools · pgup/pgdn scroll")
+	hintText := "enter send · shift+enter newline · click thinking/tools · pgup/pgdn scroll"
+	if m.busy {
+		hintText = "esc/ctrl+x stop · enter queue · pgup/pgdn scroll"
+	}
+	hints := lipgloss.NewStyle().Foreground(muted).Render(hintText)
 	rightInfo := lipgloss.NewStyle().Foreground(muted).Render(fmt.Sprintf("%s · %s", truncate(model, 28), m.themeFamily))
 	gap := m.width - 4 - lipgloss.Width(hints) - lipgloss.Width(rightInfo) - 2
 	if gap < 1 {
