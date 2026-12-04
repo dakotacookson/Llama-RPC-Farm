@@ -20489,6 +20489,28 @@ function _asstCloseNotifications() {
   $("#asst-notif-modal")?.remove();
 }
 
+function _asstCloseRunResult() {
+  $("#asst-run-result-modal")?.remove();
+}
+function _asstOpenRunResult(n) {
+  _asstCloseRunResult();
+  const back = document.createElement("div");
+  back.id = "asst-run-result-modal";
+  back.className = "modal";
+  back.innerHTML = `
+    <div class="modal-backdrop" data-run-close></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:820px; width:min(96vw,820px)">
+      <div class="modal-header"><h3><i class="fa-solid fa-bell"></i> ${escHtml(n?.name || "Automation result")}</h3>
+        <button type="button" class="small" data-run-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+      <div class="modal-body" style="max-height:70vh; overflow:auto">
+        <div class="hint">${escHtml(n?.status || "")}${n?.outcome ? " · " + escHtml(n.outcome) : ""} · ${_asstChatAgo((n?.ts || 0) / 1000)}</div>
+        <div class="md-block" style="margin-top:8px">${renderMarkdown(String(n?.summary || n?.status || ""))}</div>
+      </div>
+    </div>`;
+  document.body.appendChild(back);
+  back.querySelectorAll("[data-run-close]").forEach(el => el.onclick = _asstCloseRunResult);
+}
+
 function _asstRenderNotifications() {
   const m = $("#asst-notif-modal");
   if (!m) return;
@@ -20506,26 +20528,17 @@ function _asstRenderNotifications() {
         <div class="notif-meta">${escHtml(n.status || "")}${n.outcome ? " · " + escHtml(n.outcome) : ""} · ${_asstChatAgo((n.ts || 0) / 1000)}</div>
       </div>
       <div class="notif-actions">
-        <button type="button" class="small" data-notif-open="${escHtml(n.id)}">Open chat</button>
+        <button type="button" class="small" data-notif-open="${escHtml(n.id)}">View</button>
         <button type="button" class="small" data-notif-dismiss="${escHtml(n.id)}">Dismiss</button>
       </div>
     </div>`).join("");
   host.querySelectorAll("[data-notif-run]").forEach(b => b.onclick = () => {
     const n = _asstNotifications.find(x => x.id === b.dataset.notifRun);
-    showAddonsTextModal(n?.name || "Automation result",
-                        n?.summary || n?.status || "", "");
+    _asstOpenRunResult(n);
   });
   host.querySelectorAll("[data-notif-open]").forEach(b => b.onclick = () => {
     const n = _asstNotifications.find(x => x.id === b.dataset.notifOpen);
-    _asstCloseNotifications();
-    const input = $("#asst-input");
-    if (input) {
-      input.value = "Scheduled automation: " + (n?.name || "Automation") +
-        "\n" + (n?.summary || n?.status || "") +
-        "\n\nInvestigate this and suggest the next step.";
-      input.focus();
-      _asstAutoGrow();
-    }
+    _asstOpenRunResult(n);
   });
   host.querySelectorAll("[data-notif-dismiss]").forEach(b => b.onclick = async () => {
     try {
