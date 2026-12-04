@@ -182,6 +182,10 @@ _SETTINGS_KEYS = {
 # farm models. Other farm features keep using llama-swap.
 OLLAMA_CLOUD_BASE = os.environ.get(
     "OLLAMA_CLOUD_BASE", "https://ollama.com").rstrip("/")
+PROVIDER_BRIDGE_BASE = os.environ.get(
+    "FARM_PROVIDER_BRIDGE_URL",
+    "http://127.0.0.1:" + os.environ.get("FARM_PROVIDER_BRIDGE_PORT", "8197"),
+).rstrip("/")
 OLLAMA_CLOUD_CONTEXT = 32768
 
 # Ollama Cloud's /api/tags does not carry capability metadata, so classify
@@ -756,7 +760,11 @@ def _save_providers(owner: str, key: str, vals: list) -> None:
             continue
         pid = re.sub(r"[^A-Za-z0-9_-]+", "-", str(p.get("id") or ""))[:60]
         base = str(p.get("base_url") or "").strip().rstrip("/")
-        models = [str(m)[:120] for m in (p.get("models") or []) if str(m).strip()]
+        models, contexts = _provider_model_details(p)
+        models = [m[:120] for m in models]
+        if len(models) > 100:
+            models = models[:100]
+            contexts = {m: contexts[m] for m in models if m in contexts}
         if not pid or not base.startswith(("http://", "https://")) or not models:
             continue
         clean.append({
@@ -765,7 +773,10 @@ def _save_providers(owner: str, key: str, vals: list) -> None:
             "base_url": base[:500],
             "api_key": (str(p.get("api_key") or "")[:500] or
                         str((prev.get(pid) or {}).get("api_key") or "")[:500]),
-            "models": models[:100],
+            "models": models,
+            "model_contexts": contexts,
+            "kind": str(p.get("kind") or "openai")[:40],
+            "internal": bool(p.get("internal")),
             "context": max(1024, min(1048576,
                 int(p.get("context") or 32768))),
         })
@@ -795,20 +806,115 @@ def _provider_for_model(owner: str, key: str, model_id: str,
     for p in list(_load_providers(owner, key)) + list(extra or []):
         if str(p.get("id")) != pid:
             continue
-        if model not in (p.get("models") or []):
+        models, contexts = _provider_model_details(p)
+        if model not in models:
             continue
         return {"id": pid, "model": model,
                 "base_url": str(p.get("base_url") or "").rstrip("/"),
                 "api_key": str(p.get("api_key") or ""),
-                "context": int(p.get("context") or 32768)}
+                "kind": str(p.get("kind") or "openai"),
+                "internal": bool(p.get("internal")),
+                "context": int(contexts.get(model) or p.get("context") or 32768)}
     return None
+
+
+def _openai_chat_url(base: str) -> str:
+    """OpenAI-compatible chat endpoint for a provider/proxy base URL.
+
+    Accepts both root bases (https://openrouter.ai/api) and bases that already
+    include /v1, /openai, /v1beta/openai, or the full /chat/completions path.
+    """
+    b = str(base or "").strip().rstrip("/")
+    if not b:
+        return ""
+    if b.endswith("/chat/completions"):
+        return b
+    if b.endswith(("/v1", "/openai", "/v1beta/openai", "/api/v1")):
+        return b + "/chat/completions"
+    return b + "/v1/chat/completions"
+
+
+def _openai_models_urls(base: str) -> list[str]:
+    b = str(base or "").strip().rstrip("/")
+    if not b:
+        return []
+    if b.endswith("/chat/completions"):
+        b = b[:-len("/chat/completions")]
+    if b.endswith(("/v1", "/openai", "/v1beta/openai", "/api/v1")):
+        return [b + "/models"]
+    return [b + "/v1/models", b + "/models"]
+
+
+_PROVIDER_CATALOG = [
+    {"id": "ollama", "name": "Ollama Cloud",
+     "base_url": "https://ollama.com", "auth": "admin", "models": [],
+     "docs": "https://ollama.com/settings/keys",
+     "note": "Farm-managed cloud. Configure the key below as an admin."},
+    {"id": "anthropic", "name": "Anthropic Claude",
+     "base_url": PROVIDER_BRIDGE_BASE, "auth": "bearer",
+     "kind": "anthropic", "internal": True,
+     "models": ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-5"],
+     "docs": "https://docs.anthropic.com/en/api/messages",
+     "note": "Enter your Anthropic key. The farm handles Claude's native API."},
+    {"id": "openrouter", "name": "OpenRouter",
+     "base_url": "https://openrouter.ai/api/v1", "auth": "bearer",
+     "models": ["anthropic/claude-sonnet-4", "openai/gpt-4o", "google/gemini-2.5-pro"],
+     "docs": "https://openrouter.ai/docs", "note": "OpenAI-compatible. One key, many models."},
+    {"id": "openai", "name": "OpenAI",
+     "base_url": "https://api.openai.com/v1", "auth": "bearer",
+     "models": ["gpt-4o", "gpt-4o-mini"], "docs": "https://platform.openai.com/docs"},
+    {"id": "deepseek", "name": "DeepSeek",
+     "base_url": "https://api.deepseek.com", "auth": "bearer",
+     "models": ["deepseek-chat", "deepseek-reasoner"],
+     "docs": "https://api-docs.deepseek.com"},
+    {"id": "qwen", "name": "Qwen / DashScope",
+     "base_url": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "auth": "bearer",
+     "models": ["qwen-plus", "qwen-max"],
+     "docs": "https://www.alibabacloud.com/help/en/model-studio/compatibility-of-openai-with-dashscope"},
+    {"id": "gemini", "name": "Google Gemini",
+     "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "auth": "bearer",
+     "models": ["gemini-2.5-flash", "gemini-2.5-pro"],
+     "docs": "https://ai.google.dev/gemini-api/docs/openai"},
+    {"id": "opencode", "name": "OpenCode Cloud",
+     "base_url": "https://opencode.ai/inference/v1", "auth": "bearer",
+     "models": ["kimi-k2.5"], "docs": "https://opencode.ai/docs"},
+]
+
+def _provider_model_details(p: dict) -> tuple[list[str], dict]:
+    """Return model IDs plus per-model context sizes with legacy support."""
+    models, contexts = [], {}
+    raw_contexts = p.get("model_contexts") if isinstance(p.get("model_contexts"), dict) else {}
+    detail_contexts = {}
+    for d in (p.get("model_details") or []):
+        if isinstance(d, dict):
+            did = str(d.get("id") or d.get("model") or "").strip()
+            if did:
+                detail_contexts[did] = d.get("context") or d.get("context_length")
+    for item in (p.get("models") or []):
+        if isinstance(item, dict):
+            mid = str(item.get("id") or item.get("model") or "").strip()
+            ctx = item.get("context") or item.get("context_length")
+        else:
+            mid = str(item).strip()
+            ctx = detail_contexts.get(mid) or raw_contexts.get(mid)
+        if not mid:
+            continue
+        if mid not in models:
+            models.append(mid)
+        try:
+            if ctx:
+                contexts[mid] = max(1024, min(1048576, int(ctx)))
+        except (TypeError, ValueError):
+            pass
+    return models, contexts
 
 
 def _merge_provider_models(ctx: dict, providers) -> None:
     chat = ctx.setdefault("chat", [])
     for p in (providers or []):
         pid = str(p.get("id") or "")
-        for m in (p.get("models") or []):
+        models, _ = _provider_model_details(p)
+        for m in models:
             mid = "prov:" + pid + ":" + str(m)
             if mid not in chat:
                 chat.append(mid)
@@ -1119,6 +1225,9 @@ def _normalize_store(data: dict) -> dict:
                       "messages": msgs,
                       "pinned_docs": [str(x)[:64] for x in
                                       (c.get("pinned_docs") or [])[:16]],
+                      "workspace": str(c.get("workspace") or "")[:2000],
+                      "harness_id": str(c.get("harness_id") or "")[:120],
+                      "archived": bool(c.get("archived")),
                       "created": float(c.get("created") or time.time()),
                       "updated": float(c.get("updated") or time.time())})
     clean.sort(key=lambda c: c["updated"], reverse=True)
@@ -1303,6 +1412,8 @@ def _list_chats(owner: str, key: str = "") -> dict:
         chats.append({"id": c["id"], "title": c.get("title") or "New chat",
                       "message_count": len(c.get("messages") or []),
                       "updated": c.get("updated"),
+                      "workspace": str(c.get("workspace") or ""),
+                      "harness_id": str(c.get("harness_id") or ""),
                       "archived": bool(c.get("archived")),
                       "active": c["id"] == active})
     return {"active": active, "chats": chats}
@@ -2161,12 +2272,86 @@ async def list_assistant_providers(request: Request):
                                            _store_key(request))}
 
 
+@router.get("/api/assistant/providers/catalog")
+async def assistant_provider_catalog(request: Request):
+    return {"providers": _PROVIDER_CATALOG}
+
+
 @router.put("/api/assistant/providers")
 async def put_assistant_providers(k: ProvidersIn, request: Request):
     _save_providers(_owner(request), _store_key(request), k.providers or [])
     return {"ok": True,
             "providers": _public_providers(_owner(request),
                                            _store_key(request))}
+
+
+class ProviderDiscoverIn(pydantic.BaseModel):
+    base_url: str = ""
+    api_key: str = ""
+
+
+@router.post("/api/assistant/providers/discover")
+async def discover_assistant_provider(k: ProviderDiscoverIn, request: Request):
+    """Discover model IDs from OpenAI-compatible bases, LiteLLM proxies,
+    OpenRouter, DeepSeek, Qwen/DashScope, Gemini OpenAI mode, or Claude."""
+    base = str(k.base_url or "").strip().rstrip("/")
+    if not base.startswith(("http://", "https://")):
+        raise HTTPException(400, "base_url must be http(s)")
+    key = str(k.api_key or "").strip()
+    headers = {"accept": "application/json"}
+    if key:
+        headers["authorization"] = "Bearer " + key
+        headers["x-api-key"] = key
+    if "anthropic.com" in base:
+        headers["anthropic-version"] = "2023-06-01"
+    errors = []
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        for url in _openai_models_urls(base):
+            try:
+                r = await client.get(url, headers=headers)
+            except Exception as e:  # noqa: BLE001
+                errors.append(f"{url}: {e}")
+                continue
+            if r.status_code != 200:
+                errors.append(f"{url}: HTTP {r.status_code}")
+                continue
+            try:
+                body = r.json()
+            except Exception:
+                errors.append(f"{url}: invalid JSON")
+                continue
+            rows = body.get("data") if isinstance(body, dict) else None
+            if rows is None and isinstance(body, dict):
+                rows = body.get("models")
+            if not isinstance(rows, list):
+                rows = []
+            models, details = [], []
+            for row in rows:
+                if isinstance(row, str):
+                    mid, ctx = row, None
+                elif isinstance(row, dict):
+                    mid = str(row.get("id") or row.get("name")
+                              or row.get("model") or "")
+                    ctx = (row.get("context_length") or row.get("context_window")
+                           or row.get("max_context_length") or row.get("context")
+                           or (row.get("top_provider") or {}).get("context_length")
+                           or (row.get("meta") or {}).get("context")
+                           or (row.get("meta") or {}).get("context_length"))
+                else:
+                    mid, ctx = "", None
+                if mid and mid not in models:
+                    models.append(mid)
+                    d = {"id": mid}
+                    try:
+                        if ctx:
+                            d["context"] = max(1024, min(1048576, int(ctx)))
+                    except (TypeError, ValueError):
+                        pass
+                    details.append(d)
+            if models:
+                return {"ok": True, "base_url": base, "models": models,
+                        "model_details": details, "source": url}
+    raise HTTPException(502, "model discovery failed: " + "; ".join(errors[:4]))
 
 
 class CloudModelsIn(pydantic.BaseModel):
@@ -2909,7 +3094,7 @@ async def assistant_warm(w: WarmIn, request: Request):
 DEFAULT_CONTEXT_COMPACT_PERCENT = 90
 
 
-def _model_context_tokens(model_id: str) -> int:
+def _model_context_tokens(model_id: str, provider_context: int | None = None) -> int:
     """Per-request context window from the model's launch config.
 
     llama.cpp's `--parallel N` splits the configured `--ctx-size` across N
@@ -2920,7 +3105,7 @@ def _model_context_tokens(model_id: str) -> int:
     if str(model_id or "").startswith("ollama:"):
         return OLLAMA_CLOUD_CONTEXT
     if str(model_id or "").startswith("prov:"):
-        return 32768
+        return int(provider_context or 32768)
     try:
         # resolve base OR `mid--variant` ids from the effective config map
         m = assistant_agents.model_config(model_id) or cfg.get_model(model_id) or {}
@@ -4837,7 +5022,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                      (model.split("ollama:", 1)[1] if cloud else model))
     if provider:
         base = provider["base_url"]
-        headers = {"authorization": f"Bearer {provider['api_key']}"}
+        pkey = str(provider.get("api_key") or "").strip()
+        headers = {"authorization": "Bearer " + pkey} if pkey else {}
     elif cloud:
         ck = secrets_vault.get_ollama_api_key(agent.get("owner") or "")
         base = OLLAMA_CLOUD_BASE
@@ -4903,7 +5089,7 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
 
                 try:
                     async with client.stream(
-                            "POST", base + "/v1/chat/completions",
+                            "POST", _openai_chat_url(base),
                             json=payload, headers=headers) as r:
                         if r.status_code != 200:
                             body = (await r.aread()).decode("utf-8", "replace")
@@ -5243,7 +5429,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         }}))
 
                 async with client.stream(
-                        "POST", base + "/v1/chat/completions",
+                        "POST", _openai_chat_url(base),
                         json=payload, headers=fwd) as r:
                     if r.status_code != 200:
                         body = (await r.aread()).decode("utf-8", "replace")
@@ -5644,7 +5830,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         _pct = int(_settings.get("context_compact_percent") or 90)
     except Exception:
         _pct = 90
-    _ctx_limit = _model_context_tokens(c.model)
+    _ctx_limit = _model_context_tokens(
+        c.model, (provider or {}).get("context") if provider else None)
     _before = len(msgs)
     msgs, _dropped = _compact_messages(msgs, _ctx_limit, _pct)
     if _dropped:
@@ -5692,7 +5879,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     payload = {"model": provider_model or cloud_model or c.model,
                "messages": msgs, "stream": True}
     if provider:
-        fwd = {"authorization": f"Bearer {provider_key}"}
+        fwd = {"authorization": "Bearer " + provider_key} if provider_key else {}
     elif cloud:
         # Direct Ollama Cloud call: the farm cookie/key must not be forwarded.
         fwd = {"authorization": f"Bearer {cloud_key}"}
@@ -5738,7 +5925,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
             try:
                 async with httpx.AsyncClient(timeout=timeout) as client:
                     async with client.stream(
-                            "POST", f"{base}/v1/chat/completions",
+                            "POST", _openai_chat_url(base),
                             json=payload, headers=fwd) as up:
                         if up.status_code != 200:
                             body = (await up.aread()).decode()[:2000]
@@ -5986,7 +6173,7 @@ async def assistant_decide_chat(d: DecideChatIn, request: Request):
             try:
                 async with httpx.AsyncClient(timeout=timeout) as client:
                     async with client.stream(
-                            "POST", f"{base}/v1/chat/completions",
+                            "POST", _openai_chat_url(base),
                             json=payload, headers=fwd) as up:
                         if up.status_code != 200:
                             body = (await up.aread()).decode()[:2000]
@@ -6511,9 +6698,12 @@ async def companion_pair_create(request: Request):
         raise HTTPException(400, "An API-key identity is required for pairing")
     code = secrets.token_urlsafe(24)
     base = str(request.base_url).rstrip("/")
+    pin = str(os.environ.get("FARM_TLS_PIN") or "").strip()
+    ca_url = base + "/api/tls/ca.crt" if os.environ.get("FARM_TLS_CA") else ""
     _PAIR_CODES[code] = {"key": key, "expires": time.time() + 300,
-                         "base": base}
+                         "base": base, "pin": pin, "ca_url": ca_url}
     return {"code": code, "expires_in": 300, "url": base,
+            "tls_pin": pin, "tls_ca_url": ca_url,
             "pair_url": base + "/companion/pair?code=" + code}
 
 
@@ -6527,7 +6717,9 @@ async def companion_pair_exchange(k: PairExchangeIn):
     ent = _PAIR_CODES.pop(str(k.code or ""), None)
     if not ent:
         raise HTTPException(404, "pairing code expired or already used")
-    return {"url": ent["base"], "key": ent["key"]}
+    return {"url": ent["base"], "key": ent["key"],
+            "pin": ent.get("pin") or "", "tls_pin": ent.get("pin") or "",
+            "ca_url": ent.get("ca_url") or ""}
 
 
 @router.get("/api/companion/pair/{code}/qr.svg")
@@ -6566,12 +6758,15 @@ small{color:#7b87a3}</style></head><body>
 <p><small>Pairing code expires in 5 minutes and works once.</small></p>
 <script>
 var code = %s;
+var pin = %s;
 var base = location.origin;
 var link = "llamafarm-companion://connect?url=" + encodeURIComponent(base)
-  + "&pair=" + encodeURIComponent(code);
+  + "&pair=" + encodeURIComponent(code)
+  + (pin ? "&pin=" + encodeURIComponent(pin) : "");
 document.getElementById("open").href = link;
 setTimeout(function(){ location.href = link; }, 250);
-</script></body></html>""" % json.dumps(str(code or "")))
+</script></body></html>""" % (json.dumps(str(code or "")),
+          json.dumps(str(_PAIR_CODES.get(code, {}).get("pin") or ""))))
 
 
 @router.post("/api/assistant/companion/harness/poll")

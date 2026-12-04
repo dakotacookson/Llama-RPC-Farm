@@ -130,6 +130,7 @@ type Model struct {
 	artifactSources   map[string]string
 	filePicker        *filePicker
 	automationForm    *automationForm
+	providerForm      *providerForm
 
 	loginNeeded bool
 	loginURL    textinput.Model
@@ -218,14 +219,26 @@ type filePicker struct {
 }
 
 type formField struct {
-	Label string
-	Input textinput.Model
+	Label  string
+	Input  textinput.Model
+	Hidden bool
 }
 
 type automationForm struct {
 	Fields []formField
 	Focus  int
 	Err    string
+}
+
+type providerForm struct {
+	Fields       []formField
+	Focus        int
+	Err          string
+	Title        string
+	EditID       string
+	Preset       bool
+	Internal     bool
+	InternalBase string
 }
 
 type commandSpec struct {
@@ -253,6 +266,8 @@ var localCommands = []commandSpec{
 	{"export", "Export the active session", true},
 	{"search", "Search saved sessions", true},
 	{"model", "Switch the base chat model", false},
+	{"provider-catalog", "List provider presets", false},
+	{"provider-remove", "Choose a provider to remove", false},
 	{"decision", "Switch the decision model", false},
 	{"settings", "Show Harness settings", false},
 	{"config", "Show capability config", false},
@@ -292,6 +307,10 @@ type chatsMsg struct{ chats []api.Chat }
 type configMsg struct{ cfg api.Config }
 type settingsMsg struct{ settings api.Settings }
 type chatLoadedMsg struct{ chat api.Chat }
+type chatThenSendMsg struct {
+	chat api.Chat
+	text string
+}
 type errMsg struct{ err error }
 type loginMsg struct{}
 type noticeMsg struct{ text string }
@@ -325,6 +344,7 @@ type automationsPickerMsg struct {
 	kind string
 }
 type listPickerMsg struct{ lp *listPicker }
+type providerPresetMsg struct{ preset map[string]any }
 type agentsDeletedMsg struct{ n int }
 type todosMsg struct{ todos []api.Todo }
 type capacityMsg struct {
@@ -609,7 +629,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case chatsMsg:
 		m.chats = msg.chats
 		cmds = append(cmds, m.animCmd())
-		wasStarted := m.started
 		if !m.started {
 			m.started = true
 			found := false
@@ -626,14 +645,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			if !found {
-				cmds = append(cmds, m.newChatCmd(""))
+				m.chat = api.Chat{}
 			}
-		} else if m.chat.ID == "" && len(m.chats) > 0 {
-			m.chat = m.chats[0]
-			cmds = append(cmds, m.loadChat(m.chat.ID))
-		}
-		if len(m.chats) == 0 && wasStarted {
-			cmds = append(cmds, m.newChatCmd(""))
 		}
 		m.status = "ready"
 		if !m.eventsStarted && !m.loginNeeded {
@@ -796,6 +809,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(m.loadAgentDetail(m.agentViewID),
 			tea.Tick(time.Second, func(time.Time) tea.Msg { return agentTickMsg{} }))
 
+	case chatThenSendMsg:
+		m.chat = msg.chat
+		if msg.chat.ID != "" {
+			found := false
+			for i := range m.chats {
+				if m.chats[i].ID == msg.chat.ID {
+					m.chats[i] = msg.chat
+					found = true
+					break
+				}
+			}
+			if !found {
+				m.chats = append([]api.Chat{msg.chat}, m.chats...)
+			}
+		}
+		return m, m.beginSend(msg.text)
+
 	case chatLoadedMsg:
 		m.chat = msg.chat
 		if msg.chat.ID != "" {
@@ -956,6 +986,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			cmds = append(cmds, m.loadChats(), m.loadConfig(), m.loadSettings())
 		}
 		cmds = append(cmds, func() tea.Msg { return layoutMsg{} })
+
+	case providerPresetMsg:
+		m.openProviderForm(msg.preset)
 
 	case noticeMsg:
 		m.notice = msg.text
@@ -1207,6 +1240,40 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		default:
 			m.loginPass, cmd = m.loginPass.Update(msg)
 		}
+		return m, cmd
+	}
+	if m.providerForm != nil {
+		f := m.providerForm
+		switch k {
+		case "esc":
+			m.providerForm = nil
+			m.refresh()
+			return m, nil
+		case "tab", "down":
+			f.Fields[f.Focus].Input.Blur()
+			for i := 0; i < len(f.Fields); i++ {
+				f.Focus = (f.Focus + 1) % len(f.Fields)
+				if !f.Fields[f.Focus].Hidden {
+					break
+				}
+			}
+			f.Fields[f.Focus].Input.Focus()
+			return m, textinput.Blink
+		case "shift+tab", "up":
+			f.Fields[f.Focus].Input.Blur()
+			for i := 0; i < len(f.Fields); i++ {
+				f.Focus = (f.Focus - 1 + len(f.Fields)) % len(f.Fields)
+				if !f.Fields[f.Focus].Hidden {
+					break
+				}
+			}
+			f.Fields[f.Focus].Input.Focus()
+			return m, textinput.Blink
+		case "enter":
+			return m, m.submitProviderForm()
+		}
+		var cmd tea.Cmd
+		f.Fields[f.Focus].Input, cmd = f.Fields[f.Focus].Input.Update(msg)
 		return m, cmd
 	}
 	if m.automationForm != nil {
@@ -1707,7 +1774,14 @@ func (m *Model) sendChat(text string) tea.Cmd {
 	}
 	if m.chat.ID == "" {
 		return func() tea.Msg {
-			return noticeMsg{"no chat yet — creating one; send again in a moment"}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var c api.Chat
+			if err := m.client.Post(ctx, "/api/assistant/chats",
+				map[string]any{"title": ""}, &c); err != nil {
+				return errMsg{err}
+			}
+			return chatThenSendMsg{chat: c, text: text}
 		}
 	}
 	return m.beginSend(text)
@@ -1874,6 +1948,14 @@ func (m *Model) upsertTool(tc map[string]any, delta bool) {
 func (m *Model) saveChatCmd() tea.Cmd {
 	chatID := m.chat.ID
 	messages := append([]api.Message(nil), m.chat.Messages...)
+	harnessID := strings.TrimSpace(m.settings.DesktopHarness)
+	workspace := ""
+	for _, h := range m.cfgData.DesktopHarnesses {
+		if h.ID == harnessID {
+			workspace = h.Workspace
+			break
+		}
+	}
 	return func() tea.Msg {
 		if chatID == "" {
 			return nil
@@ -1883,6 +1965,8 @@ func (m *Model) saveChatCmd() tea.Cmd {
 		err := m.client.Post(ctx, "/api/assistant/chats/"+chatID, map[string]any{
 			"messages":    messages,
 			"pinned_docs": m.chat.PinnedDocs,
+			"workspace":   workspace,
+			"harness_id":  harnessID,
 		}, nil)
 		if err != nil {
 			var he *api.HTTPError
@@ -1896,15 +1980,14 @@ func (m *Model) saveChatCmd() tea.Cmd {
 }
 
 func (m *Model) newChatCmd(title string) tea.Cmd {
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		var c api.Chat
-		if err := m.client.Post(ctx, "/api/assistant/chats", map[string]any{"title": title}, &c); err != nil {
-			return errMsg{err}
-		}
-		return chatLoadedMsg{c}
-	}
+	m.chat = api.Chat{}
+	m.toolTrace = nil
+	m.curIndex = -1
+	m.agents = nil
+	m.err = ""
+	m.notice = "new chat"
+	m.refresh()
+	return nil
 }
 
 func (m *Model) handleSync(ev map[string]any) {
@@ -2276,7 +2359,15 @@ func renderChatPicker(chats []api.Chat, current string, cursor, limit int) strin
 		if c.ID == current {
 			tag = lipgloss.NewStyle().Foreground(good).Render("  current")
 		}
-		line := mark + title + tag
+		backend := "Farm"
+		if c.HarnessID != "" {
+			backend = c.HarnessID
+		}
+		if c.Workspace != "" {
+			backend += " · " + c.Workspace
+		}
+		line := mark + title + tag + "\n    " +
+			lipgloss.NewStyle().Foreground(muted).Render(truncate(backend, 72))
 		if i == cursor {
 			line = highlightSelected(line)
 		}
@@ -2718,6 +2809,99 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			m.settings.Collection = ""
 		}
 		return m.saveSettingsCmd("collection updated")
+	case "provider-catalog":
+		if len(ids) > 0 {
+			id := ids[0]
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				var out struct {
+					Providers []map[string]any `json:"providers"`
+				}
+				if err := m.client.Get(ctx, "/api/assistant/providers/catalog", &out); err != nil {
+					return errMsg{err}
+				}
+				for _, p := range out.Providers {
+					if fmt.Sprint(p["id"]) == id {
+						return providerPresetMsg{preset: p}
+					}
+				}
+				return errMsg{fmt.Errorf("provider preset not found: %s", id)}
+			}
+		}
+		return nil
+	case "model-provider":
+		if len(ids) == 0 {
+			return nil
+		}
+		choice := ids[0]
+		lp := &listPicker{Kind: "model-list", Multi: false}
+		if choice == "local" {
+			lp.Title = "Local models"
+			for _, id := range m.cfgData.Chat {
+				if !strings.HasPrefix(id, "ollama:") && !strings.HasPrefix(id, "prov:") {
+					lp.Items = append(lp.Items, pickerItem{ID: id, Label: id})
+				}
+			}
+		} else if choice == "ollama" {
+			lp.Title = "Ollama Cloud models"
+			for _, id := range m.cfgData.Chat {
+				if strings.HasPrefix(id, "ollama:") {
+					lp.Items = append(lp.Items, pickerItem{ID: id, Label: strings.TrimPrefix(id, "ollama:")})
+				}
+			}
+		} else if strings.HasPrefix(choice, "prov:") {
+			pid := strings.TrimPrefix(choice, "prov:")
+			lp.Title = pid + " models"
+			prefix := "prov:" + pid + ":"
+			for _, id := range m.cfgData.Chat {
+				if strings.HasPrefix(id, prefix) {
+					lp.Items = append(lp.Items, pickerItem{ID: id, Label: strings.TrimPrefix(id, prefix)})
+				}
+			}
+		}
+		if len(lp.Items) == 0 {
+			return func() tea.Msg { return noticeMsg{"no models for that provider"} }
+		}
+		return func() tea.Msg { return listPickerMsg{lp: lp} }
+	case "model-list":
+		if len(ids) > 0 {
+			m.settings.ChatModel = ids[0]
+			return m.setModelCmd(ids[0])
+		}
+		return nil
+	case "provider-remove":
+		if len(ids) == 0 {
+			return nil
+		}
+		removeID := ids[0]
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			next := make([]map[string]any, 0, len(out.Providers))
+			for _, p := range out.Providers {
+				if fmt.Sprint(p["id"]) != removeID {
+					next = append(next, p)
+				}
+			}
+			if err := m.client.Put(ctx, "/api/assistant/providers",
+				map[string]any{"providers": next}, nil); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: "provider removed: " + removeID, reload: true}
+		}
+	case "provider-model":
+		if len(ids) > 0 {
+			m.settings.ChatModel = ids[0]
+			return m.setModelCmd(ids[0])
+		}
+		return nil
 	case "decision":
 		if len(ids) > 0 {
 			m.settings.DecisionModel = ids[0]
@@ -3094,7 +3278,14 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		if arg == "list" {
 			var b strings.Builder
 			for i, c := range m.chats {
-				b.WriteString(fmt.Sprintf("%2d  %s  %s\n", i+1, c.ID, c.Title))
+				backend := "farm"
+				if c.HarnessID != "" {
+					backend = c.HarnessID
+				}
+				if c.Workspace != "" {
+					backend += " · " + c.Workspace
+				}
+				b.WriteString(fmt.Sprintf("%2d  %s  %s  [%s]\n", i+1, c.ID, c.Title, backend))
 			}
 			return func() tea.Msg { return noticeMsg{b.String()} }
 		}
@@ -3116,6 +3307,26 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		if len(fields) > 1 {
 			id = fields[1]
 		}
+		if id == "" {
+			return m.noticeCmd("no active chat")
+		}
+		kept := make([]api.Chat, 0, len(m.chats))
+		for _, c := range m.chats {
+			if c.ID != id {
+				kept = append(kept, c)
+			}
+		}
+		m.chats = kept
+		if m.chat.ID == id {
+			m.chat = api.Chat{}
+			m.toolTrace = nil
+			m.curIndex = -1
+			m.agents = nil
+			m.busy = false
+		}
+		m.notice = "Chat deleted"
+		m.status = "chat deleted"
+		m.refresh()
 		return func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 			defer cancel()
@@ -3133,18 +3344,307 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			}
 			return commandDoneMsg{text: "history cleared", reload: true}
 		}
-	case "model":
-		if len(fields) < 2 {
-			m.modelPicker = true
-			m.modelCursor = 0
-			for i, id := range m.cfgData.Chat {
-				if id == m.settings.ChatModel {
-					m.modelCursor = i
+	case "provider":
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			lp := &listPicker{Kind: "provider-model", Title: "Provider models", Multi: false}
+			for _, p := range out.Providers {
+				pid := fmt.Sprint(p["id"])
+				raw, _ := p["models"].([]any)
+				for _, x := range raw {
+					mid := fmt.Sprint(x)
+					lp.Items = append(lp.Items, pickerItem{
+						ID:    "prov:" + pid + ":" + mid,
+						Label: fmt.Sprint(p["name"]) + " / " + mid,
+						Desc:  fmt.Sprint(p["base_url"]),
+					})
+				}
+			}
+			if len(lp.Items) == 0 {
+				return noticeMsg{"no provider models configured — use /provider-catalog"}
+			}
+			return listPickerMsg{lp: lp}
+		}
+	case "providers":
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			if len(out.Providers) == 0 {
+				return noticeMsg{"no custom providers"}
+			}
+			var b strings.Builder
+			for _, p := range out.Providers {
+				models := ""
+				if raw, ok := p["models"].([]any); ok {
+					parts := make([]string, 0, len(raw))
+					for _, x := range raw {
+						parts = append(parts, fmt.Sprint(x))
+					}
+					models = strings.Join(parts, ", ")
+				}
+				b.WriteString(fmt.Sprintf("%s  %s\n  %s\n  %s\n\n",
+					fmt.Sprint(p["id"]), fmt.Sprint(p["name"]),
+					fmt.Sprint(p["base_url"]), models))
+			}
+			return noticeMsg{strings.TrimRight(b.String(), "\n")}
+		}
+	case "provider-catalog":
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers/catalog", &out); err != nil {
+				return errMsg{err}
+			}
+			lp := &listPicker{Kind: "provider-catalog", Title: "Add provider", Multi: false}
+			for _, p := range out.Providers {
+				desc := fmt.Sprint(p["base_url"])
+				if internal, _ := p["internal"].(bool); internal {
+					desc = "Farm-managed bridge"
+				}
+				lp.Items = append(lp.Items, pickerItem{
+					ID: fmt.Sprint(p["id"]), Label: fmt.Sprint(p["name"]),
+					Desc: desc,
+				})
+			}
+			return listPickerMsg{lp: lp}
+		}
+	case "provider-setup":
+		parts := strings.SplitN(strings.TrimSpace(arg), " ", 2)
+		if len(parts) < 2 {
+			return m.noticeCmd("usage: /provider-setup <catalog-id> <api_key>")
+		}
+		id, key := parts[0], strings.TrimSpace(parts[1])
+		if id == "ollama" {
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+				defer cancel()
+				if err := m.client.Post(ctx, "/api/assistant/cloud/models",
+					map[string]any{"api_key": key}, nil); err != nil {
+					return errMsg{err}
+				}
+				return commandDoneMsg{text: "Ollama Cloud connected", reload: true}
+			}
+		}
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var cat struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers/catalog", &cat); err != nil {
+				return errMsg{err}
+			}
+			var preset map[string]any
+			for _, p := range cat.Providers {
+				if fmt.Sprint(p["id"]) == id {
+					preset = p
 					break
 				}
 			}
-			m.refresh()
+			if preset == nil {
+				return noticeMsg{"unknown provider catalog id: " + id}
+			}
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			next := make([]map[string]any, 0, len(out.Providers)+1)
+			for _, p := range out.Providers {
+				if fmt.Sprint(p["id"]) != id {
+					next = append(next, p)
+				}
+			}
+			models := preset["models"]
+			if models == nil {
+				models = []any{}
+			}
+			next = append(next, map[string]any{
+				"id": id, "name": fmt.Sprint(preset["name"]),
+				"base_url": fmt.Sprint(preset["base_url"]), "api_key": key,
+				"models": models, "context": 128000,
+			})
+			if err := m.client.Put(ctx, "/api/assistant/providers",
+				map[string]any{"providers": next}, nil); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: "provider configured: " + id, reload: true}
+		}
+	case "provider-add":
+		if strings.TrimSpace(arg) == "" {
+			m.openProviderForm(nil)
 			return nil
+		}
+		parts := strings.SplitN(arg, "|", 5)
+		if len(parts) < 5 {
+			return m.noticeCmd("usage: /provider-add id | name | base_url | api_key | model1,model2")
+		}
+		id := strings.TrimSpace(parts[0])
+		name := strings.TrimSpace(parts[1])
+		base := strings.TrimSpace(parts[2])
+		key := strings.TrimSpace(parts[3])
+		models := strings.Split(strings.TrimSpace(parts[4]), ",")
+		if id == "" || base == "" || len(models) == 0 {
+			return m.noticeCmd("provider id, base URL, and models are required")
+		}
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			next := make([]map[string]any, 0, len(out.Providers)+1)
+			for _, p := range out.Providers {
+				if fmt.Sprint(p["id"]) != id {
+					next = append(next, p)
+				}
+			}
+			next = append(next, map[string]any{
+				"id": id, "name": name, "base_url": base, "api_key": key,
+				"models": models,
+			})
+			if err := m.client.Put(ctx, "/api/assistant/providers",
+				map[string]any{"providers": next}, nil); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: "provider saved: " + id, reload: true}
+		}
+	case "provider-remove":
+		id := strings.TrimSpace(arg)
+		if id == "" {
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				var out struct {
+					Providers []map[string]any `json:"providers"`
+				}
+				if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+					return errMsg{err}
+				}
+				lp := &listPicker{Kind: "provider-remove", Title: "Remove provider", Multi: false}
+				for _, p := range out.Providers {
+					lp.Items = append(lp.Items, pickerItem{
+						ID: fmt.Sprint(p["id"]), Label: fmt.Sprint(p["name"]),
+						Desc: fmt.Sprint(p["base_url"]),
+					})
+				}
+				if len(lp.Items) == 0 {
+					return noticeMsg{"no configured providers"}
+				}
+				return listPickerMsg{lp: lp}
+			}
+		}
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			next := make([]map[string]any, 0, len(out.Providers))
+			for _, p := range out.Providers {
+				if fmt.Sprint(p["id"]) != id {
+					next = append(next, p)
+				}
+			}
+			if err := m.client.Put(ctx, "/api/assistant/providers",
+				map[string]any{"providers": next}, nil); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: "provider removed: " + id, reload: true}
+		}
+	case "provider-models":
+		parts := strings.SplitN(arg, " ", 2)
+		if len(parts) < 2 {
+			return m.noticeCmd("usage: /provider-models id model1,model2")
+		}
+		id, models := strings.TrimSpace(parts[0]), strings.Split(strings.TrimSpace(parts[1]), ",")
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			found := false
+			for _, p := range out.Providers {
+				if fmt.Sprint(p["id"]) == id {
+					p["models"] = models
+					found = true
+				}
+			}
+			if !found {
+				return noticeMsg{"provider not found: " + id}
+			}
+			if err := m.client.Put(ctx, "/api/assistant/providers",
+				map[string]any{"providers": out.Providers}, nil); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: "provider models updated: " + id, reload: true}
+		}
+	case "model":
+		if len(fields) < 2 {
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				names := map[string]string{}
+				var provs struct {
+					Providers []map[string]any `json:"providers"`
+				}
+				if err := m.client.Get(ctx, "/api/assistant/providers", &provs); err == nil {
+					for _, p := range provs.Providers {
+						names[fmt.Sprint(p["id"])] = fmt.Sprint(p["name"])
+					}
+				}
+				lp := &listPicker{Kind: "model-provider", Title: "Provider", Multi: false}
+				lp.Items = append(lp.Items, pickerItem{ID: "local", Label: "Local", Desc: "llama.cpp / llama-swap models"})
+				lp.Items = append(lp.Items, pickerItem{ID: "ollama", Label: "Ollama Cloud", Desc: "Farm-managed cloud models"})
+				seen := map[string]bool{}
+				for _, id := range m.cfgData.Chat {
+					if !strings.HasPrefix(id, "prov:") {
+						continue
+					}
+					rest := strings.TrimPrefix(id, "prov:")
+					pid := rest
+					if i := strings.Index(rest, ":"); i >= 0 {
+						pid = rest[:i]
+					}
+					if pid == "" || seen[pid] {
+						continue
+					}
+					seen[pid] = true
+					name := names[pid]
+					if name == "" {
+						name = pid
+					}
+					lp.Items = append(lp.Items, pickerItem{ID: "prov:" + pid, Label: name, Desc: pid})
+				}
+				return listPickerMsg{lp: lp}
+			}
 		}
 		m.settings.ChatModel = fields[1]
 		return m.setModelCmd(fields[1])
@@ -3437,6 +3937,8 @@ const helpText = `Harness terminal commands:
   /clear                  clear active history
   /model [id]             pick/show chat model
   /decision [id]          pick/show decision model
+  /provider-catalog       choose a provider and configure it
+  /provider-remove        choose a configured provider to remove
   /skills [a,b]           select skills (empty = list)
   /mcp [a,b]              select MCP servers
   /prompts [a,b]          select prompt commands
@@ -4085,6 +4587,139 @@ func (m *Model) createAutomationCmd(payload map[string]any) tea.Cmd {
 	}
 }
 
+func (m *Model) openProviderForm(existing map[string]any) {
+	name, base, key, models := "", "", "", ""
+	editID := ""
+	internal := false
+	if existing != nil {
+		editID = fmt.Sprint(existing["id"])
+		name = fmt.Sprint(existing["name"])
+		base = fmt.Sprint(existing["base_url"])
+		internal, _ = existing["internal"].(bool)
+		label := strings.ToLower(editID + " " + name)
+		if strings.Contains(label, "anthropic") || strings.Contains(label, "claude") {
+			internal = true
+		}
+		models = ""
+		if raw, ok := existing["models"].([]any); ok {
+			parts := make([]string, 0, len(raw))
+			for _, x := range raw {
+				parts = append(parts, fmt.Sprint(x))
+			}
+			models = strings.Join(parts, ", ")
+		}
+	}
+	fields := []formField{
+		{Label: "Provider ID", Input: newFormInput("openrouter")},
+		{Label: "Name", Input: newFormInput("OpenRouter")},
+		{Label: "Base URL", Input: newFormInput("https://...")},
+		{Label: "API key", Input: newFormInput("sk-...")},
+		{Label: "Models (comma separated)", Input: newFormInput("model-a, model-b")},
+	}
+	fields[0].Input.SetValue(editID)
+	fields[1].Input.SetValue(name)
+	if existing != nil {
+		fields[0].Hidden = true
+		fields[1].Hidden = true
+		fields[2].Hidden = true
+		fields[2].Input.SetValue("Farm-managed bridge")
+	} else {
+		fields[2].Input.SetValue(base)
+	}
+	fields[3].Input.SetValue(key)
+	fields[4].Input.SetValue(models)
+	title := "Custom provider"
+	if existing != nil {
+		title = name
+	}
+	f := &providerForm{Fields: fields, Title: title, EditID: editID,
+		Internal: internal, InternalBase: base}
+	if base != "" {
+		f.Focus = 3
+	}
+	f.Fields[f.Focus].Input.Focus()
+	m.providerForm = f
+	m.refresh()
+}
+
+func renderProviderForm(f *providerForm, limit int) string {
+	var b strings.Builder
+	title := f.Title
+	if title == "" {
+		title = "Cloud provider"
+	}
+	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(title) + "  " +
+		lipgloss.NewStyle().Foreground(muted).Render("tab next · enter save · esc cancel") + "\n\n")
+	limit = max(3, min(limit, len(f.Fields)))
+	for i := 0; i < len(f.Fields); i++ {
+		if f.Fields[i].Hidden {
+			continue
+		}
+		mark := "  "
+		if i == f.Focus {
+			mark = "▸ "
+		}
+		b.WriteString(mark + lipgloss.NewStyle().Foreground(muted).Render(f.Fields[i].Label) + "\n  " +
+			f.Fields[i].Input.View() + "\n\n")
+	}
+	if f.Err != "" {
+		b.WriteString(lipgloss.NewStyle().Foreground(bad).Render(f.Err))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
+func (m *Model) submitProviderForm() tea.Cmd {
+	f := m.providerForm
+	if f == nil {
+		return nil
+	}
+	id := strings.TrimSpace(f.Fields[0].Input.Value())
+	name := strings.TrimSpace(f.Fields[1].Input.Value())
+	base := strings.TrimSpace(f.Fields[2].Input.Value())
+	if f.InternalBase != "" {
+		base = f.InternalBase
+	}
+	key := strings.TrimSpace(f.Fields[3].Input.Value())
+	modelText := strings.TrimSpace(f.Fields[4].Input.Value())
+	var models []string
+	for _, x := range strings.Split(modelText, ",") {
+		if x = strings.TrimSpace(x); x != "" {
+			models = append(models, x)
+		}
+	}
+	if id == "" || base == "" || len(models) == 0 {
+		f.Err = "provider ID, base URL, and models are required"
+		m.refresh()
+		return nil
+	}
+	m.providerForm = nil
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		var out struct {
+			Providers []map[string]any `json:"providers"`
+		}
+		if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+			return errMsg{err}
+		}
+		next := make([]map[string]any, 0, len(out.Providers)+1)
+		for _, p := range out.Providers {
+			if fmt.Sprint(p["id"]) != id {
+				next = append(next, p)
+			}
+		}
+		next = append(next, map[string]any{
+			"id": id, "name": name, "base_url": base, "api_key": key,
+			"models": models,
+		})
+		if err := m.client.Put(ctx, "/api/assistant/providers",
+			map[string]any{"providers": next}, nil); err != nil {
+			return errMsg{err}
+		}
+		return commandDoneMsg{text: "provider saved: " + id, reload: true}
+	}
+}
+
 func renderAutomationForm(f *automationForm, limit int) string {
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("New automation") + "  " +
@@ -4480,6 +5115,8 @@ func (m *Model) modal() (string, bool) {
 		content = renderQuestion(m.pendingQ)
 	case m.automationForm != nil:
 		content = renderAutomationForm(m.automationForm, limit)
+	case m.providerForm != nil:
+		content = renderProviderForm(m.providerForm, limit)
 	case m.filePicker != nil:
 		content = renderFilePicker(m.filePicker, limit)
 	case m.listPicker != nil:

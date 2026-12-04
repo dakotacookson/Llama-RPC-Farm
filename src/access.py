@@ -1039,11 +1039,13 @@ _PUBLIC_PATHS = {
     "/", "/favicon.ico", "/index.html",
     "/skills", "/skills/index.json",
     "/.well-known/skills", "/.well-known/skills/index.json",
+    "/companion/pair",
 }
 _PUBLIC_PREFIXES = ("/static/", "/skills/", "/.well-known/skills/")
 _PUBLIC_API_PATHS = {
     "/api/auth/login", "/api/auth/me", "/api/auth/logout",
     "/api/auth/bootstrap", "/api/version", "/api/app-version",
+    "/api/companion/pair/exchange",
 }
 
 

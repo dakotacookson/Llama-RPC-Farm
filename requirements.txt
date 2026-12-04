@@ -28,3 +28,6 @@ qrcode>=7.4
 
 # Assistant automations
 croniter>=2.0
+
+# Native provider bridge (Anthropic/Claude)
+litellm>=1.112,<2

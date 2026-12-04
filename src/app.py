@@ -741,6 +741,13 @@ if __name__ == "__main__":
               "exiting (no orphan reconciles, no stale swap pushes)",
               file=sys.stderr, flush=True)
         raise SystemExit(2)
+    try:
+        import provider_bridge
+        provider_bridge.start()
+        print("[farm] provider bridge on 127.0.0.1:%d" % provider_bridge.PORT)
+    except Exception as _bridge_err:
+        print("[farm] provider bridge unavailable: %s" % _bridge_err,
+              file=sys.stderr, flush=True)
     import uvicorn
     tls_cert = os.environ.get("FARM_TLS_CERT", "").strip()
     tls_key = os.environ.get("FARM_TLS_KEY", "").strip()

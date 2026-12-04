@@ -823,6 +823,18 @@ document.querySelectorAll("#user-subtabs [data-utab]").forEach(b => {
   b.addEventListener("click", () => userSubTab(b.dataset.utab));
 });
 
+on("#user-pair-qr", "click", async () => {
+  const box = $("#user-pair-box");
+  try {
+    const r = await api("POST", "/api/companion/pair", {});
+    $("#user-pair-img").src = `/api/companion/pair/${encodeURIComponent(r.code)}/qr.svg`;
+    $("#user-pair-link").textContent = r.pair_url || "";
+    $("#user-pair-open").href = r.pair_url || "#";
+    box.hidden = false;
+  } catch (e) {
+    toast("Could not create pairing QR: " + (e.message || e), "bad");
+  }
+});
 on("#user-logout", "click", doLogout);
 
 /* ---------------- access (per-IP model visibility) ----------------
@@ -18358,30 +18370,75 @@ function _asstFillSelect(id, list, withNone) {
   else if (!withNone && (list || []).length) sel.value = list[0];
 }
 
+function _asstProviderLabel(pid) {
+  const p = (_asst.providers || []).find(x => x.id === pid) ||
+    (_asst.providerCatalog || []).find(x => x.id === pid);
+  return (p && (p.name || p.id)) || pid || "Provider";
+}
+
+function _asstModelDisplayLabel(v) {
+  if (String(v).startsWith("ollama:")) return String(v).slice("ollama:".length);
+  if (String(v).startsWith("prov:")) {
+    const rest = String(v).slice(5);
+    const i = rest.indexOf(":");
+    return i >= 0 ? rest.slice(i + 1) : rest;
+  }
+  return v;
+}
+
 function _asstFillModelSelect(id, list, withNone) {
   const sel = $(id);
   if (!sel) return;
   const cur = sel.value;
   const all = list || [];
-  const local = all.filter(v => !v.startsWith("ollama:"));
-  const cloud = all.filter(v => v.startsWith("ollama:"));
+  const groups = new Map();
+  for (const v of all) {
+    let key = "Local", label = v;
+    if (String(v).startsWith("ollama:")) {
+      key = "Ollama Cloud";
+      label = _asstModelDisplayLabel(v);
+    } else if (String(v).startsWith("prov:")) {
+      const rest = String(v).slice(5);
+      const i = rest.indexOf(":");
+      const pid = i >= 0 ? rest.slice(0, i) : rest;
+      key = _asstProviderLabel(pid);
+      label = _asstModelDisplayLabel(v);
+    }
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ value: v, label });
+  }
   const opt = (v, label) =>
     `<option value="${escHtml(v)}">${escHtml(label || v)}</option>`;
   const parts = [];
   if (withNone) parts.push('<option value="">(none)</option>');
-  if (local.length) {
-    parts.push('<optgroup label="Local">' +
-      local.map(v => opt(v)).join("") + "</optgroup>");
-  }
-  if (cloud.length) {
-    parts.push('<optgroup label="Cloud">' +
-      cloud.map(v => opt(v, v.slice("ollama:".length))).join("") +
-      "</optgroup>");
+  for (const [label, rows] of groups.entries()) {
+    parts.push(`<optgroup label="${escHtml(label)}">` +
+      rows.map(r => opt(r.value, r.label)).join("") + "</optgroup>");
   }
   sel.innerHTML = parts.join("") || '<option value="">(none)</option>';
   if (cur && all.includes(cur)) sel.value = cur;
   else if (withNone) sel.value = "";
-  else sel.value = local[0] || cloud[0] || "";
+  else sel.value = all[0] || "";
+}
+
+function _asstAnnotateVisionSelects() {
+  const c = _asst.cfg || {};
+  const chatSel = $("#asst-chat");
+  if (!chatSel) return;
+  const visSet = new Set(c.vision || []);
+  chatSel.querySelectorAll("option").forEach(o => {
+    if (visSet.has(o.value)) o.textContent = _asstModelDisplayLabel(o.value) + " · vision";
+  });
+}
+
+function _asstRefreshModelSelects() {
+  const c = _asst.cfg || {};
+  _asstFillModelSelect("#asst-chat", c.chat);
+  _asstFillModelSelect("#asst-vision", c.vision, true);
+  _asstFillModelSelect("#asst-audio", c.audio, true);
+  _asstFillModelSelect("#asst-embed", c.embedding, true);
+  _asstFillModelSelect("#asst-decision", c.decision, true);
+  _asstAnnotateVisionSelects();
 }
 
 function _asstRenderConfig() {
@@ -18394,20 +18451,9 @@ function _asstRenderConfig() {
   if (c.desktop_agent) {
     _asstLoadAgentProfiles();
     _asstLoadCustomEditors();
-    _asstLoadProviders();
     _asstLoadPluginCatalog();
   }
-  const chatSel = $("#asst-chat");
-  if (chatSel) {
-    const visSet = new Set(c.vision || []);
-    chatSel.querySelectorAll("option").forEach(o => {
-      if (visSet.has(o.value)) {
-        const label = o.value.startsWith("ollama:")
-          ? o.value.slice("ollama:".length) : o.value;
-        o.textContent = label + " · vision";
-      }
-    });
-  }
+  _asstAnnotateVisionSelects();
   _asstFillModelSelect("#asst-vision", c.vision, true);
   _asstFillModelSelect("#asst-audio", c.audio, true);
   _asstFillModelSelect("#asst-embed", c.embedding, true);
@@ -18431,11 +18477,14 @@ function _asstRenderConfig() {
   const cloudSec = document.querySelector('[data-asst-sec="cloud"]');
   const cloudPanel = document.querySelector('[data-asst-panel="cloud"]');
   const admin = !!c.cloud_admin;
-  if (cloudSec) cloudSec.hidden = !admin;
-  if (cloudPanel && !admin) cloudPanel.hidden = true;
+  if (cloudSec) cloudSec.hidden = false;
+  if (cloudPanel) cloudPanel.hidden = false;
+  const ollamaAdmin = $("#asst-ollama-admin");
+  if (ollamaAdmin) ollamaAdmin.hidden = !admin;
   const conc = $("#asst-cloud-concurrency");
   if (conc && c.cloud_concurrency) conc.value = c.cloud_concurrency;
   if (admin) _asstRenderCloudAdmin(!!c.cloud_configured);
+  _asstLoadProviders().catch(() => {});
 }
 
 async function _asstLoadPluginCatalog() {
@@ -18817,25 +18866,224 @@ async function _asstDesktopRead(path) {
   }
 }
 
-async function _asstLoadProviders() {
-  const el = $("#asst-providers");
-  if (!el) return;
-  try {
-    const r = await api("GET", "/api/assistant/providers");
-    el.value = JSON.stringify(r.providers || [], null, 2);
-  } catch (_) {}
+async function _asstLoadProviders(force = false) {
+  if (_asst.providersLoaded && !force) {
+    _asstRenderProviderCards();
+    return;
+  }
+  const host = $("#asst-provider-cards");
+  if (host && !(_asst.providerCatalog || []).length) {
+    host.innerHTML = '<span class="hint">Loading providers…</span>';
+  }
+  const needCatalog = !(_asst.providerCatalog || []).length;
+  const [p, cat] = await Promise.all([
+    api("GET", "/api/assistant/providers").catch(() => ({ providers: [] })),
+    needCatalog
+      ? api("GET", "/api/assistant/providers/catalog").catch(() => ({ providers: [] }))
+      : Promise.resolve(null),
+  ]);
+  _asst.providers = Array.isArray(p.providers) ? p.providers : [];
+  if (cat) _asst.providerCatalog = cat.providers || [];
+  _asst.providersLoaded = true;
+  _asstRenderProviderCards();
+  _asstRefreshModelSelects();
 }
 
-async function _asstSaveProviders() {
+async function _asstLoadProviderCatalog(force = false) {
+  if ((_asst.providerCatalog || []).length && !force) {
+    _asstRenderProviderCards();
+    return;
+  }
   try {
-    const data = JSON.parse($("#asst-providers")?.value || "[]");
-    if (!Array.isArray(data)) throw new Error("JSON must be an array");
-    await api("PUT", "/api/assistant/providers", { providers: data });
+    const r = await api("GET", "/api/assistant/providers/catalog");
+    _asst.providerCatalog = r.providers || [];
+  } catch (_) {
+    _asst.providerCatalog = [];
+  }
+  _asstRenderProviderCards();
+  _asstRefreshModelSelects();
+}
+
+function _asstRenderProviderCards() {
+  const host = $("#asst-provider-cards");
+  if (!host) return;
+  if (!(_asst.providerCatalog || []).length && !(_asst.providers || []).length) {
+    host.innerHTML = '<span class="hint">Loading providers…</span>';
+    return;
+  }
+  const configured = new Map((_asst.providers || []).map(p => [p.id, p]));
+  const rows = [...(_asst.providerCatalog || [])];
+  for (const p of (_asst.providers || [])) {
+    if (!rows.some(x => x.id === p.id)) rows.push(p);
+  }
+  const ollamaOn = !!(_asst.cfg && _asst.cfg.cloud_configured);
+  host.innerHTML = rows.map(p => {
+    const isOllama = p.id === "ollama";
+    const isInternal = !!p.internal || p.id === "anthropic";
+    const saved = configured.get(p.id);
+    const connected = isOllama ? ollamaOn : !!saved;
+    const status = isOllama
+      ? (ollamaOn ? '<span class="asst-provider-status on"><span class="pulse"></span> connected</span>'
+                  : '<span class="asst-provider-status">not configured</span>')
+      : saved
+        ? `<span class="asst-provider-status on"><span class="pulse"></span> ${(saved.models || []).length} model(s)</span>`
+        : '<span class="asst-provider-status">not configured</span>';
+    return `<button type="button" class="server-chip asst-provider-card${connected ? " connected" : ""}" data-provider-card="${escHtml(p.id)}">
+      <b>${escHtml(p.name || p.id)}</b>
+      <span class="chip-sub">${escHtml(isInternal ? "Farm-managed bridge" : (p.base_url || ""))}</span>
+      ${status}
+      <span class="hint" style="font-size:11px">${escHtml(p.note || (p.models || []).slice(0, 2).join(", "))}</span>
+    </button>`;
+  }).join("");
+  host.querySelectorAll("[data-provider-card]").forEach(b => {
+    b.onclick = () => _asstOpenProviderCard(b.dataset.providerCard);
+  });
+}
+
+function _asstOpenProviderModal() {
+  const m = $("#asst-provider-modal");
+  if (!m) return;
+  m.classList.remove("hidden");
+  m.setAttribute("aria-hidden", "false");
+}
+
+function _asstCloseProviderModal() {
+  const m = $("#asst-provider-modal");
+  if (!m) return;
+  m.classList.add("hidden");
+  m.setAttribute("aria-hidden", "true");
+}
+
+function _asstOpenProviderCard(id) {
+  const modalTitle = $("#asst-provider-modal-title");
+  if (id === "ollama") {
+    const admin = !!(_asst.cfg && _asst.cfg.cloud_admin);
+    if (!admin) {
+      toast((_asst.cfg && _asst.cfg.cloud_configured)
+        ? "Ollama Cloud is connected and managed by the farm admin."
+        : "Ollama Cloud has not been configured by the farm admin.", "warn");
+      return;
+    }
+    if (modalTitle) modalTitle.innerHTML = '<i class="fa-solid fa-cloud"></i> Ollama Cloud';
+    $("#asst-ollama-admin").hidden = false;
+    $("#asst-provider-form").hidden = true;
+    _asstOpenProviderModal();
+    return;
+  }
+  const saved = (_asst.providers || []).find(p => p.id === id);
+  const preset = (_asst.providerCatalog || []).find(p => p.id === id);
+  const source = saved || preset;
+  if (!source) return;
+  if (modalTitle) modalTitle.textContent = (source.name || source.id) + " provider";
+  $("#asst-ollama-admin").hidden = true;
+  $("#asst-provider-form").hidden = false;
+  $("#asst-provider-id").value = source.id || "";
+  $("#asst-provider-name").value = source.name || "";
+  $("#asst-provider-url").value = source.base_url || "";
+  const internal = !!source.internal || source.id === "anthropic" ||
+    /anthropic|claude/i.test(String(source.id || "") + " " + String(source.name || ""));
+  for (const sel of ["#asst-provider-id", "#asst-provider-name", "#asst-provider-url"]) {
+    const label = $(sel)?.closest("label");
+    if (label) label.style.display = internal ? "none" : "";
+  }
+  $("#asst-provider-key").value = "";
+  $("#asst-provider-models").value = (source.models || []).map(m => typeof m === "string" ? m : (m.id || "")).filter(Boolean).join(", ");
+  _asst.providerModelDetails = Object.assign({}, (saved && saved.model_contexts) || {});
+  const hint = $("#asst-provider-hint");
+  const detected = Object.keys(_asst.providerModelDetails).length;
+  if (hint) hint.textContent = ((saved && saved.api_key_set) ? "Saved key kept unless you enter a new one. " : "") +
+    (detected ? detected + " model context size(s) saved." : (source.note || ""));
+  _asstOpenProviderModal();
+}
+
+function _asstProviderModels(v) {
+  return String(v || "").split(/[,\n]/).map(x => x.trim()).filter(Boolean);
+}
+
+function _asstProviderReset() {
+  for (const id of ["asst-provider-id", "asst-provider-name", "asst-provider-url", "asst-provider-key", "asst-provider-models"]) {
+    const el = $("#" + id); if (el) el.value = "";
+  }
+  _asst.providerModelDetails = {};
+  const hint = $("#asst-provider-hint"); if (hint) hint.textContent = "";
+}
+
+async function _asstDiscoverProviderModels() {
+  const base_url = ($("#asst-provider-url")?.value || "").trim();
+  const api_key = ($("#asst-provider-key")?.value || "").trim();
+  const hint = $("#asst-provider-hint");
+  if (!base_url) { toast("Enter a provider base URL", "bad"); return; }
+  if (hint) hint.textContent = "Discovering…";
+  try {
+    const r = await api("POST", "/api/assistant/providers/discover", { base_url, api_key });
+    const models = r.models || [];
+    _asst.providerModelDetails = {};
+    for (const d of (r.model_details || [])) {
+      if (d && d.id && d.context) _asst.providerModelDetails[d.id] = d.context;
+    }
+    $("#asst-provider-models").value = models.join(", ");
+    const detected = Object.keys(_asst.providerModelDetails).length;
+    if (hint) hint.textContent = "Found " + models.length + " model(s)" +
+      (detected ? " · " + detected + " context size(s) detected" : " · using provider default context");
+  } catch (e) {
+    if (hint) hint.textContent = "Discovery failed";
+    toast("Model discovery failed: " + (e.message || e), "bad");
+  }
+}
+
+async function _asstSaveProvider() {
+  const id = ($("#asst-provider-id")?.value || "").trim();
+  const name = ($("#asst-provider-name")?.value || "").trim() || id;
+  const base_url = ($("#asst-provider-url")?.value || "").trim();
+  const api_key = ($("#asst-provider-key")?.value || "").trim();
+  const models = _asstProviderModels($("#asst-provider-models")?.value);
+  if (!id || !base_url || !models.length) {
+    toast("Provider ID, base URL, and at least one model are required", "bad");
+    return;
+  }
+  const saved = (_asst.providers || []).find(p => p.id === id);
+  if (!api_key && !(saved && saved.api_key_set)) {
+    toast("API key is required for a new provider", "bad");
+    return;
+  }
+  const model_details = models.map(m => {
+    const d = { id: m };
+    const ctx = Number(_asst.providerModelDetails?.[m] || 0);
+    if (ctx > 0) d.context = ctx;
+    return d;
+  });
+  const preset = (_asst.providerCatalog || []).find(p => p.id === id);
+  const baseEntry = saved || preset || {};
+  const entry = { id, name, base_url, api_key, models, model_details,
+    kind: baseEntry.kind || "openai", internal: !!baseEntry.internal };
+  const next = (_asst.providers || []).filter(p => p.id !== id).concat(entry);
+  try {
+    const r = await api("PUT", "/api/assistant/providers", { providers: next });
+    _asst.providers = r.providers || next;
     _asst.cfg = await api("GET", "/api/assistant/config");
     _asstRenderConfig();
-    await _asstLoadProviders();
-    toast("Providers saved", "ok");
-  } catch (e) { toast("Provider save failed: " + (e.message || e), "bad"); }
+    _asstProviderReset();
+    _asstCloseProviderModal();
+    toast("Provider saved", "ok");
+  } catch (e) {
+    toast("Provider save failed: " + (e.message || e), "bad");
+  }
+}
+
+async function _asstDeleteProvider(id) {
+  if (!id) return;
+  const next = (_asst.providers || []).filter(p => p.id !== id);
+  try {
+    const r = await api("PUT", "/api/assistant/providers", { providers: next });
+    _asst.providers = r.providers || next;
+    _asst.cfg = await api("GET", "/api/assistant/config");
+    _asstRenderConfig();
+    _asstProviderReset();
+    _asstCloseProviderModal();
+    toast("Provider deleted", "ok");
+  } catch (e) {
+    toast("Provider delete failed: " + (e.message || e), "bad");
+  }
 }
 
 async function _asstLoadCustomEditors() {
@@ -18869,7 +19117,12 @@ async function _asstLoadPermissions() {
   } catch (_) {}
 }
 
-on("#asst-providers-save", "click", _asstSaveProviders);
+on("#asst-provider-save", "click", _asstSaveProvider);
+on("#asst-provider-discover", "click", _asstDiscoverProviderModels);
+on("#asst-provider-reset", "click", _asstProviderReset);
+on("#asst-provider-delete", "click", () => _asstDeleteProvider(($("#asst-provider-id")?.value || "").trim()));
+on("#asst-provider-close", "click", _asstCloseProviderModal);
+document.querySelectorAll("[data-provider-close]").forEach(el => el.addEventListener("click", _asstCloseProviderModal));
 on("#asst-custom-agents-save", "click", () => _asstSaveCustom("agents"));
 on("#asst-harness-cards", "click", (e) => {
   const card = e.target.closest("[data-harness-id]");
@@ -21069,6 +21322,18 @@ function _asstAnimateChatOut(id) {
   });
 }
 
+function _asstChatBackend(c) {
+  let name = "Farm";
+  const hid = String(c.harness_id || "");
+  if (hid) {
+    const h = ((_asst.cfg || {}).desktop_agent_harnesses || []).find(x => x.id === hid);
+    name = h ? (h.name || h.host || hid) : hid;
+  }
+  const ws = String(c.workspace || "");
+  if (ws) name += " · " + ws;
+  return name;
+}
+
 function _asstRenderChatList() {
   const host = $("#asst-chat-list");
   if (!host) return;
@@ -21093,6 +21358,7 @@ function _asstRenderChatList() {
       <div class="asst-chat-item-main">
         <div class="asst-chat-item-title">${escHtml(c.title || "New chat")}</div>
         <div class="asst-chat-item-meta">${c.message_count || 0} msg · ${_asstChatAgo(c.updated)}</div>
+        <div class="asst-chat-item-meta" title="${escHtml(_asstChatBackend(c))}">${escHtml(_asstChatBackend(c))}</div>
       </div>
       <button type="button" class="asst-chat-item-del" data-chat-del="${escHtml(c.id)}" title="Delete chat"><i class="fa-solid fa-xmark"></i></button>
     </div>`;
@@ -21175,24 +21441,20 @@ async function _asstSelectChat(id) {
   }
 }
 
-async function _asstLoadChats(startNew = false) {
+async function _asstLoadChats() {
   try {
     const r = await api("GET", "/api/assistant/chats");
     _asst.chatList = r.chats || [];
-    if (startNew) {
-      await _asstNewChat(true);
-      return;
-    }
-    let id = r.active || (_asst.chatList[0] && _asst.chatList[0].id);
-    if (!id) {
-      _asst.chatId = null;
-      _asst.history = [];
-      _asst.pinnedDocs = [];
-      _asstRenderHistory();
-      _asstRenderChatList();
-      return;
-    }
-    await _asstSelectChat(id);
+    // Always open a fresh local chat. History is not created on the server
+    // until the user sends the first message.
+    _asst.chatId = null;
+    _asst.activeChatMeta = null;
+    _asst.history = [];
+    _asst.pinnedDocs = [];
+    _asstTodos = [];
+    _asstRenderTodos();
+    _asstRenderHistory();
+    _asstRenderAttachments();
     _asstRenderChatList();
   } catch (_) {
     _asst.history = [];
@@ -21236,27 +21498,20 @@ async function _asstHandleRemoteChatDeleted(ids) {
 }
 
 async function _asstNewChat(silent = false) {
-  try {
-    const c = await api("POST", "/api/assistant/chats", { title: "" });
-    _asst.chatId = c.id;
-    _asst.chatList = [c, ...(_asst.chatList || []).filter(x => x.id !== c.id)];
-    _asst.history = [];
-    _asst.pinnedDocs = [];
-    _asstTodos = [];
-    _asstRenderTodos();
-    _asstAgentClose();
-    _asstAgentRows = [];
+  _asst.chatId = null;
+  _asst.activeChatMeta = null;
+  _asst.history = [];
+  _asst.pinnedDocs = [];
+  _asstTodos = [];
+  _asstRenderTodos();
+  _asstAgentClose();
+  _asstAgentRows = [];
   _asstAgentReported.clear();
-    _asstRenderAgents();
-    _asstLoadAgents();
-    _asstAgentsEnsureStream();
-    _asstRenderHistory();
-    _asstRenderAttachments();
-    _asstRenderChatList();
-    if (!silent) toast("New chat", "ok");
-  } catch (e) {
-    toast("Could not create chat: " + (e.message || e), "bad");
-  }
+  _asstRenderAgents();
+  _asstRenderHistory();
+  _asstRenderAttachments();
+  _asstRenderChatList();
+  if (!silent) toast("New chat", "ok");
 }
 
 async function _asstUndoChat() {
@@ -21338,32 +21593,23 @@ async function _asstClearChat() {
 async function _asstDeleteChat(id = "") {
   const cid = id || _asst.chatId;
   if (!cid) return;
-  _asstAgentClose();
-  _asstAgentRows = [];
-  _asstAgentReported.clear();
-  _asstRenderAgents();
-  await _asstAnimateChatOut(cid);
+  const wasActive = cid === _asst.chatId;
   _asst.deletedChatIds.add(cid);
+  _asst.chatList = (_asst.chatList || []).filter(c => c.id !== cid);
+  if (wasActive) {
+    // Local-first: remove the chat and open a fresh local chat immediately.
+    await _asstNewChat(true);
+  } else {
+    _asstRenderChatList();
+  }
+  toast("Chat deleted", "warn");
   try {
     const r = await api("DELETE", `/api/assistant/chats/${encodeURIComponent(cid)}`);
-    _asst.chatList = (r.chats && r.chats.chats) || [];
-    const next = (r.chats && r.chats.active) ||
-      (_asst.chatList[0] && _asst.chatList[0].id) || "";
-    if (next) {
-      await _asstSelectChat(next);
-    } else {
-      _asst.chatId = null;
-      _asst.history = [];
-      _asst.pinnedDocs = [];
-      _asstTodos = [];
-      _asstRenderTodos();
-      _asstRenderHistory();
-      _asstRenderAttachments();
-      _asstRenderChatList();
-    }
-    toast("Chat deleted", "ok");
+    _asst.chatList = (r.chats && r.chats.chats) || _asst.chatList;
+    _asstRenderChatList();
   } catch (e) {
     toast("Could not delete chat: " + (e.message || e), "bad");
+    _asst.deletedChatIds.delete(cid);
     _asstRefreshChatList();
   }
 }
@@ -21429,7 +21675,7 @@ async function loadAssistant() {
     // Independent reads: start them together instead of paying four serial
     // round-trips (chats list -> active chat -> config -> settings).
     const cfgP = api("GET", "/api/assistant/config");
-    const chatsP = wasLoaded ? Promise.resolve() : _asstLoadChats(first);
+    const chatsP = wasLoaded ? Promise.resolve() : _asstLoadChats();
     const settingsP = api("GET", "/api/assistant/settings").catch(() => null);
     const cfg = await cfgP;
     _asst.cfg = cfg;
@@ -22325,7 +22571,6 @@ window.addEventListener("online", _asstOutboxRender);
 window.addEventListener("offline", _asstOutboxRender);
 _asstOutboxRender();
 on("#asst-input", "blur", () => setTimeout(() => { $("#asst-command-menu")?.setAttribute("hidden", ""); }, 120));
-on("#asst-new", "click", _asstNewChat);
 document.querySelectorAll("[data-asst-side]").forEach(b => {
   b.addEventListener("click", () => _asstSideTab(b.dataset.asstSide));
 });
@@ -22804,6 +23049,7 @@ on("#asst-cloud-save", "click", async (e) => {
     if (hint) {
       hint.textContent = `Key saved — ${r.models.length} cloud model(s). Grant them in Access.`;
     }
+    _asstCloseProviderModal();
     toast(`Ollama Cloud ready (${r.models.length} models)`, "ok");
   } catch (err) {
     if (hint) hint.textContent = "Ollama Cloud: " + err.message;
@@ -22818,6 +23064,7 @@ on("#asst-cloud-clear", "click", async (e) => {
     await api("DELETE", "/api/assistant/cloud/models");
     _asst.cfg = await api("GET", "/api/assistant/config");
     _asstRenderConfig();
+    _asstCloseProviderModal();
     toast("Ollama Cloud key cleared", "warn");
   } catch (err) { toast(err.message, "bad"); }
   btn.disabled = false;

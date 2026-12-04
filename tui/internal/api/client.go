@@ -180,6 +180,19 @@ func (c *Client) Post(ctx context.Context, path string, body, out any) error {
 	return json.NewDecoder(resp.Body).Decode(out)
 }
 
+func (c *Client) Put(ctx context.Context, path string, body, out any) error {
+	resp, err := c.do(ctx, http.MethodPut, path, body, "application/json")
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if out == nil {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		return nil
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
 func (c *Client) Delete(ctx context.Context, path string, out any) error {
 	resp, err := c.do(ctx, http.MethodDelete, path, nil, "application/json")
 	if err != nil {
