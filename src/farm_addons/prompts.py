@@ -79,8 +79,23 @@ def owner_of(slug: str):
     return _owners_load().get(slug)
 
 
+def _simple_frontmatter(block: str) -> dict:
+    meta = {}
+    for line in (block or "").splitlines():
+        m = re.match(r"^([A-Za-z0-9_-]+):\s*(.*)$", line)
+        if not m:
+            continue
+        key, val = m.group(1), m.group(2).strip()
+        if key not in ("name", "description", "license", "version"):
+            continue
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        meta[key] = val
+    return meta
+
+
 def _frontmatter(text: str) -> tuple[dict, str]:
-    raw = str(text or "")
+    raw = str(text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
     if not raw.startswith("---"):
         return {}, raw
     parts = raw.split("---", 2)
@@ -88,9 +103,11 @@ def _frontmatter(text: str) -> tuple[dict, str]:
         return {}, raw
     try:
         meta = yaml.safe_load(parts[1]) or {}
+        if not isinstance(meta, dict):
+            meta = {}
     except Exception:
-        meta = {}
-    return (meta if isinstance(meta, dict) else {}), parts[2].lstrip("\n")
+        meta = _simple_frontmatter(parts[1])
+    return meta, parts[2].lstrip("\n")
 
 
 def _slug(name: str) -> str:
@@ -290,11 +307,12 @@ def install_zip_bytes(data: bytes, guard=None) -> tuple[list, list]:
         zf = zipfile.ZipFile(io.BytesIO(data))
     except Exception as e:
         return [], [f"invalid zip: {e}"]
-    for name in zf.namelist():
+    for raw_name in zf.namelist():
+        name = raw_name.replace("\\", "/")
         if not name.lower().endswith((".md", ".txt")):
             continue
         try:
-            text = zf.read(name).decode("utf-8", "replace")
+            text = zf.read(raw_name).decode("utf-8", "replace")
             meta, _ = _normalize(text, os.path.basename(name))
             slug = _slug(meta.get("name") or name)
             if guard:
