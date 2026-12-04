@@ -16,6 +16,7 @@ import sys
 import urllib.error
 import urllib.request
 
+import local_tls
 from runtime_paths import data_dir
 
 DEFAULT_IMAGE = "qdrant/qdrant:latest"
@@ -277,8 +278,9 @@ def request(method: str, path: str, body=None, timeout=20, track=True):
     if not proxy_url and auth:
         # Running app: default to its loopback API even if the env was
         # not exported by the launcher.
-        proxy_url = ("http://127.0.0.1:"
-                     + str(os.environ.get("FARM_UI_PORT", "8199")))
+        port = (os.environ.get("FARM_UI_PORT")
+                or os.environ.get("LLAMA_FARM_PORT") or "8199")
+        proxy_url = local_tls.loopback_base(port)
     if proxy_url and auth and track and "/points" in (path or ""):
         payload = {"method": method, "path": path, "body": body,
                    "track": bool(track)}
@@ -288,7 +290,8 @@ def request(method: str, path: str, body=None, timeout=20, track=True):
             headers={**auth, "Content-Type": "application/json"},
             method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with urllib.request.urlopen(req, timeout=timeout,
+                                        **local_tls.urlopen_kwargs()) as resp:
                 raw = resp.read()
                 try:
                     return resp.status, (json.loads(raw) if raw else {})
