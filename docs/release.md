@@ -143,8 +143,11 @@ Opt out with
 
 ## Signing & notarization
 
-Builds are signed automatically when the repository has the signing secrets.
-Without them the workflow still builds and publishes **unsigned** artifacts.
+Builds are signed and notarized when the repository has the signing secrets.
+macOS release builds now **fail closed**: if the macOS secrets are missing the
+build stops instead of publishing unsigned, Gatekeeper-blocked artifacts. Set
+the repository variable `ALLOW_UNSIGNED_MACOS=1` only for a deliberate unsigned
+test build.
 
 ### macOS (removes Gatekeeper warnings)
 
@@ -156,10 +159,24 @@ Required secrets:
 - `APPLE_ID`, `APPLE_TEAM_ID`, `APPLE_APP_PASSWORD` — for `notarytool`
 
 The workflow signs the binaries with the hardened runtime
-(`packaging/entitlements.plist`), signs the `.pkg` with `productsign`,
-submits it to `notarytool --wait`, and staples the ticket.
+(`packaging/entitlements.plist`), verifies the Developer ID authority and
+runtime flag, signs each `.pkg` with `productsign`, submits it to
+`notarytool --wait`, staples and validates the ticket, then runs
+`spctl --assess --type install` to catch revoked notarization before upload.
+The PyInstaller spec keeps UPX disabled because UPX-compressed Mach-O
+binaries invalidate code signatures and fail notarization.
 
 Requires a paid Apple Developer Program membership.
+
+#### "notarization indicates this code has been revoked"
+
+If `spctl -a -vv` reports that the notarization ticket has been revoked,
+Apple has invalidated that build (and/or the Developer ID certificate used to
+sign it). Re-signing ad-hoc, deleting `com.apple.quarantine`, or re-stapling
+the same build cannot clear it. Ship a new build from this workflow after
+rotating `MACOS_CERT_P12_BASE64` / `MACOS_APP_SIGN_ID` /
+`MACOS_INSTALLER_SIGN_ID` if the certificate itself is revoked or expired.
+Never patch an already-downloaded `.pkg`.
 
 ### Windows (reduces/removes SmartScreen warnings)
 

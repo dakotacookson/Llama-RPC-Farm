@@ -1,5 +1,5 @@
 cask "llama-rpc-farm" do
-  version "2.0.52"
+  version "3.0.11"
   sha256 :no_check
 
   url "https://github.com/dakotacookson/Llama-RPC-Farm/releases/download/release-#{version}/llama-rpc-farm_#{version}_macos-arm64.pkg"
@@ -10,9 +10,9 @@ cask "llama-rpc-farm" do
   depends_on macos: ">= :ventura"
   depends_on arch: :arm64
 
-  pkg "llama-rpc-farm_macos-arm64.pkg"
+  pkg "llama-rpc-farm_#{version}_macos-arm64.pkg"
 
-  uninstall pkgutil: "com.dakotacookson.llamarpcfarm"
+  uninstall pkgutil: "com.llamarpc.farm.app"
 
   zap trash: [
     "~/Library/Application Support/LlamaRPCFarm",

@@ -48,3 +48,9 @@ def publish(owner: str, event: dict) -> None:
             q.put_nowait(event)
         except Exception:
             pass
+
+
+def publish_all(event: dict) -> None:
+    """Fan out a non-owner-scoped change (model catalog) to every client."""
+    for owner in list(_SUBS):
+        publish(owner, event)

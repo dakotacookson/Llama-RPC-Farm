@@ -19,6 +19,14 @@ import settings_store
 from settings_store import _dump_settings_yaml_preserving, _load_settings_yaml_preserving, _view_name_for_ip
 from web_shared import _access_filter_models
 
+
+def _notify_models_changed():
+    try:
+        import assistant_events
+        assistant_events.publish_all({"type": "models"})
+    except Exception:
+        pass
+
 router = APIRouter()
 
 
@@ -553,6 +561,7 @@ async def save_model(m: ModelConfigIn, request: Request):
         saved = {**saved, "_swap_push": push_result, "_swap_reload": reloading,
                  "_reset": reset_result if m.reset else None,
                  "_validation_warnings": validation_warnings}
+    _notify_models_changed()
     return saved
 
 
@@ -579,6 +588,7 @@ async def cleanup_models():
             errors.append(f"{os.path.basename(path)}: {e}")
     if deleted:
         await apply_swap_config("model cleanup")
+        _notify_models_changed()
     return {"deleted": deleted, "errors": errors, "remaining": len(cfg.list_models())}
 
 
@@ -636,6 +646,7 @@ async def delete_model(model_id: str):
         pass
     if out["deleted"]:
         await apply_swap_config(f"model delete {model_id}")
+        _notify_models_changed()
     return out
 
 
@@ -726,6 +737,7 @@ async def tune_apply_defaults(model_id: str):
     flags.update(d["flags"])
     m["flags"] = flags
     saved = cfg.save_model(model_id, m)
+    _notify_models_changed()
     return {"saved": saved["model_id"] if isinstance(saved, dict) else model_id,
             "defaults": d}
 
@@ -858,4 +870,5 @@ async def delete_model_file(model_id: str, d: DeleteModelIn):
     result = await run_in_threadpool(really_delete)
     if result.get("config_removed"):
         await apply_swap_config(f"model file delete {model_id}")
+        _notify_models_changed()
     return result

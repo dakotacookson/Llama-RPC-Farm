@@ -18554,6 +18554,32 @@ function _asstRefreshModelSelects() {
   _asstAnnotateVisionSelects();
 }
 
+function _asstModelSig(c) {
+  c = c || {};
+  return JSON.stringify([c.chat || [], c.vision || [], c.audio || [],
+                         c.embedding || [], c.decision || []]);
+}
+async function _asstReloadConfig(force) {
+  try {
+    const c = await api("GET", "/api/assistant/config");
+    if (!c) return;
+    const changed = _asstModelSig(c) !== _asstModelSig(_asst.cfg);
+    _asst.cfg = c;
+    if (changed || force) {
+      _asstRenderConfig();
+      _asstRefreshModelSelects();
+    }
+  } catch (_) {}
+}
+let _asstModelPollTimer = null;
+function _asstModelPollStart() {
+  if (_asstModelPollTimer) return;
+  _asstModelPollTimer = setInterval(() => {
+    if (document.visibilityState === "hidden") return;
+    if (document.querySelector("#tab-assistant.active")) _asstReloadConfig(false);
+  }, 30000);
+}
+
 function _asstRenderConfig() {
   const c = _asst.cfg || {};
   _asst.farmPlugins = Array.isArray(c.installed_plugins) ? c.installed_plugins : [];
@@ -23314,6 +23340,10 @@ function _asstStartSettingsStream() {
           _asst.settingsReady = true;
           return;
         }
+        if (msg.type === "models") {
+          _asstReloadConfig(true).catch(() => {});
+          return;
+        }
         if (msg.type === "notification" && msg.notification) {
           const n = msg.notification;
           _asstNotifications.unshift(Object.assign({ id: n.id || String(Date.now()) },
@@ -23466,4 +23496,5 @@ document.addEventListener("visibilitychange", () => {
 });
 // Theme sync must work even when the Assistant tab has not been opened yet.
 setTimeout(_asstStartSettingsStream, 1200);
+setTimeout(_asstModelPollStart, 2500);
 setTimeout(_asstNotifPollStart, 1500);

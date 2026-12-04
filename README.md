@@ -224,8 +224,9 @@ This repo ships an agent playbook (`AGENTS.md`). Tell your coding agent:
 
 ## Connect a client
 
-Point any OpenAI- or Anthropic-compatible client at the gateway (`:8090`)
-or llama-swap directly (`:8080`). The in-app **Connect** tab generates
+Point any OpenAI- or Anthropic-compatible client at the **gateway (`:8090`)**.
+llama-swap (`:8080`) binds **loopback only** on a local swap host so the
+gateway is the LAN-facing entry point; never expose `:8080` to the LAN. The in-app **Connect** tab generates
 copyable configs and can test the endpoint. **User → Client config** shows
 every system that identity can actually use (models, Qdrant proxy, MCP,
 Skills, Obsidian, Terminal, Harness) with per-system copy/download cards

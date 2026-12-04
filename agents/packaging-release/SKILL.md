@@ -76,10 +76,13 @@ Single sources of truth: `VERSION` is the floor (`docs/release.md:12-25`);
 - **Linux pre-release checks are the test gate**: `py_compile`,
   `node --check`, `bash -n`, `pytest` (`.github/workflows/rolling-main.yml:114-117`).
 - **macOS needs hardened runtime + entitlements**
-  (`packaging/entitlements.plist:5-10`); signing only runs when secrets
-  exist and unsigned builds still publish (`docs/release.md:144-162`).
-  Windows signs inner exes/installers with SHA-256 + timestamp
-  (`docs/windows-signing.md:98-106`).
+  (`packaging/entitlements.plist:5-10`); the macOS build now fails closed when
+  signing/notarization secrets are absent (override only with the
+  `ALLOW_UNSIGNED_MACOS=1` repository variable) and verifies Developer ID,
+  hardened runtime, stapled ticket, and `spctl --assess --type install`.
+  UPX must stay off in `packaging/app.spec` because it invalidates Mach-O
+  signatures/notarization. Windows signs inner exes/installers with SHA-256 +
+  timestamp (`docs/windows-signing.md:98-106`).
 - **The app wheel is a source payload**, not a pip library: `src`, `ui`,
   `peer_agent`, `scripts`, `packaging`, launchers
   (`scripts/build_app_wheel.py:17-22`). Keep that list current.

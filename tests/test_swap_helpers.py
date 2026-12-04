@@ -111,7 +111,7 @@ def test_systemd_unit():
     u = swap_manager._systemd_unit("/usr/bin/llama-swap",
                                    "/home/z/c.yaml", 8080)
     assert 'ExecStart=/usr/bin/llama-swap --config "/home/z/c.yaml" ' \
-        '--listen :8080' in u
+        '--listen 127.0.0.1:8080' in u
     assert "Restart=on-failure" in u
     assert "WantedBy=default.target" in u
 
