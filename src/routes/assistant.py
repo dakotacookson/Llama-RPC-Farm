@@ -1938,7 +1938,7 @@ async def _handle_automation_tool(tool: str, args: dict, request: Request,
                           indent=2)[:12000]
     if tool == "automation_run":
         job_id = str(args.get("id") or "")
-        res = await automation.run_now(owner, job_id)
+        res = automation.start_now(owner, job_id)
         return json.dumps(res, default=str)[:12000]
     if tool == "automation_delete":
         ok = automation.delete_job(owner, str(args.get("id") or ""))
@@ -2130,7 +2130,8 @@ async def automation_live(job_id: str, request: Request):
 
 @router.post("/api/assistant/automations/{job_id}/run")
 async def run_automation(job_id: str, request: Request):
-    res = await automation.run_now(_owner(request), job_id)
+    # Detached from this request: closing/stopping a chat must not kill it.
+    res = automation.start_now(_owner(request), job_id)
     if not res.get("ok"):
         raise HTTPException(400, str(res.get("error") or "run failed"))
     return res
@@ -3386,7 +3387,10 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "`prompt` and `model`; use agent for prompt-only jobs. Automation "
         "notifications appear only in the farm Notification inbox and companion "
         "Alerts; do not invent OS toast, Telegram, Slack, or other delivery "
-        "targets unless an integration is explicitly configured. If the user does "
+        "targets unless an integration is explicitly configured. `automation_run` "
+        "starts a background run and returns immediately; the result arrives in "
+        "the notification inbox, so tell the user it is running rather than "
+        "waiting for its output. If the user does "
         "not give a schedule, offer one-time vs recurring and ask before "
         "creating; a one-time trigger uses ISO date-time in `cron`. If the user "
         "does not specify agentic vs script-only, ask. Default the harness and "

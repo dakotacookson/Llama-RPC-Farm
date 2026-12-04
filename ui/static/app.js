@@ -20752,8 +20752,8 @@ function _asstRenderAutomations() {
     };
   });
   host.querySelectorAll("[data-auto-run]").forEach(b => b.onclick = async () => {
-    toast("Running automation…", "info");
-    try { await api("POST", "/api/assistant/automations/" + encodeURIComponent(b.dataset.autoRun) + "/run", {}); toast("Automation finished", "ok"); _asstLoadAutomations(); }
+    toast("Automation started — it runs in the background", "info");
+    try { await api("POST", "/api/assistant/automations/" + encodeURIComponent(b.dataset.autoRun) + "/run", {}); _asstLoadAutomations(true); }
     catch (e) { toast(e.message || e, "bad"); }
   });
 }

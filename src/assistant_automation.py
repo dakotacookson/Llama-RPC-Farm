@@ -530,6 +530,36 @@ async def run_now(owner: str, job_id: str) -> dict:
     return await run_job(job)
 
 
+def start_now(owner: str, job_id: str) -> dict:
+    """Start a run as a detached background task.
+
+    A manual/agent-triggered run must NOT be awaited inside the triggering
+    chat's request: stopping or deleting that chat would cancel the run.
+    Return immediately; progress is visible via live_state()/notifications.
+    """
+    job = get_job(owner, job_id)
+    if not job:
+        return {"ok": False, "error": "job not found"}
+    jid = str(job.get("id") or "")
+    if jid in _RUNNING:
+        return {"ok": False, "error": "already running"}
+
+    async def _runner():
+        try:
+            if _SEM is not None:
+                async with _SEM:
+                    await run_job(job)
+            else:
+                await run_job(job)
+        except Exception:
+            pass
+
+    task = asyncio.create_task(_runner())
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return {"ok": True, "started": True, "job_id": jid, "running": True}
+
+
 def _schedule(job: dict):
     jid = str(job.get("id") or "")
     if not jid or jid in _SCHEDULED or jid in _RUNNING:
