@@ -3293,9 +3293,13 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			}
 			lp := &listPicker{Kind: "provider-catalog", Title: "Add provider", Multi: false}
 			for _, p := range out.Providers {
+				desc := fmt.Sprint(p["base_url"])
+				if internal, _ := p["internal"].(bool); internal {
+					desc = "Farm-managed bridge"
+				}
 				lp.Items = append(lp.Items, pickerItem{
 					ID: fmt.Sprint(p["id"]), Label: fmt.Sprint(p["name"]),
-					Desc: fmt.Sprint(p["base_url"]),
+					Desc: desc,
 				})
 			}
 			return listPickerMsg{lp: lp}

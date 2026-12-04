@@ -182,6 +182,10 @@ _SETTINGS_KEYS = {
 # farm models. Other farm features keep using llama-swap.
 OLLAMA_CLOUD_BASE = os.environ.get(
     "OLLAMA_CLOUD_BASE", "https://ollama.com").rstrip("/")
+PROVIDER_BRIDGE_BASE = os.environ.get(
+    "FARM_PROVIDER_BRIDGE_URL",
+    "http://127.0.0.1:" + os.environ.get("FARM_PROVIDER_BRIDGE_PORT", "8197"),
+).rstrip("/")
 OLLAMA_CLOUD_CONTEXT = 32768
 
 # Ollama Cloud's /api/tags does not carry capability metadata, so classify
@@ -771,6 +775,8 @@ def _save_providers(owner: str, key: str, vals: list) -> None:
                         str((prev.get(pid) or {}).get("api_key") or "")[:500]),
             "models": models,
             "model_contexts": contexts,
+            "kind": str(p.get("kind") or "openai")[:40],
+            "internal": bool(p.get("internal")),
             "context": max(1024, min(1048576,
                 int(p.get("context") or 32768))),
         })
@@ -806,6 +812,8 @@ def _provider_for_model(owner: str, key: str, model_id: str,
         return {"id": pid, "model": model,
                 "base_url": str(p.get("base_url") or "").rstrip("/"),
                 "api_key": str(p.get("api_key") or ""),
+                "kind": str(p.get("kind") or "openai"),
+                "internal": bool(p.get("internal")),
                 "context": int(contexts.get(model) or p.get("context") or 32768)}
     return None
 
@@ -842,6 +850,12 @@ _PROVIDER_CATALOG = [
      "base_url": "https://ollama.com", "auth": "admin", "models": [],
      "docs": "https://ollama.com/settings/keys",
      "note": "Farm-managed cloud. Configure the key below as an admin."},
+    {"id": "anthropic", "name": "Anthropic Claude",
+     "base_url": PROVIDER_BRIDGE_BASE, "auth": "bearer",
+     "kind": "anthropic", "internal": True,
+     "models": ["claude-sonnet-4-5", "claude-haiku-4-5", "claude-opus-4-5"],
+     "docs": "https://docs.anthropic.com/en/api/messages",
+     "note": "Enter your Anthropic key. The farm handles Claude's native API."},
     {"id": "openrouter", "name": "OpenRouter",
      "base_url": "https://openrouter.ai/api/v1", "auth": "bearer",
      "models": ["anthropic/claude-sonnet-4", "openai/gpt-4o", "google/gemini-2.5-pro"],

@@ -18917,7 +18917,7 @@ function _asstRenderProviderCards() {
         : '<span class="asst-provider-status">not configured</span>';
     return `<button type="button" class="server-chip asst-provider-card${connected ? " connected" : ""}" data-provider-card="${escHtml(p.id)}">
       <b>${escHtml(p.name || p.id)}</b>
-      <span class="chip-sub">${escHtml(p.base_url || "")}</span>
+      <span class="chip-sub">${escHtml(p.internal ? "Farm-managed bridge" : (p.base_url || ""))}</span>
       ${status}
       <span class="hint" style="font-size:11px">${escHtml(p.note || (p.models || []).slice(0, 2).join(", "))}</span>
     </button>`;
@@ -18967,6 +18967,8 @@ function _asstOpenProviderCard(id) {
   $("#asst-provider-id").value = source.id || "";
   $("#asst-provider-name").value = source.name || "";
   $("#asst-provider-url").value = source.base_url || "";
+  const urlLabel = $("#asst-provider-url")?.closest("label");
+  if (urlLabel) urlLabel.hidden = !!source.internal;
   $("#asst-provider-key").value = "";
   $("#asst-provider-models").value = (source.models || []).map(m => typeof m === "string" ? m : (m.id || "")).filter(Boolean).join(", ");
   _asst.providerModelDetails = Object.assign({}, (saved && saved.model_contexts) || {});
@@ -19033,7 +19035,10 @@ async function _asstSaveProvider() {
     if (ctx > 0) d.context = ctx;
     return d;
   });
-  const entry = { id, name, base_url, api_key, models, model_details };
+  const preset = (_asst.providerCatalog || []).find(p => p.id === id);
+  const baseEntry = saved || preset || {};
+  const entry = { id, name, base_url, api_key, models, model_details,
+    kind: baseEntry.kind || "openai", internal: !!baseEntry.internal };
   const next = (_asst.providers || []).filter(p => p.id !== id).concat(entry);
   try {
     const r = await api("PUT", "/api/assistant/providers", { providers: next });
