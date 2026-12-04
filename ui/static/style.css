@@ -1662,6 +1662,13 @@ tr.row-selected td:first-child {
   transition: border-color 0.15s;
 }
 .server-chip:hover { border-color: var(--border-strong); }
+.server-chip.auto-running { border-color: var(--accent); cursor: pointer;
+  animation: autoLivePulse 1.6s ease-in-out infinite; }
+@keyframes autoLivePulse {
+  0%,100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 40%, transparent); }
+  50% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 0%, transparent); }
+}
+.auto-live-ind { color: var(--accent) !important; }
 .server-chip:has(input:checked),
 .server-chip.active { border-color: var(--accent); background: var(--accent-dim); }
 .server-chip .chip-name { font-weight: 500; }
@@ -7365,6 +7372,7 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
   font-size:.68em; padding:3px 8px; border-radius:999px;
   border:1px solid var(--border-soft); background:var(--inset);
   color:var(--muted); white-space:nowrap;
+  max-width:240px; overflow:hidden; text-overflow:ellipsis;
 }
 .asst-slot.main { color:var(--accent); border-color:var(--accent); background:var(--accent-dim); }
 .asst-slot.active { color:var(--ok); border-color:var(--ok); background:var(--ok-dim); cursor:pointer; }
@@ -7677,7 +7685,9 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
 .notif-card { display:flex; gap:10px; align-items:flex-start; padding:10px 12px; border:1px solid var(--border-soft); border-radius:10px; background:var(--inset); }
 .notif-card .notif-main { flex:1; min-width:0; }
 .notif-card .notif-name { font-weight:650; font-size:.9em; }
-.notif-card .notif-sum { color:var(--text-2); font-size:.82em; line-height:1.4; margin-top:3px; white-space:pre-wrap; }
+.notif-run-title { background:none; border:0; padding:0; color:var(--text); font:inherit; font-weight:650; font-size:.9em; text-align:left; cursor:pointer; }
+.notif-run-title:hover { color:var(--accent); text-decoration:underline; }
+.notif-card .notif-sum { color:var(--text-2); font-size:.82em; line-height:1.4; margin-top:3px; white-space:pre-wrap; overflow:hidden; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; }
 .notif-card .notif-meta { color:var(--muted); font-size:.72em; margin-top:4px; }
 .notif-card .notif-actions { display:flex; gap:4px; flex-wrap:wrap; justify-content:flex-end; }
 #asst-notif-badge { margin-left:3px; }

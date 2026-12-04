@@ -22,6 +22,46 @@ from farm_addons import config
 
 DB_NAME = "assistant_automations.sqlite"
 _RUNNING: set[str] = set()
+_LIVE: dict[str, dict] = {}
+
+
+def is_running(job_id: str) -> bool:
+    return str(job_id or "") in _RUNNING
+
+
+def live_state(job_id: str) -> dict:
+    jid = str(job_id or "")
+    st = _LIVE.get(jid) or {}
+    return {
+        "job_id": jid,
+        "running": jid in _RUNNING,
+        "status": "running" if jid in _RUNNING else (st.get("status") or "idle"),
+        "output": str(st.get("output") or "")[-200000:],
+        "trace": list(st.get("trace") or [])[-400:],
+        "error": str(st.get("error") or "")[:4000],
+        "started": st.get("started") or 0,
+    }
+
+
+def _live_set(jid: str, **fields) -> None:
+    if not jid:
+        return
+    st = _LIVE.setdefault(jid, {"status": "running", "output": "",
+                                "started": time.time()})
+    st.update(fields)
+    if len(_LIVE) > 200:
+        for key in list(_LIVE)[:len(_LIVE) - 200]:
+            _LIVE.pop(key, None)
+
+
+def _live_append(jid: str, text: str) -> None:
+    if not jid or not text:
+        return
+    st = _LIVE.get(jid)
+    if st is None:
+        st = {"status": "running", "output": "", "started": time.time()}
+        _LIVE[jid] = st
+    st["output"] = (str(st.get("output") or "") + str(text))[-200000:]
 _SCHEDULED: set[str] = set()
 _TASKS: set[asyncio.Task] = set()
 _SEM: asyncio.Semaphore | None = None
@@ -323,21 +363,85 @@ def _resolve_base(job: dict) -> str:
     return _local_base() if port == _farm_port() else stored
 
 
+_AUTOMATION_SYSTEM = (
+    "This is a scheduled automation run for the user. The user sees ONLY your "
+    "final assistant message as the automation result/alert. Do not narrate "
+    "your process or list what you are about to do in the final message. Use "
+    "tools as needed, then end with the deliverable itself: a concise, "
+    "structured summary (short heading + bullets) unless the automation asks "
+    "for a file/artifact or a connected service, in which case produce that "
+    "and summarize it. Use as many tool steps as the work needs; aim to finish "
+    "within roughly 200 tool rounds, but that is guidance, not a hard limit. "
+    "Do not stop early or skip verification to save rounds. If the requested "
+    "delivery format or target is unclear, use ask_user instead of guessing."
+)
+
+
 async def _run_agent(job: dict, key: str) -> str:
     heartbeat = job.get("kind") == "heartbeat"
-    system, prompt = (_heartbeat_prompt(job) if heartbeat else ("", job.get("prompt") or ""))
+    if heartbeat:
+        system, prompt = _heartbeat_prompt(job)
+    else:
+        system, prompt = _AUTOMATION_SYSTEM, (job.get("prompt") or "")
+    # Automations are long-running research jobs; a 1M-context model should not
+    # be stopped by an arbitrary tool-round cap (a low cap truncated a digest
+    # mid-research and stored only the opening narration). 0 = unlimited in the
+    # chat loop; the run can still be stopped from the UI.
+    _rounds = 0
     body = {
         "model": job.get("model") or "",
         "messages": [{"role": "user", "content": prompt}],
         "system_prompt": system,
         "chat_id": "",
-        "max_rounds": int(job.get("max_rounds") or 0),
+        "max_rounds": _rounds,
         "max_tokens": int(job.get("max_tokens") or 0),
     }
     base = _resolve_base(job)
+    jid = str(job.get("id") or "")
     out = []
-    async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=1800),
-                                   verify=_client_verify()) as c:
+    trace = []          # ordered live trace: content / reasoning / tool rows
+    final_text = ""
+
+    def _push_text(kind, text):
+        text = str(text or "")
+        if not text:
+            return
+        if trace and trace[-1].get("kind") == kind:
+            trace[-1]["text"] = (str(trace[-1].get("text") or "") + text)[-200000:]
+        else:
+            trace.append({"kind": kind, "text": text[-200000:]})
+
+    def _tool_row(index, tid, name, args=None, output=None):
+        row = None
+        for t in reversed(trace):
+            if t.get("kind") != "tool" or t.get("output") is not None:
+                continue
+            if (tid and t.get("streamId") == tid) or \
+                    (index is not None and t.get("streamIndex") == index) or \
+                    (name and t.get("name") == name):
+                row = t
+                break
+        if row is None:
+            row = {"kind": "tool", "name": name or "tool", "args": args or "",
+                   "output": None, "streamId": tid or "", "streamIndex": index}
+            trace.append(row)
+        if name:
+            row["name"] = name
+        if args not in (None, ""):
+            row["args"] = args
+        if output is not None:
+            row["output"] = str(output)
+        return row
+
+    _live_set(jid, trace=trace, output="")
+
+    # Agent automations run until the deliverable is done; there is no total
+    # timeout. Keepalives flow every few seconds, and the chat loop detects a
+    # stuck/repeating tool call and pauses itself. A dead connection still
+    # errors via TCP.
+    async with httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=30.0, read=None, write=60.0, pool=60.0),
+            verify=_client_verify()) as c:
         async with c.stream("POST", base + "/api/assistant/chat",
                             json=body, headers={"Authorization": "Bearer " + key}) as r:
             if r.status_code >= 400:
@@ -351,11 +455,37 @@ async def _run_agent(job: dict, key: str) -> str:
                     ev = json.loads(t[5:].strip())
                 except Exception:
                     continue
+                if ev.get("final"):
+                    final_text = str(ev.get("final") or "")
                 for ch in (ev.get("choices") or []):
                     d = ch.get("delta") or {}
+                    rd = d.get("reasoning_content") or d.get("reasoning") or ""
+                    if rd:
+                        _push_text("reasoning", rd)
                     if d.get("content"):
-                        out.append(str(d["content"]))
-    return "".join(out)
+                        chunk = str(d["content"])
+                        out.append(chunk)
+                        _push_text("content", chunk)
+                        _live_set(jid, output=("".join(out))[-200000:])
+                tcd = ev.get("tool_call_delta")
+                if tcd:
+                    _tool_row(tcd.get("index"), tcd.get("id"),
+                              tcd.get("name"), tcd.get("arguments"))
+                tc = ev.get("tool_call")
+                if tc:
+                    _tool_row(tc.get("index"), tc.get("id"),
+                              tc.get("name"), tc.get("arguments"))
+                tr = ev.get("tool_result")
+                if tr:
+                    _tool_row(None, "", tr.get("name"),
+                              output=tr.get("output") or "")
+    if not final_text:
+        last_tool = max((i for i, t in enumerate(trace)
+                         if t.get("kind") == "tool"), default=-1)
+        tail = [t.get("text") for t in trace[last_tool + 1:]
+                if t.get("kind") == "content"]
+        final_text = (tail[-1] if tail else "") or "".join(out)
+    return final_text
 
 
 def _heartbeat_result(job: dict, text: str) -> tuple[str, dict, str]:
@@ -390,7 +520,7 @@ async def _notify(job: dict, outcome: str, summary: str, failed: bool = False):
                 "job_id": job.get("id"), "name": job.get("name"),
                 "target": job.get("target"), "outcome": outcome,
                 "status": "failed" if failed else "succeeded",
-                "summary": summary[:1000],
+                "summary": summary,
             },
         }
         stored = assistant_notifications.add(job["owner"], note["notification"])
@@ -402,10 +532,13 @@ async def _notify(job: dict, outcome: str, summary: str, failed: bool = False):
 
 
 async def run_job(job: dict) -> dict:
-    if job["id"] in _RUNNING:
+    jid = str(job.get("id") or "")
+    if jid in _RUNNING:
         return {"ok": False, "error": "already running"}
-    _RUNNING.add(job["id"])
+    _RUNNING.add(jid)
     started = time.time()
+    _live_set(jid, status="running", output="", error="", started=started,
+              trace=[])
     try:
         target = job.get("target") or "sandbox"
         if target == "sandbox":
@@ -439,15 +572,17 @@ async def run_job(job: dict) -> dict:
         summary = text
         if job.get("kind") == "heartbeat":
             outcome, state, summary = _heartbeat_result(job, text)
+        _live_set(jid, status="succeeded", output=str(text or "")[-200000:], error="")
         _record(job, started, "succeeded", text, outcome=outcome, state=state)
         await _notify(job, outcome or "acted", summary)
         return {"ok": True, "output": text, "outcome": outcome}
     except Exception as e:
+        _live_set(jid, status="failed", error=str(e))
         _record(job, started, "failed", "", str(e))
         await _notify(job, "failed", str(e), failed=True)
         return {"ok": False, "error": str(e)}
     finally:
-        _RUNNING.discard(job["id"])
+        _RUNNING.discard(jid)
 
 
 async def run_now(owner: str, job_id: str) -> dict:
@@ -455,6 +590,36 @@ async def run_now(owner: str, job_id: str) -> dict:
     if not job:
         return {"ok": False, "error": "job not found"}
     return await run_job(job)
+
+
+def start_now(owner: str, job_id: str) -> dict:
+    """Start a run as a detached background task.
+
+    A manual/agent-triggered run must NOT be awaited inside the triggering
+    chat's request: stopping or deleting that chat would cancel the run.
+    Return immediately; progress is visible via live_state()/notifications.
+    """
+    job = get_job(owner, job_id)
+    if not job:
+        return {"ok": False, "error": "job not found"}
+    jid = str(job.get("id") or "")
+    if jid in _RUNNING:
+        return {"ok": False, "error": "already running"}
+
+    async def _runner():
+        try:
+            if _SEM is not None:
+                async with _SEM:
+                    await run_job(job)
+            else:
+                await run_job(job)
+        except Exception:
+            pass
+
+    task = asyncio.create_task(_runner())
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+    return {"ok": True, "started": True, "job_id": jid, "running": True}
 
 
 def _schedule(job: dict):

@@ -15909,13 +15909,27 @@ on("#addons-skills-pagesize", "change", () => {
   _skillsPageSize = Number($("#addons-skills-pagesize")?.value) || 20;
   loadSkillsIndexPage(1);
 });
-function showAddonsTextModal(title, text) {
+const _ADDONS_TEXT_HINT = 'Hand this to your AI. Replace <code>&lt;farm-key&gt;</code> with an access key.';
+function _setAddonsTextHint(text) {
+  const h = $("#addons-text-hint");
+  if (!h) return;
+  if (!text) { h.hidden = true; h.textContent = ""; return; }
+  h.hidden = false;
+  h.textContent = text;
+}
+function showAddonsTextModal(title, text, hint) {
   const m = $("#addons-text-modal");
   if (m && m.parentElement !== document.body) document.body.appendChild(m);
   const t = $("#addons-text-title");
   if (t) t.innerHTML = '<i class="fa-solid fa-code"></i> ' + escHtml(title);
   const o = $("#addons-text-out");
-  if (o) o.textContent = text || "";
+  if (o) { o.style.whiteSpace = "pre-wrap"; o.textContent = text || ""; }
+  const h = $("#addons-text-hint");
+  if (h) {
+    if (hint === undefined) { h.hidden = false; h.innerHTML = _ADDONS_TEXT_HINT; }
+    else if (!hint) { h.hidden = true; h.textContent = ""; }
+    else { h.hidden = false; h.textContent = hint; }
+  }
   if (m) m.classList.remove("hidden");
 }
 on("#addons-text-close", "click", () => $("#addons-text-modal")?.classList.add("hidden"));
@@ -20072,7 +20086,8 @@ function _asstSideTab(name) {
   const autos = $("#asst-side-automations");
   if (autos) autos.hidden = name !== "automations";
   if (name === "artifacts") _asstLoadArtifacts();
-  if (name === "automations") _asstLoadAutomations();
+  if (name === "automations") { _asstLoadAutomations(); _asstAutoPollStart(); }
+  else { _asstAutoPollStop(); }
   if (name === "agents") {
     _asstLoadAgents();
     _asstAgentsEnsureStream();
@@ -20448,6 +20463,19 @@ function _asstNotifBadge() {
   b.textContent = String(_asstNotifications.length);
 }
 
+let _asstNotifPollTimer = null;
+function _asstNotifPollStart() {
+  if (_asstNotifPollTimer) return;
+  _asstNotifPollTimer = setInterval(async () => {
+    if (document.visibilityState === "hidden") return;
+    try {
+      const r = await api("GET", "/api/assistant/notifications/count");
+      const c = Number(r.count || 0);
+      if (c !== _asstNotifications.length) await _asstLoadNotifications();
+    } catch (_) {}
+  }, 3000);
+}
+
 async function _asstLoadNotifications() {
   try {
     const r = await api("GET", "/api/assistant/notifications");
@@ -20459,6 +20487,28 @@ async function _asstLoadNotifications() {
 
 function _asstCloseNotifications() {
   $("#asst-notif-modal")?.remove();
+}
+
+function _asstCloseRunResult() {
+  $("#asst-run-result-modal")?.remove();
+}
+function _asstOpenRunResult(n) {
+  _asstCloseRunResult();
+  const back = document.createElement("div");
+  back.id = "asst-run-result-modal";
+  back.className = "modal";
+  back.innerHTML = `
+    <div class="modal-backdrop" data-run-close></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:820px; width:min(96vw,820px)">
+      <div class="modal-header"><h3><i class="fa-solid fa-bell"></i> ${escHtml(n?.name || "Automation result")}</h3>
+        <button type="button" class="small" data-run-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+      <div class="modal-body" style="max-height:70vh; overflow:auto">
+        <div class="hint">${escHtml(n?.status || "")}${n?.outcome ? " · " + escHtml(n.outcome) : ""} · ${_asstChatAgo((n?.ts || 0) / 1000)}</div>
+        <div class="md-block" style="margin-top:8px">${renderMarkdown(String(n?.summary || n?.status || ""))}</div>
+      </div>
+    </div>`;
+  document.body.appendChild(back);
+  back.querySelectorAll("[data-run-close]").forEach(el => el.onclick = _asstCloseRunResult);
 }
 
 function _asstRenderNotifications() {
@@ -20473,26 +20523,22 @@ function _asstRenderNotifications() {
   host.innerHTML = _asstNotifications.map(n => `
     <div class="notif-card" data-notif="${escHtml(n.id)}">
       <div class="notif-main">
-        <div class="notif-name">${escHtml(n.name || "Automation")}</div>
+        <button type="button" class="notif-name notif-run-title" data-notif-run="${escHtml(n.id)}" title="Open the full result">${escHtml(n.name || "Automation")}</button>
         <div class="notif-sum">${escHtml(n.summary || n.status || "")}</div>
         <div class="notif-meta">${escHtml(n.status || "")}${n.outcome ? " · " + escHtml(n.outcome) : ""} · ${_asstChatAgo((n.ts || 0) / 1000)}</div>
       </div>
       <div class="notif-actions">
-        <button type="button" class="small" data-notif-open="${escHtml(n.id)}">Open chat</button>
+        <button type="button" class="small" data-notif-open="${escHtml(n.id)}">View</button>
         <button type="button" class="small" data-notif-dismiss="${escHtml(n.id)}">Dismiss</button>
       </div>
     </div>`).join("");
+  host.querySelectorAll("[data-notif-run]").forEach(b => b.onclick = () => {
+    const n = _asstNotifications.find(x => x.id === b.dataset.notifRun);
+    _asstOpenRunResult(n);
+  });
   host.querySelectorAll("[data-notif-open]").forEach(b => b.onclick = () => {
     const n = _asstNotifications.find(x => x.id === b.dataset.notifOpen);
-    _asstCloseNotifications();
-    const input = $("#asst-input");
-    if (input) {
-      input.value = "Scheduled automation: " + (n?.name || "Automation") +
-        "\n" + (n?.summary || n?.status || "") +
-        "\n\nInvestigate this and suggest the next step.";
-      input.focus();
-      _asstAutoGrow();
-    }
+    _asstOpenRunResult(n);
   });
   host.querySelectorAll("[data-notif-dismiss]").forEach(b => b.onclick = async () => {
     try {
@@ -20533,6 +20579,7 @@ async function _asstOpenNotifications() {
 }
 
 let _asstAutoJobs = [];
+let _asstAutoSig = "";
 let _asstAutoEditId = "";
 
 function _asstAutoFmt(ts) {
@@ -20556,6 +20603,8 @@ function _asstAutoSyncFields() {
   const promptWrap = $("#asst-auto-prompt-wrap");
   const modelWrap = $("#asst-auto-model-wrap");
   const harnessWrap = $("#asst-auto-harness-wrap");
+  const timeoutWrap = $("#asst-auto-timeout-wrap");
+  if (timeoutWrap) timeoutWrap.style.display = agent ? "none" : "";
   if (commandWrap) commandWrap.style.display = agent ? "none" : "";
   if (promptWrap) promptWrap.style.display = agent ? "" : "none";
   if (modelWrap) modelWrap.style.display = agent ? "" : "none";
@@ -20585,12 +20634,23 @@ function _asstAutoOpen(job) {
   $("#asst-auto-target").value = job?.target || "sandbox";
   $("#asst-auto-command").value = job?.command || "";
   $("#asst-auto-prompt").value = job?.prompt || "";
-  $("#asst-auto-model").value = job?.model || "";
+  {
+    const list = (Array.isArray((_asst.cfg || {}).chat) && _asst.cfg.chat.length)
+      ? _asst.cfg.chat.slice() : [];
+    if (!list.length) {
+      const src = $("#asst-chat");
+      if (src) src.querySelectorAll("option").forEach(o => { if (o.value) list.push(o.value); });
+    }
+    const cur = job?.model || ($("#asst-chat")?.value || "");
+    if (cur && !list.includes(cur)) list.unshift(cur);
+    _asstFillModelSelect("#asst-auto-model", list, false);
+    const sel = $("#asst-auto-model");
+    if (sel) sel.value = cur || (list[0] || "");
+  }
   $("#asst-auto-workspace").value = job?.workspace || "";
   $("#asst-auto-harness").value = job?.harness_id || "";
   $("#asst-auto-timeout").value = job?.timeout || 60;
   $("#asst-auto-offline").value = job?.offline_policy || "skip";
-  $("#asst-auto-rounds").value = job?.max_rounds || 0;
   $("#asst-auto-tokens").value = job?.max_tokens || 0;
   $("#asst-auto-enabled").checked = job ? job.enabled !== false : true;
   $("#asst-auto-msg").textContent = "";
@@ -20607,18 +20667,142 @@ function _asstAutoClose() {
   $("#asst-auto-modal")?.setAttribute("aria-hidden", "true");
 }
 
+function _asstAutoTraceHtml(trace) {
+  return (trace || []).map(ev => {
+    if (!ev) return "";
+    if (ev.kind === "reasoning") {
+      return `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(String(ev.text || ""))}</div></details>`;
+    }
+    if (ev.kind === "tool") {
+      return _asstToolTraceHtml([{ name: ev.name, args: ev.args, output: ev.output || "" }]);
+    }
+    return `<div class="md-block">${assistantMd(String(ev.text || ""))}</div>`;
+  }).join("") || '<div class="hint">Waiting for the agent…</div>';
+}
+
+let _asstAutoLiveTimer = null;
+async function _asstAutoLive(jobId) {
+  if (!jobId) return;
+  showAddonsTextModal("Automation live", "Starting…",
+                      "Live output — updates while the run is active.");
+  const m = $("#addons-text-modal");
+  const t = $("#addons-text-title");
+  const o = $("#addons-text-out");
+  if (!m || !o) return;
+  if (t) t.innerHTML = '<i class="fa-solid fa-tower-broadcast"></i> Automation live';
+  m.dataset.autoLive = jobId;
+  if (_asstAutoLiveTimer) clearInterval(_asstAutoLiveTimer);
+  let seenRunning = false, ticks = 0;
+  const tick = async () => {
+    if (m.classList.contains("hidden") || m.dataset.autoLive !== jobId) {
+      clearInterval(_asstAutoLiveTimer); _asstAutoLiveTimer = null; return;
+    }
+    ticks += 1;
+    try {
+      const r = await api("GET", `/api/assistant/automations/${encodeURIComponent(jobId)}/live`);
+      if (r.running) seenRunning = true;
+      const out = String(r.output || "");
+      const tr = Array.isArray(r.trace) ? r.trace : [];
+      if (tr.length) {
+        o.style.whiteSpace = "normal";
+        o.innerHTML = _asstAutoTraceHtml(tr);
+      } else {
+        o.style.whiteSpace = "pre-wrap";
+        o.textContent = out.trim() ? out : (r.running ? "Running… (no output yet)" : "No output.");
+      }
+      o.scrollTop = o.scrollHeight;
+      if (!r.running && (seenRunning || ticks > 8)) {
+        if (t) t.innerHTML = '<i class="fa-solid fa-circle-check"></i> Automation finished';
+        _setAddonsTextHint("");
+        clearInterval(_asstAutoLiveTimer); _asstAutoLiveTimer = null;
+      }
+    } catch (e) {
+      o.textContent = "Live view failed: " + (e.message || e);
+      clearInterval(_asstAutoLiveTimer); _asstAutoLiveTimer = null;
+    }
+  };
+  tick();
+  _asstAutoLiveTimer = setInterval(tick, 1000);
+}
+
+let _asstAutoPollTimer = null;
+function _asstAutoPollStart() {
+  if (_asstAutoPollTimer) return;
+  _asstAutoPollTimer = setInterval(() => {
+    const pane = $("#asst-side-automations");
+    if (!pane || pane.hidden || document.visibilityState === "hidden") return;
+    _asstLoadAutomations(true);
+  }, 4000);
+}
+function _asstAutoPollStop() {
+  if (_asstAutoPollTimer) { clearInterval(_asstAutoPollTimer); _asstAutoPollTimer = null; }
+}
+
+function _asstCloseAutoHistory() {
+  $("#asst-auto-history-modal")?.remove();
+}
+async function _asstOpenAutomationHistory(jobId, jobName) {
+  let runs = [];
+  try {
+    const r = await api("GET", `/api/assistant/automations/${encodeURIComponent(jobId)}/runs`);
+    runs = r.runs || [];
+  } catch (e) { toast(e.message || e, "bad"); return; }
+  _asstCloseAutoHistory();
+  const total = runs.length;
+  const rows = runs.map((x, i) => {
+    const n = total - i;   // newest run = highest number
+    const when = new Date((x.started || 0) * 1000).toLocaleString();
+    const status = [x.status, x.outcome].filter(Boolean).join(" · ");
+    const preview = String(x.output || x.error || "").replace(/\s+/g, " ").trim().slice(0, 140);
+    return `<div class="notif-card" data-history-run="${i}" style="cursor:pointer">
+      <div class="notif-main">
+        <div class="notif-name">Run ${n} · ${escHtml(when)}</div>
+        <div class="notif-sum">${escHtml(status)}${preview ? " — " + escHtml(preview) : ""}</div>
+      </div>
+    </div>`;
+  }).join("") || '<div class="hint">No runs yet.</div>';
+  const back = document.createElement("div");
+  back.id = "asst-auto-history-modal";
+  back.className = "modal";
+  back.innerHTML = `
+    <div class="modal-backdrop" data-history-close></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:820px; width:min(96vw,820px)">
+      <div class="modal-header"><h3><i class="fa-solid fa-list"></i> ${escHtml(jobName || "Automation")} · History</h3>
+        <button type="button" class="small" data-history-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
+      <div class="modal-body" style="max-height:70vh; overflow:auto"><div class="notif-list">${rows}</div></div>
+    </div>`;
+  document.body.appendChild(back);
+  back.querySelectorAll("[data-history-close]").forEach(el => el.onclick = _asstCloseAutoHistory);
+  back.querySelectorAll("[data-history-run]").forEach(el => el.onclick = () => {
+    const i = Number(el.dataset.historyRun);
+    const x = runs[i] || {};
+    _asstOpenRunResult({
+      name: `${jobName || "Automation"} · Run ${total - i}`,
+      summary: x.output || x.error || "(no output)",
+      status: x.status, outcome: x.outcome, ts: x.started,
+    });
+  });
+}
+
 function _asstRenderAutomations() {
   const host = $("#asst-auto-list");
   if (!host) return;
   if (!_asstAutoJobs.length) {
     host.innerHTML = '<span class="hint">No automations yet. Create one to run a task or heartbeat on a schedule.</span>';
+    host.dataset.autoRendered = "1";
+    _asstAutoSig = "";
     return;
   }
+  const sig = JSON.stringify(_asstAutoJobs.map(j =>
+    [j.id, !!j.running, !!j.enabled, j.last_status, j.last_run, j.next_run]));
+  if (sig === _asstAutoSig && host.dataset.autoRendered === "1") return;
+  _asstAutoSig = sig;
   host.innerHTML = _asstAutoJobs.map(j => `
-    <div class="server-chip" style="display:block;margin-bottom:6px;padding:8px 10px">
+    <div class="server-chip${j.running ? " auto-running" : ""}" data-auto-card="${escHtml(j.id)}" style="display:block;margin-bottom:6px;padding:8px 10px">
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
         <b>${escHtml(j.name || "Automation")}</b>
         <span class="serving-ind">${escHtml(j.target || "sandbox")}${j.harness_id ? " · " + escHtml(j.harness_id) : ""}</span>
+        ${j.running ? '<span class="serving-ind auto-live-ind" title="Running now — click the card to watch live"><i class="fa-solid fa-circle-notch fa-spin"></i> running</span>' : ""}
         <span class="hint">${escHtml(j.kind || "task")} · ${j.enabled ? "enabled" : "paused"}</span>
         <span style="flex:1"></span>
         <button class="small" data-auto-run="${escHtml(j.id)}"><i class="fa-solid fa-play"></i> Run</button>
@@ -20632,6 +20816,7 @@ function _asstRenderAutomations() {
       ${j.prompt ? `<div class="hint">${escHtml(j.prompt.slice(0, 240))}</div>` : ""}
       ${j.last_output ? `<details class="hint" style="margin-top:4px"><summary>Last output</summary><pre style="max-height:180px;overflow:auto;white-space:pre-wrap">${escHtml(String(j.last_output).slice(0, 4000))}</pre></details>` : ""}
     </div>`).join("");
+  host.dataset.autoRendered = "1";
   host.querySelectorAll("[data-auto-edit]").forEach(b => b.onclick = () =>
     _asstAutoOpen(_asstAutoJobs.find(j => j.id === b.dataset.autoEdit)));
   host.querySelectorAll("[data-auto-del]").forEach(b => b.onclick = async () => {
@@ -20643,35 +20828,36 @@ function _asstRenderAutomations() {
     try { await api("POST", "/api/assistant/automations/" + encodeURIComponent(b.dataset.autoToggle) + "/toggle", {}); _asstLoadAutomations(); }
     catch (e) { toast(e.message || e, "bad"); }
   });
-  host.querySelectorAll("[data-auto-history]").forEach(b => b.onclick = async () => {
-    try {
-      const r = await api("GET", "/api/assistant/automations/" +
-        encodeURIComponent(b.dataset.autoHistory) + "/runs");
-      const rows = r.runs || [];
-      const text = rows.length ? rows.map(x => {
-        const when = new Date((x.started || 0) * 1000).toLocaleString();
-        return `${when} · ${x.status || ""}${x.outcome ? " · " + x.outcome : ""}\n` +
-          `${x.output || x.error || ""}`.slice(0, 4000);
-      }).join("\n\n---\n\n") : "No runs yet.";
-      showAddonsTextModal("Automation history", text);
-    } catch (e) { toast(e.message || e, "bad"); }
+  host.querySelectorAll("[data-auto-history]").forEach(b => b.onclick = () => {
+    const j = _asstAutoJobs.find(x => x.id === b.dataset.autoHistory);
+    _asstOpenAutomationHistory(b.dataset.autoHistory, j?.name || "Automation");
+  });
+  host.querySelectorAll("[data-auto-card]").forEach(card => {
+    card.onclick = (e) => {
+      if (e.target.closest("button, a, summary, input, select")) return;
+      const j = _asstAutoJobs.find(x => x.id === card.dataset.autoCard);
+      if (j && j.running) _asstAutoLive(j.id);
+    };
   });
   host.querySelectorAll("[data-auto-run]").forEach(b => b.onclick = async () => {
-    toast("Running automation…", "info");
-    try { await api("POST", "/api/assistant/automations/" + encodeURIComponent(b.dataset.autoRun) + "/run", {}); toast("Automation finished", "ok"); _asstLoadAutomations(); }
+    toast("Automation started — it runs in the background", "info");
+    try { await api("POST", "/api/assistant/automations/" + encodeURIComponent(b.dataset.autoRun) + "/run", {}); _asstLoadAutomations(true); }
     catch (e) { toast(e.message || e, "bad"); }
   });
 }
 
-async function _asstLoadAutomations() {
+async function _asstLoadAutomations(silent) {
   const host = $("#asst-auto-list");
-  if (host) host.textContent = "Loading…";
+  if (host && !silent) {
+    host.textContent = "Loading…";
+    host.dataset.autoRendered = "";
+  }
   try {
     const r = await api("GET", "/api/assistant/automations");
     _asstAutoJobs = r.jobs || [];
     _asstRenderAutomations();
   } catch (e) {
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
+    if (host && !silent) host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
   }
 }
 
@@ -20693,7 +20879,6 @@ async function _asstSaveAutomation() {
     harness_id: $("#asst-auto-harness")?.value || "",
     workspace: $("#asst-auto-workspace")?.value || "",
     offline_policy: $("#asst-auto-offline")?.value || "skip",
-    max_rounds: Number($("#asst-auto-rounds")?.value || 0) || 0,
     max_tokens: Number($("#asst-auto-tokens")?.value || 0) || 0,
     timeout: Number($("#asst-auto-timeout")?.value || 60) || 60,
     enabled: !!$("#asst-auto-enabled")?.checked,
@@ -20818,7 +21003,7 @@ function _asstRenderAgentSlots() {
   for (let i = 0; i < cap.subagents; i++) {
     const a = active[i];
     if (a) {
-      chips.push(`<span class="asst-slot active" data-agent-slot="${escHtml(a.id)}" title="${escHtml(a.name || "")} — ${escHtml(a.status || "")}">${escHtml(a.name || a.id)} · ${escHtml(a.status || "running")}</span>`);
+      chips.push(`<span class="asst-slot active" data-agent-slot="${escHtml(a.id)}" title="${escHtml(a.name || "")} — ${escHtml(a.status || "")}">${escHtml(_asstShortText(a.name || a.id, 18))} · ${escHtml(a.status || "running")}</span>`);
     } else {
       chips.push(`<span class="asst-slot idle">slot ${i + 2} · idle</span>`);
     }
@@ -20861,10 +21046,15 @@ function _asstAgentCardFields(a) {
   return { pct, ctx, td, tt, tpct };
 }
 
+function _asstShortText(s, n = 22) {
+  const val = String(s || "").trim();
+  return val.length > n ? val.slice(0, Math.max(1, n - 1)) + "…" : val;
+}
+
 function _asstAgentCardInner(a) {
   const f = _asstAgentCardFields(a);
   return `<div class="asst-agent-top">
-      <div class="asst-agent-name">${escHtml(a.name || "agent")}</div>
+      <div class="asst-agent-name" title="${escHtml(a.name || "agent")}">${escHtml(_asstShortText(a.name || "agent", 28))}</div>
       <span class="asst-agent-status ${escHtml(a.status || "queued")}">${escHtml(a.status || "queued")}</span>
     </div>
     <div class="asst-agent-meta">${escHtml(a.model || "")}</div>
@@ -20975,7 +21165,7 @@ function _asstRenderAgentLive() {
         : st === "error" ? '<i class="fa-solid fa-circle-xmark"></i>'
         : '<i class="fa-solid fa-circle-check"></i>';
       return `<button type="button" class="asst-agent-live-card ${escHtml(st)}" data-live-agent="${escHtml(a.id)}" title="${escHtml(a.task || a.name || "")}">` +
-        icon + `<span class="name">${escHtml(a.name || a.id)}</span>` +
+        icon + `<span class="name" title="${escHtml(a.name || a.id)}">${escHtml(_asstShortText(a.name || a.id, 24))}</span>` +
         `<span class="status">${escHtml(st)}</span></button>`;
     }).join("");
   host.querySelectorAll("[data-live-agent]").forEach(b => {
@@ -21246,7 +21436,7 @@ function _asstAgentFillView(a) {
   const sub = view.querySelector("#asst-agent-view-sub");
   const log = view.querySelector("#asst-agent-view-log");
   const cancelBtn = view.querySelector("#asst-agent-view-cancel");
-  if (title) title.textContent = a.name || "agent";
+  if (title) { title.textContent = _asstShortText(a.name || "agent", 40); title.title = a.name || "agent"; }
   if (chip) {
     chip.textContent = a.status || "";
     chip.className = "agent-chip " + (a.status || "");
@@ -23130,8 +23320,7 @@ function _asstStartSettingsStream() {
             n, { ts: n.ts || Date.now() / 1000 }));
           _asstNotifBadge();
           if ($("#asst-notif-modal")) _asstRenderNotifications();
-          toast(String(n.summary || n.name || "Automation update"),
-                n.status === "failed" ? "bad" : "ok");
+          // No live toast: automation results belong in the bell/inbox only.
           return;
         }
         if (msg.type === "theme") {
@@ -23277,3 +23466,4 @@ document.addEventListener("visibilitychange", () => {
 });
 // Theme sync must work even when the Assistant tab has not been opened yet.
 setTimeout(_asstStartSettingsStream, 1200);
+setTimeout(_asstNotifPollStart, 1500);

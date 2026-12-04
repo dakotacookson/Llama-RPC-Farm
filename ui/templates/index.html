@@ -126,6 +126,7 @@
     <div id="login-chip" class="login-chip" style="display:none"></div>
     <div class="sidebar-footer">
       <div class="sidebar-hint"><i class="fa-solid fa-circle-nodes"></i><span>Cluster control</span></div>
+      <div class="sidebar-hint" title="Font Awesome Free icons — CC BY 4.0"><i class="fa-solid fa-circle-info"></i><span>Icons: Font Awesome Free (CC BY 4.0)</span></div>
     </div>
   </aside>
   <button id="sidebar-toggle" aria-label="Collapse sidebar" aria-expanded="true" title="Collapse"><i class="fa-solid fa-angles-left"></i></button>
@@ -2095,7 +2096,7 @@ technical | bugs, errors, login problems</textarea></label>
           <div class="modal-header"><h3 id="addons-text-title"><i class="fa-solid fa-code"></i> Client config</h3>
             <button class="small" id="addons-text-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
           <div class="modal-body">
-            <p class="hint" style="margin:0 0 8px">Hand this to your AI. Replace <code>&lt;farm-key&gt;</code> with an access key.</p>
+            <p class="hint" id="addons-text-hint" style="margin:0 0 8px">Hand this to your AI. Replace <code>&lt;farm-key&gt;</code> with an access key.</p>
             <pre class="log-box" id="addons-text-out" style="max-height:60vh; overflow:auto; white-space:pre-wrap"></pre>
           </div>
           <div class="modal-footer" style="display:flex; gap:8px; justify-content:flex-end; padding:10px 14px; border-top:1px solid var(--border-soft)">
@@ -2706,18 +2707,17 @@ technical | bugs, errors, login problems</textarea></label>
                   </div>
                   <label id="asst-auto-command-wrap">Command <textarea id="asst-auto-command" rows="3" placeholder="pwd && git status --short"></textarea></label>
                   <label id="asst-auto-prompt-wrap" style="display:none">Agent prompt <textarea id="asst-auto-prompt" rows="3" placeholder="Check the repo and report changes."></textarea></label>
-                  <label id="asst-auto-model-wrap" style="display:none">Model <input id="asst-auto-model" placeholder="model id"></label>
+                  <label id="asst-auto-model-wrap" style="display:none">Model <select id="asst-auto-model"></select></label>
                   <label id="asst-auto-harness-wrap" style="display:none">Companion app
                     <select id="asst-auto-harness"><option value="">Use currently selected companion</option></select>
                   </label>
                   <div class="row" style="gap:8px">
                     <label>Workspace <input id="asst-auto-workspace" placeholder="companion workspace path"></label>
-                    <label>Timeout <input id="asst-auto-timeout" type="number" min="1" max="3600" value="60"></label>
+                    <label id="asst-auto-timeout-wrap">Timeout <input id="asst-auto-timeout" type="number" min="1" max="3600" value="60"></label>
                   </div>
                   <label>Offline companion <select id="asst-auto-offline"><option value="skip">Skip</option><option value="queue">Retry while offline</option></select></label>
                   <div class="row" style="gap:8px">
-                    <label>Max tool rounds <input id="asst-auto-rounds" type="number" min="0" max="100" value="0" title="0 = normal default"></label>
-                    <label>Max context/token budget <input id="asst-auto-tokens" type="number" min="0" max="200000" value="0" title="0 = default"></label>
+                    <label>Max output tokens <input id="asst-auto-tokens" type="number" min="0" step="1024" value="0" title="0 = the model's default. This limits generated output, not the context window; the context window follows the model's real size."></label>
                   </div>
                   <label class="hw-chip"><input type="checkbox" id="asst-auto-enabled" checked><span class="chip-name">Enabled</span></label>
                   <div class="hint" id="asst-auto-msg"></div>

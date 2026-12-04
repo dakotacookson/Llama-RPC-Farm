@@ -1862,6 +1862,12 @@ async def assistant_notifications_list(request: Request):
     return {"notifications": assistant_notifications.list_for(_owner(request))}
 
 
+@router.get("/api/assistant/notifications/count")
+async def assistant_notifications_count(request: Request):
+    import assistant_notifications
+    return {"count": assistant_notifications.count(_owner(request))}
+
+
 @router.delete("/api/assistant/notifications")
 async def assistant_notifications_clear(request: Request):
     import assistant_notifications
@@ -1911,6 +1917,8 @@ async def _automation_payload(k: AutomationIn, request: Request) -> dict:
             if not str(data.get("workspace") or "").strip():
                 data["workspace"] = companion_harness.workspace(owner, sel)
     if data.get("target") == "agent":
+        # Agent runs are not timed; timeout is for sandbox/companion commands.
+        data["timeout"] = 0
         if not str(data.get("prompt") or "").strip():
             data["prompt"] = str(data.get("name") or "Scheduled task")
         if not str(data.get("model") or "").strip():
@@ -1923,7 +1931,8 @@ async def _automation_payload(k: AutomationIn, request: Request) -> dict:
     return data
 
 
-async def _handle_automation_tool(tool: str, args: dict, request: Request) -> str:
+async def _handle_automation_tool(tool: str, args: dict, request: Request,
+                                   current_model: str = "") -> str:
     owner = _owner(request)
     key = (access.request_token_from_scope(request.scope)
            or access.request_key(request) or "").strip()
@@ -1935,7 +1944,7 @@ async def _handle_automation_tool(tool: str, args: dict, request: Request) -> st
                           indent=2)[:12000]
     if tool == "automation_run":
         job_id = str(args.get("id") or "")
-        res = await automation.run_now(owner, job_id)
+        res = automation.start_now(owner, job_id)
         return json.dumps(res, default=str)[:12000]
     if tool == "automation_delete":
         ok = automation.delete_job(owner, str(args.get("id") or ""))
@@ -1950,6 +1959,10 @@ async def _handle_automation_tool(tool: str, args: dict, request: Request) -> st
     if tool == "automation_create":
         try:
             args = dict(args)
+            # The model that created this automation should run it, unless it
+            # explicitly named a different model.
+            if not str(args.get("model") or "").strip() and current_model:
+                args["model"] = current_model
             if "target" not in args:
                 sel = companion_harness.selected(owner)
                 args["target"] = "companion" if sel and sel != "none" else "sandbox"
@@ -2032,7 +2045,12 @@ async def _handle_decision_tool(args: dict, model: str, request: Request) -> str
 
 
 def _automation_public(j: dict) -> dict:
-    return {k: v for k, v in j.items() if k not in ("key_enc",)}
+    out = {k: v for k, v in j.items() if k not in ("key_enc",)}
+    try:
+        out["running"] = automation.is_running(j.get("id"))
+    except Exception:
+        out["running"] = False
+    return out
 
 
 @router.get("/api/assistant/automations")
@@ -2108,9 +2126,18 @@ async def automation_runs(job_id: str, request: Request, limit: int = 50):
     return {"runs": automation.list_runs(owner, job_id, limit)}
 
 
+@router.get("/api/assistant/automations/{job_id}/live")
+async def automation_live(job_id: str, request: Request):
+    owner = _owner(request)
+    if not automation.get_job(owner, job_id):
+        raise HTTPException(404, "automation not found")
+    return automation.live_state(job_id)
+
+
 @router.post("/api/assistant/automations/{job_id}/run")
 async def run_automation(job_id: str, request: Request):
-    res = await automation.run_now(_owner(request), job_id)
+    # Detached from this request: closing/stopping a chat must not kill it.
+    res = automation.start_now(_owner(request), job_id)
     if not res.get("ok"):
         raise HTTPException(400, str(res.get("error") or "run failed"))
     return res
@@ -3157,7 +3184,13 @@ def _model_context_tokens(model_id: str, provider_context: int | None = None) ->
     load balancing adds slots without shrinking per-slot context.
     """
     if str(model_id or "").startswith("ollama:"):
-        return OLLAMA_CLOUD_CONTEXT
+        # Use the model's discovered context (e.g. 1,048,576 for
+        # deepseek-v4.1-flash) instead of a 32k default. The per-model value
+        # is refreshed from Ollama /api/show into settings.ollama_model_contexts.
+        try:
+            return int(assistant_agents.cloud_context(model_id))
+        except Exception:
+            return OLLAMA_CLOUD_CONTEXT
     if str(model_id or "").startswith("prov:"):
         return int(provider_context or 32768)
     try:
@@ -3360,12 +3393,25 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "`prompt` and `model`; use agent for prompt-only jobs. Automation "
         "notifications appear only in the farm Notification inbox and companion "
         "Alerts; do not invent OS toast, Telegram, Slack, or other delivery "
-        "targets unless an integration is explicitly configured. If the user does "
+        "targets unless an integration is explicitly configured. `automation_run` "
+        "starts a background run and returns immediately; the result arrives in "
+        "the notification inbox, so tell the user it is running rather than "
+        "waiting for its output. If the user does "
         "not give a schedule, offer one-time vs recurring and ask before "
         "creating; a one-time trigger uses ISO date-time in `cron`. If the user "
         "does not specify agentic vs script-only, ask. Default the harness and "
         "workspace to the companion they already selected unless they specify "
-        "another. Recommend Run now before enabling an automation.",
+        "another. Every automation prompt must name the final deliverable and "
+        "how it is delivered: a concise structured summary in the notification "
+        "(default), a file/artifact, or a connected service the user names. If "
+        "the user has not specified, ask before creating. The run must end with "
+        "that deliverable, never just process narration. Leave `max_rounds` "
+        "at 0. There is no hard round cap, but tell the automation to aim for "
+        "roughly no more than ~200 tool rounds (guidance, not a limit). For "
+        "agent automations do not set a timeout: the job runs until it "
+        "finishes, fails, or the loop detector stops it. A timeout only "
+        "applies to sandbox/companion command execution. Recommend Run now "
+        "before enabling an automation.",
         "Tool and delegation decision policy: (1) clarify below 0.5 "
         "confidence; (2) use `run_terminal` for real execution, scripts, bulk "
         "work, builds, conversion, or many files; (3) delegate only independent "
@@ -4070,7 +4116,7 @@ _CANCEL_AGENT_TOOL = {
 
 _AUTOMATION_TOOLS = [
     ("automation_list", "List this user's scheduled tasks and heartbeats.", {}),
-    ("automation_create", "Create a farm automation with the farm scheduler. Use this for every recurring, scheduled, triggered, or notification job. Use command for sandbox/companion targets; use prompt + model for agent targets. A prompt-only greeting is an agent target, not a companion-command target.",
+    ("automation_create", "Create a farm automation with the farm scheduler. Use this for every recurring, scheduled, triggered, or notification job. Use command for sandbox/companion targets; use prompt + model for agent targets. A prompt-only greeting is an agent target, not a companion-command target. The prompt must define the final deliverable and delivery (concise summary in the notification by default, a file/artifact, or a named connected service); if the user has not specified, ask before creating. Never create an automation whose result would be only process narration.",
      {"name": {"type": "string"}, "trigger_type": {"type": "string", "enum": ["cron", "event"]},
       "trigger_event": {"type": "string", "description": "chat_created, chat_saved, or chat_deleted"},
       "cron": {"type": "string", "description": "Cron/interval for cron; ISO date-time for once"},
@@ -4079,7 +4125,7 @@ _AUTOMATION_TOOLS = [
       "command": {"type": "string"}, "prompt": {"type": "string"}, "model": {"type": "string"},
       "harness_id": {"type": "string"}, "workspace": {"type": "string"},
       "offline_policy": {"type": "string", "enum": ["skip", "queue"]},
-      "timeout": {"type": "integer"}, "max_rounds": {"type": "integer"},
+      "timeout": {"type": "integer", "description": "sandbox/companion command timeout only; omit for agent automations"},
       "max_tokens": {"type": "integer"}, "enabled": {"type": "boolean"}}),
     ("automation_run", "Run an automation immediately.", {"id": {"type": "string"}}),
     ("automation_toggle", "Pause or resume an automation.", {"id": {"type": "string"}}),
@@ -5685,19 +5731,21 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     break
                 empty_retries = 0
                 ordered = []
-                for idx in sorted(calls):
-                    slot = calls[idx]
+                ordered_idx = []
+                for oidx in sorted(calls):
+                    slot = calls[oidx]
                     ordered.append({
-                        "id": slot.get("id") or f"call_{idx}",
+                        "id": slot.get("id") or f"call_{oidx}",
                         "type": "function",
                         "function": {"name": slot.get("name") or "",
                                      "arguments": slot.get("arguments") or "{}"},
                     })
+                    ordered_idx.append(oidx)
                 convo.append({"role": "assistant",
                               "content": "".join(content_parts),
                               "tool_calls": ordered})
                 loop_paused = False
-                for tc in ordered:
+                for tc, oidx in zip(ordered, ordered_idx):
                     fn = tc.get("function") or {}
                     name = str(fn.get("name") or "")
                     raw = fn.get("arguments") or "{}"
@@ -5735,7 +5783,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     await q.put(("event", {"tool_call": {
                         "name": name, "arguments": args,
                         "id": tc.get("id") or "",
-                        "index": idx}}))
+                        "index": oidx}}))
                     _alog("tool_call name=%s arg_keys=%s", name,
                           ",".join(sorted(args.keys()))[:200])
                     spec = dispatch.get(name) or {}
@@ -5760,7 +5808,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                             fwd, user, session, companion=companion)
                     elif spec.get("kind") == "automation":
                         text = await _handle_automation_tool(
-                            spec.get("tool"), args, request)
+                            spec.get("tool"), args, request,
+                            str(getattr(c, "model", "") or ""))
                     elif spec.get("kind") == "decision":
                         text = await _handle_decision_tool(
                             args, str(spec.get("model") or ""), request)
@@ -5839,6 +5888,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         if final and not content_streamed:
             yield "data: " + json.dumps(
                 {"choices": [{"delta": {"content": final}}]}) + "\n\n"
+        if final:
+            yield "data: " + json.dumps({"final": str(final)[:200000]}) + "\n\n"
         yield "data: [DONE]\n\n"
         _alog("chat_done model=%s mode=tools chars=%d", c.model, len(final or ""))
 

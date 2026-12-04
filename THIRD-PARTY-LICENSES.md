@@ -1,84 +1,103 @@
 # Third-Party Licenses — Llama RPC Farm
 
-Llama RPC Farm itself is your own original code. With one exception — the
-Ace code editor vendored under `ui/static/vendor/ace/` for the Farm Addons
-MCP config editor (BSD-3-Clause, notice below) — it **uses** the following
-third-party projects at runtime via standard package installs / downloads /
-CDN links. All of them permit commercial use, including in a paid
-closed-source wrapper product, provided you keep the notices below.
+Llama RPC Farm's own code is licensed **AGPL-3.0** (see `LICENSE`). This file
+lists the third-party components it uses, their licenses, and the obligations
+we keep. It is informational, not legal advice.
 
-## Runtime components (downloaded, not vendored)
+AGPL note: because the project is AGPL-3.0, running a modified version as a
+network service requires offering the corresponding source. The components
+below do not change that; they are permissive or weakly-copyleft dependencies
+used as-is.
 
-| Component | License | Source | What we do |
-|-----------|---------|--------|------------|
-| llama.cpp (llama-server, rpc-server) | MIT License — Copyright (c) 2023-2026 The ggml authors | https://github.com/ggml-org/llama.cpp | Referenced/launched via generated scripts and `llamacpp_installer.py`. Never copied into this repo. |
-| llama-swap (mostlygeek/llama-swap) | MIT License | https://github.com/mostlygeek/llama-swap | Managed via config + HTTP API. Binary downloaded by the user, never copied into this repo. |
-| Chainlit (`chainlit` PyPI package, used in `chat/app.py`) | Apache License 2.0 — Copyright Chainlit contributors | https://github.com/Chainlit/chainlit/blob/main/LICENSE | Used as a normal pip dependency (`requirements.txt`). No code copied. |
-| openai (`openai` PyPI package) | Apache License 2.0 — Copyright 2024 OpenAI | https://github.com/openai/openai-python/blob/main/LICENSE | Normal pip dependency. Only speaks to OpenAI-compatible local endpoints. |
-| huggingface_hub (`huggingface_hub` PyPI package) | Apache License 2.0 | https://github.com/huggingface/huggingface_hub | Normal pip dependency for downloads/metadata. |
-| fastapi, pydantic, pyyaml | MIT | https://github.com/tiangolo/fastapi, https://github.com/pydantic/pydantic, https://github.com/yaml/pyyaml | Normal pip dependencies. |
-| MCP Python SDK (`mcp` PyPI package) | MIT License — Copyright (c) 2024 Anthropic, PBC | https://github.com/modelcontextprotocol/python-sdk | Normal pip dependency; powers Farm Addons MCP hosting + client. |
-| uvicorn, jinja2, httpx, websockets, starlette | BSD-3-Clause (jinja2: BSD-3-Clause; others BSD/MIT-family) | respective PyPI/GitHub pages | Normal pip dependencies. |
-| uv installer (astral-sh/uv, fetched by `install.sh` if needed) | MIT / Apache-2.0 | https://github.com/astral-sh/uv | Downloaded at install time only. |
-| Google Fonts: Inter + JetBrains Mono (loaded via fonts.googleapis.com in `ui/templates/index.html`) | SIL Open Font License 1.1 | https://fonts.google.com | Remote stylesheet link only. Commercial use allowed. |
+## Runtime engines (downloaded at install time, never vendored)
 
-## Vendored code (copied into this repo)
+| Component | License | Notes |
+|-----------|---------|-------|
+| llama.cpp (`llama-server`, `ggml-rpc-server`) | MIT — Copyright (c) 2023-2026 The ggml authors | Downloaded/launched via generated scripts; not copied into this repo. |
+| llama-swap (mostlygeek) | MIT | Binary downloaded by the user; configured over HTTP; not copied into this repo. |
 
-| Component | License | Source | What we do |
-|-----------|---------|--------|------------|
-| Ace editor 1.36.5 (`ace.min.js`, modes, theme, searchbox, worker-json) | BSD-3-Clause — Copyright (c) 2010, Ajax.org B.V. | https://github.com/ajaxorg/ace | Vendored under `ui/static/vendor/ace/` so the Farm Addons MCP config editor works offline on a LAN. Copyright + permission notice preserved. |
-| Font Awesome Free 6.5.2 (CSS + webfonts) | Icons: CC BY 4.0 · Fonts: SIL OFL 1.1 · Code: MIT — Copyright FortAwesome | https://fontawesome.com/license/free | Vendored under `ui/static/vendor/fontawesome/` so icons render on LAN clients without internet/CDN access. License text in `LICENSE.txt`; attribution required (see below). |
-| xterm.js + addon-fit (`@xterm/xterm`, `@xterm/addon-fit`) | MIT License — Copyright (c) 2014-2024 The xterm.js authors | https://github.com/xtermjs/xterm.js | Vendored under `ui/static/vendor/xterm/` for the agent terminal. MIT notice preserved. |
-| marked v12 | MIT License — Copyright (c) 2011-2024, Christopher Jeffrey | https://github.com/markedjs/marked | Vendored under `ui/static/vendor/marked/` for Assistant markdown rendering. MIT notice preserved. |
-| DOMPurify v3 | Apache License 2.0 / Mozilla Public License 2.0 — Copyright Cure53 and other contributors | https://github.com/cure53/DOMPurify | Vendored under `ui/static/vendor/dompurify/` to sanitize rendered markdown. Notices preserved. |
+## Python dependencies (`requirements.txt` and their transitive deps)
 
-## No copyleft runtime dependency
+Direct dependencies:
 
-Remote shell access (paramiko/sshpass) was removed. Peers are reached only
-through the AGPL-3.0 peer agent, so this stack has no LGPL runtime
-dependency.
+| Package | License |
+|---------|---------|
+| fastapi, pyyaml, ruamel.yaml, mcp, markitdown, python-docx, openpyxl, croniter, litellm (core), pydantic | MIT |
+| uvicorn, starlette, jinja2, httpx, websockets, numpy, pypdf, python-dotenv, qrcode | BSD-3-Clause |
+| huggingface_hub, hf_xet, openai, cryptography | Apache-2.0 (cryptography is Apache-2.0 OR BSD-3-Clause) |
+| `markitdown[all]` extras | mammoth BSD-2-Clause; pdfminer.six / python-pptx / pydub MIT; pandas / lxml BSD-3-Clause; SpeechRecognition / olefile / xlrd BSD; magika Apache-2.0 |
+| pytest, pyfakefs | MIT / Apache-2.0 (development/test only) |
 
-## Attribution notices (keep these)
+Transitive dependencies are permissive (MIT, BSD, Apache-2.0, PSF) except two
+weak, file-level copyleft packages: **certifi** and **tqdm** are MPL-2.0 (tqdm
+is MPL-2.0 AND MIT). Both are used unmodified as pip dependencies.
 
-- llama.cpp — MIT: `Copyright (c) 2023-2026 The ggml authors. Permission is
-  hereby granted ... to use, copy, modify, merge, publish, distribute,
-  sublicense, and/or sell copies of the Software ...` Full copy bundled only
-  with llama.cpp distributions; see https://github.com/ggml-org/llama.cpp
-- llama-swap — MIT (mostlygeek): commercial use/modification/distribution/sale
-  allowed with copyright + permission notice preserved. See
-  https://github.com/mostlygeek/llama-swap
-- Chainlit / openai / huggingface_hub — Apache-2.0: you may reproduce,
-  distribute, and sell works using these libraries; keep their copyright +
-  license notices, state significant changes, and retain any NOTICE files.
-  Do not use their trademarks to endorse your product.
-- Font Awesome Free — attribution is required by CC BY 4.0 / SIL OFL / MIT.
-  The CDN files already carry attribution comments — do not strip them — and
-  keep a visible credit such as "Icons: Font Awesome Free (CC BY 4.0)".
-- This product does not claim endorsement by llama.cpp, llama-swap,
-  Chainlit, OpenAI, Hugging Face, FortAwesome, or Google. Use "compatible
-  with" / "manager for" wording, not their names as your product name.
+**PyInstaller** (packaging/build only, not a runtime requirement) is
+GPL-2.0-or-later **with the PyInstaller bootloader exception**, which permits
+packaging and distributing non-free applications.
 
-## Model-license disclaimer (important)
+**litellm** is MIT for the core package. Its `litellm/enterprise/` subtree and
+the `litellm-enterprise` wheel (pulled only by the optional `proxy` extra) are
+separately licensed; this project does **not** install or use that extra.
 
-Model **weights** (Llama, Qwen, Mistral, DeepSeek, etc.) are NOT covered by
-the tool licenses above. Each model ships under its own terms (e.g. Meta
-Llama Community License, Qwen License, Apache-2.0, MIT). Some restrict
-commercial use, redistribution, or require registration.
+**No GPL/AGPL/LGPL runtime dependency** is required by `requirements.txt`.
+The old paramiko/SSH dependency was removed; `licenses/LGPL-2.1.txt` is no
+longer shipped for that reason.
 
-- Llama RPC Farm grants you no rights to any model.
-- Customers must bring their own models and comply with each model's license.
-- If you bundle or pre-load weights for sale, check that model's license
-  first — that is the most likely thing that could block a commercial deal.
+## Vendored frontend code (`ui/static/vendor/`)
 
-## Secrets hygiene
+| Component | License | License file |
+|-----------|---------|--------------|
+| Ace editor | BSD-3-Clause — Copyright (c) 2010 Ajax.org B.V. | `ace/LICENSE` |
+| Font Awesome Free 6 | Icons CC BY 4.0 · Fonts SIL OFL 1.1 · Code MIT | `fontawesome/LICENSE.txt`; visible UI credit: “Icons: Font Awesome Free (CC BY 4.0)” |
+| xterm.js + addon-fit | MIT | `xterm/LICENSE` |
+| marked | MIT | `marked/LICENSE.md` |
+| DOMPurify | Apache-2.0 OR MPL-2.0 | `dompurify/LICENSE` |
+| Mermaid | MIT | `mermaid/LICENSE` |
+| highlight.js | BSD-3-Clause | `highlight/LICENSE` |
 
-`config/settings.yaml` holds access keys and may hold a Hugging Face
-token; agent tokens live encrypted in `.env`. Before distributing or
-selling:
+Fonts: **Inter** and **JetBrains Mono** are loaded from Google Fonts and are
+licensed under the **SIL Open Font License 1.1**; commercial use is allowed.
 
-- remove / rotate real credentials and tokens,
-- ship configs with placeholders,
-- tell buyers to set their own credentials.
+## Container images (pulled at runtime, not redistributed)
+
+| Image | License |
+|-------|---------|
+| `qdrant/qdrant` | Apache-2.0 |
+| `searxng/searxng` | AGPL-3.0 (compatible with this project's AGPL) |
+| `ghcr.io/open-webui/open-terminal` | MIT |
+| `ghcr.io/dakotacookson/llama-rpc-farm*` | AGPL-3.0 (this project) |
+
+## External tools and catalogs (user-installed / third-party services)
+
+- **uv** (MIT/Apache-2.0), **Node.js** (MIT), **Docker** (Apache-2.0),
+  **llama.cpp** / **llama-swap** (MIT) — installed by the user at runtime.
+- **Obsidian** is proprietary software installed by the user (the farm only
+  talks to its Local REST API plugin); it is not redistributed by this project.
+- Catalog/metadata sources — **SkillMD / skills.sh**, **PromptMD**,
+  **MCP Registry**, **awesome-opencode** — are separate projects/services. The
+  farm adapts their public APIs; content and package licenses belong to their
+  authors. MCP servers and plugins are installed by the admin at runtime, not
+  bundled.
+
+## Model weights
+
+Model **weights** (Llama, Qwen, Mistral, DeepSeek, etc.) are **not** covered by
+this project's license or the licenses above. Each model has its own terms
+(community licenses, Apache-2.0, MIT, etc.) that may restrict commercial use,
+redistribution, or require registration. The farm grants no rights to any model;
+you must comply with each model's license.
+
+## Attribution notices to keep
+
+- **Font Awesome Free** — CC BY 4.0 requires attribution; the UI shows a visible
+  credit and `LICENSE.txt` is shipped. Do not strip the attribution comments.
+- **Ace** — retain the BSD-3 copyright/permission notice in `ace/LICENSE`.
+- **llama.cpp / llama-swap** — retain their MIT copyright/permission notices in
+  any redistribution of their binaries.
+- Do not claim endorsement by llama.cpp, llama-swap, Hugging Face, OpenAI,
+  FortAwesome, Google, Qdrant, SearXNG, or Open WebUI. Use “compatible with” /
+  “manager for” wording.
 
 ---
-*This file is informational, not legal advice. Have counsel review before launch.*
+*Informational only — have counsel review before a commercial launch.*
