@@ -20585,7 +20585,19 @@ function _asstAutoOpen(job) {
   $("#asst-auto-target").value = job?.target || "sandbox";
   $("#asst-auto-command").value = job?.command || "";
   $("#asst-auto-prompt").value = job?.prompt || "";
-  $("#asst-auto-model").value = job?.model || ($("#asst-chat")?.value || "");
+  {
+    const list = (Array.isArray((_asst.cfg || {}).chat) && _asst.cfg.chat.length)
+      ? _asst.cfg.chat.slice() : [];
+    if (!list.length) {
+      const src = $("#asst-chat");
+      if (src) src.querySelectorAll("option").forEach(o => { if (o.value) list.push(o.value); });
+    }
+    const cur = job?.model || ($("#asst-chat")?.value || "");
+    if (cur && !list.includes(cur)) list.unshift(cur);
+    _asstFillModelSelect("#asst-auto-model", list, false);
+    const sel = $("#asst-auto-model");
+    if (sel) sel.value = cur || (list[0] || "");
+  }
   $("#asst-auto-workspace").value = job?.workspace || "";
   $("#asst-auto-harness").value = job?.harness_id || "";
   $("#asst-auto-timeout").value = job?.timeout || 60;
