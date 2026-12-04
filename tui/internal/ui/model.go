@@ -219,8 +219,9 @@ type filePicker struct {
 }
 
 type formField struct {
-	Label string
-	Input textinput.Model
+	Label  string
+	Input  textinput.Model
+	Hidden bool
 }
 
 type automationForm struct {
@@ -1254,12 +1255,22 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		case "tab", "down":
 			f.Fields[f.Focus].Input.Blur()
-			f.Focus = (f.Focus + 1) % len(f.Fields)
+			for i := 0; i < len(f.Fields); i++ {
+				f.Focus = (f.Focus + 1) % len(f.Fields)
+				if !f.Fields[f.Focus].Hidden {
+					break
+				}
+			}
 			f.Fields[f.Focus].Input.Focus()
 			return m, textinput.Blink
 		case "shift+tab", "up":
 			f.Fields[f.Focus].Input.Blur()
-			f.Focus = (f.Focus - 1 + len(f.Fields)) % len(f.Fields)
+			for i := 0; i < len(f.Fields); i++ {
+				f.Focus = (f.Focus - 1 + len(f.Fields)) % len(f.Fields)
+				if !f.Fields[f.Focus].Hidden {
+					break
+				}
+			}
 			f.Fields[f.Focus].Input.Focus()
 			return m, textinput.Blink
 		case "enter":
@@ -4566,6 +4577,7 @@ func (m *Model) openProviderForm(existing map[string]any) {
 	fields[0].Input.SetValue(editID)
 	fields[1].Input.SetValue(name)
 	if internal {
+		fields[2].Hidden = true
 		fields[2].Input.SetValue("Farm-managed bridge")
 	} else {
 		fields[2].Input.SetValue(base)
@@ -4587,6 +4599,9 @@ func renderProviderForm(f *providerForm, limit int) string {
 		lipgloss.NewStyle().Foreground(muted).Render("tab next · enter save · esc cancel") + "\n\n")
 	limit = max(3, min(limit, len(f.Fields)))
 	for i := 0; i < len(f.Fields); i++ {
+		if f.Fields[i].Hidden {
+			continue
+		}
 		mark := "  "
 		if i == f.Focus {
 			mark = "▸ "
