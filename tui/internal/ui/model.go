@@ -230,11 +230,13 @@ type automationForm struct {
 }
 
 type providerForm struct {
-	Fields []formField
-	Focus  int
-	Err    string
-	EditID string
-	Preset bool
+	Fields       []formField
+	Focus        int
+	Err          string
+	EditID       string
+	Preset       bool
+	Internal     bool
+	InternalBase string
 }
 
 type commandSpec struct {
@@ -4539,10 +4541,12 @@ func (m *Model) createAutomationCmd(payload map[string]any) tea.Cmd {
 func (m *Model) openProviderForm(existing map[string]any) {
 	name, base, key, models := "", "", "", ""
 	editID := ""
+	internal := false
 	if existing != nil {
 		editID = fmt.Sprint(existing["id"])
 		name = fmt.Sprint(existing["name"])
 		base = fmt.Sprint(existing["base_url"])
+		internal, _ = existing["internal"].(bool)
 		models = ""
 		if raw, ok := existing["models"].([]any); ok {
 			parts := make([]string, 0, len(raw))
@@ -4561,10 +4565,14 @@ func (m *Model) openProviderForm(existing map[string]any) {
 	}
 	fields[0].Input.SetValue(editID)
 	fields[1].Input.SetValue(name)
-	fields[2].Input.SetValue(base)
+	if internal {
+		fields[2].Input.SetValue("Farm-managed bridge")
+	} else {
+		fields[2].Input.SetValue(base)
+	}
 	fields[3].Input.SetValue(key)
 	fields[4].Input.SetValue(models)
-	f := &providerForm{Fields: fields, EditID: editID}
+	f := &providerForm{Fields: fields, EditID: editID, Internal: internal, InternalBase: base}
 	if base != "" {
 		f.Focus = 3
 	}
@@ -4600,6 +4608,9 @@ func (m *Model) submitProviderForm() tea.Cmd {
 	id := strings.TrimSpace(f.Fields[0].Input.Value())
 	name := strings.TrimSpace(f.Fields[1].Input.Value())
 	base := strings.TrimSpace(f.Fields[2].Input.Value())
+	if f.Internal && f.InternalBase != "" {
+		base = f.InternalBase
+	}
 	key := strings.TrimSpace(f.Fields[3].Input.Value())
 	modelText := strings.TrimSpace(f.Fields[4].Input.Value())
 	var models []string

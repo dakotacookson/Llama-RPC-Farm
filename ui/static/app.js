@@ -18907,6 +18907,7 @@ function _asstRenderProviderCards() {
   const ollamaOn = !!(_asst.cfg && _asst.cfg.cloud_configured);
   host.innerHTML = rows.map(p => {
     const isOllama = p.id === "ollama";
+    const isInternal = !!p.internal || p.id === "anthropic";
     const saved = configured.get(p.id);
     const connected = isOllama ? ollamaOn : !!saved;
     const status = isOllama
@@ -18917,7 +18918,7 @@ function _asstRenderProviderCards() {
         : '<span class="asst-provider-status">not configured</span>';
     return `<button type="button" class="server-chip asst-provider-card${connected ? " connected" : ""}" data-provider-card="${escHtml(p.id)}">
       <b>${escHtml(p.name || p.id)}</b>
-      <span class="chip-sub">${escHtml(p.internal ? "Farm-managed bridge" : (p.base_url || ""))}</span>
+      <span class="chip-sub">${escHtml(isInternal ? "Farm-managed bridge" : (p.base_url || ""))}</span>
       ${status}
       <span class="hint" style="font-size:11px">${escHtml(p.note || (p.models || []).slice(0, 2).join(", "))}</span>
     </button>`;
@@ -18968,7 +18969,7 @@ function _asstOpenProviderCard(id) {
   $("#asst-provider-name").value = source.name || "";
   $("#asst-provider-url").value = source.base_url || "";
   const urlLabel = $("#asst-provider-url")?.closest("label");
-  if (urlLabel) urlLabel.hidden = !!source.internal;
+  if (urlLabel) urlLabel.hidden = !!source.internal || source.id === "anthropic";
   $("#asst-provider-key").value = "";
   $("#asst-provider-models").value = (source.models || []).map(m => typeof m === "string" ? m : (m.id || "")).filter(Boolean).join(", ");
   _asst.providerModelDetails = Object.assign({}, (saved && saved.model_contexts) || {});
