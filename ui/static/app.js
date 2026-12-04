@@ -18854,19 +18854,34 @@ async function _asstDesktopRead(path) {
   }
 }
 
-async function _asstLoadProviders() {
-  try {
-    const r = await api("GET", "/api/assistant/providers");
-    _asst.providers = Array.isArray(r.providers) ? r.providers : [];
-  } catch (_) {
-    _asst.providers = [];
+async function _asstLoadProviders(force = false) {
+  if (_asst.providersLoaded && !force) {
+    _asstRenderProviderCards();
+    return;
   }
-  if (!_asst.providerCatalog) await _asstLoadProviderCatalog();
-  else _asstRenderProviderCards();
+  const host = $("#asst-provider-cards");
+  if (host && !(_asst.providerCatalog || []).length) {
+    host.innerHTML = '<span class="hint">Loading providers…</span>';
+  }
+  const needCatalog = !(_asst.providerCatalog || []).length;
+  const [p, cat] = await Promise.all([
+    api("GET", "/api/assistant/providers").catch(() => ({ providers: [] })),
+    needCatalog
+      ? api("GET", "/api/assistant/providers/catalog").catch(() => ({ providers: [] }))
+      : Promise.resolve(null),
+  ]);
+  _asst.providers = Array.isArray(p.providers) ? p.providers : [];
+  if (cat) _asst.providerCatalog = cat.providers || [];
+  _asst.providersLoaded = true;
+  _asstRenderProviderCards();
   _asstRefreshModelSelects();
 }
 
-async function _asstLoadProviderCatalog() {
+async function _asstLoadProviderCatalog(force = false) {
+  if ((_asst.providerCatalog || []).length && !force) {
+    _asstRenderProviderCards();
+    return;
+  }
   try {
     const r = await api("GET", "/api/assistant/providers/catalog");
     _asst.providerCatalog = r.providers || [];
@@ -18880,6 +18895,10 @@ async function _asstLoadProviderCatalog() {
 function _asstRenderProviderCards() {
   const host = $("#asst-provider-cards");
   if (!host) return;
+  if (!(_asst.providerCatalog || []).length && !(_asst.providers || []).length) {
+    host.innerHTML = '<span class="hint">Loading providers…</span>';
+    return;
+  }
   const configured = new Map((_asst.providers || []).map(p => [p.id, p]));
   const rows = [...(_asst.providerCatalog || [])];
   for (const p of (_asst.providers || [])) {
