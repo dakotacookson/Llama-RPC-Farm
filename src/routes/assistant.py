@@ -1180,6 +1180,31 @@ def _clean_messages(messages) -> list:
                     })
                 if kept:
                     item["tools"] = kept
+            segs = m.get("segments")
+            if isinstance(segs, list) and segs:
+                kept_segs = []
+                for seg in segs[:120]:
+                    if not isinstance(seg, dict):
+                        continue
+                    if str(seg.get("type") or "") == "text":
+                        txt = str(seg.get("text") or "")[:200_000]
+                        if txt:
+                            kept_segs.append({"type": "text", "text": txt})
+                    elif str(seg.get("type") or "") == "tool":
+                        args = seg.get("args")
+                        if isinstance(args, (dict, list)):
+                            try:
+                                args = json.dumps(args, ensure_ascii=False)[:8000]
+                            except Exception:
+                                args = ""
+                        kept_segs.append({
+                            "type": "tool",
+                            "name": str(seg.get("name") or "tool")[:120],
+                            "args": str(args or "")[:8000],
+                            "output": str(seg.get("output") or "")[:12000],
+                        })
+                if kept_segs:
+                    item["segments"] = kept_segs
         clean.append(item)
     return clean
 
