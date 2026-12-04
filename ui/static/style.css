@@ -7863,3 +7863,61 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
   0%, 100% { opacity: .35; transform: scale(.8); }
   50% { opacity: 1; transform: scale(1.15); }
 }
+
+
+/* Harness provider configuration modal */
+#asst-provider-form .field {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  align-items: start;
+}
+#asst-provider-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+}
+#asst-provider-form label:nth-of-type(3),
+#asst-provider-form label:nth-of-type(4),
+#asst-provider-form label:nth-of-type(5),
+#asst-provider-form .field > .row {
+  grid-column: 1 / -1;
+}
+#asst-provider-form input,
+#asst-provider-form textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 9px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--inset);
+  color: var(--text);
+  font-size: 13px;
+}
+#asst-provider-form input:focus,
+#asst-provider-form textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 18%, transparent);
+}
+#asst-provider-form textarea {
+  min-height: 92px;
+  resize: vertical;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+#asst-provider-form .row {
+  margin: 0;
+  align-items: center;
+}
+@media (max-width: 560px) {
+  #asst-provider-form .field { grid-template-columns: 1fr; }
+  #asst-provider-form label:nth-of-type(3),
+  #asst-provider-form label:nth-of-type(4),
+  #asst-provider-form label:nth-of-type(5),
+  #asst-provider-form .field > .row { grid-column: auto; }
+}
