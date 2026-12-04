@@ -62,7 +62,10 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
 - **Harness** — one per-user chat across chat, vision, audio dictation,
   document memory, and tools. Pick which Skills and MCP servers the model may
   use, optionally enable the per-user terminal sandbox, and watch the tool
-  calls it makes. Settings and history stay scoped to the signed-in user.
+  calls it makes. Cloud providers are configured per user from a preset card
+  list (Ollama Cloud, OpenRouter, OpenAI, DeepSeek, Qwen, Gemini, OpenCode,
+  Anthropic through a farm-managed bridge), with discovered per-model contexts.
+  Settings and history stay scoped to the signed-in user.
   See [Harness](docs/assistant.md) and the
   [Android/desktop companion apps](https://github.com/dakotacookson/llama-farm-chat-companion).
 
