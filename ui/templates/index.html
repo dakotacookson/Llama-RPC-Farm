@@ -4,6 +4,22 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Llama RPC Farm</title>
+  <script>
+  (function () {
+    try {
+      var q = new URLSearchParams(location.search || "");
+      if (q.get("companion") === "1" || q.get("companion") === "true") {
+        window.__FARM_COMPANION__ = true;
+        document.documentElement.classList.add("companion-boot");
+      }
+    } catch (e) {}
+  })();
+  </script>
+  <style>
+    /* Companion clients boot straight into the Harness: hide the page until
+       the initial tab is chosen so the dashboard never flashes first. */
+    html.companion-boot body { visibility: hidden !important; }
+  </style>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&family=JetBrains+Mono:wght@400;500&display=swap">

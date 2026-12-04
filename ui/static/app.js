@@ -6444,8 +6444,17 @@ function renderFlagPresets() {
 window.addEventListener("DOMContentLoaded", async () => {
   // load persisted accordion state in the background (don't block first paint)
   loadArchPersisted();
-  const dashBtn = document.querySelector('nav button[data-tab="dashboard"]');
-  if (dashBtn) dashBtn.click();
+  // Companion clients (?companion=1) start on the Harness, not the dashboard,
+  // and reveal only after that tab is selected (see the companion-boot CSS in
+  // the template) so the dashboard never flashes before the Harness.
+  const _companionBoot = !!window.__FARM_COMPANION__;
+  const firstBtn = document.querySelector(
+    `nav button[data-tab="${_companionBoot ? "assistant" : "dashboard"}"]`);
+  if (firstBtn) firstBtn.click();
+  if (_companionBoot) {
+    requestAnimationFrame(() =>
+      document.documentElement.classList.remove("companion-boot"));
+  }
   getAppSettings().then(s => { applyEngineHints(s); }).catch(() => {});
   // mode-save round-trip: an Access-tab save reloaded us — re-open the
   // tab onto fresh data so the operator lands where they were working
