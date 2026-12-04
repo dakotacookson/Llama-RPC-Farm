@@ -546,6 +546,11 @@ anything that runs shell commands:
 
 ## Gotchas
 
+- **Stored chat history keeps the NEWEST `_MAX_HISTORY` messages.** `_clean_messages`
+  must slice `messages[-_max_history():]`, never `[:N]` — the old head slice kept
+  the oldest turns and silently dropped recent ones once a chat passed the cap,
+  so reopening a long chat lost what was just said. The cap is
+  `FARM_ASSISTANT_MAX_MESSAGES` (default 400).
 - **Host deps live on the app machine, not peers.** `src/host_deps.py` +
   `routes/host_deps.py` (`/api/host-deps`, `/api/host-deps/{id}/install`)
   resolve Docker/Node/uv/pipx/git for the host OS/distro/arch. Peer engines
