@@ -28,6 +28,7 @@ from . import builtin_skills
 
 _NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_MAX_DESCRIPTION = 16384
 
 
 def _dir() -> str:
@@ -192,8 +193,8 @@ def validate(text: str):
     desc = str(meta.get("description") or "").strip()
     if not _NAME_RE.match(name) or len(name) > 64:
         errors.append("name must be lowercase a-z0-9 with hyphens, <=64")
-    if not (1 <= len(desc) <= 1024):
-        errors.append("description must be 1..1024 characters")
+    if not (1 <= len(desc) <= _MAX_DESCRIPTION):
+        errors.append(f"description must be 1..{_MAX_DESCRIPTION} characters")
     return meta, errors
 
 
@@ -278,8 +279,8 @@ def create_skill(name: str, description: str, body: str, license: str = "",
     desc = (description or "").strip()
     if not _NAME_RE.match(slug):
         raise ValueError("name must produce a valid slug")
-    if not (1 <= len(desc) <= 1024):
-        raise ValueError("description must be 1..1024 characters")
+    if not (1 <= len(desc) <= _MAX_DESCRIPTION):
+        raise ValueError(f"description must be 1..{_MAX_DESCRIPTION} characters")
     if guard:
         err = guard(slug)
         if err:
