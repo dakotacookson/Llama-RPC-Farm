@@ -1225,6 +1225,9 @@ def _normalize_store(data: dict) -> dict:
                       "messages": msgs,
                       "pinned_docs": [str(x)[:64] for x in
                                       (c.get("pinned_docs") or [])[:16]],
+                      "workspace": str(c.get("workspace") or "")[:2000],
+                      "harness_id": str(c.get("harness_id") or "")[:120],
+                      "archived": bool(c.get("archived")),
                       "created": float(c.get("created") or time.time()),
                       "updated": float(c.get("updated") or time.time())})
     clean.sort(key=lambda c: c["updated"], reverse=True)
