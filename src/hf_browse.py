@@ -132,7 +132,7 @@ def _parse_quant(filename):
     return m.group(1).upper() if m else ""
 
 def _is_gguf(filename):
-    return (filename or "").lower().endswith(".gguf")
+    return (filename or "").lower().endswith((".gguf", ".gguf_file"))
 
 _avatar_cache = {}  # author -> (expires, url)
 

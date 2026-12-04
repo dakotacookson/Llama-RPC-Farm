@@ -19,6 +19,7 @@ Copies always go through the typed peer agent (new `/files/read` and
 it reads locally, pulls from a peer, or relays peer -> peer.
 """
 import os
+import re
 import shutil
 import tempfile
 import threading
@@ -486,6 +487,44 @@ def _source_for(base_path, target, target_path, settings):
     return None
 
 
+_SHARD_RE = re.compile(r"-(\d+)-of-(\d+)\.gguf$", re.IGNORECASE)
+
+
+def model_files(base_path, model=None):
+    """Every file a deployment needs: the base GGUF, all split sibling
+    shards (llama.cpp aborts if one is missing), and any store:// files
+    named by --ple/--shard flags (Qwen4 Engram table)."""
+    base = str(base_path or "")
+    name = base.rsplit("/", 1)[-1]
+    m = _SHARD_RE.search(name)
+    files = []
+    if m:
+        width = len(m.group(1))
+        total = int(m.group(2))
+        prefix = base[: len(base) - len(name)]
+        stem = name[: m.start()]
+        for i in range(1, total + 1):
+            files.append(prefix + f"{stem}-{i:0{width}d}-of-{total:0{width}d}.gguf")
+    elif base:
+        files.append(base)
+    try:
+        flags = (model or {}).get("flags") or {}
+    except Exception:
+        flags = {}
+    for key in ("ple", "shard"):
+        vals = flags.get(key)
+        if isinstance(vals, str):
+            vals = [v for v in re.split(r"[,\s]+", vals) if v]
+        elif isinstance(vals, (list, tuple)):
+            vals = [str(v) for v in vals if str(v).strip()]
+        else:
+            vals = []
+        for v in vals:
+            if v.startswith(path_resolver.PREFIX) and v not in files:
+                files.append(v)
+    return files
+
+
 def ensure_model(model_id, variant=None, log=print, settings=None):
     """Ensure the model file exists on every deployment target."""
     settings = settings if isinstance(settings, dict) else _load_settings()
@@ -503,32 +542,34 @@ def ensure_model(model_id, variant=None, log=print, settings=None):
         base_path = merged.get("base_path") or merged.get("path")
         if not base_path:
             continue
-        target_path = resolve_model_path(target, base_path, settings)
-        if not target_path:
-            continue
-        src = _source_for(base_path, target, target_path, settings)
-        if src is None:
-            if file_present(target, target_path):
-                skipped.append(f"{model_id}--{label or 'base'}: present")
-            else:
-                errors.append(f"{model_id}--{label or 'base'}: no machine "
-                              f"has {base_path}")
-            continue
-        src_machine, src_path, size = src
-        if (src_machine.get("name") == target.get("name")
-                and src_path == target_path):
-            skipped.append(f"{model_id}--{label or 'base'}: present")
-            continue
-        if file_present(target, target_path, size):
-            skipped.append(f"{model_id}--{label or 'base'}: present")
-            continue
-        try:
-            copy_between(src_machine, src_path, target, target_path, size, log)
-            copied.append(f"{model_id}--{label or 'base'}: "
-                          f"{src_machine.get('name')} -> {target.get('name')}")
-        except Exception as e:
-            errors.append(f"{model_id}--{label or 'base'}: {e}")
-            log(f"  copy failed: {e}")
+        for rel in model_files(base_path, merged):
+            target_path = resolve_model_path(target, rel, settings)
+            if not target_path:
+                continue
+            tag = f"{model_id}--{label or 'base'}:{os.path.basename(rel)}"
+            src = _source_for(rel, target, target_path, settings)
+            if src is None:
+                if file_present(target, target_path):
+                    skipped.append(tag + ": present")
+                else:
+                    errors.append(tag + f": no machine has {rel}")
+                continue
+            src_machine, src_path, size = src
+            if (src_machine.get("name") == target.get("name")
+                    and src_path == target_path):
+                skipped.append(tag + ": present")
+                continue
+            if file_present(target, target_path, size):
+                skipped.append(tag + ": present")
+                continue
+            try:
+                copy_between(src_machine, src_path, target, target_path,
+                             size, log)
+                copied.append(tag + f": {src_machine.get('name')} -> "
+                              f"{target.get('name')}")
+            except Exception as e:
+                errors.append(tag + f": {e}")
+                log(f"  copy failed: {e}")
     return {"enabled": True, "copied": copied, "skipped": skipped,
             "errors": errors}
 
