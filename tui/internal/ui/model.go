@@ -253,6 +253,13 @@ var localCommands = []commandSpec{
 	{"export", "Export the active session", true},
 	{"search", "Search saved sessions", true},
 	{"model", "Switch the base chat model", false},
+	{"provider", "Pick a cloud provider model", false},
+	{"providers", "List custom cloud providers", false},
+	{"provider-catalog", "List provider presets", false},
+	{"provider-add", "Add a custom provider", true},
+	{"provider-setup", "Configure a provider preset", true},
+	{"provider-models", "Replace provider model list", true},
+	{"provider-remove", "Delete a provider", true},
 	{"decision", "Switch the decision model", false},
 	{"settings", "Show Harness settings", false},
 	{"config", "Show capability config", false},
@@ -2718,6 +2725,12 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			m.settings.Collection = ""
 		}
 		return m.saveSettingsCmd("collection updated")
+	case "provider-model":
+		if len(ids) > 0 {
+			m.settings.ChatModel = ids[0]
+			return m.setModelCmd(ids[0])
+		}
+		return nil
 	case "decision":
 		if len(ids) > 0 {
 			m.settings.DecisionModel = ids[0]
@@ -3132,6 +3145,34 @@ func (m *Model) runCommand(line string) tea.Cmd {
 				return errMsg{err}
 			}
 			return commandDoneMsg{text: "history cleared", reload: true}
+		}
+	case "provider":
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var out struct {
+				Providers []map[string]any `json:"providers"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/providers", &out); err != nil {
+				return errMsg{err}
+			}
+			lp := &listPicker{Kind: "provider-model", Title: "Provider models", Multi: false}
+			for _, p := range out.Providers {
+				pid := fmt.Sprint(p["id"])
+				raw, _ := p["models"].([]any)
+				for _, x := range raw {
+					mid := fmt.Sprint(x)
+					lp.Items = append(lp.Items, pickerItem{
+						ID:    "prov:" + pid + ":" + mid,
+						Label: fmt.Sprint(p["name"]) + " / " + mid,
+						Desc:  fmt.Sprint(p["base_url"]),
+					})
+				}
+			}
+			if len(lp.Items) == 0 {
+				return noticeMsg{"no provider models configured — use /provider-catalog or /provider-add"}
+			}
+			return listPickerMsg{lp: lp}
 		}
 	case "providers":
 		return func() tea.Msg {

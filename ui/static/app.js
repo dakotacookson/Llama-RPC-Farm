@@ -18918,6 +18918,7 @@ function _asstProviderReset() {
     const el = $("#" + id); if (el) el.value = "";
   }
   const ctx = $("#asst-provider-context"); if (ctx) ctx.value = "32768";
+  _asst.providerModelDetails = {};
   const hint = $("#asst-provider-hint"); if (hint) hint.textContent = "";
 }
 
@@ -18930,8 +18931,11 @@ function _asstEditProvider(id) {
   $("#asst-provider-key").value = "";
   $("#asst-provider-models").value = (p.models || []).join(", ");
   $("#asst-provider-context").value = p.context || 32768;
+  _asst.providerModelDetails = Object.assign({}, p.model_contexts || {});
   const hint = $("#asst-provider-hint");
-  if (hint) hint.textContent = p.api_key_set ? "Saved key kept unless you enter a new one." : "";
+  const detected = Object.keys(_asst.providerModelDetails).length;
+  if (hint) hint.textContent = (p.api_key_set ? "Saved key kept unless you enter a new one. " : "") +
+    (detected ? detected + " model context size(s) saved." : "");
 }
 
 async function _asstDiscoverProviderModels() {
@@ -18943,8 +18947,14 @@ async function _asstDiscoverProviderModels() {
   try {
     const r = await api("POST", "/api/assistant/providers/discover", { base_url, api_key });
     const models = r.models || [];
+    _asst.providerModelDetails = {};
+    for (const d of (r.model_details || [])) {
+      if (d && d.id && d.context) _asst.providerModelDetails[d.id] = d.context;
+    }
     $("#asst-provider-models").value = models.join(", ");
-    if (hint) hint.textContent = "Found " + models.length + " model(s)";
+    const detected = Object.keys(_asst.providerModelDetails).length;
+    if (hint) hint.textContent = "Found " + models.length + " model(s)" +
+      (detected ? " · " + detected + " context size(s) detected" : " · using provider default context");
   } catch (e) {
     if (hint) hint.textContent = "Discovery failed";
     toast("Model discovery failed: " + (e.message || e), "bad");
@@ -18962,7 +18972,10 @@ async function _asstSaveProvider() {
     toast("Provider ID, base URL, and at least one model are required", "bad");
     return;
   }
-  const entry = { id, name, base_url, api_key, models, context };
+  const model_details = models.map(m => ({
+    id: m, context: Number(_asst.providerModelDetails?.[m] || context) || context
+  }));
+  const entry = { id, name, base_url, api_key, models, model_details, context };
   const next = (_asst.providers || []).filter(p => p.id !== id).concat(entry);
   try {
     const r = await api("PUT", "/api/assistant/providers", { providers: next });

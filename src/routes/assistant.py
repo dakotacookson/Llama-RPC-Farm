@@ -756,7 +756,11 @@ def _save_providers(owner: str, key: str, vals: list) -> None:
             continue
         pid = re.sub(r"[^A-Za-z0-9_-]+", "-", str(p.get("id") or ""))[:60]
         base = str(p.get("base_url") or "").strip().rstrip("/")
-        models = [str(m)[:120] for m in (p.get("models") or []) if str(m).strip()]
+        models, contexts = _provider_model_details(p)
+        models = [m[:120] for m in models]
+        if len(models) > 100:
+            models = models[:100]
+            contexts = {m: contexts[m] for m in models if m in contexts}
         if not pid or not base.startswith(("http://", "https://")) or not models:
             continue
         clean.append({
@@ -765,7 +769,8 @@ def _save_providers(owner: str, key: str, vals: list) -> None:
             "base_url": base[:500],
             "api_key": (str(p.get("api_key") or "")[:500] or
                         str((prev.get(pid) or {}).get("api_key") or "")[:500]),
-            "models": models[:100],
+            "models": models,
+            "model_contexts": contexts,
             "context": max(1024, min(1048576,
                 int(p.get("context") or 32768))),
         })
@@ -795,12 +800,13 @@ def _provider_for_model(owner: str, key: str, model_id: str,
     for p in list(_load_providers(owner, key)) + list(extra or []):
         if str(p.get("id")) != pid:
             continue
-        if model not in (p.get("models") or []):
+        models, contexts = _provider_model_details(p)
+        if model not in models:
             continue
         return {"id": pid, "model": model,
                 "base_url": str(p.get("base_url") or "").rstrip("/"),
                 "api_key": str(p.get("api_key") or ""),
-                "context": int(p.get("context") or 32768)}
+                "context": int(contexts.get(model) or p.get("context") or 32768)}
     return None
 
 
@@ -860,11 +866,41 @@ _PROVIDER_CATALOG = [
      "models": ["kimi-k2.5"], "docs": "https://opencode.ai/docs"},
 ]
 
+def _provider_model_details(p: dict) -> tuple[list[str], dict]:
+    """Return model IDs plus per-model context sizes with legacy support."""
+    models, contexts = [], {}
+    raw_contexts = p.get("model_contexts") if isinstance(p.get("model_contexts"), dict) else {}
+    detail_contexts = {}
+    for d in (p.get("model_details") or []):
+        if isinstance(d, dict):
+            did = str(d.get("id") or d.get("model") or "").strip()
+            if did:
+                detail_contexts[did] = d.get("context") or d.get("context_length")
+    for item in (p.get("models") or []):
+        if isinstance(item, dict):
+            mid = str(item.get("id") or item.get("model") or "").strip()
+            ctx = item.get("context") or item.get("context_length")
+        else:
+            mid = str(item).strip()
+            ctx = detail_contexts.get(mid) or raw_contexts.get(mid)
+        if not mid:
+            continue
+        if mid not in models:
+            models.append(mid)
+        try:
+            if ctx:
+                contexts[mid] = max(1024, min(1048576, int(ctx)))
+        except (TypeError, ValueError):
+            pass
+    return models, contexts
+
+
 def _merge_provider_models(ctx: dict, providers) -> None:
     chat = ctx.setdefault("chat", [])
     for p in (providers or []):
         pid = str(p.get("id") or "")
-        for m in (p.get("models") or []):
+        models, _ = _provider_model_details(p)
+        for m in models:
             mid = "prov:" + pid + ":" + str(m)
             if mid not in chat:
                 chat.append(mid)
@@ -2270,20 +2306,32 @@ async def discover_assistant_provider(k: ProviderDiscoverIn, request: Request):
                 rows = body.get("models")
             if not isinstance(rows, list):
                 rows = []
-            models = []
+            models, details = [], []
             for row in rows:
                 if isinstance(row, str):
-                    mid = row
+                    mid, ctx = row, None
                 elif isinstance(row, dict):
                     mid = str(row.get("id") or row.get("name")
                               or row.get("model") or "")
+                    ctx = (row.get("context_length") or row.get("context_window")
+                           or row.get("max_context_length") or row.get("context")
+                           or (row.get("top_provider") or {}).get("context_length")
+                           or (row.get("meta") or {}).get("context")
+                           or (row.get("meta") or {}).get("context_length"))
                 else:
-                    mid = ""
+                    mid, ctx = "", None
                 if mid and mid not in models:
                     models.append(mid)
+                    d = {"id": mid}
+                    try:
+                        if ctx:
+                            d["context"] = max(1024, min(1048576, int(ctx)))
+                    except (TypeError, ValueError):
+                        pass
+                    details.append(d)
             if models:
                 return {"ok": True, "base_url": base, "models": models,
-                        "source": url}
+                        "model_details": details, "source": url}
     raise HTTPException(502, "model discovery failed: " + "; ".join(errors[:4]))
 
 
@@ -3027,7 +3075,7 @@ async def assistant_warm(w: WarmIn, request: Request):
 DEFAULT_CONTEXT_COMPACT_PERCENT = 90
 
 
-def _model_context_tokens(model_id: str) -> int:
+def _model_context_tokens(model_id: str, provider_context: int | None = None) -> int:
     """Per-request context window from the model's launch config.
 
     llama.cpp's `--parallel N` splits the configured `--ctx-size` across N
@@ -3038,7 +3086,7 @@ def _model_context_tokens(model_id: str) -> int:
     if str(model_id or "").startswith("ollama:"):
         return OLLAMA_CLOUD_CONTEXT
     if str(model_id or "").startswith("prov:"):
-        return 32768
+        return int(provider_context or 32768)
     try:
         # resolve base OR `mid--variant` ids from the effective config map
         m = assistant_agents.model_config(model_id) or cfg.get_model(model_id) or {}
@@ -5762,7 +5810,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         _pct = int(_settings.get("context_compact_percent") or 90)
     except Exception:
         _pct = 90
-    _ctx_limit = _model_context_tokens(c.model)
+    _ctx_limit = _model_context_tokens(
+        c.model, (provider or {}).get("context") if provider else None)
     _before = len(msgs)
     msgs, _dropped = _compact_messages(msgs, _ctx_limit, _pct)
     if _dropped:
