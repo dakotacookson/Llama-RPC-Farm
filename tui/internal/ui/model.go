@@ -2360,10 +2360,10 @@ func renderChatPicker(chats []api.Chat, current string, cursor, limit int) strin
 			tag = lipgloss.NewStyle().Foreground(good).Render("  current")
 		}
 		backend := "Farm"
-		if c.HarnessID != "" {
+		if c.HarnessID != "" && c.HarnessID != "none" {
 			backend = c.HarnessID
 		}
-		if c.Workspace != "" {
+		if c.Workspace != "" && c.Workspace != "none" {
 			backend += " · " + c.Workspace
 		}
 		line := mark + title + tag + "\n    " +
@@ -3279,10 +3279,10 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			var b strings.Builder
 			for i, c := range m.chats {
 				backend := "farm"
-				if c.HarnessID != "" {
+				if c.HarnessID != "" && c.HarnessID != "none" {
 					backend = c.HarnessID
 				}
-				if c.Workspace != "" {
+				if c.Workspace != "" && c.Workspace != "none" {
 					backend += " · " + c.Workspace
 				}
 				b.WriteString(fmt.Sprintf("%2d  %s  %s  [%s]\n", i+1, c.ID, c.Title, backend))
@@ -5568,7 +5568,7 @@ func (m *Model) welcomeView() string {
 	main := lipgloss.NewStyle().Width(m.width).Height(max(8, m.height-2)).
 		Align(lipgloss.Center, lipgloss.Center).Render(body)
 	left := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ LRF") +
-		lipgloss.NewStyle().Foreground(muted).Render("  Harness · connected · "+m.client.Base)
+		lipgloss.NewStyle().Foreground(muted).Render("  Harness · "+m.currentMachineLabel()+" · connected · "+m.client.Base)
 	right := lipgloss.NewStyle().Foreground(muted).Render("terminal · " + m.themeFamily)
 	gap := m.width - 4 - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 1 {
@@ -5576,6 +5576,22 @@ func (m *Model) welcomeView() string {
 	}
 	footer := left + strings.Repeat(" ", gap) + right
 	return main + "\n" + footer
+}
+
+func (m *Model) currentMachineLabel() string {
+	hid := strings.TrimSpace(m.settings.DesktopHarness)
+	if hid == "" || hid == "none" {
+		return "Farm"
+	}
+	for _, h := range m.cfgData.DesktopHarnesses {
+		if h.ID == hid {
+			if strings.TrimSpace(h.Name) != "" {
+				return h.Name
+			}
+			return hid
+		}
+	}
+	return hid
 }
 
 func (m *Model) ExitResumeCommand() string {
@@ -5610,7 +5626,7 @@ func (m *Model) View() string {
 		statusDot = lipgloss.NewStyle().Foreground(bad).Render("●")
 	}
 	left := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ LRF") +
-		" " + lipgloss.NewStyle().Foreground(muted).Render("Harness")
+		" " + lipgloss.NewStyle().Foreground(muted).Render("Harness · "+m.currentMachineLabel())
 	title := ""
 	if m.chat.Title != "" {
 		title = lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(truncate(m.chat.Title, 52))
