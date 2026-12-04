@@ -51,13 +51,16 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
 
   ![Cluster dashboard: live per-machine GPU/VRAM/temp status](docs/img/dashboard-2026b.png)
 
-- **Farm Addons: MCP, Skills, Memory, Terminals** — host MCP servers behind
-  one keyed endpoint, serve Agent Skills to any client from a scoped catalog,
-  run a RAG/memory stack (Docker-managed Qdrant, Obsidian graph, live
-  Points/Brain visualizer), and give each user a Docker-managed Open Terminal
-  sandbox. Access is per-key. See [MCP addons](docs/mcp-addons.md),
-  [Skills addons](docs/skills-addons.md), [Memory addons](docs/memory-addons.md),
-  and [Terminals](docs/terminals.md).
+- **Farm Addons: MCP, Skills, Prompts, Plugins, Memory, Terminals** — host MCP
+  servers behind one keyed endpoint; serve private Agent Skills and reusable
+  prompts; publish a farm-managed desktop plugin catalog; run a RAG/memory stack
+  (Docker-managed Qdrant, Obsidian graph, live Points/Brain visualizer); and give
+  each user a Docker-managed Open Terminal sandbox. Access is per-key, with
+  default-deny plugin/MCP grants. See [MCP addons](docs/mcp-addons.md),
+  [Skills addons](docs/skills-addons.md),
+  [Prompts addons](docs/prompts-addons.md),
+  [Plugins addons](docs/plugins-addons.md),
+  [Memory addons](docs/memory-addons.md), and [Terminals](docs/terminals.md).
 
 - **Harness** — one per-user chat across chat, vision, audio dictation,
   document memory, and tools. Pick which Skills and MCP servers the model may
