@@ -3383,7 +3383,12 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "creating; a one-time trigger uses ISO date-time in `cron`. If the user "
         "does not specify agentic vs script-only, ask. Default the harness and "
         "workspace to the companion they already selected unless they specify "
-        "another. Recommend Run now before enabling an automation.",
+        "another. Every automation prompt must name the final deliverable and "
+        "how it is delivered: a concise structured summary in the notification "
+        "(default), a file/artifact, or a connected service the user names. If "
+        "the user has not specified, ask before creating. The run must end with "
+        "that deliverable, never just process narration. Recommend Run now "
+        "before enabling an automation.",
         "Tool and delegation decision policy: (1) clarify below 0.5 "
         "confidence; (2) use `run_terminal` for real execution, scripts, bulk "
         "work, builds, conversion, or many files; (3) delegate only independent "
@@ -4088,7 +4093,7 @@ _CANCEL_AGENT_TOOL = {
 
 _AUTOMATION_TOOLS = [
     ("automation_list", "List this user's scheduled tasks and heartbeats.", {}),
-    ("automation_create", "Create a farm automation with the farm scheduler. Use this for every recurring, scheduled, triggered, or notification job. Use command for sandbox/companion targets; use prompt + model for agent targets. A prompt-only greeting is an agent target, not a companion-command target.",
+    ("automation_create", "Create a farm automation with the farm scheduler. Use this for every recurring, scheduled, triggered, or notification job. Use command for sandbox/companion targets; use prompt + model for agent targets. A prompt-only greeting is an agent target, not a companion-command target. The prompt must define the final deliverable and delivery (concise summary in the notification by default, a file/artifact, or a named connected service); if the user has not specified, ask before creating. Never create an automation whose result would be only process narration.",
      {"name": {"type": "string"}, "trigger_type": {"type": "string", "enum": ["cron", "event"]},
       "trigger_event": {"type": "string", "description": "chat_created, chat_saved, or chat_deleted"},
       "cron": {"type": "string", "description": "Cron/interval for cron; ISO date-time for once"},

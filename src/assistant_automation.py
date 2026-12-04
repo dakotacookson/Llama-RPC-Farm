@@ -362,9 +362,24 @@ def _resolve_base(job: dict) -> str:
     return _local_base() if port == _farm_port() else stored
 
 
+_AUTOMATION_SYSTEM = (
+    "This is a scheduled automation run for the user. The user sees ONLY your "
+    "final assistant message as the automation result/alert. Do not narrate "
+    "your process or list what you are about to do in the final message. Use "
+    "tools as needed, then end with the deliverable itself: a concise, "
+    "structured summary (short heading + bullets) unless the automation asks "
+    "for a file/artifact or a connected service, in which case produce that "
+    "and summarize it. If the requested delivery format or target is unclear, "
+    "use ask_user instead of guessing."
+)
+
+
 async def _run_agent(job: dict, key: str) -> str:
     heartbeat = job.get("kind") == "heartbeat"
-    system, prompt = (_heartbeat_prompt(job) if heartbeat else ("", job.get("prompt") or ""))
+    if heartbeat:
+        system, prompt = _heartbeat_prompt(job)
+    else:
+        system, prompt = _AUTOMATION_SYSTEM, (job.get("prompt") or "")
     body = {
         "model": job.get("model") or "",
         "messages": [{"role": "user", "content": prompt}],
@@ -432,7 +447,7 @@ async def _notify(job: dict, outcome: str, summary: str, failed: bool = False):
                 "job_id": job.get("id"), "name": job.get("name"),
                 "target": job.get("target"), "outcome": outcome,
                 "status": "failed" if failed else "succeeded",
-                "summary": summary[:1000],
+                "summary": summary[:4000],
             },
         }
         stored = assistant_notifications.add(job["owner"], note["notification"])
