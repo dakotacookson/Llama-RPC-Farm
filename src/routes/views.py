@@ -107,6 +107,11 @@ def _access_save_autopush():
     import threading as _threading
     _threading.Thread(target=_push, daemon=True,
                       name="access-save-autopush").start()
+    try:
+        import assistant_events
+        assistant_events.publish_all({"type": "models"})
+    except Exception:
+        pass
 
 
 @router.post("/api/views/keys/reveal")
