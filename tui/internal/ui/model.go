@@ -2360,10 +2360,10 @@ func renderChatPicker(chats []api.Chat, current string, cursor, limit int) strin
 			tag = lipgloss.NewStyle().Foreground(good).Render("  current")
 		}
 		backend := "Farm"
-		if c.HarnessID != "" {
+		if c.HarnessID != "" && c.HarnessID != "none" {
 			backend = c.HarnessID
 		}
-		if c.Workspace != "" {
+		if c.Workspace != "" && c.Workspace != "none" {
 			backend += " · " + c.Workspace
 		}
 		line := mark + title + tag + "\n    " +
@@ -3279,10 +3279,10 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			var b strings.Builder
 			for i, c := range m.chats {
 				backend := "farm"
-				if c.HarnessID != "" {
+				if c.HarnessID != "" && c.HarnessID != "none" {
 					backend = c.HarnessID
 				}
-				if c.Workspace != "" {
+				if c.Workspace != "" && c.Workspace != "none" {
 					backend += " · " + c.Workspace
 				}
 				b.WriteString(fmt.Sprintf("%2d  %s  %s  [%s]\n", i+1, c.ID, c.Title, backend))

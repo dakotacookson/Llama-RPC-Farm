@@ -21325,12 +21325,12 @@ function _asstAnimateChatOut(id) {
 function _asstChatBackend(c) {
   let name = "Farm";
   const hid = String(c.harness_id || "");
-  if (hid) {
+  if (hid && hid !== "none") {
     const h = ((_asst.cfg || {}).desktop_agent_harnesses || []).find(x => x.id === hid);
     name = h ? (h.name || h.host || hid) : hid;
   }
   const ws = String(c.workspace || "");
-  if (ws) name += " · " + ws;
+  if (ws && ws !== "none") name += " · " + ws;
   return name;
 }
 

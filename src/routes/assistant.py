@@ -1225,8 +1225,8 @@ def _normalize_store(data: dict) -> dict:
                       "messages": msgs,
                       "pinned_docs": [str(x)[:64] for x in
                                       (c.get("pinned_docs") or [])[:16]],
-                      "workspace": str(c.get("workspace") or "")[:2000],
-                      "harness_id": str(c.get("harness_id") or "")[:120],
+                      "workspace": _clean_workspace(c.get("workspace")),
+                      "harness_id": _clean_harness_id(c.get("harness_id")),
                       "archived": bool(c.get("archived")),
                       "created": float(c.get("created") or time.time()),
                       "updated": float(c.get("updated") or time.time())})
@@ -1393,12 +1393,22 @@ def _delete_chats(owner: str, ids: list, key: str = "") -> list:
     return removed
 
 
+def _clean_harness_id(value) -> str:
+    v = str(value or "").strip()
+    return "" if v.lower() in ("none", "default", "farm", "sandbox") else v[:120]
+
+
+def _clean_workspace(value) -> str:
+    v = str(value or "").strip()
+    return "" if v.lower() in ("none", "null", "default", "farm", "sandbox") else v[:2000]
+
+
 def _chat_view(c: dict, active: str = "") -> dict:
     return {"id": c["id"], "title": c.get("title") or "New chat",
             "messages": c.get("messages") or [],
             "pinned_docs": c.get("pinned_docs") or [],
-            "workspace": str(c.get("workspace") or ""),
-            "harness_id": str(c.get("harness_id") or ""),
+            "workspace": _clean_workspace(c.get("workspace")),
+            "harness_id": _clean_harness_id(c.get("harness_id")),
             "created": c.get("created"), "updated": c.get("updated"),
             "archived": bool(c.get("archived")),
             "active": c["id"] == active}
@@ -1412,8 +1422,8 @@ def _list_chats(owner: str, key: str = "") -> dict:
         chats.append({"id": c["id"], "title": c.get("title") or "New chat",
                       "message_count": len(c.get("messages") or []),
                       "updated": c.get("updated"),
-                      "workspace": str(c.get("workspace") or ""),
-                      "harness_id": str(c.get("harness_id") or ""),
+                      "workspace": _clean_workspace(c.get("workspace")),
+                      "harness_id": _clean_harness_id(c.get("harness_id")),
                       "archived": bool(c.get("archived")),
                       "active": c["id"] == active})
     return {"active": active, "chats": chats}
@@ -1501,9 +1511,9 @@ def _save_chat(owner: str, chat_id: str, messages: list,
     if pinned_docs is not None:
         chat["pinned_docs"] = [str(x)[:64] for x in (pinned_docs or [])[:16]]
     if workspace is not None:
-        chat["workspace"] = str(workspace or "")[:2000]
+        chat["workspace"] = _clean_workspace(workspace)
     if harness_id is not None:
-        chat["harness_id"] = str(harness_id or "")[:120]
+        chat["harness_id"] = _clean_harness_id(harness_id)
     chat["updated"] = time.time()
     data["active_chat"] = chat_id
     _write_store(owner, data, key)
