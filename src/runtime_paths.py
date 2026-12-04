@@ -4,6 +4,49 @@ import sys
 from pathlib import Path
 
 
+def _load_env_file(path: str, depth: int = 0, seen=None) -> None:
+    """Apply KEY=VALUE lines from one env file, following shell includes.
+
+    ``config/runtime.env`` commonly ends with ``. ~/.config/llama-farm/tls/
+    farm.env`` (the TLS CA/cert vars). Packaged builds load runtime.env from
+    Python, where a shell ``source`` would not run, so follow ``. <path>`` and
+    ``source <path>`` directives ourselves. Real environment vars always win.
+    """
+    seen = seen if seen is not None else set()
+    real = os.path.realpath(path)
+    if depth > 4 or real in seen:
+        return
+    seen.add(real)
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            lines = f.readlines()
+    except OSError:
+        return
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith(". ") or line.startswith("source "):
+            target = line.split(None, 1)[1].strip().strip("'\"")
+            if not target:
+                continue
+            if not os.path.isabs(target):
+                target = os.path.join(os.path.dirname(path), target)
+            _load_env_file(target, depth + 1, seen)
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if key and key not in os.environ:
+            os.environ[key] = val
+
+
 def load_runtime_env() -> None:
     """Load config/runtime.env into os.environ (real env wins).
 
@@ -18,27 +61,9 @@ def load_runtime_env() -> None:
     paths = [os.path.join(data_dir(), "config", "runtime.env"),
              os.path.join(data_dir(), "runtime.env")]
     for path in paths:
-        try:
-            with open(path, "r", encoding="utf-8") as f:
-                lines = f.readlines()
-        except OSError:
-            continue
-        for raw in lines:
-            line = raw.strip()
-            if not line or line.startswith("#"):
-                continue
-            if line.startswith("export "):
-                line = line[7:].strip()
-            if "=" not in line:
-                continue
-            key, val = line.split("=", 1)
-            key = key.strip()
-            val = val.strip()
-            if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
-                val = val[1:-1]
-            if key and key not in os.environ:
-                os.environ[key] = val
-        break
+        if os.path.isfile(path):
+            _load_env_file(path)
+            break
 
 
 def asset_dir() -> str:

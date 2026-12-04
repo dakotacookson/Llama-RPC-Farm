@@ -18,9 +18,9 @@ import time
 import urllib.error
 import urllib.request
 
-APP = (os.environ.get("FARM_URL")
-       or ("https://127.0.0.1:8199" if os.environ.get("FARM_TLS_CERT")
-           else "http://127.0.0.1:8199"))
+import local_tls
+
+APP = os.environ.get("FARM_URL") or local_tls.loopback_base(8199)
 GATEWAY = os.environ.get("FARM_GATEWAY_URL") or "http://127.0.0.1:8090"
 
 
@@ -37,7 +37,8 @@ def api(method, path, payload=None, timeout=120):
     req = urllib.request.Request(APP + path, data=data, headers=headers,
                                  method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with urllib.request.urlopen(req, timeout=timeout,
+                                    **local_tls.urlopen_kwargs()) as r:
             raw = r.read() or b"{}"
     except urllib.error.HTTPError as e:
         detail = e.read().decode("utf-8", "replace")[:1500]
@@ -137,7 +138,8 @@ def test_completion(model, key):
     req = urllib.request.Request(
         GATEWAY + "/v1/chat/completions", data=body, headers=headers,
         method="POST")
-    with urllib.request.urlopen(req, timeout=300) as r:
+    with urllib.request.urlopen(req, timeout=300,
+                                **local_tls.urlopen_kwargs()) as r:
         data = json.loads(r.read().decode())
     m = (data.get("choices") or [{}])[0].get("message") or {}
     msg = m.get("content") or m.get("reasoning_content") or ""

@@ -20,10 +20,13 @@ load_runtime_env()
 
 # Server-side Qdrant calls re-enter the PUBLIC proxy endpoint with the
 # caller's auth, so app use and external clients share one path/activity.
+from local_tls import loopback_base  # after load_runtime_env(): TLS env is set
+
 if "PYTEST_CURRENT_TEST" not in os.environ:
-    os.environ.setdefault("FARM_QDRANT_PROXY_URL",
-                          "http://127.0.0.1:" +
-                          str(os.environ.get("FARM_UI_PORT", "8199")))
+    os.environ.setdefault(
+        "FARM_QDRANT_PROXY_URL",
+        loopback_base(os.environ.get("FARM_UI_PORT")
+                      or os.environ.get("LLAMA_FARM_PORT") or "8199"))
 
 from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse

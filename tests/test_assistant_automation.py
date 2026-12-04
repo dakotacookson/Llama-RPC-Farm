@@ -85,3 +85,99 @@ def test_one_time_trigger_sets_next_run(monkeypatch, tmp_path):
     })
     assert j["trigger_type"] == "once"
     assert j["next_run"] > 0
+
+
+def test_client_verify_trusts_configured_ca(monkeypatch, tmp_path):
+    """A configured FARM_TLS_CA is passed to ssl.create_default_context."""
+    import ssl
+    import assistant_automation as a
+
+    ca = tmp_path / "ca.crt"
+    ca.write_text("dummy", encoding="utf-8")
+    monkeypatch.setenv("FARM_TLS_CA", str(ca))
+    sentinel = ssl.create_default_context()
+    calls = {}
+
+    def fake_ctx(*, cafile=None):
+        calls["cafile"] = cafile
+        return sentinel
+
+    monkeypatch.setattr(a.ssl, "create_default_context", fake_ctx)
+    assert a._client_verify() is sentinel
+    assert calls["cafile"] == str(ca)
+
+
+def test_client_verify_degrades_without_a_valid_ca(monkeypatch, tmp_path):
+    """Missing/invalid CA must fall back to the system store, never raise."""
+    import assistant_automation as a
+
+    bad = tmp_path / "ca.crt"
+    bad.write_text("-----BEGIN CERTIFICATE-----\nnot-a-real-cert\n"
+                   "-----END CERTIFICATE-----\n")
+    monkeypatch.setenv("FARM_TLS_CA", str(bad))
+    assert a._client_verify() is True
+
+    monkeypatch.delenv("FARM_TLS_CA", raising=False)
+    assert a._client_verify() is True
+
+    monkeypatch.setenv("FARM_TLS_CA", str(tmp_path / "missing.crt"))
+    assert a._client_verify() is True
+
+
+def test_resolve_base_rewrites_self_calls_to_loopback(monkeypatch):
+    """A stored base pointing at this farm must not trip a hostname mismatch."""
+    import assistant_automation as a
+
+    monkeypatch.setenv("FARM_TLS_CERT", "/tmp/server.crt")
+    monkeypatch.setenv("FARM_UI_PORT", "8199")
+    # public/Tailscale address not present in the cert SAN
+    assert a._resolve_base({"base": "https://100.99.225.20:8199"}) == \
+        "https://127.0.0.1:8199"
+    assert a._resolve_base({"base": "http://10.0.0.104:8199"}) == \
+        "https://127.0.0.1:8199"
+    assert a._resolve_base({"base": ""}) == "https://127.0.0.1:8199"
+    # a genuinely remote farm is left alone
+    assert a._resolve_base({"base": "https://remote-host:9000"}) == \
+        "https://remote-host:9000"
+    # packaged builds fall back to LLAMA_FARM_PORT when FARM_UI_PORT is unset
+    monkeypatch.delenv("FARM_UI_PORT", raising=False)
+    monkeypatch.setenv("LLAMA_FARM_PORT", "8199")
+    assert a._resolve_base({"base": "https://100.99.225.20:8199"}) == \
+        "https://127.0.0.1:8199"
+    monkeypatch.delenv("LLAMA_FARM_PORT", raising=False)
+    # plain HTTP farm (no local cert)
+    monkeypatch.delenv("FARM_TLS_CERT", raising=False)
+    assert a._resolve_base({"base": ""}) == "http://127.0.0.1:8199"
+
+
+def test_run_agent_uses_resolved_base(monkeypatch, tmp_path):
+    """_run_agent must post to the loopback base, not the stored public one."""
+    import asyncio
+    import assistant_automation as a
+
+    monkeypatch.setenv("FARM_TLS_CERT", "/tmp/server.crt")
+    monkeypatch.setenv("FARM_TLS_CA", "/tmp/nope.crt")
+    seen = {}
+
+    class FakeStream:
+        status_code = 200
+        async def __aenter__(self): return self
+        async def __aexit__(self, *exc): return False
+        async def aread(self): return b""
+        async def aiter_lines(self):
+            for line in []:
+                yield line
+
+    class FakeClient:
+        def __init__(self, **kw): seen.update(kw)
+        async def __aenter__(self): return self
+        async def __aexit__(self, *exc): return False
+        def stream(self, method, url, **kw):
+            seen["url"] = url
+            return FakeStream()
+
+    monkeypatch.setattr(a.httpx, "AsyncClient", FakeClient)
+    job = {"prompt": "hi", "base": "https://100.99.225.20:8199"}
+    asyncio.run(a._run_agent(job, "key-123"))
+    assert seen["url"] == "https://127.0.0.1:8199/api/assistant/chat"
+    assert "verify" in seen

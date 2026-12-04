@@ -36,9 +36,18 @@ if [ -f "$DEST/config/runtime.env" ]; then
   . "$DEST/config/runtime.env"
   set +a
 fi
+# Prefer verifying against the farm's own CA; -k is the last resort only.
+farm_curl_ca() {
+  if [ -n "${FARM_TLS_CA:-}" ] && [ -f "${FARM_TLS_CA}" ]; then
+    CURL_INSECURE="--cacert $FARM_TLS_CA"
+  else
+    CURL_INSECURE="-k"
+  fi
+}
+case "$APP_URL" in https://*) farm_curl_ca ;; esac
 if [ "${FARM_TLS:-0}" != "1" ] && [ -n "${FARM_TLS_CERT:-}" ] && [ -z "${FARM_URL:-}" ]; then
   APP_URL="https://127.0.0.1:8199"
-  CURL_INSECURE="-k"
+  farm_curl_ca
 fi
 
 if [ ! -x ".venv/bin/python" ] && [ ! -x ".venv/Scripts/python.exe" ]; then
