@@ -96,6 +96,20 @@ _MAX_HISTORY = 400
 _MAX_CHATS = 100
 
 
+def _max_history() -> int:
+    """Stored-message cap per chat (newest kept). Override for long chats.
+
+    ``FARM_ASSISTANT_MAX_MESSAGES`` lets an install keep more history than the
+    default without an unbounded store file.
+    """
+    raw = (os.environ.get("FARM_ASSISTANT_MAX_MESSAGES") or "").strip()
+    try:
+        n = int(raw) if raw else _MAX_HISTORY
+    except ValueError:
+        n = _MAX_HISTORY
+    return max(1, min(n, 100_000))
+
+
 # ---------------- identity / history ----------------
 def _owner(request: Request) -> str:
     tok = (access.request_key(request)
@@ -1154,7 +1168,10 @@ def _encryption_key(owner: str, key: str = "") -> bytes:
 
 def _clean_messages(messages) -> list:
     clean = []
-    for m in (messages or [])[:_MAX_HISTORY]:
+    # Keep the NEWEST messages. The old [:_MAX_HISTORY] slice kept the oldest
+    # turns and silently dropped recent ones once a chat passed the cap, so
+    # reopening a long chat lost exactly what the user just said.
+    for m in (messages or [])[-_max_history():]:
         if not isinstance(m, dict):
             continue
         item = {"role": str(m.get("role") or "user"),

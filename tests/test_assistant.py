@@ -977,3 +977,25 @@ def test_clean_messages_preserves_sanitized_tool_trace():
     assert tools[0]["name"] == "ask_decision"
     assert '"options"' in tools[0]["args"]
     assert tools[0]["output"] == '{"choice":"a"}'
+
+
+def test_history_keeps_newest_when_over_limit(monkeypatch):
+    """A long chat must drop the OLDEST turns, not the recent ones."""
+    monkeypatch.delenv("FARM_ASSISTANT_MAX_MESSAGES", raising=False)
+    monkeypatch.setattr(assistant, "_MAX_HISTORY", 5)
+    msgs = [{"role": "user", "content": f"m{i}"} for i in range(10)]
+    cleaned = assistant._clean_messages(msgs)
+    assert [m["content"] for m in cleaned] == ["m5", "m6", "m7", "m8", "m9"]
+
+
+def test_history_limit_is_configurable(monkeypatch):
+    monkeypatch.setenv("FARM_ASSISTANT_MAX_MESSAGES", "3")
+    msgs = [{"role": "user", "content": f"m{i}"} for i in range(6)]
+    cleaned = assistant._clean_messages(msgs)
+    assert [m["content"] for m in cleaned] == ["m3", "m4", "m5"]
+
+
+def test_history_limit_bad_env_falls_back(monkeypatch):
+    monkeypatch.setenv("FARM_ASSISTANT_MAX_MESSAGES", "nope")
+    monkeypatch.setattr(assistant, "_MAX_HISTORY", 400)
+    assert assistant._max_history() == 400
