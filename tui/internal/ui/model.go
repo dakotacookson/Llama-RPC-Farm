@@ -308,6 +308,10 @@ type chatsMsg struct{ chats []api.Chat }
 type configMsg struct{ cfg api.Config }
 type settingsMsg struct{ settings api.Settings }
 type chatLoadedMsg struct{ chat api.Chat }
+type chatThenSendMsg struct {
+	chat api.Chat
+	text string
+}
 type errMsg struct{ err error }
 type loginMsg struct{}
 type noticeMsg struct{ text string }
@@ -626,7 +630,6 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case chatsMsg:
 		m.chats = msg.chats
 		cmds = append(cmds, m.animCmd())
-		wasStarted := m.started
 		if !m.started {
 			m.started = true
 			found := false
@@ -643,14 +646,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 			}
 			if !found {
-				cmds = append(cmds, m.newChatCmd(""))
+				m.chat = api.Chat{}
 			}
 		} else if m.chat.ID == "" && len(m.chats) > 0 {
 			m.chat = m.chats[0]
 			cmds = append(cmds, m.loadChat(m.chat.ID))
-		}
-		if len(m.chats) == 0 && wasStarted {
-			cmds = append(cmds, m.newChatCmd(""))
 		}
 		m.status = "ready"
 		if !m.eventsStarted && !m.loginNeeded {
@@ -812,6 +812,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, tea.Batch(m.loadAgentDetail(m.agentViewID),
 			tea.Tick(time.Second, func(time.Time) tea.Msg { return agentTickMsg{} }))
+
+	case chatThenSendMsg:
+		m.chat = msg.chat
+		if msg.chat.ID != "" {
+			found := false
+			for i := range m.chats {
+				if m.chats[i].ID == msg.chat.ID {
+					m.chats[i] = msg.chat
+					found = true
+					break
+				}
+			}
+			if !found {
+				m.chats = append([]api.Chat{msg.chat}, m.chats...)
+			}
+		}
+		return m, m.beginSend(msg.text)
 
 	case chatLoadedMsg:
 		m.chat = msg.chat
@@ -1751,7 +1768,14 @@ func (m *Model) sendChat(text string) tea.Cmd {
 	}
 	if m.chat.ID == "" {
 		return func() tea.Msg {
-			return noticeMsg{"no chat yet — creating one; send again in a moment"}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			var c api.Chat
+			if err := m.client.Post(ctx, "/api/assistant/chats",
+				map[string]any{"title": ""}, &c); err != nil {
+				return errMsg{err}
+			}
+			return chatThenSendMsg{chat: c, text: text}
 		}
 	}
 	return m.beginSend(text)

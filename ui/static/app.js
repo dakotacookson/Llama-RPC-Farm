@@ -21406,14 +21406,10 @@ async function _asstSelectChat(id) {
   }
 }
 
-async function _asstLoadChats(startNew = false) {
+async function _asstLoadChats() {
   try {
     const r = await api("GET", "/api/assistant/chats");
     _asst.chatList = r.chats || [];
-    if (startNew) {
-      await _asstNewChat(true);
-      return;
-    }
     let id = r.active || (_asst.chatList[0] && _asst.chatList[0].id);
     if (!id) {
       _asst.chatId = null;
@@ -21660,7 +21656,7 @@ async function loadAssistant() {
     // Independent reads: start them together instead of paying four serial
     // round-trips (chats list -> active chat -> config -> settings).
     const cfgP = api("GET", "/api/assistant/config");
-    const chatsP = wasLoaded ? Promise.resolve() : _asstLoadChats(first);
+    const chatsP = wasLoaded ? Promise.resolve() : _asstLoadChats();
     const settingsP = api("GET", "/api/assistant/settings").catch(() => null);
     const cfg = await cfgP;
     _asst.cfg = cfg;
