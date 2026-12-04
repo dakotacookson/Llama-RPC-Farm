@@ -5721,19 +5721,21 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     break
                 empty_retries = 0
                 ordered = []
-                for idx in sorted(calls):
-                    slot = calls[idx]
+                ordered_idx = []
+                for oidx in sorted(calls):
+                    slot = calls[oidx]
                     ordered.append({
-                        "id": slot.get("id") or f"call_{idx}",
+                        "id": slot.get("id") or f"call_{oidx}",
                         "type": "function",
                         "function": {"name": slot.get("name") or "",
                                      "arguments": slot.get("arguments") or "{}"},
                     })
+                    ordered_idx.append(oidx)
                 convo.append({"role": "assistant",
                               "content": "".join(content_parts),
                               "tool_calls": ordered})
                 loop_paused = False
-                for tc in ordered:
+                for tc, oidx in zip(ordered, ordered_idx):
                     fn = tc.get("function") or {}
                     name = str(fn.get("name") or "")
                     raw = fn.get("arguments") or "{}"
@@ -5771,7 +5773,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     await q.put(("event", {"tool_call": {
                         "name": name, "arguments": args,
                         "id": tc.get("id") or "",
-                        "index": idx}}))
+                        "index": oidx}}))
                     _alog("tool_call name=%s arg_keys=%s", name,
                           ",".join(sorted(args.keys()))[:200])
                     spec = dispatch.get(name) or {}
