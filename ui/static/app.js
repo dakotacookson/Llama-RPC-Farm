@@ -20572,6 +20572,8 @@ function _asstAutoSyncFields() {
   const promptWrap = $("#asst-auto-prompt-wrap");
   const modelWrap = $("#asst-auto-model-wrap");
   const harnessWrap = $("#asst-auto-harness-wrap");
+  const timeoutWrap = $("#asst-auto-timeout-wrap");
+  if (timeoutWrap) timeoutWrap.style.display = agent ? "none" : "";
   if (commandWrap) commandWrap.style.display = agent ? "none" : "";
   if (promptWrap) promptWrap.style.display = agent ? "" : "none";
   if (modelWrap) modelWrap.style.display = agent ? "" : "none";
@@ -20618,7 +20620,6 @@ function _asstAutoOpen(job) {
   $("#asst-auto-harness").value = job?.harness_id || "";
   $("#asst-auto-timeout").value = job?.timeout || 60;
   $("#asst-auto-offline").value = job?.offline_policy || "skip";
-  $("#asst-auto-rounds").value = job?.max_rounds || 0;
   $("#asst-auto-tokens").value = job?.max_tokens || 0;
   $("#asst-auto-enabled").checked = job ? job.enabled !== false : true;
   $("#asst-auto-msg").textContent = "";
@@ -20790,7 +20791,6 @@ async function _asstSaveAutomation() {
     harness_id: $("#asst-auto-harness")?.value || "",
     workspace: $("#asst-auto-workspace")?.value || "",
     offline_policy: $("#asst-auto-offline")?.value || "skip",
-    max_rounds: Number($("#asst-auto-rounds")?.value || 0) || 0,
     max_tokens: Number($("#asst-auto-tokens")?.value || 0) || 0,
     timeout: Number($("#asst-auto-timeout")?.value || 60) || 60,
     enabled: !!$("#asst-auto-enabled")?.checked,

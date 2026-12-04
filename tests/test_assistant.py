@@ -999,3 +999,11 @@ def test_history_limit_bad_env_falls_back(monkeypatch):
     monkeypatch.setenv("FARM_ASSISTANT_MAX_MESSAGES", "nope")
     monkeypatch.setattr(assistant, "_MAX_HISTORY", 400)
     assert assistant._max_history() == 400
+
+
+def test_cloud_model_context_uses_discovered_value(monkeypatch):
+    """Cloud models must use their real context (1M), not the 32k fallback."""
+    monkeypatch.setattr(assistant.assistant_agents, "cloud_context",
+                        lambda mid: 1048576)
+    assert assistant._model_context_tokens(
+        "ollama:deepseek-v4.1-flash:1017") == 1048576

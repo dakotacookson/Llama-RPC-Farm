@@ -369,9 +369,10 @@ _AUTOMATION_SYSTEM = (
     "tools as needed, then end with the deliverable itself: a concise, "
     "structured summary (short heading + bullets) unless the automation asks "
     "for a file/artifact or a connected service, in which case produce that "
-    "and summarize it. Take as many search/tool steps as you need; do not stop "
-    "early or skip verification to save rounds. If the requested delivery "
-    "format or target is unclear, use ask_user instead of guessing."
+    "and summarize it. Use as many tool steps as the work needs; aim to finish "
+    "within roughly 200 tool rounds, but that is guidance, not a hard limit. "
+    "Do not stop early or skip verification to save rounds. If the requested "
+    "delivery format or target is unclear, use ask_user instead of guessing."
 )
 
 
@@ -397,8 +398,13 @@ async def _run_agent(job: dict, key: str) -> str:
     base = _resolve_base(job)
     jid = str(job.get("id") or "")
     out = []
-    async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=1800),
-                                   verify=_client_verify()) as c:
+    # Agent automations run until the deliverable is done; there is no total
+    # timeout. Keepalives flow every few seconds, and the chat loop detects a
+    # stuck/repeating tool call and pauses itself. A dead connection still
+    # errors via TCP.
+    async with httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=30.0, read=None, write=60.0, pool=60.0),
+            verify=_client_verify()) as c:
         async with c.stream("POST", base + "/api/assistant/chat",
                             json=body, headers={"Authorization": "Bearer " + key}) as r:
             if r.status_code >= 400:

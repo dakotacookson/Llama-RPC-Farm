@@ -1911,6 +1911,8 @@ async def _automation_payload(k: AutomationIn, request: Request) -> dict:
             if not str(data.get("workspace") or "").strip():
                 data["workspace"] = companion_harness.workspace(owner, sel)
     if data.get("target") == "agent":
+        # Agent runs are not timed; timeout is for sandbox/companion commands.
+        data["timeout"] = 0
         if not str(data.get("prompt") or "").strip():
             data["prompt"] = str(data.get("name") or "Scheduled task")
         if not str(data.get("model") or "").strip():
@@ -3175,7 +3177,13 @@ def _model_context_tokens(model_id: str, provider_context: int | None = None) ->
     load balancing adds slots without shrinking per-slot context.
     """
     if str(model_id or "").startswith("ollama:"):
-        return OLLAMA_CLOUD_CONTEXT
+        # Use the model's discovered context (e.g. 1,048,576 for
+        # deepseek-v4.1-flash) instead of a 32k default. The per-model value
+        # is refreshed from Ollama /api/show into settings.ollama_model_contexts.
+        try:
+            return int(assistant_agents.cloud_context(model_id))
+        except Exception:
+            return OLLAMA_CLOUD_CONTEXT
     if str(model_id or "").startswith("prov:"):
         return int(provider_context or 32768)
     try:
@@ -3388,9 +3396,12 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "(default), a file/artifact, or a connected service the user names. If "
         "the user has not specified, ask before creating. The run must end with "
         "that deliverable, never just process narration. Leave `max_rounds` "
-        "at 0 (no fixed cap) for research/agentic automations; the model may "
-        "have a very large context and should use as many tool rounds as the "
-        "work needs. Recommend Run now before enabling an automation.",
+        "at 0. There is no hard round cap, but tell the automation to aim for "
+        "roughly no more than ~200 tool rounds (guidance, not a limit). For "
+        "agent automations do not set a timeout: the job runs until it "
+        "finishes, fails, or the loop detector stops it. A timeout only "
+        "applies to sandbox/companion command execution. Recommend Run now "
+        "before enabling an automation.",
         "Tool and delegation decision policy: (1) clarify below 0.5 "
         "confidence; (2) use `run_terminal` for real execution, scripts, bulk "
         "work, builds, conversion, or many files; (3) delegate only independent "
@@ -4104,7 +4115,7 @@ _AUTOMATION_TOOLS = [
       "command": {"type": "string"}, "prompt": {"type": "string"}, "model": {"type": "string"},
       "harness_id": {"type": "string"}, "workspace": {"type": "string"},
       "offline_policy": {"type": "string", "enum": ["skip", "queue"]},
-      "timeout": {"type": "integer"}, "max_rounds": {"type": "integer"},
+      "timeout": {"type": "integer", "description": "sandbox/companion command timeout only; omit for agent automations"},
       "max_tokens": {"type": "integer"}, "enabled": {"type": "boolean"}}),
     ("automation_run", "Run an automation immediately.", {"id": {"type": "string"}}),
     ("automation_toggle", "Pause or resume an automation.", {"id": {"type": "string"}}),
