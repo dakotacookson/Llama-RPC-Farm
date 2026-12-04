@@ -6698,9 +6698,12 @@ async def companion_pair_create(request: Request):
         raise HTTPException(400, "An API-key identity is required for pairing")
     code = secrets.token_urlsafe(24)
     base = str(request.base_url).rstrip("/")
+    pin = str(os.environ.get("FARM_TLS_PIN") or "").strip()
+    ca_url = base + "/api/tls/ca.crt" if os.environ.get("FARM_TLS_CA") else ""
     _PAIR_CODES[code] = {"key": key, "expires": time.time() + 300,
-                         "base": base}
+                         "base": base, "pin": pin, "ca_url": ca_url}
     return {"code": code, "expires_in": 300, "url": base,
+            "tls_pin": pin, "tls_ca_url": ca_url,
             "pair_url": base + "/companion/pair?code=" + code}
 
 
@@ -6714,7 +6717,9 @@ async def companion_pair_exchange(k: PairExchangeIn):
     ent = _PAIR_CODES.pop(str(k.code or ""), None)
     if not ent:
         raise HTTPException(404, "pairing code expired or already used")
-    return {"url": ent["base"], "key": ent["key"]}
+    return {"url": ent["base"], "key": ent["key"],
+            "pin": ent.get("pin") or "", "tls_pin": ent.get("pin") or "",
+            "ca_url": ent.get("ca_url") or ""}
 
 
 @router.get("/api/companion/pair/{code}/qr.svg")
@@ -6753,12 +6758,15 @@ small{color:#7b87a3}</style></head><body>
 <p><small>Pairing code expires in 5 minutes and works once.</small></p>
 <script>
 var code = %s;
+var pin = %s;
 var base = location.origin;
 var link = "llamafarm-companion://connect?url=" + encodeURIComponent(base)
-  + "&pair=" + encodeURIComponent(code);
+  + "&pair=" + encodeURIComponent(code)
+  + (pin ? "&pin=" + encodeURIComponent(pin) : "");
 document.getElementById("open").href = link;
 setTimeout(function(){ location.href = link; }, 250);
-</script></body></html>""" % json.dumps(str(code or "")))
+</script></body></html>""" % (json.dumps(str(code or "")),
+          json.dumps(str(_PAIR_CODES.get(code, {}).get("pin") or ""))))
 
 
 @router.post("/api/assistant/companion/harness/poll")

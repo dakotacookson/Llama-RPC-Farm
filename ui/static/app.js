@@ -823,6 +823,18 @@ document.querySelectorAll("#user-subtabs [data-utab]").forEach(b => {
   b.addEventListener("click", () => userSubTab(b.dataset.utab));
 });
 
+on("#user-pair-qr", "click", async () => {
+  const box = $("#user-pair-box");
+  try {
+    const r = await api("POST", "/api/companion/pair", {});
+    $("#user-pair-img").src = `/api/companion/pair/${encodeURIComponent(r.code)}/qr.svg`;
+    $("#user-pair-link").textContent = r.pair_url || "";
+    $("#user-pair-open").href = r.pair_url || "#";
+    box.hidden = false;
+  } catch (e) {
+    toast("Could not create pairing QR: " + (e.message || e), "bad");
+  }
+});
 on("#user-logout", "click", doLogout);
 
 /* ---------------- access (per-IP model visibility) ----------------
