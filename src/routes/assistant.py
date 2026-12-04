@@ -5888,6 +5888,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         if final and not content_streamed:
             yield "data: " + json.dumps(
                 {"choices": [{"delta": {"content": final}}]}) + "\n\n"
+        if final:
+            yield "data: " + json.dumps({"final": str(final)[:200000]}) + "\n\n"
         yield "data: [DONE]\n\n"
         _alog("chat_done model=%s mode=tools chars=%d", c.model, len(final or ""))
 

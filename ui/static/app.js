@@ -15923,7 +15923,7 @@ function showAddonsTextModal(title, text, hint) {
   const t = $("#addons-text-title");
   if (t) t.innerHTML = '<i class="fa-solid fa-code"></i> ' + escHtml(title);
   const o = $("#addons-text-out");
-  if (o) o.textContent = text || "";
+  if (o) { o.style.whiteSpace = "pre-wrap"; o.textContent = text || ""; }
   const h = $("#addons-text-hint");
   if (h) {
     if (hint === undefined) { h.hidden = false; h.innerHTML = _ADDONS_TEXT_HINT; }
@@ -20654,6 +20654,19 @@ function _asstAutoClose() {
   $("#asst-auto-modal")?.setAttribute("aria-hidden", "true");
 }
 
+function _asstAutoTraceHtml(trace) {
+  return (trace || []).map(ev => {
+    if (!ev) return "";
+    if (ev.kind === "reasoning") {
+      return `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(String(ev.text || ""))}</div></details>`;
+    }
+    if (ev.kind === "tool") {
+      return _asstToolTraceHtml([{ name: ev.name, args: ev.args, output: ev.output || "" }]);
+    }
+    return `<div class="md-block">${assistantMd(String(ev.text || ""))}</div>`;
+  }).join("") || '<div class="hint">Waiting for the agent…</div>';
+}
+
 let _asstAutoLiveTimer = null;
 async function _asstAutoLive(jobId) {
   if (!jobId) return;
@@ -20676,7 +20689,14 @@ async function _asstAutoLive(jobId) {
       const r = await api("GET", `/api/assistant/automations/${encodeURIComponent(jobId)}/live`);
       if (r.running) seenRunning = true;
       const out = String(r.output || "");
-      o.textContent = out.trim() ? out : (r.running ? "Running… (no output yet)" : "No output.");
+      const tr = Array.isArray(r.trace) ? r.trace : [];
+      if (tr.length) {
+        o.style.whiteSpace = "normal";
+        o.innerHTML = _asstAutoTraceHtml(tr);
+      } else {
+        o.style.whiteSpace = "pre-wrap";
+        o.textContent = out.trim() ? out : (r.running ? "Running… (no output yet)" : "No output.");
+      }
       o.scrollTop = o.scrollHeight;
       if (!r.running && (seenRunning || ticks > 8)) {
         if (t) t.innerHTML = '<i class="fa-solid fa-circle-check"></i> Automation finished';

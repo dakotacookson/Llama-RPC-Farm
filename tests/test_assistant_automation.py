@@ -200,3 +200,17 @@ def test_live_state_tracks_running_output():
     assert st["running"] is False
     assert st["status"] == "succeeded"
     assert st["output"] == "hello world"
+
+
+def test_live_state_includes_trace():
+    import assistant_automation as a
+    a._LIVE.clear()
+    a._RUNNING.clear()
+    a._live_set("job-trace", trace=[
+        {"kind": "reasoning", "text": "thinking"},
+        {"kind": "tool", "name": "search", "args": "{}", "output": "ok"},
+        {"kind": "content", "text": "final"},
+    ], output="final")
+    st = a.live_state("job-trace")
+    assert [t["kind"] for t in st["trace"]] == ["reasoning", "tool", "content"]
+    assert st["trace"][1]["name"] == "search"

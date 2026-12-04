@@ -37,6 +37,7 @@ def live_state(job_id: str) -> dict:
         "running": jid in _RUNNING,
         "status": "running" if jid in _RUNNING else (st.get("status") or "idle"),
         "output": str(st.get("output") or "")[-200000:],
+        "trace": list(st.get("trace") or [])[-400:],
         "error": str(st.get("error") or "")[:4000],
         "started": st.get("started") or 0,
     }
@@ -398,6 +399,42 @@ async def _run_agent(job: dict, key: str) -> str:
     base = _resolve_base(job)
     jid = str(job.get("id") or "")
     out = []
+    trace = []          # ordered live trace: content / reasoning / tool rows
+    final_text = ""
+
+    def _push_text(kind, text):
+        text = str(text or "")
+        if not text:
+            return
+        if trace and trace[-1].get("kind") == kind:
+            trace[-1]["text"] = (str(trace[-1].get("text") or "") + text)[-200000:]
+        else:
+            trace.append({"kind": kind, "text": text[-200000:]})
+
+    def _tool_row(index, tid, name, args=None, output=None):
+        row = None
+        for t in reversed(trace):
+            if t.get("kind") != "tool" or t.get("output") is not None:
+                continue
+            if (tid and t.get("streamId") == tid) or \
+                    (index is not None and t.get("streamIndex") == index) or \
+                    (name and t.get("name") == name):
+                row = t
+                break
+        if row is None:
+            row = {"kind": "tool", "name": name or "tool", "args": args or "",
+                   "output": None, "streamId": tid or "", "streamIndex": index}
+            trace.append(row)
+        if name:
+            row["name"] = name
+        if args not in (None, ""):
+            row["args"] = args
+        if output is not None:
+            row["output"] = str(output)
+        return row
+
+    _live_set(jid, trace=trace, output="")
+
     # Agent automations run until the deliverable is done; there is no total
     # timeout. Keepalives flow every few seconds, and the chat loop detects a
     # stuck/repeating tool call and pauses itself. A dead connection still
@@ -418,13 +455,37 @@ async def _run_agent(job: dict, key: str) -> str:
                     ev = json.loads(t[5:].strip())
                 except Exception:
                     continue
+                if ev.get("final"):
+                    final_text = str(ev.get("final") or "")
                 for ch in (ev.get("choices") or []):
                     d = ch.get("delta") or {}
+                    rd = d.get("reasoning_content") or d.get("reasoning") or ""
+                    if rd:
+                        _push_text("reasoning", rd)
                     if d.get("content"):
                         chunk = str(d["content"])
                         out.append(chunk)
-                        _live_append(jid, chunk)
-    return "".join(out)
+                        _push_text("content", chunk)
+                        _live_set(jid, output=("".join(out))[-200000:])
+                tcd = ev.get("tool_call_delta")
+                if tcd:
+                    _tool_row(tcd.get("index"), tcd.get("id"),
+                              tcd.get("name"), tcd.get("arguments"))
+                tc = ev.get("tool_call")
+                if tc:
+                    _tool_row(tc.get("index"), tc.get("id"),
+                              tc.get("name"), tc.get("arguments"))
+                tr = ev.get("tool_result")
+                if tr:
+                    _tool_row(None, "", tr.get("name"),
+                              output=tr.get("output") or "")
+    if not final_text:
+        last_tool = max((i for i, t in enumerate(trace)
+                         if t.get("kind") == "tool"), default=-1)
+        tail = [t.get("text") for t in trace[last_tool + 1:]
+                if t.get("kind") == "content"]
+        final_text = (tail[-1] if tail else "") or "".join(out)
+    return final_text
 
 
 def _heartbeat_result(job: dict, text: str) -> tuple[str, dict, str]:
@@ -476,7 +537,8 @@ async def run_job(job: dict) -> dict:
         return {"ok": False, "error": "already running"}
     _RUNNING.add(jid)
     started = time.time()
-    _live_set(jid, status="running", output="", error="", started=started)
+    _live_set(jid, status="running", output="", error="", started=started,
+              trace=[])
     try:
         target = job.get("target") or "sandbox"
         if target == "sandbox":
