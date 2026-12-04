@@ -546,6 +546,17 @@ anything that runs shell commands:
 
 ## Gotchas
 
+- **Host deps live on the app machine, not peers.** `src/host_deps.py` +
+  `routes/host_deps.py` (`/api/host-deps`, `/api/host-deps/{id}/install`)
+  resolve Docker/Node/uv/pipx/git for the host OS/distro/arch. Peer engines
+  stay on the agent path (`/api/tools/install`). `compat._docker` delegates to
+  `host_deps.docker_available()` — keep that single truth. Install recipes are
+  static per-OS strings (no user input interpolated).
+- **Companion harness list exposes `connected` (canonical) and `online` (alias).**
+  `companion_harness.harnesses()` returns both because the Go TUI struct read
+  `online` while the API only returned `connected`, so the TUI always showed
+  companions "offline" even when jobs worked. Keep the alias if you touch the
+  field.
 - **Memory addon access = `memory_pools`** (flat list: `"*"` or
   `["qdrant:<c>","obsidian:<v>"]`) in access keys; `access.request_memory_allow`
   derives per-provider grants (legacy `memory`/`qdrant` parsed). Watch for

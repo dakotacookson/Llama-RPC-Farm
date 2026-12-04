@@ -63,6 +63,9 @@ def harnesses(owner: str, include_offline: bool = False) -> list:
                     "platform": str(h.get("platform") or ""),
                     "arch": str(h.get("arch") or ""),
                     "connected": live,
+                    # Alias kept in sync for clients (e.g. the Go TUI) that
+                    # read an ``online`` field; ``connected`` stays canonical.
+                    "online": live,
                     "selected": hid == (st.get("selected") or "")})
     return out
 
