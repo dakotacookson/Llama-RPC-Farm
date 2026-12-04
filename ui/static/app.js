@@ -19003,6 +19003,11 @@ async function _asstSaveProvider() {
     toast("Provider ID, base URL, and at least one model are required", "bad");
     return;
   }
+  const saved = (_asst.providers || []).find(p => p.id === id);
+  if (!api_key && !(saved && saved.api_key_set)) {
+    toast("API key is required for a new provider", "bad");
+    return;
+  }
   const model_details = models.map(m => {
     const d = { id: m };
     const ctx = Number(_asst.providerModelDetails?.[m] || 0);

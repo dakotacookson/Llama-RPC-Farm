@@ -5003,7 +5003,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                      (model.split("ollama:", 1)[1] if cloud else model))
     if provider:
         base = provider["base_url"]
-        headers = {"authorization": f"Bearer {provider['api_key']}"}
+        pkey = str(provider.get("api_key") or "").strip()
+        headers = {"authorization": "Bearer " + pkey} if pkey else {}
     elif cloud:
         ck = secrets_vault.get_ollama_api_key(agent.get("owner") or "")
         base = OLLAMA_CLOUD_BASE
@@ -5859,7 +5860,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     payload = {"model": provider_model or cloud_model or c.model,
                "messages": msgs, "stream": True}
     if provider:
-        fwd = {"authorization": f"Bearer {provider_key}"}
+        fwd = {"authorization": "Bearer " + provider_key} if provider_key else {}
     elif cloud:
         # Direct Ollama Cloud call: the farm cookie/key must not be forwarded.
         fwd = {"authorization": f"Bearer {cloud_key}"}
