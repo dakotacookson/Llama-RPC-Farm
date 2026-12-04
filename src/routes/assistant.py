@@ -1923,7 +1923,8 @@ async def _automation_payload(k: AutomationIn, request: Request) -> dict:
     return data
 
 
-async def _handle_automation_tool(tool: str, args: dict, request: Request) -> str:
+async def _handle_automation_tool(tool: str, args: dict, request: Request,
+                                   current_model: str = "") -> str:
     owner = _owner(request)
     key = (access.request_token_from_scope(request.scope)
            or access.request_key(request) or "").strip()
@@ -1950,6 +1951,10 @@ async def _handle_automation_tool(tool: str, args: dict, request: Request) -> st
     if tool == "automation_create":
         try:
             args = dict(args)
+            # The model that created this automation should run it, unless it
+            # explicitly named a different model.
+            if not str(args.get("model") or "").strip() and current_model:
+                args["model"] = current_model
             if "target" not in args:
                 sel = companion_harness.selected(owner)
                 args["target"] = "companion" if sel and sel != "none" else "sandbox"
@@ -2032,7 +2037,12 @@ async def _handle_decision_tool(args: dict, model: str, request: Request) -> str
 
 
 def _automation_public(j: dict) -> dict:
-    return {k: v for k, v in j.items() if k not in ("key_enc",)}
+    out = {k: v for k, v in j.items() if k not in ("key_enc",)}
+    try:
+        out["running"] = automation.is_running(j.get("id"))
+    except Exception:
+        out["running"] = False
+    return out
 
 
 @router.get("/api/assistant/automations")
@@ -2106,6 +2116,14 @@ async def automation_runs(job_id: str, request: Request, limit: int = 50):
     if not automation.get_job(owner, job_id):
         raise HTTPException(404, "automation not found")
     return {"runs": automation.list_runs(owner, job_id, limit)}
+
+
+@router.get("/api/assistant/automations/{job_id}/live")
+async def automation_live(job_id: str, request: Request):
+    owner = _owner(request)
+    if not automation.get_job(owner, job_id):
+        raise HTTPException(404, "automation not found")
+    return automation.live_state(job_id)
 
 
 @router.post("/api/assistant/automations/{job_id}/run")
@@ -5760,7 +5778,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                             fwd, user, session, companion=companion)
                     elif spec.get("kind") == "automation":
                         text = await _handle_automation_tool(
-                            spec.get("tool"), args, request)
+                            spec.get("tool"), args, request,
+                            str(getattr(c, "model", "") or ""))
                     elif spec.get("kind") == "decision":
                         text = await _handle_decision_tool(
                             args, str(spec.get("model") or ""), request)

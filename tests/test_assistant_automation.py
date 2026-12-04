@@ -181,3 +181,22 @@ def test_run_agent_uses_resolved_base(monkeypatch, tmp_path):
     asyncio.run(a._run_agent(job, "key-123"))
     assert seen["url"] == "https://127.0.0.1:8199/api/assistant/chat"
     assert "verify" in seen
+
+
+def test_live_state_tracks_running_output():
+    import assistant_automation as a
+    a._LIVE.clear()
+    a._RUNNING.clear()
+    a._RUNNING.add("job-live")
+    a._live_append("job-live", "hello ")
+    a._live_append("job-live", "world")
+    st = a.live_state("job-live")
+    assert st["running"] is True
+    assert st["status"] == "running"
+    assert st["output"] == "hello world"
+    a._RUNNING.discard("job-live")
+    a._live_set("job-live", status="succeeded", output="hello world")
+    st = a.live_state("job-live")
+    assert st["running"] is False
+    assert st["status"] == "succeeded"
+    assert st["output"] == "hello world"

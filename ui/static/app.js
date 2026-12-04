@@ -20585,7 +20585,7 @@ function _asstAutoOpen(job) {
   $("#asst-auto-target").value = job?.target || "sandbox";
   $("#asst-auto-command").value = job?.command || "";
   $("#asst-auto-prompt").value = job?.prompt || "";
-  $("#asst-auto-model").value = job?.model || "";
+  $("#asst-auto-model").value = job?.model || ($("#asst-chat")?.value || "");
   $("#asst-auto-workspace").value = job?.workspace || "";
   $("#asst-auto-harness").value = job?.harness_id || "";
   $("#asst-auto-timeout").value = job?.timeout || 60;
@@ -20607,6 +20607,43 @@ function _asstAutoClose() {
   $("#asst-auto-modal")?.setAttribute("aria-hidden", "true");
 }
 
+let _asstAutoLiveTimer = null;
+async function _asstAutoLive(jobId) {
+  const m = $("#addons-text-modal");
+  const t = $("#addons-text-title");
+  const o = $("#addons-text-out");
+  if (!m || !o || !jobId) return;
+  if (m.parentElement !== document.body) document.body.appendChild(m);
+  if (t) t.innerHTML = '<i class="fa-solid fa-tower-broadcast"></i> Automation live';
+  o.textContent = "Starting…";
+  m.classList.remove("hidden");
+  m.dataset.autoLive = jobId;
+  if (_asstAutoLiveTimer) clearInterval(_asstAutoLiveTimer);
+  let seenRunning = false, ticks = 0;
+  const tick = async () => {
+    if (m.classList.contains("hidden") || m.dataset.autoLive !== jobId) {
+      clearInterval(_asstAutoLiveTimer); _asstAutoLiveTimer = null; return;
+    }
+    ticks += 1;
+    try {
+      const r = await api("GET", `/api/assistant/automations/${encodeURIComponent(jobId)}/live`);
+      if (r.running) seenRunning = true;
+      const out = String(r.output || "");
+      o.textContent = out.trim() ? out : (r.running ? "Running… (no output yet)" : "No output.");
+      o.scrollTop = o.scrollHeight;
+      if (!r.running && (seenRunning || ticks > 8)) {
+        if (t) t.innerHTML = '<i class="fa-solid fa-circle-check"></i> Automation finished';
+        clearInterval(_asstAutoLiveTimer); _asstAutoLiveTimer = null;
+      }
+    } catch (e) {
+      o.textContent = "Live view failed: " + (e.message || e);
+      clearInterval(_asstAutoLiveTimer); _asstAutoLiveTimer = null;
+    }
+  };
+  tick();
+  _asstAutoLiveTimer = setInterval(tick, 1000);
+}
+
 function _asstRenderAutomations() {
   const host = $("#asst-auto-list");
   if (!host) return;
@@ -20621,6 +20658,7 @@ function _asstRenderAutomations() {
         <span class="serving-ind">${escHtml(j.target || "sandbox")}${j.harness_id ? " · " + escHtml(j.harness_id) : ""}</span>
         <span class="hint">${escHtml(j.kind || "task")} · ${j.enabled ? "enabled" : "paused"}</span>
         <span style="flex:1"></span>
+        ${j.running ? `<button class="small" data-auto-live="${escHtml(j.id)}" title="Watch the running automation"><i class="fa-solid fa-tower-broadcast"></i> Live</button>` : ""}
         <button class="small" data-auto-run="${escHtml(j.id)}"><i class="fa-solid fa-play"></i> Run</button>
         <button class="small" data-auto-history="${escHtml(j.id)}"><i class="fa-solid fa-list"></i> History</button>
         <button class="small" data-auto-toggle="${escHtml(j.id)}">${j.enabled ? "Pause" : "Resume"}</button>
@@ -20656,9 +20694,14 @@ function _asstRenderAutomations() {
       showAddonsTextModal("Automation history", text);
     } catch (e) { toast(e.message || e, "bad"); }
   });
+  host.querySelectorAll("[data-auto-live]").forEach(b => b.onclick = () =>
+    _asstAutoLive(b.dataset.autoLive));
   host.querySelectorAll("[data-auto-run]").forEach(b => b.onclick = async () => {
+    const id = b.dataset.autoRun;
     toast("Running automation…", "info");
-    try { await api("POST", "/api/assistant/automations/" + encodeURIComponent(b.dataset.autoRun) + "/run", {}); toast("Automation finished", "ok"); _asstLoadAutomations(); }
+    const runP = api("POST", "/api/assistant/automations/" + encodeURIComponent(id) + "/run", {});
+    setTimeout(() => _asstAutoLive(id), 300);
+    try { await runP; toast("Automation finished", "ok"); _asstLoadAutomations(); }
     catch (e) { toast(e.message || e, "bad"); }
   });
 }

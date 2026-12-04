@@ -22,6 +22,45 @@ from farm_addons import config
 
 DB_NAME = "assistant_automations.sqlite"
 _RUNNING: set[str] = set()
+_LIVE: dict[str, dict] = {}
+
+
+def is_running(job_id: str) -> bool:
+    return str(job_id or "") in _RUNNING
+
+
+def live_state(job_id: str) -> dict:
+    jid = str(job_id or "")
+    st = _LIVE.get(jid) or {}
+    return {
+        "job_id": jid,
+        "running": jid in _RUNNING,
+        "status": "running" if jid in _RUNNING else (st.get("status") or "idle"),
+        "output": str(st.get("output") or "")[-200000:],
+        "error": str(st.get("error") or "")[:4000],
+        "started": st.get("started") or 0,
+    }
+
+
+def _live_set(jid: str, **fields) -> None:
+    if not jid:
+        return
+    st = _LIVE.setdefault(jid, {"status": "running", "output": "",
+                                "started": time.time()})
+    st.update(fields)
+    if len(_LIVE) > 200:
+        for key in list(_LIVE)[:len(_LIVE) - 200]:
+            _LIVE.pop(key, None)
+
+
+def _live_append(jid: str, text: str) -> None:
+    if not jid or not text:
+        return
+    st = _LIVE.get(jid)
+    if st is None:
+        st = {"status": "running", "output": "", "started": time.time()}
+        _LIVE[jid] = st
+    st["output"] = (str(st.get("output") or "") + str(text))[-200000:]
 _SCHEDULED: set[str] = set()
 _TASKS: set[asyncio.Task] = set()
 _SEM: asyncio.Semaphore | None = None
@@ -335,6 +374,7 @@ async def _run_agent(job: dict, key: str) -> str:
         "max_tokens": int(job.get("max_tokens") or 0),
     }
     base = _resolve_base(job)
+    jid = str(job.get("id") or "")
     out = []
     async with httpx.AsyncClient(timeout=httpx.Timeout(60, read=1800),
                                    verify=_client_verify()) as c:
@@ -354,7 +394,9 @@ async def _run_agent(job: dict, key: str) -> str:
                 for ch in (ev.get("choices") or []):
                     d = ch.get("delta") or {}
                     if d.get("content"):
-                        out.append(str(d["content"]))
+                        chunk = str(d["content"])
+                        out.append(chunk)
+                        _live_append(jid, chunk)
     return "".join(out)
 
 
@@ -402,10 +444,12 @@ async def _notify(job: dict, outcome: str, summary: str, failed: bool = False):
 
 
 async def run_job(job: dict) -> dict:
-    if job["id"] in _RUNNING:
+    jid = str(job.get("id") or "")
+    if jid in _RUNNING:
         return {"ok": False, "error": "already running"}
-    _RUNNING.add(job["id"])
+    _RUNNING.add(jid)
     started = time.time()
+    _live_set(jid, status="running", output="", error="", started=started)
     try:
         target = job.get("target") or "sandbox"
         if target == "sandbox":
@@ -439,15 +483,17 @@ async def run_job(job: dict) -> dict:
         summary = text
         if job.get("kind") == "heartbeat":
             outcome, state, summary = _heartbeat_result(job, text)
+        _live_set(jid, status="succeeded", output=str(text or "")[-200000:], error="")
         _record(job, started, "succeeded", text, outcome=outcome, state=state)
         await _notify(job, outcome or "acted", summary)
         return {"ok": True, "output": text, "outcome": outcome}
     except Exception as e:
+        _live_set(jid, status="failed", error=str(e))
         _record(job, started, "failed", "", str(e))
         await _notify(job, "failed", str(e), failed=True)
         return {"ok": False, "error": str(e)}
     finally:
-        _RUNNING.discard(job["id"])
+        _RUNNING.discard(jid)
 
 
 async def run_now(owner: str, job_id: str) -> dict:
