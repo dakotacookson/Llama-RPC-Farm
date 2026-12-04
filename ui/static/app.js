@@ -23232,8 +23232,7 @@ function _asstStartSettingsStream() {
             n, { ts: n.ts || Date.now() / 1000 }));
           _asstNotifBadge();
           if ($("#asst-notif-modal")) _asstRenderNotifications();
-          toast(String(n.summary || n.name || "Automation update"),
-                n.status === "failed" ? "bad" : "ok");
+          // No live toast: automation results belong in the bell/inbox only.
           return;
         }
         if (msg.type === "theme") {
