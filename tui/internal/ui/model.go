@@ -2803,6 +2803,46 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			}
 		}
 		return nil
+	case "model-provider":
+		if len(ids) == 0 {
+			return nil
+		}
+		choice := ids[0]
+		lp := &listPicker{Kind: "model-list", Multi: false}
+		if choice == "local" {
+			lp.Title = "Local models"
+			for _, id := range m.cfgData.Chat {
+				if !strings.HasPrefix(id, "ollama:") && !strings.HasPrefix(id, "prov:") {
+					lp.Items = append(lp.Items, pickerItem{ID: id, Label: id})
+				}
+			}
+		} else if choice == "ollama" {
+			lp.Title = "Ollama Cloud models"
+			for _, id := range m.cfgData.Chat {
+				if strings.HasPrefix(id, "ollama:") {
+					lp.Items = append(lp.Items, pickerItem{ID: id, Label: strings.TrimPrefix(id, "ollama:")})
+				}
+			}
+		} else if strings.HasPrefix(choice, "prov:") {
+			pid := strings.TrimPrefix(choice, "prov:")
+			lp.Title = pid + " models"
+			prefix := "prov:" + pid + ":"
+			for _, id := range m.cfgData.Chat {
+				if strings.HasPrefix(id, prefix) {
+					lp.Items = append(lp.Items, pickerItem{ID: id, Label: strings.TrimPrefix(id, prefix)})
+				}
+			}
+		}
+		if len(lp.Items) == 0 {
+			return func() tea.Msg { return noticeMsg{"no models for that provider"} }
+		}
+		return func() tea.Msg { return listPickerMsg{lp: lp} }
+	case "model-list":
+		if len(ids) > 0 {
+			m.settings.ChatModel = ids[0]
+			return m.setModelCmd(ids[0])
+		}
+		return nil
 	case "provider-model":
 		if len(ids) > 0 {
 			m.settings.ChatModel = ids[0]
@@ -3468,16 +3508,43 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		}
 	case "model":
 		if len(fields) < 2 {
-			m.modelPicker = true
-			m.modelCursor = 0
-			for i, id := range m.cfgData.Chat {
-				if id == m.settings.ChatModel {
-					m.modelCursor = i
-					break
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				names := map[string]string{}
+				var provs struct {
+					Providers []map[string]any `json:"providers"`
 				}
+				if err := m.client.Get(ctx, "/api/assistant/providers", &provs); err == nil {
+					for _, p := range provs.Providers {
+						names[fmt.Sprint(p["id"])] = fmt.Sprint(p["name"])
+					}
+				}
+				lp := &listPicker{Kind: "model-provider", Title: "Provider", Multi: false}
+				lp.Items = append(lp.Items, pickerItem{ID: "local", Label: "Local", Desc: "llama.cpp / llama-swap models"})
+				lp.Items = append(lp.Items, pickerItem{ID: "ollama", Label: "Ollama Cloud", Desc: "Farm-managed cloud models"})
+				seen := map[string]bool{}
+				for _, id := range m.cfgData.Chat {
+					if !strings.HasPrefix(id, "prov:") {
+						continue
+					}
+					rest := strings.TrimPrefix(id, "prov:")
+					pid := rest
+					if i := strings.Index(rest, ":"); i >= 0 {
+						pid = rest[:i]
+					}
+					if pid == "" || seen[pid] {
+						continue
+					}
+					seen[pid] = true
+					name := names[pid]
+					if name == "" {
+						name = pid
+					}
+					lp.Items = append(lp.Items, pickerItem{ID: "prov:" + pid, Label: name, Desc: pid})
+				}
+				return listPickerMsg{lp: lp}
 			}
-			m.refresh()
-			return nil
 		}
 		m.settings.ChatModel = fields[1]
 		return m.setModelCmd(fields[1])
