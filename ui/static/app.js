@@ -20463,6 +20463,19 @@ function _asstNotifBadge() {
   b.textContent = String(_asstNotifications.length);
 }
 
+let _asstNotifPollTimer = null;
+function _asstNotifPollStart() {
+  if (_asstNotifPollTimer) return;
+  _asstNotifPollTimer = setInterval(async () => {
+    if (document.visibilityState === "hidden") return;
+    try {
+      const r = await api("GET", "/api/assistant/notifications/count");
+      const c = Number(r.count || 0);
+      if (c !== _asstNotifications.length) await _asstLoadNotifications();
+    } catch (_) {}
+  }, 3000);
+}
+
 async function _asstLoadNotifications() {
   try {
     const r = await api("GET", "/api/assistant/notifications");
@@ -23383,3 +23396,4 @@ document.addEventListener("visibilitychange", () => {
 });
 // Theme sync must work even when the Assistant tab has not been opened yet.
 setTimeout(_asstStartSettingsStream, 1200);
+setTimeout(_asstNotifPollStart, 1500);

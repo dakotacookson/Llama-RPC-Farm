@@ -47,6 +47,16 @@ def add(owner: str, note: dict) -> dict:
         c.close()
 
 
+def count(owner: str, cap: int = 100) -> int:
+    c = _conn()
+    try:
+        n = c.execute("SELECT COUNT(*) FROM notifications WHERE owner=?",
+                      (owner,)).fetchone()[0]
+        return int(min(int(n or 0), max(1, int(cap))))
+    finally:
+        c.close()
+
+
 def list_for(owner: str, limit: int = 100) -> list:
     c = _conn()
     try:

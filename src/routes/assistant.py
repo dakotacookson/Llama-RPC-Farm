@@ -1862,6 +1862,12 @@ async def assistant_notifications_list(request: Request):
     return {"notifications": assistant_notifications.list_for(_owner(request))}
 
 
+@router.get("/api/assistant/notifications/count")
+async def assistant_notifications_count(request: Request):
+    import assistant_notifications
+    return {"count": assistant_notifications.count(_owner(request))}
+
+
 @router.delete("/api/assistant/notifications")
 async def assistant_notifications_clear(request: Request):
     import assistant_notifications
