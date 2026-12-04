@@ -20488,7 +20488,7 @@ function _asstRenderNotifications() {
   host.innerHTML = _asstNotifications.map(n => `
     <div class="notif-card" data-notif="${escHtml(n.id)}">
       <div class="notif-main">
-        <div class="notif-name">${escHtml(n.name || "Automation")}</div>
+        <button type="button" class="notif-name notif-run-title" data-notif-run="${escHtml(n.id)}" title="Open the full result">${escHtml(n.name || "Automation")}</button>
         <div class="notif-sum">${escHtml(n.summary || n.status || "")}</div>
         <div class="notif-meta">${escHtml(n.status || "")}${n.outcome ? " · " + escHtml(n.outcome) : ""} · ${_asstChatAgo((n.ts || 0) / 1000)}</div>
       </div>
@@ -20497,6 +20497,11 @@ function _asstRenderNotifications() {
         <button type="button" class="small" data-notif-dismiss="${escHtml(n.id)}">Dismiss</button>
       </div>
     </div>`).join("");
+  host.querySelectorAll("[data-notif-run]").forEach(b => b.onclick = () => {
+    const n = _asstNotifications.find(x => x.id === b.dataset.notifRun);
+    showAddonsTextModal(n?.name || "Automation result",
+                        n?.summary || n?.status || "", "");
+  });
   host.querySelectorAll("[data-notif-open]").forEach(b => b.onclick = () => {
     const n = _asstNotifications.find(x => x.id === b.dataset.notifOpen);
     _asstCloseNotifications();
