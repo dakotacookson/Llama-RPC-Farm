@@ -55,7 +55,7 @@ jobs:
         run: pyinstaller --noconfirm --clean packaging/app.spec
       - name: Build standalone agent
         run: |
-          pyinstaller --noconfirm --clean --onefile \
+          pyinstaller --noconfirm --clean --onefile --noupx \
             --name llama-peer-agent \
             --hidden-import llama_peer_agent.selfservice \
             --paths peer_agent packaging/agent_entry.py
@@ -64,11 +64,16 @@ jobs:
           MACOS_CERT_P12_BASE64: ${{ secrets.MACOS_CERT_P12_BASE64 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
           MACOS_APP_SIGN_ID: ${{ secrets.MACOS_APP_SIGN_ID }}
+          ALLOW_UNSIGNED_MACOS: ${{ vars.ALLOW_UNSIGNED_MACOS }}
         run: |
           set -euo pipefail
-          if [ -z "${MACOS_CERT_P12_BASE64:-}" ]; then
-            echo "No macOS signing certificate configured — unsigned build."
-            exit 0
+          if [ -z "${MACOS_CERT_P12_BASE64:-}" ] || [ -z "${MACOS_APP_SIGN_ID:-}" ]; then
+            if [ "${ALLOW_UNSIGNED_MACOS:-}" = "1" ]; then
+              echo "::warning::No macOS signing certificate configured - unsigned build allowed by ALLOW_UNSIGNED_MACOS."
+              exit 0
+            fi
+            echo "::error::macOS release builds must be signed. Set MACOS_CERT_P12_BASE64, MACOS_CERT_PASSWORD and MACOS_APP_SIGN_ID, or set the ALLOW_UNSIGNED_MACOS repository variable to 1 for a deliberate unsigned build."
+            exit 1
           fi
           echo "$MACOS_CERT_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
           security create-keychain -p actions build.keychain
@@ -83,7 +88,16 @@ jobs:
             codesign --force --timestamp --options runtime \
               --entitlements packaging/entitlements.plist \
               --sign "$MACOS_APP_SIGN_ID" "$bin"
-            codesign --verify --strict --verbose=2 "$bin"
+            codesign --verify --strict --verbose=4 "$bin"
+            codesign -dv --verbose=4 "$bin" 2>&1 | tee /tmp/codesign-$(basename "$bin").txt
+            grep -q 'Authority=Developer ID Application' /tmp/codesign-$(basename "$bin").txt || {
+              echo "::error::$bin is not signed with a Developer ID Application certificate"
+              exit 1
+            }
+            grep -q 'flags=.*runtime' /tmp/codesign-$(basename "$bin").txt || {
+              echo "::error::$bin was not signed with the hardened runtime"
+              exit 1
+            }
           done
       - name: Package macOS (pkg installers)
         env:
@@ -139,34 +153,48 @@ jobs:
         run: |
           cp dist/llama-peer-agent dist/llama-peer-agent-macos-arm64
           cp dist/llama-rpc-farm dist/llama-rpc-farm-macos-arm64
-      - name: Sign + notarize macOS pkgs (if configured)
+      - name: Sign + notarize macOS pkgs
         env:
           MACOS_INSTALLER_SIGN_ID: ${{ secrets.MACOS_INSTALLER_SIGN_ID }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          ALLOW_UNSIGNED_MACOS: ${{ vars.ALLOW_UNSIGNED_MACOS }}
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          if [ -n "${MACOS_INSTALLER_SIGN_ID:-}" ]; then
-            for pkg in *.pkg; do
-              productsign --sign "$MACOS_INSTALLER_SIGN_ID" "$pkg" "signed-$pkg"
-              mv "signed-$pkg" "$pkg"
-            done
-          else
-            echo "No Developer ID Installer cert — pkg left unsigned."
+          if [ "${ALLOW_UNSIGNED_MACOS:-}" = "1" ]; then
+            shasum -a 256 *.pkg > "llama-rpc-farm_${VERSION}_macos-arm64.sha256"
+            exit 0
           fi
-          if [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] \
-             && [ -n "${APPLE_APP_PASSWORD:-}" ]; then
-            for pkg in *.pkg; do
-              xcrun notarytool submit "$pkg" \
-                --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
-                --password "$APPLE_APP_PASSWORD" --wait
-              xcrun stapler staple "$pkg"
-            done
-          else
-            echo "No Apple notarization credentials — not skipping signing, only notarization."
+          missing=0
+          for v in MACOS_INSTALLER_SIGN_ID APPLE_ID APPLE_TEAM_ID APPLE_APP_PASSWORD; do
+            if [ -z "${!v:-}" ]; then
+              echo "::error::macOS notarization requires the ${v} secret"
+              missing=1
+            fi
+          done
+          if [ "$missing" -ne 0 ]; then
+            echo "Set the missing secrets, or set the ALLOW_UNSIGNED_MACOS repository variable to 1 for a deliberate unsigned build."
+            exit 1
           fi
+          for pkg in *.pkg; do
+            productsign --sign "$MACOS_INSTALLER_SIGN_ID" "$pkg" "signed-$pkg"
+            mv "signed-$pkg" "$pkg"
+            pkgutil --check-signature "$pkg"
+          done
+          for pkg in *.pkg; do
+            xcrun notarytool submit "$pkg" \
+              --apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" --wait
+            xcrun stapler staple "$pkg"
+            xcrun stapler validate "$pkg"
+            spctl --assess --type install --verbose=4 "$pkg"
+            pkgutil --check-signature "$pkg" | grep -q 'Developer ID Installer' || {
+              echo "::error::$pkg is not signed by a Developer ID Installer certificate"
+              exit 1
+            }
+          done
           shasum -a 256 *.pkg > "llama-rpc-farm_${VERSION}_macos-arm64.sha256"
       - uses: actions/cache@v4
         with:
