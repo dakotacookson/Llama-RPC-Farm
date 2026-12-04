@@ -19863,6 +19863,24 @@ function _asstToolTraceHtml(tools) {
   }).join("");
 }
 
+function _asstToolDisplay(t) {
+  if (!t) return { name: "tool", args: "", output: "" };
+  let args = t.rawArgs || t.args;
+  if (args && typeof args === "object") {
+    try { args = JSON.stringify(args); } catch (_) { args = String(args); }
+  }
+  return { name: t.name || "tool", args: String(args || ""),
+           output: String(t.output || "") };
+}
+
+function _asstSegmentsHtml(segments) {
+  return (segments || []).map(seg => {
+    if (!seg) return "";
+    if (seg.type === "tool") return _asstToolTraceHtml([_asstToolDisplay(seg)]);
+    return _asstAnswerHtml(String(seg.text || ""));
+  }).join("");
+}
+
 function _asstAddMessage(role, text, images, opts = {}) {
   const log = $("#asst-log");
   if (!log) return null;
@@ -19880,7 +19898,10 @@ function _asstAddMessage(role, text, images, opts = {}) {
     const reasonHtml = reasoning
       ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
       : "";
-    div.innerHTML = reasonHtml + _asstToolTraceHtml(opts.tools) + _asstAnswerHtml(text);
+    const segs = Array.isArray(opts.segments) ? opts.segments : [];
+    div.innerHTML = reasonHtml + (segs.length
+      ? _asstSegmentsHtml(segs)
+      : (_asstToolTraceHtml(opts.tools) + _asstAnswerHtml(text)));
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "asst-msg-copy";
@@ -19926,7 +19947,8 @@ function _asstRenderHistory() {
         String(m.content || "").startsWith("[farm-doc-context]")) return;
     _asstAddMessage(
       m.role === "assistant" ? "assistant" : "user",
-      m.content, m.images, { reasoning: m.reasoning, tools: m.tools });
+      m.content, m.images, { reasoning: m.reasoning, tools: m.tools,
+                             segments: m.segments });
   });
 }
 
@@ -22179,6 +22201,16 @@ async function asstSend() {
     let buf = "";
     let recalled = [];
     let toolTrace = [];
+    let segments = [];
+    let segText = "";
+    const flushTextSegment = () => {
+      if (segText.trim()) segments.push({ type: "text", text: segText });
+      segText = "";
+    };
+    const pushToolSegment = (row) => {
+      flushTextSegment();
+      segments.push({ type: "tool", row });
+    };
     let lastMemSig = "", lastReasonSig = "";
     const memSig = () => recalled.map(h =>
       `${h.source || ""}|${h.chunk_index ?? ""}|${String(h.text || h.context || "").slice(0, 80)}`).join("~");
@@ -22356,6 +22388,7 @@ async function asstSend() {
           row = { name: d.name || "tool", args: {}, rawArgs: "",
                   output: null, streamId: d.id || "", streamIndex: d.index };
           toolTrace.push(row);
+          pushToolSegment(row);
         }
         if (d.name) row.name = d.name;
         if (d.id) row.streamId = d.id;
@@ -22371,6 +22404,7 @@ async function asstSend() {
           row = { name: tc.name || "tool", args: {}, rawArgs: "",
                   output: null, streamId: tc.id || "", streamIndex: tc.index };
           toolTrace.push(row);
+          pushToolSegment(row);
         }
         row.name = tc.name || row.name;
         row.args = tc.arguments || {};
@@ -22380,7 +22414,11 @@ async function asstSend() {
       if (ev.tool_result) {
         const row = [...toolTrace].reverse().find(t => t.name === ev.tool_result.name && t.output == null);
         if (row) row.output = ev.tool_result.output || "";
-        else toolTrace.push({ name: ev.tool_result.name || "tool", args: {}, output: ev.tool_result.output || "" });
+        else {
+          const orphan = { name: ev.tool_result.name || "tool", args: {}, output: ev.tool_result.output || "" };
+          toolTrace.push(orphan);
+          pushToolSegment(orphan);
+        }
         if (["spawn_agents", "wait_agents", "cancel_agent"].includes(ev.tool_result.name)) {
           _asstLoadAgents();
         }
@@ -22396,7 +22434,7 @@ async function asstSend() {
         cc = cc.map(x => (x && typeof x === "object") ? (x.text || "") : String(x)).join("");
       }
       if (rd) reasoning += rd;
-      if (cc) full += cc;
+      if (cc) { full += cc; segText += cc; }
       if (cc || rd) render();
     };
     for (;;) {
@@ -22408,6 +22446,7 @@ async function asstSend() {
     }
     buf += dec.decode();
     if (buf.trim()) consumeLine(buf);
+    flushTextSegment();
     // The SSE turn is over, so no tool can still be running. Close any row
     // whose result event was lost or never emitted.
     toolTrace.forEach((t) => {
@@ -22416,27 +22455,25 @@ async function asstSend() {
     if (!full && !reasoning) full = "The model returned no text. Retry the message or switch models.";
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     if (streamSkel) {
-      patchTrace(streamSkel);
-      streamSkel.mem.innerHTML = memHtml();
-      if (reasoning) {
-        streamSkel.reason.hidden = false;
-        streamSkel.reasonMd.innerHTML = renderMarkdown(reasoning);
-      }
-      streamSkel.md.classList.remove("asst-streaming", "asst-thinking-host");
+      // Rebuild once in true event order so interleaved narration and tool
+      // cards survive the final frame.
+      holder.innerHTML = (reasoning
+        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+        : "") + memHtml() + (segments.length
+          ? _asstSegmentsHtml(segments)
+          : (toolHtml() + `<div class="chat-answer">${_asstAnswerHtml(full || "")}</div>`));
+      streamSkel = null;
       holder.classList.remove("thinking");
       holder.classList.add("answering");
-      streamSkel.md.innerHTML = full
-        ? _asstAnswerInner(full)
-        : (reasoning ? '<p class="hint">No final text was returned.</p>'
-                     : _asstAnswerInner(full));
     } else {
       const finalAnswer = full
         ? _asstAnswerHtml(full)
         : (reasoning ? '<p class="hint">No final text was returned.</p>' : _asstAnswerHtml(full));
       holder.innerHTML = (reasoning
         ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
-        : "") + toolHtml() + memHtml() +
-        `<div class="chat-answer">${finalAnswer}</div>`;
+        : "") + memHtml() + (segments.length
+          ? _asstSegmentsHtml(segments)
+          : (toolHtml() + `<div class="chat-answer">${finalAnswer}</div>`));
     }
     renderMermaidIn(holder);
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
@@ -22444,12 +22481,18 @@ async function asstSend() {
     meta.className = "chat-meta";
     meta.textContent = `${model} · ${secs}s`;
     holder.appendChild(meta);
+    const segPayload = segments.map(seg => seg.type === "tool"
+      ? { type: "tool", name: (seg.row && seg.row.name) || "tool",
+          args: (seg.row && (seg.row.rawArgs || seg.row.args)) || "",
+          output: String((seg.row && seg.row.output) || "").slice(0, 8000) }
+      : { type: "text", text: String(seg.text || "") });
     _asst.history.push({ role: "assistant", content: full,
                          ...(reasoning ? { reasoning } : {}),
                          ...(toolTrace.length ? { tools: toolTrace.map(t => ({
                            name: t.name || "tool", args: t.args || {},
                            output: String(t.output || "").slice(0, 8000),
-                         })) } : {}) });
+                         })) } : {}),
+                         ...(segPayload.length ? { segments: segPayload } : {}) });
     _asstSaveHistory();
     _asstSetStatus("ready", "status-ok");
   } catch (e) {

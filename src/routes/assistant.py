@@ -453,7 +453,9 @@ def _permission_action_resource(name: str, args: dict, spec: dict):
     if kind == "skill":
         return "skill", str(args.get("slug") or "")
     if kind == "skill_write":
-        return "skill_write", str(args.get("slug") or args.get("name") or "*")
+        return "skill_write", str(args.get("slug") or args.get("name") or args.get("path") or "*")
+    if kind == "prompt_write":
+        return "prompt_write", str(args.get("path") or "*")
     if kind == "mcp_resource":
         return "mcp_resource", str(args.get("uri") or "*")
     if kind == "mcp_info":
@@ -1180,6 +1182,31 @@ def _clean_messages(messages) -> list:
                     })
                 if kept:
                     item["tools"] = kept
+            segs = m.get("segments")
+            if isinstance(segs, list) and segs:
+                kept_segs = []
+                for seg in segs[:120]:
+                    if not isinstance(seg, dict):
+                        continue
+                    if str(seg.get("type") or "") == "text":
+                        txt = str(seg.get("text") or "")[:200_000]
+                        if txt:
+                            kept_segs.append({"type": "text", "text": txt})
+                    elif str(seg.get("type") or "") == "tool":
+                        args = seg.get("args")
+                        if isinstance(args, (dict, list)):
+                            try:
+                                args = json.dumps(args, ensure_ascii=False)[:8000]
+                            except Exception:
+                                args = ""
+                        kept_segs.append({
+                            "type": "tool",
+                            "name": str(seg.get("name") or "tool")[:120],
+                            "args": str(args or "")[:8000],
+                            "output": str(seg.get("output") or "")[:12000],
+                        })
+                if kept_segs:
+                    item["segments"] = kept_segs
         clean.append(item)
     return clean
 
@@ -3941,6 +3968,10 @@ _SKILL_WRITE_TOOLS = [
     ("skill_delete",
      "Delete an Agent Skill owned by this user. Requires explicit user approval.",
      {"slug": {"type": "string"}}),
+    ("skill_import",
+     "Import existing skill files/folders from the desktop workspace without rewriting them. Requires user approval.",
+     {"path": {"type": "string",
+               "description": "Desktop workspace path to a skill folder or a folder containing skill folders"}}),
 ]
 
 
@@ -4315,8 +4346,30 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             tools.append({"type": "function", "function": {
                 "name": name, "description": desc,
                 "parameters": {"type": "object", "properties": props,
-                               "required": ["slug"] if name in ("skill_update", "skill_delete") else ["name", "description"]}}})
+                               "required": (["slug"] if name in ("skill_update", "skill_delete") else (["path"] if name == "skill_import" else ["name", "description"]))}}})
             dispatch[name] = {"kind": "skill_write", "tool": name}
+        tools.append({"type": "function", "function": {
+            "name": "prompt_import",
+            "description": "Import existing prompt files from the desktop workspace without rewriting them. Requires user approval.",
+            "parameters": {"type": "object", "properties": {
+                "path": {"type": "string", "description": "Desktop workspace path to a prompt file or folder of prompts"}},
+                "required": ["path"]}}})
+        dispatch["prompt_import"] = {"kind": "prompt_write", "tool": "prompt_import"}
+        for name, desc, props in [
+            ("prompt_create", "Create a private reusable prompt for this user. Requires user approval.",
+             {"name": {"type": "string"}, "description": {"type": "string"},
+              "body": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}},
+              "model": {"type": "string"}, "agent": {"type": "string"}}),
+            ("prompt_update", "Update a prompt owned by this user. Requires user approval.",
+             {"slug": {"type": "string"}, "content": {"type": "string"}}),
+            ("prompt_delete", "Delete a prompt owned by this user. Requires explicit user approval.",
+             {"slug": {"type": "string"}}),
+        ]:
+            tools.append({"type": "function", "function": {
+                "name": name, "description": desc,
+                "parameters": {"type": "object", "properties": props,
+                               "required": (["slug"] if name in ("prompt_update", "prompt_delete") else ["name"])}}})
+            dispatch[name] = {"kind": "prompt_write", "tool": name}
         tools.append({"type": "function", "function": {
             "name": "skill_curate",
             "description": "Scan installed Skills and return read-only curation proposals (duplicates, stale, weak descriptions).",
@@ -4632,6 +4685,58 @@ def _mcp_result_text(result) -> str:
     return "\n".join(parts)[:12000]
 
 
+async def _desktop_zip_tree(owner: str, path: str) -> bytes:
+    if not companion_harness.connected(owner):
+        raise ValueError("desktop harness is not connected")
+    start = str(path or "").strip()
+    if not start:
+        raise ValueError("path is required")
+    stack, files, dirs = [start], [], 0
+    while stack and len(files) < 500 and dirs < 200:
+        cur = stack.pop()
+        dirs += 1
+        res = await companion_harness.enqueue_job(
+            owner, {"kind": "fs", "op": "list_dir",
+                    "args": {"path": cur, "limit": 5000}}, 60)
+        if not res.get("ok"):
+            raise ValueError(str(res.get("error") or "desktop list failed"))
+        data = res.get("data") or {}
+        for e in (data.get("entries") or []):
+            p = str(e.get("path") or "")
+            if not p:
+                continue
+            low = p.replace("\\", "/")
+            if any(seg in low.split("/") for seg in
+                   (".git", ".hg", ".svn", "node_modules", "__pycache__")):
+                continue
+            if e.get("type") == "dir":
+                stack.append(p)
+            elif e.get("type") == "file":
+                files.append(p)
+    if not files:
+        raise ValueError("no files found at that path")
+    import zipfile
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        for i in range(0, len(files), 200):
+            batch = files[i:i + 200]
+            res = await companion_harness.enqueue_job(
+                owner, {"kind": "fs", "op": "read_many",
+                        "args": {"paths": batch}}, 120)
+            if not res.get("ok"):
+                raise ValueError(str(res.get("error") or "desktop read failed"))
+            for f in ((res.get("data") or {}).get("files") or []):
+                fp = str(f.get("path") or "")
+                if not fp:
+                    continue
+                try:
+                    raw = base64.b64decode(str(f.get("data") or ""))
+                except Exception:
+                    continue
+                zf.writestr(fp.replace("\\", "/"), raw)
+    return buf.getvalue()
+
+
 async def _execute_tool_text(name, args, spec, user, session,
                              terminal_err="", owner="", companion=False,
                              permission_q=None, store_key="",
@@ -4642,9 +4747,9 @@ async def _execute_tool_text(name, args, spec, user, session,
     terminal/memory/MCP behavior."""
     kind = spec.get("kind")
     if kind in ("fs", "terminal", "plugin", "skill", "skill_write",
-                "mcp_resource", "mcp_prompt", "mcp_info") and (
-            kind in ("fs", "plugin", "skill", "skill_write", "mcp_resource",
-                     "mcp_prompt", "mcp_info") or companion):
+                "prompt_write", "mcp_resource", "mcp_prompt", "mcp_info") and (
+            kind in ("fs", "plugin", "skill", "skill_write", "prompt_write",
+                     "mcp_resource", "mcp_prompt", "mcp_info") or companion):
         denied = await _permission_gate(
             name, args, spec, owner, store_key, user, permission_q,
             agent_rules=agent_rules)
@@ -4701,9 +4806,18 @@ async def _execute_tool_text(name, args, spec, user, session,
                     str(args.get("description") or ""),
                     str(args.get("body") or ""),
                     str(args.get("license") or ""), guard=_guard)
-                if tok and not admin:
+                if tok:
                     skill_store.set_owner(slug, tok, user)
                 return f"created skill {slug}"
+            if tool == "skill_import":
+                data = await _desktop_zip_tree(owner, str(args.get("path") or ""))
+                installed, errors = skill_store.install_zip_bytes(
+                    data, guard=_guard)
+                if tok:
+                    for slug in installed:
+                        skill_store.set_owner(slug, tok, user)
+                return json.dumps({"installed": installed, "errors": errors},
+                                  indent=2)[:4000]
             slug = str(args.get("slug") or "")
             if not slug:
                 return "[error] slug is required"
@@ -4718,6 +4832,59 @@ async def _execute_tool_text(name, args, spec, user, session,
             return "[error] unknown skill write tool"
         except Exception as e:
             return f"[error] skill write failed: {e}"
+    if kind == "prompt_write":
+        try:
+            from farm_addons import prompts as prompt_store
+            tok = store_key or ""
+            admin = bool(access.is_admin(None))
+            tool = str(spec.get("tool") or name)
+            oid = prompt_store.owner_id(tok) if tok else ""
+
+            def _pg(slug):
+                if admin:
+                    return None
+                if slug not in {p["slug"] for p in prompt_store.list_prompts()}:
+                    return None
+                own = prompt_store.owner_of(slug)
+                if own and own.get("owner") == oid:
+                    return None
+                if not own:
+                    return "slug already exists as a shared prompt"
+                return "slug is owned by another user"
+
+            if tool == "prompt_import":
+                data = await _desktop_zip_tree(owner, str(args.get("path") or ""))
+                installed, errors = prompt_store.install_zip_bytes(data, guard=_pg)
+                if tok:
+                    for slug in installed:
+                        prompt_store.set_owner(slug, tok, user)
+                return json.dumps({"installed": installed, "errors": errors},
+                                  indent=2)[:4000]
+            if tool == "prompt_create":
+                slug = prompt_store.create_prompt(
+                    str(args.get("name") or ""),
+                    str(args.get("description") or ""),
+                    str(args.get("body") or ""),
+                    args.get("tags") if isinstance(args.get("tags"), list) else [],
+                    str(args.get("model") or ""), str(args.get("agent") or ""),
+                    guard=_pg)
+                if tok:
+                    prompt_store.set_owner(slug, tok, user)
+                return f"created prompt {slug}"
+            slug = str(args.get("slug") or "")
+            if not slug:
+                return "[error] slug is required"
+            own = prompt_store.owner_of(slug)
+            if not admin and (not own or own.get("owner") != oid):
+                return "[error] you can only modify your own prompts"
+            if tool == "prompt_update":
+                prompt_store.save_prompt(slug, str(args.get("content") or ""))
+                return f"updated prompt {slug}"
+            if tool == "prompt_delete":
+                return ("deleted prompt " + slug) if prompt_store.delete_prompt(slug) else "[error] prompt not found"
+            return "[error] unknown prompt write tool"
+        except Exception as e:
+            return f"[error] prompt write failed: {e}"
     if kind == "skill_list":
         rows = spec.get("skills") or []
         if not rows:

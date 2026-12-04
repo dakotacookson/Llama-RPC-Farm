@@ -286,11 +286,8 @@ var localCommands = []commandSpec{
 	{"artifacts", "List artifacts", false},
 	{"artifact-download", "Pick an artifact to download", false},
 	{"artifact-delete", "Pick an artifact to delete", false},
-	{"agent", "Open a sub-agent by id or number", true},
 	{"back", "Return from an agent view to the main chat", false},
 	{"info", "Toggle the right info panel", false},
-	{"agents", "Toggle the live sub-agent panel", false},
-	{"agent-cancel", "Pick a sub-agent to cancel", false},
 	{"automations", "List automations", false},
 	{"automation-run", "Pick an automation to run", false},
 	{"automation-toggle", "Pick an automation to pause/resume", false},
@@ -691,6 +688,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		for _, a := range m.agents {
 			id := fmt.Sprint(a["id"])
 			st := fmt.Sprint(a["status"])
+			parent := fmt.Sprint(a["parent_chat"])
+			if parent != "" && m.chat.ID != "" && parent != m.chat.ID {
+				continue
+			}
 			if !ids[id] && (st == "done" || st == "error" || st == "cancelled") {
 				incoming = append(incoming, a)
 			}
@@ -1157,91 +1158,6 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if m.agentPanel {
-		switch k {
-		case "esc", "ctrl+a":
-			m.agentPanel = false
-			m.refresh()
-			return m, nil
-		case "up":
-			m.agentPanelCursor--
-			if m.agentPanelCursor < 0 {
-				m.agentPanelCursor = 0
-			}
-			m.refresh()
-			return m, nil
-		case "down":
-			m.agentPanelCursor++
-			if m.agentPanelCursor >= len(m.agents) {
-				m.agentPanelCursor = len(m.agents) - 1
-			}
-			if m.agentPanelCursor < 0 {
-				m.agentPanelCursor = 0
-			}
-			m.refresh()
-			return m, nil
-		case " ":
-			if m.agentPanelCursor >= 0 && m.agentPanelCursor < len(m.agents) {
-				id := fmt.Sprint(m.agents[m.agentPanelCursor]["id"])
-				m.agentSel[id] = !m.agentSel[id]
-				m.refresh()
-			}
-			return m, nil
-		case "a":
-			for _, a := range m.agents {
-				m.agentSel[fmt.Sprint(a["id"])] = true
-			}
-			m.refresh()
-			return m, nil
-		case "d":
-			return m, m.deleteSelectedAgentsCmd()
-		case "r":
-			return m, m.loadAgents()
-		case "enter":
-			if m.agentPanelCursor >= 0 && m.agentPanelCursor < len(m.agents) {
-				id := fmt.Sprint(m.agents[m.agentPanelCursor]["id"])
-				m.agentPanel = false
-				return m, m.openAgentCmd(id)
-			}
-		}
-		return m, nil
-	}
-	if m.loginNeeded {
-		if k == "ctrl+c" {
-			return m, tea.Quit
-		}
-		if k == "tab" {
-			m.loginFocus = (m.loginFocus + 1) % 3
-			m.loginFocusInputs()
-			return m, nil
-		}
-		if k == "shift+tab" {
-			m.loginFocus = (m.loginFocus + 2) % 3
-			m.loginFocusInputs()
-			return m, nil
-		}
-		if k == "enter" {
-			if m.loginBusy {
-				return m, nil
-			}
-			m.loginBusy = true
-			m.loginErr = ""
-			return m, m.loginCmd()
-		}
-		if k == "esc" {
-			return m, tea.Quit
-		}
-		var cmd tea.Cmd
-		switch m.loginFocus {
-		case 0:
-			m.loginURL, cmd = m.loginURL.Update(msg)
-		case 1:
-			m.loginUser, cmd = m.loginUser.Update(msg)
-		default:
-			m.loginPass, cmd = m.loginPass.Update(msg)
-		}
-		return m, cmd
-	}
 	if m.providerForm != nil {
 		f := m.providerForm
 		switch k {
@@ -1550,12 +1466,6 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if k == "ctrl+a" {
-		if m.welcomeMode() || m.width < 110 {
-			m.agentPanel = !m.agentPanel
-			m.agentPanelCursor = 0
-			m.refresh()
-			return m, m.loadAgents()
-		}
 		m.showAgents = !m.showAgents
 		if m.showAgents {
 			m.layout()
@@ -1899,6 +1809,15 @@ func (m *Model) handleStreamEvent(ev map[string]any) {
 				break
 			}
 		}
+		if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+			segs := m.chat.Messages[m.curIndex].Segments
+			for j := len(segs) - 1; j >= 0; j-- {
+				if segs[j].Type == "tool" && segs[j].Name == name && segs[j].Output == "" {
+					segs[j].Output = out
+					break
+				}
+			}
+		}
 		m.syncToolTrace()
 	}
 	m.refresh()
@@ -1908,8 +1827,14 @@ func (m *Model) appendAssistant(s string) {
 	if m.curIndex < 0 || m.curIndex >= len(m.chat.Messages) {
 		return
 	}
-	m.chat.Messages[m.curIndex].Content += s
-	m.chat.Messages[m.curIndex].Tools = append([]api.Tool(nil), m.toolTrace...)
+	msg := &m.chat.Messages[m.curIndex]
+	msg.Content += s
+	msg.Tools = append([]api.Tool(nil), m.toolTrace...)
+	if n := len(msg.Segments); n > 0 && msg.Segments[n-1].Type == "text" {
+		msg.Segments[n-1].Text += s
+	} else {
+		msg.Segments = append(msg.Segments, api.Segment{Type: "text", Text: s})
+	}
 }
 func (m *Model) appendReasoning(s string) {
 	if m.curIndex < 0 || m.curIndex >= len(m.chat.Messages) {
@@ -1939,10 +1864,24 @@ func (m *Model) upsertTool(tc map[string]any, delta bool) {
 					m.toolTrace[i].Args = args
 				}
 			}
+			if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+				segs := m.chat.Messages[m.curIndex].Segments
+				for j := len(segs) - 1; j >= 0; j-- {
+					if segs[j].Type == "tool" && segs[j].Name == name && segs[j].Output == "" {
+						segs[j].Args = m.toolTrace[i].Args
+						break
+					}
+				}
+			}
 			return
 		}
 	}
 	m.toolTrace = append(m.toolTrace, api.Tool{Name: name, Args: args})
+	if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+		m.chat.Messages[m.curIndex].Segments = append(
+			m.chat.Messages[m.curIndex].Segments,
+			api.Segment{Type: "tool", Name: name, Args: args})
+	}
 }
 
 func (m *Model) saveChatCmd() tea.Cmd {
@@ -2170,6 +2109,21 @@ func (m *Model) syncToolTrace() {
 	}
 }
 
+func (m *Model) renderAssistantText(text string) string {
+	var ab strings.Builder
+	ab.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ Harness") + "\n")
+	r := newMarkdownRenderer(max(20, m.viewport.Width-8))
+	if out, err := r.Render(text); err == nil {
+		ab.WriteString(strings.TrimRight(out, "\n"))
+	} else {
+		ab.WriteString(text)
+	}
+	boxW := max(30, m.viewport.Width-4)
+	box := lipgloss.NewStyle().Padding(0, 1).Width(boxW).
+		Render(strings.TrimRight(ab.String(), "\n"))
+	return paintBlock(box, m.surfaceHex, boxW)
+}
+
 func (m *Model) renderLog() string {
 	m.clickRegions = nil
 	if m.agentViewID != "" {
@@ -2214,29 +2168,32 @@ func (m *Model) renderLog() string {
 			}
 			b.WriteString(tb + "\n\n")
 		}
-		for ti, tool := range msg.Tools {
-			lineNo := strings.Count(b.String(), "\n")
-			key := fmt.Sprintf("%d:%d", idx, ti)
-			tb := m.renderToolCard(key, tool, m.viewport.Width-4)
-			lines := strings.Count(tb, "\n") + 1
-			m.clickRegions = append(m.clickRegions, clickRegion{Start: lineNo, End: lineNo + lines - 1, Kind: "tool", Index: idx, ID: key})
-			b.WriteString(tb + "\n\n")
-		}
-		if msg.Content != "" {
-			var ab strings.Builder
-			ab.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ Harness") + "\n")
-			r := newMarkdownRenderer(max(20, m.viewport.Width-8))
-			if out, err := r.Render(msg.Content); err == nil {
-				ab.WriteString(strings.TrimRight(out, "\n"))
-			} else {
-				ab.WriteString(msg.Content)
+		if len(msg.Segments) > 0 {
+			for si, seg := range msg.Segments {
+				if seg.Type == "tool" {
+					lineNo := strings.Count(b.String(), "\n")
+					key := fmt.Sprintf("%d:%d", idx, si)
+					tool := api.Tool{Name: seg.Name, Args: seg.Args, Output: seg.Output}
+					tb := m.renderToolCard(key, tool, m.viewport.Width-4)
+					lines := strings.Count(tb, "\n") + 1
+					m.clickRegions = append(m.clickRegions, clickRegion{Start: lineNo, End: lineNo + lines - 1, Kind: "tool", Index: idx, ID: key})
+					b.WriteString(tb + "\n\n")
+				} else if strings.TrimSpace(seg.Text) != "" {
+					b.WriteString(m.renderAssistantText(seg.Text) + "\n\n")
+				}
 			}
-			boxW := max(30, m.viewport.Width-4)
-			box := lipgloss.NewStyle().
-				Padding(0, 1).
-				Width(boxW).
-				Render(strings.TrimRight(ab.String(), "\n"))
-			b.WriteString(paintBlock(box, m.surfaceHex, boxW) + "\n\n")
+		} else {
+			for ti, tool := range msg.Tools {
+				lineNo := strings.Count(b.String(), "\n")
+				key := fmt.Sprintf("%d:%d", idx, ti)
+				tb := m.renderToolCard(key, tool, m.viewport.Width-4)
+				lines := strings.Count(tb, "\n") + 1
+				m.clickRegions = append(m.clickRegions, clickRegion{Start: lineNo, End: lineNo + lines - 1, Kind: "tool", Index: idx, ID: key})
+				b.WriteString(tb + "\n\n")
+			}
+			if msg.Content != "" {
+				b.WriteString(m.renderAssistantText(msg.Content) + "\n\n")
+			}
 		}
 	}
 	if len(m.agents) > 0 {
@@ -3643,6 +3600,18 @@ func (m *Model) runCommand(line string) tea.Cmd {
 					}
 					lp.Items = append(lp.Items, pickerItem{ID: "prov:" + pid, Label: name, Desc: pid})
 				}
+				for _, p := range provs.Providers {
+					pid := fmt.Sprint(p["id"])
+					if pid == "" || seen[pid] {
+						continue
+					}
+					seen[pid] = true
+					name := fmt.Sprint(p["name"])
+					if name == "" {
+						name = pid
+					}
+					lp.Items = append(lp.Items, pickerItem{ID: "prov:" + pid, Label: name, Desc: pid})
+				}
 				return listPickerMsg{lp: lp}
 			}
 		}
@@ -3953,10 +3922,8 @@ const helpText = `Harness terminal commands:
   /artifacts              artifacts
   /artifact-download [path] [out]
   /artifact-delete [path]
-  /agents                 agents panel · enter opens in main chat
   /back                   return to the main chat
   /tools                  expand/collapse all tool calls
-  /agent-cancel [id]      empty = agent picker
   /automations            automations
   /automation-run [id] /automation-toggle [id] /automation-delete [id]
   /automation-create [json]  empty = form
@@ -5103,8 +5070,6 @@ func (m *Model) modal() (string, bool) {
 	limit := max(5, min(12, m.height-16))
 	var content string
 	switch {
-	case m.agentPanel:
-		content = m.renderAgentPanel()
 	case m.chatPicker:
 		content = renderChatPicker(m.chats, m.chat.ID, m.chatCursor, limit)
 	case m.modelPicker:
