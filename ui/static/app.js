@@ -15909,13 +15909,27 @@ on("#addons-skills-pagesize", "change", () => {
   _skillsPageSize = Number($("#addons-skills-pagesize")?.value) || 20;
   loadSkillsIndexPage(1);
 });
-function showAddonsTextModal(title, text) {
+const _ADDONS_TEXT_HINT = 'Hand this to your AI. Replace <code>&lt;farm-key&gt;</code> with an access key.';
+function _setAddonsTextHint(text) {
+  const h = $("#addons-text-hint");
+  if (!h) return;
+  if (!text) { h.hidden = true; h.textContent = ""; return; }
+  h.hidden = false;
+  h.textContent = text;
+}
+function showAddonsTextModal(title, text, hint) {
   const m = $("#addons-text-modal");
   if (m && m.parentElement !== document.body) document.body.appendChild(m);
   const t = $("#addons-text-title");
   if (t) t.innerHTML = '<i class="fa-solid fa-code"></i> ' + escHtml(title);
   const o = $("#addons-text-out");
   if (o) o.textContent = text || "";
+  const h = $("#addons-text-hint");
+  if (h) {
+    if (hint === undefined) { h.hidden = false; h.innerHTML = _ADDONS_TEXT_HINT; }
+    else if (!hint) { h.hidden = true; h.textContent = ""; }
+    else { h.hidden = false; h.textContent = hint; }
+  }
   if (m) m.classList.remove("hidden");
 }
 on("#addons-text-close", "click", () => $("#addons-text-modal")?.classList.add("hidden"));
@@ -20622,14 +20636,14 @@ function _asstAutoClose() {
 
 let _asstAutoLiveTimer = null;
 async function _asstAutoLive(jobId) {
+  if (!jobId) return;
+  showAddonsTextModal("Automation live", "Starting…",
+                      "Live output — updates while the run is active.");
   const m = $("#addons-text-modal");
   const t = $("#addons-text-title");
   const o = $("#addons-text-out");
-  if (!m || !o || !jobId) return;
-  if (m.parentElement !== document.body) document.body.appendChild(m);
+  if (!m || !o) return;
   if (t) t.innerHTML = '<i class="fa-solid fa-tower-broadcast"></i> Automation live';
-  o.textContent = "Starting…";
-  m.classList.remove("hidden");
   m.dataset.autoLive = jobId;
   if (_asstAutoLiveTimer) clearInterval(_asstAutoLiveTimer);
   let seenRunning = false, ticks = 0;
@@ -20646,6 +20660,7 @@ async function _asstAutoLive(jobId) {
       o.scrollTop = o.scrollHeight;
       if (!r.running && (seenRunning || ticks > 8)) {
         if (t) t.innerHTML = '<i class="fa-solid fa-circle-check"></i> Automation finished';
+        _setAddonsTextHint("");
         clearInterval(_asstAutoLiveTimer); _asstAutoLiveTimer = null;
       }
     } catch (e) {
@@ -20717,7 +20732,7 @@ function _asstRenderAutomations() {
         return `${when} · ${x.status || ""}${x.outcome ? " · " + x.outcome : ""}\n` +
           `${x.output || x.error || ""}`.slice(0, 4000);
       }).join("\n\n---\n\n") : "No runs yet.";
-      showAddonsTextModal("Automation history", text);
+      showAddonsTextModal("Automation history", text, "Recent runs for this automation.");
     } catch (e) { toast(e.message || e, "bad"); }
   });
   host.querySelectorAll("[data-auto-card]").forEach(card => {
