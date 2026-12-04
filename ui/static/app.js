@@ -18358,30 +18358,75 @@ function _asstFillSelect(id, list, withNone) {
   else if (!withNone && (list || []).length) sel.value = list[0];
 }
 
+function _asstProviderLabel(pid) {
+  const p = (_asst.providers || []).find(x => x.id === pid) ||
+    (_asst.providerCatalog || []).find(x => x.id === pid);
+  return (p && (p.name || p.id)) || pid || "Provider";
+}
+
+function _asstModelDisplayLabel(v) {
+  if (String(v).startsWith("ollama:")) return String(v).slice("ollama:".length);
+  if (String(v).startsWith("prov:")) {
+    const rest = String(v).slice(5);
+    const i = rest.indexOf(":");
+    return i >= 0 ? rest.slice(i + 1) : rest;
+  }
+  return v;
+}
+
 function _asstFillModelSelect(id, list, withNone) {
   const sel = $(id);
   if (!sel) return;
   const cur = sel.value;
   const all = list || [];
-  const local = all.filter(v => !v.startsWith("ollama:"));
-  const cloud = all.filter(v => v.startsWith("ollama:"));
+  const groups = new Map();
+  for (const v of all) {
+    let key = "Local", label = v;
+    if (String(v).startsWith("ollama:")) {
+      key = "Ollama Cloud";
+      label = _asstModelDisplayLabel(v);
+    } else if (String(v).startsWith("prov:")) {
+      const rest = String(v).slice(5);
+      const i = rest.indexOf(":");
+      const pid = i >= 0 ? rest.slice(0, i) : rest;
+      key = _asstProviderLabel(pid);
+      label = _asstModelDisplayLabel(v);
+    }
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push({ value: v, label });
+  }
   const opt = (v, label) =>
     `<option value="${escHtml(v)}">${escHtml(label || v)}</option>`;
   const parts = [];
   if (withNone) parts.push('<option value="">(none)</option>');
-  if (local.length) {
-    parts.push('<optgroup label="Local">' +
-      local.map(v => opt(v)).join("") + "</optgroup>");
-  }
-  if (cloud.length) {
-    parts.push('<optgroup label="Cloud">' +
-      cloud.map(v => opt(v, v.slice("ollama:".length))).join("") +
-      "</optgroup>");
+  for (const [label, rows] of groups.entries()) {
+    parts.push(`<optgroup label="${escHtml(label)}">` +
+      rows.map(r => opt(r.value, r.label)).join("") + "</optgroup>");
   }
   sel.innerHTML = parts.join("") || '<option value="">(none)</option>';
   if (cur && all.includes(cur)) sel.value = cur;
   else if (withNone) sel.value = "";
-  else sel.value = local[0] || cloud[0] || "";
+  else sel.value = all[0] || "";
+}
+
+function _asstAnnotateVisionSelects() {
+  const c = _asst.cfg || {};
+  const chatSel = $("#asst-chat");
+  if (!chatSel) return;
+  const visSet = new Set(c.vision || []);
+  chatSel.querySelectorAll("option").forEach(o => {
+    if (visSet.has(o.value)) o.textContent = _asstModelDisplayLabel(o.value) + " · vision";
+  });
+}
+
+function _asstRefreshModelSelects() {
+  const c = _asst.cfg || {};
+  _asstFillModelSelect("#asst-chat", c.chat);
+  _asstFillModelSelect("#asst-vision", c.vision, true);
+  _asstFillModelSelect("#asst-audio", c.audio, true);
+  _asstFillModelSelect("#asst-embed", c.embedding, true);
+  _asstFillModelSelect("#asst-decision", c.decision, true);
+  _asstAnnotateVisionSelects();
 }
 
 function _asstRenderConfig() {
@@ -18396,17 +18441,7 @@ function _asstRenderConfig() {
     _asstLoadCustomEditors();
     _asstLoadPluginCatalog();
   }
-  const chatSel = $("#asst-chat");
-  if (chatSel) {
-    const visSet = new Set(c.vision || []);
-    chatSel.querySelectorAll("option").forEach(o => {
-      if (visSet.has(o.value)) {
-        const label = o.value.startsWith("ollama:")
-          ? o.value.slice("ollama:".length) : o.value;
-        o.textContent = label + " · vision";
-      }
-    });
-  }
+  _asstAnnotateVisionSelects();
   _asstFillModelSelect("#asst-vision", c.vision, true);
   _asstFillModelSelect("#asst-audio", c.audio, true);
   _asstFillModelSelect("#asst-embed", c.embedding, true);
@@ -18828,6 +18863,7 @@ async function _asstLoadProviders() {
   }
   if (!_asst.providerCatalog) await _asstLoadProviderCatalog();
   else _asstRenderProviderCards();
+  _asstRefreshModelSelects();
 }
 
 async function _asstLoadProviderCatalog() {
@@ -18838,6 +18874,7 @@ async function _asstLoadProviderCatalog() {
     _asst.providerCatalog = [];
   }
   _asstRenderProviderCards();
+  _asstRefreshModelSelects();
 }
 
 function _asstRenderProviderCards() {
