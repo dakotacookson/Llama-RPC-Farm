@@ -20818,7 +20818,7 @@ function _asstRenderAgentSlots() {
   for (let i = 0; i < cap.subagents; i++) {
     const a = active[i];
     if (a) {
-      chips.push(`<span class="asst-slot active" data-agent-slot="${escHtml(a.id)}" title="${escHtml(a.name || "")} — ${escHtml(a.status || "")}">${escHtml(a.name || a.id)} · ${escHtml(a.status || "running")}</span>`);
+      chips.push(`<span class="asst-slot active" data-agent-slot="${escHtml(a.id)}" title="${escHtml(a.name || "")} — ${escHtml(a.status || "")}">${escHtml(_asstShortText(a.name || a.id, 18))} · ${escHtml(a.status || "running")}</span>`);
     } else {
       chips.push(`<span class="asst-slot idle">slot ${i + 2} · idle</span>`);
     }
@@ -20861,10 +20861,15 @@ function _asstAgentCardFields(a) {
   return { pct, ctx, td, tt, tpct };
 }
 
+function _asstShortText(s, n = 22) {
+  const val = String(s || "").trim();
+  return val.length > n ? val.slice(0, Math.max(1, n - 1)) + "…" : val;
+}
+
 function _asstAgentCardInner(a) {
   const f = _asstAgentCardFields(a);
   return `<div class="asst-agent-top">
-      <div class="asst-agent-name">${escHtml(a.name || "agent")}</div>
+      <div class="asst-agent-name" title="${escHtml(a.name || "agent")}">${escHtml(_asstShortText(a.name || "agent", 28))}</div>
       <span class="asst-agent-status ${escHtml(a.status || "queued")}">${escHtml(a.status || "queued")}</span>
     </div>
     <div class="asst-agent-meta">${escHtml(a.model || "")}</div>
@@ -20975,7 +20980,7 @@ function _asstRenderAgentLive() {
         : st === "error" ? '<i class="fa-solid fa-circle-xmark"></i>'
         : '<i class="fa-solid fa-circle-check"></i>';
       return `<button type="button" class="asst-agent-live-card ${escHtml(st)}" data-live-agent="${escHtml(a.id)}" title="${escHtml(a.task || a.name || "")}">` +
-        icon + `<span class="name">${escHtml(a.name || a.id)}</span>` +
+        icon + `<span class="name" title="${escHtml(a.name || a.id)}">${escHtml(_asstShortText(a.name || a.id, 24))}</span>` +
         `<span class="status">${escHtml(st)}</span></button>`;
     }).join("");
   host.querySelectorAll("[data-live-agent]").forEach(b => {
@@ -21246,7 +21251,7 @@ function _asstAgentFillView(a) {
   const sub = view.querySelector("#asst-agent-view-sub");
   const log = view.querySelector("#asst-agent-view-log");
   const cancelBtn = view.querySelector("#asst-agent-view-cancel");
-  if (title) title.textContent = a.name || "agent";
+  if (title) { title.textContent = _asstShortText(a.name || "agent", 40); title.title = a.name || "agent"; }
   if (chip) {
     chip.textContent = a.status || "";
     chip.className = "agent-chip " + (a.status || "");

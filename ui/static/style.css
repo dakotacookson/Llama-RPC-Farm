@@ -7365,6 +7365,7 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
   font-size:.68em; padding:3px 8px; border-radius:999px;
   border:1px solid var(--border-soft); background:var(--inset);
   color:var(--muted); white-space:nowrap;
+  max-width:240px; overflow:hidden; text-overflow:ellipsis;
 }
 .asst-slot.main { color:var(--accent); border-color:var(--accent); background:var(--accent-dim); }
 .asst-slot.active { color:var(--ok); border-color:var(--ok); background:var(--ok-dim); cursor:pointer; }
