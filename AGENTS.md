@@ -246,7 +246,11 @@ install.bat           # Windows equivalent (cmd.exe)
   to a replica. Do not treat these as variants or shards; `swap:true` is
   forced off for a group containing replicas. UI Load prewarms replicas
   sequentially; the gateway retries transient 5xx cold-start races.
-- llama-swap serving (`:8080`) + view gateway (`:8090`,
+- Gateway (`:8090`) is the LAN-facing client endpoint. llama-swap (`:8080`)
+  must bind **127.0.0.1** on a local swap host (local Windows/systemd/fallback
+  start paths do); only a remote swap host exposes it to the app, so firewall
+  it. `swap_push` writes config but does not rebind — launch/restart the
+  daemon to apply. View gateway (`:8090`,
   `src/swap_gateway.py`) are the client-facing endpoints; model list per
   client is filtered by views (`config/settings.yaml`) / access keys.
   The gateway is embedded — app startup runs it in-process and takes over

@@ -1792,7 +1792,7 @@ def _start_windows_local(binary, config_path, port):
     import subprocess
     log = os.path.join(rpc_manager.GENERATED_DIR, "llama-swap.log")
     os.makedirs(rpc_manager.GENERATED_DIR, exist_ok=True)
-    cmd = f'{binary} --config "{config_path}" --listen :{port} {SWAP_DAEMON_ARGS}'
+    cmd = f'{binary} --config "{config_path}" --listen 127.0.0.1:{port} {SWAP_DAEMON_ARGS}'
     proc = subprocess.Popen(
         cmd, shell=True, stdout=open(log, "w", encoding="utf-8"),
         stderr=subprocess.STDOUT,
@@ -1856,7 +1856,7 @@ def _systemd_unit(binary, config_path, port):
         "After=network-online.target\n"
         "Wants=network-online.target\n\n"
         "[Service]\n"
-        f'ExecStart={binary} --config "{config_path}" --listen :{port} {SWAP_DAEMON_ARGS}\n'
+        f'ExecStart={binary} --config "{config_path}" --listen 127.0.0.1:{port} {SWAP_DAEMON_ARGS}\n'
         # on-failure (not always): a crash still resurrects the daemon,
         # but an intentional stop/kill stays stopped. With `always` every
         # pkill — including the restart script's and launch's own
@@ -1894,7 +1894,7 @@ def _start_linux_service(host, binary, config_path, port):
     detach = "nohup" if is_mac else "setsid"
     log = "$HOME/llama-swap.log" if not is_local \
         else os.path.join(rpc_manager.GENERATED_DIR, "llama-swap.log")
-    cmd = (f"{detach} {binary} --config \"{config_path}\" --listen :{port} {SWAP_DAEMON_ARGS} "
+    cmd = (f"{detach} {binary} --config \"{config_path}\" --listen 127.0.0.1:{port} {SWAP_DAEMON_ARGS} "
            f"</dev/null >{log} 2>&1 & echo \"PID=$!\"")
     if is_local:
         import subprocess

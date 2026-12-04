@@ -38,6 +38,7 @@ Key rules:
 | `443` (UI/gateway via nginx) | yes, with access keys + login |
 | `8199` raw | no |
 | `8090` raw | no |
+| `8080` raw llama-swap | never — loopback on a local swap host; LAN clients use `:8090` |
 | `8198` raw agent HTTP | no — use agent HTTPS/mTLS (`8197`) or VPN |
 | `5399` RPC mTLS tunnel | optional, per peer; prefer WireGuard |
 | `50052`, `51000–51499` raw RPC | never |
