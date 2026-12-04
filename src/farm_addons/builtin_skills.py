@@ -14,7 +14,7 @@ name: farm-skills-api
 description: Upload, edit, and delete your own Agent Skills through this Llama RPC Farm API. Use when asked to add, update, or remove a skill on the farm.
 license: MIT
 metadata:
-  version: "1.0"
+  version: "1.1"
   builtin: "true"
 ---
 
@@ -51,6 +51,21 @@ curl -fsS -X POST \\
 
 The server derives the slug (lowercase letters/numbers/hyphens) and returns
 `{"ok":true,"slug":"my-skill","owner":"..."}`.
+
+## Import an existing skill folder without rewriting it
+
+When using the Harness agent, call the `skill_import` tool with the folder path
+on the desktop instead of reading and recreating every file:
+
+```json
+{"path": "Downloads/skills/my-skill"}
+```
+
+You can also point it at a folder containing several skill folders. The farm
+zips and installs the files byte-for-byte, then records you as the owner.
+
+For direct HTTP clients, upload the existing folder as a zip (do not rebuild
+the SKILL.md by hand):
 
 ## Upload a skill folder as a zip
 
@@ -92,6 +107,20 @@ curl -fsS -X DELETE \\
 
 Built-in skills (including this guide) cannot be deleted.
 
+## Import prompts
+
+Prompts use the same private ownership model. In the Harness agent, call:
+
+```json
+{"path": "Downloads/prompts/my-prompt.md"}
+```
+
+or point it at a folder. The `prompt_import` tool uploads the existing files
+without rewriting them. Direct clients can POST the prompt text to
+`{{FARM_URL}}/api/addons/prompts` or upload a zip to
+`{{FARM_URL}}/api/addons/prompts/upload` with the same auth header. Prompts you
+create are private to your key; admins see all.
+
 ## Download or sync everything
 
 ```bash
@@ -119,7 +148,7 @@ _BUILTINS = {
         "name": SKILLS_API,
         "description": ("Upload, edit, and delete your own Agent Skills through "
                         "this Llama RPC Farm API."),
-        "version": "1.0",
+        "version": "1.1",
         "template": _TEMPLATE,
     },
 }
