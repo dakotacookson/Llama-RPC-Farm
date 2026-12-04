@@ -3969,7 +3969,7 @@ _SKILL_WRITE_TOOLS = [
      "Delete an Agent Skill owned by this user. Requires explicit user approval.",
      {"slug": {"type": "string"}}),
     ("skill_import",
-     "Import existing skill files/folders from the desktop workspace without rewriting them. Requires user approval.",
+     "Import existing skill files/folders from the desktop workspace without rewriting them. Requires user approval. If import reports errors, relay them; do not recreate the skill with skill_create unless the user explicitly asks.",
      {"path": {"type": "string",
                "description": "Desktop workspace path to a skill folder or a folder containing skill folders"}}),
 ]
@@ -4350,7 +4350,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             dispatch[name] = {"kind": "skill_write", "tool": name}
         tools.append({"type": "function", "function": {
             "name": "prompt_import",
-            "description": "Import existing prompt files from the desktop workspace without rewriting them. Requires user approval.",
+            "description": "Import existing prompt files from the desktop workspace without rewriting them. Requires user approval. If import reports errors, relay them; do not recreate the prompt unless the user explicitly asks.",
             "parameters": {"type": "object", "properties": {
                 "path": {"type": "string", "description": "Desktop workspace path to a prompt file or folder of prompts"}},
                 "required": ["path"]}}})
@@ -4836,7 +4836,8 @@ async def _execute_tool_text(name, args, spec, user, session,
         try:
             from farm_addons import prompts as prompt_store
             tok = store_key or ""
-            admin = bool(access.is_admin(None))
+            rec = access.key_record(tok) if tok else None
+            admin = bool((rec or {}).get("admin")) or bool(access.is_admin(None))
             tool = str(spec.get("tool") or name)
             oid = prompt_store.owner_id(tok) if tok else ""
 
