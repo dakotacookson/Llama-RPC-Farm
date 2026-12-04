@@ -447,7 +447,7 @@ async def _notify(job: dict, outcome: str, summary: str, failed: bool = False):
                 "job_id": job.get("id"), "name": job.get("name"),
                 "target": job.get("target"), "outcome": outcome,
                 "status": "failed" if failed else "succeeded",
-                "summary": summary[:4000],
+                "summary": summary,
             },
         }
         stored = assistant_notifications.add(job["owner"], note["notification"])

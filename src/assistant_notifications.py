@@ -39,8 +39,8 @@ def add(owner: str, note: dict) -> dict:
             VALUES (?,?,?,?,?,?,?,?,?,0)""", (
             item["id"], owner, item["ts"], str(item.get("name") or "")[:200],
             str(item.get("status") or "")[:40], str(item.get("outcome") or "")[:40],
-            str(item.get("summary") or "")[:4000], str(item.get("job_id") or "")[:80],
-            json.dumps(item, default=str)[:20000]))
+            str(item.get("summary") or "")[:1000000], str(item.get("job_id") or "")[:80],
+            json.dumps({k: v for k, v in item.items() if k != "summary"}, default=str)[:20000]))
         c.commit()
         return item
     finally:
