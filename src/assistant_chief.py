@@ -329,7 +329,7 @@ def _owner_token(owner):
     return None
 
 
-def _target(owner):
+def _target(owner, model=None):
     """Resolve the review model to a real endpoint (gateway/cloud/provider).
 
     Returns {model, base, headers} or None. Mirrors the sub-agent resolution
@@ -341,7 +341,7 @@ def _target(owner):
     try:
         from routes import assistant as A
         settings = A._load_settings(owner, token)
-        model = str(settings.get("chat_model") or "").strip()
+        model = str(model or settings.get("chat_model") or "").strip()
         if not model:
             return None
         if model.startswith("ollama:"):

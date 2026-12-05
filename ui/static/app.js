@@ -19803,6 +19803,10 @@ function _asstFillModelSelect(id, list, withNone) {
   const all = list || [];
   sel.innerHTML = _asstModelOptionsHtml(all, withNone, id === "#asst-chat" || id === "#asst-vision") ||
     '<option value="">(none)</option>';
+  if (id === "#asst-extract-model") {
+    const first = sel.querySelector('option[value=""]');
+    if (first) first.textContent = "Same as chat";
+  }
   if (cur && (all.includes(cur) || String(cur).startsWith("harness:"))) sel.value = cur;
   else if (withNone) sel.value = "";
   else sel.value = all[0] || "";
@@ -19826,8 +19830,10 @@ function _asstRefreshModelSelects() {
   _asstFillModelSelect("#asst-audio", c.audio, true);
   _asstFillModelSelect("#asst-embed", c.embedding, true);
   _asstFillModelSelect("#asst-decision", c.decision, true);
+  _asstFillModelSelect("#asst-extract-model", c.chat, true);
   _asstAnnotateVisionSelects();
-  [["#asst-chat", "Chat model"], ["#asst-vision", "Vision model"],
+  [["#asst-chat", "Chat model"], ["#asst-extract-model", "Extraction model"],
+   ["#asst-vision", "Vision model"],
    ["#asst-audio", "Audio model"], ["#asst-embed", "Embedding model"],
    ["#asst-decision", "Decision model"],
    ["#asst-agent", "Agent profile"]].forEach(([id, title]) => {
@@ -19866,6 +19872,7 @@ function _asstRenderConfig() {
   const c = _asst.cfg || {};
   _asst.farmPlugins = Array.isArray(c.installed_plugins) ? c.installed_plugins : [];
   _asstFillModelSelect("#asst-chat", c.chat);
+  _asstFillModelSelect("#asst-extract-model", c.chat, true);
   const agentLabel = $("#asst-agent-label");
   if (agentLabel) agentLabel.hidden = !c.desktop_agent;
   _asstLoadCommands();
@@ -21153,11 +21160,19 @@ async function _asstLoadBrain() {
     }
     if (r.extraction && $("#asst-extract-status")) {
       $("#asst-extract-status").textContent = r.extraction.pending
-        + " episode(s) pending";
+        + " episode(s) pending"
+        + (r.extraction.model ? " · " + r.extraction.model : "");
     }
     const retrieval = r.retrieval || {};
     if ($("#asst-memory-graph")) $("#asst-memory-graph").checked = !!retrieval.graph;
     if ($("#asst-memory-rerank")) $("#asst-memory-rerank").checked = !!retrieval.rerank;
+    const dl = $("#asst-rerank-download");
+    if (dl) {
+      dl.hidden = !(r.retrieval && r.retrieval.can_download);
+      dl.innerHTML = (retrieval.rerank_mode === "onnx")
+        ? '<i class="fa-solid fa-rotate"></i> Re-download ONNX'
+        : '<i class="fa-solid fa-download"></i> Download ONNX model';
+    }
     const rstatus = $("#asst-rerank-status");
     if (rstatus) {
       const rmode = retrieval.rerank_mode === "onnx" ? "ONNX" : "lexical fallback";
@@ -24899,6 +24914,20 @@ on("#asst-brain-import", "click", async () => {
     _asstLoadBrain();
   } catch (e) { if (msg) msg.textContent = "Import failed: " + (e.message || e); }
 });
+on("#asst-rerank-download", "click", async () => {
+  const msg = $("#asst-brain-msg");
+  if (msg) msg.textContent = "Downloading ONNX model (~91 MB)…";
+  try {
+    const r = await api("POST", "/api/assistant/brain/rerank/download",
+                        { force: true });
+    if (msg) msg.textContent = r.available
+      ? `Reranker ready (${r.dir})`
+      : "Download finished, but the model did not load.";
+    _asstLoadBrain();
+  } catch (e) {
+    if (msg) msg.textContent = "Download failed: " + (e.message || e);
+  }
+});
 on("#asst-brain-extract", "click", async () => {
   const msg = $("#asst-brain-msg");
   if (msg) msg.textContent = "Extracting facts…";
@@ -25233,6 +25262,7 @@ function _asstCollectSettings() {
     collection: v("#asst-collection") || "",
     memory_graph: !!$("#asst-memory-graph")?.checked,
     memory_rerank: !!$("#asst-memory-rerank")?.checked,
+    extract_model: v("#asst-extract-model") || "",
     system_prompt: v("#asst-system") || "",
     assistant_name: v("#asst-name") || "",
     skills: _asstSelectedSkills(),
@@ -25299,6 +25329,7 @@ function _asstApplySettings(s) {
   setSel("#asst-collection", s.collection);
   if (s.memory_graph != null && $("#asst-memory-graph")) $("#asst-memory-graph").checked = !!s.memory_graph;
   if (s.memory_rerank != null && $("#asst-memory-rerank")) $("#asst-memory-rerank").checked = !!s.memory_rerank;
+  if ($("#asst-extract-model")) $("#asst-extract-model").value = s.extract_model || "";
   if (s.assistant_name != null && $("#asst-name")) $("#asst-name").value = s.assistant_name;
   _asstApplyAssistantName(s.assistant_name);
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
@@ -25544,6 +25575,7 @@ on("#asst-compact-pct", "change", () => { _asstScheduleSave(true); _asstUpdateCo
 on("#asst-compaction-mode", "change", () => { _asstScheduleSave(true); });
 on("#asst-memory-graph", "change", () => { _asstScheduleSave(true); });
 on("#asst-memory-rerank", "change", () => { _asstScheduleSave(true); });
+on("#asst-extract-model", "change", () => { _asstScheduleSave(true); });
 on("#asst-log", "scroll", () => {
   const el = $("#asst-log");
   _asst.followStream = _asstNearBottom(el, 32);

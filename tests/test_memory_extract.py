@@ -52,3 +52,22 @@ def test_extract_skips_without_model(monkeypatch, tmp_path):
     _episode("o", "The vault is on nas.")
     out = ex.extract("o", force=True)
     assert out["skipped"] in ("no model", "budget")
+
+
+def test_default_completion_uses_extract_model(monkeypatch):
+    import assistant_chief
+    import routes.assistant as A
+    seen = {}
+    monkeypatch.setattr(assistant_chief, "_owner_token", lambda o: "tok")
+    monkeypatch.setattr(A, "_load_settings",
+                        lambda o, k: {"chat_model": "chat",
+                                      "extract_model": "extract"})
+
+    def fake_target(owner, model=None):
+        seen["model"] = model
+        return {"model": model, "base": "http://x", "headers": {}}
+
+    monkeypatch.setattr(assistant_chief, "_target", fake_target)
+    fn = ex._default_completion("o")
+    assert fn is not None
+    assert seen["model"] == "extract"

@@ -1050,3 +1050,19 @@ anything that runs shell commands:
   (`graph_recall(as_of=)`), so chat can answer “what was true then”.
 - Prompt guidance tells the model to pass `as_of` for historical questions.
   Test covers old vs current facts on the same subject/predicate.
+
+## 2026-12-05 first-run asset fetch + extraction model
+
+- **No bundled weights.** The ONNX reranker is fetched on demand: Settings →
+  Memory → **Download ONNX model** (admin only) or
+  `POST /api/assistant/brain/rerank/download` (`{force:true}` to refresh).
+  `rerank.download()` streams the Xenova ONNX + tokenizer into
+  `config/farm_addons/rerank`, validates size, and resets the loader.
+  `onnxruntime`/`tokenizers` remain the only added runtime deps; upstream model
+  licensing applies.
+- **Extraction model.** New `extract_model` setting + **Extraction model**
+  picker in Settings → Memory (default Same as chat); `memory_extract` resolves
+  it via `assistant_chief._target(owner, model=...)`. `GET
+  /api/assistant/brain` reports `extraction.model`, `retrieval.rerank_dir`, and
+  `retrieval.can_download`.
+- Tests cover the setting, model override, loader reset, and UI markers.

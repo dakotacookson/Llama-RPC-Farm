@@ -129,12 +129,14 @@ the top candidates. No model is vendored.
 
 - **Per user:** Harness → Settings → Memory → **rerank recall** (and
   **temporal graph** for the as-of entity lane). The pane shows
-  `reranker: ONNX`, `reranker: lexical fallback`, or `reranker: off`.
-- **Server (admin):** `onnxruntime` and `tokenizers` are in `requirements.txt`.
-  The default model dir is `config/farm_addons/rerank`; drop in `model.onnx` +
-  `tokenizer.json` (a pre-exported `Xenova/ms-marco-MiniLM-L-6-v2` works, ~91 MB)
-  or set `FARM_RERANK_MODEL`, then `./restart.sh --ui`. No env is needed for the
-  default dir.
+  `reranker: ONNX`, `reranker: lexical fallback`, or `reranker: off · ready`.
+- **Server (admin), no bundled weights:** `onnxruntime` and `tokenizers` are in
+  `requirements.txt`, but the model is fetched on demand. In **Settings →
+  Memory**, click **Download ONNX model** (admin only), or
+  `POST /api/assistant/brain/rerank/download` (`{force:true}` to refresh). It
+  downloads the pre-exported `Xenova/ms-marco-MiniLM-L-6-v2` ONNX (~91 MB) into
+  `config/farm_addons/rerank` and reloads; upstream licensing applies. Or drop
+  in `model.onnx` + `tokenizer.json` yourself / set `FARM_RERANK_MODEL`.
 
   No model? The lexical fallback keeps the toggle working with zero extra
   footprint. Rerank is applied to `search_memory` candidates after RRF; it is
@@ -151,7 +153,8 @@ structured facts so the temporal graph works from normal chat:
 
 - Runs hourly from the Chief tick (plus a sweep over Assistant owners); also
   **Settings → Memory → Extract facts**, tool `brain_extract`, or
-  `POST /api/assistant/brain/extract`.
+  `POST /api/assistant/brain/extract`. The **Extraction model** picker in
+  Settings → Memory chooses the model (default: Same as chat).
 - Reads only `origin in {owner, agent}` episodes; writes `origin=agent`,
   `session=consolidation` facts at `org:<owner>` through the same gate,
   dedupe/supersede, and budget. Untrusted/system content is never read.

@@ -197,7 +197,7 @@ _SETTINGS_KEYS = {
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
-    "memory_graph", "memory_rerank",
+    "memory_graph", "memory_rerank", "extract_model",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -11132,9 +11132,11 @@ async def brain_status(request: Request):
     import assistant_learning
     owner = _owner(request)
     settings = _load_settings(owner, _store_key(request))
+    rerank_dir = ""
     try:
         from farm_addons import rerank as rerank_mod
         rerank_mode = "onnx" if rerank_mod.available() else "lexical"
+        rerank_dir = rerank_mod.model_dir()
     except Exception:  # noqa: BLE001
         rerank_mode = "lexical"
     try:
@@ -11142,11 +11144,15 @@ async def brain_status(request: Request):
         extraction = memory_extract.status(owner)
     except Exception:  # noqa: BLE001
         extraction = {}
+    extraction["model"] = str(settings.get("extract_model")
+                              or settings.get("chat_model") or "")
     try:
         rec = access.current_key_record() or {}
         allowed = rec.get("memory_scopes")
+        admin = bool(rec.get("admin")) or bool(access.is_admin(None))
     except Exception:  # noqa: BLE001
         allowed = None
+        admin = False
     base = ["private:" + owner, "org:" + owner]
     scopes = [s for s in base if _scope_allowed(s, allowed)]
     return {"memory": memory_brain.stats(owner),
@@ -11158,7 +11164,9 @@ async def brain_status(request: Request):
             "embedding_model": str(settings.get("embedding_model") or ""),
             "retrieval": {"graph": bool(settings.get("memory_graph")),
                           "rerank": bool(settings.get("memory_rerank")),
-                          "rerank_mode": rerank_mode},
+                          "rerank_mode": rerank_mode,
+                          "rerank_dir": rerank_dir,
+                          "can_download": admin},
             "extraction": extraction}
 
 
@@ -11174,6 +11182,27 @@ async def brain_sync(k: BrainSyncIn, request: Request):
     return await memory_backends.qdrant_sync(
         owner, collection=collection, model=model, scopes=k.scopes,
         limit=k.limit)
+
+
+class RerankDownloadIn(pydantic.BaseModel):
+    force: bool = False
+
+
+@router.post("/api/assistant/brain/rerank/download")
+async def rerank_download(request: Request, k: RerankDownloadIn | None = None):
+    """Admin: download the optional ONNX cross-encoder into the model dir."""
+    tok = (access.request_key(request)
+           or access.request_token_from_scope(request.scope) or "")
+    rec = access.key_record(tok) if tok else None
+    admin = (bool((rec or {}).get("admin")) or bool(access.is_admin(None))
+             or bool(access.first_run()))
+    if not admin:
+        raise HTTPException(403, "admin only")
+    from farm_addons import rerank
+    try:
+        return await rerank.download(force=bool(k and k.force))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e)[:300])
 
 
 @router.post("/api/assistant/brain/extract")

@@ -16,3 +16,9 @@ def test_empty_and_top_k(monkeypatch):
     assert rr.rerank("x", [])["order"] == []
     out = rr.rerank("a b c", ["a", "b", "c"], top_k=2)
     assert len(out["order"]) == 2
+
+
+def test_reset_clears_cached_state():
+    rr._STATE = True
+    rr.reset()
+    assert rr._STATE is None

@@ -25,6 +25,65 @@ def model_dir() -> str:
         config.config_dir(), "rerank")
 
 
+MODEL_URLS = {
+    "model.onnx": ("https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/"
+                   "resolve/main/onnx/model.onnx"),
+    "tokenizer.json": ("https://huggingface.co/Xenova/ms-marco-MiniLM-L-6-v2/"
+                       "resolve/main/tokenizer.json"),
+}
+MAX_BYTES = 300 * 1024 * 1024
+
+
+def reset() -> None:
+    """Forget the loaded model/session (after a download or model change)."""
+    global _SESSION, _TOKENIZER, _STATE
+    _SESSION = None
+    _TOKENIZER = None
+    _STATE = None
+
+
+async def download(force: bool = False):
+    """Download the optional ONNX model + tokenizer into model_dir()."""
+    import httpx
+    base = model_dir()
+    os.makedirs(base, exist_ok=True)
+    files = {}
+    for name, url in MODEL_URLS.items():
+        target = os.path.join(base, name)
+        if os.path.exists(target) and not force:
+            files[name] = os.path.getsize(target)
+            continue
+        tmp = target + ".part"
+        try:
+            async with httpx.AsyncClient(
+                    timeout=httpx.Timeout(connect=20.0, read=600.0,
+                                          write=60.0, pool=60.0),
+                    follow_redirects=True) as client:
+                async with client.stream("GET", url) as resp:
+                    resp.raise_for_status()
+                    total = int(resp.headers.get("content-length") or 0)
+                    if total and total > MAX_BYTES:
+                        raise RuntimeError("model file too large")
+                    size = 0
+                    with open(tmp, "wb") as f:
+                        async for chunk in resp.aiter_bytes(65536):
+                            size += len(chunk)
+                            if size > MAX_BYTES:
+                                raise RuntimeError("model file too large")
+                            f.write(chunk)
+            os.replace(tmp, target)
+            files[name] = os.path.getsize(target)
+        except Exception:
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
+            raise
+    reset()
+    return {"ok": True, "dir": base, "files": files,
+            "available": available()}
+
+
 def available() -> bool:
     global _STATE
     if _STATE is not None:

@@ -1225,3 +1225,18 @@ def test_recall_as_of_historical_fact(monkeypatch, tmp_path):
     assert any("on nas" in h["text"] for h in old)
     assert any("synology" in h["text"] for h in cur)
     assert all("synology" not in h["text"] for h in old)
+
+
+def test_extract_model_setting_key():
+    assert "extract_model" in assistant._SETTINGS_KEYS
+
+
+def test_review_target_model_override(monkeypatch):
+    import assistant_chief as ch
+    import routes.assistant as A
+    monkeypatch.setattr(ch, "_owner_token", lambda o: "tok")
+    monkeypatch.setattr(A, "_load_settings",
+                        lambda o, k: {"chat_model": "chat"})
+    monkeypatch.setattr(A, "_gateway_url", lambda base: "http://gw")
+    t = ch._target("o", model="extract")
+    assert t["model"] == "extract" and t["base"] == "http://gw"
