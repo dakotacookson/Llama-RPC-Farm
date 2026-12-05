@@ -73,27 +73,28 @@ for the last error (auth, rate limit, farm error, dropped connection).
 `ctrl+b` toggle chat list · `ctrl+a` toggle the live agent side panel ·
 `pgup`/`pgdown` scroll · `ctrl+r` reload · `ctrl+t` expand tool details.
 
-Selection and copy/paste are handled by your terminal natively by default (no
-mouse capture, so dragging stays smooth). To opt into in-app click targets for
-tool cards and agent rows, set `LRF_MOUSE=1` before launching:
+Mouse capture is on by default: the wheel scrolls and clicking a tool, thinking,
+or agent row expands it. Drag-motion events are ignored, so selection never
+causes repaint lag. For fully terminal-native selection/copy, disable capture
+with `LRF_MOUSE=0` (or hold Shift while dragging in most terminals):
 
 ```bash
 # Linux / macOS
-LRF_MOUSE=1 lrf
+LRF_MOUSE=0 lrf
 ```
 
 ```powershell
 # Windows PowerShell
-$env:LRF_MOUSE=1; lrf
+$env:LRF_MOUSE=0; lrf
 ```
 
 ```bat
 REM Windows cmd.exe
-set LRF_MOUSE=1 && lrf
+set LRF_MOUSE=0 && lrf
 ```
 
-Drag-selection then uses the app's own copy path. The agent side panel and live
-sync both reconnect automatically after a farm restart.
+The agent side panel and live sync both reconnect automatically after a farm
+restart.
 
 If a connected desktop companion stops answering, the farm marks that machine
 backend offline instead of blocking the turn: the chat continues without its
