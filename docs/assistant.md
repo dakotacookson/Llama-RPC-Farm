@@ -223,6 +223,14 @@ harness is active. Jobs/results are owner-scoped and the harness is considered
 connected only while it polls. Android keeps using Open Terminal (no arbitrary
 native shell).
 
+A companion that stops answering is never allowed to hang a turn. Chat
+preparation gives its plugin catalog a ~1 s budget; if it does not reply, the
+farm marks that harness offline, deselects it so other backends can be used,
+closes its live channel so it reconnects, and continues without its plugin
+tools. The next successful poll/WebSocket registration clears the offline
+state and it can be selected again. This is server-side, so it applies to the
+web Harness, the TUI, and mobile clients on Linux, Windows, and macOS alike.
+
 ## Sub-agents
 
 The Harness can delegate independent subtasks to background **sub-agents**

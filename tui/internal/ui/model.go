@@ -138,6 +138,7 @@ type Model struct {
 	toolOpen         map[string]bool
 	clickRegions     []clickRegion
 	frameLines       []string
+	mouseEnabled     bool
 	mouseDown        bool
 	selActive        bool
 	selStartRow      int
@@ -186,6 +187,7 @@ type Model struct {
 	eventsRetry   int
 	agentsCancel  context.CancelFunc
 	agentsCh      chan tea.Msg
+	agentsRetry   int
 	agents        []map[string]any
 	todos         []api.Todo
 	capacity      api.Capacity
@@ -366,8 +368,8 @@ type agentDetailMsg struct {
 type agentTickMsg struct{}
 type agentSpinMsg struct{}
 type syncMsg struct{ ev map[string]any }
-type syncConnectedMsg struct{}
-type syncClosedMsg struct{}
+type syncConnectedMsg struct{ ch chan tea.Msg }
+type syncClosedMsg struct{ ch chan tea.Msg }
 type eventsReconnectMsg struct{}
 type commandDoneMsg struct {
 	text   string
@@ -398,7 +400,19 @@ type capacityMsg struct {
 	cap   api.Capacity
 	model string
 }
-type agentsClosedMsg struct{}
+type agentsClosedMsg struct{ ch chan tea.Msg }
+type agentsConnectedMsg struct{ ch chan tea.Msg }
+type agentsReconnectMsg struct{}
+
+// MouseEnabled reports whether in-app mouse click targets are opted in.
+// Default off so the terminal owns selection/copy/paste (no motion lag).
+func MouseEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("LRF_MOUSE"))) {
+	case "1", "true", "on", "yes":
+		return true
+	}
+	return false
+}
 
 func New(opts Options) *Model {
 	ta := textarea.New()
@@ -469,6 +483,7 @@ func New(opts Options) *Model {
 		themes:         themes,
 		themeFamily:    family,
 		themeMode:      mode,
+		mouseEnabled:   MouseEnabled(),
 	}
 	m.applyTheme(family, mode)
 	if opts.LoadOutbox != nil {
@@ -644,12 +659,6 @@ func (m *Model) listenEvents() tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.eventsCancel = cancel
 	m.eventsCh = ch
-	m.client.OnConnect = func() {
-		select {
-		case ch <- syncConnectedMsg{}:
-		case <-ctx.Done():
-		}
-	}
 	go func() {
 		defer close(ch)
 		err := m.client.EventStream(ctx, func(ev map[string]any) {
@@ -657,27 +666,50 @@ func (m *Model) listenEvents() tea.Cmd {
 			case ch <- syncMsg{ev}:
 			case <-ctx.Done():
 			}
+		}, func() {
+			select {
+			case ch <- syncConnectedMsg{ch}:
+			case <-ctx.Done():
+			}
 		})
 		if err != nil && ctx.Err() == nil {
 			ch <- errMsg{err}
 		}
-		ch <- syncClosedMsg{}
+		ch <- syncClosedMsg{ch}
 	}()
 	return waitForStream(ch)
 }
 
-// nextEventsBackoff returns a bounded, jittered delay for the next live-sync
-// reconnect attempt. Attempts are reset whenever the stream reconnects.
-func (m *Model) nextEventsBackoff() time.Duration {
-	if m.eventsRetry < 6 {
-		m.eventsRetry++
+// reconnectDelay returns a bounded, jittered delay for a reconnect attempt.
+func reconnectDelay(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
 	}
-	base := time.Duration(1<<uint(m.eventsRetry-1)) * 500 * time.Millisecond
+	if attempt > 6 {
+		attempt = 6
+	}
+	base := time.Duration(1<<uint(attempt-1)) * 500 * time.Millisecond
 	if base > 30*time.Second {
 		base = 30 * time.Second
 	}
 	jitter := time.Duration(rand.Int63n(int64(base/2) + 1))
 	return base + jitter
+}
+
+// nextEventsBackoff advances the live-sync reconnect counter.
+func (m *Model) nextEventsBackoff() time.Duration {
+	if m.eventsRetry < 6 {
+		m.eventsRetry++
+	}
+	return reconnectDelay(m.eventsRetry)
+}
+
+// nextAgentsBackoff advances the agent-stream reconnect counter.
+func (m *Model) nextAgentsBackoff() time.Duration {
+	if m.agentsRetry < 6 {
+		m.agentsRetry++
+	}
+	return reconnectDelay(m.agentsRetry)
 }
 
 func waitMsg(ch <-chan tea.Msg) tea.Msg { return <-ch }
@@ -771,6 +803,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.applyTheme(m.themeFamily, m.themeMode)
 
 	case agentsMsg:
+		m.agentsRetry = 0
 		incoming := msg.agents
 		ids := map[string]bool{}
 		for _, a := range incoming {
@@ -831,6 +864,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case agentEventMsg:
+		m.agentsRetry = 0
 		if msg.agent != nil {
 			id := fmt.Sprint(msg.agent["id"])
 			found := false
@@ -858,9 +892,38 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.agentSel = map[string]bool{}
 		return m, m.loadAgents()
 
-	case agentsClosedMsg:
-		m.agentsCh = nil
+	case agentsConnectedMsg:
+		// Ignore a stale stream that was already replaced by a newer one.
+		if msg.ch != m.agentsCh {
+			return m, nil
+		}
+		// The agents stream sends an initial snapshot right after connect; just
+		// reset backoff and keep the reader armed for the next event.
+		m.agentsRetry = 0
+		if m.agentsCh != nil {
+			return m, waitForStream(m.agentsCh)
+		}
 		return m, nil
+
+	case agentsClosedMsg:
+		// A cancel+restart (e.g. switching chats) closes the old stream after the
+		// new one is installed; only the current channel may clear or reconnect.
+		if msg.ch != m.agentsCh {
+			return m, nil
+		}
+		m.agentsCh = nil
+		m.agentsCancel = nil
+		if m.loginNeeded {
+			return m, nil
+		}
+		delay := m.nextAgentsBackoff()
+		return m, tea.Tick(delay, func(time.Time) tea.Msg { return agentsReconnectMsg{} })
+
+	case agentsReconnectMsg:
+		if m.agentsCh != nil || m.loginNeeded {
+			return m, nil
+		}
+		return m, m.listenAgents()
 
 	case todosMsg:
 		m.todos = msg.todos
@@ -1123,6 +1186,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case syncConnectedMsg:
+		if msg.ch != m.eventsCh {
+			return m, nil
+		}
 		// The server confirmed the live-sync stream: reset backoff and leave
 		// any reconnecting state. Keep the reader armed for the next event.
 		m.eventsRetry = 0
@@ -1138,10 +1204,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case syncClosedMsg:
+		if msg.ch != m.eventsCh {
+			return m, nil
+		}
 		m.eventsCh = nil
 		m.eventsStarted = false
 		m.eventsCancel = nil
-		m.client.OnConnect = nil
 		if m.loginNeeded {
 			return m, nil
 		}
@@ -2351,7 +2419,10 @@ func (m *Model) renderThinkingBlock(idx int, msg api.Message, width int) string 
 	if open {
 		arrow = "▾"
 	}
-	label := arrow + " Thinking · click"
+	label := arrow + " Thinking"
+	if m.mouseEnabled {
+		label += " · click"
+	}
 	streaming := m.busy && m.curIndex == idx
 	if streaming {
 		spin := agentSpinnerFrames[m.anim%len(agentSpinnerFrames)]
@@ -2520,15 +2591,6 @@ func (m *Model) syncToolTrace() {
 	if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
 		m.chat.Messages[m.curIndex].Tools = append([]api.Tool(nil), m.toolTrace...)
 	}
-}
-
-// streamTail returns a blinking cursor to append to the message currently
-// streaming, or "" when nothing is streaming / during the off phase.
-func (m *Model) streamTail(idx int) string {
-	if m.busy && m.curIndex == idx && m.anim%10 < 6 {
-		return " ▋"
-	}
-	return ""
 }
 
 func chatAgo(ts float64) string {
@@ -2748,10 +2810,6 @@ func (m *Model) renderLog() string {
 					b.WriteString(m.renderAssistantText(seg.Text) + "\n\n")
 				}
 			}
-			// Blinking cursor while this message is still streaming.
-			if m.busy && m.curIndex == idx && m.anim%10 < 6 {
-				b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▋") + "\n\n")
-			}
 		} else {
 			for ti, tool := range msg.Tools {
 				lineNo := strings.Count(b.String(), "\n")
@@ -2762,9 +2820,7 @@ func (m *Model) renderLog() string {
 				b.WriteString(tb + "\n\n")
 			}
 			if msg.Content != "" {
-				b.WriteString(m.renderAssistantText(msg.Content+m.streamTail(idx)) + "\n\n")
-			} else if m.streamTail(idx) != "" {
-				b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▋") + "\n\n")
+				b.WriteString(m.renderAssistantText(msg.Content) + "\n\n")
 			}
 		}
 	}
@@ -2788,7 +2844,12 @@ func (m *Model) renderLog() string {
 				dot = "●"
 			}
 			lineNo := strings.Count(b.String(), "\n")
-			line := "  " + dot + " " + truncate(name, 26) + "  " + status + " · click"
+			line := "  " + dot + " " + truncate(name, 26) + "  " + status
+			if m.mouseEnabled {
+				line += " · click"
+			} else {
+				line += " · /agents"
+			}
 			m.clickRegions = append(m.clickRegions, clickRegion{Start: lineNo, End: lineNo, Kind: "agent", ID: id})
 			if i == 0 {
 				line = highlightSelected(line)
@@ -6082,11 +6143,17 @@ func (m *Model) listenAgents() tea.Cmd {
 					}
 				}
 			}
+		}, func() {
+			select {
+			case ch <- agentsConnectedMsg{ch}:
+			case <-ctx.Done():
+			}
 		})
-		if err != nil && ctx.Err() == nil {
-			ch <- errMsg{err}
-		}
-		ch <- agentsClosedMsg{}
+		// Connection failures are handled by reconnect below; the settings
+		// stream owns auth/login surfacing so a dropped agent stream can't
+		// flash a global error or leave the side panel empty.
+		_ = err
+		ch <- agentsClosedMsg{ch}
 	}()
 	return waitForStream(ch)
 }
@@ -7115,7 +7182,10 @@ func (m *Model) View() string {
 	} else if m.notice != "" {
 		statusLine += lipgloss.NewStyle().Foreground(muted).MaxWidth(m.width).Render(m.notice) + "\n"
 	}
-	hintText := "enter send · shift+enter newline · click thinking/tools · pgup/pgdn scroll"
+	hintText := "enter send · shift+enter newline · ctrl+t tools · /agents · pgup/pgdn scroll"
+	if m.mouseEnabled {
+		hintText = "enter send · shift+enter newline · click thinking/tools · pgup/pgdn scroll"
+	}
 	if m.busy {
 		hintText = "esc/ctrl+x stop · enter queue · ctrl+q queue · pgup/pgdn scroll"
 	}

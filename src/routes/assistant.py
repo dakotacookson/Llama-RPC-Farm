@@ -940,14 +940,16 @@ def _merge_provider_models(ctx: dict, providers) -> None:
 _PLUGIN_TOOLS_CACHE: dict = {}
 
 
-async def _desktop_plugin_catalog(owner: str) -> dict:
+async def _desktop_plugin_catalog(owner: str, wait: float | None = None) -> dict:
     now = time.time()
     cached = _PLUGIN_TOOLS_CACHE.get(owner)
-    if cached and now - cached.get("ts", 0) < 10:
+    if cached and now - cached.get("ts", 0) < cached.get("ttl", 10):
         return cached.get("catalog") or {"tools": [], "commands": [], "agents": []}
     res = await companion_harness.enqueue_job(
-        owner, {"kind": "fs", "op": "plugin_catalog", "args": {}}, 8)
-    data = res.get("data") if res.get("ok") else None
+        owner, {"kind": "fs", "op": "plugin_catalog", "args": {}}, 8, wait=wait)
+    ok = bool(res.get("ok"))
+    err = str(res.get("error") or "")
+    data = res.get("data") if ok else None
     if not isinstance(data, dict):
         data = {"tools": [], "commands": [], "agents": [], "providers": []}
     data = {
@@ -958,7 +960,19 @@ async def _desktop_plugin_catalog(owner: str) -> dict:
         "plugins": data.get("plugins") if isinstance(data.get("plugins"), list) else [],
         "dir": str(data.get("dir") or ""),
     }
-    _PLUGIN_TOOLS_CACHE[owner] = {"ts": now, "catalog": data}
+    # A silent companion must not be retried on every turn. Mark it offline
+    # (which deselects it and closes its WS so it can reconnect) and cache the
+    # empty result briefly so the next message stays fast.
+    failed = (not ok) and ("timed out" in err or "queue is full" in err)
+    if failed:
+        hid = companion_harness.mark_unresponsive(
+            owner, harness_id=res.get("harness_id"), reason=err)
+        if hid:
+            assistant_events.publish(owner, {
+                "type": "desktop_harnesses", "harness_id": hid,
+                "reason": err})
+    _PLUGIN_TOOLS_CACHE[owner] = {
+        "ts": now, "ttl": 30 if failed else 10, "catalog": data}
     return data
 
 
@@ -5942,8 +5956,19 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     store_key = _store_key(request)
     settings = _load_settings(owner, store_key)
     companion_mode = companion_harness.connected(owner)
-    plugin_catalog = (await _desktop_plugin_catalog(owner)
-                      if companion_mode else {})
+    plugin_catalog = {}
+    if companion_mode:
+        # Never let a wedged companion block the turn. A healthy one answers in
+        # well under a second; otherwise proceed without its tools, mark it
+        # offline for the UI, and let it re-register in the background.
+        try:
+            plugin_catalog = await asyncio.wait_for(
+                _desktop_plugin_catalog(owner, wait=1.0), timeout=2.0)
+        except asyncio.TimeoutError:
+            companion_harness.mark_unresponsive(
+                owner, reason="companion did not answer within 2s")
+            assistant_events.publish(owner, {"type": "desktop_harnesses"})
+            plugin_catalog = {}
     plugin_catalog = _filter_plugin_catalog(
         plugin_catalog, access.request_plugins_allow(request))
     ctx = await run_in_threadpool(_context, request)
@@ -7101,7 +7126,7 @@ async def assistant_harness_poll(request: Request, timeout: int = 25,
                                  harness_id: str | None = None,
                                  harness_name: str | None = None,
                                  platform_name: str = "",
-                                 arch: str = ""):
+                                 arch: str = "", version: str = ""):
     """Long-poll for a job from one desktop companion harness."""
     owner = _owner(request)
     name = str(harness_name or "").strip()
@@ -7110,7 +7135,7 @@ async def assistant_harness_poll(request: Request, timeout: int = 25,
     job = await companion_harness.poll(
         owner, max(5, min(int(timeout), 50)), workspace,
         harness_id=harness_id, harness_name=name,
-        platform=platform_name, arch=arch)
+        platform=platform_name, arch=arch, version=version)
     _invalidate_config_cache(owner)
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     return {"job": job, "connected": companion_harness.connected(owner),
@@ -7167,8 +7192,11 @@ async def companion_harness_ws(websocket: WebSocket):
     companion_harness.connect_ws(
         owner, hid, name, workspace,
         platform=str(q.get("platform") or ""),
-        arch=str(q.get("arch") or ""))
-    companion_harness.register_ws(owner, hid, websocket.send_json)
+        arch=str(q.get("arch") or ""),
+        version=str(q.get("version") or ""))
+    companion_harness.register_ws(
+        owner, hid, websocket.send_json,
+        lambda: asyncio.create_task(websocket.close()))
     _invalidate_config_cache(owner)
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     done = asyncio.Event()

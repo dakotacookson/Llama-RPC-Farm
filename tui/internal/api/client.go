@@ -29,10 +29,6 @@ type Client struct {
 	PinSHA256 string
 	AllowHTTP bool
 	OnTLSPin  func(string)
-	// OnConnect fires when the server confirms an event stream with its
-	// ": connected" preface. It lets the TUI reset reconnect backoff and
-	// flip out of a "reconnecting" state even before the first data event.
-	OnConnect func()
 }
 
 type HTTPError struct {
@@ -404,12 +400,13 @@ func (c *Client) Stream(ctx context.Context, path string, body any, onEvent func
 }
 
 // EventStream follows the farm's settings/chat/notification SSE channel.
-func (c *Client) EventStream(ctx context.Context, onEvent func(map[string]any)) error {
-	return c.EventStreamPath(ctx, "/api/assistant/settings/stream", onEvent)
+func (c *Client) EventStream(ctx context.Context, onEvent func(map[string]any), onConnect func()) error {
+	return c.EventStreamPath(ctx, "/api/assistant/settings/stream", onEvent, onConnect)
 }
 
-// EventStreamPath follows any farm SSE GET endpoint.
-func (c *Client) EventStreamPath(ctx context.Context, path string, onEvent func(map[string]any)) error {
+// EventStreamPath follows any farm SSE GET endpoint. onConnect (optional) runs
+// once the server confirms the stream with its ": connected" preface.
+func (c *Client) EventStreamPath(ctx context.Context, path string, onEvent func(map[string]any), onConnect func()) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.Base+path, nil)
 	if err != nil {
 		return err
@@ -433,8 +430,8 @@ func (c *Client) EventStreamPath(ctx context.Context, path string, onEvent func(
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
 		if strings.HasPrefix(line, ":") {
-			if strings.Contains(line, "connected") && c.OnConnect != nil {
-				c.OnConnect()
+			if strings.Contains(line, "connected") && onConnect != nil {
+				onConnect()
 			}
 			continue
 		}

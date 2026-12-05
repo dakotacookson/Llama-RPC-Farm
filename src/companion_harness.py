@@ -13,8 +13,12 @@ import uuid
 _STATE: dict = {}
 _RESULTS: dict = {}
 _WS_SENDERS: dict = {}
+_WS_CLOSERS: dict = {}
 
 CONNECTED_WINDOW = 8.0
+# How long a harness that stopped answering jobs is considered offline before
+# it may be selected again. A successful poll/WS registration clears it early.
+DEGRADED_SECONDS = 45.0
 MAX_QUEUE = 100
 MAX_OUTPUT = 20000
 DEFAULT_ID = "default"
@@ -35,14 +39,26 @@ def _harness(owner: str, harness_id: str | None = None) -> dict:
     if h is None:
         h = {"queue": asyncio.Queue(maxsize=MAX_QUEUE),
              "last_poll": 0.0, "workspace": "", "name": hid,
-             "platform": "", "arch": ""}
+             "platform": "", "arch": "", "version": "",
+             "degraded_until": 0.0, "last_error": ""}
         st["harnesses"][hid] = h
     return h
+
+
+def _clear_degraded(h) -> None:
+    if not h:
+        return
+    h["degraded_until"] = 0.0
+    h["last_error"] = ""
 
 
 def _connected_at(h: dict) -> bool:
     now = time.time()
     if not h:
+        return False
+    # A harness that timed out on a control job is offline until it proves it
+    # is alive again by polling/connecting; being "recently seen" is not enough.
+    if float(h.get("degraded_until") or 0) > now:
         return False
     if h.get("ws_connected"):
         return True
@@ -62,12 +78,47 @@ def harnesses(owner: str, include_offline: bool = False) -> list:
                     "workspace": str(h.get("workspace") or ""),
                     "platform": str(h.get("platform") or ""),
                     "arch": str(h.get("arch") or ""),
+                    "version": str(h.get("version") or ""),
                     "connected": live,
                     # Alias kept in sync for clients (e.g. the Go TUI) that
                     # read an ``online`` field; ``connected`` stays canonical.
                     "online": live,
+                    "degraded": float(h.get("degraded_until") or 0) > time.time(),
+                    "last_error": str(h.get("last_error") or ""),
                     "selected": hid == (st.get("selected") or "")})
     return out
+
+
+def mark_unresponsive(owner: str, harness_id: str | None = None,
+                      reason: str = "") -> str:
+    """Take a wedged harness out of routing until it re-registers.
+
+    Drops the live WS sender so the companion's channel actually closes and it
+    reconnects, marks the harness degraded/offline, and clears the selection so
+    new turns stop waiting on it. The next successful poll/WS clears the state.
+    """
+    st = _owner_state(owner)
+    hid = str(harness_id or st.get("selected") or DEFAULT_ID)
+    h = st["harnesses"].get(hid)
+    if h is None:
+        return ""
+    h["degraded_until"] = time.time() + DEGRADED_SECONDS
+    h["last_error"] = str(reason or "companion did not answer")[:300]
+    h["ws_connected"] = False
+    h["polling_until"] = 0.0
+    h["last_poll"] = 0.0
+    _WS_SENDERS.pop((owner, hid), None)
+    closer = _WS_CLOSERS.pop((owner, hid), None)
+    if closer is not None:
+        # Force the companion's channel closed so it reconnects and re-registers
+        # instead of sitting on a half-open socket.
+        try:
+            closer()
+        except Exception:
+            pass
+    if (st.get("selected") or "") == hid:
+        st["selected"] = ""
+    return hid
 
 
 def selected(owner: str) -> str:
@@ -141,10 +192,11 @@ def workspace(owner: str, harness_id: str | None = None) -> str:
 async def poll(owner: str, timeout: float = 25.0, workspace=None,
                harness_id: str | None = None,
                harness_name: str | None = None, platform: str = "",
-               arch: str = ""):
+               arch: str = "", version: str = ""):
     hid = str(harness_id or DEFAULT_ID)[:120]
     st = _owner_state(owner)
     h = _harness(owner, hid)
+    _clear_degraded(h)
     h["last_poll"] = time.time()
     h["polling_until"] = time.time() + max(1.0, timeout) + 2.0
     if harness_name:
@@ -154,6 +206,8 @@ async def poll(owner: str, timeout: float = 25.0, workspace=None,
     if platform:
         h["platform"] = str(platform)[:40]
         h["arch"] = str(arch or "")[:40]
+    if version:
+        h["version"] = str(version)[:40]
     if not st.get("selected"):
         st["selected"] = hid
     try:
@@ -167,12 +221,17 @@ async def poll(owner: str, timeout: float = 25.0, workspace=None,
     return job
 
 
-def register_ws(owner: str, harness_id: str, sender) -> None:
-    _WS_SENDERS[(owner, str(harness_id))] = sender
+def register_ws(owner: str, harness_id: str, sender, closer=None) -> None:
+    key = (owner, str(harness_id))
+    _WS_SENDERS[key] = sender
+    if closer is not None:
+        _WS_CLOSERS[key] = closer
 
 
 def unregister_ws(owner: str, harness_id: str) -> None:
-    _WS_SENDERS.pop((owner, str(harness_id)), None)
+    key = (owner, str(harness_id))
+    _WS_SENDERS.pop(key, None)
+    _WS_CLOSERS.pop(key, None)
 
 
 async def broadcast_event(owner: str, event: dict) -> None:
@@ -187,8 +246,9 @@ async def broadcast_event(owner: str, event: dict) -> None:
 
 def connect_ws(owner: str, harness_id: str, name: str = "",
                workspace: str = "", platform: str = "",
-               arch: str = "") -> None:
+               arch: str = "", version: str = "") -> None:
     h = _harness(owner, harness_id)
+    _clear_degraded(h)
     h["ws_connected"] = True
     h["last_poll"] = time.time()
     if name:
@@ -198,6 +258,8 @@ def connect_ws(owner: str, harness_id: str, name: str = "",
     if platform:
         h["platform"] = str(platform)[:40]
         h["arch"] = str(arch or "")[:40]
+    if version:
+        h["version"] = str(version)[:40]
     st = _owner_state(owner)
     if not st.get("selected"):
         st["selected"] = str(harness_id)
@@ -225,15 +287,18 @@ async def next_ws_job(owner: str, harness_id: str, timeout: float = 20.0):
 
 
 async def enqueue_job(owner: str, job: dict, timeout: int = 60,
-                      harness_id: str | None = None) -> dict:
+                      harness_id: str | None = None,
+                      wait: float | None = None) -> dict:
     h = _active_harness(owner, harness_id)
     if h is None:
         return {"ok": False,
                 "error": ("Companion harness is not connected. "
                           "Open the companion app with the harness enabled.")}
+    st = _owner_state(owner)
+    hid = next((k for k, v in st["harnesses"].items() if v is h), "")
     job_id = uuid.uuid4().hex
     fut = asyncio.get_running_loop().create_future()
-    _RESULTS[job_id] = (owner, fut)
+    _RESULTS[job_id] = (owner, fut, hid)
     payload = dict(job or {})
     payload["id"] = job_id
     ws = str(h.get("workspace") or "")
@@ -244,13 +309,18 @@ async def enqueue_job(owner: str, job: dict, timeout: int = 60,
         h["queue"].put_nowait(payload)
     except asyncio.QueueFull:
         _RESULTS.pop(job_id, None)
-        return {"ok": False, "error": "Companion harness queue is full"}
+        return {"ok": False, "error": "Companion harness queue is full",
+                "harness_id": hid}
+    wait_s = (float(wait) if wait is not None
+              else float(max(2, int(timeout)) + 15))
     try:
-        res = await asyncio.wait_for(fut, timeout=max(2, int(timeout)) + 15)
+        res = await asyncio.wait_for(fut, timeout=max(0.2, wait_s))
     except asyncio.TimeoutError:
-        return {"ok": False, "error": "Companion harness timed out"}
+        return {"ok": False, "error": "Companion harness timed out",
+                "harness_id": hid}
     finally:
         _RESULTS.pop(job_id, None)
+    _clear_degraded(h)
     return res
 
 
@@ -267,7 +337,8 @@ def submit(owner: str, job_id: str, exit_code: int, output: str,
     ent = _RESULTS.get(job_id)
     if not ent:
         return False
-    job_owner, fut = ent
+    job_owner, fut = ent[0], ent[1]
+    hid = ent[2] if len(ent) > 2 else ""
     if job_owner != owner:
         return False
     if not fut.done():
@@ -277,4 +348,6 @@ def submit(owner: str, job_id: str, exit_code: int, output: str,
             "output": str(output or "")[:MAX_OUTPUT],
             "data": data,
         })
+    if hid:
+        _clear_degraded(_owner_state(owner)["harnesses"].get(hid))
     return True

@@ -71,7 +71,34 @@ for the last error (auth, rate limit, farm error, dropped connection).
 
 `enter` send · `ctrl+j` newline · `esc`/`ctrl+x` stop · `ctrl+n` new chat ·
 `ctrl+b` toggle chat list · `ctrl+a` toggle the live agent side panel ·
-`pgup`/`pgdown` scroll · `ctrl+r` reload.
+`pgup`/`pgdown` scroll · `ctrl+r` reload · `ctrl+t` expand tool details.
+
+Selection and copy/paste are handled by your terminal natively by default (no
+mouse capture, so dragging stays smooth). To opt into in-app click targets for
+tool cards and agent rows, set `LRF_MOUSE=1` before launching:
+
+```bash
+# Linux / macOS
+LRF_MOUSE=1 lrf
+```
+
+```powershell
+# Windows PowerShell
+$env:LRF_MOUSE=1; lrf
+```
+
+```bat
+REM Windows cmd.exe
+set LRF_MOUSE=1 && lrf
+```
+
+Drag-selection then uses the app's own copy path. The agent side panel and live
+sync both reconnect automatically after a farm restart.
+
+If a connected desktop companion stops answering, the farm marks that machine
+backend offline instead of blocking the turn: the chat continues without its
+plugin tools, the companion is deselected, and it reconnects and re-registers
+automatically (or can be picked again from `/machine`).
 
 The header always shows the current machine (`Farm`, `Farm native`, or the
 selected companion harness). While generating, the footer shows the stop keys.
