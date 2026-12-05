@@ -8207,3 +8207,31 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
 .kb-agents-switch button.active { color: var(--text); border-color: var(--accent); background: var(--accent-dim); }
 .kb-footer { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border-soft); flex-wrap: wrap; }
 .kb-auto-btn.active { border-color: var(--accent); color: var(--accent); background: var(--accent-dim); }
+
+/* Board lives in the chat column; on medium widths keep the side panel
+   beside it instead of stacking the side panel above a collapsed chat. */
+@media (min-width: 721px) and (max-width: 980px) {
+  #asst-shell.kb-open { flex-direction: row; }
+  #asst-shell.kb-open .asst-side-window { height: 100%; max-height: none; }
+}
+
+/* Board card detail / model picker modal */
+.kb-modal { position: absolute; inset: 0; z-index: 40; display: grid; place-items: center; }
+.kb-modal.hidden { display: none !important; }
+.kb-modal-backdrop { position: absolute; inset: 0; background: rgba(0,0,0,.55); backdrop-filter: blur(3px); }
+.kb-modal-dialog { position: relative; z-index: 1; width: min(720px, 92%); max-height: 84%; overflow: auto; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 14px; box-shadow: 0 24px 70px rgba(0,0,0,.45); }
+.kb-modal-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.kb-modal-head h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.kb-modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+.kb-model-list { display: flex; flex-direction: column; gap: 6px; max-height: 50vh; overflow: auto; margin: 6px 0; }
+.kb-model-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 9px 11px; border: 1px solid var(--border-soft); border-radius: 9px; background: var(--inset); color: var(--text); cursor: pointer; font: inherit; text-align: left; }
+.kb-model-row:hover { border-color: var(--accent); }
+.kb-model-row.selected { border-color: var(--accent); background: var(--accent-dim); }
+.kb-model-name { font-family: var(--mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; }
+.kb-model-cap { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.kb-move-grid { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 10px; }
+.kb-move-btn.active { border-color: var(--accent); color: var(--accent); }
+.kb-card[draggable="true"] { cursor: grab; }
+.kb-card.kb-dragging { opacity: .45; }
+.kb-col.kb-drop { outline: 2px dashed var(--accent); outline-offset: -3px; background: var(--accent-dim); }
+@media (max-width: 720px) { .kb-modal-dialog { width: 96%; max-height: 88%; } }

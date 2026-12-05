@@ -667,8 +667,9 @@ def _asset_version():
     never serve a stale cached app.js against a new index.html."""
     try:
         paths = [os.path.join(ASSET_DIR, "ui", "static", f)
-                 for f in ("app.js", "style.css")]
-        mt = str(int(max(os.path.getmtime(p) for p in paths)))
+                 for f in ("app.js", "style.css", "board.js")]
+        paths = [p for p in paths if os.path.exists(p)]
+        mt = str(int(max(os.path.getmtime(p) for p in paths))) if paths else "0"
     except OSError:
         mt = "0"
     return f"{mt}-{_DAEMON_BOOT}"

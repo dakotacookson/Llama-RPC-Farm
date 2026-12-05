@@ -22872,8 +22872,10 @@ async function asstSend() {
         render(); return;
       }
       if (ev.tool_result) {
-        const row = [...toolTrace].reverse().find(t => t.name === ev.tool_result.name && t.output == null);
-        if (row) row.output = ev.tool_result.output || "";
+        const tr = ev.tool_result;
+        const byId = tr.id ? toolTrace.find(t => t.streamId === tr.id && t.output == null) : null;
+        const row = byId || [...toolTrace].reverse().find(t => t.name === tr.name && t.output == null);
+        if (row) row.output = tr.output || "";
         else {
           const orphan = { name: ev.tool_result.name || "tool", args: {}, output: ev.tool_result.output || "" };
           toolTrace.push(orphan);

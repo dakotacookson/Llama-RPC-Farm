@@ -22,19 +22,21 @@ def test_kanban_tools_create_list_update_land():
     assert "created" in out
     board = assistant_board.get_board(owner, chat)
     assert len(board["cards"]) == 2
-    ids = [c["id"] for c in board["cards"]]
+    by_title = {c["title"]: c for c in board["cards"]}
+    a = by_title["A"]
+    b = by_title["B"]
     out = asyncio.run(run("board_list", {}))
     assert "A" in out and "B" in out
-    out = asyncio.run(run("board_update", {"id": ids[0], "priority": 3}))
+    out = asyncio.run(run("board_update", {"id": a["id"], "priority": 3}))
     assert "updated" in out
-    a = assistant_board.claim_card(owner, ids[0], "x")
-    assistant_board.complete_card(owner, ids[0], "x", summary="ok")
-    assert assistant_board.get_card(owner, ids[1])["status"] == "ready"
+    assistant_board.claim_card(owner, a["id"], "x")
+    assistant_board.complete_card(owner, a["id"], "x", summary="ok")
+    assert assistant_board.get_card(owner, b["id"])["status"] == "ready"
     # review + land
-    assistant_board.update_card(owner, ids[1], status="review")
-    out = asyncio.run(run("board_land", {"id": ids[1]}))
+    assistant_board.update_card(owner, b["id"], status="review")
+    out = asyncio.run(run("board_land", {"id": b["id"]}))
     assert "landed" in out
-    assert assistant_board.get_card(owner, ids[1])["status"] == "done"
+    assert assistant_board.get_card(owner, b["id"])["status"] == "done"
 
 
 def test_scheduler_dispatches_ready_cards():

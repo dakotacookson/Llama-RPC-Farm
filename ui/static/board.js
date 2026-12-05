@@ -59,7 +59,9 @@
   function build() {
     if (S.root) return S.root;
     var host = document.getElementById("asst-main") ||
-      document.querySelector(".asst-main") || document.body;
+      document.querySelector(".asst-main") ||
+      document.getElementById("asst-shell") ||
+      document.querySelector(".asst-shell") || document.body;
     var m = document.createElement("section");
     m.id = "kb-panel";
     m.className = "kb-panel hidden";
@@ -75,7 +77,10 @@
       '<button type="button" class="small" data-kb-close aria-label="Back to chat">Close</button>' +
       '</div></div>' +
       '<div id="kb-body" class="kb-body"></div>' +
-      '<div id="kb-detail" class="kb-detail" hidden></div>' +
+      '<div id="kb-modal" class="kb-modal hidden" role="dialog" aria-modal="true">' +
+      '<div class="kb-modal-backdrop" data-kb-modal-close></div>' +
+      '<div class="kb-modal-dialog"><div id="kb-modal-content"></div></div>' +
+      '</div>' +
       '<div class="kb-footer"><span id="kb-status" class="hint"></span>' +
       '<span class="kb-note">Cards and contracts are created by the Harness — ask it to plan work.</span>' +
       '<span class="kb-spacer"></span>' +
@@ -84,6 +89,11 @@
     host.appendChild(m);
     S.root = m;
     m.addEventListener("click", onClick);
+    m.addEventListener("dragstart", onDragStart);
+    m.addEventListener("dragover", onDragOver);
+    m.addEventListener("dragleave", onDragLeave);
+    m.addEventListener("drop", onDrop);
+    m.addEventListener("dragend", onDragEnd);
     return m;
   }
 
@@ -150,6 +160,7 @@
     S.chatId = "";
     S.open = true;
     S.root.classList.remove("hidden");
+    document.getElementById("asst-shell")?.classList.add("kb-open");
     setAgentsView("board");
     load(true);
     if (S.timer) clearInterval(S.timer);
@@ -160,6 +171,7 @@
   function close() {
     S.open = false;
     if (S.root) S.root.classList.add("hidden");
+    document.getElementById("asst-shell")?.classList.remove("kb-open");
     if (S.timer) { clearInterval(S.timer); S.timer = null; }
     setAgentsView("agents");
   }
@@ -207,7 +219,8 @@
     Object.keys(extra).forEach(function (s) { html += column(s, s, extra[s]); });
     html += "</div>";
     body.innerHTML = html;
-    if (S.detail) renderDetail();
+    var modal = document.getElementById("kb-modal");
+    if (S.detail && modal && !modal.classList.contains("hidden")) renderDetail();
     setStatus(S.cards.length + " card(s) · owner board");
   }
 
@@ -229,7 +242,7 @@
     var deps = (c.depends_on || []).length;
     var kids = S.cards.filter(function (x) { return x.parent_id === c.id; });
     var m = cardModel(c);
-    return '<article class="' + cls + '" data-card-id="' + esc(c.id) + '">' +
+    return '<article class="' + cls + '" draggable="true" data-card-id="' + esc(c.id) + '">' +
       '<div class="kb-card-top"><span class="kb-prio p' + (c.priority | 0) + '" title="priority">' + prio(c.priority) + "</span>" +
       '<span class="kb-title">' + esc(c.title || "(untitled)") + "</span>" +
       (kids.length ? '<span class="kb-badge">epic ' + kids.length + "</span>" : "") +
@@ -243,7 +256,6 @@
       '<div class="kb-actions">' +
       (c.status !== "done" && c.status !== "cancelled" ?
         '<button type="button" class="small" data-kb-act="dispatch" data-id="' + esc(c.id) + '">Dispatch</button>' : "") +
-      '<button type="button" class="small" data-kb-act="move" data-id="' + esc(c.id) + '">Move</button>' +
       '<button type="button" class="small" data-kb-act="model" data-id="' + esc(c.id) + '">Model</button>' +
       (c.status === "blocked" || c.status === "review" ?
         '<button type="button" class="small" data-kb-act="retry" data-id="' + esc(c.id) + '">Retry</button>' : "") +
@@ -255,38 +267,68 @@
       "</div></article>";
   }
 
+  function openModal(html) {
+    var box = document.getElementById("kb-modal");
+    var content = document.getElementById("kb-modal-content");
+    if (!box || !content) return;
+    content.innerHTML = html;
+    box.classList.remove("hidden");
+  }
+
+  function closeModal() {
+    var box = document.getElementById("kb-modal");
+    if (box) box.classList.add("hidden");
+    S.detail = false;
+  }
+
   function renderDetail() {
-    var el = document.getElementById("kb-detail");
-    if (!el) return;
-    var id = S.selected;
-    var c = null;
-    for (var i = 0; i < S.cards.length; i++) if (S.cards[i].id === id) c = S.cards[i];
-    if (!c) { el.hidden = true; return; }
+    var c = find(S.selected);
+    if (!c) { closeModal(); return; }
     var ev = (c.evidence && typeof c.evidence === "object") ? c.evidence : {};
     var kids = S.cards.filter(function (x) { return x.parent_id === c.id; });
-    var acts = S.activity.filter(function (a) { return !a.card_id || a.card_id === c.id; }).slice(-12).reverse();
-    el.hidden = false;
-    el.innerHTML = '<div class="kb-detail-head"><b>' + esc(c.title) + '</b>' +
-      '<button type="button" class="small" data-kb-act="detail-close">Close</button></div>' +
-      '<div class="kb-detail-grid"><div><h4>Card</h4><p class="hint">' + esc(c.body || "(no description)") + "</p>" +
-      '<p class="hint">status ' + esc(c.status) + " · model " + esc(cardModel(c) || "—") +
-      (c.error ? ' · error ' + esc(String(c.error).slice(0, 300)) : "") + "</p></div>" +
+    var acts = S.activity.filter(function (a) {
+      return !a.card_id || a.card_id === c.id;
+    }).slice(-12).reverse();
+    var moves = COLS.map(function (col) {
+      var on = col[0] === c.status ? " active" : "";
+      return '<button type="button" class="small kb-move-btn' + on +
+        '" data-kb-act="move-to" data-id="' + esc(c.id) +
+        '" data-status="' + esc(col[0]) + '">' + esc(col[1]) + "</button>";
+    }).join("");
+    openModal(
+      '<div class="kb-modal-head"><h3>' + esc(c.title || "(untitled)") + "</h3>" +
+      '<button type="button" class="small" data-kb-modal-close>Close</button></div>' +
+      '<div class="kb-detail-grid"><div><h4>Card</h4>' +
+      '<p class="hint">' + esc(c.body || "(no description)") + "</p>" +
+      '<p class="hint">status ' + esc(c.status) + " · model " +
+      esc(cardModel(c) || "—") + " · priority " + esc(String(c.priority)) +
+      " · tries " + esc(c.attempts + "/" + Math.max(c.max_attempts || 3, c.attempts)) +
+      (c.assignee_agent_id ? " · agent " + esc(String(c.assignee_agent_id).slice(0, 8)) : "") +
+      (c.error ? " · error " + esc(String(c.error).slice(0, 300)) : "") + "</p></div>" +
       '<div><h4>Evidence</h4><p class="hint">' + esc(ev.summary || "(none)") + "</p>" +
       (kids.length ? "<h4>Subtasks</h4><ul>" + kids.map(function (k) {
         return "<li>" + esc(k.title) + " — " + esc(k.status) + "</li>";
       }).join("") + "</ul>" : "") + "</div></div>" +
+      '<h4>Move to</h4><div class="kb-move-grid">' + moves + "</div>" +
       '<h4>Activity</h4><ul class="kb-act-list">' + acts.map(function (a) {
         return "<li><span class='hint'>" + esc(ago(a.ts)) + "</span> " +
           esc(a.actor_type || "system") + " · " + esc(a.action) + "</li>";
-      }).join("") + "</ul>";
+      }).join("") + "</ul>");
   }
 
   function onClick(e) {
     var t = e.target;
+    if (t.closest("[data-kb-modal-close]")) { closeModal(); return; }
     if (t.closest("[data-kb-close]")) { close(); return; }
     var auto = t.closest("[data-kb-auto-toggle]");
-    if (auto) {
-      setAuto(!S.settings.auto_dispatch);
+    if (auto) { setAuto(!S.settings.auto_dispatch); return; }
+    var modelRow = t.closest("[data-kb-model]");
+    if (modelRow) {
+      S.modelPick = modelRow.getAttribute("data-kb-model") || "";
+      var list = document.querySelectorAll(".kb-model-row");
+      for (var mi = 0; mi < list.length; mi++) {
+        list[mi].classList.toggle("selected", list[mi] === modelRow);
+      }
       return;
     }
     var act = t.closest("[data-kb-act]");
@@ -296,23 +338,33 @@
     if (a === "refresh") load(true);
     else if (a === "contract") showContract();
     else if (a === "activity") showActivity();
-    else if (a === "land") act("POST", "/api/assistant/board/cards/" + id + "/land");
+    else if (a === "land") { closeModal(); act("POST", "/api/assistant/board/cards/" + id + "/land"); }
     else if (a === "detail") { S.selected = id; S.detail = true; renderDetail(); }
-    else if (a === "detail-close") { S.detail = false; document.getElementById("kb-detail").hidden = true; }
+    else if (a === "detail-close") closeModal();
     else if (a === "delete") {
       if (!confirm("Delete this card and its subtasks?")) return;
+      closeModal();
       act("DELETE", "/api/assistant/board/cards/" + id);
-    } else if (a === "retry") act("POST", "/api/assistant/board/cards/" + id + "/retry");
+    } else if (a === "retry") { closeModal(); act("POST", "/api/assistant/board/cards/" + id + "/retry"); }
     else if (a === "dispatch") {
       var c = find(id);
-      var model = prompt("Model (blank = inherit):", c ? cardModel(c) : "");
-      if (model === null) return;
-      act("POST", "/api/assistant/board/cards/" + id + "/dispatch", { model: model || "" });
+      closeModal();
+      act("POST", "/api/assistant/board/cards/" + id + "/dispatch",
+        { model: (c && c.assignee_model) || "" });
     } else if (a === "decompose") {
       if (!confirm("Split this card into smaller subtasks?")) return;
+      closeModal();
       act("POST", "/api/assistant/board/cards/" + id + "/decompose", { mode: "parallel" });
     } else if (a === "model") pickModel(id);
-    else if (a === "move") moveCard(id);
+    else if (a === "model-apply") {
+      var chosen = S.modelPick || "";
+      closeModal();
+      act("PATCH", "/api/assistant/board/cards/" + id, { model: chosen });
+    } else if (a === "move-to") {
+      var status = act.getAttribute("data-status") || "";
+      closeModal();
+      if (status) act("PATCH", "/api/assistant/board/cards/" + id, { status: status });
+    }
   }
 
   function find(id) {
@@ -336,61 +388,109 @@
 
   function pickModel(id) {
     var c = find(id);
+    var current = c ? cardModel(c) : "";
     call("GET", "/api/assistant/board/models").then(function (d) {
       var models = (d && d.models) || [];
-      if (!models.length) { msg("No models with spare sub-agent slots", "warn"); return; }
-      var lines = models.map(function (m, i) {
-        return (i + 1) + ") " + m.id + "  (spare " + m.spare + "/" + m.capacity + ")";
-      });
-      var pick = prompt("Assign model:\n" + lines.join("\n"), c ? cardModel(c) : "");
-      if (pick === null) return;
-      var chosen = pick.trim();
-      var byNum = parseInt(chosen, 10);
-      if (byNum >= 1 && byNum <= models.length) chosen = models[byNum - 1].id;
-      act("PATCH", "/api/assistant/board/cards/" + id, { model: chosen });
-    });
-  }
-
-  function moveCard(id) {
-    var c = find(id);
-    var order = COLS.map(function (x) { return x[0]; });
-    var list = order.map(function (s, i) { return (i + 1) + ") " + colLabel(s); }).join("\n");
-    var pick = prompt("Move card to:\n" + list, String(order.indexOf(c && c.status) + 1));
-    if (pick === null) return;
-    var n = parseInt(pick, 10);
-    if (n < 1 || n > order.length) return;
-    act("PATCH", "/api/assistant/board/cards/" + id, { status: order[n - 1] });
+      S.modelPick = current;
+      var rows = '<button type="button" class="kb-model-row' +
+        (current === "" ? " selected" : "") + '" data-kb-model="">' +
+        '<span class="kb-model-name">Inherit / chat default</span>' +
+        '<span class="kb-model-cap">—</span></button>';
+      rows += models.map(function (m) {
+        var sel = m.id === current ? " selected" : "";
+        return '<button type="button" class="kb-model-row' + sel +
+          '" data-kb-model="' + esc(m.id) + '">' +
+          '<span class="kb-model-name">' + esc(m.id) + "</span>" +
+          '<span class="kb-model-cap">spare ' + m.spare + "/" + m.capacity + "</span></button>";
+      }).join("");
+      openModal(
+        '<div class="kb-modal-head"><h3>Assign model</h3>' +
+        '<button type="button" class="small" data-kb-modal-close>Close</button></div>' +
+        '<div class="kb-model-list">' + rows + "</div>" +
+        '<div class="kb-modal-actions">' +
+        '<button type="button" class="small" data-kb-modal-close>Cancel</button>' +
+        '<button type="button" class="small" data-kb-act="model-apply" data-id="' +
+        esc(id) + '">Apply</button></div>');
+    }).catch(function (e) { msg(e.message || e, "bad"); });
   }
 
   function showActivity() {
-    var el = document.getElementById("kb-detail");
-    if (!el) return;
     call("GET", "/api/assistant/board/activity?limit=100")
       .then(function (d) {
         var acts = (d && d.activity) || [];
-        el.hidden = false;
-        el.innerHTML = '<div class="kb-detail-head"><b>Activity</b>' +
-          '<button type="button" class="small" data-kb-act="detail-close">Close</button></div>' +
+        openModal('<div class="kb-modal-head"><h3>Activity</h3>' +
+          '<button type="button" class="small" data-kb-modal-close>Close</button></div>' +
           '<ul class="kb-act-list">' + acts.slice().reverse().map(function (a) {
             return "<li><span class='hint'>" + esc(ago(a.ts)) + "</span> " +
               esc(a.actor_type || "system") + " · " + esc(a.action) +
               (a.card_id ? " · " + esc(String(a.card_id).slice(0, 8)) : "") + "</li>";
-          }).join("") + "</ul>";
+          }).join("") + "</ul>");
       }).catch(function (e) { msg(e.message || e, "bad"); });
   }
 
   function showContract() {
-    var el = document.getElementById("kb-detail");
-    if (!el) return;
     call("GET", "/api/assistant/board/contract")
       .then(function (d) {
-        el.hidden = false;
-        el.innerHTML = '<div class="kb-detail-head"><b>Shared contract</b>' +
-          '<span class="hint">version ' + ((d && d.version) || 0) + ' · authored by the Harness</span>' +
-          '<button type="button" class="small" data-kb-act="detail-close">Close</button></div>' +
+        openModal('<div class="kb-modal-head"><h3>Shared contract</h3>' +
+          '<span class="hint">version ' + ((d && d.version) || 0) +
+          ' · authored by the Harness</span>' +
+          '<button type="button" class="small" data-kb-modal-close>Close</button></div>' +
           '<pre class="kb-contract">' + esc((d && d.text) ||
-            "(none yet — ask the Harness to plan the work)") + "</pre>";
+            "(none yet — ask the Harness to plan the work)") + "</pre>");
       }).catch(function (e) { msg(e.message || e, "bad"); });
+  }
+
+  function onDragStart(e) {
+    var card = e.target.closest(".kb-card");
+    if (!card) return;
+    S.dragId = card.getAttribute("data-card-id") || "";
+    try {
+      e.dataTransfer.setData("text/plain", S.dragId);
+      e.dataTransfer.effectAllowed = "move";
+    } catch (_) {}
+    card.classList.add("kb-dragging");
+  }
+
+  function onDragOver(e) {
+    var col = e.target.closest("[data-kb-col]");
+    if (!col || !S.dragId) return;
+    e.preventDefault();
+    try { e.dataTransfer.dropEffect = "move"; } catch (_) {}
+    var cols = document.querySelectorAll(".kb-col.kb-drop");
+    for (var i = 0; i < cols.length; i++) cols[i].classList.remove("kb-drop");
+    col.classList.add("kb-drop");
+  }
+
+  function onDragLeave(e) {
+    var col = e.target.closest("[data-kb-col]");
+    if (!col) return;
+    if (e.relatedTarget && col.contains(e.relatedTarget)) return;
+    col.classList.remove("kb-drop");
+  }
+
+  function onDrop(e) {
+    var col = e.target.closest("[data-kb-col]");
+    if (!col) return;
+    e.preventDefault();
+    var id = S.dragId;
+    try { id = e.dataTransfer.getData("text/plain") || id; } catch (_) {}
+    var status = col.getAttribute("data-kb-col") || "";
+    S.dragId = "";
+    var cols = document.querySelectorAll(".kb-col.kb-drop");
+    for (var i = 0; i < cols.length; i++) cols[i].classList.remove("kb-drop");
+    var c = find(id);
+    if (!c || !status || c.status === status) return;
+    c.status = status;
+    render();
+    act("PATCH", "/api/assistant/board/cards/" + id, { status: status });
+  }
+
+  function onDragEnd() {
+    S.dragId = "";
+    var cards = document.querySelectorAll(".kb-card.kb-dragging");
+    for (var i = 0; i < cards.length; i++) cards[i].classList.remove("kb-dragging");
+    var cols = document.querySelectorAll(".kb-col.kb-drop");
+    for (var j = 0; j < cols.length; j++) cols[j].classList.remove("kb-drop");
   }
 
   document.addEventListener("click", function (e) {
@@ -403,7 +503,10 @@
   }, true);
 
   document.addEventListener("keydown", function (e) {
-    if (e.key === "Escape" && S.open) close();
+    if (e.key !== "Escape" || !S.open) return;
+    var box = document.getElementById("kb-modal");
+    if (box && !box.classList.contains("hidden")) { closeModal(); return; }
+    close();
   });
   window.__lrfBoardOpen = open;
   window.__lrfBoardClose = close;

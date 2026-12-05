@@ -274,6 +274,9 @@ def create_card(owner, chat_id, title, body="", *, priority=1, model="",
         try:
             seq = _next_seq(c, owner)
             order = _next_order(c, owner, chat_id)
+            # A card with unmet dependencies must never start out dispatchable.
+            status = _gated_status(
+                c, owner, {"depends_on": list(depends_on or [])}, status)
             c.execute(
                 "INSERT INTO cards (id,owner,chat_id,run_id,parent_id,title,body,"
                 "status,priority,order_idx,assignee_agent_id,assignee_model,"
@@ -369,6 +372,15 @@ def update_card(owner, card_id, *, title=None, body=None, status=None,
             row = _get_row(c, owner, card_id)
             if row is None:
                 raise BoardError("not_found", "card not found")
+            if status is not None:
+                # Re-gate: a manual status bump must not skip dependencies.
+                merged = _row_card(row)
+                merged["depends_on"] = (
+                    list(depends_on or []) if depends_on is not None
+                    else merged.get("depends_on") or [])
+                gated = _gated_status(c, owner, merged, status)
+                if gated != status:
+                    vals[fields.index("status=?")] = gated
             fields.append("updated_at=?"); vals.append(_now())
             fields.append("updated_by=?"); vals.append(str(updated_by or ""))
             vals.extend([str(card_id), str(owner)])
@@ -419,6 +431,7 @@ def claim_card(owner, card_id, agent_id="", ttl=None) -> dict:
             row = _get_row(c, owner, card_id)
             if row is None:
                 raise BoardError("not_found", "card not found")
+            _require_deps(c, owner, _row_card(row))
             settings = _settings_for(c, owner, row["chat_id"])
             ttl = float(ttl or settings.get("lease_ttl") or 300)
             now = _now()
@@ -569,13 +582,15 @@ def retry_card(owner, card_id, updated_by="") -> dict:
             row = _get_row(c, owner, card_id)
             if row is None:
                 raise BoardError("not_found", "card not found")
+            st = _gated_status(c, owner, _row_card(row), "ready")
             c.execute(
-                "UPDATE cards SET status='ready', assignee_agent_id='', "
+                "UPDATE cards SET status=?, assignee_agent_id='', "
                 "lease_until=0, heartbeat_at=0, error='', updated_at=? "
                 "WHERE id=? AND owner=?",
-                (_now(), str(card_id), str(owner)))
+                (st, _now(), str(card_id), str(owner)))
             _activity(c, owner, "card_retried", card_id=str(card_id),
-                      actor_type="user", actor_id=str(updated_by or ""))
+                      actor_type="user", actor_id=str(updated_by or ""),
+                      details={"status": st})
             c.commit()
             return _row_card(_get_row(c, owner, card_id))
         finally:
@@ -593,6 +608,25 @@ def _deps_done(c, owner, card) -> bool:
         if r is None or r["status"] != "done":
             return False
     return True
+
+
+def _gated_status(c, owner, card, want) -> str:
+    """Downgrade `want` to 'backlog' when the card's dependencies are unmet.
+
+    Every entry point that can make a card dispatchable (create, update,
+    retry, lease reclaim) funnels through here so a dependent card can never
+    be picked up while a prerequisite is still open.
+    """
+    if str(want) in ("ready", "in_progress") and not _deps_done(c, owner, card):
+        return "backlog"
+    return want
+
+
+def _require_deps(c, owner, card) -> None:
+    """Raise if `card` is still gated by an unfinished dependency."""
+    if not _deps_done(c, owner, card):
+        raise BoardError("dependencies_unmet",
+                         "card is waiting on unfinished dependencies")
 
 
 def _propagate(c, owner) -> None:
@@ -695,17 +729,21 @@ def decompose_card(owner, card_id, subtasks=None, mode="parallel",
                 elif deps and all(isinstance(x, int) for x in deps):
                     pass
                 m = str(item.get("model") or model or card.get("assignee_model") or "")
+                # Chained children depend on siblings that are not done yet, so
+                # they must be created gated (backlog) or they dispatch early.
+                child_status = "ready" if not deps else "backlog"
                 c.execute(
                     "INSERT INTO cards (id,owner,chat_id,run_id,parent_id,title,body,"
                     "status,priority,order_idx,assignee_agent_id,assignee_model,"
                     "depends_on,files,attempts,max_attempts,lease_until,heartbeat_at,"
                     "evidence,error,created_by_type,created_by,updated_by,seq,"
                     "decomposition_depth,created_at,updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,'ready',?,?,'',?,?, '[]',0,?,0,0,'','',"
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,'',?,?, '[]',0,?,0,0,'','',"
                     "'system',?, ?,?,?,?,?)",
                     (cid, owner, card["chat_id"], card.get("run_id") or "",
                      str(card_id), str(item.get("title") or f"Part {i+1}")[:300],
                      redact(item.get("body") or "")[:20000],
+                     child_status,
                      int(card.get("priority") or 1), _next_order(c, owner, card["chat_id"]) + i,
                      m, _dumps(deps), int(settings.get("max_attempts") or 3),
                      str(actor_id or ""), str(actor_id or ""),
@@ -857,14 +895,16 @@ def reclaim_stale(owner) -> list:
                 "AND lease_until>0 AND lease_until<?",
                 (str(owner), now)).fetchall()
             for r in rows:
+                st = _gated_status(c, str(owner), _row_card(r), "ready")
                 c.execute(
-                    "UPDATE cards SET status='ready', assignee_agent_id='', "
+                    "UPDATE cards SET status=?, assignee_agent_id='', "
                     "lease_until=0, heartbeat_at=0, updated_at=? "
                     "WHERE id=? AND owner=?",
-                    (now, r["id"], str(owner)))
+                    (st, now, r["id"], str(owner)))
                 _activity(c, str(owner), "lease_expired", card_id=r["id"],
                           actor_type="system",
-                          details={"agent_id": r["assignee_agent_id"]})
+                          details={"agent_id": r["assignee_agent_id"],
+                                   "status": st})
                 out.append(_row_card(_get_row(c, str(owner), r["id"])))
             c.commit()
         finally:

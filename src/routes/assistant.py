@@ -6212,7 +6212,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     _alog("tool_result name=%s chars=%d",
                           name, len(text or ""))
                     await q.put(("event", {"tool_result": {
-                        "name": name, "output": text[:6000]}}))
+                        "name": name, "id": tc.get("id") or "",
+                        "output": text[:6000]}}))
                     convo.append({"role": "tool",
                                   "tool_call_id": tc.get("id") or "call",
                                   "content": text})
