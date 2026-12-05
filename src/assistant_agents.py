@@ -398,6 +398,14 @@ def active_ids(owner: str) -> list:
             if a.get("owner") == owner and a.get("status") not in TERMINAL]
 
 
+def active_count_for_model(owner: str, model_id: str) -> int:
+    """Live sub-agents for this owner currently using a model (any status)."""
+    return sum(1 for a in AGENTS.values()
+               if a.get("owner") == owner
+               and a.get("model") == model_id
+               and a.get("status") not in TERMINAL)
+
+
 def set_status(agent_id: str, status: str, **fields) -> None:
     a = AGENTS.get(agent_id)
     if not a:

@@ -87,6 +87,7 @@ from routes.addons_graph import router as addons_graph_router
 from routes.skills_host import router as skills_host_router
 from routes.terminal import router as terminal_router
 from routes.assistant import router as assistant_router
+from routes.assistant_board import router as assistant_board_router
 from routes.endpoints import router as endpoints_router
 from routes.addons_terminal import router as addons_terminal_router
 from routes.addons_plugins import router as addons_plugins_router
@@ -102,8 +103,8 @@ for _router in (flow_router, hf_router, hardware_router, files_router,
                 addons_status_router, host_deps_router, addons_skills_router,
                 addons_prompts_router, prompts_host_router,
                 addons_qdrant_router, addons_graph_router, skills_host_router,
-                terminal_router, assistant_router, endpoints_router,
-                addons_terminal_router, addons_plugins_router):
+                terminal_router, assistant_router, assistant_board_router,
+                endpoints_router, addons_terminal_router, addons_plugins_router):
     app.include_router(_router)
 
 

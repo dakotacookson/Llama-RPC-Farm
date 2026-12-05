@@ -1,0 +1,345 @@
+/* Kanban board modal — see docs/kanban-board.md.
+ * Self-contained: uses the farm's existing api()/toast() when present, and
+ * falls back to fetch. Injects a Board button into the Harness header.
+ */
+(function () {
+  if (window.__lrfBoard) return;
+  window.__lrfBoard = true;
+
+  var S = {
+    open: false, chatId: "", cards: [], activity: [], models: [], settings: {},
+    selected: "", busy: false, timer: null, seq: 0, root: null, err: "", detail: false
+  };
+
+  function esc(v) {
+    return String(v == null ? "" : v).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+  function curChat() {
+    try { return (typeof _asst !== "undefined" && _asst && _asst.chatId) || ""; }
+    catch (e) { return ""; }
+  }
+  function call(method, path, body) {
+    if (typeof api === "function") return api(method, path, body);
+    var opt = { method: method, headers: { "Content-Type": "application/json" },
+      credentials: "same-origin" };
+    if (body !== undefined) opt.body = JSON.stringify(body);
+    return fetch(path, opt).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (!r.ok) throw new Error((j && j.detail && (j.detail.message || j.detail)) || r.statusText);
+        return j;
+      });
+    });
+  }
+  function msg(t, kind) {
+    if (typeof toast === "function") { try { toast(t, kind || "ok"); return; } catch (e) {} }
+    console.log("[board]", t);
+  }
+
+  var COLS = [
+    ["backlog", "Backlog"], ["ready", "Ready"], ["in_progress", "In progress"],
+    ["review", "Review"], ["done", "Done"], ["blocked", "Blocked"]
+  ];
+  function colLabel(s) {
+    for (var i = 0; i < COLS.length; i++) if (COLS[i][0] === s) return COLS[i][1];
+    return s || "—";
+  }
+  function prio(p) { return ["·", "•", "▲", "‼"][Math.max(0, Math.min(3, p | 0))] || "·"; }
+  function ago(ts) {
+    if (!ts) return "";
+    var d = Math.max(0, (Date.now() / 1000) - ts);
+    if (d < 60) return Math.round(d) + "s";
+    if (d < 3600) return Math.round(d / 60) + "m";
+    if (d < 86400) return Math.round(d / 3600) + "h";
+    return Math.round(d / 86400) + "d";
+  }
+  function cardModel(c) { return c.assignee_model || S.settings.chat_model || ""; }
+
+  function build() {
+    if (S.root) return S.root;
+    var m = document.createElement("div");
+    m.id = "kb-modal";
+    m.className = "modal hidden";
+    m.setAttribute("role", "dialog");
+    m.setAttribute("aria-modal", "true");
+    m.setAttribute("aria-label", "Kanban board");
+    m.innerHTML =
+      '<div class="modal-backdrop" data-kb-close></div>' +
+      '<div class="modal-dialog kb-dialog" role="document">' +
+      '<div class="modal-header"><h3><i class="fa-solid fa-table-columns"></i> Board</h3>' +
+      '<div class="kb-head-actions">' +
+      '<button type="button" class="small" data-kb-act="new"><i class="fa-solid fa-plus"></i> Card</button>' +
+      '<button type="button" class="small" data-kb-act="contract"><i class="fa-solid fa-file-contract"></i> Contract</button>' +
+      '<button type="button" class="small" data-kb-act="refresh"><i class="fa-solid fa-rotate"></i></button>' +
+      '<button type="button" class="small" data-kb-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>' +
+      '</div></div>' +
+      '<div id="kb-body" class="kb-body"></div>' +
+      '<div id="kb-detail" class="kb-detail" hidden></div>' +
+      '<div class="modal-footer kb-footer"><span id="kb-status" class="hint"></span>' +
+      '<span class="kb-spacer"></span>' +
+      '<label class="hint kb-legend"><span class="kb-dot active"></span>active ' +
+      '<span class="kb-dot blocked"></span>blocked <span class="kb-dot review"></span>review</label></div>' +
+      '</div>';
+    document.body.appendChild(m);
+    S.root = m;
+    m.addEventListener("click", onClick);
+    return m;
+  }
+
+  function injectButton() {
+    if (document.getElementById("kb-open-btn")) return;
+    var host = document.querySelector(".asst-header") || document.querySelector("#asst-wrap");
+    if (!host) return;
+    var b = document.createElement("button");
+    b.type = "button";
+    b.id = "kb-open-btn";
+    b.className = "small kb-open-btn";
+    b.title = "Kanban board";
+    b.setAttribute("aria-label", "Open Kanban board");
+    b.innerHTML = '<i class="fa-solid fa-table-columns"></i> Board';
+    b.addEventListener("click", open);
+    host.appendChild(b);
+  }
+
+  function open() {
+    build();
+    S.chatId = curChat();
+    S.open = true;
+    S.root.classList.remove("hidden");
+    load(true);
+    if (S.timer) clearInterval(S.timer);
+    S.timer = setInterval(function () { if (S.open) load(false); }, 2500);
+  }
+  function close() {
+    S.open = false;
+    if (S.root) S.root.classList.add("hidden");
+    if (S.timer) { clearInterval(S.timer); S.timer = null; }
+  }
+
+  function load(showSpinner) {
+    var seq = ++S.seq;
+    if (showSpinner) setStatus("loading…");
+    var q = S.chatId ? ("?chat_id=" + encodeURIComponent(S.chatId)) : "";
+    return call("GET", "/api/assistant/board" + q).then(function (d) {
+      if (seq !== S.seq) return;
+      S.cards = (d && d.cards) || [];
+      S.activity = (d && d.activity) || [];
+      S.settings = (d && d.settings) || {};
+      S.err = "";
+      render();
+    }).catch(function (e) {
+      if (seq !== S.seq) return;
+      S.err = e.message || String(e);
+      render();
+    });
+  }
+
+  function setStatus(t) {
+    var el = document.getElementById("kb-status");
+    if (el) el.textContent = t || "";
+  }
+
+  function render() {
+    var body = document.getElementById("kb-body");
+    if (!body) return;
+    if (S.err) {
+      body.innerHTML = '<div class="kb-error">' + esc(S.err) + "</div>";
+      return;
+    }
+    var by = { backlog: [], ready: [], in_progress: [], review: [], done: [], blocked: [] };
+    var extra = {};
+    S.cards.forEach(function (c) {
+      var s = c.status || "backlog";
+      if (by[s]) by[s].push(c); else (extra[s] = extra[s] || []).push(c);
+    });
+    var html = '<div class="kb-columns">';
+    COLS.forEach(function (col) {
+      html += column(col[0], col[1], by[col[0]]);
+    });
+    Object.keys(extra).forEach(function (s) { html += column(s, s, extra[s]); });
+    html += "</div>";
+    body.innerHTML = html;
+    if (S.detail) renderDetail();
+    setStatus(S.cards.length + " card(s)" + (S.chatId ? " · this chat" : " · all chats"));
+  }
+
+  function column(status, label, cards) {
+    var h = '<section class="kb-col" data-kb-col="' + esc(status) + '">' +
+      '<div class="kb-col-head"><span>' + esc(label) + '</span><b>' + cards.length + '</b></div>' +
+      '<div class="kb-col-cards">';
+    if (!cards.length) h += '<div class="kb-empty">—</div>';
+    cards.forEach(function (c) { h += card(c); });
+    return h + "</div></section>";
+  }
+
+  function card(c) {
+    var cls = "kb-card kb-" + (c.status || "backlog");
+    var active = c.status === "in_progress" && c.heartbeat_at &&
+      (Date.now() / 1000 - c.heartbeat_at) < 180;
+    if (active) cls += " kb-glow";
+    if (c.parent_id) cls += " kb-sub";
+    var deps = (c.depends_on || []).length;
+    var kids = S.cards.filter(function (x) { return x.parent_id === c.id; });
+    var m = cardModel(c);
+    return '<article class="' + cls + '" data-card-id="' + esc(c.id) + '">' +
+      '<div class="kb-card-top"><span class="kb-prio p' + (c.priority | 0) + '" title="priority">' + prio(c.priority) + "</span>" +
+      '<span class="kb-title">' + esc(c.title || "(untitled)") + "</span>" +
+      (kids.length ? '<span class="kb-badge">epic ' + kids.length + "</span>" : "") +
+      (c.parent_id ? '<span class="kb-badge sub">sub</span>' : "") + "</div>" +
+      '<div class="kb-meta"><span class="kb-model">' + esc(m || "no model") + "</span>" +
+      (c.assignee_agent_id ? '<span class="kb-agent">● agent</span>' : "") +
+      (deps ? '<span class="kb-deps">⛓ ' + deps + "</span>" : "") +
+      (c.attempts ? '<span class="kb-attempts">try ' + c.attempts + "/" + (c.max_attempts || 3) + "</span>" : "") +
+      '<span class="kb-age">' + esc(ago(c.updated_at)) + "</span></div>" +
+      (c.error ? '<div class="kb-err">' + esc(String(c.error).slice(0, 160)) + "</div>" : "") +
+      '<div class="kb-actions">' +
+      (c.status !== "done" && c.status !== "cancelled" ?
+        '<button type="button" class="small" data-kb-act="dispatch" data-id="' + esc(c.id) + '">Dispatch</button>' : "") +
+      '<button type="button" class="small" data-kb-act="move" data-id="' + esc(c.id) + '">Move</button>' +
+      '<button type="button" class="small" data-kb-act="model" data-id="' + esc(c.id) + '">Model</button>' +
+      (c.status === "blocked" || c.status === "review" ?
+        '<button type="button" class="small" data-kb-act="retry" data-id="' + esc(c.id) + '">Retry</button>' : "") +
+      '<button type="button" class="small" data-kb-act="decompose" data-id="' + esc(c.id) + '">Split</button>' +
+      '<button type="button" class="small" data-kb-act="detail" data-id="' + esc(c.id) + '">Details</button>' +
+      '<button type="button" class="small danger" data-kb-act="delete" data-id="' + esc(c.id) + '">Delete</button>' +
+      "</div></article>";
+  }
+
+  function renderDetail() {
+    var el = document.getElementById("kb-detail");
+    if (!el) return;
+    var id = S.selected;
+    var c = null;
+    for (var i = 0; i < S.cards.length; i++) if (S.cards[i].id === id) c = S.cards[i];
+    if (!c) { el.hidden = true; return; }
+    var ev = (c.evidence && typeof c.evidence === "object") ? c.evidence : {};
+    var kids = S.cards.filter(function (x) { return x.parent_id === c.id; });
+    var acts = S.activity.filter(function (a) { return !a.card_id || a.card_id === c.id; }).slice(-12).reverse();
+    el.hidden = false;
+    el.innerHTML = '<div class="kb-detail-head"><b>' + esc(c.title) + '</b>' +
+      '<button type="button" class="small" data-kb-act="detail-close">Close</button></div>' +
+      '<div class="kb-detail-grid"><div><h4>Card</h4><p class="hint">' + esc(c.body || "(no description)") + "</p>" +
+      '<p class="hint">status ' + esc(c.status) + " · model " + esc(cardModel(c) || "—") +
+      (c.error ? ' · error ' + esc(String(c.error).slice(0, 300)) : "") + "</p></div>" +
+      '<div><h4>Evidence</h4><p class="hint">' + esc(ev.summary || "(none)") + "</p>" +
+      (kids.length ? "<h4>Subtasks</h4><ul>" + kids.map(function (k) {
+        return "<li>" + esc(k.title) + " — " + esc(k.status) + "</li>";
+      }).join("") + "</ul>" : "") + "</div></div>" +
+      '<h4>Activity</h4><ul class="kb-act-list">' + acts.map(function (a) {
+        return "<li><span class='hint'>" + esc(ago(a.ts)) + "</span> " +
+          esc(a.actor_type || "system") + " · " + esc(a.action) + "</li>";
+      }).join("") + "</ul>";
+  }
+
+  function onClick(e) {
+    var t = e.target;
+    if (t.closest("[data-kb-close]")) { close(); return; }
+    var act = t.closest("[data-kb-act]");
+    if (!act) return;
+    var a = act.getAttribute("data-kb-act");
+    var id = act.getAttribute("data-id") || "";
+    if (a === "refresh") load(true);
+    else if (a === "new") newCard();
+    else if (a === "contract") showContract();
+    else if (a === "detail") { S.selected = id; S.detail = true; renderDetail(); }
+    else if (a === "detail-close") { S.detail = false; document.getElementById("kb-detail").hidden = true; }
+    else if (a === "delete") {
+      if (!confirm("Delete this card and its subtasks?")) return;
+      act("DELETE", "/api/assistant/board/cards/" + id);
+    } else if (a === "retry") act("POST", "/api/assistant/board/cards/" + id + "/retry");
+    else if (a === "dispatch") {
+      var c = find(id);
+      var model = prompt("Model (blank = inherit):", c ? cardModel(c) : "");
+      if (model === null) return;
+      act("POST", "/api/assistant/board/cards/" + id + "/dispatch", { model: model || "" });
+    } else if (a === "decompose") {
+      if (!confirm("Split this card into smaller subtasks?")) return;
+      act("POST", "/api/assistant/board/cards/" + id + "/decompose", { mode: "parallel" });
+    } else if (a === "model") pickModel(id);
+    else if (a === "move") moveCard(id);
+  }
+
+  function find(id) {
+    for (var i = 0; i < S.cards.length; i++) if (S.cards[i].id === id) return S.cards[i];
+    return null;
+  }
+
+  function act(method, path, body) {
+    if (S.busy) return;
+    S.busy = true;
+    setStatus("working…");
+    call(method, path, body).then(function () {
+      S.busy = false;
+      return load(false);
+    }).catch(function (e) {
+      S.busy = false;
+      msg(e.message || String(e), "bad");
+      setStatus("error");
+    });
+  }
+
+  function pickModel(id) {
+    var c = find(id);
+    call("GET", "/api/assistant/board/models").then(function (d) {
+      var models = (d && d.models) || [];
+      if (!models.length) { msg("No models with spare sub-agent slots", "warn"); return; }
+      var lines = models.map(function (m, i) {
+        return (i + 1) + ") " + m.id + "  (spare " + m.spare + "/" + m.capacity + ")";
+      });
+      var pick = prompt("Assign model:\n" + lines.join("\n"), c ? cardModel(c) : "");
+      if (pick === null) return;
+      var chosen = pick.trim();
+      var byNum = parseInt(chosen, 10);
+      if (byNum >= 1 && byNum <= models.length) chosen = models[byNum - 1].id;
+      act("PATCH", "/api/assistant/board/cards/" + id, { model: chosen });
+    });
+  }
+
+  function moveCard(id) {
+    var c = find(id);
+    var order = COLS.map(function (x) { return x[0]; });
+    var list = order.map(function (s, i) { return (i + 1) + ") " + colLabel(s); }).join("\n");
+    var pick = prompt("Move card to:\n" + list, String(order.indexOf(c && c.status) + 1));
+    if (pick === null) return;
+    var n = parseInt(pick, 10);
+    if (n < 1 || n > order.length) return;
+    act("PATCH", "/api/assistant/board/cards/" + id, { status: order[n - 1] });
+  }
+
+  function newCard() {
+    var title = prompt("Card title:");
+    if (!title) return;
+    var body = prompt("Description (optional):", "") || "";
+    var model = prompt("Model (blank = inherit):", "") || "";
+    act("POST", "/api/assistant/board/cards", {
+      chat_id: S.chatId, title: title, body: body, model: model, status: "ready"
+    });
+  }
+
+  function showContract() {
+    call("GET", "/api/assistant/board/contract" + (S.chatId ? "?chat_id=" + encodeURIComponent(S.chatId) : ""))
+      .then(function (d) {
+        var text = prompt("Shared contract (version " + ((d && d.version) || 0) + "):", (d && d.text) || "");
+        if (text === null) return;
+        return call("POST", "/api/assistant/board/contract", { chat_id: S.chatId, text: text });
+      }).then(function () { load(false); }).catch(function () {});
+  }
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && S.open) close();
+  });
+  function boot() {
+    injectButton();
+    // Retry injection if the Harness renders later.
+    var tries = 0;
+    var t = setInterval(function () {
+      injectButton();
+      if (document.getElementById("kb-open-btn") || ++tries > 40) clearInterval(t);
+    }, 500);
+    if (location.hash === "#board") open();
+  }
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", boot, { once: true });
+  } else boot();
+})();

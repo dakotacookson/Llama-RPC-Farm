@@ -164,6 +164,7 @@ type Model struct {
 	exitHint         bool
 	queue            []string
 	listPicker       *listPicker
+	board            *boardView
 	artifactSources  map[string]string
 	filePicker       *filePicker
 	automationForm   *automationForm
@@ -337,6 +338,7 @@ var localCommands = []commandSpec{
 	{"automation-toggle", "Pick an automation to pause/resume", false},
 	{"automation-delete", "Pick an automation to delete", false},
 	{"automation-create", "Open the new automation form", false},
+	{"board", "Open the Kanban board (/board all for every chat)", false},
 	{"queue", "Show, remove, or clear queued messages", false},
 	{"retry", "Resend the last message if it was interrupted", false},
 	{"reload", "Reload everything from the farm", false},
@@ -807,6 +809,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.applyTheme(m.themeFamily, m.themeMode)
 
+	case boardMsg:
+		return m.updateBoard(msg)
+
+	case boardActionDoneMsg:
+		if m.board != nil {
+			if msg.err != nil {
+				m.board.err = msg.err.Error()
+			} else {
+				m.board.notice = msg.notice
+			}
+		}
+		return m, m.loadBoardCmd()
+
 	case agentsMsg:
 		m.agentsRetry = 0
 		incoming := msg.agents
@@ -1132,6 +1147,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = "ready"
 		}
 		m.handleSync(msg.ev)
+		if t, _ := msg.ev["type"].(string); t == "board" && m.board != nil {
+			cmds = append(cmds, m.loadBoardCmd())
+		}
 		if t, _ := msg.ev["type"].(string); t == "chats" {
 			action, _ := msg.ev["action"].(string)
 			var ids []string
@@ -1392,6 +1410,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.eventsCancel()
 		}
 		return m, tea.Quit
+	}
+	if m.board != nil {
+		return m.handleBoardKey(k)
 	}
 	if m.agentModalID != "" {
 		switch k {
@@ -5234,6 +5255,16 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		return m.exportChatCmd(m.chat.ID, arg)
 	case "retry":
 		return m.retryLastCmd()
+	case "board":
+		if strings.TrimSpace(arg) == "close" {
+			m.board = nil
+			return nil
+		}
+		scope := "chat"
+		if strings.TrimSpace(arg) == "all" {
+			scope = "all"
+		}
+		return m.openBoardCmd(scope)
 	case "reload":
 		return tea.Batch(m.loadChats(), m.loadConfig(), m.loadSettings())
 	default:
@@ -5276,6 +5307,7 @@ const helpText = `Harness terminal commands:
   /import [path]          import chat JSON (empty = file picker)
   /search [text]          search session titles (empty = picker)
   /export [path]          export a session (empty = picker)
+  /board [all|close]      open the Kanban board (all chats with "all")
   /queue [clear|remove N] queued messages (ctrl+q picker · esc removes last)
   /retry                  resend the last message if it was interrupted
   /reload                 reload from farm
@@ -7041,6 +7073,9 @@ func (m *Model) View() string {
 	}
 	if m.welcomeMode() {
 		return paintCanvas(m.welcomeView(), m.themeBG, m.width, m.height)
+	}
+	if m.board != nil {
+		return paintCanvas(m.renderBoard(m.width-4, m.height-2), m.themeBG, m.width, m.height)
 	}
 	model := m.settings.ChatModel
 	if model == "" && len(m.cfgData.Chat) > 0 {

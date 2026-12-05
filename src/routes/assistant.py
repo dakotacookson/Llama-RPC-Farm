@@ -34,6 +34,7 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 import access
 import assistant_agents
 import assistant_automation as automation
+import assistant_board
 import assistant_events
 import companion_harness
 import config_loader as cfg
@@ -4108,6 +4109,8 @@ _SPAWN_AGENTS_TOOL = {
                           "description": "Default model for tasks without one"},
                 "wait": {"type": "boolean",
                          "description": "Wait for completion before returning"},
+                "track_on_board": {"type": "boolean",
+                         "description": "Also mirror each task as a Kanban card and update it on completion"},
                 "timeout_seconds": {"type": "integer"},
             },
             "required": ["tasks"],
@@ -5316,9 +5319,13 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0, pool=60.0)
     async with httpx.AsyncClient(timeout=timeout) as client:
         rounds = 0
+        sig_counts = {}
         while True:
             if agent["cancel"].is_set():
                 raise asyncio.CancelledError()
+            _max_rounds = int(getattr(c, "max_rounds", 0) or 0)
+            if _max_rounds > 0 and rounds >= _max_rounds:
+                raise RuntimeError("tool_round_limit: agent exceeded its round budget")
             payload = {"model": payload_model, "messages": convo,
                        "stream": True}
             if tools:
@@ -5442,6 +5449,11 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     args = {}
                 if not isinstance(args, dict):
                     args = {}
+                sig = name + "|" + str(fn.get("arguments") or "")
+                sig_counts[sig] = int(sig_counts.get(sig, 0)) + 1
+                if sig_counts[sig] > 6:
+                    raise RuntimeError(
+                        "loop_detected: repeated identical tool call " + name)
                 assistant_agents.add_step(aid, "tool_call", name,
                                           json.dumps(args)[:1000])
                 spec = dispatch.get(name) or {}
@@ -5543,9 +5555,26 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
             if run:
                 a["run_id"] = run.get("run_id") or ""
                 a["board_dir"] = run.get("dir") or ""
-            assistant_agents.spawn(
-                a, lambda ag, ctx=ctx: _run_subagent(
-                    ag, ctx, c, fwd, user, session, companion))
+            if args.get("track_on_board"):
+                try:
+                    card = assistant_board.create_card(
+                        owner, getattr(c, "chat_id", "") or "",
+                        str(t.get("name") or task)[:120], task,
+                        priority=1, model=model, status="ready",
+                        created_by_type="agent", created_by="spawn_agents")
+                    assistant_board.claim_card(owner, card["id"],
+                                               agent_id=a["id"])
+                    a["board_card_id"] = card["id"]
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"board: {e}")
+            if a.get("board_card_id"):
+                assistant_agents.spawn(
+                    a, lambda ag, ctx=ctx: _run_board_card_agent(
+                        ag, ctx, c, fwd, user, session, companion))
+            else:
+                assistant_agents.spawn(
+                    a, lambda ag, ctx=ctx: _run_subagent(
+                        ag, ctx, c, fwd, user, session, companion))
             created.append(a)
         if not created:
             extra = ("\n" + "\n".join(errors)) if errors else ""
@@ -5589,6 +5618,113 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
         assistant_agents.cancel(aid)
         return f"cancelled {aid}"
     return "[error] unknown agent tool"
+
+
+async def _board_spawn_for_request(card: dict, request: Request,
+                                   model: str = "") -> str:
+    """Spawn a sub-agent to work one Kanban card (request-scoped)."""
+    owner = _owner(request)
+    key = _store_key(request)
+    user = _login_name(request)
+    settings = _load_settings(owner, key)
+    ctx = await run_in_threadpool(_context, request)
+    chat_id = str(card.get("chat_id") or "")
+    m = str(model or card.get("assignee_model") or settings.get("chat_model")
+            or "").strip()
+    if not m:
+        raise RuntimeError("no model selected for this card")
+    try:
+        cap = assistant_agents.subagent_capacity(m)
+        active = assistant_agents.active_count_for_model(owner, m)
+    except Exception:
+        cap, active = 0, 0
+    if cap <= 0 or active >= cap:
+        raise RuntimeError(f"no spare sub-agent slots for {m}")
+    task = ("Complete this Kanban card. Do the actual work, then return a "
+            "concise report with what you changed/verified and any blockers.\n\n"
+            f"Card: {card.get('title') or ''}\n\n{card.get('body') or ''}")
+    c = ChatIn(model=m, capability="chat", messages=[Msg(role="user", content=task)],
+               system_prompt=str(settings.get("system_prompt") or ""),
+               skills=settings.get("skills") or [],
+               mcp_servers=settings.get("mcp_servers"),
+               plugin_tools=settings.get("plugin_tools"),
+               prompts=settings.get("prompts"),
+               terminal_enabled=bool(settings.get("terminal")),
+               collection=str(settings.get("collection") or ""),
+               embedding_model=str(settings.get("embedding_model") or ""),
+               max_rounds=int(settings.get("max_tool_rounds") or 40),
+               chat_id=chat_id, images=[])
+    fwd = {}
+    sid = request.cookies.get("farm_session") if request else ""
+    if sid:
+        fwd["cookie"] = "farm_session=" + sid
+    tok = access.request_key(request) if request else ""
+    if tok:
+        fwd["authorization"] = "Bearer " + tok
+    companion = companion_harness.connected(owner)
+    a = assistant_agents.create(owner, key, "card: " + str(card.get("title") or ""),
+                                m, task, parent_chat=chat_id)
+    a["board_card_id"] = str(card.get("id") or "")
+    try:
+        assistant_board.claim_card(owner, str(card.get("id") or ""), agent_id=a["id"])
+    except Exception:
+        assistant_agents.remove(owner, a["id"])
+        raise
+    session = "assistant-" + owner[:16]
+    assistant_agents.spawn(
+        a, lambda ag, ctx=ctx: _run_board_card_agent(
+            ag, ctx, c, fwd, user, session, companion))
+    return a["id"]
+
+
+async def _run_board_card_agent(agent: dict, ctx: dict, c, fwd: dict,
+                                user: str, session: str,
+                                companion: bool = False) -> None:
+    aid = agent["id"]
+    owner = agent.get("owner") or ""
+    card_id = str(agent.get("board_card_id") or "")
+    stop = asyncio.Event()
+
+    async def _heartbeat():
+        while not stop.is_set():
+            try:
+                assistant_board.heartbeat(owner, card_id, aid)
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=60)
+            except asyncio.TimeoutError:
+                pass
+
+    hb = asyncio.create_task(_heartbeat())
+    try:
+        await _run_subagent(agent, ctx, c, fwd, user, session, companion)
+        a = assistant_agents.get(aid) or {}
+        status = str(a.get("status") or "")
+        summary = str(a.get("result") or "")
+        if status in ("error", "failed"):
+            assistant_board.fail_card(owner, card_id, aid,
+                                      str(a.get("error") or "agent failed"))
+        else:
+            assistant_board.complete_card(owner, card_id, aid, summary=summary)
+    except asyncio.CancelledError:
+        try:
+            assistant_board.release_card(owner, card_id, aid, "cancelled")
+        except Exception:
+            pass
+        raise
+    except Exception as e:  # noqa: BLE001
+        try:
+            assistant_board.fail_card(owner, card_id, aid, str(e))
+        except Exception:
+            pass
+    finally:
+        stop.set()
+        hb.cancel()
+        try:
+            await hb
+        except (asyncio.CancelledError, Exception):
+            pass
 
 
 async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,

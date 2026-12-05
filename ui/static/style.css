@@ -8139,3 +8139,58 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
   .farm-status button, .small { min-height: 40px; }
   #sidebar nav button, .sidebar-footer button { min-height: 44px; }
 }
+
+/* ============================== Kanban board modal ============================== */
+.kb-open-btn { display: inline-flex; align-items: center; gap: 6px; }
+.kb-dialog { width: min(1180px, 96vw); height: min(86vh, 900px); display: flex; flex-direction: column; overflow: hidden; }
+.kb-head-actions { display: flex; gap: 6px; align-items: center; }
+.kb-body { flex: 1; min-height: 0; overflow: auto; padding: 12px; }
+.kb-columns { display: flex; gap: 10px; align-items: stretch; min-height: 100%; }
+.kb-col { flex: 1 0 190px; min-width: 190px; background: var(--inset); border: 1px solid var(--border-soft); border-radius: 12px; display: flex; flex-direction: column; }
+.kb-col-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); border-bottom: 1px solid var(--border-soft); }
+.kb-col-cards { display: flex; flex-direction: column; gap: 8px; padding: 8px; overflow: auto; }
+.kb-empty { color: var(--muted); font-size: 12px; text-align: center; padding: 10px 0; }
+.kb-card { position: relative; background: var(--surface); border: 1px solid var(--border-soft); border-radius: 10px; padding: 9px 10px; display: flex; flex-direction: column; gap: 6px; }
+.kb-card-top { display: flex; align-items: flex-start; gap: 6px; }
+.kb-title { flex: 1; min-width: 0; font-weight: 600; font-size: 13px; overflow-wrap: anywhere; }
+.kb-prio { font-size: 11px; color: var(--muted); flex: 0 0 auto; }
+.kb-prio.p3 { color: var(--bad); }
+.kb-prio.p2 { color: var(--warn); }
+.kb-meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 11px; color: var(--muted); }
+.kb-model { font-family: var(--mono); }
+.kb-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: var(--accent-dim); color: var(--accent); }
+.kb-badge.sub { background: var(--inset); color: var(--muted); }
+.kb-error, .kb-err { font-size: 11px; color: var(--bad); }
+.kb-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.kb-actions .small { padding: 2px 7px; font-size: 11px; }
+.kb-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); margin: 0 3px 0 8px; }
+.kb-dot.active { background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+.kb-dot.blocked { background: var(--bad); }
+.kb-dot.review { background: var(--warn); }
+.kb-card.kb-in_progress { border-color: color-mix(in srgb, var(--accent) 60%, var(--border-soft)); }
+.kb-card.kb-glow { animation: kbGlow 1.6s ease-in-out infinite; }
+.kb-card.kb-blocked { border-style: dashed; border-color: color-mix(in srgb, var(--bad) 65%, var(--border-soft)); background: color-mix(in srgb, var(--bad) 7%, var(--surface)); }
+.kb-card.kb-review { border-color: color-mix(in srgb, var(--warn) 65%, var(--border-soft)); }
+.kb-card.kb-done { opacity: .72; }
+.kb-card.kb-done .kb-title::after { content: " ✓"; color: var(--good); }
+.kb-card.kb-sub { border-left: 3px solid var(--accent); }
+@keyframes kbGlow {
+  0%, 100% { box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 35%, transparent), 0 0 10px color-mix(in srgb, var(--accent) 18%, transparent); }
+  50% { box-shadow: 0 0 0 1px var(--accent), 0 0 20px color-mix(in srgb, var(--accent) 42%, transparent); }
+}
+.kb-detail { border-top: 1px solid var(--border-soft); padding: 10px 14px; max-height: 34%; overflow: auto; background: var(--inset); }
+.kb-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }
+.kb-detail-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.kb-detail h4 { margin: 6px 0 3px; font-size: 12px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+.kb-act-list { margin: 4px 0 0; padding-left: 18px; font-size: 12px; }
+.kb-footer { gap: 8px; }
+.kb-spacer { flex: 1; }
+.kb-legend { font-size: 11px; }
+@media (max-width: 720px) {
+  .kb-dialog { width: 100vw; height: 100dvh; max-height: 100dvh; border-radius: 0; }
+  .kb-body { padding: 8px; }
+  .kb-columns { gap: 8px; }
+  .kb-col { flex: 0 0 78vw; min-width: 78vw; }
+  .kb-detail-grid { grid-template-columns: 1fr; }
+  .kb-open-btn span, .kb-open-btn { font-size: 11px; }
+}
