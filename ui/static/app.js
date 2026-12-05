@@ -16161,25 +16161,113 @@ on("#addons-agents-copy-url", "click", async () => {
   catch (_) { toast("clipboard unavailable", "bad"); }
 });
 on("#addons-skills-export", "click", addonsExportSkills);
-on("#addons-skills-curator-scan", "click", async () => {
+function _curatorProposalHtml(p) {
+  const kind = p.kind || "";
+  const slugs = p.slugs || [];
+  const sug = p.suggested || {};
+  const sid = escHtml(p.id || "");
+  let extra = "";
+  if (kind === "metadata") {
+    if (sug.description) {
+      extra += `<div class="hint" style="margin-top:4px"><b>Suggested:</b> ${escHtml(sug.description)}</div>`;
+    }
+    extra += '<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">';
+    if (sug.description && slugs[0]) {
+      extra += `<button type="button" class="small" data-curator-act="description" data-slug="${escHtml(slugs[0])}" data-text="${escHtml(sug.description)}"><i class="fa-solid fa-check"></i> Apply description</button>`;
+    }
+    if (slugs[0]) {
+      extra += `<button type="button" class="small" data-curator-act="view" data-slug="${escHtml(slugs[0])}"><i class="fa-solid fa-eye"></i> View</button>`;
+    }
+    extra += "</div>";
+  } else if (kind === "duplicate") {
+    const archive = sug.archive || slugs[1] || "";
+    extra += '<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap;align-items:center">';
+    extra += `<select data-curator-archive-for="${sid}" title="Which duplicate to archive">`
+      + slugs.map((x) => `<option value="${escHtml(x)}"${x === archive ? " selected" : ""}>Archive ${escHtml(x)}</option>`).join("")
+      + "</select>";
+    extra += `<button type="button" class="small danger" data-curator-act="archive-select" data-id="${sid}"><i class="fa-solid fa-trash"></i> Archive selected</button>`;
+    slugs.forEach((x) => {
+      extra += `<button type="button" class="small" data-curator-act="view" data-slug="${escHtml(x)}"><i class="fa-solid fa-eye"></i> ${escHtml(x)}</button>`;
+    });
+    extra += "</div>";
+  } else if (kind === "stale") {
+    extra += '<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">';
+    if (slugs[0]) {
+      extra += `<button type="button" class="small" data-curator-act="touch" data-slug="${escHtml(slugs[0])}"><i class="fa-solid fa-rotate"></i> Mark reviewed</button>`;
+      extra += `<button type="button" class="small danger" data-curator-act="archive" data-slug="${escHtml(slugs[0])}"><i class="fa-solid fa-trash"></i> Archive</button>`;
+      extra += `<button type="button" class="small" data-curator-act="view" data-slug="${escHtml(slugs[0])}"><i class="fa-solid fa-eye"></i> View</button>`;
+    }
+    extra += "</div>";
+  }
+  return `<div class="skill-card" style="margin-bottom:8px">
+    <div class="mcp-row">
+      <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+      <div style="flex:1;min-width:0">
+        <div class="mcp-row" style="gap:8px;flex-wrap:wrap">
+          <b>${escHtml(p.title || "")}</b>
+          <span class="addon-chip">${escHtml(kind)}</span>
+          <span class="hint">${escHtml(slugs.join(", "))}</span>
+        </div>
+        <div class="hint" style="margin-top:2px">${escHtml(p.detail || "")}</div>
+        ${extra}
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderCurator(proposals) {
+  const host = $("#addons-skills-curator");
+  if (!host) return;
+  if (!proposals.length) {
+    host.innerHTML = '<span class="hint">No proposals — skills look clean.</span>';
+    return;
+  }
+  host.innerHTML = proposals.map(_curatorProposalHtml).join("");
+  host.querySelectorAll("[data-curator-act]").forEach((b) => {
+    b.onclick = async () => {
+      const act = b.dataset.curatorAct;
+      const slug = b.dataset.slug || "";
+      try {
+        if (act === "view") { addonsSkillView(slug); return; }
+        if (act === "description") {
+          if (!await uiConfirm(`Apply the suggested description to '${slug}'?`)) return;
+          await api("POST", `/api/addons/skills/${encodeURIComponent(slug)}/description`,
+                    { description: b.dataset.text || "" });
+          toast("Description updated", "ok");
+        } else if (act === "touch") {
+          await api("POST", `/api/addons/skills/${encodeURIComponent(slug)}/touch`, {});
+          toast("Marked reviewed", "ok");
+        } else if (act === "archive") {
+          if (!await uiConfirm(`Archive skill '${slug}'? This deletes it.`)) return;
+          await api("DELETE", `/api/addons/skills/${encodeURIComponent(slug)}`);
+          toast("Skill archived", "ok");
+        } else if (act === "archive-select") {
+          const id = b.dataset.id || "";
+          const sel = host.querySelector(`select[data-curator-archive-for="${id}"]`);
+          const victim = sel ? sel.value : "";
+          if (!victim) return;
+          if (!await uiConfirm(`Archive skill '${victim}'? This deletes it.`)) return;
+          await api("DELETE", `/api/addons/skills/${encodeURIComponent(victim)}`);
+          toast("Skill archived", "ok");
+        }
+        await loadAddonsSkills();
+        await runCuratorScan();
+      } catch (e) { toast("Curator action failed: " + (e.message || e), "bad"); }
+    };
+  });
+}
+
+async function runCuratorScan() {
   const host = $("#addons-skills-curator");
   if (host) host.innerHTML = '<span class="hint">scanning…</span>';
   try {
     const r = await api("POST", "/api/addons/skills/curator/scan");
-    const items = r.proposals || [];
-    if (host) host.innerHTML = items.length ? items.map(p => `
-      <div class="server-chip" style="display:block; margin-bottom:6px; padding:8px 10px">
-        <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
-          <b>${escHtml(p.title)}</b>
-          <span class="serving-ind">${escHtml(p.kind)}</span>
-          <span class="hint">${escHtml((p.slugs || []).join(", "))}</span>
-        </div>
-        <div class="hint" style="margin-top:4px">${escHtml(p.detail || "")}</div>
-      </div>`).join("") : '<span class="hint">No proposals — skills look clean.</span>';
+    renderCurator(r.proposals || []);
   } catch (e) {
     if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
   }
-});
+}
+on("#addons-skills-curator-scan", "click", runCuratorScan);
 on("#addons-skills-custom", "click", () => {
   const m = $("#addons-skill-create-msg"); if (m) m.textContent = "";
   $("#addons-skill-create-modal")?.classList.remove("hidden");
@@ -16547,8 +16635,8 @@ async function loadMemoryHub() {
         _memStat("Providers running", running, "fa-server"),
         _memStat("Qdrant collections", accQ ? nCols : "—", "fa-database"),
         _memStat("Obsidian notes", nNotes == null ? "—" : nNotes, "fa-file-lines"),
-        _memStat("Harness brain", ((brain.memory || {}).active) ?? "—", "fa-brain"),
-        _memStat("Episodes", ((brain.memory || {}).episodes) ?? "—", "fa-clock-rotate-left"),
+        _memStat("Harness brain", brainOk ? (brain.memory.active || 0) : "n/a", "fa-brain"),
+        _memStat("Episodes", brainOk ? (brain.memory.episodes || 0) : "n/a", "fa-clock-rotate-left"),
       ].join("");
     }
     const cards = [];
@@ -16566,16 +16654,19 @@ async function loadMemoryHub() {
       chips: (o.running ? ["vault linked"] : ["not running"]).concat(nNotes != null ? [nNotes + " notes"] : []),
       note: "Obsidian provider and client config."
     }));
-    const brainActive = (((brain.memory || {}).active) || 0) > 0
-      || (((brain.memory || {}).episodes) || 0) > 0;
+    const brainOk = !!(brain && brain.memory);
+    const brainActive = brainOk && (((brain.memory.active) || 0) > 0
+      || ((brain.memory.episodes) || 0) > 0);
     const hasSrc = (nCols > 0) || obsReady || brainActive;
     cards.push(_memHubCard({
       icon: "brain", title: "Harness brain", desc: "File-first memory (per user)",
-      status: brain.memory ? "available" : "—",
-      tone: brain.memory ? "ok" : "warn",
-      chips: [`${(brain.memory || {}).active || 0} facts`,
-              `${(brain.memory || {}).episodes || 0} episodes`],
-      note: "Manage in Harness → Settings → Memory."
+      status: brainOk ? "file-backed" : "API unavailable",
+      tone: brainOk ? "ok" : "warn",
+      chips: brainOk
+        ? [`${brain.memory.active || 0} facts`, `${brain.memory.episodes || 0} episodes`]
+        : ["restart UI / check Assistant access"],
+      note: brainOk ? "Manage in Harness → Settings → Memory."
+        : "The file store is local; the brain API isn't loaded on this process."
     }));
     if (accQ || accO) cards.push(_memHubCard({
       open: "viz", icon: "share-nodes", title: "Memory Visualize", desc: "3D Points + Brain",
@@ -16883,10 +16974,12 @@ async function loadVizCollections() {
       obs = !!(o && o.running && o.allowed !== false);
     } catch (_) {}
     let brain = false;
+    let brainErr = "";
     try {
       const b = await api("GET", "/api/assistant/brain");
       brain = !!(b && b.memory);
-    } catch (_) {}
+      if (!brain) brainErr = "no brain data";
+    } catch (e) { brainErr = (e && e.message) || "unavailable"; }
     const palette = _vizPalette();
     let html = "";
     names.forEach((n, i) => {
@@ -16909,8 +17002,14 @@ async function loadVizCollections() {
         <input type="checkbox" data-viz-brain="1" checked>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1">Harness brain</span></label>`;
+    } else if (brainErr) {
+      html += `<label class="hw-chip" title="Harness brain unavailable: ${escHtml(brainErr)}" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; width:100%; opacity:.55; cursor:not-allowed">
+        <input type="checkbox" disabled>
+        <span style="width:10px; height:10px; border-radius:50%; background:var(--muted)"></span>
+        <span style="flex:1">Harness brain <span class="hint">(unavailable)</span></span></label>`;
     }
-    if (st) st.textContent = names.length + " collections" + (obs ? " + Obsidian" : "") + (brain ? " + Harness brain" : "");
+    if (st) st.textContent = names.length + " collections" + (obs ? " + Obsidian" : "")
+      + (brain ? " + Harness brain" : (brainErr ? " + brain unavailable" : ""));
     if (!list) return;
     if (!html) {
       list.innerHTML = '<span class="hint">No memory providers installed/granted.</span>';
