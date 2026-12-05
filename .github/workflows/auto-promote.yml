@@ -61,6 +61,8 @@ jobs:
         run: |
           set -euo pipefail
           sha="$GITHUB_SHA"
+          # Let all push/PR check runs register before deciding anything.
+          sleep 45
           pending=1
           for i in $(seq 1 90); do
             json=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?per_page=100")
@@ -90,4 +92,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
         run: |
-          gh pr merge "${{ steps.pr.outputs.number }}" --repo "$GITHUB_REPOSITORY" --merge
+          gh pr merge "${{ steps.pr.outputs.number }}" --repo "$GITHUB_REPOSITORY" --auto --merge
