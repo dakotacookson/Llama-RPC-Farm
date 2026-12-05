@@ -39,7 +39,7 @@ jobs:
         if: steps.diff.outputs.count != '0'
         id: pr
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
         run: |
           set -euo pipefail
           num=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head staging \
@@ -57,7 +57,7 @@ jobs:
       - name: Wait for checks on this commit
         if: steps.diff.outputs.count != '0'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
         run: |
           set -euo pipefail
           sha="$GITHUB_SHA"
@@ -88,6 +88,6 @@ jobs:
       - name: Merge the promotion PR
         if: steps.diff.outputs.count != '0'
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
         run: |
           gh pr merge "${{ steps.pr.outputs.number }}" --repo "$GITHUB_REPOSITORY" --merge
