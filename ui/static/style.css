@@ -8196,3 +8196,13 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
 }
 .kb-note { font-size: 11px; color: var(--muted); margin-left: 10px; }
 .kb-contract { white-space: pre-wrap; font-size: 12px; max-height: 40vh; overflow: auto; background: var(--inset); border: 1px solid var(--border-soft); border-radius: 8px; padding: 8px; }
+
+/* Board is integrated into the Agents side tab (main-area panel, not a modal button). */
+#kb-panel { position: absolute; inset: 0; z-index: 12; display: flex; flex-direction: column; background: var(--bg); }
+#kb-panel.hidden { display: none !important; }
+.kb-panel-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border-bottom: 1px solid var(--border-soft); background: var(--surface); flex-wrap: wrap; }
+.kb-panel-head h3 { margin: 0; display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.kb-agents-switch { display: flex; gap: 6px; padding: 8px; border-bottom: 1px solid var(--border-soft); flex: 0 0 auto; }
+.kb-agents-switch button { flex: 1; padding: 6px 8px; border: 1px solid var(--border-soft); background: var(--inset); color: var(--muted); border-radius: 8px; cursor: pointer; font: inherit; }
+.kb-agents-switch button.active { color: var(--text); border-color: var(--accent); background: var(--accent-dim); }
+.kb-footer { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border-soft); flex-wrap: wrap; }

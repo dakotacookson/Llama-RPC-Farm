@@ -383,6 +383,10 @@ No agent edits another agent's files. Do not commit; the integrator commits.
   to `done`. `worktree_isolation` tells the card agent to use a dedicated
   worktree and report its branch/files. A full git merge-train is still a
   follow-up (the desktop companion owns worktree/git execution).
+- **Integrated location.** The board is not a toolbar button: open **Harness →
+  Agents → Board** (a segmented Agents/Board switch inside the Agents side tab).
+  The board fills the main Harness area; Close returns to chat. Cards/contracts
+  are still created only by the Harness.
 - **Audit viewer.** Web Board → Activity shows the global/per-chat activity
   feed; each card's Details shows its activity, evidence, subtasks. TUI:
   `A` toggles the activity feed, `a` toggles auto-dispatch, `m` opens the model
@@ -407,3 +411,16 @@ No agent edits another agent's files. Do not commit; the integrator commits.
 - The decompose helper also exposes `detect_loop()` for tests and future
   callers, and every card records attempts/error so repeated failures become
   visible in the board instead of silent retries.
+
+
+## Unified with the existing sub-agent system
+
+- `spawn_agents` now mirrors every task to a board card by default (set
+  `track_on_board:false` to opt out). The agent runs through the same runner as
+  card dispatch, so the Agents panel and the Board show the same work; agent
+  cards expose `board_card_id`/`backend` and the agent card shows the short card
+  id.
+- Card workers inherit the selected machine backend exactly like chat:
+  `terminal_target` (`sandbox` | `farm` | `companion`) and the selected desktop
+  harness determine whether terminal tools run in Open Terminal, Farm native, or
+  the companion. `backend` is recorded on the agent.

@@ -4195,7 +4195,7 @@ _SPAWN_AGENTS_TOOL = {
                 "wait": {"type": "boolean",
                          "description": "Wait for completion before returning"},
                 "track_on_board": {"type": "boolean",
-                         "description": "Also mirror each task as a Kanban card and update it on completion"},
+                         "description": "Mirror each task as a Kanban card and update it on completion (default true; set false to opt out)"},
                 "timeout_seconds": {"type": "integer"},
             },
             "required": ["tasks"],
@@ -5726,7 +5726,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
             if run:
                 a["run_id"] = run.get("run_id") or ""
                 a["board_dir"] = run.get("dir") or ""
-            if args.get("track_on_board"):
+            if args.get("track_on_board", True) is not False:
                 try:
                     card = assistant_board.create_card(
                         owner, getattr(c, "chat_id", "") or "",
@@ -5836,9 +5836,12 @@ async def _board_spawn_for_request(card: dict, request: Request,
     tok = access.request_key(request) if request else ""
     if tok:
         fwd["authorization"] = "Bearer " + tok
-    companion = companion_harness.connected(owner)
+    _terminal = _terminal_target(owner, key)
+    companion = (_terminal == "companion") and companion_harness.connected(owner)
+    ctx["farm_native"] = bool(_control_identity() and _terminal == "farm")
     a = assistant_agents.create(owner, key, "card: " + str(card.get("title") or ""),
                                 m, task, parent_chat=chat_id)
+    a["backend"] = _terminal
     a["board_card_id"] = str(card.get("id") or "")
     try:
         a["max_identical"] = int(settings.get("max_identical_steps") or 6)
@@ -6545,9 +6548,9 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         if tok:
             fwd["authorization"] = f"Bearer {tok}"
 
-    companion = companion_harness.connected(owner)
-    farm_native_ok = (_control_identity() and
-                      _terminal_target(owner, _store_key(request)) == "farm")
+    _terminal = _terminal_target(owner, _store_key(request))
+    companion = (_terminal == "companion") and companion_harness.connected(owner)
+    farm_native_ok = (_control_identity() and _terminal == "farm")
     ctx["farm_native"] = farm_native_ok
     tools, dispatch = _assistant_tool_specs(
         ctx, c, companion=companion, farm_native=farm_native_ok)

@@ -58,33 +58,31 @@
 
   function build() {
     if (S.root) return S.root;
-    var m = document.createElement("div");
-    m.id = "kb-modal";
-    m.className = "modal hidden";
-    m.setAttribute("role", "dialog");
-    m.setAttribute("aria-modal", "true");
+    var host = document.getElementById("asst-main") ||
+      document.querySelector(".asst-main") || document.body;
+    var m = document.createElement("section");
+    m.id = "kb-panel";
+    m.className = "kb-panel hidden";
+    m.setAttribute("role", "region");
     m.setAttribute("aria-label", "Kanban board");
     m.innerHTML =
-      '<div class="modal-backdrop" data-kb-close></div>' +
-      '<div class="modal-dialog kb-dialog" role="document">' +
-      '<div class="modal-header"><h3><i class="fa-solid fa-table-columns"></i> Board</h3>' +
+      '<div class="kb-panel-head"><h3><i class="fa-solid fa-table-columns"></i> Board</h3>' +
       '<div class="kb-head-actions">' +
       '<label class="hint kb-auto" title="Automatically dispatch ready cards"><input type="checkbox" id="kb-auto"> Auto</label>' +
       '<button type="button" class="small" data-kb-act="activity"><i class="fa-solid fa-list"></i> Activity</button>' +
       '<button type="button" class="small" data-kb-act="contract"><i class="fa-solid fa-file-contract"></i> Contract</button>' +
       '<button type="button" class="small" data-kb-act="webhook"><i class="fa-solid fa-bolt"></i> Webhook</button>' +
       '<button type="button" class="small" data-kb-act="refresh"><i class="fa-solid fa-rotate"></i></button>' +
-      '<button type="button" class="small" data-kb-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>' +
+      '<button type="button" class="small" data-kb-close aria-label="Back to chat">Close</button>' +
       '</div></div>' +
       '<div id="kb-body" class="kb-body"></div>' +
       '<div id="kb-detail" class="kb-detail" hidden></div>' +
-      '<div class="modal-footer kb-footer"><span id="kb-status" class="hint"></span>' +
+      '<div class="kb-footer"><span id="kb-status" class="hint"></span>' +
       '<span class="kb-note">Cards and contracts are created by the Harness — ask it to plan work.</span>' +
       '<span class="kb-spacer"></span>' +
       '<label class="hint kb-legend"><span class="kb-dot active"></span>active ' +
-      '<span class="kb-dot blocked"></span>blocked <span class="kb-dot review"></span>review</label></div>' +
-      '</div>';
-    document.body.appendChild(m);
+      '<span class="kb-dot blocked"></span>blocked <span class="kb-dot review"></span>review</label></div>';
+    host.appendChild(m);
     S.root = m;
     m.addEventListener("click", onClick);
     m.addEventListener("change", function (e) {
@@ -98,19 +96,33 @@
     return m;
   }
 
-  function injectButton() {
-    if (document.getElementById("kb-open-btn")) return;
-    var host = document.querySelector(".asst-header") || document.querySelector("#asst-wrap");
-    if (!host) return;
-    var b = document.createElement("button");
-    b.type = "button";
-    b.id = "kb-open-btn";
-    b.className = "small kb-open-btn";
-    b.title = "Kanban board";
-    b.setAttribute("aria-label", "Open Kanban board");
-    b.innerHTML = '<i class="fa-solid fa-table-columns"></i> Board';
-    b.addEventListener("click", open);
-    host.appendChild(b);
+  function injectAgentsSwitch() {
+    var pane = document.getElementById("asst-side-agents");
+    if (!pane || document.getElementById("kb-agents-switch")) return;
+    var sw = document.createElement("div");
+    sw.id = "kb-agents-switch";
+    sw.className = "kb-agents-switch";
+    sw.setAttribute("role", "tablist");
+    sw.setAttribute("aria-label", "Agents and Board");
+    sw.innerHTML = '<button type="button" data-kb-view="agents" class="active" role="tab" aria-selected="true">Agents</button>' +
+      '<button type="button" data-kb-view="board" role="tab" aria-selected="false">Board</button>';
+    pane.insertBefore(sw, pane.firstChild);
+    sw.addEventListener("click", function (e) {
+      var b = e.target.closest("[data-kb-view]");
+      if (!b) return;
+      if (b.getAttribute("data-kb-view") === "board") open();
+      else close();
+    });
+  }
+
+  function setAgentsView(view) {
+    var sw = document.getElementById("kb-agents-switch");
+    if (!sw) return;
+    sw.querySelectorAll("[data-kb-view]").forEach(function (b) {
+      var on = b.getAttribute("data-kb-view") === view;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", on ? "true" : "false");
+    });
   }
 
   function open() {
@@ -118,6 +130,7 @@
     S.chatId = curChat();
     S.open = true;
     S.root.classList.remove("hidden");
+    setAgentsView("board");
     load(true);
     if (S.timer) clearInterval(S.timer);
     S.timer = setInterval(function () { if (S.open) load(false); }, 2500);
@@ -126,6 +139,7 @@
     S.open = false;
     if (S.root) S.root.classList.add("hidden");
     if (S.timer) { clearInterval(S.timer); S.timer = null; }
+    setAgentsView("agents");
   }
 
   function load(showSpinner) {
@@ -370,13 +384,16 @@
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && S.open) close();
   });
+  window.__lrfBoardOpen = open;
+  window.__lrfBoardClose = close;
+
   function boot() {
-    injectButton();
-    // Retry injection if the Harness renders later.
+    injectAgentsSwitch();
+    // The Agents pane can render after app.js loads; retry briefly.
     var tries = 0;
     var t = setInterval(function () {
-      injectButton();
-      if (document.getElementById("kb-open-btn") || ++tries > 40) clearInterval(t);
+      injectAgentsSwitch();
+      if (document.getElementById("kb-agents-switch") || ++tries > 60) clearInterval(t);
     }, 500);
     if (location.hash === "#board") open();
   }

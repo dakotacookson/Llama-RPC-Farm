@@ -21225,7 +21225,7 @@ function _asstAgentCardInner(a) {
       <div class="asst-agent-name" title="${escHtml(a.name || "agent")}">${escHtml(_asstShortText(a.name || "agent", 28))}</div>
       <span class="asst-agent-status ${escHtml(a.status || "queued")}">${escHtml(a.status || "queued")}</span>
     </div>
-    <div class="asst-agent-meta">${escHtml(a.model || "")}</div>
+    <div class="asst-agent-meta">${escHtml(a.model || "")}${a.board_card_id ? ` · card ${escHtml(String(a.board_card_id).slice(0, 8))}` : ""}</div>
     <div class="asst-agent-task">${escHtml(String(a.task || "").slice(0, 160))}</div>
     <div class="asst-agent-ctxbar"><span style="width:${f.pct}%"></span></div>
     <div class="asst-agent-ctxmeta">${escHtml(f.ctx)}</div>
@@ -24268,7 +24268,7 @@ document.addEventListener("click", function (e) {
       body: `<p>The model can run terminal commands in the farm's Open Terminal sandbox or on a connected companion you trust. Files saved to the artifacts folder appear in the Artifacts tab (download/ZIP/delete).</p>
       <div class="docs-note">Sandbox is per-user workspace separation, not a hard security boundary.</div>` },
     { id: "harness-agents", cat: "Harness", title: "Sub-agents & todos", icon: "fa-sitemap", gate: "assistant", search: "agents sub-agents todos tasks capacity reports profiles",
-      body: `<p>Independent subtasks run as background sub-agents with their own context and tool loop. The Agents panel shows status/slots/context; completed runs return a report. Todos show the live checklist.</p>` },
+      body: `<p>Independent subtasks run as background sub-agents with their own context and tool loop. The Agents panel shows status/slots/context; completed runs return a report. Todos show the live checklist.</p><p>The same panel has an <b>Agents / Board</b> switch: Board opens the Harness-authored Kanban board (claims, deps, epics, auto-dispatch).</p>` },
     { id: "automations", cat: "Harness", title: "Automations", icon: "fa-clock-rotate-left", gate: "assistant", search: "automations cron once event heartbeat scheduled tasks runs history",
       body: `<p>Schedule tasks or heartbeats (cron, one-time, or event triggers). Each run has a history you can open, and results can notify you.</p>` },
     { id: "cloud", cat: "Harness", title: "Cloud providers", icon: "fa-cloud", gate: "assistant", search: "cloud ollama openrouter openai deepseek qwen gemini opencode anthropic provider keys",
