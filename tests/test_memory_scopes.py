@@ -65,10 +65,14 @@ def test_ui_has_scope_editor_and_budget():
     here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     with open(os.path.join(here, "ui", "templates", "index.html"),
               encoding="utf-8") as f:
-        assert 'id="acc-key-scopes"' in f.read()
+        html = f.read()
+    assert 'id="acc-key-scopes"' in html
+    assert 'class="acc-field">Scopes' in html
     with open(os.path.join(here, "ui", "static", "app.js"),
               encoding="utf-8") as f:
         js = f.read()
     assert "memory_scopes" in js
     assert "Tokens today:" in js
     assert "/api/assistant/decisions/" in js
+    # Chief modal reuses the board modal's markdown contract pattern.
+    assert "renderMarkdown(core[k])" in js

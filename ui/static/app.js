@@ -22445,14 +22445,14 @@ async function _asstOpenChief() {
     const core = r.core || {};
     const budget = r.budget || {};
     const decisions = (r.decisions || []).map((d) =>
-      `<div class="board-event"><div class="board-event-head"><b>decision</b> ${escHtml(String(d.id || "").slice(0, 8))}</div><div class="board-event-text">${escHtml(d.question || "")}</div><div class="agent-actions"><input type="text" data-chief-answer="${escHtml(d.id || "")}" placeholder="Your answer…" style="flex:1; min-width:140px"><button type="button" class="small" data-chief-answer-go="${escHtml(d.id || "")}">Answer</button></div></div>`
+      `<div class="board-event"><div class="board-event-head"><b>decision</b> ${escHtml(String(d.id || "").slice(0, 8))}</div><div class="board-event-text">${escHtml(d.question || "")}</div><div class="agent-actions" style="flex-wrap:wrap"><input type="text" data-chief-answer="${escHtml(d.id || "")}" placeholder="Your answer…" style="flex:1; min-width:140px"><button type="button" class="small" data-chief-answer-go="${escHtml(d.id || "")}">Answer</button></div></div>`
     ).join("");
     const attn = (r.attention || []).map((a) =>
       `<div class="board-event"><div class="board-event-head"><b>${escHtml(a.status || "")}</b> ${escHtml(a.card_id || "")}</div><div class="board-event-text">${escHtml(a.title || "")} ${escHtml(a.error || "")}</div></div>`
     ).join("") || '<div class="hint">Nothing blocked, failed, or stalled.</div>';
     const coreHtml = ["charter", "standing_orders", "open_loops", "watchlist"]
       .filter((k) => core[k]).map((k) =>
-        `<details><summary>${escHtml(k)}</summary><pre class="log-box" style="white-space:pre-wrap">${escHtml(core[k])}</pre></details>`
+        `<details class="board-contract"><summary>${escHtml(k.replace(/_/g, " "))}</summary><div class="md-block">${renderMarkdown(core[k])}</div></details>`
       ).join("");
     const back = document.createElement("div");
     back.className = "agent-backdrop";
@@ -22463,7 +22463,7 @@ async function _asstOpenChief() {
         <div class="agent-sub">Memory: ${mem.active || 0} active · ${mem.episodes || 0} episodes · ${mem.superseded || 0} superseded</div>
         <div class="agent-sub">Tokens today: ${budget.used || 0}${budget.limit ? "/" + budget.limit : " (no cap)"} over ${budget.calls || 0} call(s) · ${decisions ? (r.decisions || []).length + " decision(s) waiting" : "no pending decisions"}</div>
         <div class="agent-log board-log">${decisions}${attn}${coreHtml}</div>
-        <div class="agent-actions">
+        <div class="agent-actions" style="flex-wrap:wrap">
           <input type="text" id="asst-chief-directive" placeholder="Standing directive…" style="flex:1; min-width:180px">
           <button type="button" class="small" id="asst-chief-send">Record</button>
           <button type="button" class="small board-close">Close</button>
