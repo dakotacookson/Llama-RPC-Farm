@@ -292,7 +292,7 @@ def candidates(definition: str, harnesses: list[dict],
     ready = [inst for inst in instances(harnesses)
              if inst["definition"] == definition
              and inst["connected"]
-             and inst["auth"] == "signed_in"]
+             and inst["auth"] in ("signed_in", "unknown")]
     if prefer:
         ready.sort(key=lambda inst: 0 if inst["harness_id"] == prefer else 1)
     return ready
@@ -366,7 +366,11 @@ def resolve(definition: str, harnesses: list[dict], *, rec: dict | None = None,
             "harness_offline", def_id,
             harness_id=_as_str(prefer_harness).strip())
 
-    ready = [inst for inst in connected if inst["auth"] == "signed_in"]
+    # "unknown" is the honest default: we never probe/login to learn auth
+    # (anti-ban policy), so let the session start and let the agent report a
+    # real auth failure. Explicit "signed_out" is refused up front.
+    ready = [inst for inst in connected
+             if inst["auth"] in ("signed_in", "unknown")]
     if not ready:
         return _resolve_refusal(
             "backend_auth_required", def_id,

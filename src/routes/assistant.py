@@ -9088,7 +9088,8 @@ async def assistant_harness_poll(request: Request, timeout: int = 25,
                                  harness_id: str | None = None,
                                  harness_name: str | None = None,
                                  platform_name: str = "",
-                                 arch: str = "", version: str = ""):
+                                 arch: str = "", version: str = "",
+                                 backends: str = ""):
     """Long-poll for a job from one desktop companion harness."""
     owner = _owner(request)
     name = str(harness_name or "").strip()
@@ -9097,7 +9098,8 @@ async def assistant_harness_poll(request: Request, timeout: int = 25,
     job = await companion_harness.poll(
         owner, max(5, min(int(timeout), 50)), workspace,
         harness_id=harness_id, harness_name=name,
-        platform=platform_name, arch=arch, version=version)
+        platform=platform_name, arch=arch, version=version,
+        backends=backends)
     _invalidate_config_cache(owner)
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     return {"job": job, "connected": companion_harness.connected(owner),
@@ -9155,7 +9157,8 @@ async def companion_harness_ws(websocket: WebSocket):
         owner, hid, name, workspace,
         platform=str(q.get("platform") or ""),
         arch=str(q.get("arch") or ""),
-        version=str(q.get("version") or ""))
+        version=str(q.get("version") or ""),
+        backends=q.get("backends"))
     companion_harness.register_ws(
         owner, hid, websocket.send_json,
         lambda: asyncio.create_task(websocket.close()))
