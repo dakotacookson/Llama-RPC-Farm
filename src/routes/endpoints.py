@@ -15,7 +15,7 @@ import config_loader as cfg
 import engine_registry
 import features
 import onboarding
-from farm_addons import graph, plugins_store, prompts, qdrant, skills, terminal
+from farm_addons import agents, graph, plugins_store, prompts, qdrant, skills, terminal
 from farm_addons.manager import manager as mcp_manager
 from routes import skills_host
 from web_shared import _access_filter_models
@@ -34,6 +34,16 @@ def _urls(request):
     host = request.url.hostname or "127.0.0.1"
     port = str(os.environ.get("GATEWAY_PORT") or "8090")
     return base, f"{scheme}://{host}:{port}"
+
+
+def _addon_base(request):
+    try:
+        from farm_addons import plain_http
+        if plain_http.enabled():
+            return plain_http.base_url(request)
+    except Exception:
+        pass
+    return str(request.base_url).rstrip("/")
 
 
 def _capabilities(request):
@@ -171,6 +181,7 @@ def _mcp(base):
 
 
 def _skills(request, base):
+    base = _addon_base(request)
     allowed = skills_host.allowed_for_request(request)
     slugs = []
     for s in skills.list_skills():
@@ -190,7 +201,56 @@ def _skills(request, base):
     }
 
 
+def _agents(request, base):
+    base = _addon_base(request)
+    try:
+        if not access.features_for_request(request)["addons"].get("agents", False):
+            return None
+    except Exception:
+        pass
+    tok = (access.request_key(request)
+           or access.request_token_from_scope(request.scope) or "").strip()
+    rec = access.key_record(tok) if tok else {}
+    admin = bool((rec or {}).get("admin")) or (
+        not tok and (access.first_run() or access.is_admin(None)))
+    allowed = None
+    if not admin:
+        allowed = {str(x) for x in ((rec or {}).get("agents") or [])}
+        allowed |= {p["id"] for p in agents.list_agents(tok, admin=False)}
+    ids = []
+    if admin or allowed is not None:
+        import assistant_team
+        for p in assistant_team.team_profiles():
+            if allowed is None or p["id"] in allowed:
+                ids.append(p["id"])
+    for p in agents.list_agents(tok, admin=admin):
+        if allowed is None or p["id"] in allowed:
+            ids.append(p["id"])
+    ids = sorted(set(ids))
+    if not ids:
+        return None
+    endpoints = [
+        _ep("Agents manifest", base + "/agents/index.json"),
+        _ep("Agents root", base + "/agents"),
+        _ep("Agents zip", base + "/agents/export.zip"),
+    ]
+    if tok:
+        try:
+            from routes.agents_host import derive
+            endpoints.append(_ep("Scoped agents URL",
+                                 base + "/agents/k/" + derive(tok)))
+        except Exception:
+            pass
+    return {
+        "id": "agents", "name": "Agents", "icon": "fa-robot",
+        "description": f"{len(ids)} agent role(s) available to this key",
+        "slugs": ids[:200],
+        "endpoints": endpoints,
+    }
+
+
 def _prompts(request, base):
+    base = _addon_base(request)
     try:
         if not access.features_for_request(request)["addons"].get("prompts", False):
             return None
@@ -207,8 +267,7 @@ def _prompts(request, base):
              if allow is None or p.get("slug") in allow]
     endpoints = [
         _ep("Prompt catalog", base + "/prompts/index.json"),
-        _ep("Prompt client config",
-            base + "/api/addons/prompts/client-config"),
+        _ep("Prompt root", base + "/prompts"),
     ]
     if tok:
         try:
@@ -334,6 +393,9 @@ def _all_in_one(user, base, gateway, systems):
         elif s["id"] == "prompts":
             machine["systems"]["prompts"] = {
                 "url": base + "/prompts", "slugs": s.get("slugs") or []}
+        elif s["id"] == "agents":
+            machine["systems"]["agents"] = {
+                "url": base + "/agents", "slugs": s.get("slugs") or []}
         elif s["id"] == "plugins":
             machine["systems"]["plugins"] = {
                 "bundle": base + "/api/addons/plugins/bundle",
@@ -375,6 +437,8 @@ def _all_in_one(user, base, gateway, systems):
             lines.append(f"- skills: {', '.join(s.get('slugs') or [])}")
         if s["id"] == "prompts":
             lines.append(f"- prompts: {', '.join(s.get('slugs') or [])}")
+        if s["id"] == "agents":
+            lines.append(f"- agents: {', '.join(s.get('slugs') or [])}")
         if s["id"] == "plugins":
             lines.append(f"- plugins: {len(s.get('plugins') or [])} installed")
             for pl in s.get("plugins") or []:
@@ -423,8 +487,10 @@ async def endpoints(request: Request):
     caps = _capabilities(request)
     systems = []
     for s in (_llama(caps, gateway), _qdrant(request, base),
-              _mcp(base), _skills(request, base), _prompts(request, base),
-              _plugins(base), _obsidian(request, base), _terminal(base)):
+              _mcp(_addon_base(request)), _skills(request, base),
+              _prompts(request, base),
+              _agents(request, base), _plugins(base), _obsidian(request, base),
+              _terminal(base)):
         if s:
             systems.append(s)
     if features.assistant_enabled():
@@ -442,6 +508,7 @@ async def endpoints(request: Request):
     mapping = {
         "skills": addons.get("skills", False),
         "prompts": addons.get("prompts", False),
+        "agents": addons.get("agents", False),
         "mcp": addons.get("mcp", False),
         "plugins": addons.get("plugins", False),
         "qdrant": addons.get("memory", False),

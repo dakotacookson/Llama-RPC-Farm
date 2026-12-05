@@ -51,7 +51,7 @@
         <div class="nav-sec-body">
         <button data-tab="user" title="User"><i class="fa-solid fa-user"></i><span>User</span></button>
         {% if assistant_enabled %}
-        <button data-tab="assistant" title="Harness — chat, vision, audio dictation, memory, tools"><i class="fa-solid fa-wand-magic-sparkles"></i><span>Harness</span></button>
+        <button data-tab="assistant" title="Harness — chat, vision, audio dictation, memory, tools"><i class="fa-solid fa-wand-magic-sparkles"></i><span id="asst-nav-label">Harness</span></button>
         {% endif %}
         <button data-tab="client-config" title="Client config — endpoints for configured systems"><i class="fa-solid fa-plug"></i><span>Client config</span></button></div>
       </div>
@@ -106,6 +106,7 @@
         <button data-tab="addons-mcp" title="Host MCP servers for the LAN"><i class="fa-solid fa-plug"></i><span>MCP</span></button>
         <button data-tab="addons-skills" title="Install and export Agent Skills"><i class="fa-solid fa-book"></i><span>Skills</span></button>
         <button data-tab="addons-prompts" title="Install and serve reusable prompt templates"><i class="fa-solid fa-message"></i><span>Prompts</span></button>
+        <button data-tab="addons-agents" title="Private custom sub-agent roles"><i class="fa-solid fa-robot"></i><span>Agents</span></button>
         <button data-tab="addons-plugins" title="Farm-managed desktop plugins and shared commands"><i class="fa-solid fa-plug-circle-check"></i><span>Plugins</span></button>
         <button data-tab="addons-rag" title="Memory: RAG backends, graph and vector visualizer"><i class="fa-solid fa-brain"></i><span>Memory</span></button>
         <button data-tab="addons-terminal" title="Sandboxed per-user terminal environments"><i class="fa-solid fa-terminal"></i><span>Terminals</span></button></div>
@@ -126,7 +127,6 @@
     <div id="login-chip" class="login-chip" style="display:none"></div>
     <div class="sidebar-footer">
       <div class="sidebar-hint"><i class="fa-solid fa-circle-nodes"></i><span>Cluster control</span></div>
-      <div class="sidebar-hint" title="Font Awesome Free icons — CC BY 4.0"><i class="fa-solid fa-circle-info"></i><span>Icons: Font Awesome Free (CC BY 4.0)</span></div>
     </div>
   </aside>
   <button id="sidebar-toggle" aria-label="Collapse sidebar" aria-expanded="true" title="Collapse"><i class="fa-solid fa-angles-left"></i></button>
@@ -1450,6 +1450,13 @@ technical | bugs, errors, login problems</textarea></label>
           </div>
           <p class="hint" style="margin:-8px 0 10px">Saved to <code>config/settings.yaml</code> as <code>hf_token</code> (or set <code>HF_TOKEN</code> env). Needed only after you've clicked “Agree and access repository” on the gated HF page.</p>
           <div class="row" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px">
+            <label class="hw-chip" title="Serve MCP, Skills, Prompts, Agents over plain HTTP on port 8198 (no CA/TLS); admin only">
+              <input type="checkbox" id="set-addons-plain-http">
+              <span class="chip-name">Plain HTTP addon endpoint (LAN)</span>
+            </label>
+          </div>
+          <p class="hint" style="margin:-4px 0 10px">Exposes only <code>/mcp</code>, <code>/skills</code>, <code>/prompts</code>, and <code>/agents</code> on port <code>8198</code> with the same key/addon grants. No CA or TLS is needed. Keep it on a trusted LAN/VPN; turn it off to require HTTPS only.</p>
+          <div class="row" style="border-top:1px solid var(--border);padding-top:12px;margin-top:4px">
             <label class="wide">Skills storage directory
               <input id="set-skills-dir" placeholder=".skills (default in the app directory)">
               <small class="hint">Farm Addons installs skills here and serves them at <code>/skills</code> for remote clients. Leave blank for the default <code>.skills</code> in the app directory. Network paths work too: <code>smb://10.0.0.75/Skills</code> or <code>\\10.0.0.75\Skills</code> (on Linux/macOS mapped to the mounted share), or <code>file:///...</code>.</small>
@@ -1654,6 +1661,16 @@ technical | bugs, errors, login problems</textarea></label>
             </div>
             <input type="hidden" id="acc-skills-restrict" value="false">
             <div class="launch-grid" id="acc-skills-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
+          </div>
+          <div class="card" id="acc-agents-card" style="padding:10px; margin-top:6px">
+            <h3 style="font-size:0.95em; margin:0 0 6px">Agents this key may use</h3>
+            <p class="hint" style="margin:0 0 6px">Which sub-agent roles this key can call (built-in team + private custom agents). “All agents” ignores the list below; a key always sees custom agents it owns.</p>
+            <div class="chip-group" id="chips-agents-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
+              <button type="button" class="hw-chip active" data-value="all" title="Every available agent"><i class="fa-solid fa-lock-open"></i> All agents</button>
+              <button type="button" class="hw-chip" data-value="selected" title="Only the agents selected below"><i class="fa-solid fa-lock"></i> Selected only</button>
+            </div>
+            <input type="hidden" id="acc-agents-restrict" value="false">
+            <div class="launch-grid" id="acc-agents-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
           </div>
           <div class="card" id="acc-prompts-card" style="padding:10px; margin-top:6px">
             <h3 style="font-size:0.95em; margin:0 0 6px">Prompts this key may use</h3>
@@ -1996,11 +2013,11 @@ technical | bugs, errors, login problems</textarea></label>
         <span id="addons-status" class="serving-ind">…</span>
       </div>
       <div id="addons-mcp-stats" class="addon-stats"></div>
-      <p class="hint" style="margin:12px 0">Host MCP servers on this farm box and expose them to the LAN behind one authenticated endpoint. Clients connect to the URL below with a farm access key; tools appear as <code>server__tool</code>. Per-key access is managed on the Access tab.</p>
+      <p class="hint" style="margin:12px 0">Host MCP servers on this farm box and expose them to the LAN behind one authenticated endpoint. The URL below is the <b>plain-HTTP addon endpoint</b> (port 8198) — no CA/TLS needed; the dashboard stays HTTPS. Clients send a farm access key; tools appear as <code>server__tool</code>. Admins can disable plain HTTP in Settings → Defaults.</p>
 
       <div class="card">
         <div class="row" style="align-items:center; gap:10px; flex-wrap:wrap">
-          <label class="wide" style="flex:1; min-width:280px">Endpoint <input id="addons-endpoint-input" readonly style="width:100%"></label>
+          <label class="wide" style="flex:1; min-width:280px">Plain-LAN endpoint (no TLS) <input id="addons-endpoint-input" readonly style="width:100%"></label>
           <button class="small" id="addons-copy-endpoint"><i class="fa-solid fa-copy"></i> Copy</button>
           <button class="small" id="addons-skillmd-btn"><i class="fa-solid fa-file-lines"></i> SKILL.md</button>
           <button class="small" id="addons-clients-btn"><i class="fa-solid fa-code"></i> Client config</button>
@@ -2194,6 +2211,52 @@ technical | bugs, errors, login problems</textarea></label>
             <button type="button" class="small" id="addons-clients-download" style="background:var(--accent-dim); color:var(--accent); border-color:var(--accent)"><i class="fa-solid fa-download"></i> Download</button>
           </div>
         </div>
+      </div>
+    </section>
+
+    <section id="tab-addons-agents" class="tab">
+      <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
+        <div class="addon-hero-icon"><i class="fa-solid fa-robot"></i></div>
+        <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Agents</h2><div class="hint" style="margin-top:2px">Private custom sub-agent roles. Built-in team agents are read-only.</div></div>
+        <span id="addons-agents-status" class="serving-ind">…</span>
+        <button class="small" id="addons-agents-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+      </div>
+      <p class="hint" style="margin:12px 0">Custom agents are gated to the access key that created them (admins see all). They are Markdown role files, not a catalog. Use the Harness with <code>spawn_agents agent=&lt;id&gt;</code> or board roles.</p>
+      <div class="card">
+        <h3 style="margin:0 0 8px">Create a private agent</h3>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+          <input id="addons-agents-name" placeholder="Agent name" style="min-width:180px">
+          <input id="addons-agents-desc" placeholder="Description" style="flex:1; min-width:220px">
+          <input id="addons-agents-model" placeholder="Model (blank = chat model)" style="min-width:200px">
+          <select id="addons-agents-edit" title="File edit policy">
+            <option value="ask">edit: ask</option><option value="allow">edit: allow</option><option value="deny">edit: deny</option>
+          </select>
+          <select id="addons-agents-terminal" title="Terminal/shell policy">
+            <option value="ask">terminal: ask</option><option value="allow">terminal: allow</option><option value="deny">terminal: deny</option>
+          </select>
+        </div>
+        <textarea id="addons-agents-body" rows="6" placeholder="Role prompt — responsibilities, rules, output format" style="width:100%; box-sizing:border-box; margin-top:8px"></textarea>
+        <div class="row" style="gap:8px; align-items:center; margin-top:8px">
+          <button class="small" id="addons-agents-create"><i class="fa-solid fa-plus"></i> Create agent</button>
+          <span id="addons-agents-msg" class="hint"></span>
+        </div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 8px">Serve agents to other tools</h3>
+        <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+          <input id="addons-agents-serve-url" readonly style="flex:1; min-width:260px">
+          <button class="small" id="addons-agents-copy-url">Copy URL</button>
+          <button class="small" id="addons-agents-export"><i class="fa-solid fa-file-zipper"></i> Download .zip</button>
+        </div>
+        <p class="hint" style="margin:6px 0 0">Point a client at this URL for an <code>index.json</code> manifest plus <code>&lt;id&gt;.md</code> files. Header auth with <code>Authorization: Bearer &lt;key&gt;</code> also works. Treat the scoped URL as a secret.</p>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 8px">Available agents</h3>
+        <div id="addons-agents-list"><span class="hint">loading…</span></div>
+      </div>
+      <div class="card">
+        <h3 style="margin:0 0 8px">Preview</h3>
+        <pre id="addons-agents-view" class="log-box" style="white-space:pre-wrap">Select View on an agent.</pre>
       </div>
     </section>
 
@@ -2655,11 +2718,10 @@ technical | bugs, errors, login problems</textarea></label>
       <div class="asst-header">
         <div class="addon-hero-icon"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
         <div class="asst-head-copy" style="flex:1; min-width:200px">
-          <h2 style="margin:0; font-size:1.3em">Harness</h2>
+          <h2 id="asst-page-title" style="margin:0; font-size:1.3em">Harness</h2>
           <div class="hint" style="margin-top:2px">Chat, vision, audio dictation, document memory, selected Skills/MCP tools, and an optional terminal — scoped to your key.</div>
         </div>
         <span id="asst-machine-chip" class="asst-machine-chip" title="Current machine"><i class="fa-solid fa-server"></i><span>Farm</span></span>
-        <button class="small" id="asst-side-toggle" title="Show/hide Chats and Tools" aria-label="Toggle chats and tools"><i class="fa-solid fa-table-columns"></i></button>
         <span id="asst-status" class="serving-ind">idle</span>
         <button class="small" id="asst-settings-btn" title="Harness settings" aria-label="Harness settings"><i class="fa-solid fa-gear"></i> Settings</button>
         <button class="small" id="asst-notif-btn" title="Notifications" aria-label="Notifications"><i class="fa-solid fa-bell"></i> <span id="asst-notif-badge" class="badge" hidden>0</span></button>
@@ -2676,7 +2738,6 @@ technical | bugs, errors, login problems</textarea></label>
             <button type="button" data-asst-side="agents" role="tab" title="Sub-agents"><i class="fa-solid fa-diagram-project"></i><span class="asst-side-tab-label">Agents</span></button>
             <button type="button" id="asst-side-auto-tab" data-asst-side="automations" role="tab" title="Automations and heartbeats"><i class="fa-solid fa-clock-rotate-left"></i><span class="asst-side-tab-label">Automations</span></button>
             <button type="button" id="asst-side-desktop-tab" data-asst-side="desktop" role="tab" title="Machine backend"><i class="fa-solid fa-desktop"></i><span class="asst-side-tab-label">Machine</span></button>
-            <button type="button" class="asst-side-collapse" id="asst-side-collapse" title="Collapse panel" aria-label="Collapse panel"><i class="fa-solid fa-angles-left"></i></button>
           </div>
           <div class="asst-side-pane" id="asst-side-chats" role="tabpanel">
             <div class="asst-side-toolbar">
@@ -2709,6 +2770,13 @@ technical | bugs, errors, login problems</textarea></label>
                 <span class="asst-side-actions"><button type="button" class="asst-tool-act" data-asst-tools-all="skills">All</button><button type="button" class="asst-tool-act" data-asst-tools-none="skills">None</button></span>
               </summary>
               <div id="asst-skills-pick" class="asst-tool-list"><span class="hint">…</span></div>
+            </details>
+            <details class="asst-tool-group" id="asst-agents-tools-group">
+              <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Agents <span class="badge" id="asst-agent-roles-count">0</span></b>
+                <span class="asst-side-actions"><button type="button" class="asst-tool-act" id="asst-agent-roles-refresh" title="Refresh agents"><i class="fa-solid fa-rotate"></i></button></span>
+              </summary>
+              <div id="asst-agent-roles-pick" class="asst-tool-list"><span class="hint">Loading agents…</span></div>
+              <p class="hint" style="margin:6px 2px 0">Available roles for <code>spawn_agents</code> and board cards. Roles are chosen per task, not as global tool toggles.</p>
             </details>
             <details class="asst-tool-group">
               <summary><i class="fa-solid fa-chevron-down asst-tool-caret"></i><b>Prompts <span class="badge" id="asst-prompts-count">0</span></b>
@@ -3202,6 +3270,7 @@ technical | bugs, errors, login problems</textarea></label>
   <script src="/static/vendor/marked/marked.min.js?v={{ asset_v }}"></script>
   <script src="/static/vendor/dompurify/purify.min.js?v={{ asset_v }}"></script>
   <script src="/static/app.js?v={{ asset_v }}"></script>
+  <script src="/static/board.js?v={{ asset_v }}"></script>
   <script>
   (() => {
     const btn = document.getElementById('sidebar-toggle');

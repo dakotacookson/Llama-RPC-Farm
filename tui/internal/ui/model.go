@@ -164,6 +164,7 @@ type Model struct {
 	exitHint         bool
 	queue            []string
 	listPicker       *listPicker
+	board            *boardView
 	artifactSources  map[string]string
 	filePicker       *filePicker
 	automationForm   *automationForm
@@ -337,6 +338,7 @@ var localCommands = []commandSpec{
 	{"automation-toggle", "Pick an automation to pause/resume", false},
 	{"automation-delete", "Pick an automation to delete", false},
 	{"automation-create", "Open the new automation form", false},
+	{"board", "Open the owner-wide Kanban board", false},
 	{"queue", "Show, remove, or clear queued messages", false},
 	{"retry", "Resend the last message if it was interrupted", false},
 	{"reload", "Reload everything from the farm", false},
@@ -807,6 +809,58 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.applyTheme(m.themeFamily, m.themeMode)
 
+	case boardMsg:
+		return m.updateBoard(msg)
+
+	case boardDetailMsg:
+		if m.board != nil {
+			if msg.err != nil {
+				m.board.err = msg.err.Error()
+			} else if msg.kind == "comments" {
+				m.board.comments = msg.comments
+				m.board.showComments = true
+			} else if msg.kind == "attachments" {
+				m.board.attachments = msg.attachments
+				m.board.showAttachments = true
+			}
+		}
+		return m, nil
+
+	case boardOpenMsg:
+		if msg.err != nil {
+			m.notice = api.BoardErrorText(msg.err)
+			return m, nil
+		}
+		return m, m.openBoardViewCmd(msg.id)
+
+	case boardDeletedMsg:
+		if msg.err != nil {
+			m.notice = api.BoardErrorText(msg.err)
+		} else {
+			m.notice = "board deleted"
+			if m.board != nil && m.board.boardID == msg.id {
+				m.board = nil
+			}
+		}
+		return m, m.openBoardPickerCmd()
+
+	case boardCreatedMsg:
+		if msg.err != nil {
+			m.notice = api.BoardErrorText(msg.err)
+			return m, m.openBoardPickerCmd()
+		}
+		return m, m.openBoardViewCmd(msg.id)
+
+	case boardActionDoneMsg:
+		if m.board != nil {
+			if msg.err != nil {
+				m.board.err = msg.err.Error()
+			} else {
+				m.board.notice = msg.notice
+			}
+		}
+		return m, m.loadBoardCmd()
+
 	case agentsMsg:
 		m.agentsRetry = 0
 		incoming := msg.agents
@@ -1132,6 +1186,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.status = "ready"
 		}
 		m.handleSync(msg.ev)
+		if t, _ := msg.ev["type"].(string); t == "board" && m.board != nil {
+			cmds = append(cmds, m.loadBoardCmd())
+		}
 		if t, _ := msg.ev["type"].(string); t == "chats" {
 			action, _ := msg.ev["action"].(string)
 			var ids []string
@@ -1392,6 +1449,11 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.eventsCancel()
 		}
 		return m, tea.Quit
+	}
+	if m.board != nil && m.listPicker == nil && m.settingsEdit == nil &&
+		m.filePicker == nil && m.automationForm == nil &&
+		m.providerForm == nil {
+		return m.handleBoardKey(k)
 	}
 	if m.agentModalID != "" {
 		switch k {
@@ -1690,6 +1752,36 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.settings.ContextCompactPct = n
 			case "agent_profile":
 				m.settings.AgentProfile = val
+			default:
+				if strings.HasPrefix(e.Field, "board_comment:") {
+					id := strings.TrimPrefix(e.Field, "board_comment:")
+					m.settingsEdit = nil
+					return m, m.boardCommentCmd(id, e.Input.Value())
+				}
+				if e.Field == "board_new" {
+					if val == "" {
+						e.Err = "enter a board name"
+						m.refresh()
+						return m, nil
+					}
+					m.settingsEdit = nil
+					return m, m.boardCreateCmd(val)
+				}
+				if strings.HasPrefix(e.Field, "board_workspace:") {
+					id := strings.TrimPrefix(e.Field, "board_workspace:")
+					parts := strings.Fields(val)
+					if len(parts) == 0 {
+						e.Err = "enter scratch, dir <path>, or worktree <path>"
+						m.refresh()
+						return m, nil
+					}
+					typ, path := parts[0], ""
+					if len(parts) > 1 {
+						path = strings.Join(parts[1:], " ")
+					}
+					m.settingsEdit = nil
+					return m, m.boardWorkspaceCmd(id, typ, path)
+				}
 			}
 			m.settingsEdit = nil
 			m.listPicker = m.buildSettingsPicker()
@@ -2955,6 +3047,9 @@ func commandCategory(name string) string {
 	case "terminal", "machine", "image", "attach", "artifacts",
 		"artifact-download", "artifact-delete", "memory", "collection":
 		return "Addons"
+	case "board", "automations", "automation-run", "automation-toggle",
+		"automation-delete", "automation-create":
+		return "Automation"
 	default:
 		return "App"
 	}
@@ -3564,6 +3659,15 @@ func (m *Model) allCommands() []commandSpec {
 		}
 		out = append(out, commandSpec{Name: p.Slug, Desc: p.Description + " (prompt)", Arg: true})
 	}
+	// Keep category headers from repeating (e.g. ADDONS twice): the palette
+	// renders a header whenever the category changes, so group commands by
+	// category before rendering.
+	order := map[string]int{"Sessions": 0, "Models": 1, "Tools": 2,
+		"Addons": 3, "Automation": 4, "App": 5}
+	sort.SliceStable(out, func(i, j int) bool {
+		ci, cj := order[commandCategory(out[i].Name)], order[commandCategory(out[j].Name)]
+		return ci < cj
+	})
 	return out
 }
 
@@ -3923,6 +4027,100 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 		}
 	}
 	switch lp.Kind {
+	case "boards", "boards-empty":
+		if len(ids) == 0 {
+			return nil
+		}
+		choice := ids[0]
+		if choice == "new" {
+			return m.openSettingsEdit("board_new", "New board name", "")
+		}
+		if choice == "delete" {
+			return m.openBoardDeletePickerCmd()
+		}
+		if strings.HasPrefix(choice, "view:") {
+			return m.boardSelectCmd(strings.TrimPrefix(choice, "view:"))
+		}
+		return nil
+	case "boards-delete":
+		if len(ids) > 0 && ids[0] != "" {
+			return m.boardDeleteCmd(ids[0])
+		}
+		return nil
+	case "board-card":
+		if m.board == nil || len(ids) == 0 {
+			return nil
+		}
+		id := lp.Meta
+		switch ids[0] {
+		case "Comments":
+			return m.boardCommentsPickerCmd(id)
+		case "Attachments":
+			return m.boardAttachmentsPickerCmd(id)
+		case "Add comment":
+			return m.openSettingsEdit("board_comment:"+id, "Add comment", "")
+		case "Upload attachment":
+			return m.openFilePicker("board-attachment:" + id)
+		case "Workspace":
+			cur := ""
+			if c, ok := m.board.index.byID[id]; ok {
+				cur = c.WorkspaceType
+				if c.WorkspacePath != "" {
+					cur += " " + c.WorkspacePath
+				}
+			}
+			return m.openSettingsEdit("board_workspace:"+id,
+				"Workspace (scratch|dir|worktree [path])", cur)
+		case "Assign model":
+			lp2 := &listPicker{Kind: "board-model", Title: "Assign card model",
+				Meta: id, Multi: false}
+			for _, mm := range m.board.models {
+				lp2.Items = append(lp2.Items, pickerItem{
+					ID: mm.Key(), Label: mm.Key(),
+					Desc: fmt.Sprintf("spare %d/%d", mm.Spare, mm.Capacity)})
+			}
+			return func() tea.Msg { return listPickerMsg{lp: lp2} }
+		case "Move status":
+			lp2 := &listPicker{Kind: "board-status", Title: "Move card to",
+				Meta: id, Multi: false}
+			for _, st := range boardColumnStatuses {
+				lp2.Items = append(lp2.Items, pickerItem{ID: st, Label: st})
+			}
+			return func() tea.Msg { return listPickerMsg{lp: lp2} }
+		case "Dispatch":
+			return m.boardActCmd("dispatch", id, "", "")
+		case "Retry":
+			return m.boardActCmd("retry", id, "", "")
+		case "Split":
+			return m.boardActCmd("decompose", id, "", "")
+		case "Land":
+			return m.boardActCmd("land", id, "", "")
+		case "Delete":
+			return m.boardActCmd("delete", id, "", "")
+		case "Switch board":
+			return m.openBoardPickerCmd()
+		case "Activity":
+			m.board.showActivity = true
+			m.board.showComments = false
+			m.board.showAttachments = false
+			return nil
+		case "Toggle auto-dispatch":
+			m.board.auto = !m.board.auto
+			return m.boardSettingsCmd(map[string]any{"auto_dispatch": m.board.auto})
+		}
+		return nil
+	case "board-model":
+		if m.board != nil && len(ids) > 0 {
+			return m.boardActCmd("model", lp.Meta, ids[0], "")
+		}
+		return nil
+	case "board-status":
+		if m.board != nil && len(ids) > 0 {
+			return m.boardActCmd("status", lp.Meta, "", ids[0])
+		}
+		return nil
+	case "board-comments", "board-attachments":
+		return nil
 	case "settings":
 		if len(ids) == 0 {
 			return nil
@@ -5234,6 +5432,8 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		return m.exportChatCmd(m.chat.ID, arg)
 	case "retry":
 		return m.retryLastCmd()
+	case "board":
+		return m.openBoardPickerCmd()
 	case "reload":
 		return tea.Batch(m.loadChats(), m.loadConfig(), m.loadSettings())
 	default:
@@ -5276,6 +5476,8 @@ const helpText = `Harness terminal commands:
   /import [path]          import chat JSON (empty = file picker)
   /search [text]          search session titles (empty = picker)
   /export [path]          export a session (empty = picker)
+  /board [close|all]      open the owner-wide Kanban board
+  /board                  choose/open a Kanban board; enter opens card actions
   /queue [clear|remove N] queued messages (ctrl+q picker · esc removes last)
   /retry                  resend the last message if it was interrupted
   /reload                 reload from farm
@@ -5655,6 +5857,10 @@ func (m *Model) openFilePicker(purpose string) tea.Cmd {
 		title = "Attach document"
 	case "import":
 		title = "Import chat JSON"
+	default:
+		if strings.HasPrefix(purpose, "board-attachment:") {
+			title = "Upload card attachment"
+		}
 	}
 	dir, err := os.Getwd()
 	if err != nil {
@@ -5725,6 +5931,12 @@ func (m *Model) filePickerEnter() tea.Cmd {
 		fp.Marked = map[string]bool{}
 		m.refresh()
 		return tea.Batch(cmds...)
+	}
+	if strings.HasPrefix(purpose, "board-attachment:") {
+		id := strings.TrimPrefix(purpose, "board-attachment:")
+		m.filePicker = nil
+		m.refresh()
+		return m.boardUploadCmd(id, it.Path)
 	}
 	if purpose == "import" {
 		m.filePicker = nil
@@ -7032,6 +7244,23 @@ func (m *Model) ExitResumeCommand() string {
 	return "lrf --chat " + m.chat.ID
 }
 
+func (m *Model) boardOverlay(base string) string {
+	if m.board == nil {
+		return base
+	}
+	bw := min(110, max(50, m.width-8))
+	bh := max(10, m.height-10)
+	boardBody := m.renderBoard(bw-4, bh)
+	boardModal := modalBox(boardBody, bw, m.surfaceHex)
+	base = overlayCenteredArea(base, boardModal, m.width-4,
+		lipgloss.Height(base), 0, m.width-4)
+	if modal, ok := m.modal(); ok {
+		base = overlayCenteredArea(base, modal, m.width-4,
+			lipgloss.Height(base), 0, m.width-4)
+	}
+	return base
+}
+
 func (m *Model) View() string {
 	if m.width == 0 {
 		return "loading…"
@@ -7040,7 +7269,8 @@ func (m *Model) View() string {
 		return paintCanvas(m.loginView(), m.themeBG, m.width, m.height)
 	}
 	if m.welcomeMode() {
-		return paintCanvas(m.welcomeView(), m.themeBG, m.width, m.height)
+		return paintCanvas(m.boardOverlay(m.welcomeView()),
+			m.themeBG, m.width, m.height)
 	}
 	model := m.settings.ChatModel
 	if model == "" && len(m.cfgData.Chat) > 0 {
@@ -7203,7 +7433,7 @@ func (m *Model) View() string {
 	if modal, ok := m.modal(); ok {
 		top = overlayCenteredArea(top, modal, m.width-4, lipgloss.Height(top), 0, m.viewport.Width)
 	}
-	inner := top + bottom
+	inner := m.boardOverlay(top + bottom)
 	inner = lipgloss.NewStyle().Foreground(lipgloss.Color(m.themeFG)).Padding(0, 2).Render(inner)
 	// Cache plain lines so mouse drags can extract the selected text, then
 	// paint the selection highlight (reverse video) on the styled frame.

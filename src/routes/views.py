@@ -60,6 +60,8 @@ async def list_views(r: Request):
                      if e.get("plugins") is not None else None),
          "prompts": (sorted(e["prompts"])
                      if e.get("prompts") is not None else None),
+         "agents": (sorted(e["agents"])
+                    if e.get("agents") is not None else None),
          "assistant": e.get("assistant", True),
          "addons": (sorted(e["addons"])
                     if e.get("addons") is not None else None),
@@ -151,6 +153,7 @@ class KeyIn(pydantic.BaseModel):
     skills: list[str] | None = None       # None = legacy (all skills)
     plugins: list[str] | None = None      # None = all plugins
     prompts: list[str] | None = None      # None = all prompts
+    agents: list[str] | None = None       # None = all agent roles
     assistant: bool | None = None
     addons: list[str] | None = None
     catalogs: list[str] | None = None
@@ -293,6 +296,10 @@ async def key_update(token_masked: str, k: KeyIn, r: Request):
             new_ent["prompts"] = [s.strip() for s in k.prompts if s.strip()]
         elif "prompts" in ent:
             new_ent["prompts"] = ent.get("prompts")
+        if k.agents is not None:
+            new_ent["agents"] = [s.strip() for s in k.agents if s.strip()]
+        elif "agents" in ent:
+            new_ent["agents"] = ent.get("agents")
         if "mcp_tools" in k.model_fields_set:
             if k.mcp_tools is None:
                 new_ent.pop("mcp_tools", None)

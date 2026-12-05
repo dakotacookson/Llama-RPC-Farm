@@ -34,7 +34,9 @@ from fastapi.responses import HTMLResponse, Response, StreamingResponse
 import access
 import assistant_agents
 import assistant_automation as automation
+import assistant_board
 import assistant_events
+import assistant_team
 import companion_harness
 import config_loader as cfg
 import engine_registry
@@ -190,6 +192,7 @@ _SETTINGS_KEYS = {
     "temperature", "max_tokens", "skills", "mcp_servers", "plugin_tools",
     "prompts", "terminal", "terminal_target", "desktop_harness",
     "context_compact_percent", "agent_profile", "bypass_permissions",
+    "board_unified_model", "agent_models", "planner_model",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -427,6 +430,7 @@ _DEFAULT_PERMISSIONS = [
     {"action": "plugin", "resource": "*", "effect": "ask"},
     {"action": "skill", "resource": "*", "effect": "allow"},
     {"action": "skill_write", "resource": "*", "effect": "ask"},
+    {"action": "agent_write", "resource": "*", "effect": "ask"},
     {"action": "mcp_resource", "resource": "*", "effect": "allow"},
     {"action": "mcp_prompt", "resource": "*", "effect": "allow"},
 ]
@@ -469,6 +473,8 @@ def _permission_action_resource(name: str, args: dict, spec: dict):
         return "skill", str(args.get("slug") or "")
     if kind == "skill_write":
         return "skill_write", str(args.get("slug") or args.get("name") or args.get("path") or "*")
+    if kind == "agent_write":
+        return "agent_write", str(args.get("slug") or args.get("name") or args.get("path") or "*")
     if kind == "prompt_write":
         return "prompt_write", str(args.get("path") or "*")
     if kind == "mcp_resource":
@@ -615,21 +621,76 @@ def _save_agent_profiles(owner: str, key: str, vals: list) -> None:
     _write_store(owner, data, key)
 
 
-def _agent_profiles(owner: str, key: str = "") -> list:
-    custom = {str(p.get("id")): p for p in _load_agent_profiles(owner, key)
-              if p.get("id")}
-    out = []
-    for base in _BUILTIN_AGENTS:
-        out.append(dict(base, **custom.pop(base["id"], {})))
-    out.extend(custom.values())
+def _agents_addon_allowed(key: str) -> bool:
+    if not key:
+        return True
+    try:
+        rec = access.key_record(key)
+        if not rec:
+            return False
+        feats = access.features_for_record(rec)
+        return bool((feats.get("addons") or {}).get("agents", False))
+    except Exception:
+        return False
+
+
+def _agents_allow(key: str):
+    """Agent allowlist for this key. None = unrestricted."""
+    if not key:
+        return None
+    try:
+        rec = access.key_record(key)
+        if not rec:
+            return set()
+        if rec.get("admin"):
+            return None
+        allowed = rec.get("agents")
+    except Exception:
+        return set()
+    if allowed is None:
+        return None
+    out = {str(x) for x in (allowed or []) if str(x).strip()}
+    try:
+        from farm_addons import agents as agent_store
+        out |= agent_store.owned_slugs(agent_store.owner_id(key))
+    except Exception:
+        pass
     return out
 
 
-def _agent_profile(owner: str, key: str, agent_id: str, extra=None):
+def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> list:
+    custom = {str(p.get("id")): p for p in _load_agent_profiles(owner, key)
+              if p.get("id")}
+    out = []
+    bases = list(_BUILTIN_AGENTS)
+    if include_team:
+        bases += assistant_team.team_profiles()
+    for base in bases:
+        out.append(dict(base, **custom.pop(base["id"], {})))
+    try:
+        if _agents_addon_allowed(key):
+            from farm_addons import agents as agent_store
+            rec = access.key_record(key) if key else None
+            admin = bool((rec or {}).get("admin")) or bool(access.is_admin(None))
+            for p in agent_store.list_agents(key, admin=admin):
+                out.append(dict(p, **custom.pop(p["id"], {})))
+    except Exception:
+        pass
+    out.extend(custom.values())
+    allow = _agents_allow(key)
+    if allow is not None:
+        out = [p for p in out if str(p.get("id") or "") in allow]
+    return out
+
+
+def _agent_profile(owner: str, key: str, agent_id: str, extra=None,
+                   include_team: bool = False):
     aid = str(agent_id or "").strip()
     if not aid:
         return None
-    for p in list(_agent_profiles(owner, key)) + list(extra or []):
+    aid = assistant_team.ALIASES.get(aid, assistant_team.ALIASES.get(
+        aid.lower(), aid)) if include_team else aid
+    for p in list(_agent_profiles(owner, key, include_team)) + list(extra or []):
         if str(p.get("id")) == aid:
             return p
     return None
@@ -1410,7 +1471,12 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
         elif k in ("skills", "mcp_servers", "plugin_tools", "prompts"):
             vals = v if isinstance(v, list) else []
             clean[k] = [str(x)[:200] for x in vals[:200]]
-        elif k in ("terminal", "bypass_permissions"):
+        elif k == "agent_models":
+            vals = v if isinstance(v, dict) else {}
+            clean[k] = {str(a)[:80]: str(m)[:200]
+                        for a, m in list(vals.items())[:80]
+                        if str(a).strip()}
+        elif k in ("terminal", "bypass_permissions", "board_unified_model"):
             clean[k] = bool(v)
         elif v is not None:
             clean[k] = str(v)[:200]
@@ -2242,7 +2308,10 @@ async def list_agent_profiles(request: Request, custom: bool = False):
     owner = _owner(request)
     key = _store_key(request)
     return {"profiles": (_load_agent_profiles(owner, key) if custom
-                         else _agent_profiles(owner, key))}
+                         else _agent_profiles(
+                             owner, key,
+                             include_team=(_control_identity()
+                                           or _agents_addon_allowed(key))))}
 
 
 @router.post("/api/assistant/agent-profiles")
@@ -3447,11 +3516,43 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "`wait_agents`; (4) otherwise do the work yourself; (5) use memory or "
         "MCP only when they provide the needed capability. Never invent model "
         "IDs for `spawn_agents`.",
+        "Delegation sizing (decide from evidence, not vibes): inspect the "
+        "request, the files/areas it touches, and the verification it needs. "
+        "For 1-2 independent, self-contained tasks, call `spawn_agents` with "
+        "the right `agent` role. For a larger project with 3+ dependent steps, "
+        "multiple areas, tests plus security review, or long-running board "
+        "work, use `software_team` so project-manager/engineer/tester/security "
+        "stages run as dependency-ordered board cards. If the choice "
+        "materially changes cost or risk, or scope/priority is ambiguous, ask "
+        "the user with `ask_user` and concrete options; otherwise make the "
+        "call, state it in one line, and proceed.",
+        "Before board work, call `board_list_boards` and choose the board whose "
+        "name/purpose matches. If none is suitable (or there is no board), call "
+        "`board_new` with a clear project/area name; it selects the new board "
+        "and starts with Auto On. Do not create duplicate boards for the same "
+        "project.",
         "After `wait_agents`, fold every sub-agent report into the final "
         "answer. Never end a turn empty or with only a status update.",
+        "Custom roles: `agent_create` creates a private sub-agent for this "
+        "access key (name, description, prompt body, optional model, edit/"
+        "terminal policy). It is gated to that key and never modifies built-in "
+        "team agents. Use the returned id in `spawn_agents` with `agent`; "
+        "`agent_update`/`agent_delete`/`agent_import` manage it. Do not invent "
+        "custom agent ids.",
         "Use `update_todos` for multi-step work: 3-8 concrete steps, exactly "
         "one in progress, completed as you finish. Skip it for one-step tasks.",
     ]
+    try:
+        if _control_identity() and assistant_team.pipeline_roles():
+            parts.append(
+                "Developer software team: for a real feature/bug project, first "
+                "call `board_list_boards` and use `board_new` if no board fits; "
+                "then use `software_team` to stage the board as project-manager plan -> "
+                "developer -> qe -> secops -> project-manager acceptance. The stages are dependency-ordered "
+                "cards and auto-dispatch continues the pipeline. For one-off "
+                "delegation, use `spawn_agents` with an `agent` role id.")
+    except Exception:
+        pass
     _dec_model = str(getattr(c, "decision_model", "") or "").strip()
     if _dec_model:
         parts.append(
@@ -3835,63 +3936,299 @@ async def _handle_board_tool(tool: str, args: dict, owner: str, chat_id: str,
                              user: str, session: str,
                              board_dir: str = "",
                              agent_name: str = "orchestrator") -> str:
-    if board_dir:
-        run = {"dir": board_dir}
-    else:
-        run = _board_get(owner, chat_id)
-    if not run:
-        return ("[error] no shared board for this chat yet — spawn more than "
-                "one sub-agent first")
-    d = run["dir"]
-    if tool == "board_post":
-        typ = str(args.get("type") or "progress").strip().lower()[:24]
-        text = str(args.get("text") or "")[:4000]
-        files = args.get("files") or []
-        if not isinstance(files, list):
-            files = [files]
-        files = [str(f)[:300] for f in files[:50]]
-        out = await _board_exec(user, session, d, [
-            "post", "--agent", str(agent_name)[:80], "--type", typ,
-            "--text-b64", _b64(text),
-            "--files-b64", _b64(json.dumps(files))])
-        try:
-            obj = json.loads(out)
-            return f"Posted to shared board (seq {obj.get('seq')})."
-        except Exception:
-            return "Posted to shared board.\n" + out[:300]
-    if tool == "board_read":
-        try:
-            since = max(0, int(args.get("since") or 0))
-        except Exception:
-            since = 0
-        try:
-            limit = int(args.get("limit") or 50)
-        except Exception:
-            limit = 50
-        limit = max(1, min(limit, 200))
-        argv = ["read", "--since", str(since), "--limit", str(limit)]
-        if args.get("include_contract"):
-            argv.append("--include-contract")
-        out = await _board_exec(user, session, d, argv)
-        try:
-            obj = json.loads(out)
-        except Exception:
-            return out[:8000]
-        lines = []
-        if obj.get("contract"):
-            lines.append("CONTRACT:\n" + str(obj["contract"])[:12000])
-        for ev in (obj.get("events") or []):
-            lines.append(f"[{ev.get('seq')}] {ev.get('agent')} "
-                         f"({ev.get('type')}): {ev.get('text')}")
-        return "\n".join(lines)[:14000] or "Board is empty."
-    if tool == "contract_set":
-        text = str(args.get("text") or "").strip()
-        if not text:
-            return "[error] missing contract text"
-        await _board_exec(user, session, d, [
-            "contract-set", "--text-b64", _b64(text[:20000])])
-        return "Shared contract updated."
+    """Legacy board_post/read/contract_set, now backed by the Kanban store."""
+    import assistant_board
+    try:
+        board = str(args.get("board_id") or chat_id or "") or \
+            assistant_board.current_board(owner or "")
+        if tool == "board_post":
+            typ = str(args.get("type") or "progress").strip().lower()[:24]
+            text = str(args.get("text") or "")
+            files = args.get("files") or []
+            if not isinstance(files, list):
+                files = [files]
+            out = assistant_board.add_note(
+                owner or "", board, agent_name or "agent",
+                typ, text, files)
+            return f"Posted to board (seq {out.get('seq')})."
+        if tool == "board_read":
+            try:
+                since = max(0, int(args.get("since") or 0))
+            except Exception:
+                since = 0
+            try:
+                limit = int(args.get("limit") or 50)
+            except Exception:
+                limit = 50
+            limit = max(1, min(limit, 200))
+            lines = []
+            if args.get("include_contract"):
+                contract = assistant_board.get_contract(owner or "", board)
+                if contract.get("text"):
+                    lines.append("CONTRACT:\n" + str(contract["text"])[:12000])
+            for ev in assistant_board.list_activity(
+                    owner or "", board, since, limit):
+                d = ev.get("details") or {}
+                text = str(d.get("text") or d.get("summary")
+                           or d.get("title") or d.get("status") or "")
+                actor = (ev.get("actor_id") or ev.get("agent_id")
+                         or ev.get("actor_type") or "system")
+                typ = d.get("type") or ev.get("action") or ""
+                cid = ev.get("card_id") or ""
+                line = f"[{ev.get('seq')}] {actor} ({typ}): {text}"
+                if cid:
+                    line += f"  [card {str(cid)[:8]}]"
+                lines.append(line)
+            return "\n".join(lines)[:14000] or "Board is empty."
+        if tool == "contract_set":
+            text = str(args.get("text") or "").strip()
+            if not text:
+                return "[error] missing contract text"
+            out = assistant_board.set_contract(owner or "", board, text)
+            return f"Contract updated (version {out.get('version')})."
+    except Exception as e:  # noqa: BLE001
+        return f"[error] {e}"
     return f"[error] unknown board tool: {tool}"
+
+
+
+async def _software_team_start(owner: str, board: str, goal: str,
+                               auto: bool, request: Request) -> str:
+    """Seed a staged developer board pipeline and start the plan stage."""
+    roles = assistant_team.pipeline_roles()
+    if len(roles) < 5:
+        return "[error] software team agent files are incomplete"
+    goal = str(goal or "").strip()[:4000]
+    if not goal:
+        return "[error] software_team needs a goal"
+    instructions = [
+        ("Plan and acceptance contract",
+         "Stage 1/5 — Project manager planning.\n\n"
+         "Read the board contract and activity first. Write the delivery "
+         "contract and acceptance criteria to the board with board_post type "
+         "`plan`: scope, non-goals, affected areas/files, test commands, "
+         "security-sensitive surfaces, risks, and an ordered acceptance "
+         "checklist. Do not edit code. Return the contract and checklist."),
+        ("Implement the approved change",
+         "Stage 2/5 — Developer implementation.\n\n"
+         "Read the project manager's board plan and contract. Implement the "
+         "smallest coherent change, add/update tests, and run the relevant "
+         "verification gates. Post progress and a done summary with changed "
+         "files and exact commands/results. Do not commit, push, land, or "
+         "restart production."),
+        ("Test and verify the change",
+         "Stage 3/5 — Quality engineer verification.\n\n"
+         "Read the plan and the engineer's report. Run the specified tests and "
+         "gates, add regression coverage where missing, and report PASS/FAIL "
+         "with exact commands, outputs, and any gaps. Do not weaken gates."),
+        ("Security and final risk review",
+         "Stage 4/5 — SecOps review.\n\n"
+         "Read the plan, implementation report, and test evidence. Audit the "
+         "change for auth, secrets, injection/quoting, proxy/TLS, path "
+         "confinement, and data exposure. Report findings ranked by severity "
+         "with file:line and a concrete fix, plus an explicit PASS/FAIL."),
+        ("Final acceptance review",
+         "Stage 5/5 — Project manager acceptance.\n\n"
+         "Read the plan, engineer report, test report, and security review. "
+         "Verify every acceptance criterion against real evidence. Report "
+         "PASS or FAIL; for FAIL list each unmet criterion, owning stage, and "
+         "the smallest next action. Do not edit code, commit, push, or land."),
+    ]
+    created = []
+    prev = ""
+    for idx, ((name, desc), prof) in enumerate(zip(instructions, roles)):
+        body = (f"Project goal:\n{goal}\n\n{desc}\n\n"
+                "The board contract and prior stage reports are the source of "
+                "truth. Stay inside your role and report concrete evidence.")
+        card = assistant_board.create_card(
+            owner, board, f"{prof.get('name') or name}: {goal[:100]}", body,
+            priority=2, model=str(prof.get("model") or ""),
+            agent_profile=str(prof.get("id") or ""),
+            depends_on=[prev] if prev else [], status="ready" if not prev else "backlog",
+            created_by_type="agent", created_by="software_team")
+        created.append(card)
+        prev = str(card["id"])
+    async def _team_dispatch(card, model, _owner, _chat):
+        return await _board_spawn_for_request(card, request, model=model)
+
+    try:
+        assistant_board.set_owner_dispatcher(owner, _team_dispatch, ttl=3600)
+    except Exception:
+        pass
+    if auto:
+        try:
+            assistant_board.set_setting(owner, board, "auto_dispatch", True)
+        except Exception:
+            pass
+    first = created[0]
+    started = ""
+    try:
+        started = await _board_spawn_for_request(
+            first, request, model=str(first.get("assignee_model") or ""))
+    except Exception as e:  # noqa: BLE001
+        started = ""
+        try:
+            now_card = assistant_board.get_card(owner, str(first["id"]))
+        except Exception:
+            now_card = {}
+        if str(now_card.get("status") or "") == "in_progress":
+            note = ""
+        else:
+            note = ("pipeline cards created, but the plan stage did not start: "
+                    + str(e))
+    else:
+        note = ""
+    lines = [f"Started software team on board {board} "
+             f"({len(created)} stages):"]
+    for card in created:
+        lines.append(f"- {card.get('agent_profile')}: {card['id']} "
+                     f"[{card['status']}] {card['title']}")
+    if started:
+        lines.append(f"plan agent: {started}")
+    if note:
+        lines.append(note)
+    return "\n".join(lines)
+
+
+async def _handle_kanban_tool(tool: str, args: dict, request: Request,
+                              owner: str, chat_id: str) -> str:
+    import assistant_board
+    try:
+        if tool == "board_list_boards":
+            boards = assistant_board.list_boards(owner)
+            cur = assistant_board.current_board(owner)
+            if not boards:
+                return "no boards yet — call board_new to create one"
+            lines = [f"current board: {cur or '(none)'}"]
+            for b in boards:
+                lines.append(
+                    f"[{b['id']}] {b['name']} · {b.get('cards', 0)} card(s)"
+                    + (" · current" if b["id"] == cur else ""))
+            return "\n".join(lines)
+        if tool == "board_new":
+            name = str(args.get("name") or "").strip()
+            if not name:
+                return "[error] board_new needs a name"
+            board = assistant_board.create_board(owner, name)
+            if args.get("select", True) is not False:
+                assistant_board.set_current_board(owner, board["id"])
+            return (f"created board {board['id']} ({board['name']})"
+                    + (" and selected it" if args.get("select", True) is not False
+                       else ""))
+        if tool == "board_create":
+            board = str(args.get("board_id") or "") or \
+                assistant_board.current_board(owner)
+            if not board:
+                return ("[error] no board selected — create or select a board "
+                        "in Agents → Board first")
+            if str(args.get("contract") or "").strip():
+                assistant_board.set_contract(owner, board,
+                                             str(args.get("contract") or ""))
+            cards = args.get("cards")
+            if not isinstance(cards, list):
+                cards = [args]
+            created = []
+            for item in cards[:32]:
+                if not isinstance(item, dict):
+                    continue
+                deps = item.get("depends_on") or []
+                mapped = []
+                for d in deps:
+                    if isinstance(d, int) and 0 <= d < len(created):
+                        mapped.append(created[d]["id"])
+                    elif isinstance(d, str) and d:
+                        mapped.append(d)
+                c = assistant_board.create_card(
+                    owner, str(item.get("board_id") or board),
+                    str(item.get("title") or ""), str(item.get("body") or ""),
+                    priority=item.get("priority", 1),
+                    model=str(item.get("model") or ""),
+                    agent_profile=str(item.get("agent") or
+                                      item.get("agent_profile") or ""),
+                    workspace_type=str(item.get("workspace_type") or "scratch"),
+                    workspace_path=str(item.get("workspace_path") or ""),
+                    depends_on=mapped,
+                    parent_id=str(item.get("parent_id") or ""),
+                    status=str(item.get("status") or "backlog"),
+                    created_by_type="agent", created_by="harness")
+                created.append(c)
+            if not created:
+                return "[error] no cards created"
+            return "created " + ", ".join(
+                f"{c['id']} ({c['title']})" for c in created)
+        if tool == "board_contract":
+            bid = str(args.get("board_id") or "") or \
+                assistant_board.current_board(owner)
+            if not bid:
+                return ("[error] no board selected — create or select a board "
+                        "in Agents → Board first")
+            out = assistant_board.set_contract(
+                owner, bid, str(args.get("text") or ""))
+            return f"contract updated (version {out.get('version')})"
+        if tool == "software_team":
+            if not _control_identity():
+                return "[error] software_team is developer-only"
+            board = str(args.get("board_id") or "") or \
+                assistant_board.current_board(owner)
+            if not board:
+                return ("[error] no board selected — create or select a board "
+                        "in Agents → Board first")
+            return await _software_team_start(
+                owner, board, str(args.get("goal") or ""),
+                bool(args.get("auto", True)), request)
+        if tool == "board_list":
+            scope = str(args.get("board_id") or "")
+            if scope == "all":
+                scope = ""
+            elif not scope:
+                scope = assistant_board.current_board(owner) or ""
+            board = assistant_board.get_board(owner, scope, include_activity=0)
+            lines = [f"scope: {scope or 'all boards'} · "
+                     f"{len(board.get('cards') or [])} card(s)"]
+            for c in board.get("cards") or []:
+                lines.append(
+                    f"[{c['id']}] {c['status']} p{c['priority']} "
+                    f"model={c.get('assignee_model') or '-'} "
+                    f"agent={c.get('assignee_agent_id') or '-'} "
+                    f"deps={len(c.get('depends_on') or [])} "
+                    f"chat={c.get('chat_id') or '-'} · {c['title']}")
+            return "\n".join(lines)
+        if tool == "board_update":
+            fields = {k: args.get(k) for k in
+                      ("title", "body", "status", "priority", "model",
+                       "agent_profile", "workspace_type", "workspace_path")
+                      if k in args}
+            if "agent" in args and "agent_profile" not in fields:
+                fields["agent_profile"] = args.get("agent")
+            c = assistant_board.update_card(owner, str(args.get("id") or ""),
+                                            updated_by="harness", **fields)
+            return f"updated {c['id']} → {c['status']}"
+        if tool == "board_dispatch":
+            c = assistant_board.get_card(owner, str(args.get("id") or ""))
+            if not c:
+                return "[error] card not found"
+            await _board_spawn_for_request(c, request,
+                                           model=str(args.get("model") or ""))
+            return f"dispatched {c['id']}"
+        if tool == "board_decompose":
+            out = assistant_board.decompose_card(
+                owner, str(args.get("id") or ""),
+                mode=str(args.get("mode") or "parallel"), actor_id="harness")
+            n = len(out.get("children") or [])
+            return f"decomposed into {n} subtask(s)"
+        if tool == "board_retry":
+            c = assistant_board.retry_card(owner, str(args.get("id") or ""),
+                                           updated_by="harness")
+            return f"retried {c['id']}"
+        if tool == "board_land":
+            c = assistant_board.land_card(owner, str(args.get("id") or ""),
+                                          actor="harness")
+            return f"landed {c['id']}"
+    except assistant_board.BoardError as e:
+        return f"[error] {e.code}: {e}"
+    except Exception as e:  # noqa: BLE001
+        return f"[error] {e}"
+    return f"[error] unknown kanban tool: {tool}"
 
 
 _BOARD_POST_TOOL = {
@@ -4070,6 +4407,32 @@ _SKILL_WRITE_TOOLS = [
 ]
 
 
+_AGENT_WRITE_TOOLS = [
+    ("agent_create",
+     "Create a private custom sub-agent for this user. The agent is gated to the creating access key; built-in team agents stay read-only. No catalog. Requires user approval.",
+     {"name": {"type": "string"},
+      "description": {"type": "string"},
+      "body": {"type": "string",
+               "description": "Full role prompt (responsibilities, rules, output format)"},
+      "model": {"type": "string",
+                "description": "Optional model id; omit/inherit = current chat model"},
+      "edit": {"type": "string", "enum": ["allow", "deny", "ask"],
+               "description": "Whether the agent may edit files"},
+      "terminal": {"type": "string", "enum": ["allow", "deny", "ask"],
+                   "description": "Whether the agent may run terminal commands"}}),
+    ("agent_update",
+     "Update a custom agent owned by this user. Content is the complete Markdown file including frontmatter. Requires user approval.",
+     {"slug": {"type": "string"}, "content": {"type": "string"}}),
+    ("agent_delete",
+     "Delete a custom agent owned by this user. Requires explicit user approval.",
+     {"slug": {"type": "string"}}),
+    ("agent_import",
+     "Import existing agent Markdown file(s) from the desktop workspace without rewriting them. Imports stay private to this key. Requires user approval.",
+     {"path": {"type": "string",
+               "description": "Desktop path to an agent .md file or a folder of agent files"}}),
+]
+
+
 _SPAWN_AGENTS_TOOL = {
     "type": "function",
     "function": {
@@ -4082,10 +4445,15 @@ _SPAWN_AGENTS_TOOL = {
             "lean. The number you can run at once is capped by the model's "
             "spare inference slots; extra tasks queue. Sub-agents cannot ask "
             "the user questions. Call wait_agents when you need their results "
-            "before answering. Omit `model` to use the current chat model; if "
-            "you set one it MUST be an existing configured model id — never "
-            "invent names. If a sub-agent fails, read the error, split the "
-            "work into smaller tasks, and retry."),
+            "before answering. For scoped work, pass a developer team role in "
+            "`agent` (project-manager, developer, qe, secops, devops, "
+            "docs-site-writer, web-designer, code-reviewer). Use this for 1-2 "
+            "independent subtasks; use the "
+            "`software_team` board pipeline for a multi-stage project. Omit "
+            "`model` to use the role/chat model; if you set one it MUST be an "
+            "existing configured model id — never invent names. If a sub-agent "
+            "fails, read the error, split the work into smaller tasks, and "
+            "retry."),
         "parameters": {
             "type": "object",
             "properties": {
@@ -4098,6 +4466,11 @@ _SPAWN_AGENTS_TOOL = {
                             "task": {"type": "string"},
                             "name": {"type": "string",
                                      "description": "Short label"},
+                            "agent": {"type": "string",
+                                      "description": ("Optional role id. Developer team roles include "
+                                                      "project-manager, developer, qe, secops, devops, "
+                                                      "docs-site-writer, web-designer, code-reviewer, or a "
+                                                      "custom agent id created with agent_create.")},
                             "model": {"type": "string",
                                       "description": "Optional model override"},
                         },
@@ -4108,6 +4481,10 @@ _SPAWN_AGENTS_TOOL = {
                           "description": "Default model for tasks without one"},
                 "wait": {"type": "boolean",
                          "description": "Wait for completion before returning"},
+                "board_id": {"type": "string",
+                             "description": "Board for mirrored cards; defaults to the selected board"},
+                "track_on_board": {"type": "boolean",
+                         "description": "Mirror each task as a Kanban card and update it on completion (default true; set false to opt out)"},
                 "timeout_seconds": {"type": "integer"},
             },
             "required": ["tasks"],
@@ -4408,6 +4785,123 @@ def _terminal_text(out: dict) -> str:
     return (head + "\n" + body + tail)[:12000]
 
 
+_KANBAN_TOOLS = [
+    ({"type": "function", "function": {
+        "name": "board_create",
+        "description": (
+            "Create Kanban board cards for delegated work. The Harness is the "
+            "only actor that creates cards; the user cannot add cards by hand. "
+            "Cards go to the selected board by default. Post an epic and/or "
+            "subtasks here before dispatching. depends_on may reference earlier "
+            "cards in this same call by 0-based index."),
+        "parameters": {"type": "object", "properties": {
+            "board_id": {"type": "string",
+                         "description": "Board id; defaults to the selected board"},
+            "contract": {"type": "string",
+                         "description": "Optional shared contract for this board"},
+            "cards": {"type": "array", "items": {"type": "object", "properties": {
+                "title": {"type": "string"},
+                "body": {"type": "string"},
+                "priority": {"type": "integer", "minimum": 0, "maximum": 3},
+                "model": {"type": "string"},
+                "agent": {"type": "string",
+                          "description": "Optional developer team role id"},
+                "status": {"type": "string", "enum": ["backlog", "ready"]},
+                "depends_on": {"type": "array", "items": {"type": "integer"}},
+                "parent_id": {"type": "string"},
+                "workspace_type": {"type": "string",
+                                   "enum": ["scratch", "dir", "worktree"]},
+                "workspace_path": {"type": "string"},
+                "board_id": {"type": "string"},
+            }, "required": ["title"]}},
+        }, "required": ["cards"]}}}, "board_create"),
+    ({"type": "function", "function": {
+        "name": "board_contract",
+        "description": (
+            "Set or replace the shared Kanban contract for a board. The Harness "
+            "owns the contract; the user cannot edit it by hand."),
+        "parameters": {"type": "object", "properties": {
+            "board_id": {"type": "string",
+                         "description": "Board id; defaults to the selected board"},
+            "text": {"type": "string"}}, "required": ["text"]}}}, "board_contract"),
+    ({"type": "function", "function": {
+        "name": "board_list",
+        "description": ("List kanban cards with id, status, model, assignee and "
+                        "deps for the selected board; pass board_id \"all\" to "
+                        "span every board."),
+        "parameters": {"type": "object", "properties": {
+            "board_id": {"type": "string"}}}}}, "board_list"),
+    ({"type": "function", "function": {
+        "name": "board_list_boards",
+        "description": ("List the owner's Kanban boards (id, name, card count, "
+                        "current). Use before board work to pick a suitable "
+                        "board or decide that a new one is needed."),
+        "parameters": {"type": "object", "properties": {}}}}, "board_list_boards"),
+    ({"type": "function", "function": {
+        "name": "board_new",
+        "description": ("Create a new Kanban board and select it by default. "
+                        "Use when no existing board is suitable; cards remain "
+                        "agent-authored. New boards start with Auto On."),
+        "parameters": {"type": "object", "properties": {
+            "name": {"type": "string",
+                     "description": "Short board name, e.g. project or area"},
+            "select": {"type": "boolean",
+                       "description": "Select the new board (default true)"}},
+            "required": ["name"]}}}, "board_new"),
+    ({"type": "function", "function": {
+        "name": "board_update",
+        "description": "Update a card's status/priority/model/title/body.",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "string"}, "status": {"type": "string"},
+            "priority": {"type": "integer"}, "model": {"type": "string"},
+            "agent": {"type": "string"},
+            "workspace_type": {"type": "string",
+                               "enum": ["scratch", "dir", "worktree"]},
+            "workspace_path": {"type": "string"},
+            "title": {"type": "string"}, "body": {"type": "string"}},
+            "required": ["id"]}}}, "board_update"),
+    ({"type": "function", "function": {
+        "name": "board_dispatch",
+        "description": "Dispatch a ready card to a sub-agent (honours spare slots).",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "string"}, "model": {"type": "string"}},
+            "required": ["id"]}}}, "board_dispatch"),
+    ({"type": "function", "function": {
+        "name": "board_decompose",
+        "description": "Split an oversized or failing card into smaller subtasks.",
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "string"}, "mode": {"type": "string", "enum": ["parallel", "sequential"]}},
+            "required": ["id"]}}}, "board_decompose"),
+    ({"type": "function", "function": {
+        "name": "board_retry", "description": "Requeue a blocked/failed card.",
+        "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}}}, "board_retry"),
+    ({"type": "function", "function": {
+        "name": "board_land", "description": "Approve a card in review and mark it done.",
+        "parameters": {"type": "object", "properties": {"id": {"type": "string"}}, "required": ["id"]}}}, "board_land"),
+]
+
+_SOFTWARE_TEAM_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "software_team",
+        "description": (
+            "Developer-only: start a staged software project on the selected "
+            "Kanban board. Creates project-manager plan, developer "
+            "implementation, qe verification, secops review, and "
+            "project-manager acceptance cards (each depends on the previous), "
+            "then starts the plan stage. Use for real feature/bug projects; "
+            "not for quick questions."),
+        "parameters": {"type": "object", "properties": {
+            "goal": {"type": "string",
+                     "description": "What to build/fix, including constraints"},
+            "board_id": {"type": "string",
+                         "description": "Board id; defaults to the selected board"},
+            "auto": {"type": "boolean",
+                     "description": "Enable the board auto-dispatcher so later stages continue (default true)"},
+        }, "required": ["goal"]},
+    },
+}
+
 def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                           companion=False, farm_native=False):
     tools, dispatch = [], {}
@@ -4423,6 +4917,13 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
     if not for_subagent:
         tools.append(_CONTRACT_TOOL)
         dispatch["contract_set"] = {"kind": "board", "tool": "contract_set"}
+        for spec, name in _KANBAN_TOOLS:
+            tools.append(spec)
+            dispatch[name] = {"kind": "kanban", "tool": name}
+        if _control_identity() and assistant_team.pipeline_roles():
+            tools.append(_SOFTWARE_TEAM_TOOL)
+            dispatch["software_team"] = {"kind": "kanban",
+                                         "tool": "software_team"}
     if not for_subagent:
         tools.append(_ASK_USER_TOOL)
         dispatch["ask_user"] = {"kind": "ask_user"}
@@ -4465,6 +4966,14 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                 "parameters": {"type": "object", "properties": props,
                                "required": (["slug"] if name in ("prompt_update", "prompt_delete") else ["name"])}}})
             dispatch[name] = {"kind": "prompt_write", "tool": name}
+        for name, desc, props in _AGENT_WRITE_TOOLS:
+            tools.append({"type": "function", "function": {
+                "name": name, "description": desc,
+                "parameters": {"type": "object", "properties": props,
+                               "required": (["slug"] if name in ("agent_update", "agent_delete")
+                                            else (["path"] if name == "agent_import"
+                                                  else ["name", "description", "body"]))}}})
+            dispatch[name] = {"kind": "agent_write", "tool": name}
         tools.append({"type": "function", "function": {
             "name": "skill_curate",
             "description": "Scan installed Skills and return read-only curation proposals (duplicates, stale, weak descriptions).",
@@ -4842,9 +5351,11 @@ async def _execute_tool_text(name, args, spec, user, session,
     terminal/memory/MCP behavior."""
     kind = spec.get("kind")
     if kind in ("fs", "terminal", "plugin", "skill", "skill_write",
-                "prompt_write", "mcp_resource", "mcp_prompt", "mcp_info") and (
+                "prompt_write", "agent_write", "mcp_resource", "mcp_prompt",
+                "mcp_info") and (
             kind in ("fs", "plugin", "skill", "skill_write", "prompt_write",
-                     "mcp_resource", "mcp_prompt", "mcp_info") or companion):
+                     "agent_write", "mcp_resource", "mcp_prompt", "mcp_info")
+            or companion):
         denied = await _permission_gate(
             name, args, spec, owner, store_key, user, permission_q,
             agent_rules=agent_rules)
@@ -4981,6 +5492,67 @@ async def _execute_tool_text(name, args, spec, user, session,
             return "[error] unknown prompt write tool"
         except Exception as e:
             return f"[error] prompt write failed: {e}"
+    if kind == "agent_write":
+        try:
+            from farm_addons import agents as agent_store
+            tok = store_key or ""
+            rec = access.key_record(tok) if tok else None
+            admin = bool((rec or {}).get("admin")) or bool(access.is_admin(None))
+            if not _agents_addon_allowed(tok):
+                return "[error] Agents addon is not granted to this key"
+            tool = str(spec.get("tool") or name)
+            oid = agent_store.owner_id(tok) if tok else ""
+
+            def _ag(slug):
+                if agent_store.is_builtin(slug):
+                    return "built-in agent is read-only"
+                if admin:
+                    return None
+                if slug not in agent_store.installed_slugs():
+                    return None
+                own = agent_store.owner_of(slug)
+                if own and own.get("owner") == oid:
+                    return None
+                if not own:
+                    return "slug exists as a shared agent"
+                return "slug is owned by another user"
+
+            if tool == "agent_import":
+                data = await _desktop_zip_tree(owner, str(args.get("path") or ""))
+                installed, errors = agent_store.install_zip_bytes(
+                    data, guard=_ag)
+                if tok:
+                    for slug in installed:
+                        agent_store.set_owner(slug, tok, user)
+                return json.dumps({"installed": installed, "errors": errors},
+                                  indent=2)[:4000]
+            if tool == "agent_create":
+                slug = agent_store.create_agent(
+                    str(args.get("name") or ""),
+                    str(args.get("description") or ""),
+                    str(args.get("body") or ""),
+                    model=str(args.get("model") or ""),
+                    edit=str(args.get("edit") or "ask"),
+                    terminal=str(args.get("terminal") or "ask"),
+                    guard=_ag)
+                if tok:
+                    agent_store.set_owner(slug, tok, user)
+                return (f"created private agent {slug} "
+                        "(only this access key can use it)")
+            slug = str(args.get("slug") or "")
+            if not slug:
+                return "[error] slug is required"
+            own = agent_store.owner_of(slug)
+            if not admin and (not own or own.get("owner") != oid):
+                return "[error] you can only modify your own custom agents"
+            if tool == "agent_update":
+                agent_store.save_agent(slug, str(args.get("content") or ""))
+                return f"updated agent {slug}"
+            if tool == "agent_delete":
+                return ("deleted agent " + slug) if agent_store.delete_agent(slug) else "[error] agent not found"
+            return "[error] unknown agent write tool"
+        except Exception as e:
+            return f"[error] agent write failed: {e}"
     if kind == "skill_list":
         rows = spec.get("skills") or []
         if not rows:
@@ -5257,6 +5829,13 @@ def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
         "For multi-step work, create and update your own todo list with "
         "`update_todos` (3-8 concrete steps for THIS delegated task, one "
         "in_progress at a time). Do not use a generic project template.",
+        "Resource discipline: prefer targeted tests/checks over the full test "
+        "suite or a full build unless the parent explicitly requires a release "
+        "gate. Prefix heavy commands with `nice -n 10` and a hard `timeout`; do "
+        "not launch background servers, large downloads, stress tests, or "
+        "several heavy jobs at once. Leave CPU/RAM/disk headroom for the Farm "
+        "UI and main chat. If a command runs >5 minutes or fails twice, stop "
+        "and report the blocker instead of retrying forever.",
     ]
     if agent.get("board_dir"):
         parts.append(
@@ -5277,6 +5856,23 @@ def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
     if c.collection and c.embedding_model:
         parts.append("You may use search_memory for stored context.")
     return "\n\n".join(parts)
+
+
+def _loop_limits(owner: str, store_key: str) -> tuple[int, int]:
+    """Return (max_tool_rounds, max_identical_tool_calls) for a turn."""
+    try:
+        settings = _load_settings(owner, store_key)
+    except Exception:
+        settings = {}
+    try:
+        rounds = int(settings.get("max_tool_rounds") or 40)
+    except Exception:
+        rounds = 40
+    try:
+        same = int(settings.get("max_identical_steps") or 6)
+    except Exception:
+        same = 6
+    return max(1, min(rounds, 500)), max(1, min(same, 50))
 
 
 async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
@@ -5314,11 +5910,19 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     if (not companion) and c.terminal_enabled and ctx.get("terminal_installed"):
         terminal_err = await run_in_threadpool(_ensure_terminal_sync)
     timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0, pool=60.0)
+    _cfg_rounds, _cfg_same = _loop_limits(agent.get("owner") or "",
+                                         agent.get("store_key") or "")
+    _max_rounds = (int(agent.get("max_rounds") or 0)
+                   or int(getattr(c, "max_rounds", 0) or 0) or _cfg_rounds)
+    _max_same = int(agent.get("max_identical") or _cfg_same)
     async with httpx.AsyncClient(timeout=timeout) as client:
         rounds = 0
+        sig_counts = {}
         while True:
             if agent["cancel"].is_set():
                 raise asyncio.CancelledError()
+            if _max_rounds > 0 and rounds >= _max_rounds:
+                raise RuntimeError("tool_round_limit: agent exceeded its round budget")
             payload = {"model": payload_model, "messages": convo,
                        "stream": True}
             if tools:
@@ -5442,13 +6046,24 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     args = {}
                 if not isinstance(args, dict):
                     args = {}
+                sig = name + "|" + str(fn.get("arguments") or "")
+                sig_counts[sig] = int(sig_counts.get(sig, 0)) + 1
+                if sig_counts[sig] > _max_same:
+                    raise RuntimeError(
+                        "loop_detected: repeated identical tool call " + name)
                 assistant_agents.add_step(aid, "tool_call", name,
                                           json.dumps(args)[:1000])
                 spec = dispatch.get(name) or {}
                 if spec.get("kind") == "board":
+                    agent_board = ""
+                    if agent.get("board_card_id"):
+                        _ac = assistant_board.get_card(
+                            agent.get("owner") or "",
+                            str(agent.get("board_card_id") or ""))
+                        agent_board = str(_ac.get("chat_id") or "")
                     text_out = await _handle_board_tool(
                         spec.get("tool"), args, agent.get("owner") or "",
-                        agent.get("parent_chat") or "", user, session,
+                        agent_board, user, session,
                         board_dir=agent.get("board_dir") or "",
                         agent_name=agent.get("name") or agent["id"])
                     if (name == "board_post"
@@ -5530,12 +6145,16 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
             if assistant_agents.subagent_capacity(model) <= 0:
                 errors.append(f"{model}: no spare inference slots for sub-agents")
                 continue
-            prof = _agent_profile(owner, key, str(t.get("agent") or ""))
+            prof = _agent_profile(
+                owner, key, str(t.get("agent") or ""),
+                include_team=(_control_identity()
+                              or _agents_addon_allowed(key)))
             if prof and prof.get("model"):
                 model = str(prof["model"])
             a = assistant_agents.create(
                 owner, key, str(t.get("name") or task)[:80], model, task,
                 parent_chat=getattr(c, "chat_id", "") or "")
+            a["max_rounds"] = _dynamic_round_budget(model, task)
             if prof:
                 a["agent_profile"] = prof.get("id") or ""
                 a["profile_system"] = str(prof.get("system") or "")
@@ -5543,9 +6162,32 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
             if run:
                 a["run_id"] = run.get("run_id") or ""
                 a["board_dir"] = run.get("dir") or ""
-            assistant_agents.spawn(
-                a, lambda ag, ctx=ctx: _run_subagent(
-                    ag, ctx, c, fwd, user, session, companion))
+            if args.get("track_on_board", True) is not False:
+                try:
+                    board = str(args.get("board_id") or "") or \
+                        assistant_board.current_board(owner)
+                    if not board:
+                        raise RuntimeError("no board selected")
+                    card = assistant_board.create_card(
+                        owner, board,
+                        str(t.get("name") or task)[:120], task,
+                        priority=1, model=model,
+                        agent_profile=str((prof or {}).get("id") or ""),
+                        status="ready", created_by_type="agent",
+                        created_by="spawn_agents")
+                    assistant_board.claim_card(owner, card["id"],
+                                               agent_id=a["id"])
+                    a["board_card_id"] = card["id"]
+                except Exception as e:  # noqa: BLE001
+                    errors.append(f"board: {e}")
+            if a.get("board_card_id"):
+                assistant_agents.spawn(
+                    a, lambda ag, ctx=ctx: _run_board_card_agent(
+                        ag, ctx, c, fwd, user, session, companion))
+            else:
+                assistant_agents.spawn(
+                    a, lambda ag, ctx=ctx: _run_subagent(
+                        ag, ctx, c, fwd, user, session, companion))
             created.append(a)
         if not created:
             extra = ("\n" + "\n".join(errors)) if errors else ""
@@ -5591,6 +6233,402 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
     return "[error] unknown agent tool"
 
 
+def _dynamic_round_budget(model: str, task: str) -> int:
+    """Round budget sized by the model's per-slot context and task size."""
+    try:
+        ctx = int(assistant_agents.context_per_slot(model) or 8192)
+    except Exception:
+        ctx = 8192
+    base = 12 + min(80, max(0, ctx) // 1024)
+    size = len(str(task or ""))
+    base += min(60, size // 300)
+    return max(12, min(160, base))
+
+
+async def _board_spawn_for_request(card: dict, request: Request,
+                                   model: str = "") -> str:
+    """Spawn a sub-agent to work one Kanban card (request-scoped)."""
+    owner = _owner(request)
+    key = _store_key(request)
+    user = _login_name(request)
+    ctx = await run_in_threadpool(_context, request)
+    _terminal = _terminal_target(owner, key)
+    companion = (_terminal == "companion") and companion_harness.connected(owner)
+    ctx["farm_native"] = bool(_control_identity() and _terminal == "farm")
+    fwd = {}
+    sid = request.cookies.get("farm_session") if request else ""
+    if sid:
+        fwd["cookie"] = "farm_session=" + sid
+    tok = access.request_key(request) if request else ""
+    if tok:
+        fwd["authorization"] = "Bearer " + tok
+    session = "assistant-" + owner[:16]
+    return await _board_spawn_card(card, owner, key, user, session, ctx,
+                                   fwd, companion, model=model)
+
+
+def _board_agent_model(owner: str, key: str, card: dict, prof,
+                       explicit: str = "") -> str:
+    """Resolve a board card model with the unified/per-agent switch.
+
+    unified (default): every board role uses the Chat model.
+    off: role-specific override -> card model -> role file model -> Chat model.
+    """
+    settings = _load_settings(owner, key)
+    chat = str(settings.get("chat_model") or "").strip()
+    if str(explicit or "").strip():
+        return str(explicit).strip()
+    unified = settings.get("board_unified_model", True) is not False
+    if unified:
+        return chat or str(card.get("assignee_model") or "").strip() or \
+            str((prof or {}).get("model") or "").strip()
+    per = settings.get("agent_models") or {}
+    role = str(card.get("agent_profile") or "")
+    return (str(per.get(role) or "").strip()
+            or str(card.get("assignee_model") or "").strip()
+            or str((prof or {}).get("model") or "").strip()
+            or chat)
+
+
+async def _board_spawn_card(card: dict, owner: str, key: str, user: str,
+                            session: str, ctx: dict, fwd: dict,
+                            companion: bool, model: str = "") -> str:
+    settings = _load_settings(owner, key)
+    chat_id = str(card.get("chat_id") or "")
+    board_settings = assistant_board.get_settings(owner, chat_id)
+    prof = _agent_profile(owner, key,
+                          str(card.get("agent_profile") or ""),
+                          include_team=True)
+    m = _board_agent_model(owner, key, card, prof, explicit=model)
+    if not m:
+        raise RuntimeError("no model selected for this card")
+    try:
+        cap = assistant_agents.subagent_capacity(m)
+        active = assistant_agents.active_count_for_model(owner, m)
+    except Exception:
+        cap, active = 0, 0
+    if cap <= 0 or active >= cap:
+        raise RuntimeError(f"no spare sub-agent slots for {m}")
+    task = ("Complete this Kanban card. Do the actual work, then return a "
+            "concise report with what you changed/verified and any blockers.\n\n"
+            f"Card: {card.get('title') or ''}\n\n{card.get('body') or ''}")
+    ws_type = str(card.get("workspace_type") or "scratch")
+    ws_path = str(card.get("workspace_path") or "")
+    if ws_type == "dir" and ws_path:
+        task += ("\n\nWorkspace: work only in the existing directory "
+                 f"{ws_path}. Do not modify files outside it.")
+    elif ws_type == "worktree" and ws_path:
+        task += ("\n\nWorkspace: use the git worktree at "
+                 f"{ws_path} (create it if missing). Report the branch/files.")
+    else:
+        task += ("\n\nWorkspace: use a temporary scratch directory for this "
+                 "card; do not leave unrelated files in the repository.")
+    try:
+        _comments = assistant_board.list_comments(owner, str(card.get("id") or ""))
+        if _comments:
+            task += "\n\nRecent card comments:\n" + "\n".join(
+                f"- {c.get('author_name') or c.get('author_type') or 'user'}: "
+                f"{str(c.get('body') or '')[:1000]}" for c in _comments[-8:])
+    except Exception:
+        pass
+    if board_settings.get("worktree_isolation"):
+        task += ("\n\nUse an isolated git worktree (worktree_create) if the "
+                 "tools are available, and report its path/branch and files "
+                 "changed so the card can be reviewed and landed.")
+    budget = _dynamic_round_budget(m, task)
+    c = ChatIn(model=m, capability="chat",
+               messages=[Msg(role="user", content=task)],
+               system_prompt=str(settings.get("system_prompt") or ""),
+               skills=settings.get("skills") or [],
+               mcp_servers=settings.get("mcp_servers"),
+               plugin_tools=settings.get("plugin_tools"),
+               prompts=settings.get("prompts"),
+               terminal_enabled=bool(settings.get("terminal")),
+               collection=str(settings.get("collection") or ""),
+               embedding_model=str(settings.get("embedding_model") or ""),
+               max_rounds=budget, chat_id=chat_id, images=[])
+    a = assistant_agents.create(owner, key, "card: " + str(card.get("title") or ""),
+                                m, task, parent_chat=chat_id)
+    a["backend"] = _terminal_target(owner, key)
+    a["board_card_id"] = str(card.get("id") or "")
+    a["max_rounds"] = budget
+    if prof:
+        a["agent_profile"] = prof.get("id") or ""
+        a["profile_system"] = str(prof.get("system") or "")
+        a["agent_rules"] = prof.get("permissions") or []
+    try:
+        a["max_identical"] = int(
+            board_settings.get("max_identical_steps") or 6)
+    except Exception:
+        a["max_identical"] = 6
+    try:
+        if str(card.get("assignee_model") or "") != m:
+            assistant_board.update_card(
+                owner, str(card.get("id") or ""), model=m,
+                updated_by="harness")
+    except Exception:
+        pass
+    try:
+        assistant_board.claim_card(owner, str(card.get("id") or ""), agent_id=a["id"])
+    except Exception:
+        assistant_agents.remove(owner, a["id"])
+        raise
+    assistant_agents.spawn(
+        a, lambda ag, ctx=ctx: _run_board_card_agent(
+            ag, ctx, c, fwd, user, session, companion))
+    return a["id"]
+
+
+async def _planner_chat(owner: str, key: str, model: str, fwd: dict,
+                        system: str, user: str) -> str:
+    """One-shot, tool-free completion used by the self-healing planner."""
+    if not model:
+        return ""
+    try:
+        provider = _provider_for_model(owner, key, model)
+        cloud = (not provider) and str(model).startswith("ollama:")
+        payload_model = (provider["model"] if provider else
+                         (model.split("ollama:", 1)[1] if cloud else model))
+        if provider:
+            base = provider["base_url"]
+            pkey = str(provider.get("api_key") or "").strip()
+            headers = {"authorization": "Bearer " + pkey} if pkey else {}
+        elif cloud:
+            ck = secrets_vault.get_ollama_api_key(owner)
+            base = OLLAMA_CLOUD_BASE
+            headers = {"authorization": f"Bearer {ck}"} if ck else {}
+        else:
+            base = _gateway_url("")
+            headers = dict(fwd or {})
+        payload = {
+            "model": payload_model,
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": user}],
+            "temperature": 0.2, "max_tokens": 1800, "stream": False,
+        }
+        timeout = httpx.Timeout(connect=10.0, read=90.0, write=30.0, pool=10.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            r = await client.post(_openai_chat_url(base), json=payload,
+                                  headers=headers)
+            if r.status_code >= 400:
+                return ""
+            ev = r.json()
+            ch = (ev.get("choices") or [{}])[0]
+            msg = ch.get("message") or {}
+            return str(msg.get("content") or "")
+    except Exception:
+        return ""
+
+
+async def _planner_subtasks(owner: str, key: str, card: dict, reason: str,
+                            fwd: dict):
+    """Ask the chat model to split a card; fall back to a deterministic split."""
+    import assistant_board_decompose as dec
+    settings = _load_settings(owner, key)
+    board_settings = assistant_board.get_settings(
+        owner, str(card.get("chat_id") or ""))
+    unified = settings.get("board_unified_model", True) is not False
+    model = str((settings.get("chat_model") if unified else
+                 (settings.get("planner_model") or settings.get("chat_model")))
+                or card.get("assignee_model") or "")
+    available = []
+    try:
+        for m in cfg.list_models()[:40]:
+            mid = str((m or {}).get("model_id") or "").strip()
+            if not mid:
+                continue
+            try:
+                spare = max(0, assistant_agents.subagent_capacity(mid) -
+                            assistant_agents.active_count_for_model(owner, mid))
+            except Exception:
+                spare = 0
+            if spare > 0:
+                available.append(f"{mid} (spare {spare})")
+    except Exception:
+        pass
+    text = ""
+    if model:
+        system = ("You plan work. Return ONLY JSON: "
+                  '{"subtasks":[{"title":"...","body":"...","model":"..."}]}. '
+                  "Use 2-6 self-contained, parallel subtasks. Choose a model "
+                  "from the available list or leave it empty.")
+        user = (f"Card title: {card.get('title') or ''}\n"
+                f"Reason for splitting: {reason}\n\n"
+                f"{card.get('body') or ''}\n\n"
+                f"Available models: {', '.join(available[:20]) or '(default)'}\n"
+                f"Max subtasks: {int(board_settings.get('max_children') or 12)}")
+        text = await _planner_chat(owner, key, model, fwd, system, user)
+    subs = None
+    if text:
+        a, b = text.find("{"), text.rfind("}")
+        if a >= 0 and b > a:
+            try:
+                subs = json.loads(text[a:b + 1]).get("subtasks")
+            except Exception:
+                subs = None
+    if not subs:
+        subs = dec.fallback_subtasks(card)
+    cfgobj = dec.DecomposeConfig(
+        max_attempts=int(board_settings.get("max_attempts") or 3),
+        max_depth=int(board_settings.get("max_depth") or 3),
+        max_children=int(board_settings.get("max_children") or 12),
+        max_tool_rounds=int(board_settings.get("max_tool_rounds") or 40),
+        max_identical_steps=int(board_settings.get("max_identical_steps") or 6),
+        size_threshold=int(board_settings.get("size_threshold") or 6000))
+    subs = dec.validate_subtasks(subs, cfgobj)
+    fallback_model = str(card.get("assignee_model") or
+                         settings.get("chat_model") or "")
+    for item in subs:
+        m = str(item.get("model") or "")
+        ok = False
+        try:
+            if m:
+                ok = (assistant_agents.subagent_capacity(m) >
+                      assistant_agents.active_count_for_model(owner, m))
+        except Exception:
+            ok = False
+        if not ok:
+            item["model"] = fallback_model
+    return subs, fallback_model
+
+
+async def _self_heal_card(agent: dict, ctx: dict, c, fwd: dict, user: str,
+                          session: str, companion: bool,
+                          reason: str) -> bool:
+    """Split a card that hit its loop/round budget and dispatch its children."""
+    owner = agent.get("owner") or ""
+    key = agent.get("store_key") or ""
+    card_id = str(agent.get("board_card_id") or "")
+    card = assistant_board.get_card(owner, card_id)
+    if not card:
+        return False
+    board_settings = assistant_board.get_settings(
+        owner, str(card.get("chat_id") or ""))
+    try:
+        depth = int(card.get("decomposition_depth") or 0)
+        max_depth = int(board_settings.get("max_depth") or 3)
+    except Exception:
+        depth, max_depth = 0, 3
+    if depth >= max_depth:
+        assistant_board.fail_card(owner, card_id, agent["id"],
+                                  "decomposition_limit: " + reason)
+        await _board_alert(owner, card_id, card.get("title") or "",
+                           "blocked", "decomposition limit: " + reason)
+        return False
+    subs, fallback_model = await _planner_subtasks(owner, key, card, reason, fwd)
+    try:
+        out = assistant_board.decompose_card(
+            owner, card_id, subtasks=subs, mode="parallel",
+            actor_id="self-heal")
+    except Exception as e:  # noqa: BLE001
+        assistant_board.fail_card(owner, card_id, agent["id"],
+                                  "self-heal failed: " + str(e))
+        return False
+    children = out.get("children") or assistant_board.children(owner, card_id)
+    for child in children:
+        if child.get("status") != "ready":
+            continue
+        model = str(child.get("assignee_model") or fallback_model)
+        try:
+            await _board_spawn_card(child, owner, key, user, session, ctx,
+                                    fwd, companion, model=model)
+        except Exception:
+            pass
+    await _board_alert(owner, card_id, card.get("title") or "",
+                       "self_healed",
+                       f"split into {len(children)} subtask(s): {reason[:300]}")
+    return True
+
+
+async def _board_alert(owner: str, card_id: str, title: str, status: str,
+                       summary: str) -> None:
+    """Send a card event to the built-in farm/companion notification inbox."""
+    try:
+        import assistant_events
+        import assistant_notifications
+        import companion_harness
+        note = {
+            "type": "notification",
+            "notification": {
+                "card_id": card_id, "name": title or "Board card",
+                "target": "board",
+                "outcome": status,
+                "status": "failed" if str(status) in ("failed", "error", "blocked")
+                          else "succeeded",
+                "summary": str(summary or "")[:2000],
+            },
+        }
+        stored = assistant_notifications.add(owner, note["notification"])
+        note["notification"] = stored
+        assistant_events.publish(owner, note)
+        await companion_harness.broadcast_event(owner, note)
+    except Exception:
+        pass
+
+
+async def _run_board_card_agent(agent: dict, ctx: dict, c, fwd: dict,
+                                user: str, session: str,
+                                companion: bool = False) -> None:
+    aid = agent["id"]
+    owner = agent.get("owner") or ""
+    card_id = str(agent.get("board_card_id") or "")
+    stop = asyncio.Event()
+
+    async def _heartbeat():
+        while not stop.is_set():
+            try:
+                assistant_board.heartbeat(owner, card_id, aid)
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=60)
+            except asyncio.TimeoutError:
+                pass
+
+    hb = asyncio.create_task(_heartbeat())
+    try:
+        await _run_subagent(agent, ctx, c, fwd, user, session, companion)
+        a = assistant_agents.get(aid) or {}
+        status = str(a.get("status") or "")
+        summary = str(a.get("result") or "")
+        if status in ("error", "failed"):
+            assistant_board.fail_card(owner, card_id, aid,
+                                      str(a.get("error") or "agent failed"))
+        else:
+            assistant_board.complete_card(owner, card_id, aid, summary=summary)
+        await _board_alert(owner, card_id, agent.get("name") or "",
+                           status or "done", summary)
+    except asyncio.CancelledError:
+        try:
+            assistant_board.release_card(owner, card_id, aid, "cancelled")
+        except Exception:
+            pass
+        raise
+    except Exception as e:  # noqa: BLE001
+        reason = str(e)
+        if any(k in reason for k in ("tool_round_limit", "loop_detected",
+                                     "exceeded its round")):
+            try:
+                if await _self_heal_card(agent, ctx, c, fwd, user, session,
+                                         companion, reason):
+                    return
+            except Exception:
+                pass
+        try:
+            assistant_board.fail_card(owner, card_id, aid, reason)
+            await _board_alert(owner, card_id, agent.get("name") or "",
+                               "failed", reason)
+        except Exception:
+            pass
+    finally:
+        stop.set()
+        hb.cancel()
+        try:
+            await hb
+        except (asyncio.CancelledError, Exception):
+            pass
+
+
 async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                dispatch, terminal_enabled, ctx=None,
                                companion=False, base_url="", model_id="",
@@ -5601,6 +6639,12 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
     base = base_url or _gateway_url("")
     model = model_id or c.model
     convo = list(msgs)
+    _cfg_rounds, _cfg_same = _loop_limits(_owner(request), _store_key(request))
+    if not int(max_rounds or 0):
+        _task_hint = " ".join(str(m.get("content") or "")
+                              for m in (msgs or [])[-3:])
+        max_rounds = _dynamic_round_budget(model, _task_hint)
+    max_same = _cfg_same
 
     async def _run(q):
         nonlocal convo, tools
@@ -5633,6 +6677,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
             rounds = 0
             empty_retries = 0
             recent_sigs = []
+            sig_counts = {}
             while True:
                 if max_rounds and rounds >= int(max_rounds):
                     final = f"Stopped after {max_rounds} tool rounds."
@@ -5792,7 +6837,10 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         sig = name + ":" + raw
                     recent_sigs.append(sig)
                     recent_sigs = recent_sigs[-8:]
-                    if len(recent_sigs) >= 4 and all(x == sig for x in recent_sigs[-4:]):
+                    sig_counts[sig] = int(sig_counts.get(sig, 0)) + 1
+                    if (len(recent_sigs) >= 4
+                            and all(x == sig for x in recent_sigs[-4:])) or \
+                            sig_counts[sig] > max_same:
                         ans = await _ask_user({
                             "title": "Loop detected",
                             "questions": [{
@@ -5832,7 +6880,12 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     elif spec.get("kind") == "board":
                         text = await _handle_board_tool(
                             spec.get("tool"), args, _owner(request),
-                            getattr(c, "chat_id", "") or "", user, session)
+                            "", user, session)
+                    elif spec.get("kind") == "kanban":
+                        text = await _handle_kanban_tool(
+                            spec.get("tool"), args, request, _owner(request),
+                            str(args.get("chat_id") or
+                                getattr(c, "chat_id", "") or ""))
                     elif spec.get("kind") == "agents":
                         text = await _handle_agent_tool(
                             spec.get("tool"), args, ctx or {}, c, request,
@@ -5853,7 +6906,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     _alog("tool_result name=%s chars=%d",
                           name, len(text or ""))
                     await q.put(("event", {"tool_result": {
-                        "name": name, "output": text[:6000]}}))
+                        "name": name, "id": tc.get("id") or "",
+                        "output": text[:6000]}}))
                     convo.append({"role": "tool",
                                   "tool_call_id": tc.get("id") or "call",
                                   "content": text})
@@ -6203,9 +7257,9 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         if tok:
             fwd["authorization"] = f"Bearer {tok}"
 
-    companion = companion_harness.connected(owner)
-    farm_native_ok = (_control_identity() and
-                      _terminal_target(owner, _store_key(request)) == "farm")
+    _terminal = _terminal_target(owner, _store_key(request))
+    companion = (_terminal == "companion") and companion_harness.connected(owner)
+    farm_native_ok = (_control_identity() and _terminal == "farm")
     ctx["farm_native"] = farm_native_ok
     tools, dispatch = _assistant_tool_specs(
         ctx, c, companion=companion, farm_native=farm_native_ok)
@@ -7364,23 +8418,54 @@ async def assistant_todos(request: Request, chat_id: str = ""):
                                         chat_id)}
 
 
+def _board_agent_stale(owner: str, a: dict) -> bool:
+    cid = str((a or {}).get("board_card_id") or "")
+    return bool(cid) and not assistant_board.get_card(str(owner or ""), cid)
+
+
+@_store_locked
+def _purge_missing_board_agents(owner: str, key: str) -> None:
+    """Drop persisted sub-agent records whose board card no longer exists."""
+    try:
+        data = _read_store(owner, key)
+    except Exception:
+        return
+    arr = data.get("agents")
+    if not isinstance(arr, list):
+        return
+    keep = [a for a in arr
+            if not (isinstance(a, dict) and _board_agent_stale(owner, a))]
+    if len(keep) != len(arr):
+        data["agents"] = keep
+        try:
+            _write_store(owner, data, key)
+        except Exception:
+            pass
+
+
 @router.get("/api/assistant/agents")
 async def assistant_agents_list(request: Request, model: str = "",
                                chat_id: str | None = None):
     owner = _owner(request)
     key = _store_key(request)
+    _purge_missing_board_agents(owner, key)
+    for a in list(assistant_agents.list_for(owner)):
+        if _board_agent_stale(owner, a):
+            assistant_agents.remove(owner, a["id"])
     merged = {a.get("id"): a for a in _persisted_agents(owner, key)
-              if a.get("id")}
+              if a.get("id") and not _board_agent_stale(owner, a)}
     for a in assistant_agents.list_for(owner):
         merged[a["id"]] = a
     items = sorted(merged.values(), key=lambda x: x.get("created") or 0,
                    reverse=True)[:60]
     if chat_id is not None:
         items = [a for a in items
-                 if (a.get("parent_chat") or "") == (chat_id or "")]
+                 if (a.get("parent_chat") or "") == (chat_id or "")
+                 or a.get("board_card_id")]
     if model:
-        # "all agents for this model" (active + finished)
-        items = [a for a in items if a.get("model") == model]
+        # "all agents for this model" (active + finished), plus all board work
+        items = [a for a in items
+                 if a.get("model") == model or a.get("board_card_id")]
     cap = assistant_agents.capacity_snapshot(model) if model else None
     return {"agents": items, "capacity": cap}
 
@@ -7397,15 +8482,30 @@ async def assistant_agents_stream(request: Request,
         if chat_id is None:
             return list_
         cid = chat_id or ""
-        return [a for a in list_ if (a.get("parent_chat") or "") == cid]
+        return [a for a in list_
+                if ((a.get("parent_chat") or "") == cid
+                    or a.get("board_card_id"))
+                and not _board_agent_stale(owner, a)]
+
+    def _is_board_agent(agent_id):
+        a = assistant_agents.get(str(agent_id or "")) or {}
+        return bool(a.get("board_card_id"))
 
     def _keep(ev):
         if chat_id is None:
             return True
         if ev.get("type") == "agent":
-            return (ev.get("agent") or {}).get("parent_chat", "") == (chat_id or "")
+            a = ev.get("agent") or {}
+            return (((a.get("parent_chat") or "") == (chat_id or "")
+                     or bool(a.get("board_card_id")))
+                    and not _board_agent_stale(owner, a))
         if ev.get("type") in ("agent_delta", "agent_step"):
-            return (ev.get("chat_id") or "") == (chat_id or "")
+            if (ev.get("chat_id") or "") == (chat_id or ""):
+                return True
+            if _is_board_agent(ev.get("id")):
+                live = assistant_agents.get(str(ev.get("id") or "")) or {}
+                return not _board_agent_stale(owner, live)
+            return False
         return True
 
     async def gen():

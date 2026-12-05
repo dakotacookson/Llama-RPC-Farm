@@ -318,7 +318,8 @@ def _agent_tokens(a: dict) -> int:
 
 def _public(a: dict, detail: bool = False) -> dict:
     keys = ("id", "name", "model", "status", "task", "created", "updated",
-            "started", "ended", "parent_chat", "run_id")
+            "started", "ended", "parent_chat", "run_id", "board_card_id",
+            "agent_profile")
     out = {k: a.get(k) for k in keys if k in a}
     out["context_budget"] = context_per_slot(a.get("model") or "")
     out["context_used"] = _agent_tokens(a)
@@ -328,6 +329,7 @@ def _public(a: dict, detail: bool = False) -> dict:
                            if isinstance(t, dict) and t.get("status") == "completed")
     if detail:
         out["result"] = a.get("result") or ""
+        out["backend"] = a.get("backend") or ""
         out["error"] = a.get("error") or ""
         out["messages"] = a.get("messages") or []
         out["steps"] = a.get("steps") or []
@@ -396,6 +398,14 @@ def list_for(owner: str) -> list:
 def active_ids(owner: str) -> list:
     return [a["id"] for a in AGENTS.values()
             if a.get("owner") == owner and a.get("status") not in TERMINAL]
+
+
+def active_count_for_model(owner: str, model_id: str) -> int:
+    """Live sub-agents for this owner currently using a model (any status)."""
+    return sum(1 for a in AGENTS.values()
+               if a.get("owner") == owner
+               and a.get("model") == model_id
+               and a.get("status") not in TERMINAL)
 
 
 def set_status(agent_id: str, status: str, **fields) -> None:

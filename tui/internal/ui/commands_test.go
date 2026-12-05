@@ -483,6 +483,8 @@ func TestCommandCategory(t *testing.T) {
 	cases := map[string]string{
 		"model": "Models", "session": "Sessions", "skills": "Tools",
 		"terminal": "Addons", "theme": "App", "mystery": "App",
+		"board": "Automation", "automations": "Automation",
+		"automation-create": "Automation",
 	}
 	for name, want := range cases {
 		if got := commandCategory(name); got != want {

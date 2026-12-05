@@ -54,6 +54,12 @@ GUI through commands and a chat-first interface:
 - tools: `/skills`, `/mcp`, `/prompts`, `/terminal`
 - memory: `/collection`, `/memory ensure|create|clear|delete`
 - artifacts/agents: `/artifacts`, `/artifact-download`, `/artifact-delete`; sub-agents appear in the live side panel
+- Kanban: `/board` opens a **board picker modal** (choose a board, create one,
+  or delete one; an empty owner sees the no-boards modal). After choosing a
+  board, arrows navigate cards/columns, `enter` opens the card action menu
+  (details, comments, attachments, add comment, upload, workspace, model,
+  status, dispatch, retry, split, land, activity, switch board, auto-dispatch,
+  delete), and `esc` backs out. No ID/path arguments are required.
 - automations/notifications: `/automations`, `/automation-run`, `/automation-toggle`, `/automation-delete`, `/notifications`
 - stop: `/stop` or `esc`/`ctrl+x`
 - recovery: `/retry` resends a message whose turn was interrupted

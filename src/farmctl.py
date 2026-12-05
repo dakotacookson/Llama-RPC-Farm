@@ -17,6 +17,7 @@ Commands:
     snapshot               write a redacted JSON snapshot for support
     tune ID                estimate/defaults/start/status/cancel/seed/drift
     assistant              config/chats/history/settings/warm/memory
+    board ACTION           boards/cards/comments/attachments/workspace
     ask TEXT --model ID    stream one Assistant reply
     terminal               Open Terminal status/install/exec/artifacts
     addons                 Addons status/compatibility/MCP lifecycle
@@ -172,6 +173,30 @@ class Client:
         try:
             with _opener().open(req, timeout=timeout or self.timeout) as resp:
                 return resp.read()
+        except urllib.error.HTTPError as exc:
+            raise FarmHTTPError(exc.code, exc.read(4096), url) from exc
+        except (urllib.error.URLError, OSError) as exc:
+            raise FarmError(f"cannot reach {self.base}: {exc}") from exc
+
+    def upload(self, path, filename, data, content_type="application/octet-stream", timeout=None):
+        url = self.base + path
+        boundary = "----farmctl" + str(time.time_ns())
+        safe_name = os.path.basename(filename or "attachment").replace('"', "")
+        body = (b"--" + boundary.encode() + b"\r\n"
+                b"Content-Disposition: form-data; name=\"file\"; filename=\"" +
+                safe_name.encode() + b"\"\r\n"
+                b"Content-Type: " + (content_type or "application/octet-stream").encode() +
+                b"\r\n\r\n" + bytes(data) + b"\r\n" +
+                b"--" + boundary.encode() + b"--\r\n")
+        headers = {"Accept": "application/json", "User-Agent": "farmctl/1",
+                   "Content-Type": "multipart/form-data; boundary=" + boundary}
+        if self.key:
+            headers["Authorization"] = f"Bearer {self.key}"
+        req = urllib.request.Request(url, data=body, method="POST", headers=headers)
+        try:
+            with _opener().open(req, timeout=timeout or self.timeout) as resp:
+                return _decode(resp.read(8 * 1024 * 1024),
+                               resp.headers.get("Content-Type", ""))
         except urllib.error.HTTPError as exc:
             raise FarmHTTPError(exc.code, exc.read(4096), url) from exc
         except (urllib.error.URLError, OSError) as exc:
@@ -946,6 +971,164 @@ def cmd_groups(args, client):
     _emit(args, data)
     return 0
 
+def _board_card_path(card_id, suffix=""):
+    return ("/api/assistant/board/cards/" + _quote(card_id) + suffix)
+
+
+def cmd_board(args, client):
+    a = args.action
+    card = args.card or ""
+    board_id = args.board_id or ""
+    if a == "boards":
+        data = client.get("/api/assistant/board/boards", timeout=args.timeout)
+    elif a == "new-board":
+        if not args.name:
+            raise FarmError("board new-board requires --name NAME")
+        data = client.post("/api/assistant/board/boards", {"name": args.name},
+                           timeout=args.timeout)
+    elif a in ("rename-board", "delete-board", "select-board", "close-board"):
+        if not board_id:
+            raise FarmError(f"board {a} requires --board ID")
+        path = "/api/assistant/board/boards/" + _quote(board_id)
+        if a == "rename-board":
+            if not args.name:
+                raise FarmError("board rename-board requires --name NAME")
+            data = client.request("PATCH", path, {"name": args.name},
+                                  timeout=args.timeout)
+        elif a == "delete-board":
+            data = client.delete(path, timeout=args.timeout)
+        else:
+            data = client.post(path + ("/select" if a == "select-board" else "/close"),
+                               {}, timeout=args.timeout)
+    elif a == "list":
+        q = "?board_id=" + urllib.parse.quote(board_id) if board_id else ""
+        data = client.get("/api/assistant/board" + q, timeout=args.timeout)
+    elif a == "show":
+        if not card:
+            raise FarmError("board show requires a card id")
+        data = client.get(_board_card_path(card), timeout=args.timeout)
+    elif a == "update":
+        if not card:
+            raise FarmError("board update requires a card id")
+        fields = {}
+        for key, val in (("title", args.title), ("body", args.body),
+                         ("status", args.status), ("priority", args.priority),
+                         ("model", args.model), ("agent", args.agent),
+                         ("workspace_type", args.workspace_type),
+                         ("workspace_path", args.workspace_path)):
+            if val not in (None, ""):
+                fields[key] = val
+        data = client.request("PATCH", _board_card_path(card), fields,
+                              timeout=args.timeout)
+    elif a == "delete":
+        if not card:
+            raise FarmError("board delete requires a card id")
+        data = client.delete(_board_card_path(card), timeout=args.timeout)
+    elif a == "workspace":
+        if not card:
+            raise FarmError("board workspace requires a card id")
+        if not args.workspace_type:
+            raise FarmError("board workspace requires --workspace-type")
+        data = client.request("PATCH", _board_card_path(card), {
+            "workspace_type": args.workspace_type,
+            "workspace_path": args.workspace_path or "",
+        }, timeout=args.timeout)
+    elif a in ("comment", "comments"):
+        if not card:
+            raise FarmError(f"board {a} requires a card id")
+        if a == "comment":
+            if not args.text:
+                raise FarmError("board comment requires --text TEXT")
+            data = client.post(_board_card_path(card, "/comments"),
+                               {"body": args.text}, timeout=args.timeout)
+        else:
+            data = client.get(_board_card_path(card, "/comments"),
+                              timeout=args.timeout)
+    elif a == "comment-delete":
+        if not args.id:
+            raise FarmError("board comment-delete requires --id ID")
+        data = client.delete("/api/assistant/board/comments/" + _quote(args.id),
+                             timeout=args.timeout)
+    elif a in ("attachments", "upload"):
+        if not card:
+            raise FarmError(f"board {a} requires a card id")
+        if a == "attachments":
+            data = client.get(_board_card_path(card, "/attachments"),
+                              timeout=args.timeout)
+        else:
+            if not args.file:
+                raise FarmError("board upload requires --file PATH")
+            with open(args.file, "rb") as f:
+                raw = f.read()
+            data = client.upload(_board_card_path(card, "/attachments"),
+                                 os.path.basename(args.file), raw,
+                                 timeout=args.timeout)
+    elif a == "download-attachment":
+        if not args.id:
+            raise FarmError("board download-attachment requires --id ID")
+        raw = client.request_raw("GET",
+                                 "/api/assistant/board/attachments/" + _quote(args.id),
+                                 timeout=args.timeout)
+        out = args.out or args.id
+        with open(out, "wb") as f:
+            f.write(raw)
+        data = {"ok": True, "out": out, "bytes": len(raw)}
+    elif a == "attachment-delete":
+        if not args.id:
+            raise FarmError("board attachment-delete requires --id ID")
+        data = client.delete("/api/assistant/board/attachments/" + _quote(args.id),
+                             timeout=args.timeout)
+    elif a in ("dispatch", "retry", "land", "decompose"):
+        if not card:
+            raise FarmError(f"board {a} requires a card id")
+        body = {}
+        if a == "dispatch":
+            body["model"] = args.model or ""
+        if a == "decompose":
+            body["mode"] = args.mode or "parallel"
+        data = client.post(_board_card_path(card, "/" + a), body,
+                            timeout=args.timeout)
+    elif a == "activity":
+        q = "?board_id=" + urllib.parse.quote(board_id) if board_id else ""
+        data = client.get("/api/assistant/board/activity" + q,
+                          timeout=args.timeout)
+    elif a == "models":
+        data = client.get("/api/assistant/board/models", timeout=args.timeout)
+    elif a == "settings":
+        q = "?board_id=" + urllib.parse.quote(board_id) if board_id else ""
+        data = client.get("/api/assistant/board/settings" + q, timeout=args.timeout)
+    elif a == "set-setting":
+        if not args.setting or not args.value:
+            raise FarmError("board set-setting requires --setting KEY --value VALUE")
+        try:
+            value = json.loads(args.value)
+        except Exception:
+            value = args.value
+        body = {"board_id": board_id, args.setting: value}
+        data = client.post("/api/assistant/board/settings", body,
+                           timeout=args.timeout)
+    elif a in ("claim", "heartbeat", "release", "complete", "fail"):
+        if not card:
+            raise FarmError(f"board {a} requires a card id")
+        body = {}
+        if a in ("claim", "heartbeat", "release", "complete", "fail"):
+            if not args.agent:
+                raise FarmError(f"board {a} requires --agent ID")
+            body["agent_id" if a == "claim" else "agent"] = args.agent
+        if a == "complete":
+            body["summary"] = args.text or ""
+        if a == "fail":
+            body["error"] = args.error or args.text or "failed"
+        if a == "release":
+            body["reason"] = args.text or ""
+        data = client.post(_board_card_path(card, "/" + a), body,
+                           timeout=args.timeout)
+    else:
+        raise FarmError(f"unknown board action '{a}'")
+    _emit(args, data)
+    return 0
+
+
 # --------------------------------------------------------------------------
 # argument parsing / entry point
 # --------------------------------------------------------------------------
@@ -1046,6 +1229,40 @@ def build_parser():
     p.add_argument("--wait", action="store_true", help="poll until the tune finishes")
     p.add_argument("--poll", type=float, default=3.0, help="seconds between polls")
     p.set_defaults(func=cmd_tune)
+
+    # --- board ---
+    p = sub.add_parser("board", parents=[common],
+                       help="Kanban boards/cards/comments/attachments/workspace")
+    p.add_argument("action", choices=[
+        "boards", "new-board", "rename-board", "delete-board", "select-board",
+        "close-board", "list", "show", "update", "delete", "workspace",
+        "comment", "comments", "comment-delete", "attachments", "upload",
+        "download-attachment", "attachment-delete", "dispatch", "retry",
+        "land", "decompose", "activity", "models", "settings", "set-setting",
+        "claim",
+        "heartbeat", "release", "complete", "fail",
+    ])
+    p.add_argument("card", nargs="?", default="", help="card id")
+    p.add_argument("--board", dest="board_id", default="", help="board id")
+    p.add_argument("--name", default="")
+    p.add_argument("--title", default=None)
+    p.add_argument("--body", default=None)
+    p.add_argument("--status", default=None)
+    p.add_argument("--priority", type=int, default=None)
+    p.add_argument("--model", default=None)
+    p.add_argument("--agent", default=None)
+    p.add_argument("--workspace-type", choices=["scratch", "dir", "worktree"],
+                   default=None)
+    p.add_argument("--workspace-path", default=None)
+    p.add_argument("--text", default="")
+    p.add_argument("--error", default="")
+    p.add_argument("--id", default="")
+    p.add_argument("--file", default="")
+    p.add_argument("--out", default="")
+    p.add_argument("--mode", default="parallel")
+    p.add_argument("--setting", default="")
+    p.add_argument("--value", default="")
+    p.set_defaults(func=cmd_board)
 
     # --- assistant ---
     p = sub.add_parser("assistant", parents=[common],

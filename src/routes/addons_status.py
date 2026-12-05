@@ -1,11 +1,13 @@
 """Farm Addons: overview, endpoint config, generated SKILL.md + client snippets."""
+import os
+
 import pydantic
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse, Response
 
 import access
-from farm_addons import config, deps, runtimes, updates, backup, compat
+from farm_addons import config, deps, runtimes, updates, backup, compat, plain_http
 from farm_addons.manager import manager
 
 router = APIRouter()
@@ -25,18 +27,38 @@ def _endpoint_url(request: Request) -> str:
     return f"{base}/mcp"
 
 
+def _https_endpoint_url(request: Request) -> str:
+    base = str(request.base_url).rstrip("/")
+    return f"{base}/mcp"
+
+
+def _plain_endpoint_url(request: Request) -> str:
+    return plain_http.url(request, "/mcp")
+
+
+def _tls_ca_url(request: Request) -> str:
+    if not (os.environ.get("FARM_TLS_CA") or "").strip():
+        return ""
+    return str(request.base_url).rstrip("/") + "/api/tls/ca.crt"
+
+
 @router.get("/api/addons/status")
 async def status(request: Request):
     cfg = config.load()
     conns = manager.connections()
     return {
-        "endpoint": _endpoint_url(request),
+        "endpoint": (_plain_endpoint_url(request) if plain_http.enabled()
+                     else _endpoint_url(request)),
+        "endpoint_https": _https_endpoint_url(request),
+        "plain_http": plain_http.enabled(),
+        "plain_bind": plain_http.bind(),
         "runtimes": runtimes.detect(),
         "servers": manager.status_list(),
         "connected": sum(1 for c in conns),
         "tools": sum(len(c.tools) for c in conns),
         "pending_updates": updates.cached(),
         "allowed_hosts": (cfg.get("endpoint") or {}).get("allowed_hosts") or [],
+        "tls_ca_url": _tls_ca_url(request),
         "compatibility": compat.matrix(),
     }
 
@@ -54,7 +76,9 @@ class EndpointIn(pydantic.BaseModel):
 @router.get("/api/addons/endpoint")
 async def get_endpoint(request: Request):
     cfg = config.load()
-    return {"url": _endpoint_url(request),
+    return {"url": (_plain_endpoint_url(request) if plain_http.enabled()
+                    else _endpoint_url(request)),
+            "https_url": _https_endpoint_url(request),
             **(cfg.get("endpoint") or {})}
 
 
@@ -295,9 +319,15 @@ async def skill_md(request: Request):
 
 @router.get("/api/addons/clients")
 async def clients(request: Request):
-    url = _endpoint_url(request)
+    url = (_plain_endpoint_url(request) if plain_http.enabled()
+           else _endpoint_url(request))
     return {"url": url,
-            "note": "Older opencode uses a flat mcp.<name> object (no \"servers\" wrapper).",
+            "https_url": _https_endpoint_url(request),
+            "plain_http": plain_http.enabled(),
+            "tls_ca_url": _tls_ca_url(request),
+            "note": ("Prefer the plain-HTTP LAN endpoint for local clients; it needs "
+                     "no CA. The HTTPS endpoint remains available for remote/proxied "
+                     "clients. Both enforce keys and addon grants."),
             "clients": _client_snippets(url)}
 
 

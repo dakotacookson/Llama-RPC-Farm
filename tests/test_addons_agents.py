@@ -1,0 +1,54 @@
+"""Farm Addons agents API: private custom roles, built-ins read-only."""
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import routes.addons_agents as api
+
+
+@pytest.fixture()
+def client(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_ADDONS_CONFIG_DIR", str(tmp_path))
+    who = {"token": "sk-test", "admin": False, "name": "Tester"}
+    monkeypatch.setattr(api, "_actor", lambda request: who)
+    app = FastAPI()
+    app.include_router(api.router)
+    with TestClient(app) as c:
+        c.who = who  # type: ignore[attr-defined]
+        yield c
+
+
+def test_create_list_get_update_delete(client):
+    r = client.post("/api/addons/agents", json={
+        "name": "Release Checker", "description": "Checks releases",
+        "body": "Verify the release.", "edit": "deny", "terminal": "ask"})
+    assert r.status_code == 200 and r.json()["slug"] == "release-checker"
+    r = client.get("/api/addons/agents")
+    ids = [a["id"] for a in r.json()["agents"]]
+    assert "release-checker" in ids
+    r = client.get("/api/addons/agents/release-checker")
+    assert r.status_code == 200 and "Verify the release." in r.json()["content"]
+    r = client.put("/api/addons/agents/release-checker", json={
+        "content": "---\ndescription: Updated\nmode: subagent\n---\n\nBody\n"})
+    assert r.status_code == 200
+    r = client.delete("/api/addons/agents/release-checker")
+    assert r.status_code == 200
+    assert client.get("/api/addons/agents/release-checker").status_code == 404
+
+
+def test_other_key_cannot_see_custom_agent(client):
+    client.post("/api/addons/agents", json={
+        "name": "Private", "description": "Mine", "body": "Body"})
+    client.who["token"] = "sk-other"  # type: ignore[attr-defined]
+    r = client.get("/api/addons/agents")
+    assert all(a["id"] != "private" for a in r.json()["agents"])
+    assert client.get("/api/addons/agents/private").status_code == 404
+
+
+def test_builtin_agents_are_read_only(client):
+    client.who["admin"] = True  # type: ignore[attr-defined]
+    r = client.get("/api/addons/agents")
+    assert any(a["id"] == "developer" and a["builtin"]
+               for a in r.json()["agents"])
+    r = client.delete("/api/addons/agents/developer")
+    assert r.status_code == 403

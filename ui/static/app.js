@@ -502,6 +502,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
     if (btn.dataset.tab === "addons-prompts") loadAddonsPrompts();
+    if (btn.dataset.tab === "addons-agents") loadAddonsAgents();
     if (btn.dataset.tab === "addons-plugins") loadAddonsPlugins();
     if (btn.dataset.tab === "addons-rag") {
       loadMemoryHub();
@@ -965,6 +966,8 @@ async function loadAccess() {
     .catch(() => ({ plugins: [] }))).plugins || [];
   accessPrompts = (await api("GET", "/api/addons/prompts")
     .catch(() => ({ prompts: [] }))).prompts || [];
+  accessAgents = (await api("GET", "/api/addons/agents")
+    .catch(() => ({ agents: [] }))).agents || [];
   accessQdrant = (await api("GET", "/api/addons/qdrant/collections")
     .catch(() => ({ collections: [] }))).collections || [];
   accessMemoryPools = (accessQdrant || []).map(n => ({
@@ -989,6 +992,8 @@ let accessMcpServers = [];
 let accessMcpSel = new Set();
 let accessSkills = [];
 let accessSkillsSel = new Set();
+let accessAgents = [];
+let accessAgentsSel = new Set();
 let accessPlugins = [];
 let accessPluginsSel = new Set();
 let accessPrompts = [];
@@ -1030,6 +1035,7 @@ async function renderAccessKeys(keys) {
           ? (btn.dataset.kMcp || "").split(",").filter(Boolean) : null,
         skills: btn.dataset.kSkillsRestrict === "1"
           ? (btn.dataset.kSkills || "").split(",").filter(Boolean) : null,
+        agents: (accessKeysByMask[btn.dataset.kId] || {}).agents,
         plugins: (accessKeysByMask[btn.dataset.kId] || {}).plugins,
         qdrant: btn.dataset.kQdrantRestrict === "1"
           ? (btn.dataset.kQdrant || "").split(",").filter(Boolean) : null,
@@ -1110,6 +1116,7 @@ const _ADDON_GRANTS = [
   ["mcp", "MCP", "Keyed tools endpoint"],
   ["skills", "Skills", "Agent Skills"],
   ["prompts", "Prompts", "Slash-command library"],
+  ["agents", "Agents", "Private custom roles"],
   ["plugins", "Plugins", "Desktop plugins"],
   ["memory", "Memory", "Qdrant + Obsidian"],
   ["terminal", "Terminals", "Sandbox shell"],
@@ -1267,6 +1274,11 @@ function accessLoadIntoEditor(k) {
   accessPromptsSel = new Set(k.prompts || []);
   renderAccessPromptsGrid(accessPrompts, k.prompts || []);
   syncPromptsAccessChips();
+  const agrestrict = $("#acc-agents-restrict");
+  if (agrestrict) agrestrict.value = k.agents != null ? "true" : "false";
+  accessAgentsSel = new Set(k.agents || []);
+  renderAccessAgentsGrid(accessAgents, k.agents || []);
+  syncAgentsAccessChips();
   const qAll = !k.qdrant || k.qdrant.includes("*");
   const poolsAll = !k.pools || k.pools.includes("*");
   const memRestrict = $("#acc-memory-restrict");
@@ -1315,11 +1327,13 @@ function _accShowStep(step) {
     basic: ["#acc-basic-fields"],
     apps: ["#acc-apps-card"],
     models: ["#acc-models-card"],
-    tools: ["#acc-mcp-card", "#acc-skills-card", "#acc-prompts-card", "#acc-plugins-card"],
+    tools: ["#acc-mcp-card", "#acc-skills-card", "#acc-agents-card",
+            "#acc-prompts-card", "#acc-plugins-card"],
     memory: ["#acc-memory-card"],
   }[_accStep];
   const all = ["#acc-basic-fields", "#acc-apps-card", "#acc-models-card",
-    "#acc-mcp-card", "#acc-skills-card", "#acc-prompts-card", "#acc-plugins-card", "#acc-memory-card"];
+    "#acc-mcp-card", "#acc-skills-card", "#acc-agents-card",
+    "#acc-prompts-card", "#acc-plugins-card", "#acc-memory-card"];
   all.forEach((sel) => { const el = $(sel); if (el) el.hidden = true; });
   show.forEach((sel) => { const el = $(sel); if (el) el.hidden = false; });
   document.querySelectorAll("#acc-key-steps [data-acc-step]").forEach((b) =>
@@ -1367,6 +1381,18 @@ function syncSkillsAccessChips() {
     b.classList.toggle("active",
       b.dataset.value === (restricted ? "selected" : "all")));
   const grid = $("#acc-skills-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
+function syncAgentsAccessChips() {
+  const restricted = $("#acc-agents-restrict")?.value === "true";
+  document.querySelectorAll("#chips-agents-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-agents-grid");
   if (grid) {
     grid.style.opacity = restricted ? "1" : "0.5";
     grid.style.pointerEvents = restricted ? "" : "none";
@@ -1687,6 +1713,7 @@ on("#acc-key-generate", "click", async () => {
       mcp_tools,
       mcp_destructive,
       skills: $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null,
+      agents: $("#acc-agents-restrict")?.value === "true" ? [...accessAgentsSel] : null,
       prompts: $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null,
       plugins: $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null,
       memory_pools: $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"],
@@ -1712,6 +1739,7 @@ on("#acc-key-generate", "click", async () => {
   const mcp_servers = $("#acc-mcp-restrict")?.value === "true" ? [...accessMcpSel] : null;
   const { mcp_tools, mcp_destructive } = _readAccessTools();
   const skills = $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null;
+  const agentsSel = $("#acc-agents-restrict")?.value === "true" ? [...accessAgentsSel] : null;
   const plugins = $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null;
   const promptsSel = $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null;
   const memory_pools = $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"];
@@ -1719,10 +1747,10 @@ on("#acc-key-generate", "click", async () => {
   const appGrants = _collectAppGrants();
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
       const loginUser = String($("#acc-web-username")?.value || "").trim();
       const loginPass = String($("#acc-web-password")?.value || "");
       let loginMsg = "";
@@ -6358,7 +6386,8 @@ function _featureTabAllowed(tab) {
   if (tab === "assistant") return !!f.assistant;
   const addon = {
     "addons-mcp": "mcp", "addons-skills": "skills",
-    "addons-prompts": "prompts", "addons-plugins": "plugins",
+    "addons-prompts": "prompts", "addons-agents": "agents",
+    "addons-plugins": "plugins",
     "addons-rag": "memory", "addons-terminal": "terminal",
   }[tab];
   if (addon) return f.addons ? f.addons[addon] !== false : true;
@@ -6525,6 +6554,8 @@ window.addEventListener("DOMContentLoaded", async () => {
   const firstBtn = document.querySelector(
     `nav button[data-tab="${_companionBoot ? "assistant" : "dashboard"}"]`);
   if (firstBtn) firstBtn.click();
+  _asstLoadAssistantName();
+  setTimeout(_asstLoadAssistantName, 1500);
   if (_companionBoot) {
     requestAnimationFrame(() =>
       document.documentElement.classList.remove("companion-boot"));
@@ -9718,6 +9749,8 @@ async function loadSettings() {
     if (msDir) msDir.value = ms.default_dir || "";
     const skDir = $("#set-skills-dir");
     if (skDir) skDir.value = s.skills_dir || "";
+    const plainHttp = $("#set-addons-plain-http");
+    if (plainHttp) plainHttp.checked = s.addons_plain_http !== false;
     const skEff = $("#set-skills-dir-effective");
     if (skEff) skEff.textContent = "Effective: " + (s.skills_dir_effective || "");
     syncStorageModeUi();
@@ -9762,6 +9795,7 @@ on("#set-save", "click", async (e) => {
       model_sync_enabled: ($("#set-storage-mode")?.value === "sync"),
       model_sync_default_dir: ($("#set-model-sync-dir")?.value || "").trim(),
       skills_dir: ($("#set-skills-dir")?.value || "").trim(),
+      addons_plain_http: !!$("#set-addons-plain-http")?.checked,
       theme_family: currentTheme(),
       theme_mode: currentMode(),
       ribbon_mode: currentRibbonMode(),
@@ -14563,6 +14597,7 @@ async function addonsShowClients() {
     const data = JSON.parse(txt);
     const parts = ["# Farm Addons — client configuration", ""];
     if (data.url) parts.push(`Endpoint: \`${data.url}\``, "");
+    if (data.tls_ca_url) parts.push(`Local CA: \`${data.tls_ca_url}\``, "");
     for (const c of (data.clients || [])) {
       parts.push(`## ${c.name}`, "", "```" + (c.language || ""), c.snippet || "", "```", "");
     }
@@ -14729,6 +14764,30 @@ function renderAccessSkillsGrid(items, selected) {
       const cb = card.querySelector("input");
       if (cb.checked) { accessSkillsSel.delete(slug); cb.checked = false; card.classList.remove("sel"); }
       else { accessSkillsSel.add(slug); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
+function renderAccessAgentsGrid(items, selected) {
+  const grid = $("#acc-agents-grid");
+  if (!grid) return;
+  accessAgentsSel = new Set(selected || []);
+  grid.innerHTML = (items || []).map(a => {
+    const id = String(a.id || "");
+    const on = accessAgentsSel.has(id);
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-agent="${escHtml(id)}" title="${escHtml(a.description || id)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-robot chip-icon"></i>
+      <span class="chip-name">${escHtml(id)}</span>
+      <span class="chip-sub">${escHtml(a.description || "")}</span>
+    </div>`;
+  }).join("") || '<span class="hint">no agents available — add one on Farm Addons → Agents</span>';
+  grid.querySelectorAll("[data-acc-agent]").forEach(card => {
+    card.onclick = () => {
+      const id = card.dataset.accAgent;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessAgentsSel.delete(id); cb.checked = false; card.classList.remove("sel"); }
+      else { accessAgentsSel.add(id); cb.checked = true; card.classList.add("sel"); }
     };
   });
 }
@@ -15206,6 +15265,144 @@ async function addonsPluginClients() {
   } catch (e) { toast(e.message || "client config failed", "bad"); }
 }
 
+let _addonsAgentsList = [];
+let _addonsAgentsScopedUrl = null;
+
+function renderAddonsAgents(list) {
+  const host = $("#addons-agents-list");
+  if (!host) return;
+  if (!list.length) {
+    host.innerHTML = '<span class="hint">No agents yet — create a private role above, or ask the Harness.</span>';
+    return;
+  }
+  host.innerHTML = list.map(a => `
+    <div class="skill-card">
+      <div class="mcp-row">
+        <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-robot"></i></div>
+        <div style="flex:1;min-width:0">
+          <div class="mcp-row" style="gap:8px;flex-wrap:wrap">
+            <b>${escHtml(a.name || a.id)}</b>
+            <span class="hint">${escHtml(a.id)}</span>
+            <span class="addon-chip">${a.builtin ? "built-in · read-only" : "private"}</span>
+            ${a.model ? `<span class="addon-chip">${escHtml(a.model)}</span>` : ""}
+            ${a.owner_name ? `<span class="hint">${escHtml(a.owner_name)}</span>` : ""}
+          </div>
+          <div class="hint" style="margin-top:2px">${escHtml(a.description || "")}</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="small" data-agent-view="${escHtml(a.id)}"><i class="fa-solid fa-eye"></i> View</button>
+          ${a.builtin ? "" : `<button class="small danger" data-agent-del="${escHtml(a.id)}"><i class="fa-solid fa-trash"></i> Delete</button>`}
+        </div>
+      </div>
+    </div>`).join("");
+  host.querySelectorAll("[data-agent-view]").forEach(b => {
+    b.onclick = () => addonsAgentView(b.dataset.agentView);
+  });
+  host.querySelectorAll("[data-agent-del]").forEach(b => {
+    b.onclick = async () => {
+      if (!await uiConfirm(`Delete private agent '${b.dataset.agentDel}'?`)) return;
+      try {
+        await api("DELETE", `/api/addons/agents/${encodeURIComponent(b.dataset.agentDel)}`);
+        toast("deleted", "ok"); loadAddonsAgents();
+      } catch (e) { toast(e.message, "bad"); }
+    };
+  });
+}
+
+async function loadAddonsAgents() {
+  const statusEl = $("#addons-agents-status");
+  const host = $("#addons-agents-list");
+  if (host) host.innerHTML = '<span class="hint">loading…</span>';
+  try {
+    let r;
+    try {
+      r = await api("GET", "/api/addons/agents");
+    } catch (e) {
+      // Old backend without the agents addon router yet: show the same roles
+      // from the Harness profile registry so the tab is useful before restart.
+      if (!/not found|404/i.test(String(e.message || e))) throw e;
+      const fallback = await api("GET", "/api/assistant/agent-profiles");
+      r = {
+        agents: (fallback.profiles || []).map(p => ({
+          id: p.id, name: p.name || p.id,
+          description: p.description || "",
+          model: p.model || "",
+          builtin: !p.custom,
+          custom: !!p.custom,
+          owner_name: p.custom ? "private" : "farm",
+        })),
+        agents_url: "/agents",
+      };
+    }
+    _addonsAgentsList = r.agents || [];
+    if (statusEl) statusEl.textContent = `${_addonsAgentsList.length} agent${_addonsAgentsList.length === 1 ? "" : "s"}`;
+    _addonsAgentsScopedUrl = r.agents_plain_scoped_url ||
+      (r.agents_scoped_url ? (location.origin + r.agents_scoped_url) : null);
+    const serve = $("#addons-agents-serve-url");
+    if (serve) serve.value = _addonsAgentsScopedUrl ||
+      r.agents_plain_url || (location.origin + (r.agents_url || "/agents"));
+    renderAddonsAgents(_addonsAgentsList);
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "error";
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+  }
+}
+
+async function addonsExportAgents() {
+  try {
+    const headers = {};
+    if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
+    const r = await fetch("/api/addons/agents/export.zip", { headers });
+    if (!r.ok) throw new Error((await r.text()).slice(0, 200) || r.statusText);
+    const blob = await r.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = "farm-agents.zip";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+    toast("agents pack downloaded", "ok");
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+async function addonsAgentView(slug) {
+  try {
+    const r = await api("GET", `/api/addons/agents/${encodeURIComponent(slug)}`);
+    const pre = $("#addons-agents-view");
+    if (pre) pre.textContent = r.content || "";
+  } catch (e) { toast(e.message, "bad"); }
+}
+
+async function addonsCreateAgent() {
+  const msg = $("#addons-agents-msg");
+  const payload = {
+    name: ($("#addons-agents-name")?.value || "").trim(),
+    description: ($("#addons-agents-desc")?.value || "").trim(),
+    body: ($("#addons-agents-body")?.value || "").trim(),
+    model: ($("#addons-agents-model")?.value || "").trim(),
+    edit: $("#addons-agents-edit")?.value || "ask",
+    terminal: $("#addons-agents-terminal")?.value || "ask",
+  };
+  if (!payload.name || !payload.description || !payload.body) {
+    if (msg) msg.textContent = "name, description and prompt body are required";
+    return;
+  }
+  if (msg) msg.textContent = "creating…";
+  try {
+    const r = await api("POST", "/api/addons/agents", payload);
+    if (msg) msg.textContent = `created ${r.slug}`;
+    $("#addons-agents-name").value = "";
+    $("#addons-agents-desc").value = "";
+    $("#addons-agents-body").value = "";
+    $("#addons-agents-model").value = "";
+    toast("agent created", "ok");
+    loadAddonsAgents();
+  } catch (e) {
+    if (msg) msg.textContent = e.message || String(e);
+  }
+}
+
 async function loadAddonsSkills() {
   const statusEl = $("#addons-skills-status");
   try {
@@ -15219,7 +15416,7 @@ async function loadAddonsSkills() {
       sstats.innerHTML = [
         _memStat("Installed skills", list.length, "fa-book"),
         _memStat("Files", totalFiles, "fa-file-lines"),
-        _memStat("Served at", (r.skills_url || "/skills"), "fa-link"),
+        _memStat("Served at", (r.skills_plain_url || r.skills_url || "/skills"), "fa-link"),
       ].join("");
     }
     const store = $("#addons-skills-store");
@@ -15228,8 +15425,10 @@ async function loadAddonsSkills() {
         ? `Store: ${r.dir}${r.repo ? " · git repo: " + r.repo : ""}`
         : "";
     }
-    const serveUrl = location.origin + (r.skills_url || "/skills");
-    _skillsScopedUrl = r.skills_scoped_url ? (location.origin + r.skills_scoped_url) : null;
+    const serveUrl = r.skills_plain_url ||
+      (location.origin + (r.skills_url || "/skills"));
+    _skillsScopedUrl = r.skills_plain_scoped_url ||
+      (r.skills_scoped_url ? (location.origin + r.skills_scoped_url) : null);
     const serveInput = $("#addons-skills-serve-url");
     if (serveInput) serveInput.value = serveUrl;
     const snippetEl = $("#addons-skills-snippet");
@@ -15718,7 +15917,8 @@ on("#addons-skills-copy-scoped", "click", async () => {
   try {
     if (!_skillsScopedUrl) {
       const r = await api("GET", "/api/addons/skills");
-      _skillsScopedUrl = r.skills_scoped_url ? (location.origin + r.skills_scoped_url) : null;
+      _skillsScopedUrl = r.skills_plain_scoped_url ||
+        (r.skills_scoped_url ? (location.origin + r.skills_scoped_url) : null);
     }
     if (!_skillsScopedUrl) { toast("scoped URL unavailable", "bad"); return; }
     await copyText(_skillsScopedUrl);
@@ -15729,6 +15929,14 @@ on("#addons-skills-clients-close", "click", () => $("#addons-skills-clients-moda
 on("#addons-skills-clients-backdrop", "click", () => $("#addons-skills-clients-modal")?.classList.add("hidden"));
 on("#addons-skills-clients-copy", "click", () => copyText(_addonsSkillsClientsText));
 on("#addons-skills-clients-download", "click", addonsDownloadSkillsClients);
+on("#addons-agents-create", "click", addonsCreateAgent);
+on("#addons-agents-refresh", "click", loadAddonsAgents);
+on("#addons-agents-export", "click", addonsExportAgents);
+on("#addons-agents-copy-url", "click", async () => {
+  const url = $("#addons-agents-serve-url")?.value || "";
+  try { await copyText(url); toast("copied", "ok"); }
+  catch (_) { toast("clipboard unavailable", "bad"); }
+});
 on("#addons-skills-export", "click", addonsExportSkills);
 on("#addons-skills-curator-scan", "click", async () => {
   const host = $("#addons-skills-curator");
@@ -19566,8 +19774,7 @@ function _asstUpdateFeatureGates() {
   const c = _asst.cfg || {};
   const toolsBtn = document.querySelector('[data-asst-side="tools"]');
   const artsBtn = document.querySelector('[data-asst-side="artifacts"]');
-  const hasTools = !!((c.skills || []).length || (c.prompts || []).length ||
-    (c.mcp || []).length || (_asst.pluginTools || []).length);
+  const hasTools = true;
   const hasTerminal = !!c.terminal_installed;
   if (toolsBtn) toolsBtn.hidden = !hasTools;
   if (artsBtn) artsBtn.hidden = !hasTerminal;
@@ -19634,6 +19841,42 @@ async function _asstUpdateContextBudget() {
     el.innerHTML = html;
   } catch (e) {
     el.textContent = "Could not load context info: " + (e.message || e);
+  }
+}
+
+function _asstRenderAgentRoles() {
+  const host = $("#asst-agent-roles-pick");
+  if (!host) return;
+  const count = $("#asst-agent-roles-count");
+  if (count) count.textContent = String(_asstAgentRoles.length);
+  if (!_asstAgentRoles.length) {
+    host.innerHTML = _asstAgentRolesLoaded
+      ? '<span class="hint">No agent roles available for this key.</span>'
+      : '<span class="hint">Loading agents…</span>';
+    return;
+  }
+  host.innerHTML = _asstAgentRoles.map(p => {
+    const id = String(p.id || "");
+    const model = String(p.model || "").trim();
+    const custom = p.custom ? " · custom" : "";
+    return `<div class="asst-tool" title="${escHtml(p.description || id)}">
+      <span class="asst-tool-body"><span class="asst-tool-name">${escHtml(p.name || id)} <span class="hint">${escHtml(id)}</span></span>
+      <span class="asst-tool-desc">${escHtml(p.description || "")}${model ? " · " + escHtml(model) : ""}${custom}</span></span>
+    </div>`;
+  }).join("");
+}
+
+async function _asstLoadAgentRoles() {
+  try {
+    const r = await api("GET", "/api/assistant/agent-profiles");
+    _asstAgentRoles = (r.profiles || []).slice().sort((a, b) =>
+      String(a.id || "").localeCompare(String(b.id || "")));
+    _asstAgentRolesLoaded = true;
+    _asstRenderAgentRoles();
+    _asstUpdateFeatureGates();
+  } catch (_) {
+    _asstAgentRolesLoaded = true;
+    _asstRenderAgentRoles();
   }
 }
 
@@ -20183,6 +20426,7 @@ function _asstRenderHistory() {
 }
 
 function _asstSideTab(name) {
+  if (name === "tools") _asstLoadAgentRoles();
   const wrap = $("#asst-wrap");
   if (wrap && wrap.classList.contains("side-collapsed")) {
     _asstSetSideCollapsed(false);
@@ -20220,12 +20464,19 @@ function _asstSideStorageKey() {
     ? "asst-side-collapsed-mobile" : "asst-side-collapsed";
 }
 
+function _asstAndroidCompanion() {
+  return /LlamaFarmCompanion/i.test(String(navigator.userAgent || ""));
+}
+
 function _asstSetSideCollapsed(collapsed, fromHistory) {
   const wrap = $("#asst-wrap");
   if (!wrap) return;
+  // The web/desktop Harness keeps the side panel permanently visible. Only
+  // the Android (Gradle) companion keeps the off-canvas drawer + gestures.
+  if (!_asstAndroidCompanion()) collapsed = false;
   const mobile = window.matchMedia("(max-width:720px)").matches;
   collapsed = !!collapsed;
-  if (mobile) {
+  if (mobile && _asstAndroidCompanion()) {
     if (!collapsed && !_asst.drawerPushed) {
       try { history.pushState({ asstDrawer: 1 }, ""); } catch (_) {}
       _asst.drawerPushed = true;
@@ -20273,11 +20524,12 @@ function _asstSyncMobileChrome() {
 
 function _asstInitSide() {
   const mobile = window.matchMedia("(max-width:720px)").matches;
-  let tab = "chats", collapsed = mobile;
+  const android = _asstAndroidCompanion();
+  let tab = "chats", collapsed = android && mobile;
   try {
     tab = localStorage.getItem("asst-side-tab") || "chats";
     const saved = localStorage.getItem(_asstSideStorageKey());
-    if (saved !== null) collapsed = saved === "1";
+    if (android && saved !== null) collapsed = saved === "1";
   } catch (_) {}
   _asstSideTab(["chats", "tools", "artifacts", "agents", "automations", "desktop"].includes(tab) ? tab : "chats");
   _asstSetSideCollapsed(collapsed);
@@ -20391,8 +20643,16 @@ function _asstArtifactUpdateBulk() {
   if (count) count.textContent = `${n} selected`;
   const dl = $("#asst-artifacts-download");
   const del = $("#asst-artifacts-delete");
-  if (dl) dl.disabled = !n;
-  if (del) del.disabled = !n;
+  const showCount = n > 1 || (n > 0 && n === total);
+  const suffix = showCount ? ` (${n})` : "";
+  if (dl) {
+    dl.disabled = !n;
+    dl.innerHTML = '<i class="fa-solid fa-download"></i> Download' + suffix;
+  }
+  if (del) {
+    del.disabled = !n;
+    del.innerHTML = '<i class="fa-solid fa-trash"></i> Delete' + suffix;
+  }
 }
 
 function _asstArtifactSelectedRows() {
@@ -20408,11 +20668,15 @@ function _asstArtifactPaintRow(row, on) {
 function _asstArtifactToggle(key) {
   if (_asstArtifactSel.has(key)) _asstArtifactSel.delete(key);
   else _asstArtifactSel.add(key);
-  const on = _asstArtifactSel.has(path);
+  const on = _asstArtifactSel.has(key);
   document.querySelectorAll("[data-artifact-row]").forEach(r => {
-    if (r.dataset.artifactRow === path) _asstArtifactPaintRow(r, on);
+    if (r.dataset.artifactRow === key) _asstArtifactPaintRow(r, on);
   });
   _asstArtifactUpdateBulk();
+}
+
+function _asstArtifactSelectedPaths() {
+  return _asstArtifactSelectedRows();
 }
 
 function _asstArtifactSaveBlob(blob, name) {
@@ -20614,6 +20878,7 @@ async function _asstDeleteArtifacts(items) {
       fail++;
     }
   }
+  _asstArtifactSel.clear();
   toast(`deleted ${ok} artifact${ok === 1 ? "" : "s"}${fail ? ` (${fail} failed)` : ""}`, fail ? "bad" : "ok");
   _asstLoadArtifacts();
 }
@@ -21122,6 +21387,8 @@ async function _asstLoadTodos() {
 
 /* ---------------- Sub-agents panel ---------------- */
 let _asstAgentRows = [];
+let _asstAgentRoles = [];
+let _asstAgentRolesLoaded = false;
 let _asstAgentCap = null;
 let _asstAgentSel = null;
 let _asstAgentStream = null;
@@ -21137,8 +21404,17 @@ function _asstAgentTerminal(st) {
 }
 
 function _asstAgentVisible(a) {
-  if (!a || !_asst.chatId) return false;
+  if (!a) return false;
+  if (a.board_card_id) return true;
+  if (!_asst.chatId) return false;
   return a.parent_chat === _asst.chatId;
+}
+
+function _asstAgentMeta(a) {
+  let s = a.model || "";
+  if (a.agent_profile) s += ` · ${a.agent_profile}`;
+  if (a.board_card_id) s += ` · card ${String(a.board_card_id).slice(0, 8)}`;
+  return s;
 }
 
 function _asstFmtTokens(n) {
@@ -21225,7 +21501,7 @@ function _asstAgentCardInner(a) {
       <div class="asst-agent-name" title="${escHtml(a.name || "agent")}">${escHtml(_asstShortText(a.name || "agent", 28))}</div>
       <span class="asst-agent-status ${escHtml(a.status || "queued")}">${escHtml(a.status || "queued")}</span>
     </div>
-    <div class="asst-agent-meta">${escHtml(a.model || "")}</div>
+    <div class="asst-agent-meta">${escHtml(_asstAgentMeta(a))}</div>
     <div class="asst-agent-task">${escHtml(String(a.task || "").slice(0, 160))}</div>
     <div class="asst-agent-ctxbar"><span style="width:${f.pct}%"></span></div>
     <div class="asst-agent-ctxmeta">${escHtml(f.ctx)}</div>
@@ -21296,7 +21572,7 @@ function _asstPatchAgents() {
       st.className = "asst-agent-status " + (a.status || "queued");
     }
     const meta = el.querySelector(".asst-agent-meta");
-    if (meta) meta.textContent = a.model || "";
+    if (meta) meta.textContent = _asstAgentMeta(a);
     const task = el.querySelector(".asst-agent-task");
     if (task) task.textContent = String(a.task || "").slice(0, 160);
     const bar = el.querySelector(".asst-agent-ctxbar span");
@@ -21694,6 +21970,7 @@ async function _asstOpenBoard() {
 }
 
 on("#asst-agents-refresh", "click", _asstLoadAgents);
+on("#asst-agent-roles-refresh", "click", _asstLoadAgentRoles);
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && _asstAgentSel) _asstAgentClose();
 });
@@ -21921,6 +22198,7 @@ async function _asstRestoreChatDesktop(c) {
 
 async function _asstSelectChat(id) {
   if (!id) return;
+  try { if (window.__lrfBoardClose) window.__lrfBoardClose(); } catch (_) {}
   try {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
     _asst.activeChatMeta = c;
@@ -22872,8 +23150,10 @@ async function asstSend() {
         render(); return;
       }
       if (ev.tool_result) {
-        const row = [...toolTrace].reverse().find(t => t.name === ev.tool_result.name && t.output == null);
-        if (row) row.output = ev.tool_result.output || "";
+        const tr = ev.tool_result;
+        const byId = tr.id ? toolTrace.find(t => t.streamId === tr.id && t.output == null) : null;
+        const row = byId || [...toolTrace].reverse().find(t => t.name === tr.name && t.output == null);
+        if (row) row.output = tr.output || "";
         else {
           const orphan = { name: ev.tool_result.name || "tool", args: {}, output: ev.tool_result.output || "" };
           toolTrace.push(orphan);
@@ -23148,8 +23428,6 @@ on("#asst-input", "blur", () => setTimeout(() => { $("#asst-command-menu")?.setA
 document.querySelectorAll("[data-asst-side]").forEach(b => {
   b.addEventListener("click", () => _asstSideTab(b.dataset.asstSide));
 });
-on("#asst-side-collapse", "click", () => _asstSetSideCollapsed(!$("#asst-wrap")?.classList.contains("side-collapsed")));
-on("#asst-side-toggle", "click", () => _asstSetSideCollapsed(!$("#asst-wrap")?.classList.contains("side-collapsed")));
 _asstInitSide();
 on("#asst-chat-new", "click", _asstNewChat);
 on("#asst-chat-select-toggle", "click", () => {
@@ -23185,7 +23463,7 @@ on("#asst-artifacts-select-toggle", "click", () => {
 });
 on("#asst-artifacts-select-all", "click", () => {
   _asstArtifactSelectMode = true;
-  _asstArtifactSel = new Set(_asstArtifactRows.map(a => a.path));
+  _asstArtifactSel = new Set(_asstArtifactRows.map(a => a.key || a.path));
   document.querySelectorAll("[data-artifact-row]").forEach(r => {
     _asstArtifactPaintRow(r, _asstArtifactSel.has(r.dataset.artifactRow));
   });
@@ -23394,8 +23672,27 @@ function _asstCollectSettings() {
   };
 }
 
+function _asstApplyAssistantName(name) {
+  const label = String(name || "").trim() || "Harness";
+  const title = $("#asst-page-title");
+  const nav = $("#asst-nav-label");
+  if (title) title.textContent = label;
+  if (nav) nav.textContent = label;
+  const btn = document.querySelector('[data-tab="assistant"]');
+  if (btn) btn.title = label + " — chat, vision, audio dictation, memory, tools";
+}
+
+async function _asstLoadAssistantName() {
+  try {
+    const r = await api("GET", "/api/assistant/settings");
+    const name = (r && r.settings && r.settings.assistant_name) || "";
+    _asstApplyAssistantName(name);
+  } catch (_) {}
+}
+
 function _asstApplySettings(s) {
   if (!s) return;
+  _asstApplyAssistantName(s.assistant_name);
   const setSel = (id, val) => {
     const el = $(id);
     if (!el || val == null || val === "") return;
@@ -23410,6 +23707,7 @@ function _asstApplySettings(s) {
   setSel("#asst-decision", s.decision_model);
   setSel("#asst-collection", s.collection);
   if (s.assistant_name != null && $("#asst-name")) $("#asst-name").value = s.assistant_name;
+  _asstApplyAssistantName(s.assistant_name);
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
   if (Array.isArray(s.prompts)) _asst.promptsSel = new Set(s.prompts);
@@ -23631,7 +23929,10 @@ on("#asst-log", "scroll", () => {
   _asst.followStream = _asstNearBottom(el, 32);
 });
 on("#asst-system", "input", () => _asstScheduleSave(false));
-on("#asst-name", "input", () => _asstScheduleSave(false));
+on("#asst-name", "input", (e) => {
+  _asstApplyAssistantName(e.currentTarget.value);
+  _asstScheduleSave(false);
+});
 on("#asst-system-expand", "click", _asstOpenSystemPrompt);
 on("#asst-cloud-save", "click", async (e) => {
   const btn = e.currentTarget;
@@ -24268,7 +24569,7 @@ document.addEventListener("click", function (e) {
       body: `<p>The model can run terminal commands in the farm's Open Terminal sandbox or on a connected companion you trust. Files saved to the artifacts folder appear in the Artifacts tab (download/ZIP/delete).</p>
       <div class="docs-note">Sandbox is per-user workspace separation, not a hard security boundary.</div>` },
     { id: "harness-agents", cat: "Harness", title: "Sub-agents & todos", icon: "fa-sitemap", gate: "assistant", search: "agents sub-agents todos tasks capacity reports profiles",
-      body: `<p>Independent subtasks run as background sub-agents with their own context and tool loop. The Agents panel shows status/slots/context; completed runs return a report. Todos show the live checklist.</p>` },
+      body: `<p>Independent subtasks run as background sub-agents with their own context and tool loop. The Agents panel shows status/slots/context; completed runs return a report. Todos show the live checklist.</p><p>The same panel has an <b>Agents / Board</b> switch: Board opens the Harness-authored Kanban board (claims, deps, epics, auto-dispatch).</p>` },
     { id: "automations", cat: "Harness", title: "Automations", icon: "fa-clock-rotate-left", gate: "assistant", search: "automations cron once event heartbeat scheduled tasks runs history",
       body: `<p>Schedule tasks or heartbeats (cron, one-time, or event triggers). Each run has a history you can open, and results can notify you.</p>` },
     { id: "cloud", cat: "Harness", title: "Cloud providers", icon: "fa-cloud", gate: "assistant", search: "cloud ollama openrouter openai deepseek qwen gemini opencode anthropic provider keys",

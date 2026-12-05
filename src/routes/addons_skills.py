@@ -6,7 +6,7 @@ from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import StreamingResponse
 
 import access
-from farm_addons import builtin_skills, skill_curator, skills, skills_index
+from farm_addons import builtin_skills, plain_http, skill_curator, skills, skills_index
 from routes import skills_host
 
 router = APIRouter()
@@ -89,11 +89,14 @@ async def list_skills(r: Request):
                  if (s.get("slug") or s.get("name")) in allow]
     items = builtin_skills.entries() + items
     scoped = ("/skills/k/" + skills_host.derive(tok)) if tok else None
+    plain = plain_http.base_url(r) if plain_http.enabled() else ""
     return {"skills": items,
             "dir": skills.store_dir(),
             "repo": skills.repo_root(),
             "skills_url": "/skills",
-            "skills_scoped_url": scoped}
+            "skills_scoped_url": scoped,
+            "skills_plain_url": (plain + "/skills") if plain else "",
+            "skills_plain_scoped_url": (plain + scoped) if (plain and scoped) else ""}
 
 
 @router.get("/api/addons/skills/export.zip")

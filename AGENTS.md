@@ -47,6 +47,7 @@ Multi-step work should be delegated to the matching role in `agents/team/`.
 - `addons-core` → `farm_addons/config`/`scoping`/`compat`/`backup`
 - `addons-mcp` → MCP host/manager/upstream/registry/aggregator
 - `addons-skills` → skills store/index/host, derived-token URLs
+- `addons-agents` → private custom roles, ownership, `agent_*` tools, `/agents` host, per-key agent allowlist
 - `addons-memory` → Qdrant RAG, Obsidian, graph/viz/activity
 - `addons-terminal` → Open Terminal sandbox + admin PTY
 - `assistant` → `routes/assistant.py`, tool loop, per-identity store
@@ -61,6 +62,7 @@ Multi-step work should be delegated to the matching role in `agents/team/`.
 - `ui-visualizer-logs` → flow visualizer, sched WS, live logs, backdrops
 - `ui-addons` → MCP/Skills/Memory/Terminal tabs
 - `ui-assistant` → assistant + test tabs
+- `tui-shell` → `tui/` Go/Bubble Tea Harness (modals/pickers, commands, board overlay, install)
 
 **Infra / cross-cutting**
 - `installer-bootstrap` → `install.sh`/`.bat`, `bootstrap.py`, `installer/`, roles
@@ -69,23 +71,22 @@ Multi-step work should be delegated to the matching role in `agents/team/`.
 - `deploy-ops` → run/restart, nginx/443, remote install, docker
 - `farmctl-cli` → `src/farmctl.py`, `docs/cli.md`
 - `docs-site-sync` → docs index + mandatory docs/farmctl/site sync
-- `public-site` → sibling `/home/farmuser/llama-rpc-farm-site`
-- `companion-apps` → sibling `/home/farmuser/llama-farm-chat-companion` (desktop Electron + Android WebView, native terminal harness)
+- `public-site` → sibling `../llama-rpc-farm-site` (static marketing/docs)
+- `companion-apps` → sibling `../llama-farm-chat-companion` (desktop Electron + Android WebView, native terminal harness)
 - `testing-verification` → `tests/`, exact-string asserts, syntax gates
 
 ### Delegate to the agent team (`agents/team/`)
 
 | Role | File | Use when |
 |---|---|---|
-| Tech Lead (primary) | `agents/team/tech-lead.md` | Default for any multi-step task: plan, route, integrate, verify, sync |
-| Architect | `agents/team/architect.md` | New subsystem, boundaries, topology, migration design |
-| Backend Engineer | `agents/team/backend-engineer.md` | `src/`, routes, serving/engines, addons, `peer_agent` |
-| Frontend Engineer | `agents/team/frontend-engineer.md` | `ui/` (`index.html`, `app.js`, `style.css`, tabs, themes) |
-| Security Reviewer | `agents/team/security-reviewer.md` | Security pass (read-only): auth, secrets, injection, proxy, TLS |
-| QA Engineer | `agents/team/qa-engineer.md` | Tests, fixtures, exact-string asserts, syntax gates |
-| Code Reviewer | `agents/team/code-reviewer.md` | Maintainability/abstraction review (read-only) |
-| DevOps & Release | `agents/team/devops-release.md` | Packaging, CI, Docker, deploy, restart semantics |
-| Docs & Site Writer | `agents/team/docs-site-writer.md` | Docs, root README, `farmctl` docs, public site |
+| Project Manager | `agents/team/project-manager.md` | Plan/board contract, acceptance criteria, stage gates, final acceptance |
+| Developer | `agents/team/developer.md` | Scoped implementation across `src/`, `ui/`, `tui/`, tests |
+| Quality Engineer | `agents/team/qe.md` | Test strategy, regression coverage, release gates |
+| SecOps | `agents/team/secops.md` | Security operations pass (read-only): auth, secrets, TLS, supply chain |
+| DevOps | `agents/team/devops.md` | CI/CD, packaging, deploy/rollback, restart semantics |
+| Docs & Site Writer | `agents/team/docs-site-writer.md` | `docs/`, README, `farmctl`, public site |
+| Web Designer | `agents/team/web-designer.md` | Farm UI, companion framing, responsive/accessible design |
+| Code Reviewer | `agents/team/code-reviewer.md` | Maintainability/contract review (read-only) |
 
 Workflow: identify the files → load the matching area skill(s) → read the code →
 make the change → run the skill's Verify gates → sync docs/`farmctl`/site. Do
@@ -137,10 +138,25 @@ runs llama-swap + llama-server, peers run `ggml-rpc-server` or native
 data dir for packaged builds); engine/agent installs use standard user
 locations.
 
+## Three apps
+
+- **Farm (this repo):** FastAPI backend + vanilla web Harness/dashboard + Go TUI,
+  durable SQLite state, models/serving, addons, board, automations.
+- **Companion (`../llama-farm-chat-companion`):** Electron desktop + Android
+  WebView clients; thin Harness shell, session pinning, framing, native terminal
+  harness, LSP. It consumes farm endpoints/cookies and ships through its own CI.
+- **Site (`../llama-rpc-farm-site`):** static marketing/docs site; reads Farm
+  Markdown from `main`, resolves latest Farm/companion releases, deploys Pages
+  from `main`, stages via artifact only.
+
+Cross-app changes (Harness/auth/terminal/board/framing/docs/download/release)
+must update every affected app and its `AGENTS.md` in the same task, with
+separate commits per repo unless asked otherwise.
+
 ## Companion apps (sibling repo)
 
-`/home/farmuser/llama-farm-chat-companion` is the private repo for the **Llama Farm
-Chat Companion** clients:
+`../llama-farm-chat-companion` (sibling checkout) is the private repo for the
+**Llama Farm Chat Companion** clients:
 
 - `desktop/` — Electron (Windows/Linux/macOS, incl. Linux ARM64 / Raspberry Pi).
   Single-window shell: local connection screen then the farm Harness; Chat /
@@ -175,14 +191,14 @@ Every user-facing change must leave the CLI, docs, and public site in sync:
 2. **Documentation:** update the relevant `docs/*.md`, `docs/README.md`,
    `docs/api.md`/`docs/cli.md`, and the root `README.md` when behavior,
    commands, endpoints, or compatibility changes.
-3. **Public site:** always update the sibling
-   `/home/farmuser/llama-rpc-farm-site` repo for user-facing changes:
+3. **Public site:** always update the sibling `../llama-rpc-farm-site` repo for
+   user-facing changes:
    `index.html`, `docs.html` navigation, and `README.md` as applicable. Commit
    and push that repo separately; it deploys via GitHub Pages.
 4. **Companion apps:** for Harness/terminal/theme/framing changes, update
-   `/home/farmuser/llama-farm-chat-companion` (`desktop/`, `android/`, README,
-   AGENTS.md). Commit and push that private repo separately; CI builds the APK
-   and desktop installers.
+   `../llama-farm-chat-companion` (`desktop/`, `android/`, README, AGENTS.md).
+   Commit and push that private repo separately; CI builds the APK and desktop
+   installers.
 5. **Verify:** run the relevant tests plus `python -m py_compile` and
    `node --check ui/static/app.js` before publishing.
 
@@ -392,6 +408,33 @@ install.bat           # Windows equivalent (cmd.exe)
   timeouts: embedding read **7200s** (`FARM_RAG_EMBED_TIMEOUT`), tool loop
   **7200s**; llama-swap health check remains 7200s. Ingest caps at 2000 chunks
   (`FARM_RAG_MAX_CHUNKS`) and upserts in 64-chunk batches.
+- **Kanban board.** Owner-scoped SQLite store
+  `config/farm_addons/assistant_board.sqlite` with multiple boards, cards,
+  dependencies, claims/leases, epics, activity and contract. Users manage
+  boards in the UI; cards/contracts are authored only by the Harness
+  (`board_create`, `board_contract`, `board_update`, `board_dispatch`,
+  `board_list`, `board_land`, plus `board_list_boards`/`board_new`). Board
+  card agents use roles loaded from `agents/team/*.md` by
+  `src/assistant_team.py`; `software_team` stages
+  `project-manager → developer → qe → secops → project-manager` as
+  dependency-ordered cards. Auto-dispatch is capacity-aware (model spare
+  sub-agent slots, never the main chat slot) and dependency-gated. On restart
+  the scheduler requeues `in_progress` cards and rebuilds owner dispatchers from
+  the access-key store, so Auto On boards resume without anyone opening the UI.
+- **Plain addon surface.** A second same-loop uvicorn listener on
+  `http://0.0.0.0:8198` exposes only `/mcp`, `/skills`, `/prompts`, `/agents`
+  with the same key/addon gates and no TLS/CA requirement; the dashboard stays
+  HTTPS on `8199`. `FARM_ADDONS_HTTP_BIND`/`PORT` tune it, and admins can turn it
+  off in Settings → Defaults (`addons_plain_http`). Client snippets and the
+  built-in `farm-skills-api` point at `8198`; management APIs stay on `8199`.
+- **Custom agents.** `src/farm_addons/agents.py` stores private custom roles;
+  `agent_create/update/delete/import` are Harness tools, gated by the `agents`
+  addon and per-key `agents` allowlist in Access → Edit key → Tools. Custom
+  roles are key-owned (admins see all); built-in `agents/team/*.md` are
+  read-only. External tools can fetch roles from `/agents`,
+  `/agents/k/<derived-token>`, or `/agents/export.zip`. Cards also support
+  per-card comments, attachments, and explicit `scratch`/`dir`/`worktree`
+  workspaces; `farmctl board` mirrors the board API for CLI/script use.
 - **Client config is data-driven.** `GET /api/endpoints` builds the per-user
   system list (models, Qdrant, MCP, Skills, Obsidian, Terminal, Harness),
   per-system `config_text`, and the all-in-one AI setup config from live

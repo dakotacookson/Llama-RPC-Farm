@@ -4,8 +4,16 @@ Farm Addons hosts MCP servers on the farm box and aggregates every enabled
 server behind one Streamable-HTTP endpoint:
 
 ```text
-http://<farm>:8199/mcp
+http://<farm>:8198/mcp
 ```
+
+This is a **plain-HTTP addon surface** with no CA/TLS requirement, intended for
+a trusted LAN or VPN. It exposes only `/mcp`, `/skills`, `/prompts`, and
+`/agents`; the dashboard/control plane stays HTTPS on `8199`. Admins can turn
+the plain listener off in **Settings → Defaults** (`addons_plain_http`).
+
+The HTTPS endpoint `https://<farm>:8199/mcp` remains available for remote or
+reverse-proxied clients that need encryption.
 
 The endpoint authenticates with a farm access key. Upstream tools are exposed
 as `<server>__<tool>`, so a client sees one MCP server instead of N per-server
@@ -57,8 +65,10 @@ values are Fernet-encrypted and stored as `enc:` strings, never plaintext.
 
 ## Connect a client
 
-Point the client at `http://<farm>:8199/mcp` and send the farm key as a Bearer
-header. OAuth is not used.
+Point local/LAN clients at `http://<farm>:8198/mcp` and send the farm key as a
+Bearer header. No CA is needed. Remote/public clients should use HTTPS on
+`8199` or a reverse proxy. OAuth is not used; clients use **Streamable HTTP**,
+not the legacy SSE transport.
 
 | Client | Config location |
 |---|---|
@@ -76,13 +86,26 @@ The **Client Config** modal generates copy-paste snippets for all of these,
 filled with the endpoint URL for the current request. The same snippets are
 available from `GET /api/addons/clients`.
 
+### HTTPS fallback / local CA
+
+Only if you choose the HTTPS endpoint: import the farm CA
+(`FARM_TLS_CA`, served at `/api/tls/ca.crt`) or point Node-based clients at it —
+do not disable TLS verification:
+
+```bash
+export NODE_EXTRA_CA_CERTS="$HOME/.config/llama-farm/tls/ca.crt"
+```
+
+OpenCode reads `mcp.servers` in V2. If the server needs the classic handshake,
+set `"protocol": "legacy"`; the farm also accepts the newer discovery probe.
+
 Example (Cursor-style):
 
 ```json
 {
   "mcpServers": {
     "farm-addons": {
-      "url": "http://aibox1:8199/mcp",
+      "url": "http://aibox1:8198/mcp",
       "headers": { "Authorization": "Bearer <farm-key>" }
     }
   }
