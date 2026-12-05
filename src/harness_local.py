@@ -93,6 +93,36 @@ _CACHE = {"ts": 0.0, "data": []}
 _CACHE_TTL = 60.0
 
 
+def _auth_hint(definition: str) -> str:
+    """Passive signed-in hint without reading credentials.
+
+    Claude Code keeps its login in ``~/.claude.json`` / ``~/.claude`` (or
+    ``CLAUDE_CONFIG_DIR``) or accepts an API/OAuth token via env. If none of
+    that exists the host is effectively unconfigured, so resolve() can prefer
+    a working host instead of sending turns into an auth failure.
+    """
+    if str(definition) != "claude-code":
+        return "unknown"
+    if (os.environ.get("ANTHROPIC_API_KEY")
+            or os.environ.get("CLAUDE_CODE_OAUTH_TOKEN")
+            or os.environ.get("ANTHROPIC_AUTH_TOKEN")):
+        return "signed_in"
+    candidates = []
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR")
+    if cfg:
+        candidates.append(os.path.expanduser(cfg))
+    home = os.path.expanduser("~")
+    candidates.append(os.path.join(home, ".claude.json"))
+    candidates.append(os.path.join(home, ".claude"))
+    for path in candidates:
+        try:
+            if os.path.exists(path):
+                return "signed_in"
+        except OSError:
+            continue
+    return "signed_out"
+
+
 def detect_backends(force: bool = False) -> list[dict]:
     now = time.time()
     if not force and now - float(_CACHE.get("ts") or 0) < _CACHE_TTL:
@@ -106,7 +136,7 @@ def detect_backends(force: bool = False) -> list[dict]:
         out.append({
             "definition": did,
             "version": _version(exe),
-            "auth": "unknown",
+            "auth": _auth_hint(did),
             "account": "",
             "capabilities": dict(d.get("capabilities") or {}),
             "platform": sys.platform,

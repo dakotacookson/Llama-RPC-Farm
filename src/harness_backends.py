@@ -371,6 +371,10 @@ def resolve(definition: str, harnesses: list[dict], *, rec: dict | None = None,
     # real auth failure. Explicit "signed_out" is refused up front.
     ready = [inst for inst in connected
              if inst["auth"] in ("signed_in", "unknown")]
+    # Prefer hosts that look signed in; "unknown" is allowed but should not
+    # shadow a host we can positively see is configured. This is how a fresh
+    # or cleared install on one machine stops hijacking Claude turns.
+    ready.sort(key=lambda i: 0 if i.get("auth") == "signed_in" else 1)
     if not ready:
         return _resolve_refusal(
             "backend_auth_required", def_id,

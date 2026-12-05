@@ -1,0 +1,74 @@
+{
+  "description": "Reusable Harness/agent capability matrix. Run through GUI, TUI, and the API suite (tests/agent_prompt_matrix.py). Each prompt is asserted in the API suite where deterministic; GUI/TUI runs should be checked for a non-empty, sensible answer.",
+  "backends": [
+    "claude-code",
+    "ollama:deepseek-v4.1-flash",
+    "qwen3-5-4b-q4-0--config-1"
+  ],
+  "prompts": [
+    {
+      "id": "subagent_web_search_pie",
+      "prompt": "Spin up a sub-agent to run a web search for a pie recipe.",
+      "expect": [
+        "a sub-agent is spawned",
+        "the report contains a pie recipe or a citation"
+      ]
+    },
+    {
+      "id": "kanban_board",
+      "prompt": "Spin up a test for the Kanban board and check that it works.",
+      "expect": [
+        "a card is created",
+        "the card can be moved/updated",
+        "the board shows the result"
+      ]
+    },
+    {
+      "id": "terminal_automation_hello",
+      "prompt": "Connect to the open terminal backend and make an automation that, on run only, says hello.",
+      "expect": [
+        "an automation is created with a run command",
+        "running it outputs hello"
+      ]
+    },
+    {
+      "id": "desktop_list_files",
+      "prompt": "Can you tell me what is on my desktop? LIST FILES",
+      "expect": [
+        "the companion lists Desktop entries for the selected machine"
+      ]
+    },
+    {
+      "id": "farm_native_home_then_mainrig_desktop",
+      "prompt": "Connect to the farm native backend and check home, then connect to MainRig and check Desktop list files.",
+      "expect": [
+        "farm-native home listing works",
+        "MainRig Desktop listing works"
+      ]
+    },
+    {
+      "id": "skill_loading",
+      "prompt": "Test skill loading from the farm.",
+      "expect": [
+        "a farm skill is listed",
+        "its instructions can be read"
+      ]
+    },
+    {
+      "id": "automation_creation",
+      "prompt": "Test automation creation.",
+      "expect": [
+        "an automation is created",
+        "it appears in the automation list"
+      ]
+    },
+    {
+      "id": "ask_user",
+      "prompt": "Ask me a question with the ask_user system, then stop until I answer.",
+      "expect": [
+        "the client shows an ask_user card",
+        "answering resumes the turn"
+      ]
+    }
+  ]
+}

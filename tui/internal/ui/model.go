@@ -316,6 +316,8 @@ var localCommands = []commandSpec{
 	{"export", "Export a session (pick, or active to path)", false},
 	{"search", "Search sessions by title", false},
 	{"model", "Switch the base chat model", false},
+	{"backend", "Switch this chat's cloud harness backend", false},
+	{"agent-model", "Assign a model to an agent role", false},
 	{"provider-catalog", "List provider presets", false},
 	{"provider-remove", "Choose a provider to remove", false},
 	{"decision", "Switch the decision model", false},
@@ -3272,7 +3274,7 @@ func commandCategory(name string) string {
 		"export", "search", "stop", "back", "queue":
 		return "Sessions"
 	case "model", "decision", "provider-catalog", "provider-remove",
-		"provider-setup", "provider-add", "provider-models":
+		"provider-setup", "provider-add", "provider-models", "agent-model":
 		return "Models"
 	case "skills", "mcp", "prompts", "tools":
 		return "Tools"
@@ -4157,6 +4159,53 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	return lp
 }
 
+func (m *Model) openVisionPickerCmd() tea.Cmd {
+	return func() tea.Msg {
+		items := _optionItems(m.cfgData.Vision, m.settings.VisionModel, true)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		var hb struct {
+			Definitions []struct {
+				ID        string `json:"id"`
+				Label     string `json:"label"`
+				Available bool   `json:"available"`
+				Models    []struct {
+					Value string `json:"value"`
+					Name  string `json:"name"`
+				} `json:"models"`
+			} `json:"definitions"`
+		}
+		if err := m.client.Get(ctx, "/api/assistant/harness-backends", &hb); err == nil {
+			for _, d := range hb.Definitions {
+				if !d.Available || d.ID == "" {
+					continue
+				}
+				base := d.Label
+				if base == "" {
+					base = d.ID
+				}
+				bare := "harness:" + d.ID
+				items = append(items, pickerItem{ID: bare,
+					Label: base + " · Auto", Desc: "vision",
+					Selected: m.settings.VisionModel == bare})
+				for _, mv := range d.Models {
+					id := bare + ":" + mv.Value
+					name := mv.Name
+					if name == "" {
+						name = mv.Value
+					}
+					items = append(items, pickerItem{ID: id,
+						Label: base + " · " + name, Desc: "vision",
+						Selected: m.settings.VisionModel == id})
+				}
+			}
+		}
+		lp := &listPicker{Kind: "settings-value", Meta: "vision",
+			Title: "Vision model", Multi: false, Items: items}
+		return listPickerMsg{lp: lp}
+	}
+}
+
 func (m *Model) openSettingsPicker() tea.Cmd {
 	m.listPicker = m.buildSettingsPicker()
 	m.refresh()
@@ -4361,7 +4410,7 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 		case "chat":
 			return m.openSettingsValue("chat", "Chat model", false, _optionItems(m.cfgData.Chat, m.settings.ChatModel, false))
 		case "vision":
-			return m.openSettingsValue("vision", "Vision model", false, _optionItems(m.cfgData.Vision, m.settings.VisionModel, true))
+			return m.openVisionPickerCmd()
 		case "audio":
 			return m.openSettingsValue("audio", "Audio model", false, _optionItems(m.cfgData.Audio, m.settings.AudioModel, true))
 		case "embedding":
@@ -4489,6 +4538,76 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			}
 		}
 		return nil
+	case "agent-model-role":
+		if len(ids) == 0 {
+			return nil
+		}
+		role := ids[0]
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			lp := &listPicker{Kind: "agent-model-model", Meta: role,
+				Title: "Model for " + role, Multi: false}
+			cur := m.settings.AgentModels[role]
+			lp.Items = append(lp.Items, pickerItem{ID: "", Label: "(Same as Chat)",
+				Desc: "use the role profile or chat model", Selected: cur == ""})
+			for _, id := range m.cfgData.Chat {
+				lp.Items = append(lp.Items, pickerItem{ID: id, Label: id,
+					Selected: cur == id})
+			}
+			var hb struct {
+				Definitions []struct {
+					ID        string `json:"id"`
+					Label     string `json:"label"`
+					Available bool   `json:"available"`
+					Models    []struct {
+						Value string `json:"value"`
+						Name  string `json:"name"`
+					} `json:"models"`
+				} `json:"definitions"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/harness-backends", &hb); err == nil {
+				for _, d := range hb.Definitions {
+					if !d.Available || d.ID == "" {
+						continue
+					}
+					base := d.Label
+					if base == "" {
+						base = d.ID
+					}
+					bare := "harness:" + d.ID
+					lp.Items = append(lp.Items, pickerItem{ID: bare,
+						Label: base + " · Auto", Selected: cur == bare})
+					for _, mv := range d.Models {
+						id := bare + ":" + mv.Value
+						name := mv.Name
+						if name == "" {
+							name = mv.Value
+						}
+						lp.Items = append(lp.Items, pickerItem{ID: id,
+							Label: base + " · " + name, Selected: cur == id})
+					}
+				}
+			}
+			return listPickerMsg{lp: lp}
+		}
+	case "agent-model-model":
+		role := lp.Meta
+		model := ""
+		if len(ids) > 0 {
+			model = ids[0]
+		}
+		if m.settings.AgentModels == nil {
+			m.settings.AgentModels = map[string]string{}
+		}
+		if model == "" {
+			delete(m.settings.AgentModels, role)
+		} else {
+			m.settings.AgentModels[role] = model
+			unified := false
+			m.settings.BoardUnifiedModel = &unified
+		}
+		return m.saveSettingsCmd("agent " + role + ": " + model)
 	case "model-provider":
 		if len(ids) == 0 {
 			return nil
@@ -5766,6 +5885,8 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		return m.openBoardPickerCmd()
 	case "backend":
 		return m.backendCmd(fields)
+	case "agent-model", "agent-models":
+		return m.agentModelCmd(fields)
 	case "reload":
 		return tea.Batch(m.loadChats(), m.loadConfig(), m.loadSettings())
 	default:
@@ -5777,6 +5898,7 @@ const helpText = `Harness terminal commands:
   /new [title]            new chat
   /session [name]         session picker, or open by name
   /backend [id] [model]   show or set this chat's agent harness + model
+  /agent-model [role] [model]  show or set a role's model (model "-" = chat)
   /delete [name]          delete chat (empty = picker)
   /stop                   stop the current model response
   /clear                  clear active history
@@ -6812,6 +6934,68 @@ func (m *Model) attachDocCmd(path string) tea.Cmd {
 		m.pendingDocs = append(m.pendingDocs, filepath.Base(path))
 		return noticeMsg{fmt.Sprintf("attached %s (%d chunks)", strings.Join(titles, ", "), out.Upserted)}
 	}
+}
+
+func (m *Model) openAgentModelPickerCmd() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		var r struct {
+			Roles []struct {
+				ID    string `json:"id"`
+				Name  string `json:"name"`
+				Model string `json:"model"`
+			} `json:"roles"`
+		}
+		if err := m.client.Get(ctx, "/api/assistant/agent-roles", &r); err != nil {
+			return errMsg{err}
+		}
+		lp := &listPicker{Kind: "agent-model-role", Title: "Agent role", Multi: false}
+		for _, role := range r.Roles {
+			cur := m.settings.AgentModels[role.ID]
+			desc := "Same as Chat"
+			if cur != "" {
+				desc = cur
+			}
+			lp.Items = append(lp.Items, pickerItem{
+				ID: role.ID, Label: role.Name + " (" + role.ID + ")",
+				Desc: desc, Selected: false,
+			})
+		}
+		if len(lp.Items) == 0 {
+			return noticeMsg{"no agent roles available"}
+		}
+		return listPickerMsg{lp: lp}
+	}
+}
+
+func (m *Model) agentModelCmd(fields []string) tea.Cmd {
+	if len(fields) < 3 {
+		return m.openAgentModelPickerCmd()
+	}
+	role := strings.TrimSpace(fields[1])
+	model := strings.TrimSpace(fields[2])
+	if m.settings.AgentModels == nil {
+		m.settings.AgentModels = map[string]string{}
+	}
+	if model == "-" || model == "chat" || model == "" {
+		delete(m.settings.AgentModels, role)
+	} else {
+		m.settings.AgentModels[role] = model
+	}
+	if len(fields) < 4 || fields[3] != "--unified" {
+		unified := false
+		m.settings.BoardUnifiedModel = &unified
+	}
+	save := func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := m.client.Post(ctx, "/api/assistant/settings", map[string]any{"settings": m.settings}, nil); err != nil {
+			return errMsg{err}
+		}
+		return noticeMsg{"agent " + role + ": " + model}
+	}
+	return save
 }
 
 func (m *Model) setModelCmd(id string) tea.Cmd {

@@ -231,12 +231,22 @@ class AcpSession:
             return result.get("sessionId") or session_id
         return session_id if result is not None else None
 
-    async def prompt(self, session_id, text, *, idempotency_key=""):
-        """Send a text turn; resolves when the matching prompt response arrives."""
-        params = {
-            "sessionId": session_id,
-            "prompt": [{"type": "text", "text": text}],
-        }
+    async def prompt(self, session_id, text, *, idempotency_key="", images=None):
+        """Send a turn; resolves when the matching prompt response arrives.
+
+        ``images`` is a list of ``{mimeType, data}`` base64 blocks. Claude's
+        ACP adapter maps them to native Messages API image blocks.
+        """
+        content = [{"type": "text", "text": text}]
+        for im in images or []:
+            if not isinstance(im, dict):
+                continue
+            data = str(im.get("data") or "")
+            mime = str(im.get("mimeType") or im.get("mime_type") or "")
+            if data and mime:
+                content.append({"type": "image", "mimeType": mime,
+                                "data": data})
+        params = {"sessionId": session_id, "prompt": content}
         if idempotency_key:
             params["_meta"] = {"idempotencyKey": idempotency_key}
         await self._request("session/prompt", params)

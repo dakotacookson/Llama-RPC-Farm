@@ -503,11 +503,11 @@ document.querySelectorAll("nav button").forEach((btn) => {
       downloadsTimer = null;
     }
     if (btn.dataset.tab === "chat") loadChat();
-    if (btn.dataset.tab === "assistant") loadAssistant();
+    if (btn.dataset.tab === "assistant") { loadAssistant(); _asstLoadBackendPicker(); }
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
     if (btn.dataset.tab === "addons-prompts") loadAddonsPrompts();
-    if (btn.dataset.tab === "addons-agents") loadAddonsAgents();
+    if (btn.dataset.tab === "addons-agents") { loadAddonsAgents(); _asstLoadBackendPicker(); }
     if (btn.dataset.tab === "addons-plugins") loadAddonsPlugins();
     if (btn.dataset.tab === "addons-rag") {
       loadMemoryHub();
@@ -15273,6 +15273,10 @@ async function addonsPluginClients() {
 let _addonsAgentsList = [];
 let _addonsAgentsScopedUrl = null;
 
+let _addonsAssigned = {};
+let _addonsEditing = null;
+let _addonsAgentRoles = [];
+
 function renderAddonsAgents(list) {
   const host = $("#addons-agents-list");
   if (!host) return;
@@ -15280,7 +15284,9 @@ function renderAddonsAgents(list) {
     host.innerHTML = '<span class="hint">No agents yet — create a private role above, or ask the Harness.</span>';
     return;
   }
-  host.innerHTML = list.map(a => `
+  host.innerHTML = list.map(a => {
+    const model = _addonsAssigned[a.id] || a.model || "";
+    return `
     <div class="skill-card">
       <div class="mcp-row">
         <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-robot"></i></div>
@@ -15288,20 +15294,25 @@ function renderAddonsAgents(list) {
           <div class="mcp-row" style="gap:8px;flex-wrap:wrap">
             <b>${escHtml(a.name || a.id)}</b>
             <span class="hint">${escHtml(a.id)}</span>
-            <span class="addon-chip">${a.builtin ? "built-in · read-only" : "private"}</span>
-            ${a.model ? `<span class="addon-chip">${escHtml(a.model)}</span>` : ""}
+            <span class="addon-chip">${a.builtin ? "built-in role" : "private"}</span>
+            ${model ? `<span class="addon-chip">${escHtml(model)}</span>` : ""}
             ${a.owner_name ? `<span class="hint">${escHtml(a.owner_name)}</span>` : ""}
           </div>
           <div class="hint" style="margin-top:2px">${escHtml(a.description || "")}</div>
         </div>
         <div style="display:flex;gap:6px">
           <button class="small" data-agent-view="${escHtml(a.id)}"><i class="fa-solid fa-eye"></i> View</button>
+          <button class="small" data-agent-edit="${escHtml(a.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
           ${a.builtin ? "" : `<button class="small danger" data-agent-del="${escHtml(a.id)}"><i class="fa-solid fa-trash"></i> Delete</button>`}
         </div>
       </div>
-    </div>`).join("");
+    </div>`;
+  }).join("");
   host.querySelectorAll("[data-agent-view]").forEach(b => {
     b.onclick = () => addonsAgentView(b.dataset.agentView);
+  });
+  host.querySelectorAll("[data-agent-edit]").forEach(b => {
+    b.onclick = () => addonsAgentEdit(b.dataset.agentEdit);
   });
   host.querySelectorAll("[data-agent-del]").forEach(b => {
     b.onclick = async () => {
@@ -15312,6 +15323,74 @@ function renderAddonsAgents(list) {
       } catch (e) { toast(e.message, "bad"); }
     };
   });
+}
+
+async function addonsAgentEdit(slug) {
+  const modal = $("#addons-agent-edit-modal");
+  if (!modal) return;
+  _addonsEditing = slug;
+  try {
+    if (!_asst.cfg) _asst.cfg = await api("GET", "/api/assistant/config");
+    if (!Array.isArray(_asstHarnessBackends)) {
+      const hb = await api("GET", "/api/assistant/harness-backends")
+        .catch(() => ({ definitions: [] }));
+      _asstHarnessBackends = hb.definitions || [];
+    }
+  } catch (_) {}
+  const item = _addonsAgentsList.find(a => String(a.id) === String(slug)) || {};
+  const role = _addonsAgentRoles.find(r => String(r.id) === String(slug)) || {};
+  const sel = $("#addons-agent-edit-model");
+  const baseOpts = _asstModelOptionsHtml((_asst.cfg || {}).chat, false, true);
+  const cur = _addonsAssigned[slug] || item.model || "";
+  if (sel) {
+    sel.innerHTML = `<option value="">Same as Chat</option>${baseOpts}`;
+    if (cur) {
+      const o = [...sel.options].find(x => x.value === cur);
+      if (o) o.selected = true;
+    }
+    _modelPickerAttach(sel, "Agent model");
+    _modelPickerSync(sel);
+  }
+  const title = $("#addons-agent-edit-title");
+  if (title) title.innerHTML = '<i class="fa-solid fa-pen"></i> Edit ' + escHtml(item.name || role.name || slug);
+  const desc = $("#addons-agent-edit-desc");
+  if (desc) {
+    desc.textContent = (item.description || role.description || "")
+      + (item.builtin || role.builtin ? " · built-in role (model only)" : "");
+  }
+  const msg = $("#addons-agent-edit-msg");
+  if (msg) msg.textContent = "";
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+  setTimeout(() => $("#addons-agent-edit-model")?.focus(), 0);
+}
+
+async function saveAddonsAgentModel() {
+  if (!_addonsEditing) return;
+  const sel = $("#addons-agent-edit-model");
+  const msg = $("#addons-agent-edit-msg");
+  const value = sel ? sel.value : "";
+  const map = { ..._addonsAssigned };
+  if (value) map[_addonsEditing] = value;
+  else delete map[_addonsEditing];
+  try {
+    await api("POST", "/api/assistant/settings", {
+      settings: { agent_models: map, board_unified_model: false },
+    });
+    _addonsAssigned = map;
+    if (msg) msg.textContent = "saved";
+    renderAddonsAgents(_addonsAgentsList);
+    setTimeout(() => {
+      const c = $("#addons-agent-edit-modal");
+      if (c) {
+        c.classList.add("hidden");
+        c.setAttribute("aria-hidden", "true");
+      }
+      _addonsEditing = null;
+    }, 500);
+  } catch (e) {
+    if (msg) msg.textContent = e.message || String(e);
+  }
 }
 
 async function loadAddonsAgents() {
@@ -15340,6 +15419,45 @@ async function loadAddonsAgents() {
       };
     }
     _addonsAgentsList = r.agents || [];
+    try {
+      const [roles, st] = await Promise.all([
+        api("GET", "/api/assistant/agent-roles"),
+        api("GET", "/api/assistant/settings"),
+      ]);
+      _addonsAgentRoles = roles.roles || [];
+      _addonsAssigned = { ...(((st || {}).settings || {}).agent_models || {}) };
+      const have = new Set(_addonsAgentsList.map(a => String(a.id)));
+      _addonsAgentRoles.forEach(p => {
+        if (have.has(String(p.id))) return;
+        have.add(String(p.id));
+        _addonsAgentsList.push({
+          id: p.id, name: p.name || p.id,
+          description: p.description || "",
+          model: p.model || "",
+          builtin: true,
+        });
+      });
+    } catch (_) {}
+    _addonsAgentsList.sort((a, b) => String(a.id).localeCompare(String(b.id)));
+    try {
+      if (!_asst.cfg) _asst.cfg = await api("GET", "/api/assistant/config");
+      const hb = await api("GET", "/api/assistant/harness-backends")
+        .catch(() => null);
+      if (hb && Array.isArray(hb.definitions)) {
+        _asstHarnessBackends = hb.definitions;
+        _asstHarnessStatusLoaded = true;
+        _asstPruneHarnessSelections();
+      }
+      const msel = $("#addons-agents-model");
+      if (msel) {
+        const prev = msel.value || "";
+        msel.innerHTML = '<option value="">Same as Chat</option>'
+          + _asstModelOptionsHtml((_asst.cfg || {}).chat, false, true);
+        msel.value = prev;
+        _modelPickerAttach(msel, "Agent model");
+        _modelPickerSync(msel);
+      }
+    } catch (_) {}
     if (statusEl) statusEl.textContent = `${_addonsAgentsList.length} agent${_addonsAgentsList.length === 1 ? "" : "s"}`;
     _addonsAgentsScopedUrl = r.agents_plain_scoped_url ||
       (r.agents_scoped_url ? (location.origin + r.agents_scoped_url) : null);
@@ -15372,11 +15490,21 @@ async function addonsExportAgents() {
 }
 
 async function addonsAgentView(slug) {
+  const modal = $("#addons-agent-view-modal");
+  const title = $("#addons-agent-view-title");
+  const pre = $("#addons-agents-view");
+  if (title) title.innerHTML = '<i class="fa-solid fa-robot"></i> ' + escHtml(slug);
   try {
     const r = await api("GET", `/api/addons/agents/${encodeURIComponent(slug)}`);
-    const pre = $("#addons-agents-view");
-    if (pre) pre.textContent = r.content || "";
-  } catch (e) { toast(e.message, "bad"); }
+    if (pre) pre.textContent = r.content || "(no content)";
+  } catch (e) {
+    const item = _addonsAgentsList.find(a => String(a.id) === String(slug)) || {};
+    if (pre) pre.textContent = (item.description || "") + "\n\n" + String(e.message || e);
+  }
+  if (modal) {
+    modal.classList.remove("hidden");
+    modal.setAttribute("aria-hidden", "false");
+  }
 }
 
 async function addonsCreateAgent() {
@@ -15401,6 +15529,7 @@ async function addonsCreateAgent() {
     $("#addons-agents-desc").value = "";
     $("#addons-agents-body").value = "";
     $("#addons-agents-model").value = "";
+    _modelPickerSync($("#addons-agents-model"));
     toast("agent created", "ok");
     loadAddonsAgents();
     _syncAgentRoles();
@@ -15937,6 +16066,9 @@ on("#addons-skills-clients-copy", "click", () => copyText(_addonsSkillsClientsTe
 on("#addons-skills-clients-download", "click", addonsDownloadSkillsClients);
 on("#addons-agents-create", "click", addonsCreateAgent);
 on("#addons-agents-refresh", "click", loadAddonsAgents);
+on("#addons-agent-edit-save", "click", saveAddonsAgentModel);
+document.querySelectorAll("[data-agent-modal-close]").forEach(b => { b.addEventListener("click", () => { document.querySelectorAll("#addons-agent-view-modal, #addons-agent-edit-modal").forEach(m => { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }); _addonsEditing = null; }); });
+document.addEventListener("keydown", (e) => { if (e.key !== "Escape") return; if ($("#addons-agent-edit-modal")?.classList.contains("hidden") === false) { $("#addons-agent-edit-modal").classList.add("hidden"); _addonsEditing = null; } if ($("#addons-agent-view-modal")?.classList.contains("hidden") === false) { $("#addons-agent-view-modal").classList.add("hidden"); } });
 on("#addons-agents-export", "click", addonsExportAgents);
 on("#addons-agents-copy-url", "click", async () => {
   const url = $("#addons-agents-serve-url")?.value || "";
@@ -18795,10 +18927,7 @@ function _asstModelDisplayLabel(v) {
   return v;
 }
 
-function _asstFillModelSelect(id, list, withNone) {
-  const sel = $(id);
-  if (!sel) return;
-  const cur = sel.value;
+function _asstModelOptionsHtml(list, withNone, withHarness) {
   const all = list || [];
   const groups = new Map();
   for (const v of all) {
@@ -18824,12 +18953,13 @@ function _asstFillModelSelect(id, list, withNone) {
     parts.push(`<optgroup label="${escHtml(label)}">` +
       rows.map(r => opt(r.value, r.label)).join("") + "</optgroup>");
   }
-  if (id === "#asst-chat" && Array.isArray(_asstHarnessBackends)) {
+  if (withHarness && Array.isArray(_asstHarnessBackends)) {
     const hs = _asstHarnessBackends.filter(d => d && d.available && d.id);
     if (hs.length) {
       const rows = [];
       hs.forEach(d => {
         const base = (d.label || d.id) + (d.host ? " · " + d.host : "");
+        rows.push(`<option value="harness:${escHtml(d.id)}">${escHtml(base)} · Auto</option>`);
         const models = Array.isArray(d.models) ? d.models : [];
         if (models.length) {
           models.forEach(m => {
@@ -18847,10 +18977,172 @@ function _asstFillModelSelect(id, list, withNone) {
       parts.push('<optgroup label="Cloud harnesses">' + rows.join("") + "</optgroup>");
     }
   }
-  sel.innerHTML = parts.join("") || '<option value="">(none)</option>';
+  return parts.join("");
+}
+
+let _modelPickerTarget = null;
+
+function _modelPickerRow(label, desc, active) {
+  return `<button type="button" class="model-picker-item" style="display:flex;align-items:center;gap:10px;width:100%;padding:9px 11px;border:1px solid var(--border);border-radius:9px;background:var(--panel,#171a20);color:inherit;font:inherit;text-align:left;cursor:pointer">
+    <i class="fa-solid ${active ? "fa-circle-check" : "fa-circle"}" style="color:${active ? "var(--accent)" : "var(--muted,#777)"}"></i>
+    <span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(label)}</span>
+    ${desc ? `<span class="hint" style="white-space:nowrap">${escHtml(desc)}</span>` : ""}
+  </button>`;
+}
+
+function _modelPickerAttach(sel, title) {
+  if (!sel) return;
+  if (title) sel.__mpTitle = title;
+  if (sel.dataset.mpAttached) return;
+  sel.dataset.mpAttached = "1";
+  sel.style.display = "none";
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "model-picker-btn";
+  btn.style.cssText = "display:flex;align-items:center;justify-content:space-between;gap:8px;width:100%;margin-top:4px;padding:8px 10px;border:1px solid var(--border);border-radius:8px;background:var(--panel,#171a20);color:inherit;font:inherit;text-align:left;cursor:pointer";
+  sel.insertAdjacentElement("afterend", btn);
+  const sync = () => {
+    const o = sel.selectedOptions && sel.selectedOptions[0];
+    btn.innerHTML = `<span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escHtml(o ? o.textContent : "(choose model)")}</span><i class="fa-solid fa-chevron-down" style="opacity:.65"></i>`;
+  };
+  sel.__mpBtn = btn;
+  sel.addEventListener("change", sync);
+  try { new MutationObserver(sync).observe(sel, { childList: true, subtree: true }); } catch (_) {}
+  btn.addEventListener("click", (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    _modelPickerOpen(sel);
+  });
+  sync();
+}
+
+function _modelPickerSync(sel) {
+  if (!sel || !sel.__mpBtn) return;
+  const o = sel.selectedOptions && sel.selectedOptions[0];
+  const span = sel.__mpBtn.querySelector("span");
+  if (span) span.textContent = o ? o.textContent : "(choose model)";
+}
+
+function _modelPickerGroups(sel) {
+  const groups = [], top = [];
+  [...sel.children].forEach(ch => {
+    if (ch.tagName === "OPTGROUP") {
+      groups.push({ label: ch.label || "Models", options: [...ch.querySelectorAll("option")] });
+    } else if (ch.tagName === "OPTION") {
+      top.push(ch);
+    }
+  });
+  if (top.length) groups.unshift({ label: "Default", options: top });
+  if (!groups.length) groups.push({ label: "Models", options: [...sel.options] });
+  return groups;
+}
+
+function _modelPickerShowProviders() {
+  const sel = _modelPickerTarget;
+  if (!sel) return;
+  const groups = _modelPickerGroups(sel);
+  const host = $("#model-picker-providers");
+  const models = $("#model-picker-models");
+  if (!host || !models) return;
+  host.hidden = false;
+  host.style.display = "flex";
+  models.hidden = true;
+  models.style.display = "none";
+  const back = $("#model-picker-back");
+  if (back) { back.hidden = true; back.style.display = "none"; }
+  host.innerHTML = groups.map((g, i) => {
+    const active = [...g.options].some(o => o.value === sel.value);
+    return `<button type="button" data-mp-group="${i}" style="display:flex;align-items:center;gap:10px;width:100%;padding:9px 11px;border:1px solid var(--border);border-radius:9px;background:var(--panel,#171a20);color:inherit;font:inherit;text-align:left;cursor:pointer">
+      <i class="fa-solid fa-layer-group" style="color:var(--muted,#777)"></i>
+      <span style="flex:1">${escHtml(g.label)}</span>
+      <span class="hint">${g.options.length} model${g.options.length === 1 ? "" : "s"}${active ? " · current" : ""}</span>
+    </button>`;
+  }).join("");
+  host.querySelectorAll("[data-mp-group]").forEach(b => {
+    b.onclick = () => _modelPickerShowModels(groups[+b.dataset.mpGroup]);
+  });
+}
+
+function _modelPickerShowModels(group) {
+  const sel = _modelPickerTarget;
+  if (!sel) return;
+  const host = $("#model-picker-providers");
+  const models = $("#model-picker-models");
+  if (!host || !models) return;
+  host.hidden = true;
+  host.style.display = "none";
+  models.hidden = false;
+  models.style.display = "flex";
+  const back = $("#model-picker-back");
+  if (back) { back.hidden = false; back.style.display = "inline-flex"; }
+  models.innerHTML = group.options.length
+    ? group.options.map(o => {
+        const active = o.value === sel.value;
+        return `<span data-mp-option="${escHtml(o.value)}">${_modelPickerRow(o.textContent, active ? "current" : "", active)}</span>`;
+      }).join("")
+    : '<span class="hint">No options available for this select.</span>';
+  models.querySelectorAll("[data-mp-option]").forEach(row => {
+    row.querySelector("button")?.addEventListener("click", () => {
+      sel.value = row.dataset.mpOption;
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+      _modelPickerClose();
+    });
+  });
+  const t = $("#model-picker-title");
+  if (t) {
+    t.textContent = (group.label === "Models" || group.label === "Default")
+      ? (sel.__mpTitle || "Choose model") : group.label;
+  }
+}
+
+async function _modelPickerOpen(sel) {
+  _modelPickerTarget = sel;
+  if (sel && sel.id === "asst-agent" && !sel.options.length) {
+    try { await _asstLoadAgentProfiles(); } catch (_) {}
+  }
+  const modal = $("#model-picker-modal");
+  if (!modal) return;
+  const groups = _modelPickerGroups(sel);
+  if (groups.length === 1) {
+    _modelPickerShowModels(groups[0]);
+  } else {
+    const t = $("#model-picker-title");
+    if (t) t.textContent = sel.__mpTitle || "Choose model";
+    _modelPickerShowProviders();
+  }
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+}
+
+function _modelPickerClose() {
+  const modal = $("#model-picker-modal");
+  if (!modal) return;
+  modal.classList.add("hidden");
+  modal.setAttribute("aria-hidden", "true");
+  _modelPickerTarget = null;
+}
+
+document.addEventListener("click", (e) => {
+  if (e.target.closest("[data-model-picker-close]")) _modelPickerClose();
+  if (e.target.closest("#model-picker-back")) _modelPickerShowProviders();
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && !$("#model-picker-modal")?.classList.contains("hidden")) {
+    _modelPickerClose();
+  }
+});
+
+function _asstFillModelSelect(id, list, withNone) {
+  const sel = $(id);
+  if (!sel) return;
+  const cur = sel.value;
+  const all = list || [];
+  sel.innerHTML = _asstModelOptionsHtml(all, withNone, id === "#asst-chat" || id === "#asst-vision") ||
+    '<option value="">(none)</option>';
   if (cur && (all.includes(cur) || String(cur).startsWith("harness:"))) sel.value = cur;
   else if (withNone) sel.value = "";
   else sel.value = all[0] || "";
+  _modelPickerSync(sel);
 }
 
 function _asstAnnotateVisionSelects() {
@@ -18871,6 +19163,13 @@ function _asstRefreshModelSelects() {
   _asstFillModelSelect("#asst-embed", c.embedding, true);
   _asstFillModelSelect("#asst-decision", c.decision, true);
   _asstAnnotateVisionSelects();
+  [["#asst-chat", "Chat model"], ["#asst-vision", "Vision model"],
+   ["#asst-audio", "Audio model"], ["#asst-embed", "Embedding model"],
+   ["#asst-decision", "Decision model"],
+   ["#asst-agent", "Agent profile"]].forEach(([id, title]) => {
+    _modelPickerAttach($(id), title);
+  });
+  try { _asstRenderAgentModels(); } catch (_) {}
 }
 
 function _asstModelSig(c) {
@@ -19660,6 +19959,15 @@ async function _asstLoadAgentProfiles() {
     sel.innerHTML = profiles.map(p =>
       `<option value="${escHtml(p.id)}">${escHtml(p.name || p.id)}</option>`).join("");
     if (cur && profiles.some(p => p.id === cur)) sel.value = cur;
+    _modelPickerAttach(sel, "Agent profile");
+    _modelPickerSync(sel);
+    // If the picker was opened before profiles finished loading, refresh it.
+    if (_modelPickerTarget === sel &&
+        !$("#model-picker-modal")?.classList.contains("hidden")) {
+      const groups = _modelPickerGroups(sel);
+      if (groups.length === 1) _modelPickerShowModels(groups[0]);
+      else _modelPickerShowProviders();
+    }
   } catch (_) {}
 }
 
@@ -19902,6 +20210,52 @@ function _asstRenderAgentRoles() {
   }).join("");
 }
 
+function _asstRenderAgentModels() {
+  const host = $("#asst-agent-model-list");
+  if (!host) return;
+  if (!_asstAgentRoles.length) {
+    host.innerHTML = _asstAgentRolesLoaded
+      ? '<span class="hint">No agent roles available for this key.</span>'
+      : '<span class="hint">Loading roles…</span>';
+    return;
+  }
+  const baseOpts = _asstModelOptionsHtml((_asst.cfg || {}).chat, false, true);
+  host.innerHTML = _asstAgentRoles.map(p => {
+    const id = String(p.id || "");
+    const name = String(p.name || id);
+    const cur = String(_asstAgentModels[id] || "");
+    const sameSel = cur === "" ? " selected" : "";
+    return `<label class="asst-agent-model-row" style="display:block;margin:10px 0">
+      <span class="asst-tool-name">${escHtml(name)} <span class="hint">${escHtml(id)}</span></span>
+      <select data-agent-model="${escHtml(id)}" style="margin-top:4px">
+        <option value=""${sameSel}>Same as Chat</option>${baseOpts}
+      </select>
+    </label>`;
+  }).join("");
+  host.querySelectorAll("[data-agent-model]").forEach(sel => {
+    const id = sel.dataset.agentModel;
+    const cur = String(_asstAgentModels[id] || "");
+    if (cur) {
+      const opt = [...sel.options].find(o => o.value === cur);
+      if (opt) opt.selected = true;
+    }
+  });
+  host.querySelectorAll("[data-agent-model]").forEach(sel => {
+    sel.addEventListener("change", () => {
+      const id = sel.dataset.agentModel;
+      if (sel.value) {
+        _asstAgentModels[id] = sel.value;
+        const unified = $("#asst-board-unified");
+        if (unified) unified.checked = false;
+      } else {
+        delete _asstAgentModels[id];
+      }
+      _asstScheduleSave(true);
+    });
+    _modelPickerAttach(sel, "Agent model");
+  });
+}
+
 async function _asstLoadAgentRoles() {
   try {
     const r = await api("GET", "/api/assistant/agent-roles");
@@ -19909,10 +20263,12 @@ async function _asstLoadAgentRoles() {
       String(a.id || "").localeCompare(String(b.id || "")));
     _asstAgentRolesLoaded = true;
     _asstRenderAgentRoles();
+    _asstRenderAgentModels();
     _asstUpdateFeatureGates();
   } catch (_) {
     _asstAgentRolesLoaded = true;
     _asstRenderAgentRoles();
+    _asstRenderAgentModels();
   }
 }
 
@@ -21441,6 +21797,7 @@ async function _asstLoadTodos() {
 let _asstAgentRows = [];
 let _asstAgentRoles = [];
 let _asstAgentRolesLoaded = false;
+let _asstAgentModels = {};
 let _asstAgentCap = null;
 let _asstAgentSel = null;
 let _asstAgentStream = null;
@@ -21649,7 +22006,11 @@ function _asstPatchAgents() {
 function _asstRenderAgentLive() {
   const host = $("#asst-agent-live");
   if (!host) return;
-  const rows = (_asstAgentRows || []).filter(_asstAgentVisible);
+  // The live bar is for work in flight. Finished agents move to the Agents
+  // panel and their report is posted in the chat; never leave done/error
+  // cards pinned here.
+  const rows = (_asstAgentRows || []).filter(a =>
+    _asstAgentVisible(a) && !_asstAgentTerminal(a.status));
   host.hidden = !rows.length;
   if (!rows.length) { host.innerHTML = ""; return; }
   host.innerHTML = '<span class="asst-agent-live-label">Sub-agents</span>' +
@@ -22865,6 +23226,14 @@ async function asstSend() {
   const visionModel = $("#asst-vision")?.value || "";
   const audioModel = $("#asst-audio")?.value || "";
   const hasImages = !!(_asst.images || []).length;
+  // A cloud harness selected as the vision model carries its own backend.
+  let turnBackend = harnessBackend;
+  let turnHarnessModel = harnessModel;
+  if (hasImages && String(visionModel).startsWith("harness:")) {
+    const vp = String(visionModel).split(":");
+    turnBackend = vp[1] || turnBackend;
+    turnHarnessModel = vp[2] || "";
+  }
   const hasDocs = !!(_asst.docs || []).length;
   const capability = hasImages ? "vision" : "chat";
   const model = hasImages ? (visionModel || chatModel) : chatModel;
@@ -22900,7 +23269,8 @@ async function asstSend() {
   const _chatPinned = String((_asst.activeChatMeta || {}).backend || "");
   const _harnessTurn = _isHarness
     || (!!_savedHarness && _savedHarness !== "farm")
-    || (!!_chatPinned && _chatPinned !== "farm");
+    || (!!_chatPinned && _chatPinned !== "farm")
+    || (hasImages && String(visionModel).startsWith("harness:"));
   const warmModels = [...new Set([
     ...(_harnessTurn ? [] : [model]),
     ...(!_harnessTurn && hasImages ? [visionModel] : []),
@@ -22980,8 +23350,8 @@ async function asstSend() {
     model, capability,
     decision_model: $("#asst-decision")?.value || "",
     agent: $("#asst-agent")?.value || "",
-    backend: harnessBackend,
-    harness_model: harnessModel,
+    backend: turnBackend,
+    harness_model: turnHarnessModel,
     messages: _asst.history
       .filter(m => m.role !== "assistant" || String(m.content || "").trim())
       .map(m => ({ role: m.role, content: m.content })),
@@ -23756,6 +24126,9 @@ function _asstOpenSettings() {
   const active = document.querySelector("[data-asst-sec].active")?.dataset.asstSec
     || "welcome";
   _asstSelectSection(active);
+  try { _asstLoadBackendPicker(); } catch (_) {}
+  try { _asstLoadAgentProfiles(); } catch (_) {}
+  if (!_asstAgentRolesLoaded) { try { _asstLoadAgentRoles(); } catch (_) {} }
   _asstMountModal(m);
   m.classList.remove("hidden", "modal-closing");
   m.setAttribute("aria-hidden", "false");
@@ -23783,6 +24156,10 @@ function _asstSelectSection(sec) {
   document.querySelectorAll("[data-asst-panel]").forEach(p => {
     p.hidden = p.dataset.asstPanel !== sec;
   });
+  if (sec === "agents") {
+    if (!_asstAgentRolesLoaded) { try { _asstLoadAgentRoles(); } catch (_) {} }
+    else { try { _asstRenderAgentModels(); } catch (_) {} }
+  }
 }
 
 let _asstHb = null;
@@ -23875,9 +24252,67 @@ on("#asst-hb-refresh", "click", () => {
 
 let _asstBackendDefault = "farm";
 let _asstHarnessBackends = [];
+let _asstHarnessStatusLoaded = false;
 let _asstLastFarmModel = "";
 let _asstHarnessBackend = "";
 let _asstHarnessModel = "";
+function _asstAvailableHarnessIds() {
+  return new Set((_asstHarnessBackends || [])
+    .filter(d => d && d.available && d.id)
+    .map(d => String(d.id)));
+}
+
+function _asstPruneHarnessSelections() {
+  if (!_asstHarnessStatusLoaded) return;
+  const avail = _asstAvailableHarnessIds();
+  const gone = (v) => {
+    const s = String(v || "");
+    if (!s.startsWith("harness:")) return false;
+    const id = s.split(":")[1] || "";
+    return !avail.has(id);
+  };
+  let changed = false;
+  // Saved chat default: drop back to farm when its harness is gone.
+  if (_asstHarnessBackend && _asstHarnessBackend !== "farm" &&
+      !avail.has(_asstHarnessBackend)) {
+    _asstHarnessBackend = "farm";
+    _asstHarnessModel = "";
+    changed = true;
+  }
+  // Per-role assignments.
+  Object.keys(_asstAgentModels || {}).forEach(role => {
+    if (gone(_asstAgentModels[role])) { delete _asstAgentModels[role]; changed = true; }
+  });
+  Object.keys(_addonsAssigned || {}).forEach(role => {
+    if (gone(_addonsAssigned[role])) { delete _addonsAssigned[role]; changed = true; }
+  });
+  // Any picker still pointing at a vanished harness falls back.
+  ["#asst-chat", "#asst-vision", "#addons-agents-model",
+   "#addons-agent-edit-model"].forEach(id => {
+    const sel = $(id);
+    if (!sel || !gone(sel.value)) return;
+    if (id === "#asst-chat") {
+      sel.value = _asstLastFarmModel || ((_asst.cfg || {}).chat || [])[0] || "";
+    } else {
+      sel.value = "";
+    }
+    _modelPickerSync(sel);
+    changed = true;
+  });
+  if (changed) {
+    try {
+      api("POST", "/api/assistant/settings", {
+        settings: {
+          harness_backend: _asstHarnessBackend || "farm",
+          harness_model: _asstHarnessModel || "",
+          agent_models: { ...(_asstAgentModels || {}) },
+        },
+      }).catch(() => {});
+    } catch (_) {}
+  }
+  return changed;
+}
+
 async function _asstLoadBackendPicker() {
   try {
     const r = await api("GET", "/api/assistant/harness-backends");
@@ -23890,7 +24325,15 @@ async function _asstLoadBackendPicker() {
           .map(i => i.harness_name).filter(Boolean);
         return Object.assign({}, d, { host: h.join(", ") });
       });
-    _asstFillModelSelect("#asst-chat", (_asst.cfg || {}).chat || []);
+    _asstHarnessStatusLoaded = true;
+    _asstPruneHarnessSelections();
+    if (((_asst.cfg || {}).chat || []).length) {
+      _asstFillModelSelect("#asst-chat", (_asst.cfg || {}).chat || []);
+    }
+    if (((_asst.cfg || {}).vision || []).length) {
+      _asstFillModelSelect("#asst-vision", (_asst.cfg || {}).vision || [], true);
+    }
+    try { _asstRenderAgentModels(); } catch (_) {}
     const hb = String((_asst.cfg || {}).harness_backend || "");
     const hm = String((_asst.cfg || {}).harness_model || "");
     _asstHarnessBackend = hb || "farm";
@@ -23952,6 +24395,8 @@ function _asstCollectSettings() {
     terminal_target: (_asst.cfg || {}).terminal_target || "sandbox",
     desktop_harness: (_asst.cfg || {}).desktop_agent_selected || "",
     bypass_permissions: !!$("#asst-bypass-perms")?.checked,
+    board_unified_model: !!$("#asst-board-unified")?.checked,
+    agent_models: { ..._asstAgentModels },
     context_compact_percent: Number($("#asst-compact-pct")?.value || 90) || 90,
     context_compaction: v("#asst-compaction-mode") || "summarize",
   };
@@ -24017,6 +24462,12 @@ function _asstApplySettings(s) {
     _asstRenderDesktopState(_asst.cfg);
   }
   if (s.bypass_permissions != null && $("#asst-bypass-perms")) $("#asst-bypass-perms").checked = !!s.bypass_permissions;
+  _asstAgentModels = (s.agent_models && typeof s.agent_models === "object")
+    ? { ...s.agent_models } : {};
+  if ($("#asst-board-unified")) {
+    $("#asst-board-unified").checked = s.board_unified_model === true;
+  }
+  _asstRenderAgentModels();
   if (s.context_compact_percent != null && $("#asst-compact-pct")) {
     $("#asst-compact-pct").value = String(s.context_compact_percent);
   }
@@ -24024,6 +24475,8 @@ function _asstApplySettings(s) {
     $("#asst-compaction-mode").value = s.context_compaction === "truncate"
       ? "truncate" : "summarize";
   }
+  ["#asst-chat", "#asst-vision", "#asst-audio", "#asst-embed",
+   "#asst-decision", "#asst-agent"].forEach(id => _modelPickerSync($(id)));
   _asstRenderTools();
   _asstLoadCommands();
   _asstUpdateFeatureGates();
@@ -25069,3 +25522,16 @@ document.addEventListener("click", function (e) {
     return orig.apply(this, arguments);
   };
 })();
+
+try {
+  _modelPickerAttach($("#addons-agent-edit-model"), "Agent model");
+  _modelPickerAttach($("#asst-auto-model"), "Automation model");
+} catch (_) {}
+
+setInterval(() => {
+  try {
+    const onAssistant = document.querySelector('#tab-assistant.active');
+    const settingsOpen = !$("#asst-settings-modal")?.classList.contains("hidden");
+    if (onAssistant || settingsOpen) _asstLoadBackendPicker();
+  } catch (_) {}
+}, 30000);

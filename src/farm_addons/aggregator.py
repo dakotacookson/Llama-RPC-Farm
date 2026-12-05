@@ -381,8 +381,10 @@ async def _farm_agent_tool(name: str, arguments: dict):
     req = Request(scope)
     ctx = await run_in_threadpool(A._context, req)
     settings = A._load_settings(owner, tok)
-    model = str(arguments.get("model")
-                or settings.get("chat_model")
+    role = str(arguments.get("agent") or "")
+    assigned = str((settings.get("agent_models") or {}).get(role) or "").strip()
+    override = str(arguments.get("model") or assigned or "").strip()
+    model = str(override or settings.get("chat_model")
                 or (ctx.get("chat") or [""])[0] or "").strip()
     if not model:
         return _error("no chat model configured on the farm", "no_model")
@@ -408,9 +410,8 @@ async def _farm_agent_tool(name: str, arguments: dict):
         collection=str(settings.get("collection") or ""),
         embedding_model=str(settings.get("embedding_model") or ""),
         chat_id="")
-    prof = A._agent_profile(owner, tok, str(arguments.get("agent") or ""),
-                            include_team=True)
-    if prof and prof.get("model"):
+    prof = A._agent_profile(owner, tok, role, include_team=True)
+    if prof and prof.get("model") and not override:
         model = str(prof["model"])
         c.model = model
     a = assistant_agents.create(owner, tok,
@@ -441,8 +442,10 @@ async def _farm_agent_tool(name: str, arguments: dict):
             a["board_card_id"] = card["id"]
         except Exception:
             pass
-    _runner = (A._run_board_card_agent if a.get("board_card_id")
-               else A._run_subagent)
+    _runner = (A._run_harness_agent
+               if str(a.get("model") or "").startswith("harness:")
+               else (A._run_board_card_agent if a.get("board_card_id")
+                     else A._run_subagent))
     assistant_agents.spawn(
         a, lambda ag: _runner(
             ag, ctx, c, headers, user, "assistant-" + owner[:16], False))
@@ -715,6 +718,26 @@ async def _native_call(name: str, arguments: dict):
     return _error("unknown farm tool " + name, "unknown_tool")
 
 
+async def call_farm_tool(name: str, arguments: dict):
+    """Dispatch a farm-native MCP tool. Also used in-process by the native
+    Harness so companion/machine jobs run on the main event loop (cross-loop
+    asyncio futures were hanging the companion tools)."""
+    arguments = arguments or {}
+    if name in ("farm_spawn_agent", "farm_agent_status",
+                "farm_wait_agent", "farm_agent_cancel"):
+        return await _farm_agent_tool(name, arguments)
+    if name.startswith("farm_automation_"):
+        return await _farm_automation_tool(name, arguments)
+    if name.startswith("farm_board_"):
+        return await _farm_board_tool(name, arguments)
+    if (name.startswith("farm_companion_")
+            or name.startswith("farm_machine_")):
+        return await _farm_companion_tool(name, arguments)
+    if name.startswith("farm_"):
+        return await _native_call(name, arguments)
+    return _error("unknown farm tool " + name, "unknown_tool")
+
+
 def build_server(manager) -> Server:
     server = Server("farm-addons", version="0.1.0",
                     instructions=(
@@ -802,18 +825,8 @@ def build_server(manager) -> Server:
                 if q in t.name.lower() or q in (t.description or "").lower()]
             return _text(rows)
 
-        if name in ("farm_spawn_agent", "farm_agent_status",
-                    "farm_wait_agent", "farm_agent_cancel"):
-            return await _farm_agent_tool(name, arguments)
-        if name.startswith("farm_automation_"):
-            return await _farm_automation_tool(name, arguments)
-        if name.startswith("farm_board_"):
-            return await _farm_board_tool(name, arguments)
-        if (name.startswith("farm_companion_")
-                or name.startswith("farm_machine_")):
-            return await _farm_companion_tool(name, arguments)
         if name.startswith("farm_"):
-            return await _native_call(name, arguments)
+            return await call_farm_tool(name, arguments)
 
         namespace, sep, tool = name.partition("__")
         if not sep:
