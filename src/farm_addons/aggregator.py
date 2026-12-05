@@ -107,7 +107,174 @@ _NATIVE_TOOLS = [
                description="Read a farm prompt's full text by slug.",
                inputSchema={"type": "object", "properties": {
                    "slug": {"type": "string"}}, "required": ["slug"]}),
+    types.Tool(name="farm_spawn_agent",
+               description=("Spawn a farm-native sub-agent (own context + tool "
+                            "loop) and optionally wait for its report. Use it for "
+                            "parallel work the farm's Skills/MCP/terminal tools "
+                            "can do; pick a role with `agent`."),
+               inputSchema={"type": "object", "properties": {
+                   "task": {"type": "string", "description": "Self-contained task"},
+                   "name": {"type": "string"},
+                   "agent": {"type": "string",
+                             "description": "Farm role id (see farm_agent_list)"},
+                   "model": {"type": "string"},
+                   "wait": {"type": "boolean"},
+                   "timeout_seconds": {"type": "integer"}},
+                   "required": ["task"]}),
+    types.Tool(name="farm_agent_status",
+               description="Get a farm sub-agent's status and report by id.",
+               inputSchema={"type": "object", "properties": {
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_wait_agent",
+               description="Wait for farm sub-agent(s) and return their reports.",
+               inputSchema={"type": "object", "properties": {
+                   "ids": {"type": "array", "items": {"type": "string"}},
+                   "timeout_seconds": {"type": "integer"}}}),
+    types.Tool(name="farm_agent_cancel",
+               description="Cancel a running farm sub-agent by id.",
+               inputSchema={"type": "object", "properties": {
+                   "id": {"type": "string"}}, "required": ["id"]}),
 ]
+
+
+def _mcp_identity() -> str:
+    """The caller's access key for MCP-native farm tools.
+
+    Uses the request's auth headers (the MCP client sends its key); falls back
+    to an admin key for the trusted single-owner farm.
+    """
+    try:
+        import access
+        h = access.request_auth_headers() or {}
+        tok = str(h.get("authorization") or h.get("x-api-key") or "").strip()
+        if tok.lower().startswith("bearer "):
+            tok = tok[7:].strip()
+        if tok and access.key_record(tok):
+            return tok
+    except Exception:
+        pass
+    try:
+        import access
+        keys = access.access_keys()
+        for tok, rec in keys.items():
+            if rec.get("admin"):
+                return tok
+        return next(iter(keys), "")
+    except Exception:
+        return ""
+
+
+async def _farm_agent_tool(name: str, arguments: dict):
+    import hashlib
+    import access
+    import assistant_agents
+    from starlette.requests import Request
+    from fastapi.concurrency import run_in_threadpool
+    import routes.assistant as A
+
+    if name == "farm_agent_cancel":
+        aid = str(arguments.get("id") or "").strip()
+        ok = assistant_agents.cancel(aid)
+        return _text({"cancelled": bool(ok), "id": aid})
+
+    if name == "farm_agent_status":
+        aid = str(arguments.get("id") or "").strip()
+        a = assistant_agents.get(aid)
+        if not a:
+            return _error("agent not found", "not_found", id=aid)
+        return _text(A._agent_report(a))
+
+    if name == "farm_wait_agent":
+        ids = arguments.get("ids")
+        owner_tok = _mcp_identity()
+        owner = (hashlib.sha256(("assistant:" + owner_tok).encode())
+                 .hexdigest()[:16] if owner_tok else "")
+        if not isinstance(ids, list) or not ids:
+            ids = assistant_agents.active_ids(owner)
+        ids = [str(x) for x in ids][:32]
+        try:
+            timeout = float(arguments.get("timeout_seconds") or 300)
+        except Exception:
+            timeout = 300.0
+        res = await assistant_agents.wait(ids, max(1.0, min(timeout, 3600)))
+        return _text("\n\n".join(A._agent_report(a) for a in res) or "no agents")
+
+    # farm_spawn_agent
+    task = str(arguments.get("task") or "").strip()
+    if not task:
+        return _error("task is required", "invalid")
+    tok = _mcp_identity()
+    if not tok:
+        return _error("no farm identity available for spawning", "no_identity")
+    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    rec = access.key_record(tok) or {}
+    user = str(rec.get("name") or "user")
+    headers = {}
+    headers["authorization"] = "Bearer " + tok
+    scope = {"type": "http", "headers": [
+        (b"authorization", ("Bearer " + tok).encode())],
+        "method": "POST", "path": "/mcp", "query_string": b"",
+        "scheme": "https", "server": ("127.0.0.1", 8199),
+        "client": ("127.0.0.1", 1)}
+    req = Request(scope)
+    ctx = await run_in_threadpool(A._context, req)
+    settings = A._load_settings(owner, tok)
+    model = str(arguments.get("model")
+                or settings.get("chat_model")
+                or (ctx.get("chat") or [""])[0] or "").strip()
+    if not model:
+        return _error("no chat model configured on the farm", "no_model")
+    # Pick a model that actually has a spare sub-agent slot; otherwise a
+    # single-slot model reserves its only slot for the main chat.
+    def _has_slot(m):
+        try:
+            return assistant_agents.subagent_capacity(m) > 0
+        except Exception:
+            return False
+    if not _has_slot(model):
+        alt = next((m for m in (ctx.get("chat") or []) if _has_slot(m)), None)
+        if alt is None:
+            return _error(
+                "no farm model has a spare sub-agent slot; raise --parallel or "
+                "use a load-balanced model", "no_capacity")
+        model = alt
+    c = A.ChatIn(
+        model=model, capability="chat", messages=[],
+        terminal_enabled=bool(settings.get("terminal")),
+        mcp_servers=settings.get("mcp_servers"),
+        skills=settings.get("skills"),
+        collection=str(settings.get("collection") or ""),
+        embedding_model=str(settings.get("embedding_model") or ""),
+        chat_id="")
+    prof = A._agent_profile(owner, tok, str(arguments.get("agent") or ""),
+                            include_team=True)
+    if prof and prof.get("model"):
+        model = str(prof["model"])
+        c.model = model
+    a = assistant_agents.create(owner, tok,
+                                str(arguments.get("name") or task)[:80],
+                                model, task, parent_chat="")
+    try:
+        a["max_rounds"] = A._dynamic_round_budget(model, task)
+    except Exception:
+        pass
+    if prof:
+        a["agent_profile"] = prof.get("id") or ""
+        a["profile_system"] = str(prof.get("system") or "")
+        a["agent_rules"] = prof.get("permissions") or []
+    assistant_agents.spawn(
+        a, lambda ag: A._run_subagent(
+            ag, ctx, c, headers, user, "assistant-" + owner[:16], False))
+    if arguments.get("wait"):
+        try:
+            timeout = float(arguments.get("timeout_seconds") or 300)
+        except Exception:
+            timeout = 300.0
+        res = await assistant_agents.wait([a["id"]],
+                                          max(1.0, min(timeout, 3600)))
+        return _text("\n\n".join(A._agent_report(x) for x in res))
+    return _text({"id": a["id"], "status": "started",
+                  "hint": "call farm_wait_agent or farm_agent_status"})
 
 
 async def _native_call(name: str, arguments: dict):
