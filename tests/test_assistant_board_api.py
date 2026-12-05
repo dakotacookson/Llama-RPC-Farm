@@ -125,3 +125,13 @@ def test_models_endpoint(client):
     r = client.get("/api/assistant/board/models")
     assert r.status_code == 200
     assert isinstance(r.json().get("models"), list)
+
+
+def test_settings_auto_dispatch(client):
+    r = client.get("/api/assistant/board/settings", params={"chat_id": "chat1"})
+    assert r.status_code == 200
+    r = client.post("/api/assistant/board/settings",
+                    json={"chat_id": "chat1", "auto_dispatch": True})
+    assert r.status_code == 200 and r.json()["settings"]["auto_dispatch"] is True
+    r = client.get("/api/assistant/board", params={"chat_id": "chat1"})
+    assert r.json()["settings"]["auto_dispatch"] is True
