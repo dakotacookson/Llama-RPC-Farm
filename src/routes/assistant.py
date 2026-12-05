@@ -185,10 +185,10 @@ def _invalidate_config_cache(owner: str = "") -> None:
 
 _SETTINGS_KEYS = {
     "chat_model", "vision_model", "audio_model", "embedding_model",
-    "decision_model", "collection", "system_prompt", "temperature",
-    "max_tokens", "skills", "mcp_servers", "plugin_tools", "prompts", "terminal",
-    "terminal_target", "desktop_harness", "context_compact_percent",
-    "agent_profile", "bypass_permissions",
+    "decision_model", "collection", "system_prompt", "assistant_name",
+    "temperature", "max_tokens", "skills", "mcp_servers", "plugin_tools",
+    "prompts", "terminal", "terminal_target", "desktop_harness",
+    "context_compact_percent", "agent_profile", "bypass_permissions",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -1379,6 +1379,8 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
         v = settings[k]
         if k == "system_prompt":
             clean[k] = str(v or "")[:8000]
+        elif k == "assistant_name":
+            clean[k] = str(v or "").strip()[:80]
         elif k in ("temperature", "max_tokens"):
             try:
                 clean[k] = float(v) if k == "temperature" else int(v)
@@ -3333,6 +3335,11 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     stale catalog text, no claims about addons that are not available.
     """
     user = _login_name(request)
+    try:
+        assistant_name = str(_load_settings(_owner(request), _store_key(request))
+                             .get("assistant_name") or "").strip()
+    except Exception:
+        assistant_name = ""
     parts = [
         "You are the Llama RPC Farm assistant.",
         "Be concise, practical, and honest about what you can access. Use a "
@@ -3528,6 +3535,10 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     if ctx.get("vision"):
         parts.append("An image can be attached to a message; inspect it when "
                      "the user asks about it.")
+    if assistant_name:
+        parts.insert(1, f'Your name is "{assistant_name}". When the user asks who '
+                        f'you are or what to call you, introduce yourself as '
+                        f'{assistant_name}.')
     if (c.system_prompt or "").strip():
         parts.append("User instructions:\n" + c.system_prompt.strip())
     return "\n\n".join(parts)

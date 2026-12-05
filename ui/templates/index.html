@@ -57,7 +57,7 @@
       </div>
       <div class="nav-sec collapsible" data-nav-open="1">
         <button type="button" class="nav-collapse-btn" aria-expanded="true">
-          <span class="nav-label"><i class="fa-solid fa-server nav-sec-icon"></i> Fleet</span>
+          <span class="nav-label"><i class="fa-solid fa-server nav-sec-icon"></i> Cluster</span>
           <i class="fa-solid fa-chevron-up nav-chev"></i>
         </button>
         <div class="nav-sec-body">
@@ -132,11 +132,22 @@
   <button id="sidebar-toggle" aria-label="Collapse sidebar" aria-expanded="true" title="Collapse"><i class="fa-solid fa-angles-left"></i></button>
 
   <main>
+    <div id="farm-status-strip" class="farm-status" role="region" aria-label="Farm status">
+      <button type="button" class="fs-main" id="fs-palette" title="Command palette (Ctrl/Cmd+K)">
+        <i class="fa-solid fa-magnifying-glass"></i><span>Search or run a command…</span><kbd>⌘K</kbd>
+      </button>
+      <span class="fs-item" id="fs-health"><span class="status-dot off"></span><span>checking…</span></span>
+      <span class="fs-item" id="fs-machines">— machines</span>
+      <span class="fs-item" id="fs-swap">swap …</span>
+      <span class="fs-item" id="fs-version" title="Farm version"></span>
+      <span class="fs-spacer"></span>
+      <button type="button" class="small" id="fs-help" title="Help &amp; documentation (?)" aria-label="Help and documentation"><i class="fa-solid fa-circle-question"></i> Help</button>
+    </div>
     <!-- Dashboard -->
     <section id="tab-dashboard" class="tab active">
       <div class="overview">
         <div class="overview-head">
-          <h2 class="overview-title">Cluster Overview</h2>
+          <h2 class="overview-title" title="Your machines and their combined VRAM, RAM and CPU">Overview</h2>
           <span class="overview-live"><i></i> live capacity</span>
         </div>
         <div id="ov-loaded-model" class="loaded-model-banner">no model loaded</div>
@@ -221,6 +232,7 @@
 
       <div id="setup-readiness" class="card" style="display:none; padding:10px 12px; margin-bottom:10px"></div>
       <div id="status-grid"></div>
+
     </section>
 
     <!-- Machines -->
@@ -1224,9 +1236,22 @@ technical | bugs, errors, login problems</textarea></label>
       </div>
       <!-- my api key: compact strip INSIDE the hero card -->
       <div id="acc-my-key-card" hidden style="margin-top:10px; display:flex; align-items:center; gap:10px; flex-wrap:wrap">
-        <span class="hint"><i class="fa-solid fa-key"></i> API key:</span>
-        <code id="acc-my-key" style="user-select:all; background:var(--bg-dim,#0002); padding:5px 10px; border-radius:6px; font-size:0.85em"></code>
-        <button class="small" id="acc-my-key-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+        <div class="seg-ctl" id="acc-cred-tabs" role="tablist" aria-label="Credential to show">
+          <button type="button" data-cred="key" class="active"><i class="fa-solid fa-key"></i> API key</button>
+          <button type="button" data-cred="url"><i class="fa-solid fa-link"></i> URL</button>
+          <button type="button" data-cred="both"><i class="fa-solid fa-plug"></i> URL + key</button>
+        </div>
+        <code id="acc-cred-value" class="mk-code mk-code-multi" style="flex:0 1 auto; min-width:0; max-width:100%"></code>
+        <button type="button" class="small" id="acc-cred-copy"><i class="fa-solid fa-copy"></i> Copy</button>
+      </div>
+
+      <div class="card dash-card" id="dash-checklist-card" style="margin-top:16px;display:none">
+        <div class="dash-card-head">
+          <h3><i class="fa-solid fa-list-check" style="color:var(--accent)"></i> Setup checklist</h3>
+          <button type="button" class="small" id="dash-checklist-toggle" aria-expanded="true" title="Show or hide the checklist">Hide</button>
+          <a class="small" href="#" data-goto-tab="setup-guide" style="margin-left:8px">Open setup</a>
+        </div>
+        <div id="dash-checklist" class="dash-checklist"><span class="hint">Loading…</span></div>
       </div>
 
       <!-- my model access: FULL WIDTH single card under the hero -->
@@ -1308,6 +1333,13 @@ technical | bugs, errors, login problems</textarea></label>
 
     <section id="tab-settings" class="tab">
       <h2>Settings</h2>
+      <div class="card settings-search" id="settings-search-card" style="padding:10px 12px;margin-bottom:10px">
+        <div style="display:flex;gap:8px;align-items:center">
+          <i class="fa-solid fa-magnifying-glass" style="color:var(--muted)"></i>
+          <input id="settings-search" type="search" placeholder="Search settings…" autocomplete="off" aria-label="Search settings" style="flex:1">
+          <span class="hint" id="settings-search-count"></span>
+        </div>
+      </div>
       <div class="card">
         <h3>Theme</h3>
         <p class="hint">Pick a theme below. The toggle switches its light/dark variant (custom themes are absolute and ignore it). Applies instantly, persists in this browser.</p>
@@ -1333,6 +1365,10 @@ technical | bugs, errors, login problems</textarea></label>
           <button type="button" id="set-theme-random" class="chip-switch" aria-pressed="false" title="Pick a random background on every page reload">
             <span class="chip-knob"><i class="fa-solid fa-dice"></i></span>
             <span class="chip-label">Random</span>
+          </button>
+          <button type="button" id="set-calm" class="chip-switch" aria-pressed="true" title="Turn the animated background and ambient effects on or off">
+            <span class="chip-knob"><i class="fa-solid fa-wind"></i></span>
+            <span class="chip-label" id="set-calm-label">Animations on</span>
           </button>
         </div>
         <div id="theme-grid" class="theme-grid"></div>
@@ -1699,6 +1735,45 @@ technical | bugs, errors, login problems</textarea></label>
     </section>
     <!-- Web login (vault-backed): username/password resolves to the
        login's access key — the browser never needs key management -->
+  <div id="docs-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" data-docs-close></div>
+    <div class="docs-dialog" role="dialog" aria-modal="true" aria-label="Help and documentation">
+      <div class="docs-head">
+        <h3><i class="fa-solid fa-book-open"></i> Help &amp; documentation</h3>
+        <input id="docs-search" type="search" placeholder="Search help…" autocomplete="off" aria-label="Search help">
+        <button type="button" class="small" data-docs-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="docs-body">
+        <nav id="docs-nav" class="docs-nav" aria-label="Help topics"></nav>
+        <div id="docs-content" class="docs-content"></div>
+      </div>
+    </div>
+  </div>
+
+  <div id="cmd-palette" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" data-cmd-close></div>
+    <div class="cmd-dialog" role="dialog" aria-modal="true" aria-label="Command palette">
+      <div class="cmd-input-row"><i class="fa-solid fa-magnifying-glass"></i>
+        <input id="cmd-input" placeholder="Jump to a tab, model, machine, or action…" autocomplete="off" aria-label="Command palette search">
+        <kbd>esc</kbd></div>
+      <div id="cmd-results" class="cmd-results" role="listbox"></div>
+      <div class="cmd-foot"><span>↑/↓ move · enter run</span><span id="cmd-count"></span></div>
+    </div>
+  </div>
+
+
+  <div id="confirm-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" data-cf-cancel></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:440px">
+      <div class="modal-header"><h3 id="cf-title">Confirm</h3></div>
+      <div class="modal-body"><p id="cf-body" class="hint" style="margin:0"></p></div>
+      <div class="modal-footer" style="display:flex;gap:8px;justify-content:flex-end;padding:12px 14px;border-top:1px solid var(--border-soft)">
+        <button type="button" class="small" data-cf-cancel>Cancel</button>
+        <button type="button" class="small danger" id="cf-ok">Confirm</button>
+      </div>
+    </div>
+  </div>
+
   <div id="login-modal" class="modal hidden" aria-hidden="true">
     <div class="modal-backdrop"></div>
     <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:360px">
@@ -2864,6 +2939,8 @@ technical | bugs, errors, login problems</textarea></label>
                 </div>
                 <div class="asst-sec" data-asst-panel="generation" hidden>
                   <h3>Generation</h3>
+                  <label>Assistant name <input id="asst-name" placeholder="e.g. Jenny" maxlength="80"></label>
+                  <p class="hint" style="margin-top:2px">Your assistant's name for this account. It's added to the system prompt so the model knows what to call itself (e.g. “Your name is Jenny”).</p>
                   <label>Your additions to the system prompt <textarea id="asst-system" rows="4" placeholder="Optional extra instructions…"></textarea></label>
                   <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
                     <button type="button" class="small" id="asst-system-expand"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> View full prompt &amp; expand</button>

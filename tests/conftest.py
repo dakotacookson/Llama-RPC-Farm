@@ -79,6 +79,24 @@ def _isolate_settings_store(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_farm_addons(monkeypatch, tmp_path):
+    """Never let tests write into the live Farm Addons stores.
+
+    The skills store ignores FARM_ADDONS_CONFIG_DIR (it resolves via
+    FARM_ADDONS_SKILLS_DIR / Settings / the app's real ``.skills``), so a
+    test that only isolated the config dir still polluted the operator's
+    skills (e.g. code-review-alpha/beta). Point every addon store at a
+    per-test tmp dir instead.
+    """
+    base = tmp_path / "farm_addons"
+    (base / "skills").mkdir(parents=True, exist_ok=True)
+    (base / "logs").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("FARM_ADDONS_CONFIG_DIR", str(base))
+    monkeypatch.setenv("FARM_ADDONS_SKILLS_DIR", str(base / "skills"))
+    monkeypatch.setenv("FARM_ADDONS_LOG_DIR", str(base / "logs"))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_access_settings(monkeypatch, tmp_path):
     """Never let tests read the developer's live config/settings.yaml.
 

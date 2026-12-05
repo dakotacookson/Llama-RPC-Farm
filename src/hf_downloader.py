@@ -849,6 +849,24 @@ def cancel(job_id):
     return {"canceled": True}
 
 
+def retry(job_id):
+    """Re-enqueue a failed/canceled job's bundle.
+
+    Re-plans from the job's link + store; files already present are skipped
+    (marked done), so this effectively resumes the missing pieces.
+    """
+    job = JOBS.get(job_id)
+    if not job:
+        return {"error": "unknown job"}
+    link = str(job.get("link") or "").strip()
+    store = str(job.get("store") or "llm-models")
+    if not link:
+        return {"error": "job has no source link to retry"}
+    res = start_shards(link, store)
+    res["retried_from"] = job_id
+    return res
+
+
 def all_jobs():
     return sorted(JOBS.values(), key=lambda j: j["started"], reverse=True)
 

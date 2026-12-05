@@ -367,8 +367,8 @@ func TestSettingsPickerListsEverySetting(t *testing.T) {
 		ids[it.ID] = true
 	}
 	for _, want := range []string{"chat", "vision", "audio", "embedding", "decision",
-		"collection", "system_prompt", "compact", "agent_profile", "terminal",
-		"machine", "skills", "mcp", "prompts", "bypass", "done"} {
+		"collection", "assistant_name", "system_prompt", "compact", "agent_profile",
+		"terminal", "machine", "skills", "mcp", "prompts", "bypass", "done"} {
 		if !ids[want] {
 			t.Errorf("settings menu missing %q", want)
 		}

@@ -1508,6 +1508,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			switch e.Field {
 			case "system_prompt":
 				m.settings.SystemPrompt = e.Input.Value()
+			case "assistant_name":
+				m.settings.AssistantName = val
 			case "compact":
 				n, err := strconv.Atoi(val)
 				if err != nil || n < 50 || n > 100 {
@@ -3602,6 +3604,7 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("embedding", "Embedding model", _orDash(s.EmbeddingModel))
 	add("decision", "Decision model", _orDash(s.DecisionModel))
 	add("collection", "Memory collection", _orDash(s.Collection))
+	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
 	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
 	add("agent_profile", "Agent profile", _orDash(s.AgentProfile))
@@ -3774,6 +3777,8 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			return m.saveSettingsCmd("settings updated")
 		case "machine":
 			return m.openMachinePicker()
+		case "assistant_name":
+			return m.openSettingsEdit("assistant_name", "Assistant name", m.settings.AssistantName)
 		case "system_prompt":
 			return m.openSettingsEdit("system_prompt", "System prompt", m.settings.SystemPrompt)
 		case "compact":

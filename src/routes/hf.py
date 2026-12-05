@@ -69,6 +69,14 @@ async def cancel_download(job_id: str):
     return hf_downloader.cancel(job_id)
 
 
+@router.post("/api/downloads/{job_id}/retry")
+async def retry_download(job_id: str):
+    try:
+        return hf_downloader.retry(job_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
 # ---------------- hf browse (GGUF search, proxy to Hugging Face) ----------------
 import hf_browse  # local helper
 
