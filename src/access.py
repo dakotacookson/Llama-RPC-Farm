@@ -264,7 +264,8 @@ def _merge_group_grants(ent: dict, groups: dict) -> dict:
                     merged.update(_as_list(v) or [])
                 out["models"] = sorted(merged)
 
-    for field in ("skills", "plugins", "mcp_servers", "prompts", "agents"):
+    for field in ("skills", "plugins", "mcp_servers", "prompts", "agents",
+                  "harness_backends"):
         if out.get(field) is not None:
             continue
         vals = [g.get(field) for g in group_defs if field in g]
@@ -312,6 +313,8 @@ def _merge_group_grants(ent: dict, groups: dict) -> dict:
                 out[field] = None if vals is None or "*" in (vals or []) else vals
         if isinstance(g.get("limits"), dict) and "limits" not in out:
             out["limits"] = dict(g["limits"])
+        if "harness_backend_default" in g and "harness_backend_default" not in out:
+            out["harness_backend_default"] = str(g.get("harness_backend_default") or "")
     return out
 
 def access_keys():
@@ -372,6 +375,14 @@ def access_keys():
             if isinstance(agents, str):
                 agents = [agents]
             agents_set = {str(x).strip() for x in agents if str(x).strip()}
+        harness_backends = ent.get("harness_backends")
+        if harness_backends is None:
+            harness_backends_set = None  # unrestricted: all granted definitions
+        else:
+            if isinstance(harness_backends, str):
+                harness_backends = [harness_backends]
+            harness_backends_set = {str(x).strip()
+                                    for x in harness_backends if str(x).strip()}
         addons = ent.get("addons")
         if addons is None:
             addons_set = None
@@ -447,6 +458,9 @@ def access_keys():
                     "plugins": plugins_set,
                     "prompts": prompts_set,
                     "agents": agents_set,
+                    "harness_backends": harness_backends_set,
+                    "harness_backend_default": str(
+                        ent.get("harness_backend_default") or ""),
                     "assistant": bool(ent.get("assistant", True)),
                     "addons": addons_set,
                     "catalogs": catalogs_set,
@@ -598,7 +612,10 @@ def features_for_record(rec: dict) -> dict:
     surface_map = {x: (surfaces is None or x in surfaces) for x in SURFACE_IDS}
     return {"assistant": bool(rec.get("assistant", True)),
             "addons": addons_map, "catalogs": cat_map,
-            "surfaces": surface_map}
+            "surfaces": surface_map,
+            "harness_backends": rec.get("harness_backends"),
+            "harness_backend_default": str(
+                rec.get("harness_backend_default") or "")}
 
 
 def features_for_request(request) -> dict:

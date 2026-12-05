@@ -1,0 +1,102 @@
+# Harness backends (external agent harnesses)
+
+One Harness, many agent runtimes. A chat is still one row in the encrypted
+store with one transcript and one UI; it gains a **backend** next to `model`.
+The farm is the control plane. External agents (Claude Code first, then any ACP
+agent) run on a farm-registered **host** — the master or a companion — and the
+farm brokers the session. There is no second app, store, or UI.
+
+## Ban-avoidance policy (non-negotiable)
+
+We drive agents the agents themselves sanction; we do **not** create a
+multi-tenant Claude relay.
+
+- **Own credentials per instance.** An instance uses the credentials of the
+  person/machine that signed in on that host. Never copy, share, or centralize
+  Anthropic credentials; never put them in farm YAML, scripts, or responses.
+- **No resale / relay / multiplexing of a subscription.** One subscription
+  drives that instance's own sessions. A backend instance is never shared across
+  users unless the host owner explicitly marks it shared **and** an admin grants
+  it; even then each session uses the instance's own auth, and we never fan one
+  login out to hide that it is one account.
+- **Official surfaces only.** Use the official ACP adapter
+  (`@agentclientprotocol/claude-agent-acp`) and the agent's own supported auth
+  (browser/terminal login or its documented API-key env). No scraping, no
+  reverse-engineered endpoints, no auth bypass, no automated login or credential
+  harvesting, no headless abuse of a consumer plan beyond its terms.
+- **Respect the agent's own limits and safety.** Surface `usage_limit` (with
+  reset time) instead of hammering; honor rate limits; never auto-answer
+  approvals a provider requires; never disable the agent's own sandbox or
+  permission rules to "make it work". Pass native approval option IDs through
+  unchanged.
+- **Be honest about capabilities.** Advertise only what the adapter enforces. A
+  capability we cannot guarantee is off (T3's rule: enabling one that fails at
+  runtime is a bug).
+
+## Two layers
+
+**BackendDefinition** — farm-configured in `config/settings.yaml` under
+`harness_backends` (never per-user secrets):
+
+```yaml
+harness_backends:
+  default: farm
+  definitions:
+    claude-code:
+      label: Claude Code
+      driver: acp              # acp | native
+      enabled: true
+      experimental: true
+      command: ["claude-agent-acp"]   # how a host starts the agent
+      install_hint: "npm i -g @agentclientprotocol/claude-agent-acp"
+      capabilities: {models: true, reasoning: true, compaction: true,
+                     mcp: true, resume: true, steering: false}
+      permission_modes: [supervised, full_access]
+```
+
+**BackendInstance** — advertised by a connected host (no secrets):
+
+```json
+{"definition":"claude-code","version":"1.2.0","auth":"signed_in",
+ "account":"me@example.com","capabilities":{...},"platform":"linux"}
+```
+
+A session binds `{definition, harness_id (host), workspace, acp_session_id}`.
+
+## Routing and refusal (no silent fallback)
+
+A pinned definition that cannot start **refuses** the turn. Codes:
+
+| code | meaning |
+|---|---|
+| `backend_not_granted` | user/key not allowed this definition |
+| `backend_unavailable` | definition disabled/unknown or no host advertises it |
+| `harness_offline` | the pinned host is not connected |
+| `backend_auth_required` | host advertises it but is signed out |
+| `capability_missing` | backend lacks a capability the request needs |
+
+The UI shows the code + host + Retry. It never substitutes another host or the
+farm loop.
+
+## Access gating
+
+Access keys/groups gain `harness_backends` (`null` = all granted definitions,
+list = allow) and `harness_backend_default`. Enforced in the chat route and
+`/api/assistant/harness-backends`. Admin may cap permission modes.
+
+## API (farm)
+
+- `GET /api/assistant/harness-backends` — definitions + per-host instances +
+  availability/refusal reasons for the caller.
+- `POST /api/assistant/harness-backends/select` — choose default definition.
+- Chat request carries `backend` (definition id); the chat stores it + host.
+
+## ACP bridge
+
+Farm is the ACP client; a host is an authenticated outbound tunnel (existing
+companion WS). New companion job kinds: `backend_probe`, `backend_session_new`,
+`backend_prompt`, `backend_cancel`, `backend_permission_response`,
+`backend_session_close`; the host streams ACP frames back multiplexed by job id.
+`session/update` maps to the Harness SSE events; `session/request_permission`
+uses the existing approval UI. Pin ACP v1. Credential/sandbox masking is per
+instance on the host.

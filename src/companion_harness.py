@@ -40,9 +40,44 @@ def _harness(owner: str, harness_id: str | None = None) -> dict:
         h = {"queue": asyncio.Queue(maxsize=MAX_QUEUE),
              "last_poll": 0.0, "workspace": "", "name": hid,
              "platform": "", "arch": "", "version": "",
+             "backends": [],
              "degraded_until": 0.0, "last_error": ""}
         st["harnesses"][hid] = h
     return h
+
+
+def _parse_backends(value) -> list:
+    """Normalize the backends a companion advertises (JSON string or list)."""
+    if value is None:
+        return []
+    if isinstance(value, str):
+        txt = value.strip()
+        if not txt:
+            return []
+        try:
+            import json
+            value = json.loads(txt)
+        except Exception:
+            return []
+    if not isinstance(value, list):
+        return []
+    out = []
+    for b in value[:32]:
+        if not isinstance(b, dict):
+            continue
+        did = str(b.get("definition") or b.get("id") or "").strip()[:80]
+        if not did:
+            continue
+        caps = b.get("capabilities")
+        out.append({
+            "definition": did,
+            "version": str(b.get("version") or "")[:60],
+            "auth": str(b.get("auth") or "unknown")[:40],
+            "account": str(b.get("account") or "")[:200],
+            "capabilities": caps if isinstance(caps, dict) else {},
+            "platform": str(b.get("platform") or "")[:40],
+        })
+    return out
 
 
 def _clear_degraded(h) -> None:
@@ -79,6 +114,7 @@ def harnesses(owner: str, include_offline: bool = False) -> list:
                     "platform": str(h.get("platform") or ""),
                     "arch": str(h.get("arch") or ""),
                     "version": str(h.get("version") or ""),
+                    "backends": list(h.get("backends") or []),
                     "connected": live,
                     # Alias kept in sync for clients (e.g. the Go TUI) that
                     # read an ``online`` field; ``connected`` stays canonical.
@@ -192,7 +228,7 @@ def workspace(owner: str, harness_id: str | None = None) -> str:
 async def poll(owner: str, timeout: float = 25.0, workspace=None,
                harness_id: str | None = None,
                harness_name: str | None = None, platform: str = "",
-               arch: str = "", version: str = ""):
+               arch: str = "", version: str = "", backends=None):
     hid = str(harness_id or DEFAULT_ID)[:120]
     st = _owner_state(owner)
     h = _harness(owner, hid)
@@ -208,6 +244,8 @@ async def poll(owner: str, timeout: float = 25.0, workspace=None,
         h["arch"] = str(arch or "")[:40]
     if version:
         h["version"] = str(version)[:40]
+    if backends is not None:
+        h["backends"] = _parse_backends(backends)
     if not st.get("selected"):
         st["selected"] = hid
     try:
@@ -246,7 +284,7 @@ async def broadcast_event(owner: str, event: dict) -> None:
 
 def connect_ws(owner: str, harness_id: str, name: str = "",
                workspace: str = "", platform: str = "",
-               arch: str = "", version: str = "") -> None:
+               arch: str = "", version: str = "", backends=None) -> None:
     h = _harness(owner, harness_id)
     _clear_degraded(h)
     h["ws_connected"] = True
@@ -260,6 +298,8 @@ def connect_ws(owner: str, harness_id: str, name: str = "",
         h["arch"] = str(arch or "")[:40]
     if version:
         h["version"] = str(version)[:40]
+    if backends is not None:
+        h["backends"] = _parse_backends(backends)
     st = _owner_state(owner)
     if not st.get("selected"):
         st["selected"] = str(harness_id)

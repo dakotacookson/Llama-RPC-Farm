@@ -42,6 +42,7 @@ import config_loader as cfg
 import engine_registry
 import features
 import farm_native
+import harness_backends
 import model_retry
 import runtime_paths
 import secrets_vault
@@ -193,7 +194,7 @@ _SETTINGS_KEYS = {
     "prompts", "terminal", "terminal_target", "desktop_harness",
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
-    "planner_model",
+    "planner_model", "harness_backend",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -2366,6 +2367,71 @@ async def list_agent_roles(request: Request):
     return {"roles": out}
 
 
+def _harness_backend_status(owner: str, key: str, settings: dict) -> dict:
+    """Resolved backend catalog + per-host availability for one user."""
+    try:
+        global_settings = _load_settings_yaml_preserving(
+            settings_store.SETTINGS_FILE)
+    except Exception:
+        global_settings = {}
+    cfg = harness_backends.load_config(global_settings)
+    rec = access.key_record(key) if key else None
+    harnesses = companion_harness.harnesses(owner, include_offline=True)
+    grants = harness_backends.granted(rec, cfg)
+    default = (str(settings.get("harness_backend") or "")
+               or harness_backends.default_definition(rec, cfg))
+    defs, availability = [], {}
+    for did, d in harness_backends.enabled_definitions(cfg).items():
+        if did != "farm" and grants is not None and did not in grants:
+            continue
+        res = harness_backends.resolve(did, harnesses, rec=rec, settings=cfg)
+        availability[did] = {"ok": bool(res.get("ok")),
+                             "code": str(res.get("code") or ""),
+                             "instance": res.get("instance")}
+        defs.append({
+            "id": did,
+            "label": str(d.get("label") or did),
+            "driver": str(d.get("driver") or "native"),
+            "experimental": bool(d.get("experimental")),
+            "install_hint": str(d.get("install_hint") or ""),
+            "capabilities": d.get("capabilities") or {},
+            "permission_modes": harness_backends.permission_modes(cfg, did),
+            "available": bool(res.get("ok")),
+            "code": str(res.get("code") or ""),
+        })
+    return {"default": default,
+            "granted": sorted(grants) if grants is not None else None,
+            "definitions": defs,
+            "instances": harness_backends.instances(harnesses),
+            "availability": availability}
+
+
+@router.get("/api/assistant/harness-backends")
+async def get_harness_backends(request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    return _harness_backend_status(owner, key, _load_settings(owner, key))
+
+
+class HarnessBackendSelectIn(pydantic.BaseModel):
+    definition: str = ""
+
+
+@router.post("/api/assistant/harness-backends/select")
+async def select_harness_backend(k: HarnessBackendSelectIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    settings = _load_settings(owner, key)
+    status = _harness_backend_status(owner, key, settings)
+    did = str(k.definition or "").strip()
+    valid = {d.get("id") for d in status.get("definitions") or []}
+    if did not in valid:
+        raise HTTPException(400, "backend not available for this account")
+    settings["harness_backend"] = did
+    _save_settings(owner, settings, key)
+    return {"ok": True, "default": did}
+
+
 @router.post("/api/assistant/agent-profiles")
 async def save_agent_profile(k: ProfileIn, request: Request):
     p = dict(k.profile or {})
@@ -2966,6 +3032,15 @@ async def assistant_config(request: Request):
     if cached and now - cached[0] < 2.5:
         return copy.deepcopy(cached[1])
     ctx = await run_in_threadpool(_context, request)
+    try:
+        _key = _store_key(request)
+        _settings = _load_settings(owner, _key)
+        ctx["harness_backend"] = str(_settings.get("harness_backend") or "")
+        ctx["harness_backends"] = _harness_backend_status(owner, _key, _settings)
+    except Exception:
+        ctx.setdefault("harness_backend", "")
+        ctx.setdefault("harness_backends", {"definitions": [], "instances": [],
+                                            "availability": {}})
     if companion_harness.connected(owner):
         # Never block first paint on a companion round-trip. The Tools tab
         # fetches the plugin catalog separately; use it here only if warm.
