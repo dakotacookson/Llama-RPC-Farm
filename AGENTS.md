@@ -816,3 +816,20 @@ anything that runs shell commands:
 - **Tool-trace live bug:** `_asstSegmentsHtml` must pass `seg.row || seg` — the
   live final rebuild stores `{type:"tool", row}` while persisted segments are
   flattened; passing the wrapper made every tool render as running.
+
+## 2026-12-05 external harness backends (Cloud Harnesses)
+
+- `src/harness_backends.py` = backend definitions vs per-host instances; `resolve`
+  refuses (`harness_offline`/`backend_not_granted`/`backend_auth_required`/
+  `backend_unavailable`/`capability_missing`) and never falls back. `auth:"unknown"`
+  is accepted (passive detection), `signed_out` refuses.
+- `src/assistant_acp.py` = ACP v1 client (transport-agnostic) used for master-hosted
+  agents and event mapping. Companion-hosted agents run the bridge in
+  `desktop/lib/acp.js`; the farm sends `backend_*` jobs (args under `args`) and
+  receives `job_event` frames via `companion_harness.dispatch_job_event`
+  (`enqueue_job(on_event=...)`).
+- Chats store `backend` + `acp_session_id`. Composer **Harness** selector sends
+  `backend`; first external turn pins it. External path lives in
+  `_external_backend_chat`; approvals reuse `_ask_raw` → `/api/assistant/answer`;
+  only Full bypass auto-approves. Resume via `backend_session_attach`.
+- Anti-ban: no credential sharing/probing/relay/resale; official ACP adapter only.

@@ -22229,6 +22229,11 @@ async function _asstSelectChat(id) {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
     _asst.activeChatMeta = c;
     _asst.chatId = c.id;
+    const _bsel = $("#asst-chat-backend");
+    if (_bsel) {
+      const _bv = String(c.backend || _asstBackendDefault || "farm");
+      if ([..._bsel.options].some(o => o.value === _bv)) _bsel.value = _bv;
+    }
     _asst.history = c.messages || [];
     _asst.pinnedDocs = c.pinned_docs || [];
     _asstRenderHistory();
@@ -22305,6 +22310,11 @@ async function _asstHandleRemoteChatDeleted(ids) {
 }
 
 async function _asstNewChat(silent = false) {
+  const _bsel = $("#asst-chat-backend");
+  if (_bsel) {
+    const _bv = String(_asstBackendDefault || "farm");
+    if ([..._bsel.options].some(o => o.value === _bv)) _bsel.value = _bv;
+  }
   _asst.chatId = null;
   _asst.activeChatMeta = null;
   _asst.history = [];
@@ -22498,6 +22508,7 @@ async function loadAssistant() {
       _asst.settingsReady = true;
     }
     await chatsP;
+    _asstLoadBackendPicker();
     _asstLoadNotifications();
     _asstStartSettingsStream();
     if (!_asst.harnessTimer) {
@@ -22921,6 +22932,7 @@ async function asstSend() {
     model, capability,
     decision_model: $("#asst-decision")?.value || "",
     agent: $("#asst-agent")?.value || "",
+    backend: $("#asst-chat-backend")?.value || "",
     messages: _asst.history
       .filter(m => m.role !== "assistant" || String(m.content || "").trim())
       .map(m => ({ role: m.role, content: m.content })),
@@ -23746,6 +23758,23 @@ async function _asstLoadHarnessBackends(force) {
   }
 }
 on("#asst-hb-refresh", "click", () => _asstLoadHarnessBackends(true));
+
+let _asstBackendDefault = "farm";
+async function _asstLoadBackendPicker() {
+  const sel = $("#asst-chat-backend");
+  if (!sel) return;
+  try {
+    const r = await api("GET", "/api/assistant/harness-backends");
+    const defs = r.definitions || [];
+    _asstBackendDefault = String(r.default || "farm");
+    sel.innerHTML = defs.map(d => {
+      const code = d.available ? "" : " · " + (d.code || "unavailable");
+      return `<option value="${escHtml(d.id)}">${escHtml(d.label || d.id)}${escHtml(code)}</option>`;
+    }).join("") || '<option value="farm">Farm</option>';
+    const cur = (_asst.activeChatMeta && _asst.activeChatMeta.backend) || _asstBackendDefault;
+    if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+  } catch (_) {}
+}
 
 
 on("#asst-settings-btn", "click", _asstOpenSettings);

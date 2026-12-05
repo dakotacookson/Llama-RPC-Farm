@@ -1355,6 +1355,7 @@ def _normalize_store(data: dict) -> dict:
                       "summary_upto": int(c.get("summary_upto") or 0),
                       "summary_anchor": str(c.get("summary_anchor") or "")[:64],
                       "backend": str(c.get("backend") or "")[:80],
+                      "acp_session_id": str(c.get("acp_session_id") or "")[:200],
                       "archived": bool(c.get("archived")),
                       "created": float(c.get("created") or time.time()),
                       "updated": float(c.get("updated") or time.time())})
@@ -1514,7 +1515,8 @@ def _chat_backend(owner: str, key: str, chat_id: str) -> str:
 
 
 @_store_locked
-def _set_chat_backend(owner: str, chat_id: str, key: str, backend: str) -> None:
+def _set_chat_backend(owner: str, chat_id: str, key: str, backend: str,
+                      acp_session_id: str = "") -> None:
     if not chat_id:
         return
     try:
@@ -1523,6 +1525,8 @@ def _set_chat_backend(owner: str, chat_id: str, key: str, backend: str) -> None:
         if chat is None:
             return
         chat["backend"] = str(backend or "")[:80]
+        if acp_session_id:
+            chat["acp_session_id"] = str(acp_session_id)[:200]
         _write_store(owner, data, key)
     except Exception:
         pass
@@ -1574,6 +1578,7 @@ def _chat_view(c: dict, active: str = "") -> dict:
             "workspace": _clean_workspace(c.get("workspace")),
             "harness_id": _clean_harness_id(c.get("harness_id")),
             "backend": str(c.get("backend") or ""),
+            "acp_session_id": str(c.get("acp_session_id") or ""),
             "created": c.get("created"), "updated": c.get("updated"),
             "archived": bool(c.get("archived")),
             "active": c["id"] == active}
@@ -1659,7 +1664,8 @@ def _save_chat(owner: str, chat_id: str, messages: list,
                title: str | None = None, pinned_docs: list | None = None,
                key: str = "", workspace: str | None = None,
                harness_id: str | None = None,
-               backend: str | None = None) -> dict | None:
+               backend: str | None = None,
+               acp_session_id: str | None = None) -> dict | None:
     data = _read_store(owner, key)
     chat = _find_chat(data, chat_id)
     if chat is None:
@@ -1682,6 +1688,8 @@ def _save_chat(owner: str, chat_id: str, messages: list,
         chat["harness_id"] = _clean_harness_id(harness_id)
     if backend is not None:
         chat["backend"] = str(backend or "")[:80]
+    if acp_session_id is not None:
+        chat["acp_session_id"] = str(acp_session_id or "")[:200]
     chat["updated"] = time.time()
     data["active_chat"] = chat_id
     _write_store(owner, data, key)
@@ -7711,6 +7719,24 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             sess = _ACP_SESSIONS.get((owner, session_key))
             if (not sess or sess.get("definition") != backend_id
                     or sess.get("harness_id") != hid):
+                sess = None
+                # Resume across a farm restart: the companion may still hold
+                # the ACP session; attach instead of starting a new one.
+                stored_sid = str(chat.get("acp_session_id") or "")
+                if stored_sid:
+                    att = await companion_harness.enqueue_job(owner, {
+                        "kind": "backend_session_attach",
+                        "session_key": session_key, "args": {},
+                    }, timeout=30, harness_id=hid)
+                    if att.get("ok"):
+                        _sid = str((att.get("data") or {}).get("session_id")
+                                   or "")
+                        if _sid:
+                            sess = {"session_id": _sid,
+                                    "definition": backend_id,
+                                    "harness_id": hid, "workspace": ws}
+                            _ACP_SESSIONS[(owner, session_key)] = sess
+            if sess is None:
                 _new_task = asyncio.create_task(
                     companion_harness.enqueue_job(owner, {
                         "kind": "backend_session_new",
@@ -7737,7 +7763,8 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                 _ACP_SESSIONS[(owner, session_key)] = sess
                 if c.chat_id:
                     await run_in_threadpool(_set_chat_backend,
-                                            owner, c.chat_id, key, backend_id)
+                                            owner, c.chat_id, key, backend_id,
+                                            sid)
             last_user = next((str(m.content) for m in reversed(c.messages)
                               if getattr(m, "role", "") == "user"), "")
             q: asyncio.Queue = asyncio.Queue()
@@ -7870,9 +7897,10 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                     if reasoning:
                         turn["reasoning"] = reasoning
                     saved.append(turn)
-                    await run_in_threadpool(_save_chat, owner, c.chat_id, saved,
-                                            None, None, key, None, None,
-                                            backend_id)
+                    await run_in_threadpool(
+                        _save_chat, owner, c.chat_id, saved,
+                        None, None, key, None, None, backend_id,
+                        sess["session_id"])
                 except Exception:
                     pass
             yield _sse({"final": full[:200000]})
@@ -7902,6 +7930,12 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         _backend_id = str(settings.get("harness_backend") or "").strip()
     if _backend_id and _backend_id != "farm":
         return _external_backend_chat(c, request, settings, _backend_id)
+    if _backend_id == "farm" and c.chat_id:
+        try:
+            await run_in_threadpool(_set_chat_backend, owner, c.chat_id,
+                                    store_key, "farm")
+        except Exception:
+            pass
     companion_mode = companion_harness.connected(owner)
     plugin_catalog = {}
     if companion_mode:

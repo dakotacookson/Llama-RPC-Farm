@@ -721,3 +721,19 @@ browser localStorage.
 The Harness terminal and chat UI are heavily inspired by
 [OpenCode](https://opencode.ai)'s harness and interaction design. No OpenCode
 source code is copied or bundled; this is an independent implementation.
+
+## Cloud harnesses (external agent backends)
+
+The Harness can run a chat on an external agent harness instead of the farm's
+own tool loop. Starting with **Claude Code** (ACP), the agent runs on a
+connected machine that advertises it; the farm brokers the session and renders
+its text, thinking, tool calls, and approvals in the same transcript. Configure
+and inspect backends under **Harness Settings → Cloud Harnesses** (the model
+provider section is now **Cloud API**). Pick the backend per chat from the
+composer's **Harness** selector.
+
+A backend that cannot start refuses explicitly (`harness_offline`,
+`backend_not_granted`, `backend_auth_required`, `backend_unavailable`,
+`capability_missing`) rather than falling back to another machine or the farm
+loop. Approvals use the normal Harness modal; only **Full bypass** auto-approves,
+and credentials stay on the host. See `docs/harness-backends.md`.

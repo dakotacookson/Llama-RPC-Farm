@@ -100,3 +100,27 @@ companion WS). New companion job kinds: `backend_probe`, `backend_session_new`,
 `session/update` maps to the Harness SSE events; `session/request_permission`
 uses the existing approval UI. Pin ACP v1. Credential/sandbox masking is per
 instance on the host.
+
+## Selection, approvals, resume
+
+- **Per-chat picker.** The Harness composer has a **Harness** selector. It lists
+  the definitions your key is granted, marks unavailable ones with their refusal
+  code, and defaults to your saved backend. Each message sends the chosen
+  backend; the first external turn pins it on the chat record (`backend`).
+  Choosing `farm` pins the chat back to the native loop.
+- **Approvals.** ACP `session/request_permission` becomes the normal Harness
+  approval modal; the selected option is sent back as the ACP outcome, and a
+  skip/cancel sends `cancelled`. The only auto-approval is **Full bypass**, which
+  the user must enable explicitly. We never silently approve for the user.
+- **Resume.** The chat stores `acp_session_id`. While the companion still holds
+  the session, the farm attaches (`backend_session_attach`) instead of starting a
+  new one; if the host restarted, it starts a fresh session. Farm restart alone
+  does not lose a live companion session.
+- **Refusals** still never fall back: `harness_offline`, `backend_not_granted`,
+  `backend_auth_required`, `backend_unavailable`, `capability_missing`.
+
+## Anti-ban status
+
+Detection is passive (`--version` only); no login, MCP, hooks, or credential
+reads. Instances use the host's own sign-in. We do not share, centralize, or
+resell subscriptions, and we do not emulate provider permission modes.
