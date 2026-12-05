@@ -8073,3 +8073,40 @@ html.calm-motion .overview-live i { animation: none !important; }
 #acc-cred-value { width: auto; display: inline-block; }
 
 .docs-cat { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 10px 10px 3px; }
+
+/* ============================== embedded companion framing ============================== */
+/* The companion sets farm_companion=1 and hides the sidebar. Keep the global
+   status strip in flow and let the active tab fill the remaining height so a
+   fixed-height Harness/settings pane can never clip the composer at the
+   bottom. These higher-specificity rules beat the companion's injected
+   !important CSS, so existing companion builds are fixed without an update. */
+body.companion main {
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100vh !important;
+  height: 100dvh !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  overflow: hidden !important;
+}
+body.companion #farm-status-strip { flex: 0 0 auto !important; }
+body.companion main > .tab.active {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow: auto !important;
+}
+body.companion main > #tab-assistant.active {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  padding: 0 !important;
+  overflow: hidden !important;
+}
+body.companion main > #tab-settings.active {
+  flex: 1 1 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  overflow: auto !important;
+}

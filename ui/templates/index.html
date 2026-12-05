@@ -30,7 +30,7 @@
   <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16.png?v={{ asset_v }}">
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png?v={{ asset_v }}">
 </head>
-<body>
+<body{% if companion %} class="companion"{% endif %}>
   <canvas id="bg-waves" aria-hidden="true"></canvas>
   <aside id="sidebar" aria-label="Primary">
     <div class="sidebar-brand">

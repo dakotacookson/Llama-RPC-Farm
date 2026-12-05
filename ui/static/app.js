@@ -12,6 +12,15 @@ function on(sel, evt, fn) {
 }
 console.log("[ui] app.js loaded");
 
+/* Embedded companion (cookie set by the desktop/mobile shell): tag <body> so
+   the layout CSS can keep fixed-height panes from clipping the composer under
+   the global status strip. Works even for companion builds that predate it. */
+try {
+  if (/(?:^|;\s*)farm_companion=1(?:;|$)/.test(document.cookie || "")) {
+    document.body.classList.add("companion");
+  }
+} catch (_) {}
+
 /* Access-key identity: persisted locally, attached to every API call.
    Set once via the key modal (or pre-seeded by pasting the generated
    token). Keys scope model visibility server-side; loopback console
