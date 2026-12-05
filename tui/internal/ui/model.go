@@ -2427,7 +2427,7 @@ func (m *Model) renderThinkingBlock(idx int, msg api.Message, width int) string 
 		b.WriteString(lipgloss.NewStyle().Foreground(accent).Italic(true).Render(phrase+"…") + "\n")
 	}
 	bg := mixHex(m.surfaceHex, m.themeBG, 0.55)
-	box := lipgloss.NewStyle().Padding(0, 1).Width(max(30, width)).Render(strings.TrimRight(b.String(), "\n"))
+	box := lipgloss.NewStyle().Padding(1, 1).Width(max(30, width)).Render(strings.TrimRight(b.String(), "\n"))
 	return withGuide(paintBlock(box, bg, max(30, width)))
 }
 
@@ -2499,7 +2499,7 @@ func (m *Model) renderToolCard(key string, t api.Tool, width int) string {
 			}
 			return stateCol
 		}()).
-		Padding(0, 1).
+		Padding(1, 1).
 		Width(max(24, width-2)).
 		Render(header + body.String())
 	return withGuide(paintBlock(box, mixHex(m.surfaceHex, m.themeBG, 0.30), lipgloss.Width(box)))
@@ -2537,7 +2537,7 @@ func (m *Model) renderToolBlock(idx int, tools []api.Tool, width int) string {
 	}
 	bg := mixHex(m.surfaceHex, m.themeBG, 0.35)
 	boxW := max(30, width)
-	box := lipgloss.NewStyle().Padding(0, 1).Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
+	box := lipgloss.NewStyle().Padding(1, 1).Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
 	return paintBlock(box, bg, boxW)
 }
 
@@ -2729,7 +2729,7 @@ func (m *Model) renderAssistantText(text string) string {
 		ab.WriteString(text)
 	}
 	boxW := max(30, m.viewport.Width-4)
-	box := lipgloss.NewStyle().Padding(0, 1).Width(boxW).
+	box := lipgloss.NewStyle().Padding(1, 1).Width(boxW).
 		Render(strings.TrimRight(ab.String(), "\n"))
 	return withGuide(paintBlock(box, m.surfaceHex, boxW))
 }
