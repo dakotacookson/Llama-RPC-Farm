@@ -3351,18 +3351,23 @@ def _rrf(lists, k=60):
 async def _recall(collection: str, model: str, query: str, k: int,
                   owner: str = "", scopes=None, legacy: bool = True,
                   deep: bool = False, graph: bool = False, hops: int = 1,
-                  rerank: bool = False) -> list:
+                  rerank: bool = False, as_of=None) -> list:
     if not query:
         return []
     k = max(1, min(int(k or 4), 12))
     pool_k = k * 4 if (graph or rerank) else k
+    try:
+        query_as_of = float(as_of) if as_of else time.time()
+    except (TypeError, ValueError):
+        query_as_of = time.time()
     lanes = []
     if owner:
         try:
             from farm_addons import memory_brain
             brain = []
             for r in memory_brain.recall(owner, scopes=scopes, query=query,
-                                         k=pool_k, as_of=time.time()):
+                                         k=pool_k, now=query_as_of,
+                                         as_of=query_as_of):
                 brain.append({
                     "source": (r.get("source")
                                or "memory:" + str(r.get("kind") or "")),
@@ -3382,7 +3387,8 @@ async def _recall(collection: str, model: str, query: str, k: int,
                 deep_hits = []
                 seen = {h.get("doc_id") for h in brain}
                 for r in memory_brain.deep_recall(
-                        owner, scopes=scopes, query=query, k=pool_k):
+                        owner, scopes=scopes, query=query, k=pool_k,
+                        now=query_as_of):
                     if r.get("id") in seen:
                         continue
                     deep_hits.append({
@@ -3403,7 +3409,7 @@ async def _recall(collection: str, model: str, query: str, k: int,
             if graph:
                 graph_hits = []
                 for r in memory_brain.graph_recall(
-                        owner, query=query, scopes=scopes, as_of=time.time(),
+                        owner, query=query, scopes=scopes, as_of=query_as_of,
                         hops=hops, k=pool_k):
                     graph_hits.append({
                         "source": (r.get("source") or "graph:fact"),
@@ -4364,7 +4370,9 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "explicitly asks you to remember a durable fact or preference. "
             "For a relational or time-bound fact, pass subject/predicate/object "
             "and, when known, valid_from/valid_to in ISO form; that feeds the "
-            "temporal graph and lets later questions ask what was true then.")
+            "temporal graph and lets later questions ask what was true then. "
+            "For a historical/as-of question, pass `as_of` (ISO date) to "
+            "`search_memory`.")
         try:
             turns = sum(1 for m in (getattr(c, "messages", None) or [])
                         if getattr(m, "role", "") == "user")
@@ -6726,7 +6734,8 @@ async def _execute_tool_text(name, args, spec, user, session,
                 legacy=bool(spec.get("legacy", True)),
                 deep=bool(spec.get("deep")),
                 graph=bool(mem_settings.get("memory_graph")),
-                rerank=bool(mem_settings.get("memory_rerank")))
+                rerank=bool(mem_settings.get("memory_rerank")),
+                as_of=_memory_ts(args.get("as_of")))
             _alog("memory_tool collection=%s hits=%d scopes=%s",
                   spec["collection"], len(mh), ",".join(scopes))
             return _format_memory_hits(mh)

@@ -1042,3 +1042,11 @@ anything that runs shell commands:
   auto-detects; `rerank_mode` reports onnx. Lexical fallback remains.
 - **Smoke test:** `scripts/brain_smoke.py` proves as-of/supersede, board/run
   recall, rerank, extraction, and eval in one command.
+
+## 2026-12-05 as-of recall from chat
+
+- `search_memory` accepts optional `as_of` (ISO/epoch); `_recall` uses it for
+  both the index (`recall(as_of=)`) and the temporal graph
+  (`graph_recall(as_of=)`), so chat can answer “what was true then”.
+- Prompt guidance tells the model to pass `as_of` for historical questions.
+  Test covers old vs current facts on the same subject/predicate.

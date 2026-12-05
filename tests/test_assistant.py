@@ -1201,3 +1201,27 @@ def test_save_memory_structured_feeds_graph(monkeypatch, tmp_path):
     hits = mb.graph_recall("o", query="vault", scopes=["private:o"],
                            as_of=time.time() + 10)
     assert hits and any(x["object"] == "nas" for x in hits)
+
+
+def test_recall_as_of_historical_fact(monkeypatch, tmp_path):
+    import asyncio, time
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    from farm_addons import memory_brain as mb
+    now = time.time()
+    mb.remember("o", scope="org:o", kind="fact",
+                text="the vault is on nas", origin="owner",
+                subject="vault", predicate="is_on", object="nas",
+                valid_from=now - 100)
+    mb.remember("o", scope="org:o", kind="fact",
+                text="the vault is on synology", origin="owner",
+                subject="vault", predicate="is_on", object="synology",
+                valid_from=now - 50)
+    old = asyncio.run(assistant._recall(
+        "", "", "vault", 4, owner="o", scopes=["org:o"], legacy=False,
+        graph=True, as_of=now - 75))
+    cur = asyncio.run(assistant._recall(
+        "", "", "vault", 4, owner="o", scopes=["org:o"], legacy=False,
+        graph=True, as_of=now))
+    assert any("on nas" in h["text"] for h in old)
+    assert any("synology" in h["text"] for h in cur)
+    assert all("synology" not in h["text"] for h in old)

@@ -108,6 +108,8 @@ subject+predicate closes the prior edge (`valid_to`, `superseded_by`) and the
 - `recall(..., as_of=T)` answers "what was true at T";
 - `graph_recall(owner, query, as_of=T, hops=N)` returns temporal/entity facts,
   with 1–2 hop expansion over the edge graph;
+- `search_memory` accepts an optional `as_of` (ISO date/time) so chat can ask
+  “what was true then”, not only “now”;
 - `rebuild_index()` rebuilds the graph from the file store.
 
 The graph is **derived**, never the source of truth. Plain facts still work;
