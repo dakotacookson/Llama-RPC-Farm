@@ -1,5 +1,6 @@
 """Model configs, tuning, placement advice, and model discovery."""
 import os
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 
 import pydantic
@@ -598,6 +599,29 @@ def _file_entry(path):
             "size_gb": round(os.path.getsize(path) / 1e9, 1) if exists else 0}
 
 
+BUNDLE_MANIFEST = "farm-bundle.json"
+
+
+def _bundle_roots(paths):
+    """Directories that are hf_downloader bundles for any of these files.
+
+    A bundle owns everything inside it: model shards, companions, tokenizer,
+    config/metadata and the manifest. Delete the whole folder so a model
+    removal does not leave those behind.
+    """
+    roots = set()
+    for p in paths:
+        if not p:
+            continue
+        d = p if os.path.isdir(p) else os.path.dirname(os.path.abspath(p))
+        while d and d != os.path.dirname(d):
+            if os.path.isfile(os.path.join(d, BUNDLE_MANIFEST)):
+                roots.add(d)
+                break
+            d = os.path.dirname(d)
+    return roots
+
+
 @router.delete("/api/models/scan-file")
 async def delete_scanned_file(delete_file: bool = False, path: str = ""):
     """Delete a scanned artifact file (store:// form) from the store.
@@ -826,19 +850,23 @@ class DeleteModelIn(pydantic.BaseModel):
 
 @router.delete("/api/models/{model_id}/file")
 async def delete_model_file(model_id: str, d: DeleteModelIn):
-    """Model file deletion: removes the artifact file(s) the model
-    config points at (base_path gguf + mmproj/mtp companions) from the
-    store, then removes the config itself. With delete_file=False it
-    only previews what would be deleted."""
+    """Model file deletion: removes the whole download bundle when one
+    exists (farm-bundle.json: model shards, companions, tokenizer,
+    config/metadata and the folder), otherwise the base artifact plus
+    mmproj/mtp companions. Then removes the config. With
+    delete_file=False it only previews what would be deleted."""
     m = cfg.get_model(model_id)
     if m is None:
         raise HTTPException(status_code=404, detail=f"model '{model_id}' not found")
 
     def collect():
         seen = set()
+        resolved = []
         raws = [m.get("base_path")]
         flags = m.get("flags") or {}
-        raws += [flags.get(k) for k in ("mmproj", "mtp") if flags.get(k)]
+        raws += [flags.get(k) for k in
+                 ("mmproj", "mtp", "spec-draft-model", "model-draft")
+                 if flags.get(k)]
         files = []
         for raw in raws:
             if not raw:
@@ -846,27 +874,51 @@ async def delete_model_file(model_id: str, d: DeleteModelIn):
             path = path_resolver.resolve_local(raw)
             if path not in seen:
                 seen.add(path)
+                resolved.append(path)
                 files.append(_file_entry(path))
-        return files
+        bundles = sorted(_bundle_roots(resolved))
+        # A bundle owns its whole folder: shards, companions, tokenizer,
+        # config/metadata. Preview those files too (not the manifest).
+        for b in bundles:
+            for root, dirs, names in os.walk(b):
+                dirs[:] = [x for x in dirs if x != ".cache"]
+                for name in names:
+                    if name == BUNDLE_MANIFEST:
+                        continue
+                    p = os.path.join(root, name)
+                    if p not in seen:
+                        seen.add(p)
+                        files.append(_file_entry(p))
+        return files, bundles
 
-    files = await run_in_threadpool(collect)
+    files, bundles = await run_in_threadpool(collect)
     if not d.delete_file:
-        return {"files": files}
+        return {"files": files, "bundles": bundles}
 
     def really_delete():
         deleted, errors = [], []
+        for b in bundles:
+            try:
+                shutil.rmtree(b)
+                deleted.append(b)
+            except OSError as e:
+                errors.append(f"{b}: {e}")
         for f in files:
             if not f["exists"]:
                 continue
+            p = f["path"]
+            if any(os.path.abspath(p).startswith(b + os.sep)
+                   for b in bundles):
+                continue
             try:
-                os.remove(f["path"])
-                deleted.append(f["path"])
+                os.remove(p)
+                deleted.append(p)
             except OSError as e:
-                errors.append(f"{f['path']}: {e}")
+                errors.append(f"{p}: {e}")
         if not errors:
             cfg.delete_model(model_id)
         return {"deleted": deleted, "errors": errors,
-                "config_removed": not errors}
+                "bundles": bundles, "config_removed": not errors}
     result = await run_in_threadpool(really_delete)
     if result.get("config_removed"):
         await apply_swap_config(f"model file delete {model_id}")
