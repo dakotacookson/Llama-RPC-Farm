@@ -136,3 +136,17 @@ echoes it) and is never written to farm config. Skills/Prompts/Agents are not MC
 tools — they remain Harness context/resources. Disable with `mcp_farm:false` on
 the job. Note the adapter needs Claude Code ≥ 2.1.328 to accept session MCP
 servers.
+
+## Farm-hosted backends
+
+The master can host an ACP agent itself, so Claude Code works with no desktop
+companion. `src/harness_local.py` passively detects installed agents on the farm
+host (`claude-agent-acp`, `codex-acp`, `opencode`) and advertises a synthetic
+host (`farm-host`) in the same instance list; the Cloud Harnesses panel shows it
+as **Farm host**. When no companion advertises the definition, the master runs
+the agent over stdio via `assistant_acp` with a **strict env allowlist** (no
+farm secrets), and passes the Farm MCP endpoint at `127.0.0.1:8198/mcp` with the
+caller's key. Detection is cached briefly and is passive (`--version` only).
+
+Security note: a farm-hosted agent runs as the farm OS user, so it can reach the
+farm host's files; only enable it on a trusted box.

@@ -1,0 +1,237 @@
+"""Farm-hosted ACP backends.
+
+The machine running the farm app (the master) can host an external agent
+harness itself, so Claude Code is usable without a desktop companion. This
+module detects local ACP agents and runs one over stdio with a strict
+environment allowlist.
+
+Anti-ban: detection is passive (`--version` only); we never sign in, read
+credentials, or share a subscription. The agent uses its own local login.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import platform
+import shutil
+import subprocess
+import sys
+import time
+
+LOCAL_ID = "farm-host"
+LOCAL_NAME = "Farm host"
+
+# Known ACP agents we can host on the master. Only ones found on disk are
+# advertised. `command` is the argv used to launch the adapter.
+DEFINITIONS = {
+    "claude-code": {
+        "label": "Claude Code",
+        "command": ["claude-agent-acp"],
+        "capabilities": {"models": True, "reasoning": True, "compaction": True,
+                         "mcp": True, "resume": True, "steering": False},
+    },
+    "codex": {
+        "label": "Codex",
+        "command": ["codex-acp"],
+        "capabilities": {"models": True, "reasoning": True, "compaction": True,
+                         "mcp": True, "resume": True},
+    },
+    "opencode": {
+        "label": "OpenCode",
+        "command": ["opencode", "acp"],
+        "capabilities": {"models": True, "reasoning": True, "compaction": True,
+                         "mcp": True, "resume": True},
+    },
+}
+
+_ENV_ALLOW = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE",
+              "TMPDIR", "TERM", "TZ"}
+_ENV_PREFIX = ("LC_", "XDG_")
+
+
+def _extra_bins() -> list[str]:
+    home = os.path.expanduser("~")
+    out = [os.path.join(home, ".local", "bin"),
+           os.path.join(home, ".npm-global", "bin"),
+           os.path.join(home, ".volta", "bin"),
+           os.path.join(home, ".bun", "bin")]
+    try:
+        nvm = os.path.join(home, ".nvm", "versions", "node")
+        for v in os.listdir(nvm):
+            out.append(os.path.join(nvm, v, "bin"))
+    except OSError:
+        pass
+    return out
+
+
+def _search_path() -> str:
+    parts = [p for p in (os.environ.get("PATH") or "").split(os.pathsep) if p]
+    parts += _extra_bins()
+    seen, out = set(), []
+    for p in parts:
+        if p and p not in seen:
+            seen.add(p)
+            out.append(p)
+    return os.pathsep.join(out)
+
+
+def _which(name: str) -> str:
+    return shutil.which(name, path=_search_path()) or ""
+
+
+def _version(exe: str) -> str:
+    try:
+        r = subprocess.run([exe, "--version"], capture_output=True, text=True,
+                           timeout=5)
+        return (r.stdout or r.stderr or "").strip().splitlines()[0][:60]
+    except Exception:
+        return ""
+
+
+_CACHE = {"ts": 0.0, "data": []}
+_CACHE_TTL = 60.0
+
+
+def detect_backends(force: bool = False) -> list[dict]:
+    now = time.time()
+    if not force and now - float(_CACHE.get("ts") or 0) < _CACHE_TTL:
+        return list(_CACHE.get("data") or [])
+    out = []
+    for did, d in DEFINITIONS.items():
+        exe = _which(d["command"][0])
+        if not exe:
+            continue
+        argv = [exe] + list(d["command"][1:])
+        out.append({
+            "definition": did,
+            "version": _version(exe),
+            "auth": "unknown",
+            "account": "",
+            "capabilities": dict(d.get("capabilities") or {}),
+            "platform": sys.platform,
+            "command": argv,
+        })
+    _CACHE["ts"] = now
+    _CACHE["data"] = out
+    return list(out)
+
+
+def farm_harness() -> dict:
+    """Synthetic harness row so the master is a selectable backend host."""
+    return {
+        "id": LOCAL_ID,
+        "name": LOCAL_NAME,
+        "platform": sys.platform,
+        "arch": platform.machine(),
+        "version": "",
+        "workspace": os.path.expanduser("~"),
+        "connected": True,
+        "backends": detect_backends(),
+    }
+
+
+def child_env(exe: str) -> dict:
+    """Strict env for the agent: no farm secrets, just the OS basics."""
+    env = {}
+    for k, v in os.environ.items():
+        if k in _ENV_ALLOW or k.startswith(_ENV_PREFIX):
+            env[k] = v
+    # Ensure the adapter's own bin dir (and node) is on PATH.
+    d = os.path.dirname(exe)
+    env["PATH"] = d + os.pathsep + _search_path()
+    return env
+
+
+def farm_mcp_server(key: str, port: str = "8198") -> list:
+    """The Farm Addons MCP endpoint as an ACP HTTP MCP server (local only)."""
+    key = str(key or "").strip()
+    if not key:
+        return []
+    return [{
+        "type": "http",
+        "name": "farm",
+        "url": f"http://127.0.0.1:{port}/mcp",
+        "headers": [{"name": "Authorization", "value": "Bearer " + key}],
+    }]
+
+
+class LocalAcpTransport:
+    """Spawn an ACP agent on the master and pump newline-delimited JSON."""
+
+    def __init__(self, argv: list[str], cwd: str = ""):
+        self.argv = [str(x) for x in (argv or [])]
+        self.cwd = cwd or os.path.expanduser("~")
+        self.proc = None
+        self._reader = None
+        self._closed = False
+
+    async def start(self, on_frame) -> None:
+        if not self.argv:
+            raise RuntimeError("no ACP command")
+        env = child_env(self.argv[0])
+        self.proc = await asyncio.create_subprocess_exec(
+            *self.argv, cwd=self.cwd, env=env,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+        self._reader = asyncio.create_task(self._read(on_frame))
+
+    async def _read(self, on_frame) -> None:
+        proc = self.proc
+        if proc is None or proc.stdout is None:
+            return
+        while True:
+            line = await proc.stdout.readline()
+            if not line:
+                break
+            try:
+                frame = json.loads(line.decode("utf-8", "replace"))
+            except Exception:
+                continue
+            if not isinstance(frame, dict):
+                continue
+            try:
+                out = on_frame(frame)
+                if asyncio.iscoroutine(out):
+                    await out
+            except Exception:
+                pass
+
+    async def send(self, frame: dict) -> None:
+        if self.proc is None or self.proc.stdin is None:
+            raise RuntimeError("ACP transport is not running")
+        data = (json.dumps(frame) + "\n").encode("utf-8")
+        self.proc.stdin.write(data)
+        try:
+            await self.proc.stdin.drain()
+        except Exception:
+            raise RuntimeError("ACP transport closed")
+
+    async def close(self) -> None:
+        self._closed = True
+        proc = self.proc
+        self.proc = None
+        if proc is not None:
+            try:
+                if proc.stdin is not None:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            try:
+                await asyncio.wait_for(proc.wait(), timeout=5)
+            except Exception:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+        if self._reader is not None:
+            self._reader.cancel()
+            try:
+                await self._reader
+            except Exception:
+                pass

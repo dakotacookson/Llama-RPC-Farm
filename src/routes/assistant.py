@@ -44,6 +44,7 @@ import engine_registry
 import features
 import farm_native
 import harness_backends
+import harness_local
 import model_retry
 import runtime_paths
 import secrets_vault
@@ -2417,6 +2418,10 @@ def _harness_backend_status(owner: str, key: str, settings: dict) -> dict:
     cfg = harness_backends.load_config(global_settings)
     rec = access.key_record(key) if key else None
     harnesses = companion_harness.harnesses(owner, include_offline=True)
+    try:
+        harnesses = list(harnesses) + [harness_local.farm_harness()]
+    except Exception:
+        pass
     grants = harness_backends.granted(rec, cfg)
     default = (str(settings.get("harness_backend") or "")
                or harness_backends.default_definition(rec, cfg))
@@ -7680,6 +7685,156 @@ def _backend_refusal_text(backend_id: str, res: dict) -> str:
             % (backend_id, hints.get(code, code), code))
 
 
+_LOCAL_ACP: dict = {}
+
+
+async def _local_backend_stream(c, request, settings, backend_id, ws,
+                                session_key, owner, key, user):
+    """Run one turn on an ACP agent hosted by the farm master itself."""
+    yield ": connected\n\n"
+    full_parts, reason_parts = [], []
+    try:
+        entry = _LOCAL_ACP.get((owner, session_key))
+        if not entry or entry.get("definition") != backend_id:
+            backs = harness_local.detect_backends()
+            found = next((b for b in backs
+                          if b.get("definition") == backend_id), None)
+            if not found:
+                yield _sse({"error": "%s is not installed on the farm host."
+                            % backend_id})
+                return
+            argv = found.get("command") or ["claude-agent-acp"]
+            cwd = ws or os.path.expanduser("~")
+            transport = harness_local.LocalAcpTransport(argv, cwd)
+            acp = assistant_acp.AcpSession(transport.send)
+            await transport.start(acp.handle_frame)
+            try:
+                await acp.initialize()
+                mcp = harness_local.farm_mcp_server(
+                    access.request_key(request) or "")
+                sid = await acp.new_session(cwd, mcp_servers=mcp)
+            except Exception:
+                await transport.close()
+                raise
+            entry = {"definition": backend_id, "transport": transport,
+                     "acp": acp, "session_id": sid, "cwd": cwd}
+            _LOCAL_ACP[(owner, session_key)] = entry
+            if c.chat_id:
+                await run_in_threadpool(_set_chat_backend, owner, c.chat_id,
+                                        key, backend_id, sid)
+        acp = entry["acp"]
+        sid = entry["session_id"]
+        q: asyncio.Queue = asyncio.Queue()
+
+        def on_event(ev):
+            try:
+                q.put_nowait(("ev", ev))
+            except Exception:
+                pass
+
+        acp._on_event = on_event
+
+        def perm_handler(params):
+            opts = (params or {}).get("options") or []
+            if settings.get("bypass_permissions"):
+                oid = None
+                for o in opts:
+                    if str(o.get("kind") or "").startswith("allow"):
+                        oid = o.get("optionId")
+                        break
+
+                async def _auto(o=oid):
+                    return o or ""
+                return _auto()
+            labels, l2i = [], {}
+            for i, o in enumerate(opts):
+                lab = str(o.get("name") or o.get("optionId")
+                          or ("Option %d" % (i + 1)))
+                if lab in l2i:
+                    lab = "%s (%d)" % (lab, i + 1)
+                labels.append({"label": lab,
+                               "description": str(o.get("kind") or "")})
+                l2i[lab] = o.get("optionId")
+            tc = (params or {}).get("toolCall") or {}
+            qtext = str(tc.get("title") or tc.get("kind")
+                        or "The agent requests approval")
+
+            async def ask():
+                ans = await _ask_raw({
+                    "title": "Claude Code approval",
+                    "questions": [{"header": "Approval", "question": qtext,
+                                   "options": labels,
+                                   "allow_custom": False}]}, user, q)
+                if not ans:
+                    return ""
+                sel = (ans.get("answers") or [{}])[0].get("selected") or []
+                return l2i.get(str(sel[0]), "") if sel else ""
+            return ask()
+
+        acp.set_permission_handler(perm_handler)
+        last_user = next((str(m.content) for m in reversed(c.messages)
+                          if getattr(m, "role", "") == "user"), "")
+        prompt_task = asyncio.create_task(acp.prompt(sid, last_user))
+        while True:
+            if prompt_task.done() and q.empty():
+                break
+            try:
+                kind, payload = await asyncio.wait_for(q.get(), timeout=10.0)
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
+                continue
+            if kind == "event":
+                yield _sse(payload)
+                continue
+            ev = payload if isinstance(payload, dict) else {}
+            typ = ev.get("type")
+            if typ == "text":
+                txt = str(ev.get("text") or "")
+                if txt:
+                    full_parts.append(txt)
+                    yield _sse({"choices": [{"delta": {"content": txt}}]})
+            elif typ == "thought":
+                txt = str(ev.get("text") or "")
+                if txt:
+                    reason_parts.append(txt)
+                    yield _sse({"choices": [{"delta": {
+                        "reasoning_content": txt}}]})
+            elif typ == "tool_call":
+                yield _sse({"tool_call": {
+                    "name": ev.get("name") or "tool",
+                    "arguments": ev.get("arguments") or {},
+                    "id": ev.get("id") or ""}})
+            elif typ == "tool_update":
+                yield _sse({"tool_result": {
+                    "name": ev.get("name") or "tool",
+                    "id": ev.get("id") or "",
+                    "output": ev.get("output") or ""}})
+        await prompt_task
+        full = "".join(full_parts) or "(The harness finished without text output.)"
+        reasoning = "".join(reason_parts)
+        if c.chat_id:
+            try:
+                saved = [{"role": m.role, "content": m.content}
+                         for m in c.messages]
+                turn = {"role": "assistant", "content": full}
+                if reasoning:
+                    turn["reasoning"] = reasoning
+                saved.append(turn)
+                await run_in_threadpool(
+                    _save_chat, owner, c.chat_id, saved, None, None, key,
+                    None, None, backend_id, sid)
+            except Exception:
+                pass
+        yield _sse({"final": full[:200000]})
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:  # noqa: BLE001
+        yield _sse({"error": type(e).__name__ + ": " + str(e)})
+    finally:
+        yield _sse({"type": "done", "final": "".join(full_parts)[:200000]})
+        yield "data: [DONE]\n\n"
+
+
 def _external_backend_chat(c, request, settings: dict, backend_id: str):
     """Run one Harness turn on an external ACP agent via a connected host."""
     owner = _owner(request)
@@ -7699,6 +7854,10 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             cfg = harness_backends.load_config(global_settings)
             rec = access.key_record(key) if key else None
             harnesses = companion_harness.harnesses(owner, include_offline=True)
+            try:
+                harnesses = list(harnesses) + [harness_local.farm_harness()]
+            except Exception:
+                pass
             chat = {}
             if c.chat_id:
                 try:
@@ -7716,6 +7875,12 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             ws = (str(chat.get("workspace") or "")
                   or companion_harness.workspace(owner, hid) or "")
             session_key = str(c.chat_id or ("adhoc-" + owner))
+            if hid == harness_local.LOCAL_ID:
+                async for chunk in _local_backend_stream(
+                        c, request, settings, backend_id, ws, session_key,
+                        owner, key, user):
+                    yield chunk
+                return
             sess = _ACP_SESSIONS.get((owner, session_key))
             if (not sess or sess.get("definition") != backend_id
                     or sess.get("harness_id") != hid):
