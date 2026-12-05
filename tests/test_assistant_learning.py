@@ -42,3 +42,39 @@ def test_evaluate_rejects_secret(monkeypatch, tmp_path):
         "body": "token sk-ABCDEFGH12345678\n" + "step " * 20})
     assert ok is False
     assert "secret" in reason
+
+
+def test_model_review_scores_and_promotes(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    import assistant_chief
+    monkeypatch.setattr(assistant_chief, "_target", lambda owner: {
+        "model": "m", "base": "http://x", "headers": {}})
+
+    def good(prompt, model, base, headers):
+        return "SCORE: 9\nREASON: clearly reusable"
+
+    def bad(prompt, model, base, headers):
+        return "SCORE: 3\nREASON: vague and unsafe"
+
+    candidate = {"name": "x", "description": "d", "body": "step " * 20,
+                 "source_excerpt": "episode"}
+    assert learning.model_review("o", candidate, completion=good)["ok"] is True
+    assert learning.model_review("o", candidate, completion=bad)["ok"] is False
+
+    _success_episode("o2", "Add a model review gate")
+    staged = learning.propose("o2")[0]
+    out = learning.promote("o2", staged["id"], model_eval=True,
+                           completion=good)
+    assert out["ok"] is True
+
+
+def test_model_review_skipped_falls_back_structural(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    import assistant_chief
+    monkeypatch.setattr(assistant_chief, "_target", lambda owner: None)
+    _success_episode("o3", "Add a fallback gate")
+    staged = learning.propose("o3")[0]
+    out = learning.promote("o3", staged["id"], model_eval=True)
+    assert out["ok"] is True
+    closed = learning.list_candidates("o3", include_closed=True)[0]
+    assert closed["eval"] == "structural"

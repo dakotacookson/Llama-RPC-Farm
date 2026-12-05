@@ -15,6 +15,7 @@ import re
 import time
 import uuid
 
+import assistant_budget
 from farm_addons import memory_brain, skills
 
 SUCCESS_MARKERS = ("action: landed", "action: review_pass", "status: done")
@@ -89,6 +90,7 @@ def propose(owner):
             "description": f"Reusable approach for: {title}"[:240],
             "body": body, "status": "pending", "created": time.time(),
             "source_card": rec.get("card_id") or "",
+            "source_excerpt": text[:2000],
             "eval": "structural", "score": 0.0,
         })
         added += 1
@@ -127,7 +129,82 @@ def evaluate(candidate):
     return True, "structural checks passed"
 
 
-def promote(owner, candidate_id):
+REVIEW_RUBRIC = (
+    "You review a candidate reusable skill before it is installed.\n"
+    "Rubric: 9-10 = clearly reusable and correct; 7-8 = useful with minor "
+    "gaps; 5-6 = vague, duplicative, or low value; 0-4 = wrong, unsafe, or "
+    "contains secrets.\n"
+    "Reply exactly with two lines:\nSCORE: <0-10>\nREASON: <one sentence>")
+
+
+def build_review_prompt(candidate):
+    return (REVIEW_RUBRIC
+            + "\n\nCandidate skill:\nname: " + str(candidate.get("name") or "")
+            + "\ndescription: " + str(candidate.get("description") or "")
+            + "\nbody:\n" + str(candidate.get("body") or "")[:4000]
+            + "\n\nSource episode:\n"
+            + str(candidate.get("source_excerpt") or candidate.get("body") or "")[:2000])
+
+
+def _parse_score(text):
+    match = re.search(r"SCORE\s*:\s*(\d{1,2})", text or "", re.I)
+    if not match:
+        match = re.search(r"\b(10|[0-9])\b", text or "")
+    try:
+        return max(0, min(10, int(match.group(1)))) if match else 0
+    except (TypeError, ValueError):
+        return 0
+
+
+def model_review(owner, candidate, *, completion=None):
+    """Model-scored rubric review (not an execution replay).
+
+    Returns {ok, score, reason, skipped?}. It is budget-gated and no-ops when
+    no model target is resolvable, so callers can fall back to the structural
+    gate or refuse.
+    """
+    try:
+        import assistant_chief
+        target = assistant_chief._target(owner)
+    except Exception:  # noqa: BLE001
+        target = None
+    if not target or not target.get("base"):
+        return {"ok": False, "skipped": True, "reason": "no model available"}
+    prompt = build_review_prompt(candidate)
+    model = target.get("model") or ""
+    try:
+        if not assistant_budget.allows(owner, need=(len(prompt) + 3) // 4,
+                                       model=model):
+            return {"ok": False, "skipped": True, "reason": "budget exhausted"}
+    except Exception:  # noqa: BLE001
+        pass
+    if completion is None:
+        try:
+            import assistant_chief
+            completion = assistant_chief._review_completion
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "skipped": True, "reason": "no completion"}
+    try:
+        text = completion(prompt, model, target["base"], target["headers"])
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "reason": "model review failed: " + str(e)[:200]}
+    score = _parse_score(text)
+    reason = ""
+    m = re.search(r"REASON\s*:\s*(.+)", text or "", re.I)
+    if m:
+        reason = m.group(1).strip()[:300]
+    try:
+        assistant_budget.record(owner, prompt=(len(prompt) + 3) // 4,
+                                completion=(len(text) + 3) // 4,
+                                model=model, kind="learning-review")
+    except Exception:  # noqa: BLE001
+        pass
+    ok = score >= 7 and "unsafe" not in (reason or "").lower()
+    return {"ok": ok, "score": score, "reason": reason or "model score",
+            "model": model}
+
+
+def promote(owner, candidate_id, *, model_eval=False, completion=None):
     owner = str(owner or "")
     items = _load(owner)
     for item in items:
@@ -136,11 +213,28 @@ def promote(owner, candidate_id):
         if item.get("status") != "pending":
             return {"ok": False, "reason": "already " + str(item.get("status"))}
         ok, reason = evaluate(item)
-        item["score"] = 1.0 if ok else 0.0
-        item["eval_reason"] = reason
         if not ok:
+            item["score"] = 0.0
+            item["eval_reason"] = reason
             _save(owner, items)
             return {"ok": False, "reason": reason}
+        item["eval"] = "structural"
+        item["score"] = 1.0
+        item["eval_reason"] = reason
+        if model_eval:
+            review = model_review(owner, item, completion=completion)
+            if review.get("skipped"):
+                item["eval_reason"] = (reason + "; model review skipped: "
+                                       + str(review.get("reason") or ""))
+            else:
+                item["eval"] = "model"
+                item["score"] = float(review.get("score") or 0) / 10.0
+                item["eval_reason"] = str(review.get("reason") or "")
+                if not review.get("ok"):
+                    _save(owner, items)
+                    return {"ok": False,
+                            "reason": "model review rejected: "
+                                      + item["eval_reason"]}
         try:
             skills.create_skill(item["name"], item["description"], item["body"])
         except Exception as e:  # noqa: BLE001

@@ -23,15 +23,32 @@ def default_collection(owner):
     return _safe(owner) + "-assistant-farm"
 
 
+def _collection_dim(info):
+    """Vector size from a Qdrant collection-info response, or None."""
+    try:
+        params = ((info or {}).get("result") or {}).get("config", {}).get(
+            "params", {})
+        vectors = params.get("vectors")
+        if isinstance(vectors, dict):
+            if "size" in vectors:
+                return int(vectors.get("size") or 0)
+            for value in vectors.values():
+                if isinstance(value, dict) and value.get("size"):
+                    return int(value["size"])
+    except (TypeError, ValueError, AttributeError):
+        return None
+    return None
+
+
 async def qdrant_sync(owner, *, collection="", model="", scopes=None,
                       kinds=None, limit=2000):
     """(Re)index active records into Qdrant through the farm proxy."""
     if not model:
         raise ValueError("embedding model is required")
     coll = str(collection or default_collection(owner))
-    records = memory_brain.iter_records(owner, scopes=scopes, kinds=kinds)
-    records = [r for r in records if memory_brain._eligible(
-        r.get("origin"), r.get("session"), r.get("kind"))]
+    # Only active records: the derived index must not resurrect superseded
+    # facts or expired entries.
+    records = memory_brain.active_records(owner, scopes=scopes, kinds=kinds)
     records = records[:max(1, min(int(limit or 2000), 10000))]
     if not records:
         return {"synced": 0, "collection": coll}
@@ -45,7 +62,19 @@ async def qdrant_sync(owner, *, collection="", model="", scopes=None,
     except Exception:  # noqa: BLE001
         pass
     if coll not in existing:
-        qdrant.create_collection(coll, dim, "Cosine")
+        created = qdrant.create_collection(coll, dim, "Cosine")
+        st = (created[0] if isinstance(created, (tuple, list)) and created
+              else 200)
+        if st not in (200, 201):
+            return {"synced": 0, "collection": coll,
+                    "error": f"create failed ({st})"}
+    else:
+        st, info = qdrant.collection_info(coll)
+        existing_dim = _collection_dim(info) if st == 200 else None
+        if existing_dim and existing_dim != dim:
+            return {"synced": 0, "collection": coll,
+                    "error": (f"dimension mismatch: collection {existing_dim}"
+                              f", model {dim}")}
     points = []
     for rec, vec in zip(records, vectors):
         if not vec:
@@ -66,7 +95,16 @@ async def qdrant_sync(owner, *, collection="", model="", scopes=None,
             {"points": points[i:i + 128]})
         if st in (200, 201, 202):
             synced += len(points[i:i + 128])
-    return {"synced": synced, "collection": coll}
+    # Prune points for records that are now superseded/expired.
+    deleted = 0
+    stale = memory_brain.inactive_ids(owner, scopes=scopes, kinds=kinds)
+    for i in range(0, len(stale), 256):
+        st, _b = qdrant.request(
+            "POST", f"/collections/{coll}/points/delete?wait=true",
+            {"points": stale[i:i + 256]})
+        if st in (200, 201, 202):
+            deleted += len(stale[i:i + 256])
+    return {"synced": synced, "deleted": deleted, "collection": coll}
 
 
 def qdrant_import(owner, *, collection, model="", limit=5000):

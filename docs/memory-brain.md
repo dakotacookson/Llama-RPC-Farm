@@ -141,6 +141,15 @@ Absence of either degrades recall quality, never the turn.
 - **Remaining** — a behavioural (model-scored) evaluation for learned skills
   and quality metrics over recall.
 
+## UI surfaces
+
+- **Harness → Settings → Memory** — file-store stats, per-owner/per-model token
+  budget, granted scopes, "Rebuild Qdrant index", "Import legacy", and learned
+  skill staging/promotion.
+- **Farm Addons → Memory** — the provider/visualizer hub. It shows a read-only
+  Harness brain card and notes that Qdrant is a derived index and Obsidian a
+  mirror.
+
 ## Migration
 
 Existing data lives in `<login>-assistant-farm` (Qdrant). The brain starts

@@ -323,6 +323,12 @@ spawns more agents. The main chat folds their reports into one answer.
 - **Memory scopes.** An access key's `memory_scopes` narrows what the memory
   tools may read or write (exact scope or `prefix:*`); default-deny. The main
   chat searches `private+org`, sub-agents `org+team`.
+- **Memory settings pane.** Harness → Settings → Memory shows the file-store
+  stats, today's token budget (owner + per-model), and the scopes this key can
+  use, with buttons to set the daily cap, rebuild the derived Qdrant index,
+  import a legacy collection, and stage/promote learned skills. The collection
+  controls below it manage the selected Qdrant collection only; memory itself
+  is tool-driven.
 - **Chief of Staff.** Main chat gets `chief_status` (a deterministic operating
   picture: board health across projects, blocked/failed/stalled cards, agents,
   memory, standing orders) and `chief_directive` (private standing guidance).

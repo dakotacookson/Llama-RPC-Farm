@@ -62,13 +62,10 @@ def test_review_lane_writes_plan(monkeypatch, tmp_path):
     owner = "chief-review"
     board = b.create_board(owner, "Ops")["id"]
     _blocked(owner, board)
-    monkeypatch.setattr(ch, "_owner_token", lambda o: "tok")
+    monkeypatch.setattr(ch, "_target", lambda o: {
+        "model": "m", "base": "http://x", "headers": {}})
     monkeypatch.setattr(ch, "_review_completion",
                         lambda p, m, base, h: "plan: retry the blocked card")
-    import routes.assistant as A
-    monkeypatch.setattr(A, "_load_settings",
-                        lambda o, k: {"chat_model": "m"})
-    monkeypatch.setattr(A, "_gateway_url", lambda base: "http://x")
     text = ch.review(owner, force=True)
     assert text and "retry" in text
     assert notes.count(owner) >= 1
@@ -86,3 +83,41 @@ def test_review_respects_budget(monkeypatch, tmp_path):
                         lambda *a: called.append(1) or "should not run")
     assert ch.review(owner, force=True) is None
     assert called == []
+
+
+def test_review_target_gateway(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    monkeypatch.setattr(ch, "_owner_token", lambda o: "tok")
+    import routes.assistant as A
+    monkeypatch.setattr(A, "_load_settings",
+                        lambda o, k: {"chat_model": "m"})
+    monkeypatch.setattr(A, "_gateway_url", lambda base: "http://gw")
+    t = ch._target("o")
+    assert t["model"] == "m" and t["base"] == "http://gw"
+
+
+def test_review_target_cloud(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    monkeypatch.setattr(ch, "_owner_token", lambda o: "tok")
+    import routes.assistant as A
+    import secrets_vault
+    monkeypatch.setattr(A, "_load_settings",
+                        lambda o, k: {"chat_model": "ollama:glm-5.2"})
+    monkeypatch.setattr(secrets_vault, "get_ollama_api_key", lambda o: "ck")
+    t = ch._target("o")
+    assert t["model"] == "glm-5.2"
+    assert t["base"] == A.OLLAMA_CLOUD_BASE
+    assert "ck" in t["headers"]["authorization"]
+
+
+def test_review_target_provider(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    monkeypatch.setattr(ch, "_owner_token", lambda o: "tok")
+    import routes.assistant as A
+    monkeypatch.setattr(A, "_load_settings",
+                        lambda o, k: {"chat_model": "prov:p1:m"})
+    monkeypatch.setattr(A, "_provider_for_model", lambda o, k, m: {
+        "model": "m", "base_url": "http://p", "api_key": "pk"})
+    t = ch._target("o")
+    assert t["base"] == "http://p"
+    assert "pk" in t["headers"]["authorization"]

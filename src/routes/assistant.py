@@ -5713,7 +5713,10 @@ _LEARNING_TOOLS = [
             "Promote a learned-skill candidate after the structural gate. "
             "Installs it into the caller's skills."),
         "parameters": {"type": "object", "properties": {
-            "id": {"type": "string"}}, "required": ["id"]}}},
+            "id": {"type": "string"},
+            "model_eval": {"type": "boolean",
+                           "description": "Use the model-scored gate when a model is available"}},
+            "required": ["id"]}}},
      "learning_promote"),
 ]
 
@@ -5736,9 +5739,11 @@ _BRAIN_TOOLS = [
      "brain_import"),
     ({"type": "function", "function": {
         "name": "brain_budget",
-        "description": "Set the daily token budget for the swarm (0 = unlimited).",
+        "description": ("Set the daily token budget for the swarm (0 = "
+                        "unlimited). Pass model to set a per-model cap."),
         "parameters": {"type": "object", "properties": {
-            "limit": {"type": "integer"}}, "required": ["limit"]}}},
+            "limit": {"type": "integer"},
+            "model": {"type": "string"}}, "required": ["limit"]}}},
      "brain_budget"),
 ]
 
@@ -5780,7 +5785,8 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         for spec, name in _BRAIN_TOOLS:
             tools.append(spec)
             dispatch[name] = {"kind": "brain", "tool": name,
-                              "model": c.embedding_model}
+                              "model": c.embedding_model,
+                              "collection": c.collection}
     if not for_subagent:
         tools.append(_ASK_USER_TOOL)
         dispatch["ask_user"] = {"kind": "ask_user"}
@@ -6646,7 +6652,8 @@ async def _execute_tool_text(name, args, spec, user, session,
             return json.dumps(assistant_learning.list_candidates(owner))
         if tool == "learning_promote":
             return json.dumps(assistant_learning.promote(
-                owner, str(args.get("id") or "")))
+                owner, str(args.get("id") or ""),
+                model_eval=bool(args.get("model_eval", True))))
         return json.dumps({"error": "unknown learning tool"})
     if kind == "brain":
         from farm_addons import memory_backends
@@ -6654,10 +6661,12 @@ async def _execute_tool_text(name, args, spec, user, session,
         if tool == "brain_budget":
             import assistant_budget
             return json.dumps({"limit": assistant_budget.set_limit(
-                owner, args.get("limit") or 0)})
+                owner, args.get("limit") or 0,
+                model=args.get("model") or None)})
         if tool == "brain_sync":
             res = await memory_backends.qdrant_sync(
-                owner, collection=str(args.get("collection") or ""),
+                owner, collection=str(args.get("collection")
+                                      or spec.get("collection") or ""),
                 model=str(args.get("model") or spec.get("model") or ""),
                 scopes=args.get("scopes"),
                 limit=int(args.get("limit") or 2000))
@@ -10974,6 +10983,7 @@ class BrainImportIn(pydantic.BaseModel):
 
 class BudgetIn(pydantic.BaseModel):
     limit: int = 0
+    model: str = ""
 
 
 @router.get("/api/assistant/decisions")
@@ -10998,10 +11008,23 @@ async def brain_status(request: Request):
     from farm_addons import memory_brain
     import assistant_budget
     import assistant_decisions
+    import assistant_learning
     owner = _owner(request)
+    settings = _load_settings(owner, _store_key(request))
+    try:
+        rec = access.current_key_record() or {}
+        allowed = rec.get("memory_scopes")
+    except Exception:  # noqa: BLE001
+        allowed = None
+    base = ["private:" + owner, "org:" + owner]
+    scopes = [s for s in base if _scope_allowed(s, allowed)]
     return {"memory": memory_brain.stats(owner),
             "budget": assistant_budget.usage(owner),
-            "decisions": assistant_decisions.list_open(owner)}
+            "decisions": assistant_decisions.list_open(owner),
+            "learning": assistant_learning.list_candidates(owner)[:20],
+            "scopes": scopes,
+            "collection": str(settings.get("collection") or ""),
+            "embedding_model": str(settings.get("embedding_model") or "")}
 
 
 @router.post("/api/assistant/brain/sync")
@@ -11032,7 +11055,7 @@ async def brain_import(k: BrainImportIn, request: Request):
 async def budget_set(k: BudgetIn, request: Request):
     import assistant_budget
     owner = _owner(request)
-    limit = assistant_budget.set_limit(owner, k.limit)
+    limit = assistant_budget.set_limit(owner, k.limit, model=k.model or None)
     return {"ok": True, "budget": assistant_budget.usage(owner),
             "limit": limit}
 
@@ -11052,7 +11075,8 @@ async def learning_propose(request: Request):
 @router.post("/api/assistant/learning/{candidate_id}/promote")
 async def learning_promote(candidate_id: str, request: Request):
     import assistant_learning
-    out = assistant_learning.promote(_owner(request), candidate_id)
+    out = assistant_learning.promote(_owner(request), candidate_id,
+                                     model_eval=True)
     if not out.get("ok"):
         raise HTTPException(400, str(out.get("reason") or "promotion failed"))
     return out

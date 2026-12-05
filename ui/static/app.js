@@ -16460,11 +16460,12 @@ async function loadMemoryHub() {
   if (host) host.innerHTML = '<span class="hint">loading…</span>';
   if (statsHost) statsHost.innerHTML = "";
   try {
-    const [rag, cols, graphs, acc] = await Promise.all([
+    const [rag, cols, graphs, acc, brain] = await Promise.all([
       api("GET", "/api/addons/rag/providers").catch(() => ({ providers: [] })),
       api("GET", "/api/addons/qdrant/collections").catch(() => ({ collections: [] })),
       api("GET", "/api/addons/graph/providers").catch(() => ({ providers: [] })),
       api("GET", "/api/addons/memory/access").catch(() => ({ qdrant: false, obsidian: false, admin: false })),
+      api("GET", "/api/assistant/brain").catch(() => ({})),
     ]);
     const q = (rag.providers || []).find(p => p.id === "qdrant") || {};
     const o = (graphs.providers || []).find(p => p.id === "obsidian") || {};
@@ -16485,6 +16486,8 @@ async function loadMemoryHub() {
         _memStat("Providers running", running, "fa-server"),
         _memStat("Qdrant collections", accQ ? nCols : "—", "fa-database"),
         _memStat("Obsidian notes", nNotes == null ? "—" : nNotes, "fa-file-lines"),
+        _memStat("Harness brain", ((brain.memory || {}).active) ?? "—", "fa-brain"),
+        _memStat("Episodes", ((brain.memory || {}).episodes) ?? "—", "fa-clock-rotate-left"),
       ].join("");
     }
     const cards = [];
@@ -16503,6 +16506,14 @@ async function loadMemoryHub() {
       note: "Obsidian provider and client config."
     }));
     const hasSrc = (nCols > 0) || obsReady;
+    cards.push(_memHubCard({
+      icon: "brain", title: "Harness brain", desc: "File-first memory (per user)",
+      status: brain.memory ? "available" : "—",
+      tone: brain.memory ? "ok" : "warn",
+      chips: [`${(brain.memory || {}).active || 0} facts`,
+              `${(brain.memory || {}).episodes || 0} episodes`],
+      note: "Manage in Harness → Settings → Memory."
+    }));
     if (accQ || accO) cards.push(_memHubCard({
       open: "viz", icon: "share-nodes", title: "Memory Visualize", desc: "3D Points + Brain",
       status: hasSrc ? "ready" : "no sources",
@@ -20484,6 +20495,68 @@ function _asstUpdateMemoryUi() {
   }
 }
 
+function _asstRenderLearning(items) {
+  const host = $("#asst-learning-list");
+  if (!host) return;
+  const st = $("#asst-learning-status");
+  if (st) st.textContent = items.length
+    ? `${items.length} candidate(s) awaiting review`
+    : "No candidates staged.";
+  host.innerHTML = (items || []).map((c) => `
+    <div class="board-event" style="margin-bottom:6px">
+      <div class="board-event-head"><b>${escHtml(c.name || "")}</b>
+        <span class="board-event-type">${escHtml(c.eval || "structural")}</span></div>
+      <div class="board-event-text">${escHtml(c.description || "")}</div>
+      <div class="agent-actions" style="margin-top:6px">
+        <button class="small" data-learning-promote="${escHtml(c.id || "")}">Promote</button>
+      </div>
+    </div>`).join("");
+  host.querySelectorAll("[data-learning-promote]").forEach((b) => {
+    b.onclick = async () => {
+      const msg = $("#asst-brain-msg");
+      try {
+        await api("POST", "/api/assistant/learning/"
+          + encodeURIComponent(b.dataset.learningPromote) + "/promote", {});
+        if (msg) msg.textContent = "Skill promoted.";
+        _asstLoadBrain();
+      } catch (e) {
+        if (msg) msg.textContent = "Promote failed: " + (e.message || e);
+      }
+    };
+  });
+}
+
+async function _asstLoadBrain() {
+  const status = $("#asst-brain-status");
+  if (!status) return;
+  try {
+    const r = await api("GET", "/api/assistant/brain");
+    const m = r.memory || {};
+    const b = r.budget || {};
+    status.innerHTML = `File store: <b>${m.active || 0}</b> active · `
+      + `<b>${m.episodes || 0}</b> episodes · <b>${m.superseded || 0}</b> superseded`;
+    const bEl = $("#asst-brain-budget");
+    if (bEl) {
+      const per = Object.entries(b.models || {})
+        .map(([k, v]) => `${escHtml(k)} ${v.used || 0}`).join(" · ");
+      bEl.innerHTML = `Tokens today: <b>${b.used || 0}</b>`
+        + (b.limit ? "/" + b.limit : " (no cap)")
+        + ` over ${b.calls || 0} call(s)` + (per ? ` · ${per}` : "");
+      const inp = $("#asst-budget-limit");
+      if (inp && document.activeElement !== inp) inp.value = b.limit || "";
+    }
+    const sEl = $("#asst-brain-scopes");
+    if (sEl) {
+      const sc = r.scopes || [];
+      sEl.innerHTML = "Scopes: "
+        + (sc.length ? sc.map(escHtml).join(", ") : "none granted");
+    }
+    _asstRenderLearning(r.learning || []);
+  } catch (e) {
+    status.textContent = "brain unavailable: " + (e.message || e);
+  }
+}
+
 function _asstUpdateActions() {
   const c = _asst.cfg || {};
   const set = (id, ok, why) => {
@@ -24181,6 +24254,46 @@ on("#asst-audio-btn", "click", async () => {
   toast("Recording… click Stop when done", "ok");
 });
 on("#asst-collection", "change", _asstUpdateMemoryUi);
+on("#asst-budget-save", "click", async () => {
+  const v = Number($("#asst-budget-limit")?.value || 0) || 0;
+  try {
+    await api("POST", "/api/assistant/budget", { limit: v });
+    toast("Daily token cap saved", "ok");
+    _asstLoadBrain();
+  } catch (e) { toast("Budget failed: " + (e.message || e), "bad"); }
+});
+on("#asst-brain-sync", "click", async () => {
+  const msg = $("#asst-brain-msg");
+  const collection = $("#asst-collection")?.value || "";
+  const model = $("#asst-embed")?.value || "";
+  if (msg) msg.textContent = "Rebuilding index…";
+  try {
+    const r = await api("POST", "/api/assistant/brain/sync",
+                        { collection, model });
+    if (msg) msg.textContent = r.error ? ("Sync: " + r.error)
+      : `Synced ${r.synced || 0}, pruned ${r.deleted || 0} → ${r.collection || collection}`;
+    _asstLoadBrain();
+  } catch (e) { if (msg) msg.textContent = "Sync failed: " + (e.message || e); }
+});
+on("#asst-brain-import", "click", async () => {
+  const msg = $("#asst-brain-msg");
+  const collection = $("#asst-collection")?.value || "";
+  if (!collection) { if (msg) msg.textContent = "Pick a collection first."; return; }
+  if (msg) msg.textContent = "Importing…";
+  try {
+    const r = await api("POST", "/api/assistant/brain/import", { collection });
+    if (msg) msg.textContent = `Imported ${r.imported || 0} record(s) from ${r.collection || collection}`;
+    _asstLoadBrain();
+  } catch (e) { if (msg) msg.textContent = "Import failed: " + (e.message || e); }
+});
+on("#asst-learning-scan", "click", async () => {
+  const msg = $("#asst-brain-msg");
+  try {
+    const r = await api("POST", "/api/assistant/learning/propose", {});
+    if (msg) msg.textContent = `${(r.candidates || []).length} candidate(s) staged.`;
+    _asstLoadBrain();
+  } catch (e) { if (msg) msg.textContent = "Scan failed: " + (e.message || e); }
+});
 on("#asst-create-collection", "click", async () => {
   const name = ($("#asst-new-collection")?.value || "").trim();
   const model = $("#asst-embed")?.value || "";
@@ -24247,6 +24360,7 @@ function _asstSelectSection(sec) {
   document.querySelectorAll("[data-asst-panel]").forEach(p => {
     p.hidden = p.dataset.asstPanel !== sec;
   });
+  if (sec === "memory") { try { _asstLoadBrain(); } catch (_) {} }
   if (sec === "agents") {
     if (!_asstAgentRolesLoaded) { try { _asstLoadAgentRoles(); } catch (_) {} }
     else { try { _asstRenderAgentModels(); } catch (_) {} }

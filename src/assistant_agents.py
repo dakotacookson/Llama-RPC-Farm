@@ -677,7 +677,8 @@ async def _run(agent: dict, runner) -> None:
     model = agent.get("model") or ""
     try:
         import assistant_budget
-        if not assistant_budget.allows(agent.get("owner") or ""):
+        if not assistant_budget.allows(agent.get("owner") or "",
+                                   model=model):
             set_status(aid, "error", error="daily token budget exceeded")
             _finish(agent)
             return

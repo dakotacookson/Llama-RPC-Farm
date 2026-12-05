@@ -947,3 +947,26 @@ anything that runs shell commands:
   editor Memory step, normalized in `views.py` and enforced by `access.py`.
 - **Remaining:** a behavioural (model-scored) evaluation for learned skills and
   per-model budget refinement.
+
+## 2026-12-05 brain UI + live-path hardening
+
+- **Harness → Settings → Memory** now surfaces the brain: file-store stats,
+  today's token budget (owner + per-model), granted scopes, set-budget,
+  "Rebuild Qdrant index", "Import legacy", and learned-skill staging/promotion.
+  Copy is tool-driven, not auto-recall; the collection controls still manage the
+  selected Qdrant collection only.
+- **Farm Addons → Memory** hub shows a read-only Harness brain stat/card and
+  states that Qdrant is a derived index and Obsidian a mirror.
+- **`qdrant_sync` hardening:** indexes only `active_records`, prunes
+  `inactive_ids` from the collection, refuses a collection whose vector size
+  differs from the embedding model, and the `brain_sync` tool now carries
+  `c.collection` (it no longer defaults to the hashed owner collection).
+- **Chief review targeting:** `_target` resolves the gateway, Ollama Cloud, or
+  `prov:` provider (base/key/model) and `_review_completion` uses
+  `_openai_chat_url`, so cloud/provider chat models work.
+- **Per-model budget:** `assistant_budget` records a per-model breakdown, adds
+  per-model caps, and the sub-agent spawn gate checks the agent's model.
+- **Learning gate:** `promote(model_eval=True)` adds an optional model-scored
+  rubric review (budget-gated) on top of the structural gate; it falls back to
+  structural when no model target resolves. Execution-replay eval is still a
+  separate, larger harness.

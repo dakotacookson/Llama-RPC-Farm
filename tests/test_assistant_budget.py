@@ -56,3 +56,18 @@ def test_agent_finish_records_usage(monkeypatch, tmp_path):
     asyncio.run(run())
     assert bud.usage("bu")["used"] > 0
     aa.purge_owner("bu")
+
+
+def test_per_model_budget(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    bud.set_limit("o", 100)
+    bud.set_limit("o", 40, model="a")
+    bud.record("o", prompt=30, completion=0, model="a")
+    bud.record("o", prompt=20, completion=0, model="b")
+    usage = bud.usage("o")
+    assert usage["models"]["a"]["used"] == 30
+    assert usage["models"]["b"]["used"] == 20
+    assert bud.allows("o", 5, model="a") is True
+    assert bud.allows("o", 15, model="a") is False
+    assert bud.allows("o", 15, model="b") is True
+    assert bud.allows("o", 60, model="b") is False

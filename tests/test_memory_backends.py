@@ -60,3 +60,46 @@ def test_obsidian_mirror(monkeypatch, tmp_path):
     assert path and path.endswith(".md")
     with open(path, encoding="utf-8") as f:
         assert "mirror me" in f.read()
+
+
+def test_sync_active_only_and_prunes(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    old = mb.remember("o", scope="private:o", kind="fact",
+                      text="old fact about ports", origin="owner")
+    mb.remember("o", scope="private:o", kind="fact",
+                text="new fact about ports now", origin="owner",
+                supersedes=old["id"])
+    texts = []
+    async def embed(model, ts):
+        texts.extend(ts)
+        return [[0.1, 0.2] for _ in ts]
+    monkeypatch.setattr(backends.ingest, "embed_texts", embed)
+    monkeypatch.setattr(backends.qdrant, "collections", lambda: ["coll"])
+    monkeypatch.setattr(backends.qdrant, "collection_info", lambda c: (
+        200, {"result": {"config": {"params": {"vectors": {"size": 2}}}}}))
+    calls = []
+    def req(method, path, body=None, **kw):
+        calls.append((method, path, body))
+        return 200, {}
+    monkeypatch.setattr(backends.qdrant, "request", req)
+    out = asyncio.run(backends.qdrant_sync("o", collection="coll",
+                                           model="embed"))
+    assert texts == ["new fact about ports now"]
+    assert out["deleted"] == 1
+    assert any("points/delete" in c[1] for c in calls)
+
+
+def test_sync_dim_mismatch_refuses(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    mb.remember("o", scope="private:o", kind="fact",
+                text="a fact", origin="owner")
+    async def embed(model, ts):
+        return [[0.1, 0.2] for _ in ts]
+    monkeypatch.setattr(backends.ingest, "embed_texts", embed)
+    monkeypatch.setattr(backends.qdrant, "collections", lambda: ["coll"])
+    monkeypatch.setattr(backends.qdrant, "collection_info", lambda c: (
+        200, {"result": {"config": {"params": {"vectors": {"size": 3}}}}}))
+    out = asyncio.run(backends.qdrant_sync("o", collection="coll",
+                                           model="embed"))
+    assert out["synced"] == 0
+    assert "dimension mismatch" in out["error"]

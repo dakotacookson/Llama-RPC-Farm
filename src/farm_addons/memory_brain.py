@@ -475,6 +475,50 @@ def deep_recall(owner, *, scopes, query, k=4, now=None) -> list:
     return out
 
 
+def active_records(owner, *, scopes=None, kinds=None, now=None) -> list:
+    """Active, non-expired records from the index (the derived truth)."""
+    owner = _safe_name(owner)
+    now = float(now or time.time())
+    scope_list = (None if scopes is None or "*" in set(scopes or ())
+                  else sorted(set(scopes or ())))
+    kind_list = sorted(set(kinds)) if kinds else None
+    if not os.path.isdir(_dirs(owner)["base"]):
+        return []
+    c = _conn(owner)
+    try:
+        rows = _active(c, owner, scope_list, kind_list, now)
+        return [_row(r) for r in rows]
+    finally:
+        c.close()
+
+
+def inactive_ids(owner, *, scopes=None, kinds=None, now=None) -> list:
+    """Ids that are superseded or expired, for pruning a derived index."""
+    owner = _safe_name(owner)
+    now = float(now or time.time())
+    scope_list = (None if scopes is None or "*" in set(scopes or ())
+                  else sorted(set(scopes or ())))
+    kind_list = sorted(set(kinds)) if kinds else None
+    if not os.path.isdir(_dirs(owner)["base"]):
+        return []
+    c = _conn(owner)
+    try:
+        clauses = ["owner = ?", "(superseded_by IS NOT NULL "
+                   "OR (ttl IS NOT NULL AND ttl <= ?))"]
+        params = [owner, now]
+        if scope_list is not None:
+            clauses.append("scope IN (%s)" % ",".join("?" for _ in scope_list))
+            params.extend(scope_list)
+        if kind_list:
+            clauses.append("kind IN (%s)" % ",".join("?" for _ in kind_list))
+            params.extend(kind_list)
+        rows = c.execute("SELECT id FROM mem WHERE " + " AND ".join(clauses),
+                         params).fetchall()
+        return [r["id"] for r in rows]
+    finally:
+        c.close()
+
+
 def _label(value) -> str:
     return _safe_name(value, "block")
 

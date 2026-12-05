@@ -319,11 +319,49 @@ def _owner_token(owner):
     return None
 
 
+def _target(owner):
+    """Resolve the review model to a real endpoint (gateway/cloud/provider).
+
+    Returns {model, base, headers} or None. Mirrors the sub-agent resolution
+    so a cloud or provider chat model works instead of only the local gateway.
+    """
+    token = _owner_token(owner)
+    if token is None:
+        return None
+    try:
+        from routes import assistant as A
+        settings = A._load_settings(owner, token)
+        model = str(settings.get("chat_model") or "").strip()
+        if not model:
+            return None
+        if model.startswith("ollama:"):
+            import secrets_vault
+            key = secrets_vault.get_ollama_api_key(owner)
+            return {"model": model.split("ollama:", 1)[1],
+                    "base": A.OLLAMA_CLOUD_BASE,
+                    "headers": ({"authorization": "Bearer " + key}
+                                if key else {})}
+        if model.startswith("prov:"):
+            provider = A._provider_for_model(owner, token, model)
+            if not provider:
+                return None
+            return {"model": provider["model"],
+                    "base": provider["base_url"],
+                    "headers": ({"authorization": "Bearer "
+                                 + provider["api_key"]}
+                                if provider.get("api_key") else {})}
+        return {"model": model, "base": A._gateway_url(""),
+                "headers": {"authorization": "Bearer " + token}}
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _review_completion(prompt, model, base, headers):
     """One budgeted model call for the cadence review lane (patchable)."""
     import httpx
+    from routes import assistant as A
     resp = httpx.post(
-        base.rstrip("/") + "/v1/chat/completions",
+        A._openai_chat_url(base),
         json={"model": model,
               "messages": [{"role": "user", "content": prompt}],
               "max_tokens": 500, "temperature": 0.2},
@@ -354,25 +392,16 @@ def review(owner, *, force=False):
             return None
     except Exception:  # noqa: BLE001
         pass
-    token = _owner_token(owner)
-    if token is None:
-        return None
-    try:
-        from routes import assistant as A
-        settings = A._load_settings(owner, token)
-        model = str(settings.get("chat_model") or "").strip()
-        base = A._gateway_url("")
-    except Exception:  # noqa: BLE001
-        return None
-    if not model or not base:
+    target = _target(owner)
+    if not target or not target.get("base"):
         return None
     prompt = ("You are the Chief of Staff for a local AI farm. Given the "
               "operating picture below, write a short prioritized plan: "
               "what to unblock, what to retry, what to escalate, and what "
               "to leave alone. Use only the facts shown.\n\n" + render(owner))
     try:
-        text = _review_completion(prompt, model, base,
-                                  {"authorization": "Bearer " + token})
+        text = _review_completion(prompt, target["model"], target["base"],
+                                  target["headers"])
     except Exception as e:  # noqa: BLE001
         state["review_error"] = str(e)[:300]
         _save_state(owner, state)
@@ -390,7 +419,7 @@ def review(owner, *, force=False):
                            importance=4, source="chief-review")
         assistant_budget.record(
             owner, prompt=(len(prompt) + 3) // 4,
-            completion=(len(text) + 3) // 4, model=model,
+            completion=(len(text) + 3) // 4, model=target["model"],
             kind="chief-review")
     except Exception:  # noqa: BLE001
         pass

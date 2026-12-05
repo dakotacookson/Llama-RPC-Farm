@@ -2541,7 +2541,7 @@ technical | bugs, errors, login problems</textarea></label>
           <div style="width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center; font-size:21px; background:var(--accent-dim); color:var(--accent); flex:0 0 auto"><i class="fa-solid fa-brain"></i></div>
           <div style="flex:1; min-width:200px">
             <h2 style="margin:0; font-size:1.3em">Memory</h2>
-            <div class="hint" style="margin-top:2px">Vector RAG, graph, and 3D memory visualizer.</div>
+            <div class="hint" style="margin-top:2px">Vector RAG, graph, and 3D memory visualizer. The Harness brain is file-first; Qdrant is a derived index and Obsidian a mirror.</div>
           </div>
           <button class="small" id="memory-hub-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
         </div>
@@ -3070,7 +3070,21 @@ technical | bugs, errors, login problems</textarea></label>
                 <div class="asst-sec" data-asst-panel="memory" hidden>
                   <h3>Memory</h3>
                   <div id="asst-memory-status" class="hint" style="margin-bottom:8px">checking…</div>
-                  <label>Collection <select id="asst-collection"><option value="">(none)</option></select></label>
+
+                  <div style="border:1px solid var(--border-soft); border-radius:9px; background:var(--inset); padding:10px 12px; margin-bottom:10px">
+                    <div id="asst-brain-status" class="hint">brain: checking…</div>
+                    <div id="asst-brain-budget" class="hint" style="margin-top:4px"></div>
+                    <div id="asst-brain-scopes" class="hint" style="margin-top:4px"></div>
+                    <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center">
+                      <input id="asst-budget-limit" type="number" min="0" placeholder="daily token cap (0 = ∞)" style="width:190px">
+                      <button class="small" id="asst-budget-save">Set budget</button>
+                      <button class="small" id="asst-brain-sync"><i class="fa-solid fa-rotate"></i> Rebuild Qdrant index</button>
+                      <button class="small" id="asst-brain-import"><i class="fa-solid fa-file-import"></i> Import legacy</button>
+                    </div>
+                    <div id="asst-brain-msg" class="hint" style="margin-top:6px"></div>
+                  </div>
+
+                  <label>Memory collection <select id="asst-collection"><option value="">(none)</option></select></label>
                   <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
                     <input id="asst-new-collection" placeholder="new collection name" style="flex:1; min-width:140px">
                     <button class="small" id="asst-create-collection"><i class="fa-solid fa-plus"></i> Create</button>
@@ -3079,7 +3093,16 @@ technical | bugs, errors, login problems</textarea></label>
                     <button class="small danger" id="asst-clear-memory"><i class="fa-solid fa-eraser"></i> Clear collection</button>
                     <button class="small danger" id="asst-delete-memory"><i class="fa-solid fa-trash"></i> Delete collection</button>
                   </div>
-                  <div class="hint" style="margin-top:6px">Documents are uploaded from the chat composer. Memory is always on: matching chunks from the selected collection are recalled automatically. <b>Clear</b> removes all points; <b>Delete</b> drops and recreates the collection.</div>
+                  <div class="hint" style="margin-top:6px">Memory is <b>tool-driven</b>: the assistant calls <code>search_memory</code> when a request needs stored context. The file store is the source of truth; the selected Qdrant collection is a derived index. <b>Clear/Delete</b> affect only that collection.</div>
+
+                  <div style="margin-top:10px; border-top:1px solid var(--border-soft); padding-top:10px">
+                    <h3 style="margin-bottom:6px">Learned skills</h3>
+                    <div id="asst-learning-status" class="hint">Scan successful episodes to stage reusable skills.</div>
+                    <div class="row" style="gap:6px; margin-top:6px">
+                      <button class="small" id="asst-learning-scan"><i class="fa-solid fa-wand-magic-sparkles"></i> Scan episodes</button>
+                    </div>
+                    <div id="asst-learning-list" style="margin-top:6px"></div>
+                  </div>
                 </div>
                 <div class="asst-sec" data-asst-panel="generation" hidden>
                   <h3>Generation</h3>
