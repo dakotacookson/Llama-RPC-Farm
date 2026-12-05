@@ -7740,6 +7740,32 @@ def _recent_transcript(messages, *, limit=40, max_chars=16000) -> str:
             "message follows):\n" + "\n".join(lines) + "\n\n")
 
 
+def _machine_context(request) -> str:
+    """Tell the external harness which companion is the user's own machine."""
+    try:
+        owner = _owner(request)
+        harnesses = companion_harness.harnesses(owner, include_offline=True)
+    except Exception:
+        return ""
+    if not harnesses:
+        return ""
+    sel = companion_harness.selected(owner) or ""
+    m = next((h for h in harnesses if h.get("id") == sel), None)
+    if m is None:
+        m = next((h for h in harnesses if h.get("connected")), None)
+    if m is None:
+        return ""
+    name = m.get("name") or m.get("id") or "companion"
+    plat = m.get("platform") or ""
+    ws = m.get("workspace") or ""
+    return ("User's own machine: " + name + (f" ({plat})" if plat else "")
+            + (f", workspace {ws}" if ws else "")
+            + ". For requests about \"my desktop\", \"my files\", \"my "
+            "computer\", or Windows/local paths, call farm_companion_* "
+            "(list/read/write/run) for this machine. Your own Bash/Read tools "
+            "run on the Linux farm host and are NOT the user's machine.\n\n")
+
+
 def _farm_delegation_policy() -> str:
     """Steer an external harness to the farm's own orchestration surfaces."""
     return (
@@ -7812,6 +7838,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
     full_parts, reason_parts = [], []
     used_model = ""
     is_new = False
+    completed = False
     try:
         entry = _LOCAL_ACP.get((owner, session_key))
         if not entry or entry.get("definition") != backend_id:
@@ -7912,7 +7939,8 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
         acp.set_permission_handler(perm_handler)
         last_user = next((str(m.content) for m in reversed(c.messages)
                           if getattr(m, "role", "") == "user"), "")
-        prompt_text = ((_farm_delegation_policy()
+        prompt_text = ((_machine_context(request)
+                        + _farm_delegation_policy()
                         + _farm_skills_context(request)
                         + _recent_transcript(c.messages)
                         + "User: " + last_user) if is_new else last_user)
@@ -7973,15 +8001,20 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
             except Exception:
                 pass
         yield _sse({"final": full[:200000]})
+        completed = True
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001
         _alog("backend_local_error backend=%s error=%s", backend_id,
               str(e)[:400], level=logging.WARNING)
         yield _sse({"error": type(e).__name__ + ": " + str(e)})
+        completed = True
     finally:
-        yield _sse({"type": "done", "final": "".join(full_parts)[:200000]})
-        yield "data: [DONE]\n\n"
+        # Never yield while the client is closing us (GeneratorExit); that
+        # raised "async generator ignored GeneratorExit".
+        if completed:
+            yield _sse({"type": "done", "final": "".join(full_parts)[:200000]})
+            yield "data: [DONE]\n\n"
 
 
 def _external_backend_chat(c, request, settings: dict, backend_id: str):
@@ -7995,6 +8028,7 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
         full = ""
         reasoning = ""
         local_done = False
+        completed = False
         try:
             try:
                 global_settings = _load_settings_yaml_preserving(
@@ -8102,7 +8136,8 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             prompt_task = asyncio.create_task(companion_harness.enqueue_job(
                 owner, {"kind": "backend_prompt", "session_key": session_key,
                         "args": {"sessionId": sess["session_id"],
-                                 "text": ((_farm_delegation_policy()
+                                 "text": ((_machine_context(request)
+                                           + _farm_delegation_policy()
                                            + _farm_skills_context(request)
                                            + _recent_transcript(c.messages)
                                            + "User: " + last_user)
@@ -8242,12 +8277,14 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                 except Exception:
                     pass
             yield _sse({"final": full[:200000]})
+            completed = True
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
             yield _sse({"error": type(e).__name__ + ": " + str(e)})
+            completed = True
         finally:
-            if not local_done:
+            if completed and not local_done:
                 yield _sse({"type": "done", "final": full[:200000]})
                 yield "data: [DONE]\n\n"
 

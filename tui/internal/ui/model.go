@@ -84,21 +84,23 @@ type Model struct {
 	input    textarea.Model
 	viewport viewport.Model
 
-	busy       bool
-	follow     bool
-	genStart   time.Time
-	modelFlash time.Time
-	toasts     []toastItem
-	exportLink string
-	exportPath string
-	status     string
-	backend    string
-	notice     string
-	err        string
-	errHint    string
-	retryText  string
-	toolTrace  []api.Tool
-	curIndex   int
+	busy         bool
+	follow       bool
+	genStart     time.Time
+	modelFlash   time.Time
+	toasts       []toastItem
+	exportLink   string
+	exportPath   string
+	status       string
+	backend      string
+	harnessModel string
+	usedModel    string
+	notice       string
+	err          string
+	errHint      string
+	retryText    string
+	toolTrace    []api.Tool
+	curIndex     int
 
 	sidebar       bool
 	sidebarCursor int
@@ -801,6 +803,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.modelFlash = time.Now()
 		}
 		m.settings = msg.settings
+		if m.backend == "" {
+			m.backend = msg.settings.HarnessBackend
+		}
+		if m.harnessModel == "" {
+			m.harnessModel = msg.settings.HarnessModel
+		}
 		m.syncAssistantName()
 		if m.opts.Model != "" {
 			m.settings.ChatModel = m.opts.Model
@@ -1098,6 +1106,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.toolTrace = nil
+		m.usedModel = ""
 		m.curIndex = -1
 		m.agents = nil
 		m.refresh()
@@ -2255,6 +2264,7 @@ func (m *Model) beginSend(text string) tea.Cmd {
 		"capability":       "chat",
 		"decision_model":   m.settings.DecisionModel,
 		"backend":          m.backend,
+		"harness_model":    m.harnessModel,
 		"messages":         m.chat.Messages[:len(m.chat.Messages)-1],
 		"system_prompt":    m.settings.SystemPrompt,
 		"skills":           m.settings.Skills,
@@ -2324,6 +2334,14 @@ func (m *Model) handleStreamEvent(ev map[string]any) {
 			m.appendReasoning(s)
 		}
 	}
+	if mi, ok := ev["model_info"].(map[string]any); ok {
+		if id, _ := mi["id"].(string); id != "" {
+			m.usedModel = id
+		}
+	}
+	if tu, ok := ev["tool_update"].(map[string]any); ok {
+		m.applyToolUpdate(tu)
+	}
 	if tc, ok := ev["tool_call"].(map[string]any); ok {
 		m.upsertTool(tc, false)
 		m.syncToolTrace()
@@ -2335,9 +2353,12 @@ func (m *Model) handleStreamEvent(ev map[string]any) {
 	if tr, ok := ev["tool_result"].(map[string]any); ok {
 		name, _ := tr["name"].(string)
 		out, _ := tr["output"].(string)
+		id, _ := tr["id"].(string)
 		for i := len(m.toolTrace) - 1; i >= 0; i-- {
-			if m.toolTrace[i].Name == name && m.toolTrace[i].Output == "" {
+			if (id != "" && m.toolTrace[i].ID == id) ||
+				(id == "" && m.toolTrace[i].Name == name && toolRunning(m.toolTrace[i])) {
 				m.toolTrace[i].Output = out
+				m.toolTrace[i].Status = "completed"
 				break
 			}
 		}
@@ -2375,8 +2396,18 @@ func (m *Model) appendReasoning(s string) {
 	m.chat.Messages[m.curIndex].Reasoning += s
 }
 
+func toolRunning(t api.Tool) bool {
+	st := strings.ToLower(strings.TrimSpace(t.Status))
+	if st != "" {
+		return st != "completed" && st != "failed" && st != "error"
+	}
+	return strings.TrimSpace(t.Output) == ""
+}
+
 func (m *Model) upsertTool(tc map[string]any, delta bool) {
 	name, _ := tc["name"].(string)
+	id, _ := tc["id"].(string)
+	status, _ := tc["status"].(string)
 	var args string
 	if v, ok := tc["arguments"]; ok {
 		switch x := v.(type) {
@@ -2388,32 +2419,136 @@ func (m *Model) upsertTool(tc map[string]any, delta bool) {
 		}
 	}
 	for i := len(m.toolTrace) - 1; i >= 0; i-- {
-		if m.toolTrace[i].Name == name && m.toolTrace[i].Output == "" {
-			if args != "" {
-				if delta {
-					m.toolTrace[i].Args += args
-				} else {
-					m.toolTrace[i].Args = args
-				}
-			}
-			if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
-				segs := m.chat.Messages[m.curIndex].Segments
-				for j := len(segs) - 1; j >= 0; j-- {
-					if segs[j].Type == "tool" && segs[j].Name == name && segs[j].Output == "" {
-						segs[j].Args = m.toolTrace[i].Args
-						break
-					}
-				}
-			}
-			return
+		match := false
+		if id != "" {
+			match = m.toolTrace[i].ID == id
+		} else {
+			match = m.toolTrace[i].Name == name && toolRunning(m.toolTrace[i])
 		}
+		if !match {
+			continue
+		}
+		if name != "" {
+			m.toolTrace[i].Name = name
+		}
+		if id != "" {
+			m.toolTrace[i].ID = id
+		}
+		if status != "" {
+			m.toolTrace[i].Status = status
+		}
+		if args != "" {
+			if delta {
+				m.toolTrace[i].Args += args
+			} else {
+				m.toolTrace[i].Args = args
+			}
+		}
+		if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+			segs := m.chat.Messages[m.curIndex].Segments
+			for j := len(segs) - 1; j >= 0; j-- {
+				if segs[j].Type != "tool" {
+					continue
+				}
+				if (id != "" && segs[j].ID == id) ||
+					(id == "" && segs[j].Name == name && strings.TrimSpace(segs[j].Output) == "") {
+					segs[j].Name = m.toolTrace[i].Name
+					segs[j].ID = m.toolTrace[i].ID
+					segs[j].Status = m.toolTrace[i].Status
+					segs[j].Args = m.toolTrace[i].Args
+					break
+				}
+			}
+		}
+		return
 	}
-	m.toolTrace = append(m.toolTrace, api.Tool{Name: name, Args: args})
+	m.toolTrace = append(m.toolTrace, api.Tool{Name: name, Args: args, ID: id, Status: status})
 	if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
 		m.chat.Messages[m.curIndex].Segments = append(
 			m.chat.Messages[m.curIndex].Segments,
-			api.Segment{Type: "tool", Name: name, Args: args})
+			api.Segment{Type: "tool", Name: name, Args: args, ID: id, Status: status})
 	}
+}
+
+func (m *Model) applyToolUpdate(tu map[string]any) {
+	id, _ := tu["id"].(string)
+	name, _ := tu["name"].(string)
+	status, _ := tu["status"].(string)
+	var args string
+	if v, ok := tu["arguments"]; ok && v != nil {
+		switch x := v.(type) {
+		case string:
+			args = x
+		default:
+			b, _ := json.Marshal(x)
+			args = string(b)
+		}
+	}
+	var outs string
+	hasOut := false
+	if v, ok := tu["output"]; ok && v != nil {
+		if s, ok := v.(string); ok {
+			outs = s
+		} else {
+			b, _ := json.Marshal(v)
+			outs = string(b)
+		}
+		hasOut = true
+	}
+	idx := -1
+	for i := len(m.toolTrace) - 1; i >= 0; i-- {
+		if id != "" && m.toolTrace[i].ID == id {
+			idx = i
+			break
+		}
+		if id == "" && name != "" && m.toolTrace[i].Name == name && toolRunning(m.toolTrace[i]) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		m.toolTrace = append(m.toolTrace, api.Tool{Name: name, ID: id, Status: status})
+		idx = len(m.toolTrace) - 1
+		if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+			m.chat.Messages[m.curIndex].Segments = append(
+				m.chat.Messages[m.curIndex].Segments,
+				api.Segment{Type: "tool", Name: name, ID: id, Status: status})
+		}
+	}
+	t := &m.toolTrace[idx]
+	if name != "" {
+		t.Name = name
+	}
+	if id != "" {
+		t.ID = id
+	}
+	if status != "" {
+		t.Status = status
+	}
+	if args != "" {
+		t.Args = args
+	}
+	if hasOut {
+		t.Output = outs
+	}
+	if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+		segs := m.chat.Messages[m.curIndex].Segments
+		for j := len(segs) - 1; j >= 0; j-- {
+			if segs[j].Type != "tool" {
+				continue
+			}
+			if (id != "" && segs[j].ID == id) ||
+				(id == "" && segs[j].Name == name && strings.TrimSpace(segs[j].Output) == "") {
+				segs[j].Name = t.Name
+				segs[j].ID = t.ID
+				segs[j].Status = t.Status
+				segs[j].Args = t.Args
+				segs[j].Output = t.Output
+				break
+			}
+		}
+	}
+	m.syncToolTrace()
 }
 
 func (m *Model) saveChatCmd() tea.Cmd {
@@ -2453,10 +2588,25 @@ func (m *Model) saveChatCmd() tea.Cmd {
 func (m *Model) backendCmd(fields []string) tea.Cmd {
 	if len(fields) >= 2 && strings.TrimSpace(fields[1]) != "" {
 		m.backend = strings.TrimSpace(fields[1])
-		return func() tea.Msg { return noticeMsg{"harness backend: " + m.backend} }
+		model := ""
+		if len(fields) >= 3 {
+			model = strings.TrimSpace(fields[2])
+		}
+		if model != "" {
+			m.harnessModel = model
+		}
+		m.settings.HarnessBackend = m.backend
+		m.settings.HarnessModel = m.harnessModel
+		label := "harness backend: " + m.backend
+		if m.harnessModel != "" {
+			label += " · " + m.harnessModel
+		}
+		return tea.Batch(
+			func() tea.Msg { return noticeMsg{label} },
+			m.saveSettingsCmd("harness backend updated"))
 	}
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		var r struct {
 			Default     string `json:"default"`
@@ -2465,6 +2615,11 @@ func (m *Model) backendCmd(fields []string) tea.Cmd {
 				Label     string `json:"label"`
 				Available bool   `json:"available"`
 				Code      string `json:"code"`
+				Models    []struct {
+					Value string `json:"value"`
+					Name  string `json:"name"`
+				} `json:"models"`
+				CurrentModel string `json:"current_model"`
 			} `json:"definitions"`
 		}
 		if err := m.client.Get(ctx, "/api/assistant/harness-backends", &r); err != nil {
@@ -2475,7 +2630,11 @@ func (m *Model) backendCmd(fields []string) tea.Cmd {
 			cur = r.Default
 		}
 		var b strings.Builder
-		b.WriteString("harness backend: " + cur + "\n")
+		b.WriteString("harness backend: " + cur)
+		if m.harnessModel != "" {
+			b.WriteString(" · " + m.harnessModel)
+		}
+		b.WriteString("\n")
 		for _, d := range r.Definitions {
 			state := "available"
 			if !d.Available {
@@ -2485,8 +2644,22 @@ func (m *Model) backendCmd(fields []string) tea.Cmd {
 				}
 			}
 			b.WriteString("  " + d.ID + " — " + d.Label + " (" + state + ")\n")
+			if len(d.Models) > 0 {
+				names := make([]string, 0, len(d.Models))
+				for _, md := range d.Models {
+					nm := md.Name
+					if nm == "" {
+						nm = md.Value
+					}
+					if md.Value == "default" {
+						nm = "Auto (" + nm + ")"
+					}
+					names = append(names, nm)
+				}
+				b.WriteString("      models: " + strings.Join(names, ", ") + "\n")
+			}
 		}
-		b.WriteString("use /backend <id>; farm is the native loop")
+		b.WriteString("use /backend <id> [model]; farm is the native loop")
 		return noticeMsg{b.String()}
 	}
 }
@@ -2614,7 +2787,7 @@ func (m *Model) renderToolCard(key string, t api.Tool, width int) string {
 		arrow = "▾"
 	}
 	raw := strings.TrimSpace(t.Output)
-	running := raw == ""
+	running := toolRunning(t)
 	failed := strings.HasPrefix(raw, "[error]") || (strings.HasPrefix(raw, "[exit ") && !strings.HasPrefix(raw, "[exit 0]"))
 	dot := lipgloss.NewStyle().Foreground(good).Render("✓")
 	state := lipgloss.NewStyle().Foreground(good).Render("done")
@@ -5505,7 +5678,7 @@ func (m *Model) runCommand(line string) tea.Cmd {
 const helpText = `Harness terminal commands:
   /new [title]            new chat
   /session [name]         session picker, or open by name
-  /backend [id]           show or set this chat's agent harness
+  /backend [id] [model]   show or set this chat's agent harness + model
   /delete [name]          delete chat (empty = picker)
   /stop                   stop the current model response
   /clear                  clear active history
@@ -7378,7 +7551,15 @@ func (m *Model) View() string {
 		right += "  " + chip
 	}
 	if m.backend != "" && m.backend != "farm" {
-		right += "  " + lipgloss.NewStyle().Foreground(accent).Render("⇄ "+m.backend)
+		label := "⇄ " + m.backend
+		mn := m.usedModel
+		if mn == "" {
+			mn = m.harnessModel
+		}
+		if mn != "" {
+			label += " · " + mn
+		}
+		right += "  " + lipgloss.NewStyle().Foreground(accent).Render(label)
 	}
 	headerGap := m.width - 4 - lipgloss.Width(left) - lipgloss.Width(title) - lipgloss.Width(right) - 4
 	if headerGap < 1 {

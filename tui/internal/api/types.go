@@ -27,12 +27,16 @@ type Segment struct {
 	Name   string `json:"name,omitempty"`
 	Args   string `json:"args,omitempty"`
 	Output string `json:"output,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Status string `json:"status,omitempty"`
 }
 
 type Tool struct {
 	Name   string `json:"name"`
 	Args   string `json:"args,omitempty"`
 	Output string `json:"output,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Status string `json:"status,omitempty"`
 }
 
 type Skill struct {
@@ -115,6 +119,8 @@ type Settings struct {
 	ContextCompactPct int      `json:"context_compact_percent"`
 	AgentProfile      string   `json:"agent_profile"`
 	BypassPermissions bool     `json:"bypass_permissions"`
+	HarnessBackend    string   `json:"harness_backend"`
+	HarnessModel      string   `json:"harness_model"`
 }
 
 type Theme struct {

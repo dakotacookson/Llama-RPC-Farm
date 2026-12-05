@@ -458,7 +458,12 @@ document.querySelectorAll("nav button").forEach((btn) => {
     btn.classList.add("active");
     tabEl.classList.add("active");
     triggerTabEnter(tabEl);
-    if (_SWAP_TABS.has(tabName)) {
+    if (tabName === "assistant") {
+      // The Harness may run entirely on a cloud harness; never force-start
+      // llama-swap just for opening it (that failed with "llama-swap failed to
+      // start" while using Claude Code).
+      try { loadAssistant(); } catch (_) {}
+    } else if (_SWAP_TABS.has(tabName)) {
       ensureSwapUp().then(ok => {
         if (!ok) return;
         if ($(`#tab-${tabName}`)?.classList.contains("active")) {
@@ -22889,10 +22894,13 @@ async function asstSend() {
   const memColl = $("#asst-collection")?.value || "";
   const memEmbed = $("#asst-embed")?.value || "";
   // On a cloud-harness turn the farm model is only a placeholder; never warm
-  // it (that loaded Inkling via llama-swap while using Claude Code).
+  // it (that loaded Inkling via llama-swap while using Claude Code). Use the
+  // saved default too, in case the picker is stale.
+  const _savedHarness = String((_asst.cfg || {}).harness_backend || "");
+  const _harnessTurn = _isHarness || (!!_savedHarness && _savedHarness !== "farm");
   const warmModels = [...new Set([
-    ...(_isHarness ? [] : [model]),
-    ...(!_isHarness && hasImages ? [visionModel] : []),
+    ...(_harnessTurn ? [] : [model]),
+    ...(!_harnessTurn && hasImages ? [visionModel] : []),
     ...(_asst.audio ? [audioModel] : []),
     ...(((_asst.docs || []).length) ? [memEmbed] : []),
   ])].filter(Boolean);

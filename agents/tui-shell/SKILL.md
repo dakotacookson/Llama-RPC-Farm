@@ -104,3 +104,30 @@ tmux capture-pane -pt lrftest
 
 Verify: board appears as a modal over chat/welcome, arrows navigate, Enter opens
 the action menu, Esc closes, no keys freeze, and `/` categories do not repeat.
+
+## 2026-12-05 cloud harness parity
+
+The TUI shares `/api/assistant/*` with the web Harness, so it must keep up with
+the cloud-harness features:
+
+- **Body:** `POST /api/assistant/chat` sends `backend` (harness id or empty ->
+  server uses the chat pin / saved setting) and `harness_model` (ACP config
+  option value, e.g. `default`/`opus`/`sonnet`).
+- **SSE events handled in `handleStreamEvent`:** `model_info` (sets
+  `m.usedModel` for the header), `tool_call`/`tool_call_delta`/`tool_result`
+  (matched by `id` when present, else name), and the new **`tool_update`**
+  (`applyToolUpdate`) which updates a tool row in place (name/args/status/
+  output). `api.Tool`/`api.Segment` carry `ID` and `Status`; `toolRunning`
+  treats an explicit `status` as authoritative.
+- **`/backend [id] [model]`:** sets the harness and optional model, persists via
+  `/api/assistant/settings` (`harness_backend`, `harness_model`), and lists the
+  granted backends with their models (from `definitions[].models`) when called
+  without args. `m.backend`/`m.harnessModel` also load from settings; the header
+  shows `⇄ <backend> · <usedModel|harnessModel>`.
+- **Reasoning:** `delta.reasoning_content`/`reasoning` already stream into the
+  thinking block (Claude emits summarized thoughts when the farm sets
+  `CLAUDE_CODE_THINKING_DISPLAY=summarized`).
+- **Farm tools** (`farm_spawn_agent`, `farm_board_*`, `farm_automation_*`,
+  `farm_machine_*`, `farm_companion_*`) are server-side MCP; the TUI only needs
+  `tool_update` rendering. `ask_user` permission prompts already route through
+  the question modal.
