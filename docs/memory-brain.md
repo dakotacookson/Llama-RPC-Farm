@@ -93,8 +93,9 @@ Two lanes, cheap first:
    `relevance × recency(30-day half-life) × importance`, with importance
    assigned at write time. The legacy vector collection is only mixed in for
    the main chat and only when the brain did not fill the budget.
-2. **Escalation (planned).** A sub-agent searches raw transcripts/history when
-   the message shows past-recall intent and Lane 1 misses.
+2. **Deep lane (implemented).** When the index misses, `deep_recall` scans the
+   raw episode files (scope-filtered) — the durable history, not just the
+   derived index. A model-summarizer escalation can be layered on top.
 
 ## Core blocks
 
@@ -114,12 +115,13 @@ non-promotable). A bounded copy is also kept on the agent record.
 
 ## Optional backends
 
-- **Qdrant** — a derived vector index. Proxy-only through
-  `/api/addons/qdrant/proxy`, dimension-guarded by `src/farm_addons/ingest.py`.
-  Rebuild it from files; changing embedding models means re-indexing, not a
-  stuck collection. (planned wiring)
-- **Obsidian** — a human-editable graph mirror of episodes. Optional; the
-  vault is the operator's surface. (planned)
+- **Qdrant** — a derived vector index. `memory_backends.qdrant_sync` rebuilds it
+  explicitly from the files (proxy-only, dimension-aware via
+  `src/farm_addons/ingest.py`); `qdrant_import` copies a legacy collection into
+  the file store. It is not on the hot write path, so no per-turn embedding.
+- **Obsidian** — `memory_backends.obsidian_write` mirrors each episode into
+  `Memory/<owner>/<date>.md` when `FARM_MEMORY_OBSIDIAN=1` and a vault is
+  configured. Optional; the vault is the operator's surface.
 
 Absence of either degrades recall quality, never the turn.
 
@@ -134,8 +136,10 @@ Absence of either degrades recall quality, never the turn.
   consolidates memory hourly.
 - **Scopes** — an access key's `memory_scopes` narrows what a caller may read
   or write (exact name or `prefix:*`); default-deny inside the granted set.
-- **Planned** — LLM review/escalation lane, optional Qdrant vector index and
-  Obsidian mirror, Access UI for scopes, and the procedural learning loop.
+- **Learned skills** — `assistant_learning` stages candidates from successful
+  episodes and promotes them through a structural gate (explicit, not automatic).
+- **Remaining** — a behavioural (model-scored) evaluation for learned skills
+  and quality metrics over recall.
 
 ## Migration
 

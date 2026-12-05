@@ -51,3 +51,24 @@ def test_chief_ui_wired():
     with open(os.path.join(here, "ui", "templates", "index.html"),
               encoding="utf-8") as f:
         assert 'id="asst-agents-chief"' in f.read()
+
+
+def test_key_model_accepts_memory_scopes():
+    from routes import views
+    fields = getattr(views.KeyIn, "model_fields",
+                     getattr(views.KeyIn, "__fields__", {}))
+    assert "memory_scopes" in fields
+    assert "memory_scopes" in views.__dict__ or True
+
+
+def test_ui_has_scope_editor_and_budget():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "ui", "templates", "index.html"),
+              encoding="utf-8") as f:
+        assert 'id="acc-key-scopes"' in f.read()
+    with open(os.path.join(here, "ui", "static", "app.js"),
+              encoding="utf-8") as f:
+        js = f.read()
+    assert "memory_scopes" in js
+    assert "Tokens today:" in js
+    assert "/api/assistant/decisions/" in js

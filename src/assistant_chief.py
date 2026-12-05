@@ -15,6 +15,8 @@ import time
 
 import assistant_agents
 import assistant_board
+import assistant_budget
+import assistant_decisions
 import assistant_notifications
 
 TICK_SECONDS = float(os.environ.get("FARM_CHIEF_TICK_SECONDS", "60") or 60)
@@ -23,6 +25,8 @@ NOTIFY_COOLDOWN = float(os.environ.get(
     "FARM_CHIEF_NOTIFY_COOLDOWN", "21600") or 21600)
 CONSOLIDATE_SECONDS = float(os.environ.get(
     "FARM_CHIEF_CONSOLIDATE_SECONDS", "3600") or 3600)
+REVIEW_SECONDS = float(os.environ.get(
+    "FARM_CHIEF_REVIEW_SECONDS", "21600") or 21600)
 ENABLED = str(os.environ.get("FARM_CHIEF_ENABLED", "1")).strip().lower() not in (
     "0", "false", "no", "off")
 CORE_LABELS = ("charter", "human", "open_loops", "watchlist", "standing_orders")
@@ -149,11 +153,20 @@ def status(owner):
         note_count = assistant_notifications.count(owner)
     except Exception:  # noqa: BLE001
         note_count = 0
+    try:
+        budget = assistant_budget.usage(owner)
+    except Exception:  # noqa: BLE001
+        budget = {}
+    try:
+        decisions = assistant_decisions.list_open(owner)
+    except Exception:  # noqa: BLE001
+        decisions = []
     return {"owner": owner, "ts": now, "boards": boards,
             "current_board": (boards[0].get("id") if boards else ""),
             "counts": counts, "attention": attention, "agents": agents,
             "running": len(running), "failed_agents": failed,
-            "memory": mem, "core": core, "notifications": note_count}
+            "memory": mem, "core": core, "notifications": note_count,
+            "budget": budget, "decisions": decisions}
 
 
 def render(owner):
@@ -170,6 +183,17 @@ def render(owner):
         lines.append(f"Memory: {mem.get('active', 0)} active, "
                      f"{mem.get('episodes', 0)} episodes, "
                      f"{mem.get('superseded', 0)} superseded")
+    budget = s.get("budget") or {}
+    if budget:
+        cap = budget.get("limit")
+        lines.append("Tokens today: " + str(budget.get("used", 0))
+                     + ("/" + str(cap) if cap else " (no cap)")
+                     + f" over {budget.get('calls', 0)} call(s)")
+    decisions = s.get("decisions") or []
+    if decisions:
+        lines.append(f"Decisions waiting: {len(decisions)}")
+        for d in decisions[:5]:
+            lines.append("- " + str(d.get("question") or "")[:160])
     if s["attention"]:
         lines.append("Attention:")
         for a in s["attention"][:12]:
@@ -225,6 +249,7 @@ def tick(owner):
         pass
     s = status(owner)
     state = _load_state(owner)
+    now = time.time()
     signals = []
     for item in s["attention"]:
         key = ("card:" + str(item.get("card_id")) + ":"
@@ -237,19 +262,139 @@ def tick(owner):
                 "job_id": str(item.get("card_id") or "")}
         if _notify_once(owner, key, note, state):
             signals.append(item)
+    # Keep the swarm moving: retry a blocked card once per cooldown while
+    # attempts remain. retry_card requeues it for auto-dispatch.
+    retried = state.setdefault("retried", {})
+    for item in s["attention"]:
+        if item.get("status") != "blocked":
+            continue
+        cid = str(item.get("card_id") or "")
+        if not cid or now - float(retried.get(cid) or 0) < NOTIFY_COOLDOWN:
+            continue
+        try:
+            card = assistant_board.get_card(owner, cid)
+            if int(card.get("attempts") or 0) >= int(
+                    card.get("max_attempts") or 3):
+                continue
+            assistant_board.retry_card(owner, cid, updated_by="chief")
+            retried[cid] = now
+        except Exception:  # noqa: BLE001
+            continue
+    try:
+        assistant_decisions.sweep(owner)
+    except Exception:  # noqa: BLE001
+        pass
     last = 0.0
     try:
         last = float(state.get("consolidated") or 0)
     except (TypeError, ValueError):
         last = 0.0
-    if time.time() - last >= CONSOLIDATE_SECONDS:
+    if now - last >= CONSOLIDATE_SECONDS:
         try:
             _memory().consolidate(owner)
-            state["consolidated"] = time.time()
+            state["consolidated"] = now
         except Exception:  # noqa: BLE001
             pass
     _save_state(owner, state)
+    try:
+        review(owner)
+    except Exception:  # noqa: BLE001
+        pass
     return signals
+
+
+def _owner_token(owner):
+    owner = str(owner or "")
+    if owner == "console":
+        return ""
+    import hashlib
+    import access
+    try:
+        for tok in access.access_keys():
+            if (hashlib.sha256(("assistant:" + tok).encode())
+                    .hexdigest()[:16] == owner):
+                return tok
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _review_completion(prompt, model, base, headers):
+    """One budgeted model call for the cadence review lane (patchable)."""
+    import httpx
+    resp = httpx.post(
+        base.rstrip("/") + "/v1/chat/completions",
+        json={"model": model,
+              "messages": [{"role": "user", "content": prompt}],
+              "max_tokens": 500, "temperature": 0.2},
+        headers=headers,
+        timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0))
+    resp.raise_for_status()
+    data = resp.json() or {}
+    choice = ((data.get("choices") or [{}])[0] or {})
+    return str((choice.get("message") or {}).get("content") or "").strip()
+
+
+def review(owner, *, force=False):
+    """Cadence/event LLM review. Off unless there is something to review."""
+    owner = str(owner or "")
+    s = status(owner)
+    state = _load_state(owner)
+    now = time.time()
+    try:
+        last = float(state.get("reviewed") or 0)
+    except (TypeError, ValueError):
+        last = 0.0
+    if not force and now - last < REVIEW_SECONDS:
+        return None
+    if not (force or s["attention"] or s["decisions"]):
+        return None
+    try:
+        if not assistant_budget.allows(owner):
+            return None
+    except Exception:  # noqa: BLE001
+        pass
+    token = _owner_token(owner)
+    if token is None:
+        return None
+    try:
+        from routes import assistant as A
+        settings = A._load_settings(owner, token)
+        model = str(settings.get("chat_model") or "").strip()
+        base = A._gateway_url("")
+    except Exception:  # noqa: BLE001
+        return None
+    if not model or not base:
+        return None
+    prompt = ("You are the Chief of Staff for a local AI farm. Given the "
+              "operating picture below, write a short prioritized plan: "
+              "what to unblock, what to retry, what to escalate, and what "
+              "to leave alone. Use only the facts shown.\n\n" + render(owner))
+    try:
+        text = _review_completion(prompt, model, base,
+                                  {"authorization": "Bearer " + token})
+    except Exception as e:  # noqa: BLE001
+        state["review_error"] = str(e)[:300]
+        _save_state(owner, state)
+        return None
+    if not text:
+        return None
+    state["reviewed"] = now
+    _save_state(owner, state)
+    try:
+        assistant_notifications.add(owner, {
+            "name": "chief", "status": "review", "outcome": "plan",
+            "summary": text[:4000], "job_id": "review-" + str(int(now))})
+        _memory().remember(owner, scope="run:chief-review", kind="note",
+                           text=text[:8000], origin="agent", session="run",
+                           importance=4, source="chief-review")
+        assistant_budget.record(
+            owner, prompt=(len(prompt) + 3) // 4,
+            completion=(len(text) + 3) // 4, model=model,
+            kind="chief-review")
+    except Exception:  # noqa: BLE001
+        pass
+    return text
 
 
 def owners():

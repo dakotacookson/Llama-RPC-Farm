@@ -196,6 +196,13 @@ def _append_jsonl(owner, rec: dict) -> str:
     out = os.path.join(path, day + ".jsonl")
     with open(out, "a", encoding="utf-8") as f:
         f.write(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
+    if str(os.environ.get("FARM_MEMORY_OBSIDIAN", "")).strip().lower() in (
+            "1", "true", "on", "yes"):
+        try:  # optional human-editable graph mirror
+            from . import memory_backends
+            memory_backends.obsidian_write(owner, rec)
+        except Exception:  # noqa: BLE001
+            pass
     return out
 
 
@@ -391,6 +398,81 @@ def recall(owner, *, scopes, query, k=4, kinds=None, now=None) -> list:
         return out
     finally:
         c.close()
+
+
+def iter_records(owner, *, scopes=None, kinds=None) -> list:
+    """All episode records from the raw files, newest first, deduped by id."""
+    owner = _safe_name(owner)
+    paths = _dirs(owner)
+    records = {}
+    try:
+        names = sorted(os.listdir(paths["episodes"]), reverse=True)
+    except OSError:
+        names = []
+    for name in names:
+        if not name.endswith(".jsonl"):
+            continue
+        try:
+            with open(os.path.join(paths["episodes"], name),
+                      encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if rec.get("id") and rec["id"] not in records:
+                        records[rec["id"]] = rec
+        except OSError:
+            continue
+    scope_set = (None if scopes is None or "*" in set(scopes or ())
+                 else set(scopes or ()))
+    kind_set = set(kinds) if kinds else None
+    out = []
+    for rec in records.values():
+        if scope_set is not None and rec.get("scope") not in scope_set:
+            continue
+        if kind_set is not None and rec.get("kind") not in kind_set:
+            continue
+        out.append(rec)
+    out.sort(key=lambda r: -float(r.get("created") or 0))
+    return out
+
+
+def deep_recall(owner, *, scopes, query, k=4, now=None) -> list:
+    """Lane 2: scan the raw episode files, not just the derived FTS index."""
+    query = str(query or "").strip()
+    if not query:
+        return []
+    now = float(now or time.time())
+    q = _tokens(query)
+    if not q:
+        return []
+    scored = []
+    for rec in iter_records(owner, scopes=scopes):
+        seen = _tokens(rec.get("text"))
+        if not seen:
+            continue
+        rel = len(q & seen) / float(len(q))
+        if rel <= 0:
+            continue
+        age = max(0.0, (now - float(rec.get("created") or now)) / 86400.0)
+        decay = 0.5 ** (age / 30.0)
+        try:
+            imp = 0.5 + (int(rec.get("importance") or 5) / 10.0)
+        except (TypeError, ValueError):
+            imp = 1.0
+        scored.append((rel * decay * imp, rec))
+    scored.sort(key=lambda pair: (-pair[0],
+                                  -float(pair[1].get("created") or 0)))
+    out = []
+    for score, rec in scored[:max(1, min(int(k or 4), MAX_QUERY_K))]:
+        item = dict(rec)
+        item["score"] = round(score, 6)
+        out.append(item)
+    return out
 
 
 def _label(value) -> str:

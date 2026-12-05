@@ -917,3 +917,33 @@ anything that runs shell commands:
 - **Still planned:** LLM review/escalation lane, hard token-budget enforcement,
   optional Qdrant/Obsidian mirrors, Access-UI editor for `memory_scopes`, and
   the procedural learning loop.
+
+## 2026-12-05 brain operations: budget, decisions, learning, backends
+
+- **Token ledger + swarm gate.** `src/assistant_budget.py` stores per-owner/day
+  `{prompt,completion,calls}` under `state_dir(owner)/budget.json`.
+  `FARM_DAILY_TOKEN_BUDGET` is the 0 = unlimited default. `assistant_agents._run`
+  refuses a spawn over budget; `_finish`, the chat turn, and the chief review
+  record usage. `brain_budget` / `POST /api/assistant/budget` set the cap.
+- **Async decision queue.** `src/assistant_decisions.py`: question + options +
+  TTL + optional default, notification on ask, `answer` writes a private
+  decision, `sweep` expires and applies the owner-authorised default. Tools
+  `chief_ask`/`chief_decisions`; routes `/api/assistant/decisions*`; the Chief
+  panel answers them.
+- **Chief autonomy + review.** The tick auto-retries blocked cards (cooldown,
+  attempts-gated), sweeps decisions, consolidates hourly, and runs a budgeted
+  cadence review (`FARM_CHIEF_REVIEW_SECONDS`, default 6 h) through the
+  patchable `_review_completion`. The plan goes to notifications + private
+  memory. No key / nothing to review / over budget → no call.
+- **Optional backends.** `src/farm_addons/memory_backends.py`: explicit
+  `qdrant_sync` rebuild and `qdrant_import` (proxy-only), plus `obsidian_write`
+  mirror behind `FARM_MEMORY_OBSIDIAN=1`. Never on the hot write path.
+- **Procedural learning.** `src/assistant_learning.py`: candidates from
+  successful episodes, structural gate (name/description/body/secret/dedupe),
+  explicit `promote` → `skills.create_skill`. Tools `learning_*`; routes.
+- **Deep recall.** `memory_brain.deep_recall` scans the raw episode files when
+  the FTS lane misses; main-chat `_recall(deep=...)` uses it.
+- **Access UI scopes.** `access_keys.<key>.memory_scopes` is editable in the key
+  editor Memory step, normalized in `views.py` and enforced by `access.py`.
+- **Remaining:** a behavioural (model-scored) evaluation for learned skills and
+  per-model budget refinement.

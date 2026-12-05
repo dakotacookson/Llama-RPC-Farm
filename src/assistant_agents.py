@@ -675,6 +675,14 @@ def spawn(agent: dict, runner) -> asyncio.Task:
 async def _run(agent: dict, runner) -> None:
     aid = agent["id"]
     model = agent.get("model") or ""
+    try:
+        import assistant_budget
+        if not assistant_budget.allows(agent.get("owner") or ""):
+            set_status(aid, "error", error="daily token budget exceeded")
+            _finish(agent)
+            return
+    except Exception:  # noqa: BLE001
+        pass
     cap = subagent_capacity(model)
     if cap <= 0:
         set_status(aid, "error",
@@ -717,6 +725,16 @@ def _finish(agent: dict) -> None:
                 pass
         return
     agent["ended"] = time.time()
+    try:
+        import assistant_budget
+        result = str(agent.get("result") or "")
+        comp = (len(result) + 3) // 4
+        used = max(0, _agent_tokens(agent) - comp)
+        assistant_budget.record(agent.get("owner") or "", prompt=used,
+                                completion=comp,
+                                model=agent.get("model") or "", kind="agent")
+    except Exception:  # noqa: BLE001
+        pass
     _touch(agent)
     _notify(agent)
     _persist(agent)

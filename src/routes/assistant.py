@@ -3310,7 +3310,7 @@ def _scope_allowed(scope, allowed) -> bool:
 
 async def _recall(collection: str, model: str, query: str, k: int,
                   owner: str = "", scopes=None,
-                  legacy: bool = True) -> list:
+                  legacy: bool = True, deep: bool = False) -> list:
     if not query:
         return []
     k = max(1, min(int(k or 4), 12))
@@ -3333,6 +3333,27 @@ async def _recall(collection: str, model: str, query: str, k: int,
                     "kind": r.get("kind"),
                     "scope": r.get("scope"),
                 })
+            if deep and len(hits) < k:
+                seen = {h.get("doc_id") for h in hits}
+                for r in memory_brain.deep_recall(
+                        owner, scopes=scopes, query=query, k=k):
+                    if r.get("id") in seen:
+                        continue
+                    hits.append({
+                        "source": (r.get("source")
+                                   or "memory:deep:" + str(r.get("kind") or "")),
+                        "doc_id": r.get("id") or "",
+                        "title": ("deep/" + str(r.get("origin") or "agent")
+                                  + "/" + str(r.get("kind") or "note")),
+                        "text": r.get("text") or "",
+                        "context": r.get("text") or "",
+                        "score": r.get("score"),
+                        "origin": r.get("origin"),
+                        "kind": r.get("kind"),
+                        "scope": r.get("scope"),
+                    })
+                    if len(hits) >= k:
+                        break
         except Exception:  # noqa: BLE001 - memory is optional
             hits = []
     # Legacy vector collection: only the main chat may mix it in, and only
@@ -5653,6 +5674,72 @@ _CHIEF_TOOLS = [
             "text": {"type": "string"},
             "title": {"type": "string"}}, "required": ["text"]}}},
      "chief_directive"),
+    ({"type": "function", "function": {
+        "name": "chief_ask",
+        "description": (
+            "Queue an async decision for the principal. It appears in the "
+            "Chief panel and notification inbox. If it expires unanswered and "
+            "a default was given, the default is applied."),
+        "parameters": {"type": "object", "properties": {
+            "question": {"type": "string"},
+            "options": {"type": "array", "items": {"type": "string"}},
+            "default": {"type": "string"},
+            "ttl": {"type": "number",
+                    "description": "Seconds until expiry (default 86400)"}},
+            "required": ["question"]}}}, "chief_ask"),
+    ({"type": "function", "function": {
+        "name": "chief_decisions",
+        "description": "List pending async decisions for the Chief.",
+        "parameters": {"type": "object", "properties": {}}}},
+     "chief_decisions"),
+]
+
+_LEARNING_TOOLS = [
+    ({"type": "function", "function": {
+        "name": "learning_propose",
+        "description": (
+            "Derive candidate skills from successful board episodes. "
+            "Candidates are staged, not installed."),
+        "parameters": {"type": "object", "properties": {}}}},
+     "learning_propose"),
+    ({"type": "function", "function": {
+        "name": "learning_list",
+        "description": "List pending learned-skill candidates.",
+        "parameters": {"type": "object", "properties": {}}}},
+     "learning_list"),
+    ({"type": "function", "function": {
+        "name": "learning_promote",
+        "description": (
+            "Promote a learned-skill candidate after the structural gate. "
+            "Installs it into the caller's skills."),
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "string"}}, "required": ["id"]}}},
+     "learning_promote"),
+]
+
+_BRAIN_TOOLS = [
+    ({"type": "function", "function": {
+        "name": "brain_sync",
+        "description": (
+            "Rebuild the derived Qdrant index from the file memory (needs an "
+            "embedding model and a running Qdrant)."),
+        "parameters": {"type": "object", "properties": {
+            "collection": {"type": "string"}, "model": {"type": "string"},
+            "limit": {"type": "integer"}}}}}, "brain_sync"),
+    ({"type": "function", "function": {
+        "name": "brain_import",
+        "description": (
+            "Import a legacy Qdrant collection's text into the file memory."),
+        "parameters": {"type": "object", "properties": {
+            "collection": {"type": "string"}, "model": {"type": "string"},
+            "limit": {"type": "integer"}}, "required": ["collection"]}}},
+     "brain_import"),
+    ({"type": "function", "function": {
+        "name": "brain_budget",
+        "description": "Set the daily token budget for the swarm (0 = unlimited).",
+        "parameters": {"type": "object", "properties": {
+            "limit": {"type": "integer"}}, "required": ["limit"]}}},
+     "brain_budget"),
 ]
 
 
@@ -5687,6 +5774,13 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         for spec, name in _CHIEF_TOOLS:
             tools.append(spec)
             dispatch[name] = {"kind": "chief", "tool": name}
+        for spec, name in _LEARNING_TOOLS:
+            tools.append(spec)
+            dispatch[name] = {"kind": "learning", "tool": name}
+        for spec, name in _BRAIN_TOOLS:
+            tools.append(spec)
+            dispatch[name] = {"kind": "brain", "tool": name,
+                              "model": c.embedding_model}
     if not for_subagent:
         tools.append(_ASK_USER_TOOL)
         dispatch["ask_user"] = {"kind": "ask_user"}
@@ -6005,6 +6099,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             "model": c.embedding_model,
             "private": not for_subagent,
             "legacy": not for_subagent,
+            "deep": not for_subagent,
             "allowed_scopes": _allowed_scopes,
         }
         if not for_subagent:
@@ -6516,7 +6611,8 @@ async def _execute_tool_text(name, args, spec, user, session,
             mh = await _recall(
                 spec["collection"], spec["model"], query, n,
                 owner=owner, scopes=scopes,
-                legacy=bool(spec.get("legacy", True)))
+                legacy=bool(spec.get("legacy", True)),
+                deep=bool(spec.get("deep")))
             _alog("memory_tool collection=%s hits=%d scopes=%s",
                   spec["collection"], len(mh), ",".join(scopes))
             return _format_memory_hits(mh)
@@ -6524,11 +6620,54 @@ async def _execute_tool_text(name, args, spec, user, session,
             return f"[error] memory search failed: {e}"
     if kind == "chief":
         import assistant_chief
-        if spec.get("tool") == "chief_directive":
+        tool = spec.get("tool")
+        if tool == "chief_directive":
             return assistant_chief.directive(
                 owner, str(args.get("text") or ""),
                 title=str(args.get("title") or ""))
+        if tool == "chief_ask":
+            import assistant_decisions
+            item = assistant_decisions.ask(
+                owner, str(args.get("question") or ""),
+                options=args.get("options") or [],
+                default=args.get("default"),
+                ttl=args.get("ttl") or 86400)
+            return json.dumps(item or {"error": "invalid question"})
+        if tool == "chief_decisions":
+            import assistant_decisions
+            return json.dumps(assistant_decisions.list_open(owner))
         return assistant_chief.render(owner)
+    if kind == "learning":
+        import assistant_learning
+        tool = spec.get("tool")
+        if tool == "learning_propose":
+            return json.dumps(assistant_learning.propose(owner))
+        if tool == "learning_list":
+            return json.dumps(assistant_learning.list_candidates(owner))
+        if tool == "learning_promote":
+            return json.dumps(assistant_learning.promote(
+                owner, str(args.get("id") or "")))
+        return json.dumps({"error": "unknown learning tool"})
+    if kind == "brain":
+        from farm_addons import memory_backends
+        tool = spec.get("tool")
+        if tool == "brain_budget":
+            import assistant_budget
+            return json.dumps({"limit": assistant_budget.set_limit(
+                owner, args.get("limit") or 0)})
+        if tool == "brain_sync":
+            res = await memory_backends.qdrant_sync(
+                owner, collection=str(args.get("collection") or ""),
+                model=str(args.get("model") or spec.get("model") or ""),
+                scopes=args.get("scopes"),
+                limit=int(args.get("limit") or 2000))
+            return json.dumps(res)
+        if tool == "brain_import":
+            res = memory_backends.qdrant_import(
+                owner, collection=str(args.get("collection") or ""),
+                limit=int(args.get("limit") or 5000))
+            return json.dumps(res)
+        return json.dumps({"error": "unknown brain tool"})
     if kind == "mcp":
         if spec.get("destructive") and not scoping.destructive_allowed():
             return "[error] destructive tool is not permitted for this key"
@@ -9306,6 +9445,21 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                         await run_in_threadpool(
                             _save_chat, _owner(request), chat_id, saved,
                             None, None, _store_key(request))
+                        try:
+                            import assistant_budget
+                            last_user = ""
+                            for m in reversed(getattr(c, "messages", None) or []):
+                                if str(getattr(m, "role", "")) == "user":
+                                    last_user = str(getattr(m, "content", "") or "")
+                                    break
+                            assistant_budget.record(
+                                _owner(request),
+                                prompt=_estimate_tokens([
+                                    {"role": "user", "content": last_user}]),
+                                completion=(len(str(collected or "")) + 3) // 4,
+                                model=c.model, kind="chat")
+                        except Exception:  # noqa: BLE001
+                            pass
                     except Exception as e:  # noqa: BLE001
                         _alog("turn_persist_failed chat=%s error=%s",
                               chat_id, str(e)[:300], level=logging.WARNING)
@@ -10800,3 +10954,105 @@ async def chief_directive(k: ChiefDirectiveIn, request: Request):
         raise HTTPException(400, out)
     return {"ok": True, "message": out,
             "status": assistant_chief.status(owner)}
+
+
+class DecisionAnswerIn(pydantic.BaseModel):
+    choice: str = ""
+
+
+class BrainSyncIn(pydantic.BaseModel):
+    collection: str = ""
+    model: str = ""
+    scopes: list[str] | None = None
+    limit: int = 2000
+
+
+class BrainImportIn(pydantic.BaseModel):
+    collection: str
+    limit: int = 5000
+
+
+class BudgetIn(pydantic.BaseModel):
+    limit: int = 0
+
+
+@router.get("/api/assistant/decisions")
+async def decisions_list(request: Request):
+    import assistant_decisions
+    return {"decisions": assistant_decisions.list_open(_owner(request))}
+
+
+@router.post("/api/assistant/decisions/{decision_id}")
+async def decisions_answer(decision_id: str, k: DecisionAnswerIn,
+                           request: Request):
+    import assistant_decisions
+    item = assistant_decisions.answer(_owner(request), decision_id,
+                                      k.choice)
+    if item is None:
+        raise HTTPException(404, "decision not found or already closed")
+    return {"ok": True, "decision": item}
+
+
+@router.get("/api/assistant/brain")
+async def brain_status(request: Request):
+    from farm_addons import memory_brain
+    import assistant_budget
+    import assistant_decisions
+    owner = _owner(request)
+    return {"memory": memory_brain.stats(owner),
+            "budget": assistant_budget.usage(owner),
+            "decisions": assistant_decisions.list_open(owner)}
+
+
+@router.post("/api/assistant/brain/sync")
+async def brain_sync(k: BrainSyncIn, request: Request):
+    from farm_addons import memory_backends
+    owner = _owner(request)
+    settings = _load_settings(owner, _store_key(request))
+    model = k.model or str(settings.get("embedding_model") or "")
+    collection = k.collection or str(settings.get("collection") or "")
+    if not model:
+        raise HTTPException(400, "embedding model required")
+    return await memory_backends.qdrant_sync(
+        owner, collection=collection, model=model, scopes=k.scopes,
+        limit=k.limit)
+
+
+@router.post("/api/assistant/brain/import")
+async def brain_import(k: BrainImportIn, request: Request):
+    from farm_addons import memory_backends
+    owner = _owner(request)
+    if not k.collection.strip():
+        raise HTTPException(400, "collection required")
+    return memory_backends.qdrant_import(owner, collection=k.collection,
+                                         limit=k.limit)
+
+
+@router.post("/api/assistant/budget")
+async def budget_set(k: BudgetIn, request: Request):
+    import assistant_budget
+    owner = _owner(request)
+    limit = assistant_budget.set_limit(owner, k.limit)
+    return {"ok": True, "budget": assistant_budget.usage(owner),
+            "limit": limit}
+
+
+@router.get("/api/assistant/learning")
+async def learning_list(request: Request):
+    import assistant_learning
+    return {"candidates": assistant_learning.list_candidates(_owner(request))}
+
+
+@router.post("/api/assistant/learning/propose")
+async def learning_propose(request: Request):
+    import assistant_learning
+    return {"candidates": assistant_learning.propose(_owner(request))}
+
+
+@router.post("/api/assistant/learning/{candidate_id}/promote")
+async def learning_promote(candidate_id: str, request: Request):
+    import assistant_learning
+    out = assistant_learning.promote(_owner(request), candidate_id)
+    if not out.get("ok"):
+        raise HTTPException(400, str(out.get("reason") or "promotion failed"))
+    return out

@@ -330,6 +330,13 @@ spawns more agents. The main chat folds their reports into one answer.
   notification inbox (deduped for 6 h), and consolidates memory hourly.
   `GET /api/assistant/chief` and `POST /api/assistant/chief/directive` expose
   the same; the Agents toolbar's Chief button renders it.
+- **Brain operations.** `brain_sync` rebuilds the derived Qdrant index,
+  `brain_import` copies a legacy collection into the file store, and
+  `brain_budget` sets the daily token cap. `learning_propose` / `learning_list`
+  / `learning_promote` stage and install skills from successful episodes.
+  Recall has a deterministic deep lane over raw episode files when the index
+  misses. The Chief tick auto-retries blocked cards, sweeps expired decisions
+  (applying owner-authorised defaults), and runs a budgeted review lane.
 - **Inter-agent messages**: `message_agents` (to a sibling id, the
   `orchestrator`, or `*` to broadcast) and `read_agent_messages` share a live
   coordination bus scoped to the run. Messages are delivered at each agent's

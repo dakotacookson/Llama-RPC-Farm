@@ -300,6 +300,15 @@ dependencies on the machine running the app. See `docs/host-dependencies.md`.
 | `POST /api/assistant/agents/{id}/cancel` | Cancel a running sub-agent |
 | `GET /api/assistant/chief` | Chief of Staff operating picture (board, agents, memory, standing orders) |
 | `POST /api/assistant/chief/directive` | Record a private standing directive/decision (`{text,title}`) |
+| `GET /api/assistant/decisions` | Pending async Chief decisions |
+| `POST /api/assistant/decisions/{id}` | Answer a pending decision (`{choice}`) |
+| `GET /api/assistant/brain` | Memory stats + token budget + pending decisions |
+| `POST /api/assistant/brain/sync` | Rebuild the derived Qdrant index from the file store |
+| `POST /api/assistant/brain/import` | Import a legacy Qdrant collection into the file store |
+| `POST /api/assistant/budget` | Set the daily token budget (`{limit}`, 0 = unlimited) |
+| `GET /api/assistant/learning` | Pending learned-skill candidates |
+| `POST /api/assistant/learning/propose` | Stage candidates from successful episodes |
+| `POST /api/assistant/learning/{id}/promote` | Promote a learned-skill candidate |
 | `POST /api/assistant/chat` | SSE chat; emits `memory`, `ask_user`, `tool_call`, `tool_result`, content/reasoning deltas, a structured `{"type":"done"}` marker, then `[DONE]`. The finished turn is persisted server-side before the terminal frame |
 | `POST /api/assistant/warm` | Wait for selected models to be ready before a turn |
 | `POST /api/assistant/docs/context` | Reconstruct pinned docs once for hidden chat-history context |

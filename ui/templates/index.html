@@ -1711,6 +1711,9 @@ technical | bugs, errors, login problems</textarea></label>
             </div>
             <input type="hidden" id="acc-memory-restrict" value="false">
             <div class="launch-grid" id="acc-memory-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
+            <h3 style="font-size:0.95em; margin:12px 0 6px">Memory scopes (optional)</h3>
+            <p class="hint" style="margin:0 0 6px">Comma-separated scopes this key may read/write, e.g. <code>private:*</code>, <code>org:*</code>, <code>board:*</code>. Blank = all granted scopes.</p>
+            <input type="text" id="acc-key-scopes" placeholder="private:*, org:*, board:*" autocomplete="off" style="width:100%">
           </div>
           <div class="actions">
             <button class="small" id="acc-key-generate">Generate key</button>

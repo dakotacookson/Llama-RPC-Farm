@@ -1057,6 +1057,7 @@ async function renderAccessKeys(keys) {
         mcp_destructive: (accessKeysByMask[btn.dataset.kId] || {}).mcp_destructive !== false,
         obsidian: btn.dataset.kObsidian === "1",
         pools: (btn.dataset.kPools || "").split(",").filter(Boolean),
+        memory_scopes: (accessKeysByMask[btn.dataset.kId] || {}).memory_scopes,
         unrestricted: btn.dataset.kUnrestricted !== "0",
         limits: {
           day: Number(btn.dataset.kDay || 0) || 0,
@@ -1306,6 +1307,11 @@ function accessLoadIntoEditor(k) {
   accessMemorySel = new Set(psel);
   renderAccessMemoryGrid(accessMemoryPools, psel);
   syncMemoryAccessChips();
+  const scopesEl = $("#acc-key-scopes");
+  if (scopesEl) {
+    const sc = (k.memory_scopes || []).filter((x) => x !== "*");
+    scopesEl.value = sc.join(", ");
+  }
   _renderAppGrants(k);
   $("#acc-key-generate").textContent = isGroup ? "Save group"
     : (accessEditingMasked ? "Save changes" : "Generate key");
@@ -1737,6 +1743,7 @@ on("#acc-key-generate", "click", async () => {
       prompts: $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null,
       plugins: $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null,
       memory_pools: $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"],
+      memory_scopes: String($("#acc-key-scopes")?.value || "").split(/[\s,]+/).filter(Boolean),
       admin: $("#acc-key-admin")?.value === "true",
       limits,
     };
@@ -1764,14 +1771,15 @@ on("#acc-key-generate", "click", async () => {
   const plugins = $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null;
   const promptsSel = $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null;
   const memory_pools = $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"];
+  const memory_scopes = String($("#acc-key-scopes")?.value || "").split(/[\s,]+/).filter(Boolean);
   const groups = String($("#acc-key-groups")?.value || "").split(/[\s,]+/).filter(Boolean);
   const appGrants = _collectAppGrants();
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
       const loginUser = String($("#acc-web-username")?.value || "").trim();
       const loginPass = String($("#acc-web-password")?.value || "");
       let loginMsg = "";
@@ -22392,6 +22400,20 @@ async function _asstOpenBoard() {
     }
     log.innerHTML = parts.join("");
     const close = () => back.remove();
+    back.querySelectorAll("[data-chief-answer-go]").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.chiefAnswerGo;
+        const input = back.querySelector(`[data-chief-answer="${id}"]`);
+        try {
+          await api("POST", "/api/assistant/decisions/" + encodeURIComponent(id),
+                    { choice: (input && input.value || "").trim() });
+          toast("Decision recorded", "good");
+          close();
+        } catch (e) {
+          toast("Decision failed: " + (e.message || e), "bad");
+        }
+      };
+    });
     back.querySelector(".board-close").onclick = close;
     back.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
     _asstMountModal(back);
@@ -22421,6 +22443,10 @@ async function _asstOpenChief() {
       .map(([k, v]) => `${k}=${v}`).join(", ") || "none";
     const mem = r.memory || {};
     const core = r.core || {};
+    const budget = r.budget || {};
+    const decisions = (r.decisions || []).map((d) =>
+      `<div class="board-event"><div class="board-event-head"><b>decision</b> ${escHtml(String(d.id || "").slice(0, 8))}</div><div class="board-event-text">${escHtml(d.question || "")}</div><div class="agent-actions"><input type="text" data-chief-answer="${escHtml(d.id || "")}" placeholder="Your answer…" style="flex:1; min-width:140px"><button type="button" class="small" data-chief-answer-go="${escHtml(d.id || "")}">Answer</button></div></div>`
+    ).join("");
     const attn = (r.attention || []).map((a) =>
       `<div class="board-event"><div class="board-event-head"><b>${escHtml(a.status || "")}</b> ${escHtml(a.card_id || "")}</div><div class="board-event-text">${escHtml(a.title || "")} ${escHtml(a.error || "")}</div></div>`
     ).join("") || '<div class="hint">Nothing blocked, failed, or stalled.</div>';
@@ -22435,7 +22461,8 @@ async function _asstOpenChief() {
         <div class="agent-head"><span class="agent-title"><i class="fa-solid fa-user-tie"></i> Chief of Staff</span></div>
         <div class="agent-sub">Cards: ${escHtml(counts)} · Agents: ${r.running || 0} active, ${(r.failed_agents || []).length} failed · Notifications: ${r.notifications || 0}</div>
         <div class="agent-sub">Memory: ${mem.active || 0} active · ${mem.episodes || 0} episodes · ${mem.superseded || 0} superseded</div>
-        <div class="agent-log board-log">${attn}${coreHtml}</div>
+        <div class="agent-sub">Tokens today: ${budget.used || 0}${budget.limit ? "/" + budget.limit : " (no cap)"} over ${budget.calls || 0} call(s) · ${decisions ? (r.decisions || []).length + " decision(s) waiting" : "no pending decisions"}</div>
+        <div class="agent-log board-log">${decisions}${attn}${coreHtml}</div>
         <div class="agent-actions">
           <input type="text" id="asst-chief-directive" placeholder="Standing directive…" style="flex:1; min-width:180px">
           <button type="button" class="small" id="asst-chief-send">Record</button>

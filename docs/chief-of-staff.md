@@ -85,12 +85,26 @@ Harness role. It has `edit: deny` and delegates execution to the board. The
 runtime tools above work without choosing that role — the chief layer is
 always available to the main chat.
 
-## Not yet implemented
+## Now implemented
 
-- An LLM review/escalation lane (cadence- or event-triggered re-planning).
-- Hard token-budget enforcement (the picture reports activity; the scheduler
-  still enforces inference slots).
-- A decision queue with expiry/default policy beyond the notification inbox.
+- **LLM review lane.** `review(owner)` runs a budgeted model call on a cadence
+  (`FARM_CHIEF_REVIEW_SECONDS`, default 6 h) or on demand when there is
+  attention or a pending decision. Its plan goes to the notification inbox and
+  the private memory. No-op when there is nothing to review or no key.
+- **Token ledger + gate.** `assistant_budget` records chat, agent, and review
+  tokens per owner/day. `assistant_agents._run` refuses a spawn when the daily
+  cap is exceeded; `brain_budget` / `POST /api/assistant/budget` set it.
+- **Auto-retry.** A blocked card with attempts remaining is requeued once per
+  cooldown, so the swarm keeps moving without the principal.
+- **Decision queue.** `assistant_decisions` stores async questions with options,
+  a TTL, and an optional default. The Chief panel and
+  `/api/assistant/decisions` list/answer them; `tick` expires them and applies
+  the owner-authorised default (or records a hold).
+
+## Remaining
+
+- Behavioural evaluation of learned skills (the learning gate is structural).
+- Per-model budget refinement; the current ledger is per owner/day.
 
 ## See also
 

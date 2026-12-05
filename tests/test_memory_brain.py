@@ -146,3 +146,11 @@ def test_stats_counts():
     with open(os.path.join(os.environ["FARM_MEMORY_DIR"], "o", "episodes",
                            files[0])) as f:
         json.loads(f.readline())
+
+
+def test_deep_recall_scans_raw_episodes():
+    mb.remember("o", scope="run:r", kind="note",
+                text="zebra unique phrase", origin="agent", session="run")
+    out = mb.deep_recall("o", scopes=["run:r"], query="zebra")
+    assert out and out[0]["kind"] == "note"
+    assert mb.deep_recall("o", scopes=["run:r"], query="") == []
