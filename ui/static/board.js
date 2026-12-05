@@ -71,7 +71,6 @@
       '<label class="hint kb-auto" title="Automatically dispatch ready cards"><input type="checkbox" id="kb-auto"> Auto</label>' +
       '<button type="button" class="small" data-kb-act="activity"><i class="fa-solid fa-list"></i> Activity</button>' +
       '<button type="button" class="small" data-kb-act="contract"><i class="fa-solid fa-file-contract"></i> Contract</button>' +
-      '<button type="button" class="small" data-kb-act="webhook"><i class="fa-solid fa-bolt"></i> Webhook</button>' +
       '<button type="button" class="small" data-kb-act="refresh"><i class="fa-solid fa-rotate"></i></button>' +
       '<button type="button" class="small" data-kb-close aria-label="Back to chat">Close</button>' +
       '</div></div>' +
@@ -133,7 +132,17 @@
     setAgentsView("board");
     load(true);
     if (S.timer) clearInterval(S.timer);
-    S.timer = setInterval(function () { if (S.open) load(false); }, 2500);
+    S.timer = setInterval(function () {
+      if (!S.open) return;
+      var cid = curChat();
+      if (cid !== S.chatId) {
+        if (!cid && S.chatId) { close(); return; }
+        S.chatId = cid;
+        load(true);
+      } else {
+        load(false);
+      }
+    }, 2500);
   }
   function close() {
     S.open = false;
@@ -271,7 +280,6 @@
     if (a === "refresh") load(true);
     else if (a === "contract") showContract();
     else if (a === "activity") showActivity();
-    else if (a === "webhook") setWebhook();
     else if (a === "land") act("POST", "/api/assistant/board/cards/" + id + "/land");
     else if (a === "detail") { S.selected = id; S.detail = true; renderDetail(); }
     else if (a === "detail-close") { S.detail = false; document.getElementById("kb-detail").hidden = true; }
@@ -356,17 +364,6 @@
       }).catch(function (e) { msg(e.message || e, "bad"); });
   }
 
-  function setWebhook() {
-    var url = prompt("External notification webhook URL (blank disables):",
-      (S.settings && S.settings.webhook_url) || "");
-    if (url === null) return;
-    call("POST", "/api/assistant/board/settings",
-      { chat_id: S.chatId, webhook_url: url }).then(function () {
-      msg("webhook saved", "ok");
-      return load(false);
-    }).catch(function (e) { msg(e.message || e, "bad"); });
-  }
-
   function showContract() {
     var el = document.getElementById("kb-detail");
     if (!el) return;
@@ -380,6 +377,26 @@
             "(none yet — ask the Harness to plan the work)") + "</pre>";
       }).catch(function (e) { msg(e.message || e, "bad"); });
   }
+
+  document.addEventListener("click", function (e) {
+    if (!S.open || !e.target || !e.target.closest) return;
+    // Starting a brand-new chat must reveal the chat, not keep the board on top.
+    if (e.target.closest("#asst-chat-new, [data-empty-action=\"new-chat\"], [data-asst-new]")) {
+      close();
+      return;
+    }
+    var item = e.target.closest("#asst-chat-list [data-chat-id]");
+    if (!item) return;
+    setTimeout(function () {
+      if (!S.open) return;
+      var cid = curChat();
+      if (!cid) { close(); return; }
+      if (cid !== S.chatId) {
+        S.chatId = cid;
+        load(true);
+      }
+    }, 180);
+  }, true);
 
   document.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && S.open) close();
