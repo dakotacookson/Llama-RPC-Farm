@@ -1,0 +1,93 @@
+name: auto-promote
+
+# Promote staging -> main automatically, but only after every check on the
+# pushed commit has completed successfully. Skips when staging has nothing
+# new relative to main. The merge is a normal (non-admin) PR merge, so branch
+# protection still applies.
+on:
+  push:
+    branches: [staging]
+  workflow_dispatch:
+
+concurrency:
+  group: auto-promote
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  pull-requests: write
+  checks: read
+
+jobs:
+  auto-promote-merge:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check for commits to promote
+        id: diff
+        run: |
+          set -euo pipefail
+          git fetch origin main --quiet || true
+          count=$(git rev-list --count origin/main..HEAD || echo 0)
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+          echo "commits ahead of main: $count"
+
+      - name: Open or reuse the staging -> main PR
+        if: steps.diff.outputs.count != '0'
+        id: pr
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          num=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head staging \
+            --state open --json number --jq '.[0].number // empty')
+          if [ -z "$num" ]; then
+            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head staging \
+              --title "Auto-promote staging to main" \
+              --body "Automated promotion. Merges only after every check on ${GITHUB_SHA} succeeds."
+            num=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head staging \
+              --state open --json number --jq '.[0].number')
+          fi
+          echo "number=$num" >> "$GITHUB_OUTPUT"
+          echo "promotion PR #$num"
+
+      - name: Wait for checks on this commit
+        if: steps.diff.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          sha="$GITHUB_SHA"
+          pending=1
+          for i in $(seq 1 90); do
+            json=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?per_page=100")
+            # Exclude this workflow's own check so we don't wait on ourselves.
+            total=$(echo "$json" | jq '[.check_runs[] | select((.name // "") != "auto-promote-merge" and (.name // "") != "auto-promote")] | length')
+            done=$(echo "$json" | jq '[.check_runs[] | select((.name // "") != "auto-promote-merge" and (.name // "") != "auto-promote") | select(.status == "completed")] | length')
+            pending=$(echo "$json" | jq '[.check_runs[] | select((.name // "") != "auto-promote-merge" and (.name // "") != "auto-promote") | select(.status != "completed")] | length')
+            failed=$(echo "$json" | jq '[.check_runs[] | select((.name // "") != "auto-promote-merge" and (.name // "") != "auto-promote") | select(.status == "completed") | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "action_required")] | length')
+            echo "attempt $i: $done/$total completed, pending=$pending failed=$failed"
+            if [ "$failed" -gt 0 ]; then
+              echo "::error::One or more checks failed; not promoting."
+              exit 1
+            fi
+            if [ "$total" -gt 0 ] && [ "$pending" -eq 0 ]; then
+              pending=0
+              break
+            fi
+            sleep 30
+          done
+          if [ "$pending" -ne 0 ]; then
+            echo "::error::Timed out waiting for checks."
+            exit 1
+          fi
+
+      - name: Merge the promotion PR
+        if: steps.diff.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh pr merge "${{ steps.pr.outputs.number }}" --repo "$GITHUB_REPOSITORY" --merge

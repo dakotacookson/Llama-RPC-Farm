@@ -6,6 +6,10 @@ name: promote-guard
 on:
   pull_request:
     branches: [main]
+  # Also run on staging pushes so the required check exists on the promoted
+  # commit for PRs opened automatically by the promotion workflow.
+  push:
+    branches: [staging]
 
 permissions:
   contents: read
@@ -17,7 +21,7 @@ jobs:
     steps:
       - name: Only staging may target main
         run: |
-          if [ "${{ github.head_ref }}" != "staging" ]; then
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.head_ref }}" != "staging" ]; then
             echo "::error::Only the staging branch can be promoted to main (got '${{ github.head_ref }}')."
             exit 1
           fi
