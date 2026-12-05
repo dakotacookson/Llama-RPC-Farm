@@ -22897,7 +22897,10 @@ async function asstSend() {
   // it (that loaded Inkling via llama-swap while using Claude Code). Use the
   // saved default too, in case the picker is stale.
   const _savedHarness = String((_asst.cfg || {}).harness_backend || "");
-  const _harnessTurn = _isHarness || (!!_savedHarness && _savedHarness !== "farm");
+  const _chatPinned = String((_asst.activeChatMeta || {}).backend || "");
+  const _harnessTurn = _isHarness
+    || (!!_savedHarness && _savedHarness !== "farm")
+    || (!!_chatPinned && _chatPinned !== "farm");
   const warmModels = [...new Set([
     ...(_harnessTurn ? [] : [model]),
     ...(!_harnessTurn && hasImages ? [visionModel] : []),
@@ -22909,8 +22912,13 @@ async function asstSend() {
     // on llama-swap, so the user sees the message + thinking state immediately
     // instead of staring at an unchanged composer during model warmup.
     _asstSetStatus("starting " + warmModels.join(", ") + "…", "status-warn");
-    api("POST", "/api/assistant/warm", { models: warmModels },
-        _asst.abort.signal).catch(() => {});
+    const _effBackend = _isHarness ? harnessBackend
+      : (_chatPinned || _savedHarness || "farm");
+    api("POST", "/api/assistant/warm", {
+      models: warmModels,
+      chat_id: _asst.chatId || "",
+      backend: _effBackend,
+    }, _asst.abort.signal).catch(() => {});
   }
 
   if (_asst.audio) {

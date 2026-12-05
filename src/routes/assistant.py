@@ -1493,7 +1493,12 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
         elif v is not None:
             clean[k] = str(v)[:200]
     data = _read_store(owner, key)
-    data["settings"] = clean
+    existing = data.get("settings")
+    if not isinstance(existing, dict):
+        existing = {}
+    merged = dict(existing)
+    merged.update(clean)
+    data["settings"] = merged
     _write_store(owner, data, key)
 
 
@@ -3359,6 +3364,8 @@ def _swap_running_models() -> set:
 
 class WarmIn(pydantic.BaseModel):
     models: list[str] = []
+    chat_id: str = ""
+    backend: str = ""
 
 
 @router.post("/api/assistant/warm")
@@ -3373,13 +3380,34 @@ async def assistant_warm(w: WarmIn, request: Request):
     # model when the caller's saved default is a cloud harness (stale clients
     # used to warm Inkling during Claude turns).
     models = [m for m in models if not m.startswith("harness:")]
+    # Effective backend: explicit request, then the chat's pinned backend, then
+    # the saved default. A harness turn never needs the farm chat model.
+    _hb = str(getattr(w, "backend", "") or "").strip()
+    _settings = {}
     try:
-        _st = _load_settings(_owner(request), _store_key(request))
-        _hb = str(_st.get("harness_backend") or "")
+        _owner_ = _owner(request)
+        _key_ = _store_key(request)
+        _settings = _load_settings(_owner_, _key_)
+        if not _hb and getattr(w, "chat_id", ""):
+            _chat = _find_chat(_read_store(_owner_, _key_),
+                               str(w.chat_id)) or {}
+            _hb = str(_chat.get("backend") or "").strip()
+        if not _hb:
+            _hb = str(_settings.get("harness_backend") or "").strip()
         if _hb and _hb != "farm":
-            _chatm = str(_st.get("chat_model") or "")
+            _chatm = str(_settings.get("chat_model") or "")
             if _chatm:
                 models = [m for m in models if m != _chatm]
+            try:
+                _ctx = await run_in_threadpool(_context, request)
+                _keep = (set(_ctx.get("audio") or [])
+                         | set(_ctx.get("embedding") or [])
+                         | set(_ctx.get("decision") or []))
+                if _keep:
+                    models = [m for m in models
+                              if m.split("--")[0] in _keep]
+            except Exception:
+                pass
     except Exception:
         pass
     if not models:
