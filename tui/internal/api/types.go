@@ -7,6 +7,7 @@ type Chat struct {
 	PinnedDocs []string  `json:"pinned_docs"`
 	Workspace  string    `json:"workspace,omitempty"`
 	HarnessID  string    `json:"harness_id,omitempty"`
+	Backend    string    `json:"backend,omitempty"`
 	Created    float64   `json:"created"`
 	Updated    float64   `json:"updated"`
 }

@@ -7741,7 +7741,8 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                     companion_harness.enqueue_job(owner, {
                         "kind": "backend_session_new",
                         "session_key": session_key,
-                        "args": {"definition": backend_id, "cwd": ws},
+                        "args": {"definition": backend_id, "cwd": ws,
+                                 "mcp_farm": True},
                     }, timeout=100, harness_id=hid))
                 while True:
                     try:

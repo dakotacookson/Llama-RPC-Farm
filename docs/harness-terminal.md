@@ -54,6 +54,7 @@ GUI through commands and a chat-first interface:
 - tools: `/skills`, `/mcp`, `/prompts`, `/terminal`
 - memory: `/collection`, `/memory ensure|create|clear|delete`
 - artifacts/agents: `/artifacts`, `/artifact-download`, `/artifact-delete`; sub-agents appear in the live side panel
+- `/backend [id]` shows or sets this chat's external agent harness (Cloud Harnesses); the header shows a `⇄ <backend>` badge when non-farm.
 - Kanban: `/board` opens a **board picker modal** (choose a board, create one,
   or delete one; an empty owner sees the no-boards modal). After choosing a
   board, arrows navigate cards/columns, `enter` opens the card action menu

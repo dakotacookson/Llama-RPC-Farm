@@ -833,3 +833,13 @@ anything that runs shell commands:
   `_external_backend_chat`; approvals reuse `_ask_raw` → `/api/assistant/answer`;
   only Full bypass auto-approves. Resume via `backend_session_attach`.
 - Anti-ban: no credential sharing/probing/relay/resale; official ACP adapter only.
+
+## 2026-12-05 harness MCP + TUI backend
+
+- External ACP sessions receive the Farm Addons MCP endpoint: the companion
+  builds an HTTP `mcpServers` entry (`plain :8198/mcp`, Bearer = its own key)
+  when `backend_session_new` sets `mcp_farm:true`; the farm never sends the key
+  back. Requires Claude Code ≥ 2.1.328.
+- TUI: `/backend [id]` sets the chat's external harness; `backend` is sent in
+  the chat body and shown as `⇄ <id>` in the header. Chat JSON now carries
+  `backend`.
