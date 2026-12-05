@@ -78,6 +78,7 @@ async def list_views(r: Request):
          "memory": {p: (None if v is None else sorted(v))
                     for p, v in (e.get("memory") or {}).items()},
          "memory_pools": e.get("memory_pools") or [],
+         "memory_scopes": e.get("memory_scopes") or [],
          "limits": e.get("limits") or {},
          "unrestricted": e.get("unrestricted", True)}
         for tok, e in keys.items()]}
@@ -166,6 +167,7 @@ class KeyIn(pydantic.BaseModel):
     qdrant: list[str] | None = None       # legacy single-provider grant
     memory: dict[str, list[str]] | None = None  # legacy per-provider grants
     memory_pools: list[str] | None = None  # ["*"] or ["qdrant:<c>", "obsidian:<v>"]
+    memory_scopes: list[str] | None = None  # None = all; ["org:*","private:*"]
     admin: bool = False
     unrestricted: bool | None = None  # None = legacy default (true)
     limits: dict | None = None        # {day,week,month} requests; 0 = unlimited
@@ -237,6 +239,9 @@ async def key_generate(k: KeyIn, r: Request):
     if k.memory_pools is not None:
         ent["memory_pools"] = [str(x).strip() for x in k.memory_pools
                                if str(x).strip()]
+    if k.memory_scopes is not None:
+        ent["memory_scopes"] = [str(x).strip() for x in k.memory_scopes
+                                if str(x).strip()]
     keys[tok] = ent
     current[access.KEYS_SETTINGS_KEY] = keys
     _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
@@ -343,6 +348,9 @@ async def key_update(token_masked: str, k: KeyIn, r: Request):
         if k.memory_pools is not None:
             new_ent["memory_pools"] = [str(x).strip() for x in k.memory_pools
                                        if str(x).strip()]
+        if k.memory_scopes is not None:
+            new_ent["memory_scopes"] = [str(x).strip() for x in k.memory_scopes
+                                        if str(x).strip()]
         keys[tok] = new_ent
         current[access.KEYS_SETTINGS_KEY] = keys
         _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)

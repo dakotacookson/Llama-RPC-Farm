@@ -555,6 +555,11 @@ async def _start_farm_addons():
         assistant_board_scheduler.start()
     except Exception as e:
         print(f"[board-scheduler] startup failed: {e}")
+    try:
+        import assistant_chief
+        assistant_chief.start()
+    except Exception as e:
+        print(f"[chief] startup failed: {e}")
 
 
 @app.on_event("shutdown")
@@ -562,6 +567,11 @@ async def _stop_farm_addons():
     try:
         import assistant_board_scheduler
         assistant_board_scheduler.stop()
+    except Exception:
+        pass
+    try:
+        import assistant_chief
+        assistant_chief.stop()
     except Exception:
         pass
     try:

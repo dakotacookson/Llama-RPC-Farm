@@ -235,3 +235,12 @@ Header-capable clients can instead use `http://aibox1:8198/skills` with
 - **Client sees stale skills**: re-run the export/sync, or restart the client.
 - **Index incomplete**: build/refresh it from the Skills tab; the sitemap index
   is large and is streamed into SQLite.
+
+## Learned skill candidates
+
+Successful board episodes are scanned automatically (hourly, throttled) and
+staged as candidates in **Farm Addons → Skills → Learned skill candidates**.
+**Promote** installs through the structural gate (plus the optional model-scored
+rubric review when a model target resolves); **Dismiss** closes a candidate
+without installing it. Scans never install anything on their own. See
+`docs/memory-brain.md`.

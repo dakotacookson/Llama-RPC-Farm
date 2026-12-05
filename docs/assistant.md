@@ -299,6 +299,10 @@ spawns more agents. The main chat folds their reports into one answer.
   turns behind a `[context compacted]` marker). Any summarization error, cold
   model, or timeout falls back to truncation so a turn is never blocked. The
   stored chat history is never mutated; the summary is context-only.
+  Sub-agents compact the same way but **turn-aware**: an assistant
+  ``tool_calls`` turn is never separated from its ``tool`` results. The
+  dropped prefix is flushed to episodic memory before it is dropped, and the
+  persisted per-agent transcript is capped.
 - **Shared run board (Phase 0)**: a spawn with more than one agent creates a
   run directory in the master user's space (`runs/<run_id>/`) with
   `CONTRACT.md`, an append-only `events.jsonl`, a human `BOARD.md`, and a
@@ -313,7 +317,33 @@ spawns more agents. The main chat folds their reports into one answer.
 - **Tools**: `spawn_agents` (batch of tasks, optional per-task model),
   `wait_agents`, `cancel_agent`. Sub-agents inherit the chat's Skills/MCP/
   terminal grants but never get `ask_user`/`spawn_agents`; destructive MCP
-  tools stay gated.
+  tools stay gated. When a collection + embedding model are selected,
+  sub-agents get scoped `search_memory` but **not** `save_memory` — durable
+  promotion stays on the chat (and the gated consolidation pass).
+- **Memory scopes.** An access key's `memory_scopes` narrows what the memory
+  tools may read or write (exact scope or `prefix:*`); default-deny. The main
+  chat searches `private+org`, sub-agents `org+team`.
+- **Memory settings pane.** Harness → Settings → Memory shows the file-store
+  stats, today's token budget (owner + per-model), and the scopes this key can
+  use, with buttons to set the daily cap, rebuild the derived Qdrant index,
+  import a legacy collection, and review learned skills (scanned
+  automatically as work completes). The collection
+  controls below it manage the selected Qdrant collection only; memory itself
+  is tool-driven.
+- **Chief of Staff.** Main chat gets `chief_status` (a deterministic operating
+  picture: board health across projects, blocked/failed/stalled cards, agents,
+  memory, standing orders) and `chief_directive` (private standing guidance).
+  A background chief tick reclaims stale leases, raises escalations into the
+  notification inbox (deduped for 6 h), and consolidates memory hourly.
+  `GET /api/assistant/chief` and `POST /api/assistant/chief/directive` expose
+  the same; the Agents toolbar's Chief button renders it.
+- **Brain operations.** `brain_sync` rebuilds the derived Qdrant index,
+  `brain_import` copies a legacy collection into the file store, and
+  `brain_budget` sets the daily token cap. `learning_propose` / `learning_list`
+  / `learning_promote` stage and install skills from successful episodes.
+  Recall has a deterministic deep lane over raw episode files when the index
+  misses. The Chief tick auto-retries blocked cards, sweeps expired decisions
+  (applying owner-authorised defaults), and runs a budgeted review lane.
 - **Inter-agent messages**: `message_agents` (to a sibling id, the
   `orchestrator`, or `*` to broadcast) and `read_agent_messages` share a live
   coordination bus scoped to the run. Messages are delivered at each agent's

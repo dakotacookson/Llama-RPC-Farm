@@ -4,6 +4,9 @@ description: Farm Addons Memory — Docker-managed Qdrant, the proxy-only REST p
 area: farm-addons
 files:
   - src/farm_addons/qdrant.py
+  - src/farm_addons/memory_brain.py
+  - src/farm_addons/memory_backends.py
+  - src/farm_addons/rerank.py
   - src/farm_addons/obsidian.py
   - src/farm_addons/obsidian_watch.py
   - src/farm_addons/rag.py

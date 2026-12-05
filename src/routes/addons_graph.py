@@ -155,6 +155,32 @@ async def obsidian_notes3d(request: Request, limit: int = 1000):
             "edges": [[a, b] for (a, b) in sorted(edges)]}
 
 
+@router.get("/api/addons/graph/obsidian/note")
+async def obsidian_note(request: Request, path: str):
+    """Read one vault note by its vault-relative path (confined to the vault)."""
+    _require_provider(request, "obsidian")
+    m = _mod(_entry("obsidian"))
+    vault = str(m.settings().get("vault_dir") or "")
+    if not vault or not os.path.isdir(vault):
+        raise HTTPException(400, "Obsidian vault_dir is not configured")
+    root = os.path.realpath(vault)
+    try:
+        target = os.path.realpath(os.path.join(root, path))
+        inside = os.path.commonpath([root, target]) == root
+    except (ValueError, OSError):
+        inside = False
+    if not inside:
+        raise HTTPException(403, "path is outside the vault")
+    if not os.path.isfile(target) or not target.lower().endswith(".md"):
+        raise HTTPException(404, "note not found")
+    with open(target, encoding="utf-8", errors="replace") as f:
+        text = f.read()
+    rel = os.path.relpath(target, root)
+    return {"path": rel,
+            "title": os.path.splitext(os.path.basename(rel))[0],
+            "text": text, "size": len(text)}
+
+
 OBS_CLIENT_TEMPLATE = """# Obsidian test config (farm)
 
 Farm graph data (Authorization: Bearer <farm-key>):

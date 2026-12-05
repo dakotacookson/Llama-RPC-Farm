@@ -251,3 +251,34 @@ def test_card_workspace_comments_attachments(client):
     assert r.status_code == 200
     assert client.get(f"/api/assistant/board/attachments/{aid}").status_code == 404
     assert client.delete(f"/api/assistant/board/comments/{cid}").status_code == 200
+
+
+def test_bulk_delete_cards_and_children(client):
+    a = _mk(client, title="Bulk A")
+    b = _mk(client, title="Bulk B")
+    child = _mk(client, title="Bulk child", parent_id=a["id"])
+    r = client.post("/api/assistant/board/cards/bulk-delete",
+                    json={"ids": [a["id"], b["id"]]})
+    assert r.status_code == 200
+    body = r.json()
+    assert set(body["deleted"]) == {a["id"], b["id"]}
+    owner = client.owner["v"]
+    assert assistant_board.get_card(owner, a["id"]) == {}
+    assert assistant_board.get_card(owner, b["id"]) == {}
+    assert assistant_board.get_card(owner, child["id"]) == {}
+    assert client.post("/api/assistant/board/cards/bulk-delete",
+                       json={"ids": []}).status_code == 400
+
+
+def test_bulk_delete_boards(client):
+    owner = client.owner["v"]
+    a = assistant_board.create_board(owner, "Bulk A")["id"]
+    b = assistant_board.create_board(owner, "Bulk B")["id"]
+    r = client.post("/api/assistant/board/boards/bulk-delete",
+                    json={"ids": [a, b]})
+    assert r.status_code == 200
+    assert set(r.json()["deleted"]) == {a, b}
+    ids = {x["id"] for x in assistant_board.list_boards(owner)}
+    assert not ({a, b} & ids)
+    assert client.post("/api/assistant/board/boards/bulk-delete",
+                       json={"ids": []}).status_code == 400
