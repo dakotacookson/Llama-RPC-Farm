@@ -1023,3 +1023,22 @@ anything that runs shell commands:
   `--graph`, `--hops`, `--rerank`; retrieval fuses FTS/deep/graph with RRF then
   reranks. Reports record the config. Tests cover as-of graph, supersede,
   rebuild, lexical rerank, and graph+rerank retrieval.
+
+## 2026-12-05 brain end-to-end: scope recall, extraction, ONNX
+
+- **Board/run episodes are recallable.** Main-chat `search_memory` now includes
+  `board:*` and `run:*` scopes; `memory_brain` supports exact + `prefix:*` scope
+  filters across recall, deep recall, active records, and `graph_recall`.
+- **Structured `save_memory`.** Optional `subject`, `predicate`, `object`,
+  `valid_from`, `valid_to`; ISO/epoch parsing; writes graph edges.
+- **Fact extraction.** `farm_addons/memory_extract.py` turns trusted episodes
+  (origin owner/agent) into structured facts at `org:<owner>` with
+  `origin=agent, session=consolidation` (system-only promotion path),
+  confidence gate, dedupe/supersede, budget. Triggered hourly by the chief tick
+  + an Assistant-owner sweep; manual via Settings → Memory, `brain_extract`,
+  or `POST /api/assistant/brain/extract`.
+- **ONNX reranker is live.** `onnxruntime` + `tokenizers` in requirements; the
+  default `config/farm_addons/rerank` (Xenova ms-marco-MiniLM-L-6-v2 ONNX)
+  auto-detects; `rerank_mode` reports onnx. Lexical fallback remains.
+- **Smoke test:** `scripts/brain_smoke.py` proves as-of/supersede, board/run
+  recall, rerank, extraction, and eval in one command.

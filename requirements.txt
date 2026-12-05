@@ -31,3 +31,7 @@ croniter>=2.0
 
 # Native provider bridge (Anthropic/Claude)
 litellm>=1.112,<2
+
+# Optional local cross-encoder reranker (FARM_RERANK_MODEL)
+onnxruntime>=1.17
+tokenizers>=0.15

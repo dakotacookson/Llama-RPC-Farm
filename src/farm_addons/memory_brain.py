@@ -29,12 +29,13 @@ except Exception:  # pragma: no cover
     config = None
 
 ORIGINS = {"owner", "agent", "untrusted", "system"}
-SESSIONS = {"interactive", "run", "cron", "heartbeat", "system"}
+SESSIONS = {"interactive", "run", "cron", "heartbeat", "system",
+            "consolidation"}
 DURABLE_KINDS = {"fact", "preference", "decision"}
 EPISODIC_KINDS = {"episode", "note"}
 ALL_KINDS = DURABLE_KINDS | EPISODIC_KINDS
 PROMOTABLE_ORIGINS = {"owner", "agent"}
-PROMOTABLE_SESSIONS = {"interactive"}
+PROMOTABLE_SESSIONS = {"interactive", "consolidation"}
 
 CORE_DEFAULT_LIMITS = {
     "charter": 4000,
@@ -190,6 +191,36 @@ def _conn(owner) -> sqlite3.Connection:
         pass
     _ensure_schema(c)
     return c
+
+
+def _scope_match(scope, patterns) -> bool:
+    """True when a scope matches None/all or exact/prefix patterns."""
+    if patterns is None:
+        return True
+    s = str(scope or "")
+    for pat in patterns:
+        pat = str(pat or "")
+        if pat in ("*", "") or pat == s:
+            return True
+        if pat.endswith("*") and s.startswith(pat[:-1]):
+            return True
+    return False
+
+
+def _scope_where(scopes):
+    """SQL fragment + params for exact and prefix scope grants."""
+    if scopes is None:
+        return "", []
+    parts, params = [], []
+    for pat in scopes:
+        pat = str(pat or "")
+        if pat.endswith("*"):
+            parts.append("scope LIKE ?")
+            params.append(pat[:-1] + "%")
+        else:
+            parts.append("scope = ?")
+            params.append(pat)
+    return ("(" + " OR ".join(parts) + ")", params) if parts else ("0", [])
 
 
 def _tokens(text) -> set:
@@ -379,8 +410,9 @@ def _active(c, owner, scopes, kinds, now, as_of=None):
         clauses.append("(valid_to IS NULL OR valid_to > ?)")
         params.append(float(as_of))
     if scopes is not None:
-        clauses.append("scope IN (%s)" % ",".join("?" for _ in scopes))
-        params.extend(list(scopes))
+        where, scope_params = _scope_where(scopes)
+        clauses.append(where)
+        params.extend(scope_params)
     if kinds:
         clauses.append("kind IN (%s)" % ",".join("?" for _ in kinds))
         params.extend(list(kinds))
@@ -485,11 +517,11 @@ def iter_records(owner, *, scopes=None, kinds=None) -> list:
         except OSError:
             continue
     scope_set = (None if scopes is None or "*" in set(scopes or ())
-                 else set(scopes or ()))
+                 else list(scopes or ()))
     kind_set = set(kinds) if kinds else None
     out = []
     for rec in records.values():
-        if scope_set is not None and rec.get("scope") not in scope_set:
+        if not _scope_match(rec.get("scope"), scope_set):
             continue
         if kind_set is not None and rec.get("kind") not in kind_set:
             continue
@@ -565,8 +597,9 @@ def inactive_ids(owner, *, scopes=None, kinds=None, now=None) -> list:
                    "OR (ttl IS NOT NULL AND ttl <= ?))"]
         params = [owner, now]
         if scope_list is not None:
-            clauses.append("scope IN (%s)" % ",".join("?" for _ in scope_list))
-            params.extend(scope_list)
+            where, scope_params = _scope_where(scope_list)
+            clauses.append(where)
+            params.extend(scope_params)
         if kind_list:
             clauses.append("kind IN (%s)" % ",".join("?" for _ in kind_list))
             params.extend(kind_list)
@@ -657,7 +690,7 @@ def graph_recall(owner, *, query, scopes=None, as_of=None, hops=1, k=8,
     if not q or not os.path.isdir(_dirs(owner)["base"]):
         return []
     scope_set = (None if scopes is None or "*" in set(scopes or ())
-                 else set(scopes or ()))
+                 else list(scopes or ()))
     c = _conn(owner)
     try:
         erows = c.execute(
@@ -673,8 +706,9 @@ def graph_recall(owner, *, query, scopes=None, as_of=None, hops=1, k=8,
             "SELECT id, canonical, scope FROM entities WHERE owner=?",
             (owner,)).fetchall()
         if scope_set is not None:
-            erows = [e for e in erows if e["scope"] in scope_set]
-            entrows = [e for e in entrows if e["scope"] in scope_set]
+            erows = [e for e in erows if _scope_match(e["scope"], scope_set)]
+            entrows = [e for e in entrows
+                       if _scope_match(e["scope"], scope_set)]
         seed_ids = {e["id"] for e in entrows
                     if any(t in str(e["canonical"] or "") for t in q)}
         selected = {}

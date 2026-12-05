@@ -180,3 +180,10 @@ def test_temporal_graph_as_of_and_supersede():
     assert again and any("synology" in x["object"] for x in again)
     s = mb.stats("o")
     assert s["entities"] >= 3 and s["edges"] >= 2
+
+
+def test_consolidation_session_is_promotable():
+    r = mb.remember("o", scope="org:o", kind="fact",
+                    text="extracted fact", origin="agent",
+                    session="consolidation")
+    assert r["stored"] is True

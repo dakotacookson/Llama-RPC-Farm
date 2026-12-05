@@ -305,6 +305,7 @@ dependencies on the machine running the app. See `docs/host-dependencies.md`.
 | `GET /api/assistant/brain` | Brain stats + token budget (owner/per-model) + pending decisions + learned candidates + granted scopes |
 | `POST /api/assistant/brain/sync` | Rebuild the derived Qdrant index from active records; prunes superseded/expired ids (dimension-guarded) |
 | `POST /api/assistant/brain/import` | Import a legacy Qdrant collection into the file store |
+| `POST /api/assistant/brain/extract` | Run the fact extractor now (episodes → structured facts) |
 | `POST /api/assistant/budget` | Set the daily token budget (`{limit}`, optional `model`, 0 = unlimited) |
 | `GET /api/assistant/learning` | Pending learned-skill candidates |
 | `POST /api/assistant/learning/propose` | Stage candidates from successful episodes |

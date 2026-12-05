@@ -21151,6 +21151,20 @@ async function _asstLoadBrain() {
       sEl.innerHTML = "Scopes: "
         + (sc.length ? sc.map(escHtml).join(", ") : "none granted");
     }
+    if (r.extraction && $("#asst-extract-status")) {
+      $("#asst-extract-status").textContent = r.extraction.pending
+        + " episode(s) pending";
+    }
+    const retrieval = r.retrieval || {};
+    if ($("#asst-memory-graph")) $("#asst-memory-graph").checked = !!retrieval.graph;
+    if ($("#asst-memory-rerank")) $("#asst-memory-rerank").checked = !!retrieval.rerank;
+    const rstatus = $("#asst-rerank-status");
+    if (rstatus) {
+      const rmode = retrieval.rerank_mode === "onnx" ? "ONNX" : "lexical fallback";
+      rstatus.textContent = retrieval.rerank
+        ? ("reranker: " + rmode)
+        : ("reranker: off · " + rmode + " ready");
+    }
   } catch (e) {
     status.textContent = "Brain unavailable: " + _friendlyError(e);
   }
@@ -24884,6 +24898,17 @@ on("#asst-brain-import", "click", async () => {
     if (msg) msg.textContent = `Imported ${r.imported || 0} record(s) from ${r.collection || collection}`;
     _asstLoadBrain();
   } catch (e) { if (msg) msg.textContent = "Import failed: " + (e.message || e); }
+});
+on("#asst-brain-extract", "click", async () => {
+  const msg = $("#asst-brain-msg");
+  if (msg) msg.textContent = "Extracting facts…";
+  try {
+    const r = await api("POST", "/api/assistant/brain/extract", {});
+    if (msg) msg.textContent = r.skipped
+      ? ("Extraction: " + r.skipped)
+      : `Extracted ${r.facts || 0} fact(s) from ${r.episodes || 0} episode(s).`;
+    _asstLoadBrain();
+  } catch (e) { if (msg) msg.textContent = "Extraction failed: " + (e.message || e); }
 });
 on("#asst-create-collection", "click", async () => {
   const name = ($("#asst-new-collection")?.value || "").trim();

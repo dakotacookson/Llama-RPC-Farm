@@ -300,6 +300,11 @@ def tick(owner):
         assistant_learning.auto_scan(owner)
     except Exception:  # noqa: BLE001
         pass
+    try:
+        from farm_addons import memory_extract
+        memory_extract.extract(owner)
+    except Exception:  # noqa: BLE001
+        pass
     _save_state(owner, state)
     try:
         review(owner)
@@ -465,6 +470,11 @@ async def _loop():
             try:
                 import assistant_learning
                 await asyncio.to_thread(assistant_learning.sweep_all)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                from farm_addons import memory_extract
+                await asyncio.to_thread(memory_extract.sweep_all)
             except Exception:  # noqa: BLE001
                 pass
             last_learn = time.time()
