@@ -51,6 +51,13 @@ an unowned/shared role.
   frontmatter parser compatible.
 - Custom agents are loaded dynamically; deleting the file must not leave a
   persisted profile or an in-flight board card with a dead role.
+- The built-in `code-reviewer` role is used by the **final review agent**:
+  when a board card changed files, `_spawn_review_agent` binds a reviewer
+  (`review_card_id`) that calls `board_verdict`; PASS lands the card, FAIL
+  blocks it. The reviewer gets only the verdict tool (not the interactive
+  board tools) and is never routed through `_run_board_card_agent`.
+- Sub-agents share an in-process **message bus** (`message_agents`/
+  `read_agent_messages`); it grants coordination, never spawn.
 
 ## Recipes
 - **Add a built-in role:** add `agents/team/<id>.md`, add aliases/pipeline if it

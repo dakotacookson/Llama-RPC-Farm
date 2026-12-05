@@ -8160,6 +8160,10 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
 .kb-model { font-family: var(--mono); }
 .kb-badge { font-size: 10px; padding: 1px 6px; border-radius: 999px; background: var(--accent-dim); color: var(--accent); }
 .kb-badge.sub { background: var(--inset); color: var(--muted); }
+.kb-badge.review { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); }
+.kb-badge.review.passed { background: color-mix(in srgb, var(--good) 22%, transparent); color: var(--good); }
+.kb-badge.review.failed { background: color-mix(in srgb, var(--bad) 22%, transparent); color: var(--bad); }
+.kb-review-text, .kb-diff pre { white-space: pre-wrap; font-family: var(--mono); font-size: 11px; max-height: 340px; overflow: auto; background: var(--inset); border: 1px solid var(--border-soft); border-radius: 6px; padding: 8px; }
 .kb-error, .kb-err { font-size: 11px; color: var(--bad); }
 .kb-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .kb-actions .small { padding: 2px 7px; font-size: 11px; }

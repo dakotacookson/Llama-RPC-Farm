@@ -250,6 +250,15 @@ spawns more agents. The main chat folds their reports into one answer.
   128k with `parallel 2` → **64k per agent**; LB to 2 machines × 2 → 4 slots,
   still ~64k each. The Harness's context compaction uses this per-slot
   budget, not the headline ctx-size.
+- **Context compaction** runs when the estimated prompt exceeds the
+  per-model **Auto-compact at** percentage (Settings → Context). The default
+  **Summarize** mode condenses the dropped older turns with the active model
+  into a rolling `[conversation summary]` that is persisted on the chat and
+  extended incrementally, so nuance survives long chats without re-summarizing
+  every turn. **Truncate** mode keeps the older deterministic behavior (dropped
+  turns behind a `[context compacted]` marker). Any summarization error, cold
+  model, or timeout falls back to truncation so a turn is never blocked. The
+  stored chat history is never mutated; the summary is context-only.
 - **Shared run board (Phase 0)**: a spawn with more than one agent creates a
   run directory in the master user's space (`runs/<run_id>/`) with
   `CONTRACT.md`, an append-only `events.jsonl`, a human `BOARD.md`, and a
@@ -265,6 +274,14 @@ spawns more agents. The main chat folds their reports into one answer.
   `wait_agents`, `cancel_agent`. Sub-agents inherit the chat's Skills/MCP/
   terminal grants but never get `ask_user`/`spawn_agents`; destructive MCP
   tools stay gated.
+- **Inter-agent messages**: `message_agents` (to a sibling id, the
+  `orchestrator`, or `*` to broadcast) and `read_agent_messages` share a live
+  coordination bus scoped to the run. Messages are delivered at each agent's
+  next tool-round boundary — never mid-stream — so a busy agent is not
+  preempted, and an agent never receives its own broadcast. Sibling agents and
+  the parent can coordinate interface/contract changes and blockers without
+  waiting for the final report. Messages stay in-process; the durable record is
+  the board/agent transcripts.
 - **UI**: the **Agents** side tab lists running/finished agents as cards with
   live status + per-agent context usage. While the tab is open it refreshes
   every ~1.2 s from backend data and patches text/widths in place (no DOM

@@ -229,6 +229,58 @@ def test_context_compaction_keeps_newest_and_system():
                for m in out if m["role"] == "user")
 
 
+def test_compact_with_summary_uses_llm_and_persists(monkeypatch):
+    import asyncio
+
+    saved = {}
+
+    def fake_summary(*_a, **_k):
+        return {}
+
+    def fake_save(owner, chat_id, key, text, upto, anchor):
+        saved.update(text=text, upto=upto, anchor=anchor)
+
+    async def fake_summarize(dropped, prev, **_kw):
+        return "SUMMARY OF EARLIER TURNS"
+
+    monkeypatch.setattr(assistant, "_chat_summary", fake_summary)
+    monkeypatch.setattr(assistant, "_save_chat_summary", fake_save)
+    monkeypatch.setattr(assistant, "_summarize_dropped", fake_summarize)
+    msgs = [{"role": "system", "content": "system"}]
+    msgs += [{"role": "user", "content": f"message {i} " + "x" * 300}
+             for i in range(12)]
+    out, dropped = asyncio.run(assistant._compact_with_summary(
+        msgs, 512, 90, owner="o", chat_id="c", key="",
+        base="http://model", headers={}, payload_model="m"))
+    assert dropped > 0
+    assert out[0]["role"] == "system"
+    assert "SUMMARY OF EARLIER TURNS" in out[0]["content"]
+    assert "conversation summary" in out[0]["content"]
+    assert saved.get("text") == "SUMMARY OF EARLIER TURNS"
+    assert saved.get("upto") == dropped
+    assert saved.get("anchor")
+
+
+def test_compact_with_summary_falls_back_on_error(monkeypatch):
+    import asyncio
+
+    monkeypatch.setattr(assistant, "_chat_summary", lambda *_a, **_k: {})
+
+    async def boom(*_a, **_k):
+        raise RuntimeError("no model endpoint")
+
+    monkeypatch.setattr(assistant, "_summarize_dropped", boom)
+    msgs = [{"role": "system", "content": "system"}]
+    msgs += [{"role": "user", "content": f"message {i} " + "x" * 300}
+             for i in range(12)]
+    out, dropped = asyncio.run(assistant._compact_with_summary(
+        msgs, 512, 90, owner="o", chat_id="c", key="",
+        base="http://model", headers={}, payload_model="m"))
+    assert dropped > 0
+    assert "context compacted" in out[0]["content"]
+    assert "SUMMARY OF EARLIER TURNS" not in out[0]["content"]
+
+
 def test_model_context_uses_launch_flags(monkeypatch):
     import types
     monkeypatch.setattr(assistant.cfg, "get_model",

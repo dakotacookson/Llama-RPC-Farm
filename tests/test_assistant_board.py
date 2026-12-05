@@ -128,3 +128,34 @@ def test_decompose_helpers():
     limited = d.validate_subtasks([{"title": str(i)} for i in range(100)],
                                   d.DecomposeConfig(max_children=5))
     assert len(limited) == 5
+
+
+def test_review_request_then_pass_lands_card():
+    c = _card(status="ready")
+    b.claim_card("o", c["id"], "a1")
+    b.request_review("o", c["id"], reviewer_agent="rev1",
+                     files=["src/x.py"], actor="a1")
+    got = b.get_card("o", c["id"])
+    assert got["status"] == "review" and got["review_state"] == "pending"
+    assert got["reviewer_agent"] == "rev1" and "src/x.py" in got["files"]
+    done = b.apply_verdict("o", c["id"], "pass", text="looks good", actor="rev1")
+    assert done["status"] == "done" and done["review_state"] == "passed"
+    assert done["review_verdict"] == "pass" and done["reviewer_agent"] == ""
+
+
+def test_review_fail_blocks_and_retry_clears_review():
+    c = _card(status="ready")
+    b.request_review("o", c["id"], reviewer_agent="rev1", files=["src/x.py"])
+    got = b.apply_verdict("o", c["id"], "fail", text="missing test", actor="rev1")
+    assert got["status"] == "blocked" and got["review_state"] == "failed"
+    retry = b.retry_card("o", c["id"])
+    assert retry["review_state"] == "" and retry["review_verdict"] == ""
+    assert retry["status"] == "ready"
+
+
+def test_agent_changed_files_detects_writes():
+    from routes import assistant
+    assert assistant._agent_changed_files({"steps": []}, {}) == []
+    assert assistant._agent_changed_files(
+        {"steps": [{"kind": "tool_call", "name": "edit"}]}, {}) != []
+    assert assistant._agent_changed_files({}, {"files": ["a.py"]}) == ["a.py"]

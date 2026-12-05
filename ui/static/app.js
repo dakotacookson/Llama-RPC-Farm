@@ -20318,8 +20318,8 @@ function _asstToolTraceHtml(tools) {
       try { args = JSON.stringify(args); } catch (_) { args = String(args); }
     }
     args = String(args || "").trim();
-    const output = String(t?.output || "");
-    const running = !output;
+    const running = t?.output == null;
+    const output = running ? "" : String(t.output);
     const failed = /^\[error\]|^\[exit [1-9]/i.test(output.trim());
     const state = running
       ? '<i class="fa-solid fa-circle-notch fa-spin"></i> running'
@@ -20343,13 +20343,19 @@ function _asstToolDisplay(t) {
     try { args = JSON.stringify(args); } catch (_) { args = String(args); }
   }
   return { name: t.name || "tool", args: String(args || ""),
-           output: String(t.output || "") };
+           output: t.output == null ? null : String(t.output) };
 }
 
 function _asstSegmentsHtml(segments) {
   return (segments || []).map(seg => {
     if (!seg) return "";
-    if (seg.type === "tool") return _asstToolTraceHtml([_asstToolDisplay(seg)]);
+    if (seg.type === "tool") {
+      // Live segments keep the mutable tool row under `row`; persisted
+      // segments are already flattened. Passing the wrapper here made the
+      // final live rebuild read `{type,row}` as the tool, so every tool
+      // showed name "tool" with empty output ("running") until a refresh.
+      return _asstToolTraceHtml([_asstToolDisplay(seg.row || seg)]);
+    }
     return _asstAnswerHtml(String(seg.text || ""));
   }).join("");
 }
@@ -23669,6 +23675,7 @@ function _asstCollectSettings() {
     desktop_harness: (_asst.cfg || {}).desktop_agent_selected || "",
     bypass_permissions: !!$("#asst-bypass-perms")?.checked,
     context_compact_percent: Number($("#asst-compact-pct")?.value || 90) || 90,
+    context_compaction: v("#asst-compaction-mode") || "summarize",
   };
 }
 
@@ -23721,6 +23728,10 @@ function _asstApplySettings(s) {
   if (s.bypass_permissions != null && $("#asst-bypass-perms")) $("#asst-bypass-perms").checked = !!s.bypass_permissions;
   if (s.context_compact_percent != null && $("#asst-compact-pct")) {
     $("#asst-compact-pct").value = String(s.context_compact_percent);
+  }
+  if (s.context_compaction && $("#asst-compaction-mode")) {
+    $("#asst-compaction-mode").value = s.context_compaction === "truncate"
+      ? "truncate" : "summarize";
   }
   _asstRenderTools();
   _asstLoadCommands();
@@ -23924,6 +23935,7 @@ async function _asstLoadSettings() {
 on("#asst-terminal-toggle", "change", () => { _asstUpdateContextSummary(); _asstScheduleSave(true); });
 on("#asst-bypass-perms", "change", () => { _asstFlushSettings(); });
 on("#asst-compact-pct", "change", () => { _asstScheduleSave(true); _asstUpdateContextBudget(); });
+on("#asst-compaction-mode", "change", () => { _asstScheduleSave(true); });
 on("#asst-log", "scroll", () => {
   const el = $("#asst-log");
   _asst.followStream = _asstNearBottom(el, 32);

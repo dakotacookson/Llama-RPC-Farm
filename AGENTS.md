@@ -793,3 +793,26 @@ anything that runs shell commands:
   `tests/test_session_search.py`, `tests/test_skill_curator.py`. Companion has
   LSP tests with a fake server and `tools/coding-eval.js`. Keep
   `node --check` for `lib/lsp.js`.
+
+## 2026-12-05 compaction, agent bus, final review agent
+
+- **Summarization compaction:** `_compaction_split`/`_assemble_compacted` +
+  `_compact_with_summary` in `src/routes/assistant.py`. Dropped turns are
+  summarized by the active model into a rolling summary persisted on the chat
+  (`summary`, `summary_upto`, `summary_anchor`); `context_compaction` setting
+  is `summarize` (default) or `truncate`; errors fall back to truncation.
+  `_normalize_store` must keep the summary fields. Never mutate stored messages.
+- **Agent bus:** `assistant_agents.send_message`/`drain_messages`/
+  `drain_orchestrator`; tools `message_agents`/`read_agent_messages`
+  (kind `agent_bus`). Delivered at round boundaries; no self-echo; cross-run
+  rejected; sub-agents get messaging but not spawn.
+- **Final review agent:** cards that changed files spawn a `code-reviewer`
+  bound by `review_card_id`; its `board_verdict` applies
+  `assistant_board.apply_verdict` — PASS lands (`done`), FAIL blocks.
+  `_run_review_agent` is separate from `_run_board_card_agent` (no recursion)
+  and fails closed. Review fields live on the card (`review_state`,
+  `review_verdict`, `review_text`, `diff_text`, `reviewer_agent`); `board_retry`
+  clears them.
+- **Tool-trace live bug:** `_asstSegmentsHtml` must pass `seg.row || seg` — the
+  live final rebuild stores `{type:"tool", row}` while persisted segments are
+  flattened; passing the wrapper made every tool render as running.

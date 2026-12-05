@@ -2988,7 +2988,13 @@ technical | bugs, errors, login problems</textarea></label>
                   <label>Auto-compact at
                     <input type="number" id="asst-compact-pct" min="50" max="100" step="5" value="90" style="width:90px"> %
                   </label>
-                  <p class="hint">Budget comes from the selected chat model's configured <code>ctx-size</code>, split across its parallel slots. Older turns are compacted when the estimated prompt exceeds this percentage.</p>
+                  <label>Compaction
+                    <select id="asst-compaction-mode">
+                      <option value="summarize">Summarize (LLM)</option>
+                      <option value="truncate">Truncate</option>
+                    </select>
+                  </label>
+                  <p class="hint">Budget comes from the selected chat model's configured <code>ctx-size</code>, split across its parallel slots. Older turns are compacted when the estimated prompt exceeds this percentage. <b>Summarize</b> condenses old turns into a rolling summary with the active model; <b>Truncate</b> drops them behind a marker.</p>
                   <div id="asst-context-budget" class="asst-ctx-budget hint">Loading context budget…</div>
                 </div>
                 <div class="asst-sec" data-asst-panel="memory" hidden>

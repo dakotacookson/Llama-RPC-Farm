@@ -94,6 +94,26 @@ Single sources of truth: `_owner(request)` (store identity), `_read_store`/
 - **Terminal auto-installs** on first tool use via `_ensure_terminal_sync`
   (`assistant.py:1171-1183`); keyless console uses a 0600 install-local
   `.secret` (`assistant.py:150-168`).
+- **Context compaction is two-tier.** `_compaction_split`/`_assemble_compacted`
+  keep the newest turns; `_compact_with_summary` summarizes the dropped prefix
+  with the active model into a rolling summary persisted on the chat
+  (`summary`, `summary_upto`, `summary_anchor`). Settings `context_compaction`
+  = `summarize` (default) or `truncate`; any summarizer error/timeout/empty
+  reply falls back to the deterministic `[context compacted]` marker. Never
+  mutate stored messages; the summary is context-only. `_normalize_store` must
+  preserve the summary fields or they vanish on read.
+- **Inter-agent bus.** `assistant_agents.send_message`/`drain_messages`/
+  `drain_orchestrator` back `message_agents`/`read_agent_messages` (kind
+  `agent_bus`). Scope = run id / parent chat; delivered at round boundaries,
+  never mid-stream, no self-echo; cross-run targets rejected. Sub-agents get
+  messaging but never `spawn_agents`.
+- **Final review agent.** A completed board card that changed files
+  (`_agent_changed_files`: write/edit/patch/commit/worktree steps or card
+  `files`) gets a `code-reviewer` agent bound via `review_card_id`; its
+  `board_verdict` (kind `board_verdict`) applies `assistant_board.apply_verdict`
+  — PASS lands (`done`), FAIL blocks. Reviewer gets only the verdict tool plus
+  normal tools; never route it through `_run_board_card_agent` (would recurse).
+  `_run_review_agent` fails closed if the reviewer returns no verdict.
 
 ## Recipes
 
