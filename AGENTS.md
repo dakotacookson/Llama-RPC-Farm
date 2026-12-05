@@ -992,3 +992,16 @@ anything that runs shell commands:
   `loadAddonsLearning()`, so the list loads with the page.
 - `assistant_learning.dismiss()` + `POST /api/assistant/learning/{id}/dismiss`;
   promote reloads the installed skills list.
+
+## 2026-12-05 formal memory evaluations
+
+- `src/memory_eval.py` + `scripts/memory_eval.py`: LongMemEval, LoCoMo, and a
+  generic adapter; ingests into a throw-away owner with `eval:<case>` scopes
+  through the real write/recall paths; reports recall@k, token-F1/exact,
+  optional model answer/judge, tokens, and latency; writes JSON + Markdown.
+- `memory_brain.remember(created=..., unique=...)`: historical timestamps for
+  datasets and a unique-episode mode that skips near-duplicate supersede.
+- Datasets are not vendored; `docs/memory-evals.md` has download commands,
+  schema notes, commands, ablations, and the vendor-comparability caveat.
+- CI uses tiny synthetic cases only (`tests/test_memory_eval.py`), no model or
+  network. Full runs are opt-in; `--answer model` needs `--owner`.

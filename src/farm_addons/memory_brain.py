@@ -230,7 +230,8 @@ def _index_row(c: sqlite3.Connection, rec: dict) -> None:
 
 def remember(owner, *, scope, kind, text, origin="agent",
              session="interactive", importance=5, source="", card_id="",
-             run_id="", chat_id="", ttl=None, supersedes=None) -> dict:
+             run_id="", chat_id="", ttl=None, supersedes=None,
+             created=None, unique=False) -> dict:
     """Append one memory. Returns a dict; never raises for a gated write.
 
     Durable kinds (fact/preference/decision) are indexed only for trusted
@@ -248,14 +249,19 @@ def remember(owner, *, scope, kind, text, origin="agent",
     if not body:
         raise ValueError("text is required")
     scope = str(scope or "org").strip() or "org"
-    now = time.time()
+    try:
+        now = float(created) if created else time.time()
+    except (TypeError, ValueError):
+        now = time.time()
     try:
         imp = max(1, min(10, int(importance)))
     except (TypeError, ValueError):
         imp = 5
     norm = _norm(body)
-    mid = str(uuid.uuid5(uuid.NAMESPACE_URL,
-                         f"farm:{owner}|{scope}|{kind}|{norm}"))
+    seed = f"farm:{owner}|{scope}|{kind}|{norm}"
+    if unique:  # eval/import: identical text in different sessions must not collapse
+        seed += "|" + uuid.uuid4().hex
+    mid = str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
     eligible = _eligible(origin, session, kind)
     rec = {
         "id": mid,
@@ -292,7 +298,7 @@ def remember(owner, *, scope, kind, text, origin="agent",
             if existing is not None:
                 return {"stored": True, "id": mid, "duplicate": True,
                         "supersedes": rec.get("supersedes")}
-            if not rec["supersedes"]:
+            if not rec["supersedes"] and not unique:
                 best, best_score = None, 0.0
                 rows = c.execute(
                     "SELECT id, text FROM mem WHERE owner=? AND scope=? "

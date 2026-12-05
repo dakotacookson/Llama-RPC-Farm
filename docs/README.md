@@ -42,6 +42,7 @@ help, and `Ctrl`/`⌘` + `K` for the command palette.
 | [tuner.md](tuner.md) | Auto-tune: math estimate, staged live search, safe defaults |
 | [tuner-internals.md](tuner-internals.md) | Exact tuner phases, stages, TPS/PP ranking, constants, outputs |
 | [memory-addons.md](memory-addons.md) | Memory tab: Qdrant RAG + Obsidian graph providers, memory-pool key grants, Points/Brain visualizer, activity, client configs |
+| [memory-evals.md](memory-evals.md) | Formal memory evals: LongMemEval/LoCoMo adapters, recall@k, token-F1, optional model judge, ablations |
 | [memory-brain.md](memory-brain.md) | Harness long-term memory: file-first store, tiers, provenance/promotion gate, scopes, recall lanes, core blocks, compaction contract |
 | [chief-of-staff.md](chief-of-staff.md) | Chief of Staff: deterministic oversight, escalations, private directives/standing orders, scheduler tick |
 | [terminals.md](terminals.md) | All terminal surfaces: admin Agent PTY (Linux/macOS only) and per-user Open Terminal sandbox (Docker; platform limits), security, artifacts |
