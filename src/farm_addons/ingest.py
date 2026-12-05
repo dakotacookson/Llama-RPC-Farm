@@ -331,6 +331,19 @@ async def ingest(collection: str, model: str, sources: list,
         if cstatus not in (200, 201):
             raise ValueError(f"failed to create collection: {cbody}")
 
+    # Keyword payload indexes keep document reconstruction (filter by doc_id)
+    # and source lookups fast as a collection grows; Qdrant builds them in the
+    # background and the calls are idempotent. Best-effort: older Qdrant
+    # builds or a transient error must not block ingest.
+    for field in ("doc_id", "source"):
+        try:
+            qdrant.request(
+                "PUT", f"/collections/{name}/index",
+                {"field_name": field, "field_schema": "keyword"},
+                track=False)
+        except Exception:  # noqa: BLE001
+            pass
+
     # Idempotent re-ingest: drop this document's previous chunks so a shorter
     # revision cannot leave orphan tail chunks behind.
     for d in documents:
@@ -426,8 +439,12 @@ async def reconstruct(collection: str, doc_id: str):
                     {"key": "doc_id", "match": {"value": doc_id}}]}}
         if offset is not None:
             body["offset"] = offset
+        # track=False: this is an internal read. track=True routes through the
+        # app's own public proxy endpoint, and inside an async request handler
+        # that nested loopback call deadlocks on the single event loop until
+        # the 20s timeout, then falls back to direct Qdrant.
         st, data = qdrant.request(
-            "POST", f"/collections/{name}/points/scroll", body)
+            "POST", f"/collections/{name}/points/scroll", body, track=False)
         if st != 200 or not isinstance(data, dict):
             raise ValueError(f"scroll failed: {data}")
         result = data.get("result") or {}

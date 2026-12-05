@@ -159,6 +159,17 @@ the UI hides the Memory tab and per-provider cards accordingly.
   its direct connections (its nearest-neighbour subgraph). A side panel lists
   the related nodes; click one to follow the link, or press **Esc** / the ✕
   button (or click empty space) to zoom back out. Works in both Views.
+- **Point detail (double-click)**: double-click a node to open a modal with
+  everything behind that point.
+  - **Qdrant**: the chunk payload and, for RAG-ingested chunks, the whole
+    source document rebuilt from `doc_id` with this chunk's byte range
+    highlighted in place (so you can read it in context). Points without a
+    `doc_id` show the chunk and payload only.
+  - **Obsidian**: the full note text (the vault path is the point).
+  - **Harness brain**: the record's text, kind, scope, origin, and timestamp.
+  - Backed by `GET /api/addons/qdrant/collections/{name}/points/{id}/detail`,
+    `GET /api/addons/graph/obsidian/note?path=`, and
+    `GET /api/assistant/brain/record?id=`.
 - **Activity**: when memory is touched, the base dims to a greyed accent
   and matching items light in the theme accent, bob/fire, then fade back to
   idle. Qdrant uses exact point IDs (proxy); Obsidian uses note paths

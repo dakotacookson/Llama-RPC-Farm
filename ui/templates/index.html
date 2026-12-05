@@ -1192,6 +1192,7 @@ technical | bugs, errors, login problems</textarea></label>
       </div>
     </div>
   </div>
+
 </section>
 
 <!-- Settings -->
@@ -1769,6 +1770,19 @@ technical | bugs, errors, login problems</textarea></label>
     </section>
     <!-- Web login (vault-backed): username/password resolves to the
        login's access key — the browser never needs key management -->
+  <div id="memory-point-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" id="memory-point-modal-backdrop"></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:1040px; width:min(96vw,1040px)">
+      <div class="modal-header">
+        <h3 id="memory-point-modal-title"><i class="fa-solid fa-magnifying-glass-chart"></i> Memory point</h3>
+        <button class="small" id="memory-point-modal-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="modal-body" id="memory-point-modal-body" style="max-height:74vh; overflow:auto">
+        <div class="hint">Loading…</div>
+      </div>
+    </div>
+  </div>
+
   <div id="docs-modal" class="modal hidden" aria-hidden="true">
     <div class="modal-backdrop" data-docs-close></div>
     <div class="docs-dialog" role="dialog" aria-modal="true" aria-label="Help and documentation">

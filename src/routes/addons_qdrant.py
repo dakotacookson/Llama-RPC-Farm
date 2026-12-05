@@ -536,6 +536,55 @@ async def points3d(name: str, request: Request, max: int = 20000):
     return {"points": out, "count": len(out), "dim": dim, "method": method}
 
 
+@router.get("/api/addons/qdrant/collections/{name}/points/{point_id}/detail")
+async def point_detail(name: str, point_id: str, request: Request):
+    """One point's payload plus its reconstructed source document.
+
+    The visualizer only receives projected coordinates, so this is the
+    drill-down: the chunk payload, and for RAG-ingested chunks the whole
+    source document rebuilt from `doc_id` with the chunk's byte range marked.
+    """
+    _check(_allow(request), name)
+    st, data = qdrant.request(
+        "GET", f"/collections/{name}/points/{point_id}", track=False)
+    if st != 200 or not isinstance(data, dict):
+        return JSONResponse(status_code=st if st else 502, content=data)
+    res = data.get("result")
+    if isinstance(res, list):
+        res = res[0] if res else None
+    if not isinstance(res, dict):
+        raise HTTPException(404, "point not found")
+    payload = res.get("payload") or {}
+    vec = res.get("vector")
+    if isinstance(vec, dict):
+        vec = next(iter(vec.values()), []) if vec else []
+    dim = len(vec) if isinstance(vec, list) else None
+    out = {"id": res.get("id"), "payload": payload, "vector_dim": dim,
+           "document": None, "highlight": None}
+
+    doc_id = payload.get("doc_id")
+    if doc_id:
+        from farm_addons import ingest
+        try:
+            doc = await ingest.reconstruct(name, str(doc_id))
+        except Exception:  # noqa: BLE001 — detail view must not 500
+            doc = None
+        if doc:
+            out["document"] = doc
+            text = doc.get("text") or ""
+            start = payload.get("start")
+            end = payload.get("end")
+            if isinstance(start, int) and isinstance(end, int) and end >= start:
+                start = max(0, min(start, len(text)))
+                end = max(start, min(end, len(text)))
+                out["highlight"] = {
+                    "start": start, "end": end,
+                    "text": text[start:end],
+                    "chunk_index": payload.get("chunk_index"),
+                }
+    return out
+
+
 @router.delete("/api/addons/qdrant/collections/{name}")
 async def delete_collection(name: str, request: Request):
     allow = _allow(request)

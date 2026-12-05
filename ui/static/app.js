@@ -17177,6 +17177,149 @@ function _vizAdjacency(edges, N) {
   return adj;
 }
 
+// Click-pair detection that does not depend on the native dblclick event.
+// The first click starts the zoom/centre animation, so by the time a slow
+// double-click (Firefox) fires, the node may have moved out from under the
+// cursor and a second hit-test misses. Compare the previous click's node and
+// position instead.
+function _vizTapTracker() {
+  let last = { i: null, x: 0, y: 0, t: 0 };
+  const tap = (mx, my, pick) => {
+    const now = performance.now();
+    if (last.i != null && now - last.t < 500 &&
+        Math.hypot(mx - last.x, my - last.y) < 14) {
+      const idx = last.i;
+      last = { i: null, x: 0, y: 0, t: 0 };
+      return { double: true, idx };
+    }
+    const i = pick(mx, my);
+    last = { i, x: mx, y: my, t: now };
+    return { double: false, idx: i };
+  };
+  tap.reset = () => { last = { i: null, x: 0, y: 0, t: 0 }; };
+  return tap;
+}
+
+// Small LRU-ish cache so revisiting a point (or following neighbours in the
+// same document) is instant instead of refetching + rebuilding the document.
+const _vizDetailCache = new Map();
+function _vizCacheSet(key, val) {
+  if (_vizDetailCache.size >= 60) {
+    _vizDetailCache.delete(_vizDetailCache.keys().next().value);
+  }
+  _vizDetailCache.set(key, val);
+}
+
+// Double-click a node -> rich detail modal (payload + reconstructed document).
+async function _vizOpenPoint(point) {
+  if (!point) return;
+  const modal = $("#memory-point-modal");
+  const body = $("#memory-point-modal-body");
+  const title = $("#memory-point-modal-title");
+  if (!modal || !body) return;
+  if (title) title.innerHTML = '<i class="fa-solid fa-magnifying-glass-chart"></i> ' +
+    escHtml(String(point.label || "Memory point").slice(0, 120));
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+  const coll = String(point.coll || "");
+  const id = String(point.id == null ? "" : point.id);
+  const cacheKey = coll + "\u0000" + id;
+  const cached = _vizDetailCache.get(cacheKey);
+  if (cached) { _vizRenderPointModal(cached); return; }
+  body.innerHTML = '<div class="hint">Loading details…</div>';
+  try {
+    let args;
+    if (coll === "obsidian") {
+      const r = await api("GET", `/api/addons/graph/obsidian/note?path=${encodeURIComponent(id)}`);
+      args = { kind: "obsidian", coll, data: r };
+    } else if (coll === "brain") {
+      const r = await api("GET", `/api/assistant/brain/record?id=${encodeURIComponent(id)}`);
+      args = { kind: "brain", coll, data: r };
+    } else {
+      const r = await api("GET", `/api/addons/qdrant/collections/${encodeURIComponent(coll)}/points/${encodeURIComponent(id)}/detail`);
+      args = { kind: "qdrant", coll, data: r };
+    }
+    _vizCacheSet(cacheKey, args);
+    _vizRenderPointModal(args);
+  } catch (e) {
+    body.innerHTML = `<div class="hint" style="color:var(--bad,#f87171)">${escHtml(_friendlyError(e))}</div>`;
+  }
+}
+
+function _vizRenderPointModal({ kind, coll, data }) {
+  const body = $("#memory-point-modal-body");
+  if (!body) return;
+  const kv = (k, v) => (v == null || v === "")
+    ? "" : `<div style="display:flex; gap:8px; margin:2px 0"><span class="hint" style="flex:0 0 110px">${escHtml(k)}</span><span style="overflow-wrap:anywhere">${escHtml(String(v))}</span></div>`;
+  const pre = (txt, maxh) => `<pre class="log-box" style="white-space:pre-wrap; max-height:${maxh}; overflow:auto">${escHtml(txt || "")}</pre>`;
+  let html = "";
+  if (kind === "qdrant") {
+    const p = data.payload || {};
+    const doc = data.document;
+    const hi = data.highlight;
+    html += kv("collection", coll);
+    html += kv("source", p.source);
+    html += kv("title", p.title);
+    html += kv("chunk", p.chunk_index != null ? `${(Number(p.chunk_index) | 0) + 1} / ${p.chunk_count || "?"}` : "");
+    html += kv("vector", data.vector_dim ? data.vector_dim + "-d" : "");
+    html += kv("point id", data.id);
+    html += kv("headings", Array.isArray(p.headings) && p.headings.length ? p.headings.join(" › ") : "");
+    html += `<div style="margin-top:10px"><b>Chunk at this point</b>${pre(p.text || "", "24vh")}</div>`;
+    if (doc && doc.text) {
+      const text = String(doc.text || "");
+      let start = hi && Number.isFinite(hi.start) ? hi.start : -1;
+      let end = hi && Number.isFinite(hi.end) ? hi.end : -1;
+      const head = `<div style="margin-top:12px"><b>Source document</b> <span class="hint">${escHtml(doc.title || doc.source || "")} · ${escHtml(String(doc.chunks || ""))} chunks</span>`;
+      if (start >= 0 && end >= start && start <= text.length) {
+        end = Math.min(end, text.length);
+        html += head + `<pre class="log-box" style="white-space:pre-wrap; max-height:42vh; overflow:auto">` +
+          escHtml(text.slice(0, start)) +
+          `<mark style="background:var(--accent-dim); color:var(--accent); padding:0 2px; border-radius:3px">` +
+          escHtml(text.slice(start, end)) + `</mark>` +
+          escHtml(text.slice(end)) + `</pre></div>`;
+      } else {
+        html += head + pre(text, "42vh") + `</div>`;
+      }
+    } else {
+      html += `<div class="hint" style="margin-top:8px">No parent document — this point was not ingested with a doc_id.</div>`;
+    }
+    html += `<details style="margin-top:12px"><summary class="hint">Raw payload</summary>${pre(JSON.stringify(p, null, 2), "30vh")}</details>`;
+  } else if (kind === "obsidian") {
+    html += kv("note", data.path);
+    html += kv("size", data.size != null ? data.size + " chars" : "");
+    html += `<div style="margin-top:10px"><b>Note</b>${pre(data.text || "", "64vh")}</div>`;
+  } else {
+    html += kv("kind", data.kind);
+    html += kv("scope", data.scope);
+    html += kv("origin", data.origin);
+    if (Number.isFinite(Number(data.created)) && Number(data.created) > 0) {
+      html += kv("created", new Date(Number(data.created) * 1000).toLocaleString());
+    }
+    html += `<div style="margin-top:10px"><b>Memory</b>${pre(data.text || "", "56vh")}</div>`;
+    html += `<details style="margin-top:10px"><summary class="hint">Raw record</summary>${pre(JSON.stringify(data, null, 2), "30vh")}</details>`;
+  }
+  body.innerHTML = html || '<div class="hint">No details.</div>';
+}
+
+(function _vizBindPointModal() {
+  const close = () => {
+    const m = document.getElementById("memory-point-modal");
+    if (m) { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }
+  };
+  const bind = () => {
+    const c = document.getElementById("memory-point-modal-close");
+    const b = document.getElementById("memory-point-modal-backdrop");
+    if (c) c.addEventListener("click", close);
+    if (b) b.addEventListener("click", close);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") close();
+    });
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bind, { once: true });
+  } else { bind(); }
+})();
+
 let _vizActivity = { ids: new Set(), colls: new Set(), at: 0, freshUntil: 0 };
 let _vizRev = 0;
 let _vizActivityTimer = null;
@@ -17661,6 +17804,7 @@ function renderCloud3D(canvasId, points, opts) {
     focusIdx = null;
     _vizHideFocus();
   }
+  const tap = _vizTapTracker();
   canvas.onmousedown = (e) => {
     drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
     suppressClick = false; auto = false; canvas.style.cursor = "grabbing";
@@ -17668,7 +17812,9 @@ function renderCloud3D(canvasId, points, opts) {
   window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
   canvas.onmousemove = (e) => {
     if (drag) {
-      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) suppressClick = true;
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) {
+        suppressClick = true; tap.reset();
+      }
       view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
       view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
       return;
@@ -17679,14 +17825,21 @@ function renderCloud3D(canvasId, points, opts) {
   canvas.onclick = (e) => {
     if (suppressClick) { suppressClick = false; return; }
     const r = canvas.getBoundingClientRect();
-    const i = pickNode(e.clientX - r.left, e.clientY - r.top);
-    if (i == null) clearFocus(); else focusOn(i);
+    const hit = tap(e.clientX - r.left, e.clientY - r.top, pickNode);
+    if (hit.double) {
+      const idx = hit.idx;
+      _vizOpenPoint({ id: idA[idx], coll: collA[idx], label: lab[idx] });
+      return;
+    }
+    if (hit.idx == null) clearFocus(); else focusOn(hit.idx);
   };
   canvas.onwheel = (e) => {
     e.preventDefault();
     view.zoom = Math.max(0.12, Math.min(90, view.zoom * Math.exp(-e.deltaY * 0.0012)));
   };
-  canvas.ondblclick = () => { auto = true; view.zoom = 1; view.yaw = 0.6; view.pitch = -0.22; };
+  // Native dblclick is unreliable here (the zoom moves the node); the click
+  // pair above opens the modal. Suppress the browser default only.
+  canvas.ondblclick = (e) => { e.preventDefault(); };
   canvas.style.cursor = "grab";
   if (raf) cancelAnimationFrame(raf);
   raf = _vizNext(canvas, frame);
@@ -18449,6 +18602,7 @@ function renderBrain3D(canvasId, points, opts) {
     focusIdx = null;
     _vizHideFocus();
   }
+  const tap = _vizTapTracker();
   canvas.onmousedown = (e) => {
     drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
     suppressClick = false; auto = false; canvas.style.cursor = "grabbing";
@@ -18456,7 +18610,9 @@ function renderBrain3D(canvasId, points, opts) {
   window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
   canvas.onmousemove = (e) => {
     if (drag) {
-      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) suppressClick = true;
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) {
+        suppressClick = true; tap.reset();
+      }
       view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
       view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
       return;
@@ -18467,14 +18623,19 @@ function renderBrain3D(canvasId, points, opts) {
   canvas.onclick = (e) => {
     if (suppressClick) { suppressClick = false; return; }
     const r = canvas.getBoundingClientRect();
-    const i = pickNode(e.clientX - r.left, e.clientY - r.top);
-    if (i == null) clearFocus(); else focusOn(i);
+    const hit = tap(e.clientX - r.left, e.clientY - r.top, pickNode);
+    if (hit.double) {
+      const idx = hit.idx;
+      _vizOpenPoint({ id: idA[idx], coll: collA[idx], label: lab[idx] });
+      return;
+    }
+    if (hit.idx == null) clearFocus(); else focusOn(hit.idx);
   };
   canvas.onwheel = (e) => {
     e.preventDefault();
     view.zoom = Math.max(0.2, Math.min(30, view.zoom * Math.exp(-e.deltaY * 0.0012)));
   };
-  canvas.ondblclick = () => { auto = true; view.zoom = 1; view.yaw = 0.7; view.pitch = -0.18; };
+  canvas.ondblclick = (e) => { e.preventDefault(); };
   canvas.style.cursor = "grab";
   if (raf) cancelAnimationFrame(raf);
   raf = _vizNext(canvas, frame);
@@ -20989,15 +21150,6 @@ async function _asstLoadBrain() {
       const sc = r.scopes || [];
       sEl.innerHTML = "Scopes: "
         + (sc.length ? sc.map(escHtml).join(", ") : "none granted");
-    }
-    const retrieval = r.retrieval || {};
-    if ($("#asst-memory-graph")) $("#asst-memory-graph").checked = !!retrieval.graph;
-    if ($("#asst-memory-rerank")) $("#asst-memory-rerank").checked = !!retrieval.rerank;
-    const rstatus = $("#asst-rerank-status");
-    if (rstatus) {
-      rstatus.textContent = !retrieval.rerank ? "reranker: off"
-        : (retrieval.rerank_mode === "onnx"
-           ? "reranker: ONNX" : "reranker: lexical fallback");
     }
   } catch (e) {
     status.textContent = "Brain unavailable: " + _friendlyError(e);

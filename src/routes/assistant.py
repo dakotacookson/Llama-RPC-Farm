@@ -11140,6 +11140,28 @@ async def brain_points3d(request: Request, max: int = 2000):
     return memory_backends.brain_points(_owner(request), limit=max)
 
 
+@router.get("/api/assistant/brain/record")
+async def brain_record(request: Request, id: str):
+    """Full record for one Memory Visualize brain node (core block or episode)."""
+    from farm_addons import memory_brain
+    owner = _owner(request)
+    rid = str(id or "")
+    if rid.startswith("core:"):
+        label = rid[5:]
+        text = memory_brain.core_get(owner, label)
+        if not text.strip():
+            raise HTTPException(404, "record not found")
+        return {"id": rid, "kind": "core", "scope": "core", "origin": "owner",
+                "text": text}
+    for rec in memory_brain.active_records(owner):
+        if str(rec.get("id")) == rid:
+            return rec
+    for rec in memory_brain.iter_records(owner):
+        if str(rec.get("id")) == rid:
+            return rec
+    raise HTTPException(404, "record not found")
+
+
 @router.get("/api/assistant/learning")
 async def learning_list(request: Request):
     import assistant_learning
