@@ -12,6 +12,36 @@ function on(sel, evt, fn) {
 }
 console.log("[ui] app.js loaded");
 
+/* Never surface implementation errors to the user. API errors keep their
+   message (they are actionable); Reference/Type/Syntax errors and other
+   engine-level failures become a generic, refresh-oriented message. */
+function _friendlyError(e) {
+  const msg = String((e && e.message) || e || "").trim();
+  const name = String((e && e.name) || "");
+  const impl = name === "ReferenceError" || name === "TypeError"
+    || name === "SyntaxError"
+    || /before initialization|is not defined|is not a function|Cannot read propert|Unexpected token/i.test(msg);
+  if (impl) {
+    try { console.error("[ui] internal error", e); } catch (_) {}
+    return "Something went wrong loading this view. Refresh and try again.";
+  }
+  return msg || "Something went wrong.";
+}
+
+let _uiErrorToastAt = 0;
+function _uiSurfaceError(e) {
+  try { console.error("[ui] uncaught", e); } catch (_) {}
+  try {
+    const now = Date.now();
+    if (now - _uiErrorToastAt > 8000 && typeof toast === "function") {
+      _uiErrorToastAt = now;
+      toast("Something went wrong. Refresh and try again.", "bad");
+    }
+  } catch (_) {}
+}
+window.addEventListener("error", (ev) => _uiSurfaceError(ev.error || ev.message));
+window.addEventListener("unhandledrejection", (ev) => _uiSurfaceError(ev.reason));
+
 /* Embedded companion (cookie set by the desktop/mobile shell): tag <body> so
    the layout CSS can keep fixed-height panes from clipping the composer under
    the global status strip. Works even for companion builds that predate it. */
@@ -2261,7 +2291,7 @@ function openMachineDetail(name) {
     renderMachineDetail(body, merged);
   }).catch(e => {
     if (!body.classList.contains("detail-refreshing"))
-      body.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+      body.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
     // fetch failed but cache shown: keep it, drop the hint
   }).finally(() => {
     body.classList.remove("detail-refreshing");
@@ -3374,7 +3404,7 @@ async function showHostFingerprint() {
     });
     box.innerHTML = `<span class="status-ok"><i class="fa-solid fa-plug"></i> Peer agent connected — v${escHtml(a.agent_version || "?")} (protocol ${escHtml(String(a.protocol_version ?? "?"))})</span>`;
   } catch (e) {
-    box.innerHTML = `<span class="status-bad"><i class="fa-solid fa-plug"></i> Peer agent check failed: ${escHtml(e.message)}</span>`;
+    box.innerHTML = `<span class="status-bad"><i class="fa-solid fa-plug"></i> Peer agent check failed: ${escHtml(_friendlyError(e))}</span>`;
   }
 }
 
@@ -4196,7 +4226,7 @@ async function loadGroups() {
     body.innerHTML = loadingSpinner("Loading groups…");
   let groups = [];
   try { groups = await api("GET", "/api/groups"); }
-  catch (e) { body.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`; return; }
+  catch (e) { body.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; return; }
   body.innerHTML = "";
   if (!groups.length) body.innerHTML = emptyStateHTML("fa-layer-group", "No groups yet", "Bundle machines that deploy and run together.", "New group", "groups-new");
   for (const g of groups) {
@@ -4588,7 +4618,7 @@ async function loadServeGroups() {
     body.innerHTML = loadingSpinner("Loading serve groups…");
   let sgroups = [];
   try { sgroups = await api("GET", "/api/swap-groups"); }
-  catch (e) { body.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`; return; }
+  catch (e) { body.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; return; }
   body.innerHTML = "";
   if (!sgroups.length) body.innerHTML = '<p class="hint">No serve groups yet — everything runs one-at-a-time (llama-swap default). Use <b>New group</b> to let models run together.</p>';
   const depByLabel = Object.fromEntries((await sgCachedDeps()).map(x => [x.label, x]));
@@ -6083,7 +6113,7 @@ async function loadActiveModels() {
         try { await api("POST", `/api/swap/evict/${encodeURIComponent(id)}`, {}); toast(`Evicted ${id}`, "ok"); loadActiveModels(); } catch(e){ toast(e.message,"bad"); btn.disabled=false; btn.textContent="Evict"; }
       };
     });
-  } catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`; }
+  } catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; }
 }
 on("#evict-all", "click", async (e)=>{
   const btn = e.currentTarget;
@@ -6928,7 +6958,7 @@ async function loadHostDepsPanel(sel) {
     const deps = (data && data.deps) || [];
     box.innerHTML = deps.map(_hostDepRow).join("") || '<p class="hint" style="margin:0">No dependencies.</p>';
   } catch (e) {
-    box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(e.message)}</p>`;
+    box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(_friendlyError(e))}</p>`;
   }
 }
 
@@ -7009,7 +7039,7 @@ async function installSetupEngines() {
     api("POST", "/api/onboarding/mark", { event: "engines_installed" }).catch(() => {});
     await loadReadiness(true).catch(() => {});
   } catch (e) {
-    if (box) box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(e.message)}</p>`;
+    if (box) box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(_friendlyError(e))}</p>`;
   }
   btn.disabled = false;
   btn.textContent = "Install engines on this machine";
@@ -7020,7 +7050,7 @@ async function loadSetupRecipes() {
   box.innerHTML = '<p class="hint">Loading demo model…</p>';
   let data;
   try { data = await api("GET", "/api/onboarding/recipes"); }
-  catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`; return; }
+  catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; return; }
   const demo = (data.recipes || []).find(r => r.id === "demo-0.6b")
     || (data.recipes || [])[0];
   if (!demo) {
@@ -7071,7 +7101,7 @@ async function applySetupRecipe(id, btn) {
     if (box) box.innerHTML = '<p class="status-ok" style="margin:0"><i class="fa-solid fa-circle-check"></i> Model is loaded.</p>';
     setupStep(5);
   } catch (e) {
-    if (box) box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(e.message)}</p>`;
+    if (box) box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(_friendlyError(e))}</p>`;
     btn.disabled = false;
     btn.textContent = "Download & use demo model";
   }
@@ -7300,7 +7330,7 @@ async function finishSetupReady() {
       const s = await api("GET", "/api/onboarding/safety");
       box.innerHTML = `<strong><i class="fa-solid fa-shield-halved"></i> Safety check</strong>` +
         (s.checks || []).map(c => `<p style="margin:5px 0" class="${c.level === "bad" ? "status-bad" : c.level === "warn" ? "status-warn" : c.level === "ok" ? "status-ok" : "hint"}">${escHtml(c.title)} — ${escHtml(c.detail)}${c.fix ? ` <em>${escHtml(c.fix)}</em>` : ""}</p>`).join("");
-    } catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`; }
+    } catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; }
   }
 }
 async function completeSetup() {
@@ -8095,7 +8125,7 @@ on("#emb-run","click", async ()=>{
     if(out) out.innerHTML = html;
     toast("Embeddings done", "ok");
   }catch(e){
-    if(out) out.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
     toast(e.message, "bad");
   }
   btn.disabled = false; btn.textContent = "Get embeddings";
@@ -8190,7 +8220,7 @@ on("#dec-run","click", async ()=>{
     if(resp.usage) html += `<p class="hint">input tokens: ${resp.usage.input_tokens} · output tokens: ${resp.usage.output_tokens}</p>`;
     if(out) out.innerHTML = html || `<p class="status-warn">no answers in response</p>`;
   }catch(e){
-    if(out) out.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
     toast(e.message, "bad");
   }
   btn.disabled = false; btn.textContent = "Ask decision model";
@@ -8252,7 +8282,7 @@ on("#vis-run","click", async ()=>{
     if(out) out.innerHTML = `<p class="status-ok">${escHtml(ms)}</p><pre style="white-space:pre-wrap;font-family:var(--font)">${escHtml(msg)}</pre>`;
     toast("Vision test done", "ok");
   }catch(e){
-    if(out) out.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
     toast(e.message, "bad");
   }
   btn.disabled = false; btn.textContent = "Run vision test";
@@ -8482,7 +8512,7 @@ on("#aud-run","click", async ()=>{
     if(out) out.innerHTML = `<p class="status-ok">${escHtml(ms)}</p><pre style="white-space:pre-wrap;font-family:var(--font)">${escHtml(msg)}</pre>`;
     toast("Transcription done", "ok");
   }catch(e){
-    if(out) out.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
     toast(e.message, "bad");
   }
   btn.disabled = false; btn.textContent = "Transcribe";
@@ -8559,7 +8589,7 @@ async function loadConnect(model) {
     box.innerHTML = cards || '<p class="hint">No client configs available.</p>';
     api("POST", "/api/onboarding/mark", { event: "connect_viewed" }).catch(() => {});
   } catch (e) {
-    box.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    box.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
   }
 }
 on("#connect-model", "change", (e) => loadConnect(e.currentTarget.value));
@@ -8574,7 +8604,7 @@ async function testConnect() {
     if (st) st.innerHTML = `<span class="status-ok">OK — ${escHtml(String(r.models))} models visible, ${escHtml(r.model)} replied ${escHtml(JSON.stringify(r.reply || ""))}</span>`;
     api("POST", "/api/onboarding/mark", { event: "first_chat" }).catch(() => {});
   } catch (e) {
-    if (st) st.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (st) st.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   }
   btn.disabled = false;
 }
@@ -8902,7 +8932,7 @@ async function sendChat() {
         aBox.innerHTML = `<p class="status-bad">Stopped.</p>`;
       }
     } else {
-      aBox.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+      aBox.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
     }
   }
   chatAbort = null;
@@ -10584,7 +10614,7 @@ async function doHfSearch(resetPage){
       $("#hf-next").disabled = true;
       return;
     }catch(e){
-      list.innerHTML = `<p class="status-bad" style="padding:14px">${escHtml(e.message)} — try visiting <a href="https://huggingface.co/collections/${escHtml(hfCollection)}" target="_blank">HF collection page</a> to request access if gated.</p>`;
+      list.innerHTML = `<p class="status-bad" style="padding:14px">${escHtml(_friendlyError(e))} — try visiting <a href="https://huggingface.co/collections/${escHtml(hfCollection)}" target="_blank">HF collection page</a> to request access if gated.</p>`;
       if(status) status.textContent = e.message;
       return;
     }
@@ -14215,7 +14245,7 @@ async function loadAddonsRegistryCatalog(force = false) {
     toast(`catalog loaded (${_addonsRegResults.length.toLocaleString()} servers)`, "ok");
   } catch (e) {
     const host = $("#addons-reg-results");
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   } finally {
     _addonsRegBusy = false;
   }
@@ -14740,7 +14770,7 @@ async function loadAddonsMcp() {
   } catch (e) {
     if (statusEl) statusEl.textContent = "error";
     const host = $("#addons-servers");
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   }
 }
 
@@ -15551,7 +15581,7 @@ async function loadAddonsAgents() {
     renderAddonsAgents(_addonsAgentsList);
   } catch (e) {
     if (statusEl) statusEl.textContent = "error";
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   }
 }
 
@@ -15657,7 +15687,7 @@ async function loadAddonsSkills() {
   } catch (e) {
     if (statusEl) statusEl.textContent = "error";
     const host = $("#addons-skills-list");
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   }
   loadAddonsLearning();
 }
@@ -16264,7 +16294,7 @@ async function runCuratorScan() {
     const r = await api("POST", "/api/addons/skills/curator/scan");
     renderCurator(r.proposals || []);
   } catch (e) {
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   }
 }
 on("#addons-skills-curator-scan", "click", runCuratorScan);
@@ -16397,7 +16427,7 @@ async function loadSkillsIndexPage(page) {
     _skillsPage = r.page || page;
     renderSkillsIndexPage(r.items || []);
   } catch (e) {
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   } finally {
     _skillsBusy = false;
   }
@@ -16686,7 +16716,7 @@ async function loadMemoryHub() {
         c.addEventListener("click", () => openMemoryPanel(c.dataset.memoryOpen));
       });
     }
-  } catch (e) { if (host) host.textContent = e.message; }
+  } catch (e) { if (host) host.textContent = _friendlyError(e); }
 }
 
 on("#memory-hub-refresh", "click", () => loadMemoryHub());
@@ -16884,7 +16914,7 @@ async function loadMemoryGraph() {
     ).join("");
     host.querySelectorAll("[data-graph-open]").forEach(b =>
       b.addEventListener("click", () => openGraphProvider(b.dataset.graphOpen)));
-  } catch (e) { if (host) host.textContent = e.message; }
+  } catch (e) { if (host) host.textContent = _friendlyError(e); }
 }
 
 async function openGraphProvider(id) {
@@ -17016,7 +17046,7 @@ async function loadVizCollections() {
       return;
     }
     list.innerHTML = html;
-  } catch (e) { if (list) list.textContent = e.message; }
+  } catch (e) { if (list) list.textContent = _friendlyError(e); }
 }
 function _rgba(color, a) {
   color = String(color || "").trim();
@@ -18481,7 +18511,7 @@ async function loadRagIngest() {
       if (emb) sel.value = emb.id;
     }
   } catch (e) {
-    sel.innerHTML = `<option value="">models unavailable: ${escHtml(e.message)}</option>`;
+    sel.innerHTML = `<option value="">models unavailable: ${escHtml(_friendlyError(e))}</option>`;
   }
   try {
     const c = await api("GET", "/api/addons/qdrant/collections");
@@ -20712,7 +20742,7 @@ async function _asstLoadBrain() {
         + (sc.length ? sc.map(escHtml).join(", ") : "none granted");
     }
   } catch (e) {
-    status.textContent = "brain unavailable: " + (e.message || e);
+    status.textContent = "Brain unavailable: " + _friendlyError(e);
   }
 }
 

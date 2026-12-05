@@ -93,6 +93,10 @@ def test_learned_skills_live_on_skills_page():
     assert "/dismiss" in js
     # Guard the TDZ regression: brainOk must be declared before its first use.
     assert js.index("const brainOk") < js.index('_memStat("Harness brain"')
+    # Implementation errors are masked; uncaught ones get a generic notice.
+    assert "_friendlyError" in js
+    assert "unhandledrejection" in js
+    assert 'addEventListener("error"' in js
 
 
 def test_memory_settings_exposes_brain_controls():
