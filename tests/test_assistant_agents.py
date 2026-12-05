@@ -260,3 +260,90 @@ def test_agent_bus_tools_are_offered_to_subagents():
     assert dispatch["message_agents"]["kind"] == "agent_bus"
     # sub-agents still cannot spawn
     assert "spawn_agents" not in names
+
+
+def test_subagent_gets_search_but_not_save_memory():
+    c = types.SimpleNamespace(terminal_enabled=False, collection="farms",
+                              embedding_model="nomic", mcp_servers=[])
+    ctx = {"terminal_installed": False, "mcp": []}
+    main_tools, _ = assistant._assistant_tool_specs(ctx, c)
+    sub_tools, sub_disp = assistant._assistant_tool_specs(
+        ctx, c, allow_agents=False, for_subagent=True)
+    main = {t["function"]["name"] for t in main_tools}
+    sub = {t["function"]["name"] for t in sub_tools}
+    assert {"search_memory", "save_memory"} <= main
+    assert "search_memory" in sub
+    assert "save_memory" not in sub
+    assert "save_memory" not in sub_disp
+
+
+def test_agent_compaction_keeps_tool_turns_whole():
+    convo = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "t" * 4000},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "c1", "type": "function",
+             "function": {"name": "x", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+        {"role": "assistant", "content": "done"},
+    ]
+    out, dropped, _pct = assistant._compact_agent_messages(convo, 1, 90)
+    assert out[0]["role"] == "system"
+    assert "context compacted" in out[0]["content"]
+    for i, m in enumerate(out):
+        if m.get("role") == "tool":
+            assert i > 0 and out[i - 1].get("role") in ("assistant", "tool")
+    assert assistant._compact_agent_messages(convo, 10 ** 9, 90)[1] == []
+
+
+def test_flush_agent_context_records_episode(monkeypatch):
+    import farm_addons
+    seen = {}
+
+    class Fake:
+        @staticmethod
+        def redact(s):
+            return s
+
+        @staticmethod
+        def remember(owner, **kw):
+            seen.update(owner=owner, **kw)
+
+    monkeypatch.setattr(farm_addons, "memory_brain", Fake, raising=False)
+    agent = {"id": "a1", "owner": "o", "run_id": "r1", "board_card_id": "c"}
+    assistant._flush_agent_context(
+        agent, [{"role": "assistant", "content": "hi"}])
+    assert seen["kind"] == "episode"
+    assert seen["session"] == "run"
+    assert seen["scope"] == "run:r1"
+    assert seen["owner"] == "o"
+    assert "hi" in agent["context_summary"]
+
+
+def test_flush_agent_context_never_raises(monkeypatch):
+    import farm_addons
+
+    class Boom:
+        @staticmethod
+        def redact(s):
+            return s
+
+        @staticmethod
+        def remember(*a, **k):
+            raise RuntimeError("memory down")
+
+    monkeypatch.setattr(farm_addons, "memory_brain", Boom, raising=False)
+    assistant._flush_agent_context(
+        {"id": "a", "owner": "o"}, [{"role": "user", "content": "x"}])
+
+
+def test_agent_transcript_cap():
+    aa.purge_owner("cap-test")
+    a = aa.create("cap-test", "k", "n", "m", "t")
+    for i in range(aa.MAX_AGENT_MESSAGES + 5):
+        aa.add_message(a["id"], "user", f"m{i}")
+    assert len(a["messages"]) == aa.MAX_AGENT_MESSAGES
+    assert a["messages"][-1]["content"] == f"m{aa.MAX_AGENT_MESSAGES + 4}"
+    aa.add_message(a["id"], "user", "x" * (aa.MAX_AGENT_CONTENT_CHARS + 10))
+    assert a["messages"][-1]["content"].endswith("[truncated]")
+    aa.purge_owner("cap-test")

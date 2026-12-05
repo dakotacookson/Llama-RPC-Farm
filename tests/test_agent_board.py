@@ -72,3 +72,29 @@ def test_board_route_and_ui_contract():
               encoding="utf-8") as f:
         tpl = f.read()
     assert 'id="asst-agents-board"' in tpl
+
+
+def test_board_bulk_select_ui():
+    with open(os.path.join(HERE, "ui", "static", "board.js"),
+              encoding="utf-8") as f:
+        js = f.read()
+    for marker in ('data-kb-act="select-all"', "deleteSelectedCards",
+                   "/cards/bulk-delete", "kb-selbox", "updateBulk"):
+        assert marker in js
+    with open(os.path.join(HERE, "ui", "static", "style.css"),
+              encoding="utf-8") as f:
+        assert ".kb-card.selected" in f.read()
+
+
+def test_board_menu_bulk_ui():
+    with open(os.path.join(HERE, "ui", "static", "board.js"),
+              encoding="utf-8") as f:
+        js = f.read()
+    for marker in ('data-kb-act="board-select-all"',
+                   "deleteSelectedBoards",
+                   "/boards/bulk-delete",
+                   "kb-bm-selbox", "updateBoardBulk"):
+        assert marker in js
+    with open(os.path.join(HERE, "ui", "static", "style.css"),
+              encoding="utf-8") as f:
+        assert ".kb-bm-row.selected" in f.read()

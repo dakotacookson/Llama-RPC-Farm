@@ -8,6 +8,12 @@ files:
   - src/farm_addons/skills.py
   - src/farm_addons/terminal.py
   - src/farm_addons/ingest.py
+  - src/farm_addons/memory_brain.py
+  - src/assistant_chief.py
+  - src/assistant_budget.py
+  - src/assistant_decisions.py
+  - src/assistant_learning.py
+  - src/memory_eval.py
   - src/farm_addons/rag.py
   - config/assistant/
   - ui/static/app.js
@@ -94,6 +100,17 @@ Single sources of truth: `_owner(request)` (store identity), `_read_store`/
 - **Terminal auto-installs** on first tool use via `_ensure_terminal_sync`
   (`assistant.py:1171-1183`); keyless console uses a 0600 install-local
   `.secret` (`assistant.py:150-168`).
+- **Memory brain (file-first, gated).** `src/farm_addons/memory_brain.py` is
+  the system of record: curated `core/*.md` blocks (hard char limits,
+  pre-image history), append-only `episodes/*.jsonl`, a derived rebuildable
+  SQLite FTS index. Structural promotion gate: only `origin in {owner,agent}`
+  **and** `session == interactive` may promote `fact`/`preference`/`decision`;
+  `run`/`cron`/`heartbeat` and `untrusted`/`system` are episode-only. The main
+  chat searches `private+org`; sub-agents search `org+team` and never get
+  `save_memory`. Redaction is at the write boundary. See `docs/memory-brain.md`.
+- **Chief of Staff.** `src/assistant_chief.py` is deterministic oversight: `status`/`render` across all boards, private `directive` (decision + bounded `standing_orders`), and a tick that reclaims stale leases, raises deduped notifications, and consolidates memory. Main-chat tools only. No model call on the tick path. See `docs/chief-of-staff.md`.
+- **Memory scopes.** `access_keys.<key>.memory_scopes` (exact or `prefix:*`) rides into `_assistant_tool_specs` as `allowed_scopes`; `_scope_allowed` filters retrieval and gates `save_memory`. Default-deny.
+- **Budget + decisions + learning.** `assistant_budget` is a per-owner/day token ledger; `assistant_agents._run` refuses over-budget spawns and `_finish` records usage (0 cap = unlimited). `assistant_decisions` is the async decision queue (TTL/default; defaults are owner-authorised). `assistant_learning` stages skills from successful episodes and promotes only through a structural gate. Deep recall scans raw episodes when the index misses. See `docs/memory-brain.md` and `docs/chief-of-staff.md`.
 - **Context compaction is two-tier.** `_compaction_split`/`_assemble_compacted`
   keep the newest turns; `_compact_with_summary` summarizes the dropped prefix
   with the active model into a rolling summary persisted on the chat

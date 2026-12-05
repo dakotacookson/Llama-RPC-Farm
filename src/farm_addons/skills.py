@@ -311,6 +311,49 @@ def create_skill(name: str, description: str, body: str, license: str = "",
     return save_skill(slug, "\n".join(lines))
 
 
+def update_description(slug: str, description: str):
+    """Replace a skill's frontmatter description (keeps the rest intact)."""
+    desc = str(description or "").strip()
+    if not desc:
+        raise ValueError("description is required")
+    rec = get_skill(slug)
+    if not rec:
+        raise ValueError("skill not found")
+    lines = str(rec.get("content") or "").splitlines()
+    if not lines or lines[0].strip() != "---":
+        raise ValueError("skill has no frontmatter")
+    end = -1
+    for i in range(1, len(lines)):
+        if lines[i].strip() == "---":
+            end = i
+            break
+    if end < 0:
+        raise ValueError("skill frontmatter is not closed")
+    body = []
+    replaced = False
+    for line in lines[1:end]:
+        key = line.split(":", 1)[0].strip() if ":" in line else ""
+        if key == "description":
+            body.append("description: " + json.dumps(desc))
+            replaced = True
+        else:
+            body.append(line)
+    if not replaced:
+        body.append("description: " + json.dumps(desc))
+    return save_skill(slug, "\n".join([lines[0]] + body + lines[end:]) + "\n")
+
+
+def touch_skill(slug: str):
+    """Mark a skill reviewed without changing its content (updates mtime)."""
+    if not _SLUG_RE.match(slug or ""):
+        raise ValueError("invalid slug")
+    path = os.path.join(_dir(), slug, "SKILL.md")
+    if not os.path.isfile(path):
+        raise ValueError("skill not found")
+    os.utime(path, None)
+    return slug
+
+
 def install_single(text: str, fallback: str = "") -> str:
     meta, errors = validate(text)
     if errors:

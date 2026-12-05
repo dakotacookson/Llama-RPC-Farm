@@ -12,6 +12,36 @@ function on(sel, evt, fn) {
 }
 console.log("[ui] app.js loaded");
 
+/* Never surface implementation errors to the user. API errors keep their
+   message (they are actionable); Reference/Type/Syntax errors and other
+   engine-level failures become a generic, refresh-oriented message. */
+function _friendlyError(e) {
+  const msg = String((e && e.message) || e || "").trim();
+  const name = String((e && e.name) || "");
+  const impl = name === "ReferenceError" || name === "TypeError"
+    || name === "SyntaxError"
+    || /before initialization|is not defined|is not a function|Cannot read propert|Unexpected token/i.test(msg);
+  if (impl) {
+    try { console.error("[ui] internal error", e); } catch (_) {}
+    return "Something went wrong loading this view. Refresh and try again.";
+  }
+  return msg || "Something went wrong.";
+}
+
+let _uiErrorToastAt = 0;
+function _uiSurfaceError(e) {
+  try { console.error("[ui] uncaught", e); } catch (_) {}
+  try {
+    const now = Date.now();
+    if (now - _uiErrorToastAt > 8000 && typeof toast === "function") {
+      _uiErrorToastAt = now;
+      toast("Something went wrong. Refresh and try again.", "bad");
+    }
+  } catch (_) {}
+}
+window.addEventListener("error", (ev) => _uiSurfaceError(ev.error || ev.message));
+window.addEventListener("unhandledrejection", (ev) => _uiSurfaceError(ev.reason));
+
 /* Embedded companion (cookie set by the desktop/mobile shell): tag <body> so
    the layout CSS can keep fixed-height panes from clipping the composer under
    the global status strip. Works even for companion builds that predate it. */
@@ -1057,6 +1087,7 @@ async function renderAccessKeys(keys) {
         mcp_destructive: (accessKeysByMask[btn.dataset.kId] || {}).mcp_destructive !== false,
         obsidian: btn.dataset.kObsidian === "1",
         pools: (btn.dataset.kPools || "").split(",").filter(Boolean),
+        memory_scopes: (accessKeysByMask[btn.dataset.kId] || {}).memory_scopes,
         unrestricted: btn.dataset.kUnrestricted !== "0",
         limits: {
           day: Number(btn.dataset.kDay || 0) || 0,
@@ -1306,6 +1337,11 @@ function accessLoadIntoEditor(k) {
   accessMemorySel = new Set(psel);
   renderAccessMemoryGrid(accessMemoryPools, psel);
   syncMemoryAccessChips();
+  const scopesEl = $("#acc-key-scopes");
+  if (scopesEl) {
+    const sc = (k.memory_scopes || []).filter((x) => x !== "*");
+    scopesEl.value = sc.join(", ");
+  }
   _renderAppGrants(k);
   $("#acc-key-generate").textContent = isGroup ? "Save group"
     : (accessEditingMasked ? "Save changes" : "Generate key");
@@ -1737,6 +1773,7 @@ on("#acc-key-generate", "click", async () => {
       prompts: $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null,
       plugins: $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null,
       memory_pools: $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"],
+      memory_scopes: String($("#acc-key-scopes")?.value || "").split(/[\s,]+/).filter(Boolean),
       admin: $("#acc-key-admin")?.value === "true",
       limits,
     };
@@ -1764,14 +1801,15 @@ on("#acc-key-generate", "click", async () => {
   const plugins = $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null;
   const promptsSel = $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null;
   const memory_pools = $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"];
+  const memory_scopes = String($("#acc-key-scopes")?.value || "").split(/[\s,]+/).filter(Boolean);
   const groups = String($("#acc-key-groups")?.value || "").split(/[\s,]+/).filter(Boolean);
   const appGrants = _collectAppGrants();
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
       const loginUser = String($("#acc-web-username")?.value || "").trim();
       const loginPass = String($("#acc-web-password")?.value || "");
       let loginMsg = "";
@@ -2253,7 +2291,7 @@ function openMachineDetail(name) {
     renderMachineDetail(body, merged);
   }).catch(e => {
     if (!body.classList.contains("detail-refreshing"))
-      body.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+      body.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
     // fetch failed but cache shown: keep it, drop the hint
   }).finally(() => {
     body.classList.remove("detail-refreshing");
@@ -3366,7 +3404,7 @@ async function showHostFingerprint() {
     });
     box.innerHTML = `<span class="status-ok"><i class="fa-solid fa-plug"></i> Peer agent connected — v${escHtml(a.agent_version || "?")} (protocol ${escHtml(String(a.protocol_version ?? "?"))})</span>`;
   } catch (e) {
-    box.innerHTML = `<span class="status-bad"><i class="fa-solid fa-plug"></i> Peer agent check failed: ${escHtml(e.message)}</span>`;
+    box.innerHTML = `<span class="status-bad"><i class="fa-solid fa-plug"></i> Peer agent check failed: ${escHtml(_friendlyError(e))}</span>`;
   }
 }
 
@@ -4188,7 +4226,7 @@ async function loadGroups() {
     body.innerHTML = loadingSpinner("Loading groups…");
   let groups = [];
   try { groups = await api("GET", "/api/groups"); }
-  catch (e) { body.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`; return; }
+  catch (e) { body.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; return; }
   body.innerHTML = "";
   if (!groups.length) body.innerHTML = emptyStateHTML("fa-layer-group", "No groups yet", "Bundle machines that deploy and run together.", "New group", "groups-new");
   for (const g of groups) {
@@ -4580,7 +4618,7 @@ async function loadServeGroups() {
     body.innerHTML = loadingSpinner("Loading serve groups…");
   let sgroups = [];
   try { sgroups = await api("GET", "/api/swap-groups"); }
-  catch (e) { body.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`; return; }
+  catch (e) { body.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; return; }
   body.innerHTML = "";
   if (!sgroups.length) body.innerHTML = '<p class="hint">No serve groups yet — everything runs one-at-a-time (llama-swap default). Use <b>New group</b> to let models run together.</p>';
   const depByLabel = Object.fromEntries((await sgCachedDeps()).map(x => [x.label, x]));
@@ -6075,7 +6113,7 @@ async function loadActiveModels() {
         try { await api("POST", `/api/swap/evict/${encodeURIComponent(id)}`, {}); toast(`Evicted ${id}`, "ok"); loadActiveModels(); } catch(e){ toast(e.message,"bad"); btn.disabled=false; btn.textContent="Evict"; }
       };
     });
-  } catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`; }
+  } catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; }
 }
 on("#evict-all", "click", async (e)=>{
   const btn = e.currentTarget;
@@ -6920,7 +6958,7 @@ async function loadHostDepsPanel(sel) {
     const deps = (data && data.deps) || [];
     box.innerHTML = deps.map(_hostDepRow).join("") || '<p class="hint" style="margin:0">No dependencies.</p>';
   } catch (e) {
-    box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(e.message)}</p>`;
+    box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(_friendlyError(e))}</p>`;
   }
 }
 
@@ -7001,7 +7039,7 @@ async function installSetupEngines() {
     api("POST", "/api/onboarding/mark", { event: "engines_installed" }).catch(() => {});
     await loadReadiness(true).catch(() => {});
   } catch (e) {
-    if (box) box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(e.message)}</p>`;
+    if (box) box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(_friendlyError(e))}</p>`;
   }
   btn.disabled = false;
   btn.textContent = "Install engines on this machine";
@@ -7012,7 +7050,7 @@ async function loadSetupRecipes() {
   box.innerHTML = '<p class="hint">Loading demo model…</p>';
   let data;
   try { data = await api("GET", "/api/onboarding/recipes"); }
-  catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`; return; }
+  catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; return; }
   const demo = (data.recipes || []).find(r => r.id === "demo-0.6b")
     || (data.recipes || [])[0];
   if (!demo) {
@@ -7063,7 +7101,7 @@ async function applySetupRecipe(id, btn) {
     if (box) box.innerHTML = '<p class="status-ok" style="margin:0"><i class="fa-solid fa-circle-check"></i> Model is loaded.</p>';
     setupStep(5);
   } catch (e) {
-    if (box) box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(e.message)}</p>`;
+    if (box) box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(_friendlyError(e))}</p>`;
     btn.disabled = false;
     btn.textContent = "Download & use demo model";
   }
@@ -7292,7 +7330,7 @@ async function finishSetupReady() {
       const s = await api("GET", "/api/onboarding/safety");
       box.innerHTML = `<strong><i class="fa-solid fa-shield-halved"></i> Safety check</strong>` +
         (s.checks || []).map(c => `<p style="margin:5px 0" class="${c.level === "bad" ? "status-bad" : c.level === "warn" ? "status-warn" : c.level === "ok" ? "status-ok" : "hint"}">${escHtml(c.title)} — ${escHtml(c.detail)}${c.fix ? ` <em>${escHtml(c.fix)}</em>` : ""}</p>`).join("");
-    } catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`; }
+    } catch (e) { box.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`; }
   }
 }
 async function completeSetup() {
@@ -8087,7 +8125,7 @@ on("#emb-run","click", async ()=>{
     if(out) out.innerHTML = html;
     toast("Embeddings done", "ok");
   }catch(e){
-    if(out) out.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
     toast(e.message, "bad");
   }
   btn.disabled = false; btn.textContent = "Get embeddings";
@@ -8182,7 +8220,7 @@ on("#dec-run","click", async ()=>{
     if(resp.usage) html += `<p class="hint">input tokens: ${resp.usage.input_tokens} · output tokens: ${resp.usage.output_tokens}</p>`;
     if(out) out.innerHTML = html || `<p class="status-warn">no answers in response</p>`;
   }catch(e){
-    if(out) out.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
     toast(e.message, "bad");
   }
   btn.disabled = false; btn.textContent = "Ask decision model";
@@ -8244,7 +8282,7 @@ on("#vis-run","click", async ()=>{
     if(out) out.innerHTML = `<p class="status-ok">${escHtml(ms)}</p><pre style="white-space:pre-wrap;font-family:var(--font)">${escHtml(msg)}</pre>`;
     toast("Vision test done", "ok");
   }catch(e){
-    if(out) out.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
     toast(e.message, "bad");
   }
   btn.disabled = false; btn.textContent = "Run vision test";
@@ -8474,7 +8512,7 @@ on("#aud-run","click", async ()=>{
     if(out) out.innerHTML = `<p class="status-ok">${escHtml(ms)}</p><pre style="white-space:pre-wrap;font-family:var(--font)">${escHtml(msg)}</pre>`;
     toast("Transcription done", "ok");
   }catch(e){
-    if(out) out.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
     toast(e.message, "bad");
   }
   btn.disabled = false; btn.textContent = "Transcribe";
@@ -8551,7 +8589,7 @@ async function loadConnect(model) {
     box.innerHTML = cards || '<p class="hint">No client configs available.</p>';
     api("POST", "/api/onboarding/mark", { event: "connect_viewed" }).catch(() => {});
   } catch (e) {
-    box.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+    box.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
   }
 }
 on("#connect-model", "change", (e) => loadConnect(e.currentTarget.value));
@@ -8566,7 +8604,7 @@ async function testConnect() {
     if (st) st.innerHTML = `<span class="status-ok">OK — ${escHtml(String(r.models))} models visible, ${escHtml(r.model)} replied ${escHtml(JSON.stringify(r.reply || ""))}</span>`;
     api("POST", "/api/onboarding/mark", { event: "first_chat" }).catch(() => {});
   } catch (e) {
-    if (st) st.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (st) st.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   }
   btn.disabled = false;
 }
@@ -8894,7 +8932,7 @@ async function sendChat() {
         aBox.innerHTML = `<p class="status-bad">Stopped.</p>`;
       }
     } else {
-      aBox.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+      aBox.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
     }
   }
   chatAbort = null;
@@ -10576,7 +10614,7 @@ async function doHfSearch(resetPage){
       $("#hf-next").disabled = true;
       return;
     }catch(e){
-      list.innerHTML = `<p class="status-bad" style="padding:14px">${escHtml(e.message)} — try visiting <a href="https://huggingface.co/collections/${escHtml(hfCollection)}" target="_blank">HF collection page</a> to request access if gated.</p>`;
+      list.innerHTML = `<p class="status-bad" style="padding:14px">${escHtml(_friendlyError(e))} — try visiting <a href="https://huggingface.co/collections/${escHtml(hfCollection)}" target="_blank">HF collection page</a> to request access if gated.</p>`;
       if(status) status.textContent = e.message;
       return;
     }
@@ -14207,7 +14245,7 @@ async function loadAddonsRegistryCatalog(force = false) {
     toast(`catalog loaded (${_addonsRegResults.length.toLocaleString()} servers)`, "ok");
   } catch (e) {
     const host = $("#addons-reg-results");
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   } finally {
     _addonsRegBusy = false;
   }
@@ -14732,7 +14770,7 @@ async function loadAddonsMcp() {
   } catch (e) {
     if (statusEl) statusEl.textContent = "error";
     const host = $("#addons-servers");
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   }
 }
 
@@ -15040,6 +15078,66 @@ function renderAddonsSkills(list) {
         await api("DELETE", `/api/addons/skills/${encodeURIComponent(b.dataset.skillDel)}`);
         toast("deleted", "ok"); loadAddonsSkills();
       } catch (e) { toast(e.message, "bad"); }
+    };
+  });
+}
+
+async function loadAddonsLearning() {
+  const host = $("#addons-learning-list");
+  if (!host) return;
+  try {
+    const r = await api("GET", "/api/assistant/learning");
+    renderAddonsLearning(r.candidates || []);
+  } catch (e) {
+    host.innerHTML = '<span class="hint">No learned-skill candidates '
+      + '(assistant memory unavailable).</span>';
+  }
+}
+
+function renderAddonsLearning(items) {
+  const host = $("#addons-learning-list");
+  if (!host) return;
+  if (!items.length) {
+    host.innerHTML = '<span class="hint">No candidates yet — scans run '
+      + 'automatically as work completes.</span>';
+    return;
+  }
+  host.innerHTML = items.map((c) => `
+    <div class="skill-card">
+      <div class="mcp-row">
+        <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+        <div style="flex:1;min-width:0">
+          <div class="mcp-row" style="gap:8px;flex-wrap:wrap">
+            <b>${escHtml(c.name || "")}</b>
+            <span class="addon-chip">${escHtml(c.eval || "structural")}${c.score ? " · " + Math.round(Number(c.score) * 100) + "%" : ""}</span>
+            ${c.source_card ? `<span class="hint">from ${escHtml(String(c.source_card).slice(0, 8))}</span>` : ""}
+          </div>
+          <div class="hint" style="margin-top:2px">${escHtml(c.description || "")}</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="small" data-learning-promote-addon="${escHtml(c.id || "")}"><i class="fa-solid fa-plus"></i> Promote</button>
+          <button class="small danger" data-learning-dismiss-addon="${escHtml(c.id || "")}"><i class="fa-solid fa-xmark"></i> Dismiss</button>
+        </div>
+      </div>
+    </div>`).join("");
+  host.querySelectorAll("[data-learning-promote-addon]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api("POST", "/api/assistant/learning/"
+          + encodeURIComponent(b.dataset.learningPromoteAddon) + "/promote", {});
+        toast("Skill promoted", "ok");
+        loadAddonsSkills();
+      } catch (e) { toast("Promote failed: " + (e.message || e), "bad"); }
+    };
+  });
+  host.querySelectorAll("[data-learning-dismiss-addon]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api("POST", "/api/assistant/learning/"
+          + encodeURIComponent(b.dataset.learningDismissAddon) + "/dismiss", {});
+        toast("Candidate dismissed", "ok");
+        loadAddonsLearning();
+      } catch (e) { toast("Dismiss failed: " + (e.message || e), "bad"); }
     };
   });
 }
@@ -15483,7 +15581,7 @@ async function loadAddonsAgents() {
     renderAddonsAgents(_addonsAgentsList);
   } catch (e) {
     if (statusEl) statusEl.textContent = "error";
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   }
 }
 
@@ -15589,8 +15687,9 @@ async function loadAddonsSkills() {
   } catch (e) {
     if (statusEl) statusEl.textContent = "error";
     const host = $("#addons-skills-list");
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   }
+  loadAddonsLearning();
 }
 
 async function addonsSkillView(slug) {
@@ -16092,25 +16191,113 @@ on("#addons-agents-copy-url", "click", async () => {
   catch (_) { toast("clipboard unavailable", "bad"); }
 });
 on("#addons-skills-export", "click", addonsExportSkills);
-on("#addons-skills-curator-scan", "click", async () => {
+function _curatorProposalHtml(p) {
+  const kind = p.kind || "";
+  const slugs = p.slugs || [];
+  const sug = p.suggested || {};
+  const sid = escHtml(p.id || "");
+  let extra = "";
+  if (kind === "metadata") {
+    if (sug.description) {
+      extra += `<div class="hint" style="margin-top:4px"><b>Suggested:</b> ${escHtml(sug.description)}</div>`;
+    }
+    extra += '<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">';
+    if (sug.description && slugs[0]) {
+      extra += `<button type="button" class="small" data-curator-act="description" data-slug="${escHtml(slugs[0])}" data-text="${escHtml(sug.description)}"><i class="fa-solid fa-check"></i> Apply description</button>`;
+    }
+    if (slugs[0]) {
+      extra += `<button type="button" class="small" data-curator-act="view" data-slug="${escHtml(slugs[0])}"><i class="fa-solid fa-eye"></i> View</button>`;
+    }
+    extra += "</div>";
+  } else if (kind === "duplicate") {
+    const archive = sug.archive || slugs[1] || "";
+    extra += '<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap;align-items:center">';
+    extra += `<select data-curator-archive-for="${sid}" title="Which duplicate to archive">`
+      + slugs.map((x) => `<option value="${escHtml(x)}"${x === archive ? " selected" : ""}>Archive ${escHtml(x)}</option>`).join("")
+      + "</select>";
+    extra += `<button type="button" class="small danger" data-curator-act="archive-select" data-id="${sid}"><i class="fa-solid fa-trash"></i> Archive selected</button>`;
+    slugs.forEach((x) => {
+      extra += `<button type="button" class="small" data-curator-act="view" data-slug="${escHtml(x)}"><i class="fa-solid fa-eye"></i> ${escHtml(x)}</button>`;
+    });
+    extra += "</div>";
+  } else if (kind === "stale") {
+    extra += '<div class="row" style="gap:6px;margin-top:6px;flex-wrap:wrap">';
+    if (slugs[0]) {
+      extra += `<button type="button" class="small" data-curator-act="touch" data-slug="${escHtml(slugs[0])}"><i class="fa-solid fa-rotate"></i> Mark reviewed</button>`;
+      extra += `<button type="button" class="small danger" data-curator-act="archive" data-slug="${escHtml(slugs[0])}"><i class="fa-solid fa-trash"></i> Archive</button>`;
+      extra += `<button type="button" class="small" data-curator-act="view" data-slug="${escHtml(slugs[0])}"><i class="fa-solid fa-eye"></i> View</button>`;
+    }
+    extra += "</div>";
+  }
+  return `<div class="skill-card" style="margin-bottom:8px">
+    <div class="mcp-row">
+      <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+      <div style="flex:1;min-width:0">
+        <div class="mcp-row" style="gap:8px;flex-wrap:wrap">
+          <b>${escHtml(p.title || "")}</b>
+          <span class="addon-chip">${escHtml(kind)}</span>
+          <span class="hint">${escHtml(slugs.join(", "))}</span>
+        </div>
+        <div class="hint" style="margin-top:2px">${escHtml(p.detail || "")}</div>
+        ${extra}
+      </div>
+    </div>
+  </div>`;
+}
+
+function renderCurator(proposals) {
+  const host = $("#addons-skills-curator");
+  if (!host) return;
+  if (!proposals.length) {
+    host.innerHTML = '<span class="hint">No proposals — skills look clean.</span>';
+    return;
+  }
+  host.innerHTML = proposals.map(_curatorProposalHtml).join("");
+  host.querySelectorAll("[data-curator-act]").forEach((b) => {
+    b.onclick = async () => {
+      const act = b.dataset.curatorAct;
+      const slug = b.dataset.slug || "";
+      try {
+        if (act === "view") { addonsSkillView(slug); return; }
+        if (act === "description") {
+          if (!await uiConfirm(`Apply the suggested description to '${slug}'?`)) return;
+          await api("POST", `/api/addons/skills/${encodeURIComponent(slug)}/description`,
+                    { description: b.dataset.text || "" });
+          toast("Description updated", "ok");
+        } else if (act === "touch") {
+          await api("POST", `/api/addons/skills/${encodeURIComponent(slug)}/touch`, {});
+          toast("Marked reviewed", "ok");
+        } else if (act === "archive") {
+          if (!await uiConfirm(`Archive skill '${slug}'? This deletes it.`)) return;
+          await api("DELETE", `/api/addons/skills/${encodeURIComponent(slug)}`);
+          toast("Skill archived", "ok");
+        } else if (act === "archive-select") {
+          const id = b.dataset.id || "";
+          const sel = host.querySelector(`select[data-curator-archive-for="${id}"]`);
+          const victim = sel ? sel.value : "";
+          if (!victim) return;
+          if (!await uiConfirm(`Archive skill '${victim}'? This deletes it.`)) return;
+          await api("DELETE", `/api/addons/skills/${encodeURIComponent(victim)}`);
+          toast("Skill archived", "ok");
+        }
+        await loadAddonsSkills();
+        await runCuratorScan();
+      } catch (e) { toast("Curator action failed: " + (e.message || e), "bad"); }
+    };
+  });
+}
+
+async function runCuratorScan() {
   const host = $("#addons-skills-curator");
   if (host) host.innerHTML = '<span class="hint">scanning…</span>';
   try {
     const r = await api("POST", "/api/addons/skills/curator/scan");
-    const items = r.proposals || [];
-    if (host) host.innerHTML = items.length ? items.map(p => `
-      <div class="server-chip" style="display:block; margin-bottom:6px; padding:8px 10px">
-        <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
-          <b>${escHtml(p.title)}</b>
-          <span class="serving-ind">${escHtml(p.kind)}</span>
-          <span class="hint">${escHtml((p.slugs || []).join(", "))}</span>
-        </div>
-        <div class="hint" style="margin-top:4px">${escHtml(p.detail || "")}</div>
-      </div>`).join("") : '<span class="hint">No proposals — skills look clean.</span>';
+    renderCurator(r.proposals || []);
   } catch (e) {
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   }
-});
+}
+on("#addons-skills-curator-scan", "click", runCuratorScan);
 on("#addons-skills-custom", "click", () => {
   const m = $("#addons-skill-create-msg"); if (m) m.textContent = "";
   $("#addons-skill-create-modal")?.classList.remove("hidden");
@@ -16240,7 +16427,7 @@ async function loadSkillsIndexPage(page) {
     _skillsPage = r.page || page;
     renderSkillsIndexPage(r.items || []);
   } catch (e) {
-    if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
+    if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
   } finally {
     _skillsBusy = false;
   }
@@ -16452,11 +16639,12 @@ async function loadMemoryHub() {
   if (host) host.innerHTML = '<span class="hint">loading…</span>';
   if (statsHost) statsHost.innerHTML = "";
   try {
-    const [rag, cols, graphs, acc] = await Promise.all([
+    const [rag, cols, graphs, acc, brain] = await Promise.all([
       api("GET", "/api/addons/rag/providers").catch(() => ({ providers: [] })),
       api("GET", "/api/addons/qdrant/collections").catch(() => ({ collections: [] })),
       api("GET", "/api/addons/graph/providers").catch(() => ({ providers: [] })),
       api("GET", "/api/addons/memory/access").catch(() => ({ qdrant: false, obsidian: false, admin: false })),
+      api("GET", "/api/assistant/brain").catch(() => ({})),
     ]);
     const q = (rag.providers || []).find(p => p.id === "qdrant") || {};
     const o = (graphs.providers || []).find(p => p.id === "obsidian") || {};
@@ -16471,12 +16659,17 @@ async function loadMemoryHub() {
         nNotes = (nn.points || []).length;
       } catch (_) {}
     }
+    const brainOk = !!(brain && brain.memory);
+    const brainActive = brainOk && (((brain.memory.active) || 0) > 0
+      || ((brain.memory.episodes) || 0) > 0);
     if (statsHost) {
       const running = (q.running ? 1 : 0) + (obsReady ? 1 : 0);
       statsHost.innerHTML = [
         _memStat("Providers running", running, "fa-server"),
         _memStat("Qdrant collections", accQ ? nCols : "—", "fa-database"),
         _memStat("Obsidian notes", nNotes == null ? "—" : nNotes, "fa-file-lines"),
+        _memStat("Harness brain", brainOk ? (brain.memory.active || 0) : "n/a", "fa-brain"),
+        _memStat("Episodes", brainOk ? (brain.memory.episodes || 0) : "n/a", "fa-clock-rotate-left"),
       ].join("");
     }
     const cards = [];
@@ -16494,13 +16687,24 @@ async function loadMemoryHub() {
       chips: (o.running ? ["vault linked"] : ["not running"]).concat(nNotes != null ? [nNotes + " notes"] : []),
       note: "Obsidian provider and client config."
     }));
-    const hasSrc = (nCols > 0) || obsReady;
+    const hasSrc = (nCols > 0) || obsReady || brainActive;
+    cards.push(_memHubCard({
+      icon: "brain", title: "Harness brain", desc: "File-first memory (per user)",
+      status: brainOk ? "file-backed" : "API unavailable",
+      tone: brainOk ? "ok" : "warn",
+      chips: brainOk
+        ? [`${brain.memory.active || 0} facts`, `${brain.memory.episodes || 0} episodes`]
+        : ["restart UI / check Assistant access"],
+      note: brainOk ? "Manage in Harness → Settings → Memory."
+        : "The file store is local; the brain API isn't loaded on this process."
+    }));
     if (accQ || accO) cards.push(_memHubCard({
       open: "viz", icon: "share-nodes", title: "Memory Visualize", desc: "3D Points + Brain",
       status: hasSrc ? "ready" : "no sources",
       tone: hasSrc ? "ok" : "warn",
-      chips: [nCols + " Qdrant"].concat(obsReady ? ["Obsidian"] : []).concat(["Points", "Brain"]),
-      note: "Explore collections/notes; live activity fires regions."
+      chips: [nCols + " Qdrant"].concat(obsReady ? ["Obsidian"] : [])
+        .concat(brainActive ? ["Harness brain"] : []).concat(["Points", "Brain"]),
+      note: "Explore collections/notes/brain; live activity fires regions."
     }));
     if (!cards.length) {
       if (host) host.innerHTML = '<span class="hint">No memory access for this key.</span>';
@@ -16512,7 +16716,7 @@ async function loadMemoryHub() {
         c.addEventListener("click", () => openMemoryPanel(c.dataset.memoryOpen));
       });
     }
-  } catch (e) { if (host) host.textContent = e.message; }
+  } catch (e) { if (host) host.textContent = _friendlyError(e); }
 }
 
 on("#memory-hub-refresh", "click", () => loadMemoryHub());
@@ -16710,7 +16914,7 @@ async function loadMemoryGraph() {
     ).join("");
     host.querySelectorAll("[data-graph-open]").forEach(b =>
       b.addEventListener("click", () => openGraphProvider(b.dataset.graphOpen)));
-  } catch (e) { if (host) host.textContent = e.message; }
+  } catch (e) { if (host) host.textContent = _friendlyError(e); }
 }
 
 async function openGraphProvider(id) {
@@ -16799,6 +17003,13 @@ async function loadVizCollections() {
       const o = (g.providers || []).find(p => p.id === "obsidian");
       obs = !!(o && o.running && o.allowed !== false);
     } catch (_) {}
+    let brain = false;
+    let brainErr = "";
+    try {
+      const b = await api("GET", "/api/assistant/brain");
+      brain = !!(b && b.memory);
+      if (!brain) brainErr = "no brain data";
+    } catch (e) { brainErr = (e && e.message) || "unavailable"; }
     const palette = _vizPalette();
     let html = "";
     names.forEach((n, i) => {
@@ -16815,14 +17026,27 @@ async function loadVizCollections() {
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1">Obsidian vault</span></label>`;
     }
-    if (st) st.textContent = names.length + " collections" + (obs ? " + Obsidian" : "");
+    if (brain) {
+      const color = palette[(names.length + (obs ? 1 : 0)) % palette.length];
+      html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
+        <input type="checkbox" data-viz-brain="1" checked>
+        <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
+        <span style="flex:1">Harness brain</span></label>`;
+    } else if (brainErr) {
+      html += `<label class="hw-chip" title="Harness brain unavailable: ${escHtml(brainErr)}" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; width:100%; opacity:.55; cursor:not-allowed">
+        <input type="checkbox" disabled>
+        <span style="width:10px; height:10px; border-radius:50%; background:var(--muted)"></span>
+        <span style="flex:1">Harness brain <span class="hint">(unavailable)</span></span></label>`;
+    }
+    if (st) st.textContent = names.length + " collections" + (obs ? " + Obsidian" : "")
+      + (brain ? " + Harness brain" : (brainErr ? " + brain unavailable" : ""));
     if (!list) return;
     if (!html) {
       list.innerHTML = '<span class="hint">No memory providers installed/granted.</span>';
       return;
     }
     list.innerHTML = html;
-  } catch (e) { if (list) list.textContent = e.message; }
+  } catch (e) { if (list) list.textContent = _friendlyError(e); }
 }
 function _rgba(color, a) {
   color = String(color || "").trim();
@@ -16879,6 +17103,222 @@ function _vizPalette() {
   return [t.accent, t.ribbon, "#f472b6", "#34d399", "#fbbf24", "#fb7185",
           "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
 }
+
+// ---- click-to-focus detail panel (shared by Points + Brain visualizers) ----
+let _vizExitFocus = null;
+let _vizFocusEscBound = false;
+let _vizFocusLastPicker = null;
+
+function _vizBindFocusKeys() {
+  if (_vizFocusEscBound) return;
+  _vizFocusEscBound = true;
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && _vizExitFocus) _vizExitFocus();
+  });
+  const exit = document.getElementById("memory-viz-focus-exit");
+  if (exit) exit.addEventListener("click", () => {
+    if (_vizExitFocus) _vizExitFocus();
+  });
+}
+
+function _vizHideFocus() {
+  _vizExitFocus = null;
+  _vizFocusLastPicker = null;
+  const p = document.getElementById("memory-viz-focus");
+  if (p) p.style.display = "none";
+}
+
+// neighbors: [{ label, coll, onPick }]; onPick/onExit are renderer callbacks.
+function _vizShowFocus({ label, coll, neighbors, onPick, onExit }) {
+  _vizBindFocusKeys();
+  const p = document.getElementById("memory-viz-focus");
+  if (!p) return;
+  p.style.display = "";
+  _vizExitFocus = onExit || null;
+  const title = document.getElementById("memory-viz-focus-title");
+  const meta = document.getElementById("memory-viz-focus-meta");
+  const list = document.getElementById("memory-viz-focus-list");
+  if (title) title.textContent = label || "(untitled)";
+  const n = neighbors.length;
+  if (meta) {
+    meta.textContent = (coll ? coll + " · " : "") +
+      (n ? n + " direct connection" + (n === 1 ? "" : "s") : "no direct connections");
+  }
+  if (!list) return;
+  if (!n) {
+    list.innerHTML = '<div class="hint">This point has no links. Click another node or zoom back out.</div>';
+    return;
+  }
+  const MAX = 80;
+  list.innerHTML = neighbors.slice(0, MAX).map((nb, i) =>
+    `<button class="small viz-focus-link" data-focus-idx="${i}" ` +
+    `style="display:flex; align-items:center; gap:8px; width:100%; text-align:left; ` +
+    `background:var(--raised); border:1px solid var(--border-soft); padding:5px 8px">` +
+    `<span style="width:8px; height:8px; border-radius:50%; background:var(--accent); flex:0 0 8px"></span>` +
+    `<span style="flex:1; overflow-wrap:anywhere">${escHtml(String(nb.label || "").slice(0, 120))}</span>` +
+    (nb.coll ? `<span class="hint" style="flex:0 0 auto">${escHtml(nb.coll)}</span>` : "") +
+    `</button>`).join("") +
+    (n > MAX ? `<div class="hint">+${n - MAX} more…</div>` : "");
+  list.querySelectorAll("[data-focus-idx]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const nb = neighbors[Number(btn.dataset.focusIdx)];
+      if (nb && nb.onPick) nb.onPick();
+    });
+  });
+}
+
+// Build index -> [neighbour indices] from an edge list.
+function _vizAdjacency(edges, N) {
+  const adj = new Map();
+  for (const [a, b] of edges) {
+    let la = adj.get(a); if (!la) { la = []; adj.set(a, la); } la.push(b);
+    let lb = adj.get(b); if (!lb) { lb = []; adj.set(b, lb); } lb.push(a);
+  }
+  return adj;
+}
+
+// Click-pair detection that does not depend on the native dblclick event.
+// The first click starts the zoom/centre animation, so by the time a slow
+// double-click (Firefox) fires, the node may have moved out from under the
+// cursor and a second hit-test misses. Compare the previous click's node and
+// position instead.
+function _vizTapTracker() {
+  let last = { i: null, x: 0, y: 0, t: 0 };
+  const tap = (mx, my, pick) => {
+    const now = performance.now();
+    if (last.i != null && now - last.t < 500 &&
+        Math.hypot(mx - last.x, my - last.y) < 14) {
+      const idx = last.i;
+      last = { i: null, x: 0, y: 0, t: 0 };
+      return { double: true, idx };
+    }
+    const i = pick(mx, my);
+    last = { i, x: mx, y: my, t: now };
+    return { double: false, idx: i };
+  };
+  tap.reset = () => { last = { i: null, x: 0, y: 0, t: 0 }; };
+  return tap;
+}
+
+// Small LRU-ish cache so revisiting a point (or following neighbours in the
+// same document) is instant instead of refetching + rebuilding the document.
+const _vizDetailCache = new Map();
+function _vizCacheSet(key, val) {
+  if (_vizDetailCache.size >= 60) {
+    _vizDetailCache.delete(_vizDetailCache.keys().next().value);
+  }
+  _vizDetailCache.set(key, val);
+}
+
+// Double-click a node -> rich detail modal (payload + reconstructed document).
+async function _vizOpenPoint(point) {
+  if (!point) return;
+  const modal = $("#memory-point-modal");
+  const body = $("#memory-point-modal-body");
+  const title = $("#memory-point-modal-title");
+  if (!modal || !body) return;
+  if (title) title.innerHTML = '<i class="fa-solid fa-magnifying-glass-chart"></i> ' +
+    escHtml(String(point.label || "Memory point").slice(0, 120));
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+  const coll = String(point.coll || "");
+  const id = String(point.id == null ? "" : point.id);
+  const cacheKey = coll + "\u0000" + id;
+  const cached = _vizDetailCache.get(cacheKey);
+  if (cached) { _vizRenderPointModal(cached); return; }
+  body.innerHTML = '<div class="hint">Loading details…</div>';
+  try {
+    let args;
+    if (coll === "obsidian") {
+      const r = await api("GET", `/api/addons/graph/obsidian/note?path=${encodeURIComponent(id)}`);
+      args = { kind: "obsidian", coll, data: r };
+    } else if (coll === "brain") {
+      const r = await api("GET", `/api/assistant/brain/record?id=${encodeURIComponent(id)}`);
+      args = { kind: "brain", coll, data: r };
+    } else {
+      const r = await api("GET", `/api/addons/qdrant/collections/${encodeURIComponent(coll)}/points/${encodeURIComponent(id)}/detail`);
+      args = { kind: "qdrant", coll, data: r };
+    }
+    _vizCacheSet(cacheKey, args);
+    _vizRenderPointModal(args);
+  } catch (e) {
+    body.innerHTML = `<div class="hint" style="color:var(--bad,#f87171)">${escHtml(_friendlyError(e))}</div>`;
+  }
+}
+
+function _vizRenderPointModal({ kind, coll, data }) {
+  const body = $("#memory-point-modal-body");
+  if (!body) return;
+  const kv = (k, v) => (v == null || v === "")
+    ? "" : `<div style="display:flex; gap:8px; margin:2px 0"><span class="hint" style="flex:0 0 110px">${escHtml(k)}</span><span style="overflow-wrap:anywhere">${escHtml(String(v))}</span></div>`;
+  const pre = (txt, maxh) => `<pre class="log-box" style="white-space:pre-wrap; max-height:${maxh}; overflow:auto">${escHtml(txt || "")}</pre>`;
+  let html = "";
+  if (kind === "qdrant") {
+    const p = data.payload || {};
+    const doc = data.document;
+    const hi = data.highlight;
+    html += kv("collection", coll);
+    html += kv("source", p.source);
+    html += kv("title", p.title);
+    html += kv("chunk", p.chunk_index != null ? `${(Number(p.chunk_index) | 0) + 1} / ${p.chunk_count || "?"}` : "");
+    html += kv("vector", data.vector_dim ? data.vector_dim + "-d" : "");
+    html += kv("point id", data.id);
+    html += kv("headings", Array.isArray(p.headings) && p.headings.length ? p.headings.join(" › ") : "");
+    html += `<div style="margin-top:10px"><b>Chunk at this point</b>${pre(p.text || "", "24vh")}</div>`;
+    if (doc && doc.text) {
+      const text = String(doc.text || "");
+      let start = hi && Number.isFinite(hi.start) ? hi.start : -1;
+      let end = hi && Number.isFinite(hi.end) ? hi.end : -1;
+      const head = `<div style="margin-top:12px"><b>Source document</b> <span class="hint">${escHtml(doc.title || doc.source || "")} · ${escHtml(String(doc.chunks || ""))} chunks</span>`;
+      if (start >= 0 && end >= start && start <= text.length) {
+        end = Math.min(end, text.length);
+        html += head + `<pre class="log-box" style="white-space:pre-wrap; max-height:42vh; overflow:auto">` +
+          escHtml(text.slice(0, start)) +
+          `<mark style="background:var(--accent-dim); color:var(--accent); padding:0 2px; border-radius:3px">` +
+          escHtml(text.slice(start, end)) + `</mark>` +
+          escHtml(text.slice(end)) + `</pre></div>`;
+      } else {
+        html += head + pre(text, "42vh") + `</div>`;
+      }
+    } else {
+      html += `<div class="hint" style="margin-top:8px">No parent document — this point was not ingested with a doc_id.</div>`;
+    }
+    html += `<details style="margin-top:12px"><summary class="hint">Raw payload</summary>${pre(JSON.stringify(p, null, 2), "30vh")}</details>`;
+  } else if (kind === "obsidian") {
+    html += kv("note", data.path);
+    html += kv("size", data.size != null ? data.size + " chars" : "");
+    html += `<div style="margin-top:10px"><b>Note</b>${pre(data.text || "", "64vh")}</div>`;
+  } else {
+    html += kv("kind", data.kind);
+    html += kv("scope", data.scope);
+    html += kv("origin", data.origin);
+    if (Number.isFinite(Number(data.created)) && Number(data.created) > 0) {
+      html += kv("created", new Date(Number(data.created) * 1000).toLocaleString());
+    }
+    html += `<div style="margin-top:10px"><b>Memory</b>${pre(data.text || "", "56vh")}</div>`;
+    html += `<details style="margin-top:10px"><summary class="hint">Raw record</summary>${pre(JSON.stringify(data, null, 2), "30vh")}</details>`;
+  }
+  body.innerHTML = html || '<div class="hint">No details.</div>';
+}
+
+(function _vizBindPointModal() {
+  const close = () => {
+    const m = document.getElementById("memory-point-modal");
+    if (m) { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }
+  };
+  const bind = () => {
+    const c = document.getElementById("memory-point-modal-close");
+    const b = document.getElementById("memory-point-modal-backdrop");
+    if (c) c.addEventListener("click", close);
+    if (b) b.addEventListener("click", close);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") close();
+    });
+  };
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bind, { once: true });
+  } else { bind(); }
+})();
 
 let _vizActivity = { ids: new Set(), colls: new Set(), at: 0, freshUntil: 0 };
 let _vizRev = 0;
@@ -17166,11 +17606,16 @@ function renderCloud3D(canvasId, points, opts) {
       if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
     }
   }
+  const adj = _vizAdjacency(edges, N);
+  _vizHideFocus();
 
   const sxA = new Float32Array(N), syA = new Float32Array(N), dA = new Float32Array(N);
   const view = { yaw: 0.6, pitch: -0.22, zoom: 1, hover: null };
   const scale = Math.min(w, h) * 0.55;
   let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
+  let suppressClick = false;
+  let focusIdx = null, focusLast = null, focusAmt = 0, focusNeighbors = new Set();
+  const FOCUS_ZOOM = 3.2;
   let actCache = [], actRev = -1;
   const t0 = performance.now();
   const entrance = opts.entranceMs || 1400;
@@ -17188,6 +17633,8 @@ function renderCloud3D(canvasId, points, opts) {
     const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
     const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
     const dist = 3.2;
+    focusAmt += ((focusIdx != null ? 1 : 0) - focusAmt) * Math.min(1, (dt || 16) / 220);
+    const zEff = view.zoom * (1 + (FOCUS_ZOOM - 1) * focusAmt);
     for (let i = 0; i < N; i++) {
       const delay = Math.min(800, i * (800 / Math.max(1, N)));
       const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
@@ -17201,9 +17648,16 @@ function renderCloud3D(canvasId, points, opts) {
       const y1 = ay * cp - z1 * sp;
       const z2 = ay * sp + z1 * cp;
       const persp = dist / (dist + z2 * 0.6);
-      sxA[i] = w / 2 + x1 * scale * view.zoom * persp;
-      syA[i] = h / 2 - y1 * scale * view.zoom * persp;
+      sxA[i] = w / 2 + x1 * scale * zEff * persp;
+      syA[i] = h / 2 - y1 * scale * zEff * persp;
       dA[i] = z2;
+    }
+    // Keep the focused node centred while zoomed (fades back on exit).
+    if (focusLast != null && focusAmt > 0.001) {
+      const offx = (w / 2 - sxA[focusLast]) * focusAmt;
+      const offy = (h / 2 - syA[focusLast]) * focusAmt;
+      for (let i = 0; i < N; i++) { sxA[i] += offx; syA[i] += offy; }
+      if (focusIdx == null && focusAmt < 0.02) { focusAmt = 0; focusLast = null; }
     }
     ctx.clearRect(0, 0, w, h);
     const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
@@ -17265,6 +17719,48 @@ function renderCloud3D(canvasId, points, opts) {
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
+    // Focused subgraph: the clicked node plus its direct neighbours.
+    if (focusLast != null && focusAmt > 0.01) {
+      const fa = focusAmt;
+      ctx.globalCompositeOperation = "lighter";
+      ctx.strokeStyle = th.accent;
+      ctx.globalAlpha = 0.55 * fa;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (const [a, b] of edges) {
+        const aIn = a === focusLast || focusNeighbors.has(a);
+        const bIn = b === focusLast || focusNeighbors.has(b);
+        if (aIn && bIn) { ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]); }
+      }
+      ctx.stroke();
+      ctx.fillStyle = th.accent;
+      for (const j of focusNeighbors) {
+        ctx.globalAlpha = 0.85 * fa;
+        ctx.beginPath(); ctx.arc(sxA[j], syA[j], 2.4, 0, 6.2832); ctx.fill();
+      }
+      if (focusIdx != null) {
+        ctx.globalAlpha = 0.95 * fa;
+        ctx.strokeStyle = th.text; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(sxA[focusIdx], syA[focusIdx], 7, 0, 6.2832); ctx.stroke();
+        ctx.fillStyle = th.accent;
+        ctx.beginPath(); ctx.arc(sxA[focusIdx], syA[focusIdx], 3, 0, 6.2832); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+      if (focusIdx != null) {
+        const txt = String(lab[focusIdx] || "").slice(0, 70);
+        ctx.font = "12px system-ui, sans-serif";
+        const tw = Math.min(430, ctx.measureText(txt).width + 18);
+        let bx = sxA[focusIdx] + 10, by = syA[focusIdx] + 10;
+        if (bx + tw > w) bx = w - tw - 8;
+        if (by > h - 30) by = h - 34;
+        ctx.fillStyle = _rgba(th.surface, 0.96);
+        ctx.strokeStyle = _rgba(th.accent, 0.7);
+        ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
+        ctx.fillStyle = th.text; ctx.textAlign = "left";
+        ctx.fillText(txt, bx + 9, by + 16);
+      }
+    }
     if (view.hover != null && view.hover < N) {
       const i = view.hover;
       ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
@@ -17284,31 +17780,66 @@ function renderCloud3D(canvasId, points, opts) {
     raf = _vizNext(canvas, frame);
   }
 
+  function pickNode(mx, my) {
+    let best = null, bd = 12 * 12;
+    for (let i = 0; i < N; i++) {
+      const dx = sxA[i] - mx, dy = syA[i] - my, d2 = dx * dx + dy * dy;
+      if (d2 < bd) { bd = d2; best = i; }
+    }
+    return best;
+  }
+  function focusOn(i) {
+    focusIdx = i; focusLast = i; auto = false;
+    const nb = (adj.get(i) || []);
+    focusNeighbors = new Set(nb);
+    _vizShowFocus({
+      label: lab[i] || idA[i], coll: collA[i],
+      neighbors: nb.map(j => ({
+        label: lab[j] || idA[j], coll: collA[j], onPick: () => focusOn(j),
+      })),
+      onExit: clearFocus,
+    });
+  }
+  function clearFocus() {
+    focusIdx = null;
+    _vizHideFocus();
+  }
+  const tap = _vizTapTracker();
   canvas.onmousedown = (e) => {
     drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
-    auto = false; canvas.style.cursor = "grabbing";
+    suppressClick = false; auto = false; canvas.style.cursor = "grabbing";
   };
   window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
   canvas.onmousemove = (e) => {
     if (drag) {
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) {
+        suppressClick = true; tap.reset();
+      }
       view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
       view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
       return;
     }
     const r = canvas.getBoundingClientRect();
-    const mx = e.clientX - r.left, my = e.clientY - r.top;
-    let best = null, bd = 11 * 11;
-    for (let i = 0; i < N; i++) {
-      const dx = sxA[i] - mx, dy = syA[i] - my, d2 = dx * dx + dy * dy;
-      if (d2 < bd) { bd = d2; best = i; }
+    view.hover = pickNode(e.clientX - r.left, e.clientY - r.top);
+  };
+  canvas.onclick = (e) => {
+    if (suppressClick) { suppressClick = false; return; }
+    const r = canvas.getBoundingClientRect();
+    const hit = tap(e.clientX - r.left, e.clientY - r.top, pickNode);
+    if (hit.double) {
+      const idx = hit.idx;
+      _vizOpenPoint({ id: idA[idx], coll: collA[idx], label: lab[idx] });
+      return;
     }
-    view.hover = best;
+    if (hit.idx == null) clearFocus(); else focusOn(hit.idx);
   };
   canvas.onwheel = (e) => {
     e.preventDefault();
     view.zoom = Math.max(0.12, Math.min(90, view.zoom * Math.exp(-e.deltaY * 0.0012)));
   };
-  canvas.ondblclick = () => { auto = true; view.zoom = 1; view.yaw = 0.6; view.pitch = -0.22; };
+  // Native dblclick is unreliable here (the zoom moves the node); the click
+  // pair above opens the modal. Suppress the browser default only.
+  canvas.ondblclick = (e) => { e.preventDefault(); };
   canvas.style.cursor = "grab";
   if (raf) cancelAnimationFrame(raf);
   raf = _vizNext(canvas, frame);
@@ -17816,11 +18347,18 @@ function renderBrain3D(canvasId, points, opts) {
     collA[i] = points[i].coll || "";
     idIndex.set(idA[i], i);
   }
+  const edges = _brainEdges(points);
+  const adj = _vizAdjacency(edges, N);
+  _vizHideFocus();
 
   const sxP = new Float32Array(N), syP = new Float32Array(N), dzP = new Float32Array(N);
   const view = { yaw: 0.7, pitch: -0.18, zoom: 1, hover: null };
   const scale = Math.min(w, h) * 0.33;
   let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
+  let suppressClick = false;
+  let focusIdx = null, focusLast = null, focusAmt = 0, focusNeighbors = new Set();
+  let panX = 0, panY = 0;
+  const FOCUS_ZOOM = 3.4;
   let actCache = [], actRev = -1;
   const buckets = [[], [], []];
   const t0 = performance.now();
@@ -17839,6 +18377,9 @@ function renderBrain3D(canvasId, points, opts) {
     const shellIn = Math.min(1, elapsed / 700);
     const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
     const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+    focusAmt += ((focusIdx != null ? 1 : 0) - focusAmt) * Math.min(1, (dt || 16) / 220);
+    const zEff = view.zoom * (1 + (FOCUS_ZOOM - 1) * focusAmt);
+    if (focusIdx == null && focusAmt < 0.02) { focusAmt = 0; }
 
     ctx.clearRect(0, 0, w, h);
     const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
@@ -17858,10 +18399,10 @@ function renderBrain3D(canvasId, points, opts) {
       const rby = b.y * cp - rbz * sp;
       const rbz2 = b.y * sp + rbz * cp;
       const pa = 3.0 / (3.0 + raz2 * 0.9), pb = 3.0 / (3.0 + rbz2 * 0.9);
-      const ax = w / 2 + rax * scale * view.zoom * pa;
-      const ay = h / 2 - ray * scale * view.zoom * pa;
-      const bx = w / 2 + rbx * scale * view.zoom * pb;
-      const by = h / 2 - rby * scale * view.zoom * pb;
+      const ax = w / 2 + panX + rax * scale * zEff * pa;
+      const ay = h / 2 + panY - ray * scale * zEff * pa;
+      const bx = w / 2 + panX + rbx * scale * zEff * pb;
+      const by = h / 2 + panY - rby * scale * zEff * pb;
       const d = (raz2 + rbz2) / 2;
       const bi = d < -0.25 ? 0 : d < 0.35 ? 1 : 2;
       buckets[bi].push(ax, ay, bx, by);
@@ -17892,12 +18433,30 @@ function renderBrain3D(canvasId, points, opts) {
       const y1 = py0 * cp - z1 * sp;
       const z2 = py0 * sp + z1 * cp;
       const persp = 3.0 / (3.0 + z2 * 0.9);
-      sxP[i] = w / 2 + x1 * scale * view.zoom * persp;
-      syP[i] = h / 2 - y1 * scale * view.zoom * persp;
+      sxP[i] = w / 2 + x1 * scale * zEff * persp;
+      syP[i] = h / 2 - y1 * scale * zEff * persp;
       dzP[i] = z2;
     }
+    if (focusLast != null && focusAmt > 0.001) {
+      panX = (w / 2 - sxP[focusLast]) * focusAmt;
+      panY = (h / 2 - syP[focusLast]) * focusAmt;
+      for (let i = 0; i < N; i++) { sxP[i] += panX; syP[i] += panY; }
+      if (focusIdx == null && focusAmt < 0.02) { panX = 0; panY = 0; focusLast = null; }
+    } else { panX = 0; panY = 0; }
 
     const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
+    // faint semantic edges (behind the points) so connections read in Brain mode
+    if (edges.length && ep > 0 && N <= 8000) {
+      const edgeStep = N > 3000 ? 2 : 1;
+      ctx.strokeStyle = _rgba(th.text2, 0.10 * ep);
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      for (let e = 0; e < edges.length; e += edgeStep) {
+        const a = edges[e][0], b = edges[e][1];
+        ctx.moveTo(sxP[a], syP[a]); ctx.lineTo(sxP[b], syP[b]);
+      }
+      ctx.stroke();
+    }
 
     const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
     const hotTarget = _vizActivityActive() ? 1 : 0;
@@ -17957,6 +18516,48 @@ function renderBrain3D(canvasId, points, opts) {
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
+    // Focused subgraph: clicked node + its direct neighbours.
+    if (focusLast != null && focusAmt > 0.01) {
+      const fa = focusAmt;
+      ctx.globalCompositeOperation = "lighter";
+      ctx.strokeStyle = th.accent;
+      ctx.globalAlpha = 0.6 * fa;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (const [a, b] of edges) {
+        const aIn = a === focusLast || focusNeighbors.has(a);
+        const bIn = b === focusLast || focusNeighbors.has(b);
+        if (aIn && bIn) { ctx.moveTo(sxP[a], syP[a]); ctx.lineTo(sxP[b], syP[b]); }
+      }
+      ctx.stroke();
+      ctx.fillStyle = th.accent;
+      for (const j of focusNeighbors) {
+        ctx.globalAlpha = 0.9 * fa;
+        ctx.beginPath(); ctx.arc(sxP[j], syP[j], 2.6, 0, 6.2832); ctx.fill();
+      }
+      if (focusIdx != null) {
+        ctx.globalAlpha = 0.95 * fa;
+        ctx.strokeStyle = th.text; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(sxP[focusIdx], syP[focusIdx], 7, 0, 6.2832); ctx.stroke();
+        ctx.fillStyle = th.accent;
+        ctx.beginPath(); ctx.arc(sxP[focusIdx], syP[focusIdx], 3, 0, 6.2832); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+      if (focusIdx != null) {
+        const txt = String(lab[focusIdx] || "").slice(0, 70);
+        ctx.font = "12px system-ui, sans-serif";
+        const tw = Math.min(430, ctx.measureText(txt).width + 18);
+        let bx2 = sxP[focusIdx] + 10, by2 = syP[focusIdx] + 10;
+        if (bx2 + tw > w) bx2 = w - tw - 8;
+        if (by2 > h - 30) by2 = h - 34;
+        ctx.fillStyle = _rgba(th.surface, 0.96);
+        ctx.strokeStyle = _rgba(th.accent, 0.7);
+        ctx.fillRect(bx2, by2, tw, 24); ctx.strokeRect(bx2, by2, tw, 24);
+        ctx.fillStyle = th.text; ctx.textAlign = "left";
+        ctx.fillText(txt, bx2 + 9, by2 + 16);
+      }
+    }
 
     if (view.hover != null && view.hover < N) {
       const i = view.hover;
@@ -17977,31 +18578,64 @@ function renderBrain3D(canvasId, points, opts) {
     raf = _vizNext(canvas, frame);
   }
 
+  function pickNode(mx, my) {
+    let best = null, bd = 13 * 13;
+    for (let i = 0; i < N; i++) {
+      const dx = sxP[i] - mx, dy = syP[i] - my, d2 = dx * dx + dy * dy;
+      if (d2 < bd) { bd = d2; best = i; }
+    }
+    return best;
+  }
+  function focusOn(i) {
+    focusIdx = i; focusLast = i; auto = false;
+    const nb = (adj.get(i) || []);
+    focusNeighbors = new Set(nb);
+    _vizShowFocus({
+      label: lab[i] || idA[i], coll: collA[i],
+      neighbors: nb.map(j => ({
+        label: lab[j] || idA[j], coll: collA[j], onPick: () => focusOn(j),
+      })),
+      onExit: clearFocus,
+    });
+  }
+  function clearFocus() {
+    focusIdx = null;
+    _vizHideFocus();
+  }
+  const tap = _vizTapTracker();
   canvas.onmousedown = (e) => {
     drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
-    auto = false; canvas.style.cursor = "grabbing";
+    suppressClick = false; auto = false; canvas.style.cursor = "grabbing";
   };
   window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
   canvas.onmousemove = (e) => {
     if (drag) {
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) {
+        suppressClick = true; tap.reset();
+      }
       view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
       view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
       return;
     }
     const r = canvas.getBoundingClientRect();
-    const mx = e.clientX - r.left, my = e.clientY - r.top;
-    let best = null, bd = 12 * 12;
-    for (let i = 0; i < N; i++) {
-      const dx = sxP[i] - mx, dy = syP[i] - my, d2 = dx * dx + dy * dy;
-      if (d2 < bd) { bd = d2; best = i; }
+    view.hover = pickNode(e.clientX - r.left, e.clientY - r.top);
+  };
+  canvas.onclick = (e) => {
+    if (suppressClick) { suppressClick = false; return; }
+    const r = canvas.getBoundingClientRect();
+    const hit = tap(e.clientX - r.left, e.clientY - r.top, pickNode);
+    if (hit.double) {
+      const idx = hit.idx;
+      _vizOpenPoint({ id: idA[idx], coll: collA[idx], label: lab[idx] });
+      return;
     }
-    view.hover = best;
+    if (hit.idx == null) clearFocus(); else focusOn(hit.idx);
   };
   canvas.onwheel = (e) => {
     e.preventDefault();
     view.zoom = Math.max(0.2, Math.min(30, view.zoom * Math.exp(-e.deltaY * 0.0012)));
   };
-  canvas.ondblclick = () => { auto = true; view.zoom = 1; view.yaw = 0.7; view.pitch = -0.18; };
+  canvas.ondblclick = (e) => { e.preventDefault(); };
   canvas.style.cursor = "grab";
   if (raf) cancelAnimationFrame(raf);
   raf = _vizNext(canvas, frame);
@@ -18020,8 +18654,9 @@ async function runMemoryViz() {
   const legend = $("#memory-viz-legend");
   const chosen = [...document.querySelectorAll("[data-viz-coll]:checked")].map(c => c.dataset.vizColl);
   const obsOn = !!document.querySelector("[data-viz-obs]:checked");
-  if (!chosen.length && !obsOn) { if (meta) meta.textContent = "Select at least one memory layer."; return; }
-  const layers = chosen.length + (obsOn ? 1 : 0);
+  const brainOn = !!document.querySelector("[data-viz-brain]:checked");
+  if (!chosen.length && !obsOn && !brainOn) { if (meta) meta.textContent = "Select at least one memory layer."; return; }
+  const layers = chosen.length + (obsOn ? 1 : 0) + (brainOn ? 1 : 0);
   const maxTotal = Number($("#memory-viz-max")?.value || 0) || 0;
   const perColl = maxTotal > 0 ? Math.max(10, Math.floor(maxTotal / Math.max(1, layers))) : 0;
   if (meta) meta.textContent = "projecting…";
@@ -18055,9 +18690,24 @@ async function runMemoryViz() {
         counts.push(["Obsidian: " + (e.message || "unavailable"), 0]);
       }
     }
+    if (brainOn) {
+      try {
+        const q = perColl > 0 ? `?max=${perColl}` : "";
+        const r = await api("GET", `/api/assistant/brain/points3d${q}`);
+        const arr = r.points || [];
+        const color = palette[(chosen.length + (obsOn ? 1 : 0)) % palette.length];
+        for (const p of arr) {
+          all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
+                     color, id: p.id, coll: "brain" });
+        }
+        counts.push(["Harness brain", arr.length]);
+      } catch (e) {
+        counts.push(["Harness brain: " + (e.message || "unavailable"), 0]);
+      }
+    }
     if (all.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
     if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
-    if (st) st.textContent = chosen.length + " layers";
+    if (st) st.textContent = (chosen.length + (obsOn ? 1 : 0) + (brainOn ? 1 : 0)) + " layers";
     if (legend) legend.innerHTML = counts.map(([n, c], i) => {
       const color = palette[i % palette.length];
       return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
@@ -18271,7 +18921,7 @@ async function loadRagIngest() {
       if (emb) sel.value = emb.id;
     }
   } catch (e) {
-    sel.innerHTML = `<option value="">models unavailable: ${escHtml(e.message)}</option>`;
+    sel.innerHTML = `<option value="">models unavailable: ${escHtml(_friendlyError(e))}</option>`;
   }
   try {
     const c = await api("GET", "/api/addons/qdrant/collections");
@@ -20476,6 +21126,36 @@ function _asstUpdateMemoryUi() {
   }
 }
 
+async function _asstLoadBrain() {
+  const status = $("#asst-brain-status");
+  if (!status) return;
+  try {
+    const r = await api("GET", "/api/assistant/brain");
+    const m = r.memory || {};
+    const b = r.budget || {};
+    status.innerHTML = `File store: <b>${m.active || 0}</b> active · `
+      + `<b>${m.episodes || 0}</b> episodes · <b>${m.superseded || 0}</b> superseded`;
+    const bEl = $("#asst-brain-budget");
+    if (bEl) {
+      const per = Object.entries(b.models || {})
+        .map(([k, v]) => `${escHtml(k)} ${v.used || 0}`).join(" · ");
+      bEl.innerHTML = `Tokens today: <b>${b.used || 0}</b>`
+        + (b.limit ? "/" + b.limit : " (no cap)")
+        + ` over ${b.calls || 0} call(s)` + (per ? ` · ${per}` : "");
+      const inp = $("#asst-budget-limit");
+      if (inp && document.activeElement !== inp) inp.value = b.limit || "";
+    }
+    const sEl = $("#asst-brain-scopes");
+    if (sEl) {
+      const sc = r.scopes || [];
+      sEl.innerHTML = "Scopes: "
+        + (sc.length ? sc.map(escHtml).join(", ") : "none granted");
+    }
+  } catch (e) {
+    status.textContent = "Brain unavailable: " + _friendlyError(e);
+  }
+}
+
 function _asstUpdateActions() {
   const c = _asst.cfg || {};
   const set = (id, ok, why) => {
@@ -22392,6 +23072,20 @@ async function _asstOpenBoard() {
     }
     log.innerHTML = parts.join("");
     const close = () => back.remove();
+    back.querySelectorAll("[data-chief-answer-go]").forEach((btn) => {
+      btn.onclick = async () => {
+        const id = btn.dataset.chiefAnswerGo;
+        const input = back.querySelector(`[data-chief-answer="${id}"]`);
+        try {
+          await api("POST", "/api/assistant/decisions/" + encodeURIComponent(id),
+                    { choice: (input && input.value || "").trim() });
+          toast("Decision recorded", "good");
+          close();
+        } catch (e) {
+          toast("Decision failed: " + (e.message || e), "bad");
+        }
+      };
+    });
     back.querySelector(".board-close").onclick = close;
     back.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
     _asstMountModal(back);
@@ -22413,6 +23107,61 @@ on("#asst-agent-select-toggle", "click", () => {
 on("#asst-agent-select-all", "click", _asstSelectAllAgents);
 on("#asst-agent-delete", "click", _asstDeleteSelectedAgents);
 on("#asst-agents-board", "click", _asstOpenBoard);
+
+async function _asstOpenChief() {
+  try {
+    const r = await api("GET", "/api/assistant/chief");
+    const counts = Object.entries(r.counts || {}).filter(([, v]) => v)
+      .map(([k, v]) => `${k}=${v}`).join(", ") || "none";
+    const mem = r.memory || {};
+    const core = r.core || {};
+    const budget = r.budget || {};
+    const decisions = (r.decisions || []).map((d) =>
+      `<div class="board-event"><div class="board-event-head"><b>decision</b> ${escHtml(String(d.id || "").slice(0, 8))}</div><div class="board-event-text">${escHtml(d.question || "")}</div><div class="agent-actions" style="flex-wrap:wrap"><input type="text" data-chief-answer="${escHtml(d.id || "")}" placeholder="Your answer…" style="flex:1; min-width:140px"><button type="button" class="small" data-chief-answer-go="${escHtml(d.id || "")}">Answer</button></div></div>`
+    ).join("");
+    const attn = (r.attention || []).map((a) =>
+      `<div class="board-event"><div class="board-event-head"><b>${escHtml(a.status || "")}</b> ${escHtml(a.card_id || "")}</div><div class="board-event-text">${escHtml(a.title || "")} ${escHtml(a.error || "")}</div></div>`
+    ).join("") || '<div class="hint">Nothing blocked, failed, or stalled.</div>';
+    const coreHtml = ["charter", "standing_orders", "open_loops", "watchlist"]
+      .filter((k) => core[k]).map((k) =>
+        `<details class="board-contract"><summary>${escHtml(k.replace(/_/g, " "))}</summary><div class="md-block">${renderMarkdown(core[k])}</div></details>`
+      ).join("");
+    const back = document.createElement("div");
+    back.className = "agent-backdrop";
+    back.innerHTML = `
+      <div class="agent-modal" role="dialog" aria-modal="true" aria-label="Chief of Staff">
+        <div class="agent-head"><span class="agent-title"><i class="fa-solid fa-user-tie"></i> Chief of Staff</span></div>
+        <div class="agent-sub">Cards: ${escHtml(counts)} · Agents: ${r.running || 0} active, ${(r.failed_agents || []).length} failed · Notifications: ${r.notifications || 0}</div>
+        <div class="agent-sub">Memory: ${mem.active || 0} active · ${mem.episodes || 0} episodes · ${mem.superseded || 0} superseded</div>
+        <div class="agent-sub">Tokens today: ${budget.used || 0}${budget.limit ? "/" + budget.limit : " (no cap)"} over ${budget.calls || 0} call(s) · ${decisions ? (r.decisions || []).length + " decision(s) waiting" : "no pending decisions"}</div>
+        <div class="agent-log board-log">${decisions}${attn}${coreHtml}</div>
+        <div class="agent-actions" style="flex-wrap:wrap">
+          <input type="text" id="asst-chief-directive" placeholder="Standing directive…" style="flex:1; min-width:180px">
+          <button type="button" class="small" id="asst-chief-send">Record</button>
+          <button type="button" class="small board-close">Close</button>
+        </div>
+      </div>`;
+    const close = () => back.remove();
+    back.querySelector(".board-close").onclick = close;
+    back.querySelector("#asst-chief-send").onclick = async () => {
+      const input = back.querySelector("#asst-chief-directive");
+      const text = (input.value || "").trim();
+      if (!text) return;
+      try {
+        await api("POST", "/api/assistant/chief/directive", { text });
+        toast("Directive recorded", "good");
+        close();
+      } catch (e) {
+        toast("Directive failed: " + (e.message || e), "bad");
+      }
+    };
+    back.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+    _asstMountModal(back);
+  } catch (e) {
+    toast("Could not load chief: " + (e.message || e), "bad");
+  }
+}
+on("#asst-agents-chief", "click", _asstOpenChief);
 
 function _asstChatAgo(ts) {
   const s = Math.max(0, Date.now() / 1000 - (Number(ts) || 0));
@@ -24104,6 +24853,38 @@ on("#asst-audio-btn", "click", async () => {
   toast("Recording… click Stop when done", "ok");
 });
 on("#asst-collection", "change", _asstUpdateMemoryUi);
+on("#asst-budget-save", "click", async () => {
+  const v = Number($("#asst-budget-limit")?.value || 0) || 0;
+  try {
+    await api("POST", "/api/assistant/budget", { limit: v });
+    toast("Daily token cap saved", "ok");
+    _asstLoadBrain();
+  } catch (e) { toast("Budget failed: " + (e.message || e), "bad"); }
+});
+on("#asst-brain-sync", "click", async () => {
+  const msg = $("#asst-brain-msg");
+  const collection = $("#asst-collection")?.value || "";
+  const model = $("#asst-embed")?.value || "";
+  if (msg) msg.textContent = "Rebuilding index…";
+  try {
+    const r = await api("POST", "/api/assistant/brain/sync",
+                        { collection, model });
+    if (msg) msg.textContent = r.error ? ("Sync: " + r.error)
+      : `Synced ${r.synced || 0}, pruned ${r.deleted || 0} → ${r.collection || collection}`;
+    _asstLoadBrain();
+  } catch (e) { if (msg) msg.textContent = "Sync failed: " + (e.message || e); }
+});
+on("#asst-brain-import", "click", async () => {
+  const msg = $("#asst-brain-msg");
+  const collection = $("#asst-collection")?.value || "";
+  if (!collection) { if (msg) msg.textContent = "Pick a collection first."; return; }
+  if (msg) msg.textContent = "Importing…";
+  try {
+    const r = await api("POST", "/api/assistant/brain/import", { collection });
+    if (msg) msg.textContent = `Imported ${r.imported || 0} record(s) from ${r.collection || collection}`;
+    _asstLoadBrain();
+  } catch (e) { if (msg) msg.textContent = "Import failed: " + (e.message || e); }
+});
 on("#asst-create-collection", "click", async () => {
   const name = ($("#asst-new-collection")?.value || "").trim();
   const model = $("#asst-embed")?.value || "";
@@ -24170,6 +24951,7 @@ function _asstSelectSection(sec) {
   document.querySelectorAll("[data-asst-panel]").forEach(p => {
     p.hidden = p.dataset.asstPanel !== sec;
   });
+  if (sec === "memory") { try { _asstLoadBrain(); } catch (_) {} }
   if (sec === "agents") {
     if (!_asstAgentRolesLoaded) { try { _asstLoadAgentRoles(); } catch (_) {} }
     else { try { _asstRenderAgentModels(); } catch (_) {} }
@@ -24424,6 +25206,8 @@ function _asstCollectSettings() {
     embedding_model: v("#asst-embed") || "",
     decision_model: v("#asst-decision") || "",
     collection: v("#asst-collection") || "",
+    memory_graph: !!$("#asst-memory-graph")?.checked,
+    memory_rerank: !!$("#asst-memory-rerank")?.checked,
     system_prompt: v("#asst-system") || "",
     assistant_name: v("#asst-name") || "",
     skills: _asstSelectedSkills(),
@@ -24488,6 +25272,8 @@ function _asstApplySettings(s) {
   setSel("#asst-embed", s.embedding_model);
   setSel("#asst-decision", s.decision_model);
   setSel("#asst-collection", s.collection);
+  if (s.memory_graph != null && $("#asst-memory-graph")) $("#asst-memory-graph").checked = !!s.memory_graph;
+  if (s.memory_rerank != null && $("#asst-memory-rerank")) $("#asst-memory-rerank").checked = !!s.memory_rerank;
   if (s.assistant_name != null && $("#asst-name")) $("#asst-name").value = s.assistant_name;
   _asstApplyAssistantName(s.assistant_name);
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
@@ -24731,6 +25517,8 @@ on("#asst-terminal-toggle", "change", () => { _asstUpdateContextSummary(); _asst
 on("#asst-bypass-perms", "change", () => { _asstFlushSettings(); });
 on("#asst-compact-pct", "change", () => { _asstScheduleSave(true); _asstUpdateContextBudget(); });
 on("#asst-compaction-mode", "change", () => { _asstScheduleSave(true); });
+on("#asst-memory-graph", "change", () => { _asstScheduleSave(true); });
+on("#asst-memory-rerank", "change", () => { _asstScheduleSave(true); });
 on("#asst-log", "scroll", () => {
   const el = $("#asst-log");
   _asst.followStream = _asstNearBottom(el, 32);

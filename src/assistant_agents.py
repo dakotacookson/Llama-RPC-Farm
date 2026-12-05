@@ -314,6 +314,11 @@ _BUS_SEQ: dict = {}      # owner -> last allocated seq
 MAX_BUS_MESSAGES = 500
 MAX_MESSAGE_CHARS = 8000
 MAX_BROADCAST_SEEN = 4000
+# Persisted per-agent transcript cap. The live loop keeps its own `convo`
+# list; this only bounds the record used by the UI and reports so a long
+# agent cannot grow process memory without bound.
+MAX_AGENT_MESSAGES = 400
+MAX_AGENT_CONTENT_CHARS = 60000
 
 _BUS_PUBLIC_KEYS = ("seq", "scope", "from", "from_name", "to", "text", "ts")
 
@@ -368,6 +373,18 @@ def send_message(owner: str, scope: str, from_id: str, to_id: str,
         publish(owner, {"type": "agent_message",
                         "message": {k: msg[k] for k in _BUS_PUBLIC_KEYS}})
     except Exception:
+        pass
+    # Durable thread: persist the message as an episodic record so a run
+    # remains auditable after the in-process bus is gone. Best-effort only.
+    try:
+        from farm_addons import memory_brain
+        memory_brain.remember(
+            owner, scope="run:" + scope, kind="note",
+            text=((str(from_name or from_id) + " -> " + str(to_id) + ": "
+                   + text))[:8000],
+            origin="agent", session="run", importance=2,
+            source="agent-bus", run_id=scope)
+    except Exception:  # noqa: BLE001 - memory is optional
         pass
     return msg
 
@@ -573,12 +590,18 @@ def add_message(agent_id: str, role: str, content: str,
     a = AGENTS.get(agent_id)
     if not a:
         return
-    msg = {"role": role, "content": content or ""}
+    text = str(content or "")
+    if len(text) > MAX_AGENT_CONTENT_CHARS:
+        text = text[:MAX_AGENT_CONTENT_CHARS] + "\n[truncated]"
+    msg = {"role": role, "content": text}
     if reasoning:
         msg["reasoning"] = reasoning
     if tool_calls:
         msg["tool_calls"] = tool_calls
-    a.setdefault("messages", []).append(msg)
+    msgs = a.setdefault("messages", [])
+    msgs.append(msg)
+    if len(msgs) > MAX_AGENT_MESSAGES:
+        del msgs[:len(msgs) - MAX_AGENT_MESSAGES]
     a["live"] = ""
     _touch(a)
     _notify(a)
@@ -652,6 +675,15 @@ def spawn(agent: dict, runner) -> asyncio.Task:
 async def _run(agent: dict, runner) -> None:
     aid = agent["id"]
     model = agent.get("model") or ""
+    try:
+        import assistant_budget
+        if not assistant_budget.allows(agent.get("owner") or "",
+                                   model=model):
+            set_status(aid, "error", error="daily token budget exceeded")
+            _finish(agent)
+            return
+    except Exception:  # noqa: BLE001
+        pass
     cap = subagent_capacity(model)
     if cap <= 0:
         set_status(aid, "error",
@@ -694,6 +726,16 @@ def _finish(agent: dict) -> None:
                 pass
         return
     agent["ended"] = time.time()
+    try:
+        import assistant_budget
+        result = str(agent.get("result") or "")
+        comp = (len(result) + 3) // 4
+        used = max(0, _agent_tokens(agent) - comp)
+        assistant_budget.record(agent.get("owner") or "", prompt=used,
+                                completion=comp,
+                                model=agent.get("model") or "", kind="agent")
+    except Exception:  # noqa: BLE001
+        pass
     _touch(agent)
     _notify(agent)
     _persist(agent)

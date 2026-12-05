@@ -255,6 +255,58 @@ def _row_card(row) -> dict:
     return d
 
 
+def _episode(owner, card, action, *, extra="") -> None:
+    """Best-effort episodic memory for a board event. Never raises.
+
+    Board episodes are evidence, not promoted facts: origin=agent and
+    session=run keep them out of durable semantic memory.
+    """
+    if not card:
+        return
+    try:
+        from farm_addons import memory_brain
+    except Exception:  # noqa: BLE001
+        return
+    try:
+        ev = card.get("evidence")
+        if isinstance(ev, str):
+            ev = _loads(ev, {}) if ev else {}
+        summary = ""
+        if isinstance(ev, dict):
+            summary = str(ev.get("summary") or ev.get("review") or "")
+        parts = [
+            "card: " + str(card.get("title") or ""),
+            "status: " + str(card.get("status") or ""),
+            "action: " + str(action or ""),
+        ]
+        body = str(card.get("body") or "")
+        if body:
+            parts.append("task: " + body[:1500])
+        if summary:
+            parts.append("summary: " + summary[:2000])
+        if card.get("review_text"):
+            parts.append("review: " + str(card.get("review_text"))[:2000])
+        if card.get("error"):
+            parts.append("error: " + str(card.get("error"))[:1000])
+        if extra:
+            parts.append("note: " + str(extra)[:1000])
+        text = memory_brain.redact("\n".join(parts))[:8000]
+        memory_brain.remember(
+            owner,
+            scope="board:" + str(card.get("chat_id") or "default"),
+            kind="episode",
+            text=text,
+            origin="agent",
+            session="run",
+            importance=5,
+            source="board-" + str(action or "event"),
+            card_id=str(card.get("id") or ""),
+            run_id=str(card.get("run_id") or ""),
+        )
+    except Exception:  # noqa: BLE001 - memory must never block a board write
+        return
+
+
 def _next_seq(c, owner: str) -> int:
     row = c.execute("SELECT COALESCE(MAX(seq),0) FROM cards WHERE owner=?",
                     (owner,)).fetchone()
@@ -1039,9 +1091,11 @@ def complete_card(owner, card_id, agent_id="", summary="", evidence=None,
                 _propagate(c, owner)
             _check_epic(c, owner, row["parent_id"])
             c.commit()
-            return _row_card(_get_row(c, owner, card_id))
+            result = _row_card(_get_row(c, owner, card_id))
         finally:
             c.close()
+    _episode(owner, result, "completed")
+    return result
 
 
 def request_review(owner, card_id, *, reviewer_agent="", files=None,
@@ -1120,9 +1174,11 @@ def apply_verdict(owner, card_id, verdict, *, text="", actor="",
                 _propagate(c, owner)
                 _check_epic(c, owner, row["parent_id"])
             c.commit()
-            return _row_card(_get_row(c, owner, card_id))
+            result = _row_card(_get_row(c, owner, card_id))
         finally:
             c.close()
+    _episode(owner, result, "review_pass" if passed else "review_fail")
+    return result
 
 
 def fail_card(owner, card_id, agent_id="", error="", decompose=True) -> dict:
@@ -1156,16 +1212,19 @@ def fail_card(owner, card_id, agent_id="", error="", decompose=True) -> dict:
                           (str(card_id), str(owner)))
                 c.commit()
                 try:
-                    return decompose_card(owner, card_id, mode="auto",
-                                          actor_id=str(agent_id or ""))
+                    result = decompose_card(owner, card_id, mode="auto",
+                                            actor_id=str(agent_id or ""))
                 except BoardError:
-                    return _row_card(_get_row(c, owner, card_id))
-            c.execute("UPDATE cards SET status='ready' WHERE id=? AND owner=?",
-                      (str(card_id), str(owner)))
-            c.commit()
-            return _row_card(_get_row(c, owner, card_id))
+                    result = _row_card(_get_row(c, owner, card_id))
+            else:
+                c.execute("UPDATE cards SET status='ready' WHERE id=? AND owner=?",
+                          (str(card_id), str(owner)))
+                c.commit()
+                result = _row_card(_get_row(c, owner, card_id))
         finally:
             c.close()
+    _episode(owner, result, "failed")
+    return result
 
 
 def retry_card(owner, card_id, updated_by="") -> dict:
@@ -1660,9 +1719,11 @@ def land_card(owner, card_id, actor="user") -> dict:
             _propagate(c, str(owner))
             _check_epic(c, str(owner), row["parent_id"])
             c.commit()
-            return _row_card(_get_row(c, str(owner), str(card_id)))
+            result = _row_card(_get_row(c, str(owner), str(card_id)))
         finally:
             c.close()
+    _episode(str(owner), result, "landed")
+    return result
 
 
 def add_note(owner, chat_id, agent, note_type="progress", text="",

@@ -197,6 +197,7 @@ _SETTINGS_KEYS = {
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
+    "memory_graph", "memory_rerank",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -1488,7 +1489,8 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
             clean[k] = {str(a)[:80]: str(m)[:200]
                         for a, m in list(vals.items())[:80]
                         if str(a).strip()}
-        elif k in ("terminal", "bypass_permissions", "board_unified_model"):
+        elif k in ("terminal", "bypass_permissions", "board_unified_model",
+                   "memory_graph", "memory_rerank"):
             clean[k] = bool(v)
         elif v is not None:
             clean[k] = str(v)[:200]
@@ -3243,11 +3245,29 @@ def _format_memory_hits(hits: list) -> str:
 
 
 async def _save_memory(collection: str, model: str, content: str,
-                      title: str = "") -> str:
+                      title: str = "", owner: str = "") -> str:
     text = str(content or "").strip()
     if not text:
         return "[error] memory content is empty"
     text = text[:12000]
+    # File-first brain: an explicit user-requested memory is durable and
+    # private to this identity. Callers without an owner keep the legacy
+    # Qdrant path (tests/scripts) and the old collection stays readable.
+    if owner:
+        try:
+            from farm_addons import memory_brain
+            body = ((title.strip() + "\n" + text) if title.strip() else text)
+            res = memory_brain.remember(
+                owner, scope="private:" + str(owner), kind="fact",
+                text=body, origin="owner", session="interactive",
+                importance=7, source="assistant-memory")
+            if res.get("stored"):
+                note = " (duplicate)" if res.get("duplicate") else ""
+                return f"Saved memory ({res['id']}){note} to the brain."
+            return ("[error] memory not stored: "
+                    + str(res.get("reason") or "ineligible"))
+        except Exception as e:  # noqa: BLE001
+            return f"[error] memory save failed: {e}"
     vectors = await ingest.embed_texts(model, [text])
     if not vectors or not vectors[0]:
         return "[error] embedding model returned no vector"
@@ -3270,36 +3290,158 @@ async def _save_memory(collection: str, model: str, content: str,
     return f"Saved memory ({pid}) to collection '{collection}'."
 
 
-async def _recall(collection: str, model: str, query: str, k: int) -> list:
-    if not (collection and model and query):
+def _scope_allowed(scope, allowed) -> bool:
+    """True when a memory scope satisfies the key's allowlist.
+
+    ``None``/``"*"`` means unrestricted; a pattern ending in ``*`` is a prefix
+    grant (for example ``board:*``). Default-deny otherwise.
+    """
+    if allowed is None:
+        return True
+    if "*" in allowed:
+        return True
+    scope = str(scope or "")
+    for pattern in allowed or ():
+        pat = str(pattern or "")
+        if pat == scope:
+            return True
+        if pat.endswith("*") and scope.startswith(pat[:-1]):
+            return True
+    return False
+
+
+def _rrf(lists, k=60):
+    """Reciprocal Rank Fusion across recall lanes (no score calibration)."""
+    scores, items = {}, {}
+    for rows in lists:
+        for rank, row in enumerate(rows):
+            key = row.get("doc_id") or row.get("id") or id(row)
+            scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank + 1)
+            items.setdefault(key, row)
+    return [items[key] for key in sorted(scores, key=lambda x: -scores[x])]
+
+
+async def _recall(collection: str, model: str, query: str, k: int,
+                  owner: str = "", scopes=None, legacy: bool = True,
+                  deep: bool = False, graph: bool = False, hops: int = 1,
+                  rerank: bool = False) -> list:
+    if not query:
         return []
-    vectors = await ingest.embed_texts(model, [query])
-    if not vectors or not vectors[0]:
-        return []
-    st, body = await run_in_threadpool(
-        qdrant.request,
-        "POST", f"/collections/{collection}/points/search",
-        {"vector": vectors[0], "limit": max(1, min(int(k or 4), 12)),
-         "with_payload": True})
-    if st != 200 or not isinstance(body, dict):
-        return []
-    hits = []
-    for p in (body.get("result") or []):
-        payload = p.get("payload") or {}
-        text = payload.get("text") or ""
-        if text:
-            hits.append({
-                "source": payload.get("source") or "",
-                "doc_id": payload.get("doc_id") or "",
-                "title": payload.get("title") or "",
-                "chunk_index": payload.get("chunk_index"),
-                "chunk_count": payload.get("chunk_count"),
-                "headings": payload.get("headings") or [],
-                "text": text,
-                "context": payload.get("context") or text,
-                "score": p.get("score"),
-            })
-    return hits
+    k = max(1, min(int(k or 4), 12))
+    pool_k = k * 4 if (graph or rerank) else k
+    lanes = []
+    if owner:
+        try:
+            from farm_addons import memory_brain
+            brain = []
+            for r in memory_brain.recall(owner, scopes=scopes, query=query,
+                                         k=pool_k, as_of=time.time()):
+                brain.append({
+                    "source": (r.get("source")
+                               or "memory:" + str(r.get("kind") or "")),
+                    "doc_id": r.get("id") or "",
+                    "title": (str(r.get("origin") or "agent") + "/"
+                              + str(r.get("kind") or "note")),
+                    "text": r.get("text") or "",
+                    "context": r.get("text") or "",
+                    "score": r.get("score"),
+                    "origin": r.get("origin"),
+                    "kind": r.get("kind"),
+                    "scope": r.get("scope"),
+                })
+            if brain:
+                lanes.append(brain)
+            if deep:
+                deep_hits = []
+                seen = {h.get("doc_id") for h in brain}
+                for r in memory_brain.deep_recall(
+                        owner, scopes=scopes, query=query, k=pool_k):
+                    if r.get("id") in seen:
+                        continue
+                    deep_hits.append({
+                        "source": (r.get("source")
+                                   or "memory:deep:" + str(r.get("kind") or "")),
+                        "doc_id": r.get("id") or "",
+                        "title": ("deep/" + str(r.get("origin") or "agent")
+                                  + "/" + str(r.get("kind") or "note")),
+                        "text": r.get("text") or "",
+                        "context": r.get("text") or "",
+                        "score": r.get("score"),
+                        "origin": r.get("origin"),
+                        "kind": r.get("kind"),
+                        "scope": r.get("scope"),
+                    })
+                if deep_hits:
+                    lanes.append(deep_hits)
+            if graph:
+                graph_hits = []
+                for r in memory_brain.graph_recall(
+                        owner, query=query, scopes=scopes, as_of=time.time(),
+                        hops=hops, k=pool_k):
+                    graph_hits.append({
+                        "source": (r.get("source") or "graph:fact"),
+                        "doc_id": r.get("id") or "",
+                        "title": ("graph/" + str(r.get("subject") or "")
+                                  + "/" + str(r.get("predicate") or "")),
+                        "text": r.get("text") or "",
+                        "context": r.get("text") or "",
+                        "score": r.get("score"),
+                        "origin": r.get("origin"),
+                        "kind": "fact",
+                        "scope": r.get("scope"),
+                        "valid_from": r.get("valid_from"),
+                        "valid_to": r.get("valid_to"),
+                    })
+                if graph_hits:
+                    lanes.append(graph_hits)
+        except Exception:  # noqa: BLE001 - memory is optional
+            lanes = []
+    fused = len(lanes) > 1
+    hits = _rrf(lanes) if fused else (lanes[0] if lanes else [])
+    reranked = False
+    if rerank and hits:
+        try:
+            from farm_addons import rerank as rerank_mod
+            pool = hits[:max(k * 4, 20)]
+            result = await run_in_threadpool(
+                rerank_mod.rerank, query,
+                [h.get("text") or "" for h in pool])
+            order = result.get("order") if isinstance(result, dict) else result
+            ranked = [pool[i] for i in (order or [])
+                      if isinstance(i, int) and 0 <= i < len(pool)]
+            if ranked:
+                hits = ranked
+                reranked = True
+        except Exception:  # noqa: BLE001 - reranker is optional
+            pass
+    # Legacy vector collection: only the main chat may mix it in, and only
+    # when the fused/reranked brain did not fill the budget.
+    if legacy and len(hits) < k and collection and model:
+        vectors = await ingest.embed_texts(model, [query])
+        if vectors and vectors[0]:
+            st, body = await run_in_threadpool(
+                qdrant.request,
+                "POST", f"/collections/{collection}/points/search",
+                {"vector": vectors[0], "limit": k, "with_payload": True})
+            if st == 200 and isinstance(body, dict):
+                for p in (body.get("result") or []):
+                    payload = p.get("payload") or {}
+                    text = payload.get("text") or ""
+                    if text:
+                        hits.append({
+                            "source": payload.get("source") or "",
+                            "doc_id": payload.get("doc_id") or "",
+                            "title": payload.get("title") or "",
+                            "chunk_index": payload.get("chunk_index"),
+                            "chunk_count": payload.get("chunk_count"),
+                            "headings": payload.get("headings") or [],
+                            "text": text,
+                            "context": payload.get("context") or text,
+                            "score": p.get("score"),
+                        })
+    if not fused and not reranked:
+        hits.sort(key=lambda h: -(h.get("score") or 0))
+    return hits[:k]
 
 
 # ---------------- chat (streaming) ----------------
@@ -3717,6 +3859,122 @@ def _compact_messages(messages, limit: int, percent: int = 90):
     system, kept, dropped, pct = _compaction_split(messages, limit, percent)
     return (_assemble_compacted(system, kept, "", len(dropped), limit, pct),
             len(dropped))
+
+
+def _agent_turn_blocks(messages):
+    """Group an agent transcript into atomic turns.
+
+    A `tool` message must stay attached to the assistant turn that issued the
+    matching tool_calls; dropping one without the other makes the next request
+    invalid. Group the convo (non-system) into ``[anchor, *attached_tools]``.
+    """
+    blocks, cur = [], []
+    for m in messages or []:
+        role = m.get("role") if isinstance(m, dict) else ""
+        if role == "tool" and cur:
+            cur.append(m)
+        else:
+            if cur:
+                blocks.append(cur)
+            cur = [m]
+    if cur:
+        blocks.append(cur)
+    return blocks
+
+
+def _compact_agent_messages(messages, limit, percent=90):
+    """Turn-aware compaction for a sub-agent loop.
+
+    Unlike the chat helper this never splits an assistant tool_calls turn from
+    its tool results. Returns ``(messages, dropped_messages, pct)``. The caller
+    must flush ``dropped_messages`` to episodic memory before dropping them.
+    """
+    pct = max(50, min(100, int(percent or 90)))
+    budget = max(512, int(limit * pct / 100) - 512)
+    msgs = list(messages or [])
+    system = [m for m in msgs
+              if (m.get("role") if isinstance(m, dict) else "") == "system"]
+    convo = [m for m in msgs
+             if (m.get("role") if isinstance(m, dict) else "") != "system"]
+    blocks = _agent_turn_blocks(convo)
+    used = _estimate_tokens(system)
+    kept = []
+    for block in reversed(blocks):
+        t = _estimate_tokens(block)
+        if kept and used + t > budget:
+            break
+        kept.append(block)
+        used += t
+    kept.reverse()
+    dropped_blocks = blocks[:len(blocks) - len(kept)]
+    dropped = [m for block in dropped_blocks for m in block]
+    sys_text = "\n\n".join(str(m.get("content") or "").strip()
+                           for m in system if str(m.get("content") or "").strip())
+    if dropped:
+        marker = (f"[context compacted] {len(dropped)} earlier message(s) "
+                  f"omitted to fit this agent's context window ({limit} "
+                  f"tokens, {pct}% budget).")
+        sys_text = (sys_text + "\n\n" + marker) if sys_text else marker
+    out = [{"role": "system", "content": sys_text}] if sys_text else []
+    out.extend(m for block in kept for m in block)
+    return out, dropped, pct
+
+
+def _agent_context_limit(model: str) -> int:
+    """Per-slot context for a sub-agent's model; 0 when unknown."""
+    try:
+        return max(0, int(assistant_agents.context_per_slot(model) or 0))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _flush_agent_context(agent: dict, dropped) -> None:
+    """Persist what compaction is about to drop, before it is dropped.
+
+    Writes an episodic record (non-promotable, ``session=run``) through the
+    memory brain when it is installed, and keeps a bounded copy on the agent
+    record. Never raises: memory is optional and must not block a turn.
+    """
+    if not dropped:
+        return
+    aid = str(agent.get("id") or "")
+    lines = []
+    for m in dropped[-40:]:
+        role = str(m.get("role") or "")
+        body = str(m.get("content") or "")
+        if body:
+            lines.append(f"{role}: {body[:1500]}")
+    text = "\n".join(lines).strip()
+    if not text:
+        return
+    try:
+        agent["context_summary"] = (
+            (str(agent.get("context_summary") or "") + "\n" + text).strip()
+        )[-8000:]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from farm_addons import memory_brain
+        memory_brain.remember(
+            agent.get("owner") or "",
+            scope="run:" + str(agent.get("run_id") or aid or "run"),
+            kind="episode",
+            text=memory_brain.redact(text)[:8000],
+            origin="agent",
+            session="run",
+            importance=4,
+            source="subagent-compaction",
+            run_id=str(agent.get("run_id") or aid or ""),
+            card_id=str(agent.get("board_card_id") or ""),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        assistant_agents.add_step(
+            aid, "compact", "context",
+            f"flushed and dropped {len(dropped)} message(s)")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # Below this many tokens in the *unsummarized tail*, reuse the existing rolling
@@ -5457,6 +5715,97 @@ _SOFTWARE_TEAM_TOOL = {
         }, "required": ["goal"]},
     },
 }
+_CHIEF_TOOLS = [
+    ({"type": "function", "function": {
+        "name": "chief_status",
+        "description": (
+            "Show the Chief of Staff operating picture: board health across "
+            "projects, blocked/failed/stalled cards, running agents, memory "
+            "health, and standing orders. Deterministic; no model call."),
+        "parameters": {"type": "object", "properties": {}}}}, "chief_status"),
+    ({"type": "function", "function": {
+        "name": "chief_directive",
+        "description": (
+            "Record a standing directive or decision for the Chief of Staff. "
+            "Kept in the private operating picture and steering guidance; it "
+            "is not shared with workers."),
+        "parameters": {"type": "object", "properties": {
+            "text": {"type": "string"},
+            "title": {"type": "string"}}, "required": ["text"]}}},
+     "chief_directive"),
+    ({"type": "function", "function": {
+        "name": "chief_ask",
+        "description": (
+            "Queue an async decision for the principal. It appears in the "
+            "Chief panel and notification inbox. If it expires unanswered and "
+            "a default was given, the default is applied."),
+        "parameters": {"type": "object", "properties": {
+            "question": {"type": "string"},
+            "options": {"type": "array", "items": {"type": "string"}},
+            "default": {"type": "string"},
+            "ttl": {"type": "number",
+                    "description": "Seconds until expiry (default 86400)"}},
+            "required": ["question"]}}}, "chief_ask"),
+    ({"type": "function", "function": {
+        "name": "chief_decisions",
+        "description": "List pending async decisions for the Chief.",
+        "parameters": {"type": "object", "properties": {}}}},
+     "chief_decisions"),
+]
+
+_LEARNING_TOOLS = [
+    ({"type": "function", "function": {
+        "name": "learning_propose",
+        "description": (
+            "Derive candidate skills from successful board episodes. "
+            "Candidates are staged, not installed."),
+        "parameters": {"type": "object", "properties": {}}}},
+     "learning_propose"),
+    ({"type": "function", "function": {
+        "name": "learning_list",
+        "description": "List pending learned-skill candidates.",
+        "parameters": {"type": "object", "properties": {}}}},
+     "learning_list"),
+    ({"type": "function", "function": {
+        "name": "learning_promote",
+        "description": (
+            "Promote a learned-skill candidate after the structural gate. "
+            "Installs it into the caller's skills."),
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "string"},
+            "model_eval": {"type": "boolean",
+                           "description": "Use the model-scored gate when a model is available"}},
+            "required": ["id"]}}},
+     "learning_promote"),
+]
+
+_BRAIN_TOOLS = [
+    ({"type": "function", "function": {
+        "name": "brain_sync",
+        "description": (
+            "Rebuild the derived Qdrant index from the file memory (needs an "
+            "embedding model and a running Qdrant)."),
+        "parameters": {"type": "object", "properties": {
+            "collection": {"type": "string"}, "model": {"type": "string"},
+            "limit": {"type": "integer"}}}}}, "brain_sync"),
+    ({"type": "function", "function": {
+        "name": "brain_import",
+        "description": (
+            "Import a legacy Qdrant collection's text into the file memory."),
+        "parameters": {"type": "object", "properties": {
+            "collection": {"type": "string"}, "model": {"type": "string"},
+            "limit": {"type": "integer"}}, "required": ["collection"]}}},
+     "brain_import"),
+    ({"type": "function", "function": {
+        "name": "brain_budget",
+        "description": ("Set the daily token budget for the swarm (0 = "
+                        "unlimited). Pass model to set a per-model cap."),
+        "parameters": {"type": "object", "properties": {
+            "limit": {"type": "integer"},
+            "model": {"type": "string"}}, "required": ["limit"]}}},
+     "brain_budget"),
+]
+
 
 def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                           companion=False, farm_native=False, review_card=""):
@@ -5486,6 +5835,17 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             tools.append(_SOFTWARE_TEAM_TOOL)
             dispatch["software_team"] = {"kind": "kanban",
                                          "tool": "software_team"}
+        for spec, name in _CHIEF_TOOLS:
+            tools.append(spec)
+            dispatch[name] = {"kind": "chief", "tool": name}
+        for spec, name in _LEARNING_TOOLS:
+            tools.append(spec)
+            dispatch[name] = {"kind": "learning", "tool": name}
+        for spec, name in _BRAIN_TOOLS:
+            tools.append(spec)
+            dispatch[name] = {"kind": "brain", "tool": name,
+                              "model": c.embedding_model,
+                              "collection": c.collection}
     if not for_subagent:
         tools.append(_ASK_USER_TOOL)
         dispatch["ask_user"] = {"kind": "ask_user"}
@@ -5789,18 +6149,32 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         dispatch["mcp_get_prompt"] = {"kind": "mcp_prompt", "op": "get",
                                       "servers": namespaces}
     if c.collection and c.embedding_model:
+        # Sub-agents may recall scoped context but never write durable memory.
+        # Durable promotion is the chat's job (and, later, a gated background
+        # consolidation pass); a worker that can save is a poisoning vector.
         tools.append(_MEMORY_TOOL)
+        try:
+            _allowed_scopes = (access.current_key_record() or {}).get(
+                "memory_scopes")
+        except Exception:  # noqa: BLE001
+            _allowed_scopes = None
         dispatch["search_memory"] = {
             "kind": "memory",
             "collection": c.collection,
             "model": c.embedding_model,
+            "private": not for_subagent,
+            "legacy": not for_subagent,
+            "deep": not for_subagent,
+            "allowed_scopes": _allowed_scopes,
         }
-        tools.append(_MEMORY_SAVE_TOOL)
-        dispatch["save_memory"] = {
-            "kind": "memory_save",
-            "collection": c.collection,
-            "model": c.embedding_model,
-        }
+        if not for_subagent:
+            tools.append(_MEMORY_SAVE_TOOL)
+            dispatch["save_memory"] = {
+                "kind": "memory_save",
+                "collection": c.collection,
+                "model": c.embedding_model,
+                "allowed_scopes": _allowed_scopes,
+            }
     sel = set(c.mcp_servers) if c.mcp_servers is not None else None
     for row in (ctx.get("mcp") or []):
         ns = str(row.get("namespace") or "")
@@ -6271,9 +6645,12 @@ async def _execute_tool_text(name, args, spec, user, session,
         title = str(args.get("title") or "").strip()
         if not content:
             return "[error] missing memory content"
+        if not _scope_allowed("private:" + str(owner),
+                              spec.get("allowed_scopes")):
+            return "[error] memory write is not granted for this key"
         try:
             text = await _save_memory(spec["collection"], spec["model"],
-                                      content, title)
+                                      content, title, owner=owner)
             _alog("memory_saved collection=%s chars=%d",
                   spec["collection"], len(content))
             return text
@@ -6288,13 +6665,83 @@ async def _execute_tool_text(name, args, spec, user, session,
         n = max(1, min(n, 12))
         if not query:
             return "[error] missing memory query"
+        base = (["private:" + str(owner), "org:" + str(owner)]
+                if spec.get("private") else
+                ["org:" + str(owner), "team:" + str(owner)])
+        allowed = spec.get("allowed_scopes")
+        scopes = [s for s in base if _scope_allowed(s, allowed)]
+        if not scopes:
+            return "[error] no memory scope is granted for this key"
         try:
-            mh = await _recall(spec["collection"], spec["model"], query, n)
-            _alog("memory_tool collection=%s hits=%d",
-                  spec["collection"], len(mh))
+            try:
+                mem_settings = _load_settings(owner, store_key) if store_key else {}
+            except Exception:  # noqa: BLE001
+                mem_settings = {}
+            mh = await _recall(
+                spec["collection"], spec["model"], query, n,
+                owner=owner, scopes=scopes,
+                legacy=bool(spec.get("legacy", True)),
+                deep=bool(spec.get("deep")),
+                graph=bool(mem_settings.get("memory_graph")),
+                rerank=bool(mem_settings.get("memory_rerank")))
+            _alog("memory_tool collection=%s hits=%d scopes=%s",
+                  spec["collection"], len(mh), ",".join(scopes))
             return _format_memory_hits(mh)
         except Exception as e:  # noqa: BLE001
             return f"[error] memory search failed: {e}"
+    if kind == "chief":
+        import assistant_chief
+        tool = spec.get("tool")
+        if tool == "chief_directive":
+            return assistant_chief.directive(
+                owner, str(args.get("text") or ""),
+                title=str(args.get("title") or ""))
+        if tool == "chief_ask":
+            import assistant_decisions
+            item = assistant_decisions.ask(
+                owner, str(args.get("question") or ""),
+                options=args.get("options") or [],
+                default=args.get("default"),
+                ttl=args.get("ttl") or 86400)
+            return json.dumps(item or {"error": "invalid question"})
+        if tool == "chief_decisions":
+            import assistant_decisions
+            return json.dumps(assistant_decisions.list_open(owner))
+        return assistant_chief.render(owner)
+    if kind == "learning":
+        import assistant_learning
+        tool = spec.get("tool")
+        if tool == "learning_propose":
+            return json.dumps(assistant_learning.propose(owner))
+        if tool == "learning_list":
+            return json.dumps(assistant_learning.list_candidates(owner))
+        if tool == "learning_promote":
+            return json.dumps(assistant_learning.promote(
+                owner, str(args.get("id") or ""),
+                model_eval=bool(args.get("model_eval", True))))
+        return json.dumps({"error": "unknown learning tool"})
+    if kind == "brain":
+        from farm_addons import memory_backends
+        tool = spec.get("tool")
+        if tool == "brain_budget":
+            import assistant_budget
+            return json.dumps({"limit": assistant_budget.set_limit(
+                owner, args.get("limit") or 0,
+                model=args.get("model") or None)})
+        if tool == "brain_sync":
+            res = await memory_backends.qdrant_sync(
+                owner, collection=str(args.get("collection")
+                                      or spec.get("collection") or ""),
+                model=str(args.get("model") or spec.get("model") or ""),
+                scopes=args.get("scopes"),
+                limit=int(args.get("limit") or 2000))
+            return json.dumps(res)
+        if tool == "brain_import":
+            res = memory_backends.qdrant_import(
+                owner, collection=str(args.get("collection") or ""),
+                limit=int(args.get("limit") or 5000))
+            return json.dumps(res)
+        return json.dumps({"error": "unknown brain tool"})
     if kind == "mcp":
         if spec.get("destructive") and not scoping.destructive_allowed():
             return "[error] destructive tool is not permitted for this key"
@@ -6736,6 +7183,13 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     _max_rounds = (int(agent.get("max_rounds") or 0)
                    or int(getattr(c, "max_rounds", 0) or 0) or _cfg_rounds)
     _max_same = int(agent.get("max_identical") or _cfg_same)
+    try:
+        _pct = int(_load_settings(agent.get("owner") or "",
+                                  agent.get("store_key") or "")
+                   .get("context_compact_percent") or 90)
+    except Exception:  # noqa: BLE001
+        _pct = 90
+    _ctx_limit = _agent_context_limit(model)
     async with httpx.AsyncClient(timeout=timeout) as client:
         rounds = 0
         sig_counts = {}
@@ -6749,6 +7203,16 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                 convo.append({"role": "user",
                               "content": "[agent coordination]\n"
                               + assistant_agents.format_messages(_bus_msgs)})
+            # Sub-agents compact too, but only on whole turns so a tool result
+            # is never separated from its assistant tool_calls turn. Flush the
+            # dropped context to episodic memory first.
+            if (_ctx_limit > 0
+                    and _estimate_tokens(convo) >= int(_ctx_limit * _pct / 100)):
+                _compacted, _dropped, _ = _compact_agent_messages(
+                    convo, _ctx_limit, _pct)
+                if _dropped:
+                    _flush_agent_context(agent, _dropped)
+                    convo = _compacted
             payload = {"model": payload_model, "messages": convo,
                        "stream": True}
             if tools:
@@ -9055,6 +9519,21 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                         await run_in_threadpool(
                             _save_chat, _owner(request), chat_id, saved,
                             None, None, _store_key(request))
+                        try:
+                            import assistant_budget
+                            last_user = ""
+                            for m in reversed(getattr(c, "messages", None) or []):
+                                if str(getattr(m, "role", "")) == "user":
+                                    last_user = str(getattr(m, "content", "") or "")
+                                    break
+                            assistant_budget.record(
+                                _owner(request),
+                                prompt=_estimate_tokens([
+                                    {"role": "user", "content": last_user}]),
+                                completion=(len(str(collected or "")) + 3) // 4,
+                                model=c.model, kind="chat")
+                        except Exception:  # noqa: BLE001
+                            pass
                     except Exception as e:  # noqa: BLE001
                         _alog("turn_persist_failed chat=%s error=%s",
                               chat_id, str(e)[:300], level=logging.WARNING)
@@ -10525,3 +11004,189 @@ async def memory_document(k: DocumentIn, request: Request):
     if not doc:
         raise HTTPException(404, "document not found")
     return doc
+
+
+class ChiefDirectiveIn(pydantic.BaseModel):
+    text: str
+    title: str = ""
+
+
+@router.get("/api/assistant/chief")
+async def chief_status(request: Request):
+    """Chief of Staff operating picture (board, agents, memory)."""
+    import assistant_chief
+    return assistant_chief.status(_owner(request))
+
+
+@router.post("/api/assistant/chief/directive")
+async def chief_directive(k: ChiefDirectiveIn, request: Request):
+    """Record a principal directive as private standing guidance."""
+    import assistant_chief
+    owner = _owner(request)
+    out = assistant_chief.directive(owner, k.text, title=k.title)
+    if out.startswith("[error]"):
+        raise HTTPException(400, out)
+    return {"ok": True, "message": out,
+            "status": assistant_chief.status(owner)}
+
+
+class DecisionAnswerIn(pydantic.BaseModel):
+    choice: str = ""
+
+
+class BrainSyncIn(pydantic.BaseModel):
+    collection: str = ""
+    model: str = ""
+    scopes: list[str] | None = None
+    limit: int = 2000
+
+
+class BrainImportIn(pydantic.BaseModel):
+    collection: str
+    limit: int = 5000
+
+
+class BudgetIn(pydantic.BaseModel):
+    limit: int = 0
+    model: str = ""
+
+
+@router.get("/api/assistant/decisions")
+async def decisions_list(request: Request):
+    import assistant_decisions
+    return {"decisions": assistant_decisions.list_open(_owner(request))}
+
+
+@router.post("/api/assistant/decisions/{decision_id}")
+async def decisions_answer(decision_id: str, k: DecisionAnswerIn,
+                           request: Request):
+    import assistant_decisions
+    item = assistant_decisions.answer(_owner(request), decision_id,
+                                      k.choice)
+    if item is None:
+        raise HTTPException(404, "decision not found or already closed")
+    return {"ok": True, "decision": item}
+
+
+@router.get("/api/assistant/brain")
+async def brain_status(request: Request):
+    from farm_addons import memory_brain
+    import assistant_budget
+    import assistant_decisions
+    import assistant_learning
+    owner = _owner(request)
+    settings = _load_settings(owner, _store_key(request))
+    try:
+        from farm_addons import rerank as rerank_mod
+        rerank_mode = "onnx" if rerank_mod.available() else "lexical"
+    except Exception:  # noqa: BLE001
+        rerank_mode = "lexical"
+    try:
+        rec = access.current_key_record() or {}
+        allowed = rec.get("memory_scopes")
+    except Exception:  # noqa: BLE001
+        allowed = None
+    base = ["private:" + owner, "org:" + owner]
+    scopes = [s for s in base if _scope_allowed(s, allowed)]
+    return {"memory": memory_brain.stats(owner),
+            "budget": assistant_budget.usage(owner),
+            "decisions": assistant_decisions.list_open(owner),
+            "learning": assistant_learning.auto_scan(owner)[:20],
+            "scopes": scopes,
+            "collection": str(settings.get("collection") or ""),
+            "embedding_model": str(settings.get("embedding_model") or ""),
+            "retrieval": {"graph": bool(settings.get("memory_graph")),
+                          "rerank": bool(settings.get("memory_rerank")),
+                          "rerank_mode": rerank_mode}}
+
+
+@router.post("/api/assistant/brain/sync")
+async def brain_sync(k: BrainSyncIn, request: Request):
+    from farm_addons import memory_backends
+    owner = _owner(request)
+    settings = _load_settings(owner, _store_key(request))
+    model = k.model or str(settings.get("embedding_model") or "")
+    collection = k.collection or str(settings.get("collection") or "")
+    if not model:
+        raise HTTPException(400, "embedding model required")
+    return await memory_backends.qdrant_sync(
+        owner, collection=collection, model=model, scopes=k.scopes,
+        limit=k.limit)
+
+
+@router.post("/api/assistant/brain/import")
+async def brain_import(k: BrainImportIn, request: Request):
+    from farm_addons import memory_backends
+    owner = _owner(request)
+    if not k.collection.strip():
+        raise HTTPException(400, "collection required")
+    return memory_backends.qdrant_import(owner, collection=k.collection,
+                                         limit=k.limit)
+
+
+@router.post("/api/assistant/budget")
+async def budget_set(k: BudgetIn, request: Request):
+    import assistant_budget
+    owner = _owner(request)
+    limit = assistant_budget.set_limit(owner, k.limit, model=k.model or None)
+    return {"ok": True, "budget": assistant_budget.usage(owner),
+            "limit": limit}
+
+
+@router.get("/api/assistant/brain/points3d")
+async def brain_points3d(request: Request, max: int = 2000):
+    """File-brain records as 3D nodes for the Memory Visualize layer."""
+    from farm_addons import memory_backends
+    return memory_backends.brain_points(_owner(request), limit=max)
+
+
+@router.get("/api/assistant/brain/record")
+async def brain_record(request: Request, id: str):
+    """Full record for one Memory Visualize brain node (core block or episode)."""
+    from farm_addons import memory_brain
+    owner = _owner(request)
+    rid = str(id or "")
+    if rid.startswith("core:"):
+        label = rid[5:]
+        text = memory_brain.core_get(owner, label)
+        if not text.strip():
+            raise HTTPException(404, "record not found")
+        return {"id": rid, "kind": "core", "scope": "core", "origin": "owner",
+                "text": text}
+    for rec in memory_brain.active_records(owner):
+        if str(rec.get("id")) == rid:
+            return rec
+    for rec in memory_brain.iter_records(owner):
+        if str(rec.get("id")) == rid:
+            return rec
+    raise HTTPException(404, "record not found")
+
+
+@router.get("/api/assistant/learning")
+async def learning_list(request: Request):
+    import assistant_learning
+    return {"candidates": assistant_learning.auto_scan(_owner(request))}
+
+
+@router.post("/api/assistant/learning/propose")
+async def learning_propose(request: Request):
+    import assistant_learning
+    return {"candidates": assistant_learning.propose(_owner(request))}
+
+
+@router.post("/api/assistant/learning/{candidate_id}/dismiss")
+async def learning_dismiss(candidate_id: str, request: Request):
+    import assistant_learning
+    if not assistant_learning.dismiss(_owner(request), candidate_id):
+        raise HTTPException(404, "candidate not found or already closed")
+    return {"ok": True}
+
+
+@router.post("/api/assistant/learning/{candidate_id}/promote")
+async def learning_promote(candidate_id: str, request: Request):
+    import assistant_learning
+    out = assistant_learning.promote(_owner(request), candidate_id,
+                                     model_eval=True)
+    if not out.get("ok"):
+        raise HTTPException(400, str(out.get("reason") or "promotion failed"))
+    return out

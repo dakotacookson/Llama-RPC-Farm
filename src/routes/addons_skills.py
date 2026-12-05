@@ -78,6 +78,10 @@ class ContentIn(pydantic.BaseModel):
     content: str
 
 
+class DescriptionIn(pydantic.BaseModel):
+    description: str = ""
+
+
 @router.get("/api/addons/skills")
 async def list_skills(r: Request):
     tok = (access.request_key(r)
@@ -283,6 +287,43 @@ async def save_skill(slug: str, k: ContentIn, r: Request):
             raise HTTPException(403, "you can only edit your own skills")
     try:
         skills.save_skill(slug, k.content)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+def _assert_can_write(slug: str, r: Request):
+    if builtin_skills.is_builtin(slug):
+        raise HTTPException(403, "built-in skill is read-only")
+    actor = _actor(r)
+    if not actor["admin"]:
+        if not actor["token"]:
+            raise HTTPException(401, "access key required")
+        owner = skills.owner_of(slug)
+        if slug not in skills.installed_slugs():
+            raise HTTPException(404, "not found")
+        if not owner or owner.get("owner") != skills.owner_id(actor["token"]):
+            raise HTTPException(403, "you can only edit your own skills")
+    return actor
+
+
+@router.post("/api/addons/skills/{slug}/description")
+async def update_skill_description(slug: str, k: DescriptionIn, r: Request):
+    """Apply a curator-suggested description to an owned skill."""
+    _assert_can_write(slug, r)
+    try:
+        skills.update_description(slug, k.description)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True}
+
+
+@router.post("/api/addons/skills/{slug}/touch")
+async def touch_skill(slug: str, r: Request):
+    """Mark an owned skill reviewed (updates its mtime; content unchanged)."""
+    _assert_can_write(slug, r)
+    try:
+        skills.touch_skill(slug)
     except Exception as e:
         raise HTTPException(400, str(e))
     return {"ok": True}

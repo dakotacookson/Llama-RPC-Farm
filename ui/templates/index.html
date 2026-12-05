@@ -1192,6 +1192,7 @@ technical | bugs, errors, login problems</textarea></label>
       </div>
     </div>
   </div>
+
 </section>
 
 <!-- Settings -->
@@ -1711,6 +1712,13 @@ technical | bugs, errors, login problems</textarea></label>
             </div>
             <input type="hidden" id="acc-memory-restrict" value="false">
             <div class="launch-grid" id="acc-memory-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
+            <div style="margin-top:10px">
+              <h3 style="font-size:0.95em; margin:0 0 6px">Memory scopes (optional)</h3>
+              <p class="hint" style="margin:0 0 6px">Comma-separated scopes this key may read/write, e.g. <code>private:*</code>, <code>org:*</code>, <code>board:*</code>. Blank = all granted scopes.</p>
+              <label class="acc-field">Scopes
+                <input type="text" id="acc-key-scopes" placeholder="private:*, org:*, board:*" autocomplete="off">
+              </label>
+            </div>
           </div>
           <div class="actions">
             <button class="small" id="acc-key-generate">Generate key</button>
@@ -1762,6 +1770,19 @@ technical | bugs, errors, login problems</textarea></label>
     </section>
     <!-- Web login (vault-backed): username/password resolves to the
        login's access key — the browser never needs key management -->
+  <div id="memory-point-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" id="memory-point-modal-backdrop"></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:1040px; width:min(96vw,1040px)">
+      <div class="modal-header">
+        <h3 id="memory-point-modal-title"><i class="fa-solid fa-magnifying-glass-chart"></i> Memory point</h3>
+        <button class="small" id="memory-point-modal-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="modal-body" id="memory-point-modal-body" style="max-height:74vh; overflow:auto">
+        <div class="hint">Loading…</div>
+      </div>
+    </div>
+  </div>
+
   <div id="docs-modal" class="modal hidden" aria-hidden="true">
     <div class="modal-backdrop" data-docs-close></div>
     <div class="docs-dialog" role="dialog" aria-modal="true" aria-label="Help and documentation">
@@ -2356,8 +2377,16 @@ technical | bugs, errors, login problems</textarea></label>
           <h3 style="margin:0; flex:1">Skill curator</h3>
           <button class="small" id="addons-skills-curator-scan"><i class="fa-solid fa-wand-magic-sparkles"></i> Scan for proposals</button>
         </div>
-        <p class="hint" style="margin:4px 0 8px">Read-only suggestions for duplicate, stale, or weakly described skills. Nothing is changed automatically.</p>
+        <p class="hint" style="margin:4px 0 8px">Suggestions for duplicate, stale, or weakly described skills. Nothing changes until you apply an action.</p>
         <div id="addons-skills-curator"><span class="hint">No scan yet.</span></div>
+      </div>
+      <div class="card">
+        <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap">
+          <h3 style="margin:0; flex:1">Learned skill candidates</h3>
+          <span class="hint">Scanned automatically from successful episodes</span>
+        </div>
+        <p class="hint" style="margin:4px 0 8px">Promote to install as a skill, or dismiss. Nothing is installed without review.</p>
+        <div id="addons-learning-list"><span class="hint">loading…</span></div>
       </div>
       <div class="card">
         <h3 style="margin:0 0 8px">Installed skills</h3>
@@ -2534,7 +2563,7 @@ technical | bugs, errors, login problems</textarea></label>
           <div style="width:46px; height:46px; border-radius:13px; display:flex; align-items:center; justify-content:center; font-size:21px; background:var(--accent-dim); color:var(--accent); flex:0 0 auto"><i class="fa-solid fa-brain"></i></div>
           <div style="flex:1; min-width:200px">
             <h2 style="margin:0; font-size:1.3em">Memory</h2>
-            <div class="hint" style="margin-top:2px">Vector RAG, graph, and 3D memory visualizer.</div>
+            <div class="hint" style="margin-top:2px">Vector RAG, graph, and 3D memory visualizer. The Harness brain is file-first; Qdrant is a derived index and Obsidian a mirror.</div>
           </div>
           <button class="small" id="memory-hub-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
         </div>
@@ -2680,6 +2709,15 @@ technical | bugs, errors, login problems</textarea></label>
                 <canvas id="memory-viz-canvas" style="width:100%; height:100%; display:block"></canvas>
               </div>
               <div class="hint" id="memory-viz-meta" style="margin-top:6px">Select one or more collection layers, then Visualize.</div>
+              <div id="memory-viz-focus" class="card" style="display:none; margin-top:10px; padding:10px; border:1px solid var(--border-soft)">
+                <div style="display:flex; align-items:center; gap:8px">
+                  <i class="fa-solid fa-crosshairs" style="color:var(--accent)"></i>
+                  <b id="memory-viz-focus-title" style="flex:1; overflow-wrap:anywhere">Focus</b>
+                  <button class="small" id="memory-viz-focus-exit" title="Exit focus (Esc)" aria-label="Exit focus"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div id="memory-viz-focus-meta" class="hint" style="margin-top:4px"></div>
+                <div id="memory-viz-focus-list" style="margin-top:6px; display:flex; flex-direction:column; gap:3px"></div>
+              </div>
             </div>
             <aside id="memory-viz-sidebar" style="width:280px; flex:0 0 280px; border-left:1px solid var(--border-soft); padding-left:12px; max-height:72vh; overflow:auto">
               <div style="margin-bottom:10px">
@@ -2703,7 +2741,7 @@ technical | bugs, errors, login problems</textarea></label>
               <div id="memory-viz-legend" style="margin-top:10px"></div>
             </aside>
           </div>
-          <div class="hint" style="margin-top:6px">Nodes are sampled points; links connect each point to its nearest neighbours. Each collection is a colour layer; select several to combine.</div>
+          <div class="hint" style="margin-top:6px">Nodes are sampled points; links connect each point to its nearest neighbours. Click any node to zoom in on it and see its direct connections; click a related node to follow the link, or press Esc / the ✕ button to zoom back out. Each collection is a colour layer; the Harness brain is a file-backed layer (core blocks + active records); select several to combine.</div>
         </div>
       </div>
     </section>
@@ -2929,6 +2967,7 @@ technical | bugs, errors, login problems</textarea></label>
               <button type="button" class="asst-tool-act" id="asst-agent-select-all" title="Select all visible agents"><i class="fa-solid fa-list-check"></i> All</button>
               <button type="button" class="asst-tool-act" id="asst-agents-refresh" title="Refresh agents"><i class="fa-solid fa-rotate"></i></button>
               <button type="button" class="asst-tool-act" id="asst-agents-board" title="Shared run board"><i class="fa-solid fa-clipboard-list"></i></button>
+              <button type="button" class="asst-tool-act" id="asst-agents-chief" title="Chief of Staff"><i class="fa-solid fa-user-tie"></i></button>
             </div>
             <div class="asst-agents-context" id="asst-agents-context"></div>
             <div class="asst-agents-slots" id="asst-agents-slots"></div>
@@ -3062,7 +3101,26 @@ technical | bugs, errors, login problems</textarea></label>
                 <div class="asst-sec" data-asst-panel="memory" hidden>
                   <h3>Memory</h3>
                   <div id="asst-memory-status" class="hint" style="margin-bottom:8px">checking…</div>
-                  <label>Collection <select id="asst-collection"><option value="">(none)</option></select></label>
+
+                  <div style="border:1px solid var(--border-soft); border-radius:9px; background:var(--inset); padding:10px 12px; margin-bottom:10px">
+                    <div id="asst-brain-status" class="hint">brain: checking…</div>
+                    <div id="asst-brain-budget" class="hint" style="margin-top:4px"></div>
+                    <div id="asst-brain-scopes" class="hint" style="margin-top:4px"></div>
+                    <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
+                      <label class="hw-chip" title="Add temporal/entity-graph facts to recall"><input type="checkbox" id="asst-memory-graph"><span class="chip-name">temporal graph</span></label>
+                      <label class="hw-chip" title="Rerank fused recall locally (ONNX if configured, else lexical)"><input type="checkbox" id="asst-memory-rerank"><span class="chip-name">rerank recall</span></label>
+                      <span id="asst-rerank-status" class="hint"></span>
+                    </div>
+                    <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center">
+                      <input id="asst-budget-limit" type="number" min="0" placeholder="daily token cap (0 = ∞)" style="width:190px">
+                      <button class="small" id="asst-budget-save">Set budget</button>
+                      <button class="small" id="asst-brain-sync"><i class="fa-solid fa-rotate"></i> Rebuild Qdrant index</button>
+                      <button class="small" id="asst-brain-import"><i class="fa-solid fa-file-import"></i> Import legacy</button>
+                    </div>
+                    <div id="asst-brain-msg" class="hint" style="margin-top:6px"></div>
+                  </div>
+
+                  <label>Memory collection <select id="asst-collection"><option value="">(none)</option></select></label>
                   <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
                     <input id="asst-new-collection" placeholder="new collection name" style="flex:1; min-width:140px">
                     <button class="small" id="asst-create-collection"><i class="fa-solid fa-plus"></i> Create</button>
@@ -3071,7 +3129,8 @@ technical | bugs, errors, login problems</textarea></label>
                     <button class="small danger" id="asst-clear-memory"><i class="fa-solid fa-eraser"></i> Clear collection</button>
                     <button class="small danger" id="asst-delete-memory"><i class="fa-solid fa-trash"></i> Delete collection</button>
                   </div>
-                  <div class="hint" style="margin-top:6px">Documents are uploaded from the chat composer. Memory is always on: matching chunks from the selected collection are recalled automatically. <b>Clear</b> removes all points; <b>Delete</b> drops and recreates the collection.</div>
+                  <div class="hint" style="margin-top:6px">Memory is <b>tool-driven</b>: the assistant calls <code>search_memory</code> when a request needs stored context. The file store is the source of truth; the selected Qdrant collection is a derived index. <b>Clear/Delete</b> affect only that collection.</div>
+
                 </div>
                 <div class="asst-sec" data-asst-panel="generation" hidden>
                   <h3>Generation</h3>

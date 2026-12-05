@@ -865,3 +865,161 @@ anything that runs shell commands:
   agent over stdio with `assistant_acp` + `LocalAcpTransport`, a strict env
   allowlist (no FARM_* secrets), and the Farm MCP endpoint `127.0.0.1:8198/mcp`.
 - Detection is cached 60s; do not run it on the hot path uncached.
+
+## 2026-12-05 memory brain foundation (feat/memory-brain)
+
+- **Sub-agent compaction (turn-aware).** `_compact_agent_messages` +
+  `_agent_turn_blocks` in `src/routes/assistant.py` compact a sub-agent's live
+  `convo` under the model's per-slot context. Whole assistant→tool turns stay
+  atomic, so a `tool` message is never orphaned. Before dropping, the prefix is
+  flushed via `_flush_agent_context` (episodic record, `session=run`,
+  non-promotable) and a bounded copy is kept on `agent["context_summary"]`.
+  `assistant_agents.add_message` caps the persisted transcript (400 messages /
+  60k chars). The stored chat is never mutated.
+- **No durable memory writes from sub-agents.** `_assistant_tool_specs` gives
+  `for_subagent=True` callers `search_memory` only; `save_memory` is main-chat
+  only. Durable promotion belongs to the chat and (planned) the gated
+  consolidation pass — a worker that can save is a poisoning vector.
+- **Memory brain (new).** `src/farm_addons/memory_brain.py` = file-first,
+  human-inspectable memory: curated core markdown blocks with hard char limits
+  and pre-image history, append-only daily JSONL episodes, a derived
+  rebuildable SQLite FTS index, origin/session provenance, a structural
+  promotion gate (untrusted/system and run/cron/heartbeat sessions never
+  promote facts/preferences/decisions), deterministic uuid5 ids, and Jaccard
+  supersede. Qdrant/Obsidian are optional backends (planned); the file store
+  always works. See `docs/memory-brain.md`.
+- **Board auto-dispatch trap.** New boards default `auto_dispatch=true`, so
+  lead-authored tracking cards WILL be dispatched by the scheduler. Call
+  `assistant_board.set_setting(owner, board, "auto_dispatch", False)` before
+  using a board purely as a plan/tracking board.
+
+## 2026-12-05 memory brain phases 2–4
+
+- **Board → episodic memory.** `assistant_board._episode` writes a bounded,
+  redacted episode on `complete_card`, `apply_verdict`, `land_card`, and
+  `fail_card` (scope `board:<chat_id>`, `origin=agent`, `session=run` →
+  non-promotable). Best-effort; it never blocks or fails a board write.
+- **Durable agent bus.** `assistant_agents.send_message` also persists each
+  message as a run episode (`scope run:<run_id>`, kind `note`). The in-process
+  bus stays the delivery path; memory is the durable thread.
+- **Chief of Staff.** `src/assistant_chief.py` + `agents/team/chief-of-staff.md`.
+  Deterministic `status`/`render`, private `directive` (decision @
+  `private:<owner>` + bounded `standing_orders`), and a background tick
+  (`start`/`stop` in `app.py`) that reclaims stale leases, raises deduped
+  notifications, and consolidates memory hourly. Main-chat tools `chief_status`
+  and `chief_directive`; routes `GET /api/assistant/chief` and
+  `POST /api/assistant/chief/directive`; Agents-toolbar Chief button.
+  No model call on the tick path.
+- **Key-level memory scopes.** `access_keys.<key>.memory_scopes` (exact or
+  `prefix:*`, `*` = all) normalizes into the key record. `_assistant_tool_specs`
+  carries it as `allowed_scopes`; `_scope_allowed` filters the base scopes and
+  gates `save_memory` — default-deny for scopes outside the key grant.
+- **Still planned:** LLM review/escalation lane, hard token-budget enforcement,
+  optional Qdrant/Obsidian mirrors, Access-UI editor for `memory_scopes`, and
+  the procedural learning loop.
+
+## 2026-12-05 brain operations: budget, decisions, learning, backends
+
+- **Token ledger + swarm gate.** `src/assistant_budget.py` stores per-owner/day
+  `{prompt,completion,calls}` under `state_dir(owner)/budget.json`.
+  `FARM_DAILY_TOKEN_BUDGET` is the 0 = unlimited default. `assistant_agents._run`
+  refuses a spawn over budget; `_finish`, the chat turn, and the chief review
+  record usage. `brain_budget` / `POST /api/assistant/budget` set the cap.
+- **Async decision queue.** `src/assistant_decisions.py`: question + options +
+  TTL + optional default, notification on ask, `answer` writes a private
+  decision, `sweep` expires and applies the owner-authorised default. Tools
+  `chief_ask`/`chief_decisions`; routes `/api/assistant/decisions*`; the Chief
+  panel answers them.
+- **Chief autonomy + review.** The tick auto-retries blocked cards (cooldown,
+  attempts-gated), sweeps decisions, consolidates hourly, and runs a budgeted
+  cadence review (`FARM_CHIEF_REVIEW_SECONDS`, default 6 h) through the
+  patchable `_review_completion`. The plan goes to notifications + private
+  memory. No key / nothing to review / over budget → no call.
+- **Optional backends.** `src/farm_addons/memory_backends.py`: explicit
+  `qdrant_sync` rebuild and `qdrant_import` (proxy-only), plus `obsidian_write`
+  mirror behind `FARM_MEMORY_OBSIDIAN=1`. Never on the hot write path.
+- **Procedural learning.** `src/assistant_learning.py`: candidates from
+  successful episodes, structural gate (name/description/body/secret/dedupe),
+  explicit `promote` → `skills.create_skill`. Tools `learning_*`; routes.
+- **Deep recall.** `memory_brain.deep_recall` scans the raw episode files when
+  the FTS lane misses; main-chat `_recall(deep=...)` uses it.
+- **Access UI scopes.** `access_keys.<key>.memory_scopes` is editable in the key
+  editor Memory step, normalized in `views.py` and enforced by `access.py`.
+- **Remaining:** a behavioural (model-scored) evaluation for learned skills and
+  per-model budget refinement.
+
+## 2026-12-05 brain UI + live-path hardening
+
+- **Harness → Settings → Memory** now surfaces the brain: file-store stats,
+  today's token budget (owner + per-model), granted scopes, set-budget,
+  "Rebuild Qdrant index", "Import legacy", and learned-skill staging/promotion.
+  Copy is tool-driven, not auto-recall; the collection controls still manage the
+  selected Qdrant collection only.
+- **Farm Addons → Memory** hub shows a read-only Harness brain stat/card and
+  states that Qdrant is a derived index and Obsidian a mirror.
+- **`qdrant_sync` hardening:** indexes only `active_records`, prunes
+  `inactive_ids` from the collection, refuses a collection whose vector size
+  differs from the embedding model, and the `brain_sync` tool now carries
+  `c.collection` (it no longer defaults to the hashed owner collection).
+- **Chief review targeting:** `_target` resolves the gateway, Ollama Cloud, or
+  `prov:` provider (base/key/model) and `_review_completion` uses
+  `_openai_chat_url`, so cloud/provider chat models work.
+- **Per-model budget:** `assistant_budget` records a per-model breakdown, adds
+  per-model caps, and the sub-agent spawn gate checks the agent's model.
+- **Learning gate:** `promote(model_eval=True)` adds an optional model-scored
+  rubric review (budget-gated) on top of the structural gate; it falls back to
+  structural when no model target resolves. Execution-replay eval is still a
+  separate, larger harness.
+
+## 2026-12-05 automatic learned-skill scan
+
+- `assistant_learning.auto_scan(owner)` is a throttled (1 h, `FARM_LEARNING_AUTO_SECONDS`)
+  proposal pass; `propose()` remains the explicit primitive. `/api/assistant/brain`
+  and `/api/assistant/learning` now use `auto_scan`, so the Memory pane fills
+  candidates without a button.
+- `assistant_chief.tick` calls `auto_scan` (throttled) per owner; the chief loop
+  also runs `assistant_learning.sweep_all()` hourly over Assistant owners, so
+  users with no auto-dispatch board still get automatic staging.
+- The Harness → Settings → Memory "Scan episodes" button is removed; the pane
+  says scans run automatically and only the promote action remains.
+
+## 2026-12-05 learned-skill candidates move to the Skills page
+
+- Harness → Settings → Memory no longer renders the Learned skills block; the
+  pane is brain stats/budget/scopes + Qdrant index controls only.
+- Farm Addons → Skills has a "Learned skill candidates" card (auto-scanned)
+  with Promote/Dismiss, beside Installed skills. `loadAddonsSkills()` also calls
+  `loadAddonsLearning()`, so the list loads with the page.
+- `assistant_learning.dismiss()` + `POST /api/assistant/learning/{id}/dismiss`;
+  promote reloads the installed skills list.
+
+## 2026-12-05 formal memory evaluations
+
+- `src/memory_eval.py` + `scripts/memory_eval.py`: LongMemEval, LoCoMo, and a
+  generic adapter; ingests into a throw-away owner with `eval:<case>` scopes
+  through the real write/recall paths; reports recall@k, token-F1/exact,
+  optional model answer/judge, tokens, and latency; writes JSON + Markdown.
+- `memory_brain.remember(created=..., unique=...)`: historical timestamps for
+  datasets and a unique-episode mode that skips near-duplicate supersede.
+- Datasets are not vendored; `docs/memory-evals.md` has download commands,
+  schema notes, commands, ablations, and the vendor-comparability caveat.
+- CI uses tiny synthetic cases only (`tests/test_memory_eval.py`), no model or
+  network. Full runs are opt-in; `--answer model` needs `--owner`.
+
+## 2026-12-05 temporal graph, tiny reranker, eval ablations
+
+- **Bi-temporal entity graph (derived).** `memory_brain` gains `entities`,
+  `entity_aliases`, `fact_edges`, and `remember(subject=,predicate=,object=,
+  valid_from=,valid_to=)`. A newer fact for the same subject+predicate closes
+  the prior edge and `mem` row (`valid_to`, `superseded_by`). `recall(as_of=)`
+  filters by validity; `graph_recall(query, as_of=, hops=)` does entity seeding
+  + bounded hop expansion. `rebuild_index` rebuilds the graph; the files remain
+  canonical. (Entity resolution is exact canonical + alias table today; LLM
+  extraction will feed structured facts.)
+- **Optional tiny reranker.** `src/farm_addons/rerank.py`: ONNX cross-encoder at
+  `FARM_RERANK_MODEL` (`model.onnx` + `tokenizer.json`, e.g.
+  `ms-marco-MiniLM-L-6-v2`), lazy/CPU, lexical fallback; no model vendored.
+- **Eval ablations.** `src/memory_eval.py` / `scripts/memory_eval.py` add
+  `--graph`, `--hops`, `--rerank`; retrieval fuses FTS/deep/graph with RRF then
+  reranks. Reports record the config. Tests cover as-of graph, supersede,
+  rebuild, lexical rerank, and graph+rerank retrieval.
