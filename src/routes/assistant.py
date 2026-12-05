@@ -7751,6 +7751,14 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                                         key, backend_id, sid)
         acp = entry["acp"]
         sid = entry["session_id"]
+        # Make the agent itself honour the Harness bypass setting. Off means
+        # Manual, so change requests surface as approvals through our modal.
+        _mode = ("bypassPermissions"
+                 if settings.get("bypass_permissions") else "default")
+        try:
+            await acp.set_mode(sid, _mode)
+        except Exception:
+            pass
         if harness_model:
             try:
                 await acp.set_config_option(sid, "model", harness_model)
@@ -7985,7 +7993,10 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                 owner, {"kind": "backend_prompt", "session_key": session_key,
                         "args": {"sessionId": sess["session_id"],
                                  "text": last_user,
-                                 "harness_model": str(getattr(c, "harness_model", "") or "")}},
+                                 "harness_model": str(getattr(c, "harness_model", "") or ""),
+                                 "permission_mode": ("bypassPermissions"
+                                                     if settings.get("bypass_permissions")
+                                                     else "default")}},
                 timeout=7200, harness_id=hid, on_event=on_event))
             full_parts, reason_parts = [], []
             perm_tasks = set()

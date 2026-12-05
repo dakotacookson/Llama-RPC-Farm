@@ -161,3 +161,14 @@ Sonnet 5.5, Haiku 5.5, …). The list comes from a short, cached ACP session pro
 Harnesses card. Selecting one sends `harness_model`; the farm calls
 `session/set_config_option(cfg="model", value=…)` before the prompt. The ACP
 `default` entry is offered as **Auto**.
+
+## Permissions and bypass
+
+The Harness **Full bypass** setting (`bypass_permissions`) is applied to the ACP
+session itself: when on, the farm calls `session/set_mode` with
+`bypassPermissions` and also auto-allows any permission request. When off, it
+sets the agent to **Manual** (`default`) so change requests come back as
+`session/request_permission`; the farm surfaces each as the normal Harness
+approval modal (Yes / Yes-always / No) and sends the chosen ACP option back.
+Companion hosts get the same `permission_mode` in the prompt job and set it on
+their ACP bridge.

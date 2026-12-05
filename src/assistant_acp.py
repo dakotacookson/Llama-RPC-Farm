@@ -202,6 +202,13 @@ class AcpSession:
             return sid
         raise AcpError("session/new returned no sessionId")
 
+    async def set_mode(self, session_id, mode_id):
+        """Set the session permission mode (e.g. ``default`` / ``bypassPermissions``)."""
+        return await self._request("session/set_mode", {
+            "sessionId": session_id,
+            "modeId": mode_id,
+        })
+
     async def set_config_option(self, session_id, config_id, value):
         """Set one session config option (e.g. the model). Returns the result."""
         return await self._request("session/set_config_option", {
