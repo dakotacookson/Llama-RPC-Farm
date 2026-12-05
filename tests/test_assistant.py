@@ -1070,3 +1070,20 @@ def test_bulk_delete_empty_render_resets_controls():
         js = f.read()
     assert "Empty branch still has to reset the bulk bar" in js
     assert "Reset the bulk controls even when the list is now empty" in js
+
+
+def test_chat_backend_roundtrip(monkeypatch, tmp_path):
+    monkeypatch.setattr(assistant.runtime_paths, "data_dir",
+                        lambda: str(tmp_path))
+    owner, key = "backend-user", ""
+    c = assistant._create_chat(owner, "pinned", key)
+    assert c.get("backend") == ""
+    assistant._set_chat_backend(owner, c["id"], key, "claude-code")
+    assert assistant._chat_backend(owner, key, c["id"]) == "claude-code"
+    assert assistant._get_chat(owner, c["id"], key)["backend"] == "claude-code"
+
+
+def test_backend_refusal_text_names_code():
+    txt = assistant._backend_refusal_text(
+        "claude-code", {"ok": False, "code": "harness_offline"})
+    assert "claude-code" in txt and "offline" in txt

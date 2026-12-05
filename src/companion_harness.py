@@ -12,6 +12,7 @@ import uuid
 
 _STATE: dict = {}
 _RESULTS: dict = {}
+_JOB_EVENTS: dict = {}   # job_id -> callback(event)
 _WS_SENDERS: dict = {}
 _WS_CLOSERS: dict = {}
 
@@ -326,9 +327,33 @@ async def next_ws_job(owner: str, harness_id: str, timeout: float = 20.0):
     return job
 
 
+def register_job_events(job_id: str, cb) -> None:
+    if job_id and callable(cb):
+        _JOB_EVENTS[str(job_id)] = cb
+
+
+def unregister_job_events(job_id: str) -> None:
+    _JOB_EVENTS.pop(str(job_id or ""), None)
+
+
+async def dispatch_job_event(owner: str, job_id: str, event) -> None:
+    """Deliver a streamed companion/job event (e.g. an ACP frame) to the
+    waiter registered for that job id."""
+    cb = _JOB_EVENTS.get(str(job_id or ""))
+    if cb is None:
+        return
+    try:
+        out = cb(event)
+        if asyncio.iscoroutine(out):
+            await out
+    except Exception:
+        pass
+
+
 async def enqueue_job(owner: str, job: dict, timeout: int = 60,
                       harness_id: str | None = None,
-                      wait: float | None = None) -> dict:
+                      wait: float | None = None,
+                      on_event=None) -> dict:
     h = _active_harness(owner, harness_id)
     if h is None:
         return {"ok": False,
@@ -339,6 +364,8 @@ async def enqueue_job(owner: str, job: dict, timeout: int = 60,
     job_id = uuid.uuid4().hex
     fut = asyncio.get_running_loop().create_future()
     _RESULTS[job_id] = (owner, fut, hid)
+    if on_event is not None:
+        register_job_events(job_id, on_event)
     payload = dict(job or {})
     payload["id"] = job_id
     ws = str(h.get("workspace") or "")
@@ -360,6 +387,7 @@ async def enqueue_job(owner: str, job: dict, timeout: int = 60,
                 "harness_id": hid}
     finally:
         _RESULTS.pop(job_id, None)
+        unregister_job_events(job_id)
     _clear_degraded(h)
     return res
 
