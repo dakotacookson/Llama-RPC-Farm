@@ -15303,7 +15303,7 @@ function renderAddonsAgents(list) {
       if (!await uiConfirm(`Delete private agent '${b.dataset.agentDel}'?`)) return;
       try {
         await api("DELETE", `/api/addons/agents/${encodeURIComponent(b.dataset.agentDel)}`);
-        toast("deleted", "ok"); loadAddonsAgents();
+        toast("deleted", "ok"); loadAddonsAgents(); _syncAgentRoles();
       } catch (e) { toast(e.message, "bad"); }
     };
   });
@@ -15398,6 +15398,7 @@ async function addonsCreateAgent() {
     $("#addons-agents-model").value = "";
     toast("agent created", "ok");
     loadAddonsAgents();
+    _syncAgentRoles();
   } catch (e) {
     if (msg) msg.textContent = e.message || String(e);
   }
@@ -19868,8 +19869,8 @@ function _asstRenderAgentRoles() {
 
 async function _asstLoadAgentRoles() {
   try {
-    const r = await api("GET", "/api/assistant/agent-profiles");
-    _asstAgentRoles = (r.profiles || []).slice().sort((a, b) =>
+    const r = await api("GET", "/api/assistant/agent-roles");
+    _asstAgentRoles = (r.roles || []).slice().sort((a, b) =>
       String(a.id || "").localeCompare(String(b.id || "")));
     _asstAgentRolesLoaded = true;
     _asstRenderAgentRoles();
@@ -19878,6 +19879,13 @@ async function _asstLoadAgentRoles() {
     _asstAgentRolesLoaded = true;
     _asstRenderAgentRoles();
   }
+}
+
+// Farm Addons is the canonical role catalog; after any role mutation refresh
+// the Harness Tools → Agents list so the two never drift.
+function _syncAgentRoles() {
+  _asstAgentRolesLoaded = false;
+  try { _asstLoadAgentRoles(); } catch (_) {}
 }
 
 function _asstRenderTools() {
@@ -21630,6 +21638,10 @@ function _asstRenderAgents() {
   if (!host) return;
   if (!_asstAgentRows.length) {
     host.innerHTML = '<span class="hint">No sub-agents yet. Ask for parallel work and the model can spawn them.</span>';
+    _asstAgentVisibleIds = new Set();
+    _asstAgentSelIds.clear();
+    // Reset the bulk controls even when the list is now empty (mass delete).
+    _asstAgentBulkRender();
     return;
   }
   _asstAgentRows = _asstAgentRows.filter(_asstAgentVisible);
@@ -22072,6 +22084,9 @@ async function _asstDeleteSelectedChats() {
   catch (_) {}
   _asstChatSel.clear();
   _asstChatSelectMode = false;
+  // Local-first: drop the rows immediately so the bulk bar resets even if the
+  // server response is slow or omits the refreshed list.
+  _asst.chatList = (_asst.chatList || []).filter(c => !ids.includes(c.id));
   if (last) {
     _asst.chatList = (last.chats && last.chats.chats) || [];
     const active = last.chats && last.chats.active;
@@ -22129,6 +22144,11 @@ function _asstRenderChatList() {
   if (!rows.length) {
     host.innerHTML = q ? '<span class="hint">No matching chats.</span>' : emptyStateHTML("fa-comments", "No chats yet", "Start a conversation with your Harness.", "New chat", "new-chat");
     _asstKnownChatIds = new Set();
+    _asstVisibleChatIds = new Set();
+    _asstChatSel.clear();
+    // Empty branch still has to reset the bulk bar; otherwise a mass delete
+    // that empties the list leaves "Delete (N)" frozen on screen.
+    _asstChatBulkRender();
     return;
   }
   const prev = _asstKnownChatIds;

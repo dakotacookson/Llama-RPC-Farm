@@ -58,6 +58,12 @@ an unowned/shared role.
   board tools) and is never routed through `_run_board_card_agent`.
 - Sub-agents share an in-process **message bus** (`message_agents`/
   `read_agent_messages`); it grants coordination, never spawn.
+- **This store is the canonical role catalog.** `GET /api/assistant/agent-roles`
+  returns team + custom roles and feeds the Harness Tools → Agents list and the
+  roles `spawn_agents`/board cards use. `/api/assistant/agent-profiles`
+  (builtins Build/Plan/Explore/Review) is a *separate* chat/desktop-agent
+  concept. Do not merge them; mutate roles here and `_syncAgentRoles()` refreshes
+  the Harness list.
 
 ## Recipes
 - **Add a built-in role:** add `agents/team/<id>.md`, add aliases/pipeline if it

@@ -70,6 +70,11 @@ simple request/response.
 - **Artifacts are sandbox-confined.** They come from the terminal addon's
   `~/artifacts` via `/api/addons/terminal/artifacts`; never accept a host path.
   A test tab is independent request/response — its loader is not the Assistant.
+- **Bulk selection bars must reset on the empty render.** `_asstRenderChatList`,
+  `_asstRenderAgents`, and `_asstLoadArtifacts` each have an early return when
+  the list is empty; every branch must clear the selection/visible-id set and
+  call its bulk-render function. Otherwise a mass delete that empties the list
+  leaves `Delete (N)` frozen on screen even though the backend succeeded.
 
 ## Recipes
 ### Add an SSE event type
@@ -138,3 +143,8 @@ leaving the tab without opening settings does not overwrite them).
 Assistant changes are user-facing: update `docs/api.md`, assistant/memory docs,
 `src/farmctl.py` (`farmctl assistant`) when scriptable, and the sibling
 `../llama-rpc-farm-site`. Restart `./restart.sh --ui` after Python edits.
+
+- **Kanban fits by default.** `.kb-col` uses `flex: 1 1 0; min-width: 0` so the
+  six columns share the panel width with no horizontal scroll on a normal
+  viewport. Fixed-width columns (`min-width: 78vw`) belong only inside the
+  `max-width: 720px` mobile breakpoint; don't reintroduce a desktop minimum.

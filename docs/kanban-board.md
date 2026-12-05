@@ -463,6 +463,14 @@ No agent edits another agent's files. Do not commit; the integrator commits.
 
 ## Unified with the existing sub-agent system
 
+- **One role catalog.** `Farm Addons → Agents` is the canonical list of agent
+  roles (built-in team roles + custom roles). It drives both the Harness
+  **Tools → Agents** list (`GET /api/assistant/agent-roles`) and the roles a
+  Kanban card or `spawn_agents` can use. Adding, editing, or deleting a role in
+  Farm Addons changes exactly that set; the Harness refreshes the list after a
+  mutation. Agent *profiles* (`/api/assistant/agent-profiles`, including
+  Build/Plan/Explore/Review) are a separate concept for the chat/desktop agent
+  and are not the sub-agent role catalog.
 - `spawn_agents` now mirrors every task to a board card by default (set
   `track_on_board:false` to opt out). Pass `agent` to use a developer team role:
   the same role is stored on the card (`agent_profile`), the Agents tab shows
