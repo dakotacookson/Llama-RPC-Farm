@@ -5485,7 +5485,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0, pool=60.0)
     _cfg_rounds, _cfg_same = _loop_limits(agent.get("owner") or "",
                                          agent.get("store_key") or "")
-    _max_rounds = int(getattr(c, "max_rounds", 0) or 0) or _cfg_rounds
+    _max_rounds = (int(agent.get("max_rounds") or 0)
+                   or int(getattr(c, "max_rounds", 0) or 0) or _cfg_rounds)
     _max_same = int(agent.get("max_identical") or _cfg_same)
     async with httpx.AsyncClient(timeout=timeout) as client:
         rounds = 0
@@ -5717,6 +5718,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
             a = assistant_agents.create(
                 owner, key, str(t.get("name") or task)[:80], model, task,
                 parent_chat=getattr(c, "chat_id", "") or "")
+            a["max_rounds"] = _dynamic_round_budget(model, task)
             if prof:
                 a["agent_profile"] = prof.get("id") or ""
                 a["profile_system"] = str(prof.get("system") or "")
@@ -5789,14 +5791,44 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
     return "[error] unknown agent tool"
 
 
+def _dynamic_round_budget(model: str, task: str) -> int:
+    """Round budget sized by the model's per-slot context and task size."""
+    try:
+        ctx = int(assistant_agents.context_per_slot(model) or 8192)
+    except Exception:
+        ctx = 8192
+    base = 12 + min(80, max(0, ctx) // 1024)
+    size = len(str(task or ""))
+    base += min(60, size // 300)
+    return max(12, min(160, base))
+
+
 async def _board_spawn_for_request(card: dict, request: Request,
                                    model: str = "") -> str:
     """Spawn a sub-agent to work one Kanban card (request-scoped)."""
     owner = _owner(request)
     key = _store_key(request)
     user = _login_name(request)
-    settings = _load_settings(owner, key)
     ctx = await run_in_threadpool(_context, request)
+    _terminal = _terminal_target(owner, key)
+    companion = (_terminal == "companion") and companion_harness.connected(owner)
+    ctx["farm_native"] = bool(_control_identity() and _terminal == "farm")
+    fwd = {}
+    sid = request.cookies.get("farm_session") if request else ""
+    if sid:
+        fwd["cookie"] = "farm_session=" + sid
+    tok = access.request_key(request) if request else ""
+    if tok:
+        fwd["authorization"] = "Bearer " + tok
+    session = "assistant-" + owner[:16]
+    return await _board_spawn_card(card, owner, key, user, session, ctx,
+                                   fwd, companion, model=model)
+
+
+async def _board_spawn_card(card: dict, owner: str, key: str, user: str,
+                            session: str, ctx: dict, fwd: dict,
+                            companion: bool, model: str = "") -> str:
+    settings = _load_settings(owner, key)
     chat_id = str(card.get("chat_id") or "")
     m = str(model or card.get("assignee_model") or settings.get("chat_model")
             or "").strip()
@@ -5816,7 +5848,9 @@ async def _board_spawn_for_request(card: dict, request: Request,
         task += ("\n\nUse an isolated git worktree (worktree_create) if the "
                  "tools are available, and report its path/branch and files "
                  "changed so the card can be reviewed and landed.")
-    c = ChatIn(model=m, capability="chat", messages=[Msg(role="user", content=task)],
+    budget = _dynamic_round_budget(m, task)
+    c = ChatIn(model=m, capability="chat",
+               messages=[Msg(role="user", content=task)],
                system_prompt=str(settings.get("system_prompt") or ""),
                skills=settings.get("skills") or [],
                mcp_servers=settings.get("mcp_servers"),
@@ -5825,22 +5859,12 @@ async def _board_spawn_for_request(card: dict, request: Request,
                terminal_enabled=bool(settings.get("terminal")),
                collection=str(settings.get("collection") or ""),
                embedding_model=str(settings.get("embedding_model") or ""),
-               max_rounds=int(settings.get("max_tool_rounds") or 40),
-               chat_id=chat_id, images=[])
-    fwd = {}
-    sid = request.cookies.get("farm_session") if request else ""
-    if sid:
-        fwd["cookie"] = "farm_session=" + sid
-    tok = access.request_key(request) if request else ""
-    if tok:
-        fwd["authorization"] = "Bearer " + tok
-    _terminal = _terminal_target(owner, key)
-    companion = (_terminal == "companion") and companion_harness.connected(owner)
-    ctx["farm_native"] = bool(_control_identity() and _terminal == "farm")
+               max_rounds=budget, chat_id=chat_id, images=[])
     a = assistant_agents.create(owner, key, "card: " + str(card.get("title") or ""),
                                 m, task, parent_chat=chat_id)
-    a["backend"] = _terminal
+    a["backend"] = _terminal_target(owner, key)
     a["board_card_id"] = str(card.get("id") or "")
+    a["max_rounds"] = budget
     try:
         a["max_identical"] = int(settings.get("max_identical_steps") or 6)
     except Exception:
@@ -5850,11 +5874,165 @@ async def _board_spawn_for_request(card: dict, request: Request,
     except Exception:
         assistant_agents.remove(owner, a["id"])
         raise
-    session = "assistant-" + owner[:16]
     assistant_agents.spawn(
         a, lambda ag, ctx=ctx: _run_board_card_agent(
             ag, ctx, c, fwd, user, session, companion))
     return a["id"]
+
+
+async def _planner_chat(owner: str, key: str, model: str, fwd: dict,
+                        system: str, user: str) -> str:
+    """One-shot, tool-free completion used by the self-healing planner."""
+    if not model:
+        return ""
+    try:
+        provider = _provider_for_model(owner, key, model)
+        cloud = (not provider) and str(model).startswith("ollama:")
+        payload_model = (provider["model"] if provider else
+                         (model.split("ollama:", 1)[1] if cloud else model))
+        if provider:
+            base = provider["base_url"]
+            pkey = str(provider.get("api_key") or "").strip()
+            headers = {"authorization": "Bearer " + pkey} if pkey else {}
+        elif cloud:
+            ck = secrets_vault.get_ollama_api_key(owner)
+            base = OLLAMA_CLOUD_BASE
+            headers = {"authorization": f"Bearer {ck}"} if ck else {}
+        else:
+            base = _gateway_url("")
+            headers = dict(fwd or {})
+        payload = {
+            "model": payload_model,
+            "messages": [{"role": "system", "content": system},
+                         {"role": "user", "content": user}],
+            "temperature": 0.2, "max_tokens": 1800, "stream": False,
+        }
+        timeout = httpx.Timeout(connect=10.0, read=90.0, write=30.0, pool=10.0)
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            r = await client.post(_openai_chat_url(base), json=payload,
+                                  headers=headers)
+            if r.status_code >= 400:
+                return ""
+            ev = r.json()
+            ch = (ev.get("choices") or [{}])[0]
+            msg = ch.get("message") or {}
+            return str(msg.get("content") or "")
+    except Exception:
+        return ""
+
+
+async def _planner_subtasks(owner: str, key: str, card: dict, reason: str,
+                            fwd: dict):
+    """Ask the chat model to split a card; fall back to a deterministic split."""
+    import assistant_board_decompose as dec
+    settings = _load_settings(owner, key)
+    model = str(settings.get("chat_model") or card.get("assignee_model") or "")
+    available = []
+    try:
+        for m in cfg.list_models()[:40]:
+            mid = str((m or {}).get("model_id") or "").strip()
+            if not mid:
+                continue
+            try:
+                spare = max(0, assistant_agents.subagent_capacity(mid) -
+                            assistant_agents.active_count_for_model(owner, mid))
+            except Exception:
+                spare = 0
+            if spare > 0:
+                available.append(f"{mid} (spare {spare})")
+    except Exception:
+        pass
+    text = ""
+    if model:
+        system = ("You plan work. Return ONLY JSON: "
+                  '{"subtasks":[{"title":"...","body":"...","model":"..."}]}. '
+                  "Use 2-6 self-contained, parallel subtasks. Choose a model "
+                  "from the available list or leave it empty.")
+        user = (f"Card title: {card.get('title') or ''}\n"
+                f"Reason for splitting: {reason}\n\n"
+                f"{card.get('body') or ''}\n\n"
+                f"Available models: {', '.join(available[:20]) or '(default)'}\n"
+                f"Max subtasks: {int(settings.get('max_children') or 12)}")
+        text = await _planner_chat(owner, key, model, fwd, system, user)
+    subs = None
+    if text:
+        a, b = text.find("{"), text.rfind("}")
+        if a >= 0 and b > a:
+            try:
+                subs = json.loads(text[a:b + 1]).get("subtasks")
+            except Exception:
+                subs = None
+    if not subs:
+        subs = dec.fallback_subtasks(card)
+    cfgobj = dec.DecomposeConfig(
+        max_attempts=int(settings.get("max_attempts") or 3),
+        max_depth=int(settings.get("max_depth") or 3),
+        max_children=int(settings.get("max_children") or 12),
+        max_tool_rounds=int(settings.get("max_tool_rounds") or 40),
+        max_identical_steps=int(settings.get("max_identical_steps") or 6),
+        size_threshold=int(settings.get("size_threshold") or 6000))
+    subs = dec.validate_subtasks(subs, cfgobj)
+    fallback_model = str(card.get("assignee_model") or
+                         settings.get("chat_model") or "")
+    for item in subs:
+        m = str(item.get("model") or "")
+        ok = False
+        try:
+            if m:
+                ok = (assistant_agents.subagent_capacity(m) >
+                      assistant_agents.active_count_for_model(owner, m))
+        except Exception:
+            ok = False
+        if not ok:
+            item["model"] = fallback_model
+    return subs, fallback_model
+
+
+async def _self_heal_card(agent: dict, ctx: dict, c, fwd: dict, user: str,
+                          session: str, companion: bool,
+                          reason: str) -> bool:
+    """Split a card that hit its loop/round budget and dispatch its children."""
+    owner = agent.get("owner") or ""
+    key = agent.get("store_key") or ""
+    card_id = str(agent.get("board_card_id") or "")
+    card = assistant_board.get_card(owner, card_id)
+    if not card:
+        return False
+    settings = _load_settings(owner, key)
+    try:
+        depth = int(card.get("decomposition_depth") or 0)
+        max_depth = int(settings.get("max_depth") or 3)
+    except Exception:
+        depth, max_depth = 0, 3
+    if depth >= max_depth:
+        assistant_board.fail_card(owner, card_id, agent["id"],
+                                  "decomposition_limit: " + reason)
+        await _board_alert(owner, card_id, card.get("title") or "",
+                           "blocked", "decomposition limit: " + reason)
+        return False
+    subs, fallback_model = await _planner_subtasks(owner, key, card, reason, fwd)
+    try:
+        out = assistant_board.decompose_card(
+            owner, card_id, subtasks=subs, mode="parallel",
+            actor_id="self-heal")
+    except Exception as e:  # noqa: BLE001
+        assistant_board.fail_card(owner, card_id, agent["id"],
+                                  "self-heal failed: " + str(e))
+        return False
+    children = out.get("children") or assistant_board.children(owner, card_id)
+    for child in children:
+        if child.get("status") != "ready":
+            continue
+        model = str(child.get("assignee_model") or fallback_model)
+        try:
+            await _board_spawn_card(child, owner, key, user, session, ctx,
+                                    fwd, companion, model=model)
+        except Exception:
+            pass
+    await _board_alert(owner, card_id, card.get("title") or "",
+                       "self_healed",
+                       f"split into {len(children)} subtask(s): {reason[:300]}")
+    return True
 
 
 async def _board_alert(owner: str, card_id: str, title: str, status: str,
@@ -5922,10 +6100,19 @@ async def _run_board_card_agent(agent: dict, ctx: dict, c, fwd: dict,
             pass
         raise
     except Exception as e:  # noqa: BLE001
+        reason = str(e)
+        if any(k in reason for k in ("tool_round_limit", "loop_detected",
+                                     "exceeded its round")):
+            try:
+                if await _self_heal_card(agent, ctx, c, fwd, user, session,
+                                         companion, reason):
+                    return
+            except Exception:
+                pass
         try:
-            assistant_board.fail_card(owner, card_id, aid, str(e))
+            assistant_board.fail_card(owner, card_id, aid, reason)
             await _board_alert(owner, card_id, agent.get("name") or "",
-                               "failed", str(e))
+                               "failed", reason)
         except Exception:
             pass
     finally:
@@ -5949,7 +6136,9 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
     convo = list(msgs)
     _cfg_rounds, _cfg_same = _loop_limits(_owner(request), _store_key(request))
     if not int(max_rounds or 0):
-        max_rounds = _cfg_rounds
+        _task_hint = " ".join(str(m.get("content") or "")
+                              for m in (msgs or [])[-3:])
+        max_rounds = _dynamic_round_budget(model, _task_hint)
     max_same = _cfg_same
 
     async def _run(q):

@@ -93,3 +93,36 @@ def test_board_is_owner_global_across_chats():
     out = asyncio.run(asst._handle_board_tool(
         "board_read", {"include_contract": True}, owner, "", "u", "s"))
     assert "global contract" in out
+
+
+def test_dynamic_round_budget_scales_with_task():
+    small = asst._dynamic_round_budget("unknown-model", "hi")
+    big = asst._dynamic_round_budget("unknown-model", "x" * 6000)
+    assert 12 <= small < big <= 160
+
+
+def test_self_heal_splits_on_round_limit(monkeypatch):
+    owner, key = "owner-h", ""
+    card = assistant_board.create_card(
+        owner, "chat-h", "Big", "# One\na\n\n# Two\nb\n\n# Three\nc",
+        status="in_progress")
+    agent = {"id": "agent-h", "owner": owner, "store_key": key,
+             "board_card_id": card["id"], "name": "card"}
+    spawned = []
+
+    async def fake_planner(*a, **k):
+        return ""
+
+    async def fake_spawn(child, *a, **k):
+        spawned.append(child["id"])
+        return "child-agent"
+
+    monkeypatch.setattr(asst, "_planner_chat", fake_planner)
+    monkeypatch.setattr(asst, "_board_spawn_card", fake_spawn)
+    ok = asyncio.run(asst._self_heal_card(
+        agent, {}, None, {}, "u", "s", False,
+        "tool_round_limit: agent exceeded its round budget"))
+    assert ok is True
+    kids = assistant_board.children(owner, card["id"])
+    assert len(kids) >= 2
+    assert spawned

@@ -254,14 +254,7 @@
       '<span class="kb-age">' + esc(ago(c.updated_at)) + "</span></div>" +
       (c.error ? '<div class="kb-err">' + esc(String(c.error).slice(0, 160)) + "</div>" : "") +
       '<div class="kb-actions">' +
-      (c.status !== "done" && c.status !== "cancelled" ?
-        '<button type="button" class="small" data-kb-act="dispatch" data-id="' + esc(c.id) + '">Dispatch</button>' : "") +
       '<button type="button" class="small" data-kb-act="model" data-id="' + esc(c.id) + '">Model</button>' +
-      (c.status === "blocked" || c.status === "review" ?
-        '<button type="button" class="small" data-kb-act="retry" data-id="' + esc(c.id) + '">Retry</button>' : "") +
-      (c.status === "review" ?
-        '<button type="button" class="small" data-kb-act="land" data-id="' + esc(c.id) + '">Land</button>' : "") +
-      '<button type="button" class="small" data-kb-act="decompose" data-id="' + esc(c.id) + '">Split</button>' +
       '<button type="button" class="small" data-kb-act="detail" data-id="' + esc(c.id) + '">Details</button>' +
       '<button type="button" class="small danger" data-kb-act="delete" data-id="' + esc(c.id) + '">Delete</button>' +
       "</div></article>";
@@ -338,23 +331,12 @@
     if (a === "refresh") load(true);
     else if (a === "contract") showContract();
     else if (a === "activity") showActivity();
-    else if (a === "land") { closeModal(); act("POST", "/api/assistant/board/cards/" + id + "/land"); }
     else if (a === "detail") { S.selected = id; S.detail = true; renderDetail(); }
     else if (a === "detail-close") closeModal();
     else if (a === "delete") {
       if (!confirm("Delete this card and its subtasks?")) return;
       closeModal();
       act("DELETE", "/api/assistant/board/cards/" + id);
-    } else if (a === "retry") { closeModal(); act("POST", "/api/assistant/board/cards/" + id + "/retry"); }
-    else if (a === "dispatch") {
-      var c = find(id);
-      closeModal();
-      act("POST", "/api/assistant/board/cards/" + id + "/dispatch",
-        { model: (c && c.assignee_model) || "" });
-    } else if (a === "decompose") {
-      if (!confirm("Split this card into smaller subtasks?")) return;
-      closeModal();
-      act("POST", "/api/assistant/board/cards/" + id + "/decompose", { mode: "parallel" });
     } else if (a === "model") pickModel(id);
     else if (a === "model-apply") {
       var chosen = S.modelPick || "";

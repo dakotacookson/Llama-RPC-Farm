@@ -429,3 +429,19 @@ No agent edits another agent's files. Do not commit; the integrator commits.
   `terminal_target` (`sandbox` | `farm` | `companion`) and the selected desktop
   harness determine whether terminal tools run in Open Terminal, Farm native, or
   the companion. `backend` is recorded on the agent.
+
+## Automated lifecycle and self-healing
+
+- The board UI no longer offers manual **Dispatch / Retry / Split / Land**.
+  Those actions belong to the Harness tools, the auto-dispatch watcher, and
+  user-made automations. The UI still allows **Details**, **Delete**, **Model**
+  assignment (modal with spare capacity), and **drag-to-move** for organization.
+- Card/sub-agent round budgets are **dynamic**: sized from the model's per-slot
+  context and the task length (clamped 12–160), not a fixed 40-round default.
+- On `tool_round_limit` or `loop_detected`, the card is **self-healed**: the chat
+  model is asked to split it into 2–6 self-contained subtasks (choosing models
+  with spare capacity), the original card becomes an epic, and the children are
+  dispatched automatically within the decomposition depth limit. If the planner
+  model is unavailable, a deterministic split is used. Bounded depth/children
+  prevent infinite re-splitting; the failure is surfaced in the notification
+  inbox when the limit is reached.
