@@ -22229,6 +22229,11 @@ async function _asstSelectChat(id) {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
     _asst.activeChatMeta = c;
     _asst.chatId = c.id;
+    const _bsel = $("#asst-chat-backend");
+    if (_bsel) {
+      const _bv = String(c.backend || _asstBackendDefault || "farm");
+      if ([..._bsel.options].some(o => o.value === _bv)) _bsel.value = _bv;
+    }
     _asst.history = c.messages || [];
     _asst.pinnedDocs = c.pinned_docs || [];
     _asstRenderHistory();
@@ -22305,6 +22310,11 @@ async function _asstHandleRemoteChatDeleted(ids) {
 }
 
 async function _asstNewChat(silent = false) {
+  const _bsel = $("#asst-chat-backend");
+  if (_bsel) {
+    const _bv = String(_asstBackendDefault || "farm");
+    if ([..._bsel.options].some(o => o.value === _bv)) _bsel.value = _bv;
+  }
   _asst.chatId = null;
   _asst.activeChatMeta = null;
   _asst.history = [];
@@ -22498,6 +22508,7 @@ async function loadAssistant() {
       _asst.settingsReady = true;
     }
     await chatsP;
+    _asstLoadBackendPicker();
     _asstLoadNotifications();
     _asstStartSettingsStream();
     if (!_asst.harnessTimer) {
@@ -22921,6 +22932,7 @@ async function asstSend() {
     model, capability,
     decision_model: $("#asst-decision")?.value || "",
     agent: $("#asst-agent")?.value || "",
+    backend: $("#asst-chat-backend")?.value || "",
     messages: _asst.history
       .filter(m => m.role !== "assistant" || String(m.content || "").trim())
       .map(m => ({ role: m.role, content: m.content })),
@@ -23663,12 +23675,117 @@ function _asstSelectSection(sec) {
     p.hidden = p.dataset.asstPanel !== sec;
   });
 }
+
+let _asstHb = null;
+
+function _asstHbTone(d) {
+  if (d && d.available) return ["status-ok", "available"];
+  const code = String((d && d.code) || "");
+  if (code === "harness_offline") return ["status-warn", "offline"];
+  if (code === "backend_auth_required") return ["status-warn", "sign-in required"];
+  if (code === "backend_not_granted") return ["status-warn", "not granted"];
+  if (code === "backend_unavailable") return ["status-warn", "not available"];
+  return ["status-warn", code || "unavailable"];
+}
+
+function _asstRenderHarnessBackends() {
+  const list = $("#asst-hb-list");
+  const statusEl = $("#asst-hb-status");
+  const hintEl = $("#asst-hb-hint");
+  if (!list) return;
+  const data = _asstHb || {};
+  const defs = data.definitions || [];
+  const instances = data.instances || [];
+  const defaultId = String(data.default || "");
+  if (statusEl) {
+    statusEl.textContent = `${defs.length} backend${defs.length === 1 ? "" : "s"} · default ${defaultId || "farm"}`;
+  }
+  if (!defs.length) {
+    list.innerHTML = '<p class="hint">No cloud harnesses yet. Install one on a connected machine (for example <code>npm i -g @agentclientprotocol/claude-agent-acp</code>), then Refresh.</p>';
+    return;
+  }
+  list.innerHTML = defs.map(d => {
+    const id = String(d.id || "");
+    const tone = _asstHbTone(d);
+    const inst = instances.filter(i => i.definition === id);
+    const hosts = inst.map(i =>
+      escHtml(i.harness_name || i.harness_id || "host") +
+      (i.version ? " · v" + escHtml(i.version) : "") +
+      (i.auth && i.auth !== "signed_in" ? " · " + escHtml(i.auth) : "")
+    ).join("<br>") || '<span class="hint">No host advertises this backend.</span>';
+    const caps = Object.keys(d.capabilities || {}).filter(k => d.capabilities[k]).slice(0, 8).join(", ");
+    const isDefault = id === defaultId;
+    return `<div class="card" style="padding:12px;display:flex;flex-direction:column;gap:6px">
+      <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
+        <b>${escHtml(d.label || id)}</b><span class="hint">${escHtml(id)}</span>
+        ${d.experimental ? '<span class="addon-chip">experimental</span>' : ""}
+        ${isDefault ? '<span class="addon-chip">default</span>' : ""}
+      </div>
+      <div class="hint">${escHtml(d.driver || "")}${caps ? " · " + escHtml(caps) : ""}</div>
+      <div class="${tone[0]}">${escHtml(tone[1])}</div>
+      <div class="hint" style="font-size:11px">${hosts}</div>
+      ${!d.available && d.install_hint ? `<div class="hint" style="font-size:11px">Install: <code>${escHtml(d.install_hint)}</code></div>` : ""}
+      <button type="button" class="small" data-hb-use="${escHtml(id)}" ${d.available ? "" : "disabled"}>${isDefault ? "Default" : "Use as default"}</button>
+    </div>`;
+  }).join("");
+  list.querySelectorAll("[data-hb-use]").forEach(b => {
+    b.onclick = async () => {
+      try {
+        await api("POST", "/api/assistant/harness-backends/select",
+          { definition: b.dataset.hbUse });
+        toast("Default cloud harness set", "ok");
+        _asstLoadHarnessBackends(true);
+      } catch (e) { toast(e.message || String(e), "bad"); }
+    };
+  });
+  if (hintEl) {
+    hintEl.textContent = "A chat keeps the backend it started with. If the hosting machine's companion is offline the harness shows offline and is never substituted for another backend.";
+  }
+}
+
+async function _asstLoadHarnessBackends(force) {
+  const list = $("#asst-hb-list");
+  const statusEl = $("#asst-hb-status");
+  if (!list) return;
+  if (statusEl) statusEl.textContent = "Loading…";
+  try {
+    const r = await api("GET", "/api/assistant/harness-backends");
+    _asstHb = r || {};
+    _asstRenderHarnessBackends();
+  } catch (e) {
+    if (statusEl) statusEl.textContent = "error";
+    list.innerHTML = `<p class="status-bad">${escHtml(e.message || e)}</p>`;
+  }
+}
+on("#asst-hb-refresh", "click", () => _asstLoadHarnessBackends(true));
+
+let _asstBackendDefault = "farm";
+async function _asstLoadBackendPicker() {
+  const sel = $("#asst-chat-backend");
+  if (!sel) return;
+  try {
+    const r = await api("GET", "/api/assistant/harness-backends");
+    const defs = r.definitions || [];
+    _asstBackendDefault = String(r.default || "farm");
+    sel.innerHTML = defs.map(d => {
+      const code = d.available ? "" : " · " + (d.code || "unavailable");
+      return `<option value="${escHtml(d.id)}">${escHtml(d.label || d.id)}${escHtml(code)}</option>`;
+    }).join("") || '<option value="farm">Farm</option>';
+    const cur = (_asst.activeChatMeta && _asst.activeChatMeta.backend) || _asstBackendDefault;
+    if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+  } catch (_) {}
+}
+
+
 on("#asst-settings-btn", "click", _asstOpenSettings);
 on("#asst-settings-close", "click", _asstCloseSettings);
 on("#asst-settings-done", "click", _asstCloseSettings);
 on("#asst-settings-backdrop", "click", _asstCloseSettings);
 document.querySelectorAll("[data-asst-sec]").forEach(b => {
-  b.onclick = () => _asstSelectSection(b.dataset.asstSec);
+  b.onclick = () => {
+    _asstSelectSection(b.dataset.asstSec);
+    if (b.dataset.asstSec === "harness-backends") _asstLoadHarnessBackends();
+  };
 });
 
 /* Assistant settings persistence (per user) */

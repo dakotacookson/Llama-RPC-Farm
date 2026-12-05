@@ -32,6 +32,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, Response, StreamingResponse
 
 import access
+import assistant_acp
 import assistant_agents
 import assistant_automation as automation
 import assistant_board
@@ -42,6 +43,7 @@ import config_loader as cfg
 import engine_registry
 import features
 import farm_native
+import harness_backends
 import model_retry
 import runtime_paths
 import secrets_vault
@@ -193,7 +195,7 @@ _SETTINGS_KEYS = {
     "prompts", "terminal", "terminal_target", "desktop_harness",
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
-    "planner_model",
+    "planner_model", "harness_backend",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -1352,6 +1354,8 @@ def _normalize_store(data: dict) -> dict:
                       "summary": str(c.get("summary") or "")[:24000],
                       "summary_upto": int(c.get("summary_upto") or 0),
                       "summary_anchor": str(c.get("summary_anchor") or "")[:64],
+                      "backend": str(c.get("backend") or "")[:80],
+                      "acp_session_id": str(c.get("acp_session_id") or "")[:200],
                       "archived": bool(c.get("archived")),
                       "created": float(c.get("created") or time.time()),
                       "updated": float(c.get("updated") or time.time())})
@@ -1499,6 +1503,35 @@ def _find_chat(data: dict, chat_id: str):
     return None
 
 
+def _chat_backend(owner: str, key: str, chat_id: str) -> str:
+    if not chat_id:
+        return ""
+    try:
+        data = _read_store(owner, key)
+        chat = _find_chat(data, chat_id) or {}
+        return str(chat.get("backend") or "")
+    except Exception:
+        return ""
+
+
+@_store_locked
+def _set_chat_backend(owner: str, chat_id: str, key: str, backend: str,
+                      acp_session_id: str = "") -> None:
+    if not chat_id:
+        return
+    try:
+        data = _read_store(owner, key)
+        chat = _find_chat(data, chat_id)
+        if chat is None:
+            return
+        chat["backend"] = str(backend or "")[:80]
+        if acp_session_id:
+            chat["acp_session_id"] = str(acp_session_id)[:200]
+        _write_store(owner, data, key)
+    except Exception:
+        pass
+
+
 def _remember_deleted(data: dict, ids: list) -> None:
     now = time.time()
     tombstones = data.get("deleted_chats")
@@ -1544,6 +1577,8 @@ def _chat_view(c: dict, active: str = "") -> dict:
             "pinned_docs": c.get("pinned_docs") or [],
             "workspace": _clean_workspace(c.get("workspace")),
             "harness_id": _clean_harness_id(c.get("harness_id")),
+            "backend": str(c.get("backend") or ""),
+            "acp_session_id": str(c.get("acp_session_id") or ""),
             "created": c.get("created"), "updated": c.get("updated"),
             "archived": bool(c.get("archived")),
             "active": c["id"] == active}
@@ -1605,7 +1640,7 @@ def _create_chat(owner: str, title: str = "", key: str = "") -> dict:
     now = time.time()
     cid = secrets.token_hex(8)
     chat = {"id": cid, "title": (title or "").strip()[:120] or "New chat",
-            "messages": [], "pinned_docs": [],
+            "messages": [], "pinned_docs": [], "backend": "",
             "created": now, "updated": now}
     data.setdefault("conversations", [])[:0] = [chat]
     data["active_chat"] = cid
@@ -1628,7 +1663,9 @@ def _get_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
 def _save_chat(owner: str, chat_id: str, messages: list,
                title: str | None = None, pinned_docs: list | None = None,
                key: str = "", workspace: str | None = None,
-               harness_id: str | None = None) -> dict | None:
+               harness_id: str | None = None,
+               backend: str | None = None,
+               acp_session_id: str | None = None) -> dict | None:
     data = _read_store(owner, key)
     chat = _find_chat(data, chat_id)
     if chat is None:
@@ -1649,6 +1686,10 @@ def _save_chat(owner: str, chat_id: str, messages: list,
         chat["workspace"] = _clean_workspace(workspace)
     if harness_id is not None:
         chat["harness_id"] = _clean_harness_id(harness_id)
+    if backend is not None:
+        chat["backend"] = str(backend or "")[:80]
+    if acp_session_id is not None:
+        chat["acp_session_id"] = str(acp_session_id or "")[:200]
     chat["updated"] = time.time()
     data["active_chat"] = chat_id
     _write_store(owner, data, key)
@@ -2366,6 +2407,71 @@ async def list_agent_roles(request: Request):
     return {"roles": out}
 
 
+def _harness_backend_status(owner: str, key: str, settings: dict) -> dict:
+    """Resolved backend catalog + per-host availability for one user."""
+    try:
+        global_settings = _load_settings_yaml_preserving(
+            settings_store.SETTINGS_FILE)
+    except Exception:
+        global_settings = {}
+    cfg = harness_backends.load_config(global_settings)
+    rec = access.key_record(key) if key else None
+    harnesses = companion_harness.harnesses(owner, include_offline=True)
+    grants = harness_backends.granted(rec, cfg)
+    default = (str(settings.get("harness_backend") or "")
+               or harness_backends.default_definition(rec, cfg))
+    defs, availability = [], {}
+    for did, d in harness_backends.enabled_definitions(cfg).items():
+        if did != "farm" and grants is not None and did not in grants:
+            continue
+        res = harness_backends.resolve(did, harnesses, rec=rec, settings=cfg)
+        availability[did] = {"ok": bool(res.get("ok")),
+                             "code": str(res.get("code") or ""),
+                             "instance": res.get("instance")}
+        defs.append({
+            "id": did,
+            "label": str(d.get("label") or did),
+            "driver": str(d.get("driver") or "native"),
+            "experimental": bool(d.get("experimental")),
+            "install_hint": str(d.get("install_hint") or ""),
+            "capabilities": d.get("capabilities") or {},
+            "permission_modes": harness_backends.permission_modes(cfg, did),
+            "available": bool(res.get("ok")),
+            "code": str(res.get("code") or ""),
+        })
+    return {"default": default,
+            "granted": sorted(grants) if grants is not None else None,
+            "definitions": defs,
+            "instances": harness_backends.instances(harnesses),
+            "availability": availability}
+
+
+@router.get("/api/assistant/harness-backends")
+async def get_harness_backends(request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    return _harness_backend_status(owner, key, _load_settings(owner, key))
+
+
+class HarnessBackendSelectIn(pydantic.BaseModel):
+    definition: str = ""
+
+
+@router.post("/api/assistant/harness-backends/select")
+async def select_harness_backend(k: HarnessBackendSelectIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    settings = _load_settings(owner, key)
+    status = _harness_backend_status(owner, key, settings)
+    did = str(k.definition or "").strip()
+    valid = {d.get("id") for d in status.get("definitions") or []}
+    if did not in valid:
+        raise HTTPException(400, "backend not available for this account")
+    settings["harness_backend"] = did
+    _save_settings(owner, settings, key)
+    return {"ok": True, "default": did}
+
+
 @router.post("/api/assistant/agent-profiles")
 async def save_agent_profile(k: ProfileIn, request: Request):
     p = dict(k.profile or {})
@@ -2966,6 +3072,15 @@ async def assistant_config(request: Request):
     if cached and now - cached[0] < 2.5:
         return copy.deepcopy(cached[1])
     ctx = await run_in_threadpool(_context, request)
+    try:
+        _key = _store_key(request)
+        _settings = _load_settings(owner, _key)
+        ctx["harness_backend"] = str(_settings.get("harness_backend") or "")
+        ctx["harness_backends"] = _harness_backend_status(owner, _key, _settings)
+    except Exception:
+        ctx.setdefault("harness_backend", "")
+        ctx.setdefault("harness_backends", {"definitions": [], "instances": [],
+                                            "availability": {}})
     if companion_harness.connected(owner):
         # Never block first paint on a companion round-trip. The Tools tab
         # fetches the plugin catalog separately; use it here only if warm.
@@ -3170,6 +3285,7 @@ class ChatIn(pydantic.BaseModel):
     pinned_docs: list[str] = []
     chat_id: str = ""
     agent: str = ""
+    backend: str = ""
     max_rounds: int = 0
 
 
@@ -5027,6 +5143,27 @@ async def _ask_user(args: dict, user: str, q) -> str:
         lines.append(f"Q{i + 1}: {qd['question']}\nA{i + 1}: "
                      + ("; ".join(bits) if bits else "(skipped)"))
     return "\n".join(lines)
+
+
+async def _ask_raw(args: dict, user: str, q):
+    """Like _ask_user but returns the raw answer dict (used for ACP approvals)."""
+    questions = _normalize_ask_questions(args)
+    if not questions:
+        return None
+    qid = uuid.uuid4().hex
+    fut = asyncio.get_running_loop().create_future()
+    _ASK_PENDING[qid] = {"future": fut, "user": user, "created": time.time()}
+    await q.put(("event", {"ask_user": {
+        "id": qid,
+        "title": str(args.get("title") or "").strip()[:120],
+        "questions": questions,
+    }}))
+    try:
+        return await asyncio.wait_for(fut, timeout=900)
+    except asyncio.TimeoutError:
+        return None
+    finally:
+        _ASK_PENDING.pop(qid, None)
 
 
 def _ensure_terminal_sync():
@@ -7522,10 +7659,283 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                       "X-Accel-Buffering": "no"})
 
 
+_ACP_SESSIONS: dict = {}
+
+
+def _sse(obj) -> str:
+    return "data: " + json.dumps(obj) + "\n\n"
+
+
+def _backend_refusal_text(backend_id: str, res: dict) -> str:
+    code = str((res or {}).get("code") or "backend_unavailable")
+    hints = {
+        "backend_not_granted": "this account is not granted this harness",
+        "backend_unavailable": "no machine is offering this harness",
+        "harness_offline": "the machine that hosts it is offline",
+        "backend_auth_required": "sign in to the harness on its host",
+        "capability_missing": "the harness lacks a required capability",
+    }
+    return ("Cloud harness '%s' cannot start: %s (%s). If the hosting machine's "
+            "companion is offline, reconnect it and retry."
+            % (backend_id, hints.get(code, code), code))
+
+
+def _external_backend_chat(c, request, settings: dict, backend_id: str):
+    """Run one Harness turn on an external ACP agent via a connected host."""
+    owner = _owner(request)
+    key = _store_key(request)
+    user = _login_name(request)
+
+    async def gen():
+        yield ": connected\n\n"
+        full = ""
+        reasoning = ""
+        try:
+            try:
+                global_settings = _load_settings_yaml_preserving(
+                    settings_store.SETTINGS_FILE)
+            except Exception:
+                global_settings = {}
+            cfg = harness_backends.load_config(global_settings)
+            rec = access.key_record(key) if key else None
+            harnesses = companion_harness.harnesses(owner, include_offline=True)
+            chat = {}
+            if c.chat_id:
+                try:
+                    chat = _find_chat(_read_store(owner, key), c.chat_id) or {}
+                except Exception:
+                    chat = {}
+            res = harness_backends.resolve(
+                backend_id, harnesses, rec=rec, settings=cfg,
+                prefer_harness=str(chat.get("harness_id") or ""))
+            if not res.get("ok"):
+                yield _sse({"error": _backend_refusal_text(backend_id, res)})
+                return
+            inst = res.get("instance") or {}
+            hid = str(inst.get("harness_id") or "")
+            ws = (str(chat.get("workspace") or "")
+                  or companion_harness.workspace(owner, hid) or "")
+            session_key = str(c.chat_id or ("adhoc-" + owner))
+            sess = _ACP_SESSIONS.get((owner, session_key))
+            if (not sess or sess.get("definition") != backend_id
+                    or sess.get("harness_id") != hid):
+                sess = None
+                # Resume across a farm restart: the companion may still hold
+                # the ACP session; attach instead of starting a new one.
+                stored_sid = str(chat.get("acp_session_id") or "")
+                if stored_sid:
+                    att = await companion_harness.enqueue_job(owner, {
+                        "kind": "backend_session_attach",
+                        "session_key": session_key, "args": {},
+                    }, timeout=30, harness_id=hid)
+                    if att.get("ok"):
+                        _sid = str((att.get("data") or {}).get("session_id")
+                                   or "")
+                        if _sid:
+                            sess = {"session_id": _sid,
+                                    "definition": backend_id,
+                                    "harness_id": hid, "workspace": ws}
+                            _ACP_SESSIONS[(owner, session_key)] = sess
+            if sess is None:
+                _new_task = asyncio.create_task(
+                    companion_harness.enqueue_job(owner, {
+                        "kind": "backend_session_new",
+                        "session_key": session_key,
+                        "args": {"definition": backend_id, "cwd": ws},
+                    }, timeout=100, harness_id=hid))
+                while True:
+                    try:
+                        new = await asyncio.wait_for(
+                            asyncio.shield(_new_task), timeout=10.0)
+                        break
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
+                if not new.get("ok"):
+                    yield _sse({"error": "Could not start %s: %s" % (
+                        backend_id, new.get("error") or "error")})
+                    return
+                sid = str((new.get("data") or {}).get("session_id") or "")
+                if not sid:
+                    yield _sse({"error": "The agent returned no session id."})
+                    return
+                sess = {"session_id": sid, "definition": backend_id,
+                        "harness_id": hid, "workspace": ws}
+                _ACP_SESSIONS[(owner, session_key)] = sess
+                if c.chat_id:
+                    await run_in_threadpool(_set_chat_backend,
+                                            owner, c.chat_id, key, backend_id,
+                                            sid)
+            last_user = next((str(m.content) for m in reversed(c.messages)
+                              if getattr(m, "role", "") == "user"), "")
+            q: asyncio.Queue = asyncio.Queue()
+
+            def on_event(ev):
+                try:
+                    q.put_nowait(("frame", ev))
+                except Exception:
+                    pass
+
+            prompt_task = asyncio.create_task(companion_harness.enqueue_job(
+                owner, {"kind": "backend_prompt", "session_key": session_key,
+                        "args": {"sessionId": sess["session_id"],
+                                 "text": last_user}},
+                timeout=7200, harness_id=hid, on_event=on_event))
+            full_parts, reason_parts = [], []
+            perm_tasks = set()
+
+            def ask_permission(frame):
+                params = frame.get("params") or {}
+                opts = params.get("options") or []
+                if settings.get("bypass_permissions"):
+                    oid = None
+                    for o in opts:
+                        if str(o.get("kind") or "").startswith("allow"):
+                            oid = o.get("optionId")
+                            break
+
+                    async def auto_send(o=oid):
+                        await companion_harness.enqueue_job(owner, {
+                            "kind": "backend_permission_response",
+                            "session_key": session_key,
+                            "args": {"requestId": frame.get("id"),
+                                     "optionId": o or ""}},
+                            timeout=30, harness_id=hid)
+                    t = asyncio.create_task(auto_send())
+                    perm_tasks.add(t)
+                    t.add_done_callback(perm_tasks.discard)
+                    return
+                labels, l2i = [], {}
+                for i, o in enumerate(opts):
+                    lab = str(o.get("name") or o.get("optionId")
+                              or ("Option %d" % (i + 1)))
+                    if lab in l2i:
+                        lab = "%s (%d)" % (lab, i + 1)
+                    labels.append({"label": lab,
+                                   "description": str(o.get("kind") or "")})
+                    l2i[lab] = o.get("optionId")
+                tc = params.get("toolCall") or {}
+                qtext = str(tc.get("title") or tc.get("kind")
+                            or "The agent requests approval")
+
+                async def ask(labels=labels, l2i=l2i, qtext=qtext):
+                    ans = await _ask_raw({
+                        "title": "Claude Code approval",
+                        "questions": [{"header": "Approval", "question": qtext,
+                                       "options": labels,
+                                       "allow_custom": False}]}, user, q)
+                    oid = None
+                    if ans:
+                        sel = (ans.get("answers") or [{}])[0].get("selected") or []
+                        if sel:
+                            oid = l2i.get(str(sel[0]))
+                    await companion_harness.enqueue_job(owner, {
+                        "kind": "backend_permission_response",
+                        "session_key": session_key,
+                        "args": {"requestId": frame.get("id"),
+                                 "optionId": oid or ""}},
+                        timeout=30, harness_id=hid)
+                t = asyncio.create_task(ask())
+                perm_tasks.add(t)
+                t.add_done_callback(perm_tasks.discard)
+
+            while True:
+                if prompt_task.done() and q.empty():
+                    break
+                try:
+                    kind, payload = await asyncio.wait_for(q.get(), timeout=10.0)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                if kind == "event":
+                    yield _sse(payload)
+                    continue
+                frame = payload if isinstance(payload, dict) else {}
+                if frame.get("type") == "acp_exit":
+                    yield _sse({"error": "The agent process exited."})
+                    break
+                method = str(frame.get("method") or "")
+                if method == "session/request_permission":
+                    ask_permission(frame)
+                    continue
+                if method == "session/update":
+                    upd = (frame.get("params") or {}).get("update") or {}
+                    for out in assistant_acp.map_session_update(upd):
+                        typ = out.get("type")
+                        if typ == "text":
+                            txt = str(out.get("text") or "")
+                            if txt:
+                                full_parts.append(txt)
+                                yield _sse({"choices": [{"delta": {"content": txt}}]})
+                        elif typ == "thought":
+                            txt = str(out.get("text") or "")
+                            if txt:
+                                reason_parts.append(txt)
+                                yield _sse({"choices": [{"delta": {
+                                    "reasoning_content": txt}}]})
+                        elif typ == "tool_call":
+                            yield _sse({"tool_call": {
+                                "name": out.get("name") or "tool",
+                                "arguments": out.get("arguments") or {},
+                                "id": out.get("id") or ""}})
+                        elif typ == "tool_update":
+                            yield _sse({"tool_result": {
+                                "name": out.get("name") or "tool",
+                                "id": out.get("id") or "",
+                                "output": out.get("output") or ""}})
+            done = await prompt_task
+            if not done.get("ok"):
+                yield _sse({"error": str(done.get("error") or "backend turn failed")})
+            full = "".join(full_parts)
+            reasoning = "".join(reason_parts)
+            if not full:
+                full = "(The harness finished without text output.)"
+            if c.chat_id:
+                try:
+                    saved = [{"role": m.role, "content": m.content}
+                             for m in c.messages]
+                    turn = {"role": "assistant", "content": full}
+                    if reasoning:
+                        turn["reasoning"] = reasoning
+                    saved.append(turn)
+                    await run_in_threadpool(
+                        _save_chat, owner, c.chat_id, saved,
+                        None, None, key, None, None, backend_id,
+                        sess["session_id"])
+                except Exception:
+                    pass
+            yield _sse({"final": full[:200000]})
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            yield _sse({"error": type(e).__name__ + ": " + str(e)})
+        finally:
+            yield _sse({"type": "done", "final": full[:200000]})
+            yield "data: [DONE]\n\n"
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
 async def _assistant_chat_impl(c: ChatIn, request: Request):
     owner = _owner(request)
     store_key = _store_key(request)
     settings = _load_settings(owner, store_key)
+    # A chat can be pinned to an external agent harness (e.g. Claude Code).
+    # Route the whole turn there; farm is the default and needs no host.
+    _backend_id = str(getattr(c, "backend", "") or "").strip()
+    if not _backend_id and c.chat_id:
+        _backend_id = _chat_backend(owner, store_key, c.chat_id)
+    if not _backend_id:
+        _backend_id = str(settings.get("harness_backend") or "").strip()
+    if _backend_id and _backend_id != "farm":
+        return _external_backend_chat(c, request, settings, _backend_id)
+    if _backend_id == "farm" and c.chat_id:
+        try:
+            await run_in_threadpool(_set_chat_backend, owner, c.chat_id,
+                                    store_key, "farm")
+        except Exception:
+            pass
     companion_mode = companion_harness.connected(owner)
     plugin_catalog = {}
     if companion_mode:
@@ -8721,7 +9131,8 @@ async def assistant_harness_poll(request: Request, timeout: int = 25,
                                  harness_id: str | None = None,
                                  harness_name: str | None = None,
                                  platform_name: str = "",
-                                 arch: str = "", version: str = ""):
+                                 arch: str = "", version: str = "",
+                                 backends: str = ""):
     """Long-poll for a job from one desktop companion harness."""
     owner = _owner(request)
     name = str(harness_name or "").strip()
@@ -8730,7 +9141,8 @@ async def assistant_harness_poll(request: Request, timeout: int = 25,
     job = await companion_harness.poll(
         owner, max(5, min(int(timeout), 50)), workspace,
         harness_id=harness_id, harness_name=name,
-        platform=platform_name, arch=arch, version=version)
+        platform=platform_name, arch=arch, version=version,
+        backends=backends)
     _invalidate_config_cache(owner)
     assistant_events.publish(owner, {"type": "desktop_harnesses"})
     return {"job": job, "connected": companion_harness.connected(owner),
@@ -8788,7 +9200,8 @@ async def companion_harness_ws(websocket: WebSocket):
         owner, hid, name, workspace,
         platform=str(q.get("platform") or ""),
         arch=str(q.get("arch") or ""),
-        version=str(q.get("version") or ""))
+        version=str(q.get("version") or ""),
+        backends=q.get("backends"))
     companion_harness.register_ws(
         owner, hid, websocket.send_json,
         lambda: asyncio.create_task(websocket.close()))
@@ -8806,6 +9219,10 @@ async def companion_harness_ws(websocket: WebSocket):
                                              int(msg.get("exit_code") or 0),
                                              str(msg.get("output") or ""),
                                              msg.get("data"))
+                elif kind == "job_event":
+                    await companion_harness.dispatch_job_event(
+                        owner, str(msg.get("id") or ""),
+                        msg.get("event"))
                 elif kind == "ping":
                     companion_harness.touch_ws(owner, hid)
         except (WebSocketDisconnect, RuntimeError):

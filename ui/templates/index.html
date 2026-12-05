@@ -2937,6 +2937,9 @@ technical | bugs, errors, login problems</textarea></label>
             </div>
             <div class="row asst-actions">
               <span id="asst-mode" class="hint"></span>
+              <label class="hint" style="display:flex;gap:4px;align-items:center" title="Agent harness for this chat">Harness
+                <select id="asst-chat-backend" style="width:auto"></select>
+              </label>
               <span class="hint" style="opacity:.65">Type / for commands</span>
               <span style="flex:1"></span>
             </div>
@@ -2968,7 +2971,8 @@ technical | bugs, errors, login problems</textarea></label>
                 <button type="button" class="hw-chip" data-asst-sec="memory"><i class="fa-solid fa-brain"></i> Memory</button>
                 <button type="button" class="hw-chip" data-asst-sec="generation"><i class="fa-solid fa-sliders"></i> Generation</button>
                 <button type="button" class="hw-chip" data-asst-sec="desktop"><i class="fa-solid fa-desktop"></i> Machine</button>
-                <button type="button" class="hw-chip" data-asst-sec="cloud" hidden><i class="fa-solid fa-cloud"></i> Cloud</button>
+                <button type="button" class="hw-chip" data-asst-sec="cloud" hidden><i class="fa-solid fa-cloud"></i> Cloud API</button>
+                <button type="button" class="hw-chip" data-asst-sec="harness-backends"><i class="fa-solid fa-cloud-arrow-up"></i> Cloud Harnesses</button>
               </nav>
               <div class="asst-settings-panels">
                 <div class="asst-sec active" data-asst-panel="models">
@@ -3038,6 +3042,16 @@ technical | bugs, errors, login problems</textarea></label>
                     </label>
                     <button type="button" class="small" id="asst-custom-agents-save">Save profiles</button>
                   </details>
+                </div>
+                <div class="asst-sec" data-asst-panel="harness-backends" hidden>
+                  <h3>Cloud Harnesses</h3>
+                  <p class="hint">External agent harnesses (starting with Claude Code) detected on your connected machines. A harness runs on the machine that has it installed; if that machine's companion is offline it shows <b>offline</b> here and is never silently swapped for another backend. Only harnesses your key is granted are listed.</p>
+                  <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+                    <button type="button" class="small" id="asst-hb-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+                    <span id="asst-hb-status" class="hint">Loading…</span>
+                  </div>
+                  <div id="asst-hb-list" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;margin-top:10px"></div>
+                  <p class="hint" id="asst-hb-hint" style="margin-top:8px"></p>
                 </div>
                 <div class="asst-sec" data-asst-panel="cloud" hidden>
                   <h3>Model providers</h3>
