@@ -411,6 +411,19 @@ The Harness TUI lives in `tui/` (Go/Bubble Tea). It talks to the same
 Build with `cd tui && go build`. Release assets and install scripts are in
 `docs/harness-terminal.md` and `scripts/install-harness.*`.
 
+**Standing rule: after ANY change under `tui/`, always rebuild and reinstall
+the local `harness`/`lrf` binary — do this every time, without being asked:**
+
+```bash
+cd tui && go test ./... && \
+  CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /tmp/harness-new . && \
+  install -m 0755 /tmp/harness-new "$HOME/.local/bin/harness" && \
+  ln -sf harness "$HOME/.local/bin/lrf" && rm -f /tmp/harness-new
+```
+
+A running `lrf`/`harness` is an interactive process and cannot hot-reload, so
+tell the user to quit and relaunch it to pick up the new binary.
+
 ## Commands
 
 ```bash

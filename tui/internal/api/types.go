@@ -15,6 +15,7 @@ type Message struct {
 	Role      string    `json:"role"`
 	Content   string    `json:"content"`
 	Reasoning string    `json:"reasoning,omitempty"`
+	Ts        float64   `json:"ts,omitempty"`
 	Tools     []Tool    `json:"tools,omitempty"`
 	Segments  []Segment `json:"segments,omitempty"`
 }

@@ -1,4 +1,5 @@
 """Model source scanning + machine inventory views."""
+import asyncio
 import json
 import os
 import subprocess
@@ -6,7 +7,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import pydantic
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 
 import access
@@ -93,49 +94,61 @@ async def set_stats_history_interval(body: dict):
 
 
 @router.get("/api/stats/stream")
-async def get_stats_stream():
-    """Per-machine stats, streamed as NDJSON: one JSON line per machine
-    AS ITS collection completes, then a final {totals: ...} line.
+async def get_stats_stream(request: Request):
+    """Live per-machine stats as a long-lived NDJSON stream.
 
-    The dashboard consumes this so one slow/offline machine can't drag
-    the others: each card paints the moment its own data lands instead
-    of waiting for the slowest host (the old /api/stats blocked until
-    every agent collection finished — 5s+ on Windows blobs, 6s+ on offline
-    boxes). Same short cache as /api/stats per machine."""
+    Served from stats_history's continuously refreshed live cache: the
+    request returns instantly and each machine is pushed the moment its
+    background collection lands. One slow/offline host can never delay the
+    other cards, and the client holds a single connection instead of
+    re-running a full collection every poll (5s+ on Windows blobs, 6s+ on
+    offline boxes). Emits one JSON line per changed machine, a {totals}
+    line when any changed, and blank keepalive lines while idle."""
     from fastapi.responses import StreamingResponse
 
-    machines = cfg.machines.all()
-    per_machine_cache = _stats_cache.setdefault("per-machine", {})
-    now = time.time()
+    try:
+        stats_history.start()
+    except Exception:
+        pass
 
-    def gen():
-        data = {}
-        fresh = {}
-        with ThreadPoolExecutor(max_workers=len(machines) or 1) as pool:
-            futures = {pool.submit(stats_collector.machine_stats, m): m
-                       for m in machines}
-            # Paint fast machines immediately; submission-order iteration
-            # made a slow/offline box hold back every card behind it.
-            for fut in as_completed(futures):
-                m = futures[fut]
-                try:
-                    s = fut.result()
-                except Exception:
-                    s = stats_collector._empty(m.get("os", "linux"))
-                s["name"] = m["name"]
-                s["ip"] = m["ip"]
-                data[m["name"]] = s
-                fresh[m["name"]] = time.time()
-                yield json.dumps(s) + "\n"
-        # merge into the per-machine cache, preserving newer entries
-        for name, ts in fresh.items():
-            old = per_machine_cache.get(name)
-            if not old or now - old["ts"] > _STATS_TTL:
-                per_machine_cache[name] = {"ts": ts, "data": data[name]}
-        totals = stats_collector.cluster_totals(list(data.values()))
-        yield json.dumps({"totals": totals, "ts": time.time()}) + "\n"
+    async def gen():
+        sent = {}
+        last_totals = None
+        last_yield = time.time()
+        # If the sampler is disabled, fill the cache once so the board is not
+        # empty. When it is enabled the background round populates the cache
+        # per machine, and this loop forwards each card as it appears.
+        if stats_history.INTERVAL <= 0 and not stats_history.live_snapshot():
+            await run_in_threadpool(stats_history.collect_once)
+        while True:
+            if await request.is_disconnected():
+                break
+            snap = stats_history.live_snapshot()
+            changed = False
+            for name, ent in snap.items():
+                if sent.get(name) == ent["ts"]:
+                    continue
+                sent[name] = ent["ts"]
+                changed = True
+                yield json.dumps(ent["data"]) + "\n"
+                last_yield = time.time()
+            if snap and (changed or last_totals is None):
+                totals = stats_history.live_totals()
+                blob = json.dumps({"totals": totals, "ts": time.time()})
+                if blob != last_totals:
+                    last_totals = blob
+                    yield blob + "\n"
+                    last_yield = time.time()
+            # Keep proxies from closing an idle connection during a slow
+            # collection round (NDJSON parsers skip blank lines).
+            if time.time() - last_yield > 12:
+                yield "\n"
+                last_yield = time.time()
+            await asyncio.sleep(0.4)
 
-    return StreamingResponse(gen(), media_type="application/x-ndjson")
+    return StreamingResponse(gen(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
 
 
 def _parse_win_disk(raw):

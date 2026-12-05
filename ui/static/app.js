@@ -2645,7 +2645,16 @@ function _upsertMachineCard(m) {
   const grid = $("#status-grid");
   if (!grid) return;
   const old = grid.querySelector(`.machine-status-card[data-machine="${CSS.escape(m.name)}"]`);
-  if (!old) return;  // grouping not painted yet — full repaint covers it
+  if (!old) {
+    // Grouping not painted yet, or the first streamed card: paint the whole
+    // board from what the stream has delivered so far.
+    if (_lastGroups !== null) {
+      _paintedGrouping = (_lastGroups || []).map(g => g.name).join(",");
+      _paintStats({ data: _streamedCards(),
+                    totals: _lastStats ? _lastStats.totals : null }, _lastGroups);
+    }
+    return;
+  }
   const tmp = document.createElement("div");
   tmp.innerHTML = statCardHTML(m);
   const fresh = tmp.firstElementChild;
@@ -2701,95 +2710,61 @@ function _streamedCards() {
 }
 
 async function _loadStatusInner() {
-  // poll only while the dashboard is the visible page
+  // Only run while the dashboard is the visible page.
   if (document.hidden || !document.querySelector("#tab-dashboard.active")) return;
-  // Connection capability probes are cosmetic; do not block first paint/stream.
+  // Connection capability probes are cosmetic; never block the board.
   refreshConnectionCaps().catch(() => {});
+  _firstPaint();
+  await _refreshGroups();
+  _ensureStatsStream();
+  await _refreshSwapMeta();
+}
+
+// Paint the last-good board from the session cache instantly (no spinner
+// flash) before the live stream delivers fresh cards.
+function _firstPaint() {
   const grid = $("#status-grid");
-  // cold start with a cache: paint the last-good cards IMMEDIATELY, then
-  // refresh in place when the fetch returns (no dead spinner, no flicker)
-  // Do not paint cached cards until the grouping is known: painting with
-  // unknown groups briefly labels every machine "Ungrouped". An explicit
-  // empty group list is fine (it genuinely means there are no groups).
-  if (_lastStats && _lastGroups !== null &&
-      !grid.querySelector(".arch-section") && !grid.querySelector(".machine-status-card"))
+  if (!grid) return;
+  if (grid.querySelector(".arch-section, .machine-status-card")) return;
+  if (_lastStats && _lastGroups !== null) {
+    _paintedGrouping = (_lastGroups || []).map(g => g.name).join(",");
     _paintStats(_lastStats, _lastGroups);
-  // only show the spinner when we have NOTHING (or no grouping) to show
-  else if (!grid.querySelector(".arch-section") && !grid.querySelector(".machine-status-card"))
+  } else {
     grid.innerHTML = loadingSpinner("Loading cluster status…");
-  try {
-    // Per-machine stream (NDJSON): each machine's line paints its card
-    // THE MOMENT that machine's collection finishes — one slow or offline
-    // host can no longer delay every other card. A final {totals} line
-    // updates the overview bars. Falls back to the bulk endpoint if the
-    // stream can't be read.
-    const resp = await fetch("/api/stats/stream",
-      _statsAbort ? { signal: _statsAbort.signal } : undefined);
-    if (!resp.ok || !resp.body) throw new Error("stream unavailable");
-    const reader = resp.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "";
-    let totals = null;
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      let nl;
-      while ((nl = buf.indexOf("\n")) >= 0) {
-        const line = buf.slice(0, nl);
-        buf = buf.slice(nl + 1);
-        if (!line.trim()) continue;
-        let ev;
-        try { ev = JSON.parse(line); } catch (_) { continue; }
-        if (ev.totals) { totals = ev.totals; continue; }
-        if (ev.name) _upsertMachineCard(ev);
-      }
-    }
-    $("#machine-count").textContent = _streamedCards().length;
-    // update the persisted cache from the streamed data
-    if (totals) {
-      _lastStats = { data: _streamedCards(), totals };
-      try { sessionStorage.setItem("last-stats", JSON.stringify(_lastStats)); } catch (_) {}
-    }
-    const groups = await api("GET", "/api/groups").catch(() => []);
-    _lastGroups = groups;
-    try { sessionStorage.setItem("last-groups", JSON.stringify(groups)); } catch (_) {}
-    // full repaint only when grouping changed (per-card updates above
-    // already refreshed each card in place)
-    const wanted = (groups || []).map(g => g.name).join(",");
-    if (wanted !== _paintedGrouping) {
-      _paintedGrouping = wanted;
-      if (_lastStats) _paintStats(_lastStats, groups);
-    }
-    if (totals) _paintTotals(totals);
-  } catch (e) {
-    // stream failed (proxy, older backend): fall back to the bulk endpoint
-    try {
-      const r = await api("GET", "/api/stats");
-      _lastStats = r;
-      try { sessionStorage.setItem("last-stats", JSON.stringify(r)); } catch (_) {}
-      const groups = await api("GET", "/api/groups").catch(() => []);
-      _lastGroups = groups;
-      try { sessionStorage.setItem("last-groups", JSON.stringify(groups)); } catch (_) {}
-      _paintedGrouping = (groups || []).map(g => g.name).join(",");
-      _paintStats(r, groups);
-    } catch (e2) {
-      const grid2 = $("#status-grid");
-      if (!grid2.querySelector(".machine-status-card"))
-        grid2.innerHTML = `<p class="status-bad">${e2.message}</p>`;
-      else
-        dashStatus(`stats refresh failed: ${e2.message}`);
+  }
+}
+
+// Grouping changes rarely; fetch and repaint only when it actually differs.
+async function _refreshGroups() {
+  const groups = await api("GET", "/api/groups").catch(() => null);
+  if (groups === null) return;
+  _lastGroups = groups;
+  try { sessionStorage.setItem("last-groups", JSON.stringify(groups)); } catch (_) {}
+  const wanted = (groups || []).map(g => g.name).join(",");
+  const grid = $("#status-grid");
+  const hasCards = !!grid?.querySelector(".arch-section, .machine-status-card");
+  if (wanted !== _paintedGrouping || !hasCards) {
+    _paintedGrouping = wanted;
+    const data = _streamedCards();
+    if (data.length || _lastStats) {
+      _paintStats({ data: data.length ? data : _lastStats.data,
+                    totals: _lastStats ? _lastStats.totals : null }, groups);
     }
   }
+}
+
+// Swap pill + loaded banner move much more slowly than hardware; keep them
+// off the live card path.
+async function _refreshSwapMeta() {
   try {
     const s = await api("GET", "/api/swap/status");
     const pill = $("#swap-pill");
     if (pill) pill.innerHTML = `<span class="status-dot ${s.running ? "on" : "off"}"></span> swap: ${s.running ? `up (${s.host}:${s.port})` : "down"}`;
-  } catch (e) { /* stats already rendered; swap pill keeps last state */ }
+  } catch (e) { /* keep last state */ }
   try {
     const l = await api("GET", "/api/swap/loaded");
     renderLoadedBanner($("#ov-loaded-model"), l);
-  } catch (e) { /* banner keeps last state */ }
+  } catch (e) { /* keep last state */ }
 }
 
 /* Loaded-model banner: one chip per model, wrapped left->right then down.
@@ -2883,33 +2858,105 @@ function renderLoadedBanner(banner, l) {
 }
 
 let statsTimer = null;
+let _groupsTimer = null;
 let _statsAbort = null;
+let _statsStreamActive = false;
+let _statsReconnectTimer = null;
 function _dashboardActive() {
   return !document.hidden && !!document.querySelector("#tab-dashboard.active");
 }
+
+// Persistent live stream: the server pushes each machine as its background
+// collection lands, so the board stays live without re-running a full
+// collection every poll. Blank keepalive lines are ignored.
+function _ensureStatsStream() {
+  if (!_dashboardActive() || _statsStreamActive) return;
+  _statsStreamActive = true;
+  _statsStreamRun();
+}
+
+async function _statsStreamRun() {
+  if (!_dashboardActive()) { _statsStreamActive = false; return; }
+  _statsAbort = new AbortController();
+  const signal = _statsAbort.signal;
+  try {
+    const resp = await fetch("/api/stats/stream", { signal });
+    if (!resp.ok || !resp.body) throw new Error("stream unavailable");
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!_dashboardActive()) break;
+      buf += dec.decode(value, { stream: true });
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
+        if (!line.trim()) continue;
+        let ev;
+        try { ev = JSON.parse(line); } catch (_) { continue; }
+        if (ev.totals) {
+          _paintTotals(ev.totals);
+          _lastStats = { data: _streamedCards(), totals: ev.totals };
+          try { sessionStorage.setItem("last-stats", JSON.stringify(_lastStats)); } catch (_) {}
+          const mc = $("#machine-count");
+          if (mc) mc.textContent = _streamedCards().length;
+          continue;
+        }
+        if (ev.name) _upsertMachineCard(ev);
+      }
+    }
+  } catch (e) {
+    if (signal.aborted) return;
+  }
+  if (signal.aborted) return;
+  if (_dashboardActive()) {
+    // Reconnect with a little jitter; never busy-loop.
+    _statsStreamActive = true;
+    _statsReconnectTimer = setTimeout(() => {
+      if (_dashboardActive()) _statsStreamRun();
+      else _statsStreamActive = false;
+    }, Math.min(8000, 700 + Math.random() * 800));
+  } else {
+    _statsStreamActive = false;
+  }
+}
+
+function _stopStatsStream() {
+  _statsStreamActive = false;
+  clearTimeout(_statsReconnectTimer);
+  _statsReconnectTimer = null;
+  try { _statsAbort?.abort(); } catch (_) {}
+  _statsAbort = null;
+}
+
 function startAutoRefresh() {
   clearInterval(statsTimer);
   statsTimer = null;
+  clearInterval(_groupsTimer);
+  _groupsTimer = null;
   if (!_dashboardActive()) return;
-  try { _statsAbort?.abort(); } catch (_) {}
-  _statsAbort = new AbortController();
-  // Fetch immediately on entry, then keep a steady 2s cadence.
+  // Instant cache paint + live stream; slow metadata on its own timers so
+  // the cards never wait on swap/grouping requests.
   loadStatus();
-  statsTimer = setInterval(loadStatus, 2000);
+  _groupsTimer = setInterval(() => { if (_dashboardActive()) _refreshGroups(); }, 15000);
+  statsTimer = setInterval(() => { if (_dashboardActive()) _refreshSwapMeta(); }, 5000);
   loadReadiness();
 }
 function stopAutoRefresh() {
   clearInterval(statsTimer);
   statsTimer = null;
-  try { _statsAbort?.abort(); } catch (_) {}
-  _statsAbort = null;
+  clearInterval(_groupsTimer);
+  _groupsTimer = null;
+  _stopStatsStream();
 }
 // Pause polling/streams while the page is hidden or off their tab. Background
 // tabs otherwise kept rebuilding DOM and holding log/sched WebSockets forever.
 document.addEventListener("visibilitychange", () => {
   if (document.hidden) {
-    clearInterval(statsTimer);
-    statsTimer = null;
+    stopAutoRefresh();
     logsDisconnect();
     faultDisconnect();
     stopVizActivityPolling();
@@ -20533,7 +20580,7 @@ function _asstOpenRunResult(n) {
         <div class="md-block" style="margin-top:8px">${renderMarkdown(String(n?.summary || n?.status || ""))}</div>
       </div>
     </div>`;
-  document.body.appendChild(back);
+  _asstMountModal(back);
   back.querySelectorAll("[data-run-close]").forEach(el => el.onclick = _asstCloseRunResult);
 }
 
@@ -20797,7 +20844,7 @@ async function _asstOpenAutomationHistory(jobId, jobName) {
         <button type="button" class="small" data-history-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button></div>
       <div class="modal-body" style="max-height:70vh; overflow:auto"><div class="notif-list">${rows}</div></div>
     </div>`;
-  document.body.appendChild(back);
+  _asstMountModal(back);
   back.querySelectorAll("[data-history-close]").forEach(el => el.onclick = _asstCloseAutoHistory);
   back.querySelectorAll("[data-history-run]").forEach(el => el.onclick = () => {
     const i = Number(el.dataset.historyRun);
