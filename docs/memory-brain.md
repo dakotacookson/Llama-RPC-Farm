@@ -123,6 +123,30 @@ and optional; if absent it falls back to a deterministic lexical reranker.
 Retrieval can fuse FTS + deep + graph with Reciprocal Rank Fusion and rerank
 the top candidates. No model is vendored.
 
+**Enable it**
+
+- **Per user:** Harness → Settings → Memory → **rerank recall** (and
+  **temporal graph** for the as-of entity lane). The pane shows
+  `reranker: ONNX`, `reranker: lexical fallback`, or `reranker: off`.
+- **Server (admin):** install the optional runtime and point at the model:
+
+  ```bash
+  .venv/bin/pip install onnxruntime tokenizers
+  optimum-cli export onnx --model cross-encoder/ms-marco-MiniLM-L-6-v2 \
+    config/farm_addons/rerank     # leaves model.onnx + tokenizer.json
+  # config/runtime.env
+  FARM_RERANK_MODEL=/home/…/config/farm_addons/rerank
+  ./restart.sh --ui
+  ```
+
+  No model? The lexical fallback keeps the toggle working with zero extra
+  footprint. Rerank is applied to `search_memory` candidates after RRF; it is
+  not a per-write cost.
+- **API:** `POST /api/assistant/settings` with
+  `{"settings":{"memory_rerank":true,"memory_graph":true}}`;
+  `GET /api/assistant/brain` returns `retrieval.rerank_mode`.
+- **Evals:** `scripts/memory_eval.py --rerank --graph` measures the lanes.
+
 ## Core blocks
 
 `core_set(owner, label, value)` writes an atomic file, copies the previous

@@ -197,6 +197,7 @@ _SETTINGS_KEYS = {
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
+    "memory_graph", "memory_rerank",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -1488,7 +1489,8 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
             clean[k] = {str(a)[:80]: str(m)[:200]
                         for a, m in list(vals.items())[:80]
                         if str(a).strip()}
-        elif k in ("terminal", "bypass_permissions", "board_unified_model"):
+        elif k in ("terminal", "bypass_permissions", "board_unified_model",
+                   "memory_graph", "memory_rerank"):
             clean[k] = bool(v)
         elif v is not None:
             clean[k] = str(v)[:200]
@@ -3308,19 +3310,33 @@ def _scope_allowed(scope, allowed) -> bool:
     return False
 
 
+def _rrf(lists, k=60):
+    """Reciprocal Rank Fusion across recall lanes (no score calibration)."""
+    scores, items = {}, {}
+    for rows in lists:
+        for rank, row in enumerate(rows):
+            key = row.get("doc_id") or row.get("id") or id(row)
+            scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank + 1)
+            items.setdefault(key, row)
+    return [items[key] for key in sorted(scores, key=lambda x: -scores[x])]
+
+
 async def _recall(collection: str, model: str, query: str, k: int,
-                  owner: str = "", scopes=None,
-                  legacy: bool = True, deep: bool = False) -> list:
+                  owner: str = "", scopes=None, legacy: bool = True,
+                  deep: bool = False, graph: bool = False, hops: int = 1,
+                  rerank: bool = False) -> list:
     if not query:
         return []
     k = max(1, min(int(k or 4), 12))
-    hits = []
+    pool_k = k * 4 if (graph or rerank) else k
+    lanes = []
     if owner:
         try:
             from farm_addons import memory_brain
+            brain = []
             for r in memory_brain.recall(owner, scopes=scopes, query=query,
-                                         k=k):
-                hits.append({
+                                         k=pool_k, as_of=time.time()):
+                brain.append({
                     "source": (r.get("source")
                                or "memory:" + str(r.get("kind") or "")),
                     "doc_id": r.get("id") or "",
@@ -3333,13 +3349,16 @@ async def _recall(collection: str, model: str, query: str, k: int,
                     "kind": r.get("kind"),
                     "scope": r.get("scope"),
                 })
-            if deep and len(hits) < k:
-                seen = {h.get("doc_id") for h in hits}
+            if brain:
+                lanes.append(brain)
+            if deep:
+                deep_hits = []
+                seen = {h.get("doc_id") for h in brain}
                 for r in memory_brain.deep_recall(
-                        owner, scopes=scopes, query=query, k=k):
+                        owner, scopes=scopes, query=query, k=pool_k):
                     if r.get("id") in seen:
                         continue
-                    hits.append({
+                    deep_hits.append({
                         "source": (r.get("source")
                                    or "memory:deep:" + str(r.get("kind") or "")),
                         "doc_id": r.get("id") or "",
@@ -3352,12 +3371,51 @@ async def _recall(collection: str, model: str, query: str, k: int,
                         "kind": r.get("kind"),
                         "scope": r.get("scope"),
                     })
-                    if len(hits) >= k:
-                        break
+                if deep_hits:
+                    lanes.append(deep_hits)
+            if graph:
+                graph_hits = []
+                for r in memory_brain.graph_recall(
+                        owner, query=query, scopes=scopes, as_of=time.time(),
+                        hops=hops, k=pool_k):
+                    graph_hits.append({
+                        "source": (r.get("source") or "graph:fact"),
+                        "doc_id": r.get("id") or "",
+                        "title": ("graph/" + str(r.get("subject") or "")
+                                  + "/" + str(r.get("predicate") or "")),
+                        "text": r.get("text") or "",
+                        "context": r.get("text") or "",
+                        "score": r.get("score"),
+                        "origin": r.get("origin"),
+                        "kind": "fact",
+                        "scope": r.get("scope"),
+                        "valid_from": r.get("valid_from"),
+                        "valid_to": r.get("valid_to"),
+                    })
+                if graph_hits:
+                    lanes.append(graph_hits)
         except Exception:  # noqa: BLE001 - memory is optional
-            hits = []
+            lanes = []
+    fused = len(lanes) > 1
+    hits = _rrf(lanes) if fused else (lanes[0] if lanes else [])
+    reranked = False
+    if rerank and hits:
+        try:
+            from farm_addons import rerank as rerank_mod
+            pool = hits[:max(k * 4, 20)]
+            result = await run_in_threadpool(
+                rerank_mod.rerank, query,
+                [h.get("text") or "" for h in pool])
+            order = result.get("order") if isinstance(result, dict) else result
+            ranked = [pool[i] for i in (order or [])
+                      if isinstance(i, int) and 0 <= i < len(pool)]
+            if ranked:
+                hits = ranked
+                reranked = True
+        except Exception:  # noqa: BLE001 - reranker is optional
+            pass
     # Legacy vector collection: only the main chat may mix it in, and only
-    # when the brain did not already fill the result budget.
+    # when the fused/reranked brain did not fill the budget.
     if legacy and len(hits) < k and collection and model:
         vectors = await ingest.embed_texts(model, [query])
         if vectors and vectors[0]:
@@ -3381,7 +3439,8 @@ async def _recall(collection: str, model: str, query: str, k: int,
                             "context": payload.get("context") or text,
                             "score": p.get("score"),
                         })
-    hits.sort(key=lambda h: -(h.get("score") or 0))
+    if not fused and not reranked:
+        hits.sort(key=lambda h: -(h.get("score") or 0))
     return hits[:k]
 
 
@@ -6614,11 +6673,17 @@ async def _execute_tool_text(name, args, spec, user, session,
         if not scopes:
             return "[error] no memory scope is granted for this key"
         try:
+            try:
+                mem_settings = _load_settings(owner, store_key) if store_key else {}
+            except Exception:  # noqa: BLE001
+                mem_settings = {}
             mh = await _recall(
                 spec["collection"], spec["model"], query, n,
                 owner=owner, scopes=scopes,
                 legacy=bool(spec.get("legacy", True)),
-                deep=bool(spec.get("deep")))
+                deep=bool(spec.get("deep")),
+                graph=bool(mem_settings.get("memory_graph")),
+                rerank=bool(mem_settings.get("memory_rerank")))
             _alog("memory_tool collection=%s hits=%d scopes=%s",
                   spec["collection"], len(mh), ",".join(scopes))
             return _format_memory_hits(mh)
@@ -11012,6 +11077,11 @@ async def brain_status(request: Request):
     owner = _owner(request)
     settings = _load_settings(owner, _store_key(request))
     try:
+        from farm_addons import rerank as rerank_mod
+        rerank_mode = "onnx" if rerank_mod.available() else "lexical"
+    except Exception:  # noqa: BLE001
+        rerank_mode = "lexical"
+    try:
         rec = access.current_key_record() or {}
         allowed = rec.get("memory_scopes")
     except Exception:  # noqa: BLE001
@@ -11024,7 +11094,10 @@ async def brain_status(request: Request):
             "learning": assistant_learning.auto_scan(owner)[:20],
             "scopes": scopes,
             "collection": str(settings.get("collection") or ""),
-            "embedding_model": str(settings.get("embedding_model") or "")}
+            "embedding_model": str(settings.get("embedding_model") or ""),
+            "retrieval": {"graph": bool(settings.get("memory_graph")),
+                          "rerank": bool(settings.get("memory_rerank")),
+                          "rerank_mode": rerank_mode}}
 
 
 @router.post("/api/assistant/brain/sync")

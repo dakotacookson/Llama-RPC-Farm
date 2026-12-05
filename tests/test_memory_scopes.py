@@ -105,7 +105,9 @@ def test_memory_settings_exposes_brain_controls():
               encoding="utf-8") as f:
         html = f.read()
     for marker in ("asst-brain-status", "asst-budget-save",
-                   "asst-brain-sync", "asst-brain-import", "tool-driven"):
+                   "asst-brain-sync", "asst-brain-import", "tool-driven",
+                   "asst-memory-graph", "asst-memory-rerank",
+                   "asst-rerank-status"):
         assert marker in html
     with open(os.path.join(here, "ui", "static", "app.js"),
               encoding="utf-8") as f:

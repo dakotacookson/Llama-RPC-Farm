@@ -1117,3 +1117,52 @@ def test_recall_brain_scope_isolation(monkeypatch, tmp_path):
         scopes=["org:o1", "team:o1"], legacy=False))
     assert {h["scope"] for h in main} == {"private:o1", "org:o1"}
     assert {h["scope"] for h in sub} == {"org:o1"}
+
+
+def test_memory_retrieval_settings_keys():
+    assert {"memory_graph", "memory_rerank"} <= assistant._SETTINGS_KEYS
+
+
+def test_recall_rerank_applies_local_reranker(monkeypatch, tmp_path):
+    import asyncio
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    from farm_addons import memory_brain as mb
+    from farm_addons import rerank as rr
+    mb.remember("o", scope="org:o", kind="fact", text="alpha fact",
+                origin="owner")
+    mb.remember("o", scope="org:o", kind="fact", text="beta fact",
+                origin="owner")
+    seen = {}
+
+    def fake(query, texts):
+        seen["texts"] = list(texts)
+        return {"order": [1, 0], "scores": [0.0] * len(texts),
+                "method": "fake"}
+
+    monkeypatch.setattr(rr, "rerank", fake)
+    out = asyncio.run(assistant._recall(
+        "", "", "fact", 4, owner="o", scopes=["org:o"], legacy=False,
+        rerank=True))
+    assert len(seen.get("texts") or []) >= 2
+    assert out[0]["text"] == seen["texts"][1]
+
+
+def test_recall_graph_lane_excludes_superseded(monkeypatch, tmp_path):
+    import asyncio, time
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    from farm_addons import memory_brain as mb
+    now = time.time()
+    mb.remember("o", scope="org:o", kind="fact",
+                text="the vault is on nas", origin="owner",
+                subject="vault", predicate="is_on", object="nas",
+                valid_from=now - 100)
+    mb.remember("o", scope="org:o", kind="fact",
+                text="the vault is on synology", origin="owner",
+                subject="vault", predicate="is_on", object="synology",
+                valid_from=now - 50)
+    out = asyncio.run(assistant._recall(
+        "", "", "vault", 4, owner="o", scopes=["org:o"], legacy=False,
+        graph=True))
+    texts = [h["text"] for h in out]
+    assert any("synology" in t for t in texts)
+    assert all("on nas" not in t for t in texts)

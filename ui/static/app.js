@@ -20990,6 +20990,15 @@ async function _asstLoadBrain() {
       sEl.innerHTML = "Scopes: "
         + (sc.length ? sc.map(escHtml).join(", ") : "none granted");
     }
+    const retrieval = r.retrieval || {};
+    if ($("#asst-memory-graph")) $("#asst-memory-graph").checked = !!retrieval.graph;
+    if ($("#asst-memory-rerank")) $("#asst-memory-rerank").checked = !!retrieval.rerank;
+    const rstatus = $("#asst-rerank-status");
+    if (rstatus) {
+      rstatus.textContent = !retrieval.rerank ? "reranker: off"
+        : (retrieval.rerank_mode === "onnx"
+           ? "reranker: ONNX" : "reranker: lexical fallback");
+    }
   } catch (e) {
     status.textContent = "Brain unavailable: " + _friendlyError(e);
   }
@@ -25045,6 +25054,8 @@ function _asstCollectSettings() {
     embedding_model: v("#asst-embed") || "",
     decision_model: v("#asst-decision") || "",
     collection: v("#asst-collection") || "",
+    memory_graph: !!$("#asst-memory-graph")?.checked,
+    memory_rerank: !!$("#asst-memory-rerank")?.checked,
     system_prompt: v("#asst-system") || "",
     assistant_name: v("#asst-name") || "",
     skills: _asstSelectedSkills(),
@@ -25109,6 +25120,8 @@ function _asstApplySettings(s) {
   setSel("#asst-embed", s.embedding_model);
   setSel("#asst-decision", s.decision_model);
   setSel("#asst-collection", s.collection);
+  if (s.memory_graph != null && $("#asst-memory-graph")) $("#asst-memory-graph").checked = !!s.memory_graph;
+  if (s.memory_rerank != null && $("#asst-memory-rerank")) $("#asst-memory-rerank").checked = !!s.memory_rerank;
   if (s.assistant_name != null && $("#asst-name")) $("#asst-name").value = s.assistant_name;
   _asstApplyAssistantName(s.assistant_name);
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
@@ -25352,6 +25365,8 @@ on("#asst-terminal-toggle", "change", () => { _asstUpdateContextSummary(); _asst
 on("#asst-bypass-perms", "change", () => { _asstFlushSettings(); });
 on("#asst-compact-pct", "change", () => { _asstScheduleSave(true); _asstUpdateContextBudget(); });
 on("#asst-compaction-mode", "change", () => { _asstScheduleSave(true); });
+on("#asst-memory-graph", "change", () => { _asstScheduleSave(true); });
+on("#asst-memory-rerank", "change", () => { _asstScheduleSave(true); });
 on("#asst-log", "scroll", () => {
   const el = $("#asst-log");
   _asst.followStream = _asstNearBottom(el, 32);
