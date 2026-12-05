@@ -134,6 +134,46 @@ _NATIVE_TOOLS = [
                description="Cancel a running farm sub-agent by id.",
                inputSchema={"type": "object", "properties": {
                    "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_companion_info",
+               description=("The connected companion machine(s) and which one "
+                            "is selected, with its workspace path."),
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_companion_list",
+               description=("List files on the selected companion machine "
+                            "(relative to its workspace, e.g. 'Desktop')."),
+               inputSchema={"type": "object", "properties": {
+                   "path": {"type": "string"}, "limit": {"type": "integer"}}}),
+    types.Tool(name="farm_companion_read",
+               description="Read a file from the selected companion machine.",
+               inputSchema={"type": "object", "properties": {
+                   "path": {"type": "string"},
+                   "max_bytes": {"type": "integer"}}, "required": ["path"]}),
+    types.Tool(name="farm_companion_glob",
+               description="Glob files on the selected companion machine.",
+               inputSchema={"type": "object", "properties": {
+                   "pattern": {"type": "string"},
+                   "limit": {"type": "integer"}}, "required": ["pattern"]}),
+    types.Tool(name="farm_companion_grep",
+               description="Search file contents on the selected companion machine.",
+               inputSchema={"type": "object", "properties": {
+                   "pattern": {"type": "string"},
+                   "path": {"type": "string"},
+                   "limit": {"type": "integer"}}, "required": ["pattern"]}),
+    types.Tool(name="farm_companion_write",
+               description=("Write a file on the selected companion machine "
+                            "(confined to its workspace)."),
+               inputSchema={"type": "object", "properties": {
+                   "path": {"type": "string"},
+                   "content": {"type": "string"}},
+                   "required": ["path", "content"]}),
+    types.Tool(name="farm_companion_run",
+               description=("Run a shell command on the selected companion "
+                            "machine (PowerShell on Windows, bash on Linux/macOS)."),
+               inputSchema={"type": "object", "properties": {
+                   "command": {"type": "string"},
+                   "cwd": {"type": "string"},
+                   "timeout_seconds": {"type": "integer"}},
+                   "required": ["command"]}),
 ]
 
 
@@ -275,6 +315,64 @@ async def _farm_agent_tool(name: str, arguments: dict):
         return _text("\n\n".join(A._agent_report(x) for x in res))
     return _text({"id": a["id"], "status": "started",
                   "hint": "call farm_wait_agent or farm_agent_status"})
+
+
+async def _farm_companion_tool(name: str, arguments: dict):
+    import hashlib
+    import companion_harness
+    tok = _mcp_identity()
+    if not tok:
+        return _error("no farm identity available", "no_identity")
+    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    hid = companion_harness.selected(owner) or ""
+    if name == "farm_companion_info":
+        return _text({
+            "selected": hid,
+            "harnesses": companion_harness.harnesses(owner,
+                                                     include_offline=True),
+        })
+    if not hid:
+        return _error("no companion device is selected", "no_companion",
+                      hint="choose a machine in the Harness Machine panel")
+    if not companion_harness.connected(owner, hid):
+        return _error("the selected companion is offline", "harness_offline",
+                      harness=hid)
+    if name == "farm_companion_run":
+        cmd = str(arguments.get("command") or "").strip()
+        if not cmd:
+            return _error("command is required", "invalid")
+        try:
+            timeout = int(arguments.get("timeout_seconds") or 120)
+        except Exception:
+            timeout = 120
+        res = await companion_harness.enqueue(
+            owner, cmd, str(arguments.get("cwd") or ""), timeout,
+            harness_id=hid)
+        if not res.get("ok"):
+            return _error(str(res.get("error") or "companion run failed"),
+                          "companion_error", harness=hid)
+        return _text({"exit_code": res.get("exit_code"),
+                      "output": str(res.get("output") or "")[:12000]})
+    ops = {
+        "farm_companion_list": ("list_dir", ("path", "limit")),
+        "farm_companion_read": ("read", ("path", "max_bytes")),
+        "farm_companion_glob": ("glob", ("pattern", "limit")),
+        "farm_companion_grep": ("grep", ("pattern", "path", "limit")),
+        "farm_companion_write": ("write", ("path", "content")),
+    }
+    op, keys = ops.get(name, ("", ()))
+    if not op:
+        return _error("unknown companion tool " + name, "unknown_tool")
+    args = {k: arguments.get(k) for k in keys if arguments.get(k) is not None}
+    res = await companion_harness.enqueue_job(
+        owner, {"kind": "fs", "op": op, "args": args}, 90, harness_id=hid)
+    if not res.get("ok"):
+        return _error(str(res.get("error") or "companion file job failed"),
+                      "companion_error", harness=hid)
+    data = res.get("data")
+    if isinstance(data, dict) and data.get("error"):
+        return _error(str(data.get("error")), "companion_error", harness=hid)
+    return _text(data)
 
 
 async def _native_call(name: str, arguments: dict):
