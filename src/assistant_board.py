@@ -34,11 +34,15 @@ DEFAULT_SETTINGS = {
     "size_threshold": 6000,
     "auto_ready": True,
     "review_required": False,
+    "auto_dispatch": False,
+    "webhook_url": "",
+    "worktree_isolation": False,
 }
 
 _LOCK = threading.RLock()
 _DISPATCHER = None
 _CAPACITY = None
+_OWNER_DISPATCH = {}
 
 _SECRET_PATTERNS = [
     re.compile(r"(sk-[A-Za-z0-9_\-]{8,})"),
@@ -881,3 +885,92 @@ def stats(owner, card_id) -> dict:
             "depth": card.get("decomposition_depth") or 0,
             "children": len(kids),
             "children_done": sum(1 for k in kids if k.get("status") == "done")}
+
+
+def get_settings(owner, chat_id="") -> dict:
+    with _LOCK:
+        c = _conn()
+        try:
+            return _settings_for(c, str(owner or ""), str(chat_id or ""))
+        finally:
+            c.close()
+
+
+def auto_targets() -> list:
+    out = []
+    with _LOCK:
+        c = _conn()
+        try:
+            rows = c.execute(
+                "SELECT owner, chat_id, value FROM meta WHERE key='settings'").fetchall()
+            for r in rows:
+                s = dict(DEFAULT_SETTINGS)
+                s.update(_loads(r["value"], {}) or {})
+                if s.get("auto_dispatch"):
+                    out.append({"owner": r["owner"], "chat_id": r["chat_id"]})
+        finally:
+            c.close()
+    return out
+
+
+def ready_cards(owner, chat_id="", limit=8) -> list:
+    owner = str(owner or "")
+    chat_id = str(chat_id or "")
+    with _LOCK:
+        c = _conn()
+        try:
+            if chat_id:
+                rows = c.execute(
+                    "SELECT * FROM cards WHERE owner=? AND chat_id=? AND status='ready'",
+                    (owner, chat_id)).fetchall()
+            else:
+                rows = c.execute(
+                    "SELECT * FROM cards WHERE owner=? AND status='ready'",
+                    (owner,)).fetchall()
+            cards = [_row_card(r) for r in rows]
+            cards = [x for x in cards if _deps_done(c, owner, x)]
+            cards.sort(key=lambda x: (-(x.get("priority") or 0),
+                                      x.get("order_idx") or 0,
+                                      x.get("created_at") or 0))
+            return cards[:max(1, min(int(limit or 8), 64))]
+        finally:
+            c.close()
+
+
+def set_owner_dispatcher(owner, fn, ttl=3600.0) -> None:
+    _OWNER_DISPATCH[str(owner or "")] = (fn, time.time() + float(ttl))
+
+
+def get_owner_dispatcher(owner):
+    ent = _OWNER_DISPATCH.get(str(owner or ""))
+    if not ent:
+        return None
+    fn, exp = ent
+    if exp < time.time():
+        _OWNER_DISPATCH.pop(str(owner or ""), None)
+        return None
+    return fn
+
+
+def land_card(owner, card_id, actor="user") -> dict:
+    with _LOCK:
+        c = _conn()
+        try:
+            row = _get_row(c, owner, card_id)
+            if row is None:
+                raise BoardError("not_found", "card not found")
+            if row["status"] != "review":
+                raise BoardError("invalid", "card is not awaiting review")
+            c.execute(
+                "UPDATE cards SET status='done', error='', updated_at=? "
+                "WHERE id=? AND owner=?",
+                (_now(), str(card_id), str(owner)))
+            _activity(c, str(owner), "card_landed", card_id=str(card_id),
+                      actor_type="user", actor_id=str(actor or ""),
+                      details={"review": True})
+            _propagate(c, str(owner))
+            _check_epic(c, str(owner), row["parent_id"])
+            c.commit()
+            return _row_card(_get_row(c, str(owner), str(card_id)))
+        finally:
+            c.close()

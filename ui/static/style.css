@@ -8194,3 +8194,5 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
   .kb-detail-grid { grid-template-columns: 1fr; }
   .kb-open-btn span, .kb-open-btn { font-size: 11px; }
 }
+.kb-note { font-size: 11px; color: var(--muted); margin-left: 10px; }
+.kb-contract { white-space: pre-wrap; font-size: 12px; max-height: 40vh; overflow: auto; background: var(--inset); border: 1px solid var(--border-soft); border-radius: 8px; padding: 8px; }

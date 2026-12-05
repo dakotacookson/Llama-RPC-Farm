@@ -1,0 +1,127 @@
+"""HTTP-level tests for the Kanban board API."""
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+import assistant_board
+import features
+import routes.assistant
+import routes.assistant_board as api
+
+
+@pytest.fixture()
+def client(monkeypatch):
+    monkeypatch.setattr(features, "assistant_enabled", lambda: True)
+    owner = {"v": "owner-a"}
+
+    def fake_ctx(request):
+        return owner["v"], "", "tester"
+
+    monkeypatch.setattr(api, "_ctx", fake_ctx)
+    app = FastAPI()
+    app.include_router(api.router)
+    with TestClient(app) as c:
+        c.owner = owner  # type: ignore[attr-defined]
+        yield c
+
+
+def _mk(client, **kw):
+    body = {"chat_id": "chat1", "title": "Card", "body": "do it",
+            "status": "ready"}
+    body.update(kw)
+    return assistant_board.create_card(
+        client.owner["v"], body.pop("chat_id"), body.pop("title"),
+        body.pop("body"), **body)
+
+
+def test_manual_card_creation_is_disabled(client):
+    r = client.post("/api/assistant/board/cards",
+                    json={"title": "nope", "chat_id": "chat1"})
+    assert r.status_code in (404, 405)
+
+
+def test_create_list_patch_delete(client):
+    card = _mk(client)
+    r = client.get("/api/assistant/board", params={"chat_id": "chat1"})
+    assert r.status_code == 200
+    assert any(c["id"] == card["id"] for c in r.json()["cards"])
+    r = client.patch(f"/api/assistant/board/cards/{card['id']}",
+                     json={"title": "Renamed", "priority": 3})
+    assert r.status_code == 200 and r.json()["card"]["title"] == "Renamed"
+    r = client.delete(f"/api/assistant/board/cards/{card['id']}")
+    assert r.status_code == 200
+    r = client.get("/api/assistant/board", params={"chat_id": "chat1"})
+    assert all(c["id"] != card["id"] for c in r.json()["cards"])
+
+
+def test_claim_complete_flow(client):
+    card = _mk(client)
+    r = client.post(f"/api/assistant/board/cards/{card['id']}/claim",
+                    json={"agent_id": "a1"})
+    assert r.status_code == 200 and r.json()["card"]["status"] == "in_progress"
+    r = client.post(f"/api/assistant/board/cards/{card['id']}/heartbeat",
+                    json={"agent_id": "a1"})
+    assert r.status_code == 200
+    r = client.post(f"/api/assistant/board/cards/{card['id']}/complete",
+                    json={"agent_id": "a1", "summary": "done"})
+    assert r.status_code == 200 and r.json()["card"]["status"] == "done"
+    r = client.get("/api/assistant/board/activity", params={"chat_id": "chat1"})
+    assert r.status_code == 200 and r.json()["activity"]
+
+
+def test_dispatch_spawns_and_claims(client, monkeypatch):
+    card = _mk(client)
+
+    async def fake_spawn(card_, request, model=""):
+        assistant_board.claim_card("owner-a", card_["id"], agent_id="agent-x")
+        return "agent-x"
+
+    monkeypatch.setattr(routes.assistant, "_board_spawn_for_request", fake_spawn)
+    r = client.post(f"/api/assistant/board/cards/{card['id']}/dispatch",
+                    json={"model": "m1"})
+    assert r.status_code == 200, r.text
+    assert r.json()["card"]["assignee_agent_id"] == "agent-x"
+
+
+def test_dispatch_no_capacity(client, monkeypatch):
+    card = _mk(client)
+
+    async def fake_spawn(card_, request, model=""):
+        raise RuntimeError("no spare sub-agent slots for m1")
+
+    monkeypatch.setattr(routes.assistant, "_board_spawn_for_request", fake_spawn)
+    r = client.post(f"/api/assistant/board/cards/{card['id']}/dispatch",
+                    json={"model": "m1"})
+    assert r.status_code == 409
+
+
+def test_decompose_and_dependencies(client):
+    card = _mk(client, title="Big", body="# A\na\n\n# B\nb\n\n# C\nc")
+    r = client.post(f"/api/assistant/board/cards/{card['id']}/decompose",
+                    json={"mode": "parallel"})
+    assert r.status_code == 200, r.text
+    assert len(r.json()["children"]) >= 2
+    a = _mk(client, title="A")
+    b = _mk(client, title="B", depends_on=[a["id"]], status="backlog")
+    r = client.post(f"/api/assistant/board/cards/{a['id']}/claim",
+                    json={"agent_id": "x"})
+    assert r.status_code == 200
+    r = client.post(f"/api/assistant/board/cards/{a['id']}/complete",
+                    json={"agent_id": "x", "summary": "ok"})
+    assert r.status_code == 200
+    r = client.get("/api/assistant/board", params={"chat_id": "chat1"})
+    cards = {c["id"]: c for c in r.json()["cards"]}
+    assert cards[b["id"]]["status"] == "ready"
+
+
+def test_owner_isolation(client):
+    _mk(client)
+    client.owner["v"] = "owner-b"
+    r = client.get("/api/assistant/board", params={"chat_id": "chat1"})
+    assert r.status_code == 200 and r.json()["cards"] == []
+
+
+def test_models_endpoint(client):
+    r = client.get("/api/assistant/board/models")
+    assert r.status_code == 200
+    assert isinstance(r.json().get("models"), list)

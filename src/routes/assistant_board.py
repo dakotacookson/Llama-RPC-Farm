@@ -30,7 +30,18 @@ def _asst():
 
 def _ctx(request: Request):
     a = _asst()
-    return a._owner(request), a._store_key(request), a._login_name(request)
+    owner = a._owner(request)
+    key = a._store_key(request)
+    user = a._login_name(request)
+
+    async def _dispatch(card, model, _owner, _chat):
+        return await a._board_spawn_for_request(card, request, model=model)
+
+    try:
+        assistant_board.set_owner_dispatcher(owner, _dispatch, ttl=3600)
+    except Exception:
+        pass
+    return owner, key, user
 
 
 def _publish(owner: str, chat_id: str, card_id: str = "", action: str = ""):
@@ -106,35 +117,28 @@ async def board_contract_get(request: Request, chat_id: str = ""):
     return assistant_board.get_contract(owner, chat_id)
 
 
-@router.post("/contract")
-async def board_contract_set(request: Request):
+@router.get("/settings")
+async def board_settings_get(request: Request, chat_id: str = ""):
     _require_enabled()
     owner, _key, _user = _ctx(request)
-    body = await request.json()
-    out = assistant_board.set_contract(owner, str(body.get("chat_id") or ""),
-                                       str(body.get("text") or ""))
-    _publish(owner, str(body.get("chat_id") or ""), action="contract")
-    return {"ok": True, **out}
+    return {"settings": assistant_board.get_settings(owner, chat_id)}
 
 
-@router.post("/cards")
-async def board_create(request: Request):
+@router.post("/settings")
+async def board_settings_set(request: Request):
     _require_enabled()
-    owner, _key, user = _ctx(request)
+    owner, _key, _user = _ctx(request)
     b = await request.json()
-    try:
-        card = assistant_board.create_card(
-            owner, str(b.get("chat_id") or ""), str(b.get("title") or ""),
-            str(b.get("body") or ""), priority=b.get("priority", 1),
-            model=str(b.get("model") or ""), depends_on=b.get("depends_on") or [],
-            parent_id=str(b.get("parent_id") or ""), files=b.get("files") or [],
-            status=str(b.get("status") or "backlog"),
-            created_by_type="user", created_by=user or "user",
-            run_id=str(b.get("run_id") or ""))
-    except assistant_board.BoardError as e:
-        _err(e)
-    _publish(owner, card["chat_id"], card["id"], "created")
-    return {"ok": True, "card": card}
+    chat_id = str(b.get("chat_id") or "")
+    allowed = ("auto_dispatch", "webhook_url", "worktree_isolation",
+               "review_required", "max_attempts", "max_depth",
+               "max_children", "max_tool_rounds", "max_identical_steps",
+               "lease_ttl", "heartbeat_window", "size_threshold")
+    for k in allowed:
+        if k in b:
+            assistant_board.set_setting(owner, chat_id, k, b[k])
+    _publish(owner, chat_id, action="settings")
+    return {"ok": True, "settings": assistant_board.get_settings(owner, chat_id)}
 
 
 @router.patch("/cards/{card_id}")
@@ -272,6 +276,18 @@ async def board_dispatch(card_id: str, request: Request):
         raise HTTPException(409, detail={"code": "no_capacity", "message": str(e)})
     card = assistant_board.get_card(owner, card_id)
     _publish(owner, card.get("chat_id") or "", card_id, "dispatched")
+    return {"ok": True, "card": card}
+
+
+@router.post("/cards/{card_id}/land")
+async def board_land(card_id: str, request: Request):
+    _require_enabled()
+    owner, _key, user = _ctx(request)
+    try:
+        card = assistant_board.land_card(owner, card_id, actor=user or "user")
+    except assistant_board.BoardError as e:
+        _err(e)
+    _publish(owner, card["chat_id"], card_id, "landed")
     return {"ok": True, "card": card}
 
 

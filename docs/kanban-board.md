@@ -357,3 +357,53 @@ No agent edits another agent's files. Do not commit; the integrator commits.
 - Web: vanilla JS/CSS, desktop + mobile.
 - TUI: pure Go, builds on linux/darwin/windows.
 - Companion/mobile inherit the web modal; no native changes.
+
+
+## Implementation notes (shipped)
+
+- **Cards and contracts are authored by the Harness, not the user.** The web
+  Board modal has no "new card" or contract editor; a user who tries
+  `POST /api/assistant/board/cards` or `/contract` gets 405. The main chat owns
+  the create/set tools:
+  `board_create` (optional `contract`), `board_contract`, `board_list`,
+  `board_update`, `board_dispatch`, `board_decompose`, `board_retry`,
+  `board_land`. Sub-agents do not get these tools.
+- **Automatic dispatcher.** A farm-process scheduler ticks every 5 s. When a
+  chat has `auto_dispatch` on and the owner has a recently authenticated board
+  dispatcher (registered by any board API call, 1 h TTL), it reclaims stale
+  leases and dispatches ready cards up to spare model slots. No auth is stored
+  on disk; cards wait when no recent client has authenticated.
+- **External notifications.** Set `webhook_url` via `POST
+  /api/assistant/board/settings` (or the Board → Webhook button). Card
+  completion/failure POSTs a JSON event to that URL (works with ntfy, Slack
+  incoming webhooks, Zapier, etc.). `assistant_notify.emit` is best-effort and
+  never blocks the run.
+- **Review + landing.** With `review_required`, completion moves a card to
+  `review`; `board_land` (Harness tool) or the Board → Land button approves it
+  to `done`. `worktree_isolation` tells the card agent to use a dedicated
+  worktree and report its branch/files. A full git merge-train is still a
+  follow-up (the desktop companion owns worktree/git execution).
+- **Audit viewer.** Web Board → Activity shows the global/per-chat activity
+  feed; each card's Details shows its activity, evidence, subtasks. TUI:
+  `A` toggles the activity feed, `a` toggles auto-dispatch, `m` opens the model
+  picker with spare capacity, `L` lands a card in review.
+- **Evals/tests.** `tests/test_assistant_board.py` (store/claims/decompose),
+  `tests/test_assistant_board_api.py` (HTTP), and
+  `tests/test_assistant_board_tools.py` (main-chat tools, scheduler, notifier)
+  cover the lifecycle.
+
+## Loop detection (models and agents)
+
+- Limits come from settings: `max_tool_rounds` (default 40, clamped 1–500) and
+  `max_identical_steps` (default 6, clamped 1–50). Card agents inherit both from
+  the board settings for their chat.
+- **Main chat:** a repeated identical tool call (four consecutively, or more
+  than `max_identical_steps` in the turn, including alternating loops) or the
+  round budget pauses the run and asks the user what to do, instead of looping
+  forever.
+- **Sub-agents / card agents:** the same repetition or round budget raises
+  `loop_detected` / `tool_round_limit`; the card runner marks the card failed,
+  which triggers decomposition into smaller subtasks (subject to depth limits).
+- The decompose helper also exposes `detect_loop()` for tests and future
+  callers, and every card records attempts/error so repeated failures become
+  visible in the board instead of silent retries.

@@ -54,14 +54,19 @@ type boardLine struct {
 }
 
 type boardView struct {
-	scope   string
-	index   boardIndex
-	cursor  string
-	loading bool
-	seq     int
-	err     string
-	notice  string
-	models  []api.BoardModel
+	scope        string
+	index        boardIndex
+	cursor       string
+	loading      bool
+	seq          int
+	err          string
+	notice       string
+	models       []api.BoardModel
+	picking      bool
+	pickIndex    int
+	activity     []api.BoardActivity
+	auto         bool
+	showActivity bool
 }
 
 func indexBoard(cards []api.BoardCard) boardIndex {
@@ -369,7 +374,11 @@ func (m *Model) boardSummaryLine(b *boardView, innerW int) string {
 	if b.scope == "all" {
 		scope = "all chats"
 	}
-	text := fmt.Sprintf("BOARD · %d card(s) · %s", len(b.index.byID), scope)
+	auto := "auto off"
+	if b.auto {
+		auto = "auto ON"
+	}
+	text := fmt.Sprintf("BOARD · %d card(s) · %s · %s", len(b.index.byID), scope, auto)
 	if len(parts) > 0 {
 		text += "  " + strings.Join(parts, " · ")
 	}
@@ -471,12 +480,61 @@ func (m *Model) renderBoard(innerW, maxLines int) string {
 	for _, ln := range body[start:end] {
 		out = append(out, ln.text)
 	}
-	out = append(out, detail...)
-	out = append(out, boardHint(innerW))
+	if b.picking {
+		out = append(out, lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Assign model (↑/↓ · enter · esc)"))
+		for i, mm := range b.models {
+			mark := "  "
+			if i == b.pickIndex {
+				mark = "▸ "
+			}
+			spare := fmt.Sprintf("spare %d/%d", mm.Spare, mm.Capacity)
+			line := mark + mm.Key() + boardMuted("  "+spare)
+			if i == b.pickIndex {
+				line = highlightSelected(line)
+			}
+			out = append(out, line)
+		}
+	} else if b.showActivity {
+		out = append(out, lipgloss.NewStyle().Foreground(accent).Bold(true).Render("ACTIVITY"))
+		acts := b.activity
+		if len(acts) > 14 {
+			acts = acts[len(acts)-14:]
+		}
+		for i := len(acts) - 1; i >= 0; i-- {
+			a := acts[i]
+			line := boardMuted(boardAgo(a.TS)+" ") +
+				firstNonEmpty(a.ActorType, "system") + " · " + a.Action
+			if a.CardID != "" {
+				line += boardMuted(" · " + boardShortID(a.CardID))
+			}
+			out = append(out, ansi.Truncate(line, innerW, "…"))
+		}
+		out = append(out, boardHint(innerW))
+	} else {
+		out = append(out, detail...)
+		out = append(out, boardHint(innerW))
+	}
 	if statusLine != "" {
 		out = append(out, statusLine)
 	}
 	return strings.Join(out, "\n")
+}
+
+func boardAgo(ts float64) string {
+	if ts <= 0 {
+		return ""
+	}
+	d := time.Since(time.Unix(int64(ts), 0))
+	if d < time.Minute {
+		return fmt.Sprintf("%ds", int(d.Seconds()))
+	}
+	if d < time.Hour {
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	}
+	if d < 24*time.Hour {
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	}
+	return fmt.Sprintf("%dd", int(d.Hours()/24))
 }
 
 func btoi(v bool) int {
@@ -539,11 +597,26 @@ func (m *Model) boardActCmd(kind, id, model, status string) tea.Cmd {
 			err = client.UpdateBoardCard(ctx, id, map[string]any{"model": model})
 		case "delete":
 			err = client.DeleteBoardCard(ctx, id)
+		case "land":
+			err = client.LandBoardCard(ctx, id)
 		}
 		if err != nil {
 			return boardActionDoneMsg{err: err}
 		}
 		return boardActionDoneMsg{notice: kind + " ok"}
+	}
+}
+
+func (m *Model) boardSettingsCmd(fields map[string]any) tea.Cmd {
+	client := m.client
+	chat := m.boardScopeChat()
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		if err := client.SetBoardSettings(ctx, chat, fields); err != nil {
+			return boardActionDoneMsg{err: err}
+		}
+		return boardActionDoneMsg{notice: "settings saved"}
 	}
 }
 
@@ -559,6 +632,10 @@ func (m *Model) updateBoard(msg boardMsg) (tea.Model, tea.Cmd) {
 			b.err = api.BoardErrorText(msg.err)
 		} else {
 			b.index = indexBoard(msg.data.Cards)
+			b.activity = msg.data.Activity
+			if v, ok := msg.data.Settings["auto_dispatch"].(bool); ok {
+				b.auto = v
+			}
 			if len(msg.models) > 0 {
 				b.models = msg.models
 			}
@@ -571,6 +648,38 @@ func (m *Model) updateBoard(msg boardMsg) (tea.Model, tea.Cmd) {
 func (m *Model) handleBoardKey(k string) (tea.Model, tea.Cmd) {
 	b := m.board
 	if b == nil {
+		return m, nil
+	}
+	if b.picking {
+		switch k {
+		case "esc", "q":
+			b.picking = false
+			return m, nil
+		case "up", "k":
+			b.pickIndex--
+			if b.pickIndex < 0 {
+				b.pickIndex = 0
+			}
+			return m, nil
+		case "down", "j":
+			b.pickIndex++
+			if b.pickIndex >= len(b.models) {
+				b.pickIndex = len(b.models) - 1
+			}
+			if b.pickIndex < 0 {
+				b.pickIndex = 0
+			}
+			return m, nil
+		case "enter":
+			c, ok := b.selected()
+			if ok && b.pickIndex >= 0 && b.pickIndex < len(b.models) {
+				model := b.models[b.pickIndex].Key()
+				b.picking = false
+				return m, m.boardActCmd("model", c.ID, model, "")
+			}
+			b.picking = false
+			return m, nil
+		}
 		return m, nil
 	}
 	b.notice = ""
@@ -616,15 +725,29 @@ func (m *Model) handleBoardKey(k string) (tea.Model, tea.Cmd) {
 			return m, m.boardActCmd("status", c.ID, "", next)
 		}
 	case "m":
-		if c, ok := b.selected(); ok && len(b.models) > 0 {
-			next := b.models[0].Key()
+		if _, ok := b.selected(); ok {
+			if len(b.models) == 0 {
+				b.notice = "no models with spare sub-agent slots"
+				return m, nil
+			}
+			b.picking = true
+			b.pickIndex = 0
+			c, _ := b.selected()
 			for i, mm := range b.models {
 				if mm.Key() == c.AssigneeModel {
-					next = b.models[(i+1)%len(b.models)].Key()
+					b.pickIndex = i
 					break
 				}
 			}
-			return m, m.boardActCmd("model", c.ID, next, "")
+		}
+	case "a":
+		b.auto = !b.auto
+		return m, m.boardSettingsCmd(map[string]any{"auto_dispatch": b.auto})
+	case "A":
+		b.showActivity = !b.showActivity
+	case "L":
+		if c, ok := b.selected(); ok && c.Status == "review" {
+			return m, m.boardActCmd("land", c.ID, "", "")
 		}
 	}
 	return m, nil

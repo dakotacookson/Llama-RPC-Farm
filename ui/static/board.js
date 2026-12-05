@@ -69,14 +69,17 @@
       '<div class="modal-dialog kb-dialog" role="document">' +
       '<div class="modal-header"><h3><i class="fa-solid fa-table-columns"></i> Board</h3>' +
       '<div class="kb-head-actions">' +
-      '<button type="button" class="small" data-kb-act="new"><i class="fa-solid fa-plus"></i> Card</button>' +
+      '<label class="hint kb-auto" title="Automatically dispatch ready cards"><input type="checkbox" id="kb-auto"> Auto</label>' +
+      '<button type="button" class="small" data-kb-act="activity"><i class="fa-solid fa-list"></i> Activity</button>' +
       '<button type="button" class="small" data-kb-act="contract"><i class="fa-solid fa-file-contract"></i> Contract</button>' +
+      '<button type="button" class="small" data-kb-act="webhook"><i class="fa-solid fa-bolt"></i> Webhook</button>' +
       '<button type="button" class="small" data-kb-act="refresh"><i class="fa-solid fa-rotate"></i></button>' +
       '<button type="button" class="small" data-kb-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>' +
       '</div></div>' +
       '<div id="kb-body" class="kb-body"></div>' +
       '<div id="kb-detail" class="kb-detail" hidden></div>' +
       '<div class="modal-footer kb-footer"><span id="kb-status" class="hint"></span>' +
+      '<span class="kb-note">Cards and contracts are created by the Harness — ask it to plan work.</span>' +
       '<span class="kb-spacer"></span>' +
       '<label class="hint kb-legend"><span class="kb-dot active"></span>active ' +
       '<span class="kb-dot blocked"></span>blocked <span class="kb-dot review"></span>review</label></div>' +
@@ -84,6 +87,14 @@
     document.body.appendChild(m);
     S.root = m;
     m.addEventListener("click", onClick);
+    m.addEventListener("change", function (e) {
+      if (e.target && e.target.id === "kb-auto") {
+        call("POST", "/api/assistant/board/settings",
+          { chat_id: S.chatId, auto_dispatch: !!e.target.checked })
+          .then(function () { return load(false); })
+          .catch(function (x) { msg(x.message || x, "bad"); });
+      }
+    });
     return m;
   }
 
@@ -126,6 +137,8 @@
       S.cards = (d && d.cards) || [];
       S.activity = (d && d.activity) || [];
       S.settings = (d && d.settings) || {};
+      var cb = document.getElementById("kb-auto");
+      if (cb) cb.checked = !!S.settings.auto_dispatch;
       S.err = "";
       render();
     }).catch(function (e) {
@@ -200,6 +213,8 @@
       '<button type="button" class="small" data-kb-act="model" data-id="' + esc(c.id) + '">Model</button>' +
       (c.status === "blocked" || c.status === "review" ?
         '<button type="button" class="small" data-kb-act="retry" data-id="' + esc(c.id) + '">Retry</button>' : "") +
+      (c.status === "review" ?
+        '<button type="button" class="small" data-kb-act="land" data-id="' + esc(c.id) + '">Land</button>' : "") +
       '<button type="button" class="small" data-kb-act="decompose" data-id="' + esc(c.id) + '">Split</button>' +
       '<button type="button" class="small" data-kb-act="detail" data-id="' + esc(c.id) + '">Details</button>' +
       '<button type="button" class="small danger" data-kb-act="delete" data-id="' + esc(c.id) + '">Delete</button>' +
@@ -240,8 +255,10 @@
     var a = act.getAttribute("data-kb-act");
     var id = act.getAttribute("data-id") || "";
     if (a === "refresh") load(true);
-    else if (a === "new") newCard();
     else if (a === "contract") showContract();
+    else if (a === "activity") showActivity();
+    else if (a === "webhook") setWebhook();
+    else if (a === "land") act("POST", "/api/assistant/board/cards/" + id + "/land");
     else if (a === "detail") { S.selected = id; S.detail = true; renderDetail(); }
     else if (a === "detail-close") { S.detail = false; document.getElementById("kb-detail").hidden = true; }
     else if (a === "delete") {
@@ -307,23 +324,47 @@
     act("PATCH", "/api/assistant/board/cards/" + id, { status: order[n - 1] });
   }
 
-  function newCard() {
-    var title = prompt("Card title:");
-    if (!title) return;
-    var body = prompt("Description (optional):", "") || "";
-    var model = prompt("Model (blank = inherit):", "") || "";
-    act("POST", "/api/assistant/board/cards", {
-      chat_id: S.chatId, title: title, body: body, model: model, status: "ready"
-    });
+  function showActivity() {
+    var el = document.getElementById("kb-detail");
+    if (!el) return;
+    call("GET", "/api/assistant/board/activity?limit=100" +
+      (S.chatId ? "&chat_id=" + encodeURIComponent(S.chatId) : ""))
+      .then(function (d) {
+        var acts = (d && d.activity) || [];
+        el.hidden = false;
+        el.innerHTML = '<div class="kb-detail-head"><b>Activity</b>' +
+          '<button type="button" class="small" data-kb-act="detail-close">Close</button></div>' +
+          '<ul class="kb-act-list">' + acts.slice().reverse().map(function (a) {
+            return "<li><span class='hint'>" + esc(ago(a.ts)) + "</span> " +
+              esc(a.actor_type || "system") + " · " + esc(a.action) +
+              (a.card_id ? " · " + esc(String(a.card_id).slice(0, 8)) : "") + "</li>";
+          }).join("") + "</ul>";
+      }).catch(function (e) { msg(e.message || e, "bad"); });
+  }
+
+  function setWebhook() {
+    var url = prompt("External notification webhook URL (blank disables):",
+      (S.settings && S.settings.webhook_url) || "");
+    if (url === null) return;
+    call("POST", "/api/assistant/board/settings",
+      { chat_id: S.chatId, webhook_url: url }).then(function () {
+      msg("webhook saved", "ok");
+      return load(false);
+    }).catch(function (e) { msg(e.message || e, "bad"); });
   }
 
   function showContract() {
+    var el = document.getElementById("kb-detail");
+    if (!el) return;
     call("GET", "/api/assistant/board/contract" + (S.chatId ? "?chat_id=" + encodeURIComponent(S.chatId) : ""))
       .then(function (d) {
-        var text = prompt("Shared contract (version " + ((d && d.version) || 0) + "):", (d && d.text) || "");
-        if (text === null) return;
-        return call("POST", "/api/assistant/board/contract", { chat_id: S.chatId, text: text });
-      }).then(function () { load(false); }).catch(function () {});
+        el.hidden = false;
+        el.innerHTML = '<div class="kb-detail-head"><b>Shared contract</b>' +
+          '<span class="hint">version ' + ((d && d.version) || 0) + ' · authored by the Harness</span>' +
+          '<button type="button" class="small" data-kb-act="detail-close">Close</button></div>' +
+          '<pre class="kb-contract">' + esc((d && d.text) ||
+            "(none yet — ask the Harness to plan the work)") + "</pre>";
+      }).catch(function (e) { msg(e.message || e, "bad"); });
   }
 
   document.addEventListener("keydown", function (e) {

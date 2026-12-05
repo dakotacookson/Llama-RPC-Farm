@@ -59,12 +59,13 @@ func (d *BoardDeps) UnmarshalJSON(b []byte) error {
 
 // BoardActivity is one row of the append-only board activity log.
 type BoardActivity struct {
-	TS      float64 `json:"ts"`
-	Action  string  `json:"action"`
-	CardID  string  `json:"card_id"`
-	Actor   string  `json:"actor_id"`
-	AgentID string  `json:"agent_id"`
-	Details string  `json:"details"`
+	TS        float64 `json:"ts"`
+	Action    string  `json:"action"`
+	CardID    string  `json:"card_id"`
+	Actor     string  `json:"actor_id"`
+	ActorType string  `json:"actor_type"`
+	AgentID   string  `json:"agent_id"`
+	Details   any     `json:"details"`
 }
 
 // Board is the payload of GET /api/assistant/board.
@@ -221,6 +222,20 @@ func (c *Client) RetryBoardCard(ctx context.Context, id string) error {
 
 // DecomposeBoardCard turns a card into an epic. mode is "parallel" or
 // "sequential"; with no subtasks the farm plans them itself.
+func (c *Client) SetBoardSettings(ctx context.Context, chatID string, fields map[string]any) error {
+	if fields == nil {
+		fields = map[string]any{}
+	}
+	if chatID != "" {
+		fields["chat_id"] = chatID
+	}
+	return c.Patch(ctx, BoardPrefix+"/settings", fields, nil)
+}
+
+func (c *Client) LandBoardCard(ctx context.Context, id string) error {
+	return c.Post(ctx, boardCardPath(id, "/land"), map[string]any{}, nil)
+}
+
 func (c *Client) DecomposeBoardCard(ctx context.Context, id, mode string) error {
 	return c.Post(ctx, boardCardPath(id, "/decompose"), map[string]any{"mode": mode}, nil)
 }

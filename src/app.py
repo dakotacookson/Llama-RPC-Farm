@@ -543,10 +543,20 @@ async def _start_farm_addons():
         await assistant_automation.start()
     except Exception as e:
         print(f"[automation] startup failed: {e}")
+    try:
+        import assistant_board_scheduler
+        assistant_board_scheduler.start()
+    except Exception as e:
+        print(f"[board-scheduler] startup failed: {e}")
 
 
 @app.on_event("shutdown")
 async def _stop_farm_addons():
+    try:
+        import assistant_board_scheduler
+        assistant_board_scheduler.stop()
+    except Exception:
+        pass
     try:
         import farm_addons
         await farm_addons.shutdown()
