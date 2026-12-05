@@ -8206,3 +8206,7 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
 .kb-agents-switch button { flex: 1; padding: 6px 8px; border: 1px solid var(--border-soft); background: var(--inset); color: var(--muted); border-radius: 8px; cursor: pointer; font: inherit; }
 .kb-agents-switch button.active { color: var(--text); border-color: var(--accent); background: var(--accent-dim); }
 .kb-footer { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-top: 1px solid var(--border-soft); flex-wrap: wrap; }
+.kb-toggle { display: inline-flex; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; flex: 0 0 auto; }
+.kb-toggle button { border: 0; background: var(--inset); color: var(--muted); padding: 5px 11px; font: inherit; font-size: 11px; cursor: pointer; }
+.kb-toggle button.active { background: var(--accent); color: var(--accent-fg, #fff); font-weight: 600; }
+.kb-toggle button + button { border-left: 1px solid var(--border); }

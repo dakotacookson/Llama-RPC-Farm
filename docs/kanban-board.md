@@ -6,7 +6,7 @@ work on desktop and mobile; the TUI must build on Linux/macOS/Windows.
 
 ## Goals
 
-1. A durable, server-side Kanban board per owner (optionally scoped to a chat)
+1. A durable, owner-global Kanban board (persistent across chats)
    with cards, columns, claims/leases/heartbeats, dependencies, priorities,
    evidence, an append-only activity log, and contract versioning.
 2. An optional Kanban modal in the Harness (web + companion/mobile) with glowing
@@ -373,16 +373,21 @@ No agent edits another agent's files. Do not commit; the integrator commits.
   dispatcher (registered by any board API call, 1 h TTL), it reclaims stale
   leases and dispatches ready cards up to spare model slots. No auth is stored
   on disk; cards wait when no recent client has authenticated.
-- **External notifications.** Set `webhook_url` via `POST
-  /api/assistant/board/settings` (or the Board → Webhook button). Card
-  completion/failure POSTs a JSON event to that URL (works with ntfy, Slack
-  incoming webhooks, Zapier, etc.). `assistant_notify.emit` is best-effort and
-  never blocks the run.
+- **Built-in alerts.** Card completion/failure is written to the farm's
+  notification inbox (`assistant_notifications`) and published on the settings
+  stream, so it appears in the Harness bell and the companion apps. No external
+  webhook configuration is exposed yet. Alerts are best-effort and never block
+  the run.
 - **Review + landing.** With `review_required`, completion moves a card to
   `review`; `board_land` (Harness tool) or the Board → Land button approves it
   to `done`. `worktree_isolation` tells the card agent to use a dedicated
   worktree and report its branch/files. A full git merge-train is still a
   follow-up (the desktop companion owns worktree/git execution).
+- **Owner-global and persistent.** Cards survive chat switches and restarts; the
+  Board shows every card the signed-in owner has. `chat_id` on a card records the
+  originating chat and can be used as an optional filter (default is all chats).
+  Settings, auto-dispatch, and the contract are owner-global. Access is still
+  owner/auth-gated exactly like the rest of the Harness.
 - **Integrated location.** The board is not a toolbar button: open **Harness →
   Agents → Board** (a segmented Agents/Board switch inside the Agents side tab).
   The board fills the main Harness area; Close returns to chat. Cards/contracts

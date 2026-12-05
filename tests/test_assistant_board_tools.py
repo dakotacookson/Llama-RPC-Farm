@@ -3,7 +3,6 @@ import asyncio
 
 import assistant_board
 import assistant_board_scheduler
-import assistant_notify
 import routes.assistant as asst
 
 
@@ -56,10 +55,39 @@ def test_scheduler_dispatches_ready_cards():
     assert got["assignee_agent_id"] == "auto-agent"
 
 
-def test_notifier_without_webhook_is_noop():
-    assert asyncio.run(assistant_notify.emit("nobody", {"type": "card_completed"})) is False
+def test_board_alert_uses_builtin_inbox():
+    import assistant_notifications
+    asyncio.run(asst._board_alert("owner-n", "card-1", "Card", "done", "summary"))
+    notes = assistant_notifications.list_for("owner-n")
+    assert notes and notes[0].get("card_id") == "card-1"
+    assert notes[0].get("target") == "board"
 
 
 def test_loop_limits_defaults():
     rounds, same = asst._loop_limits("nobody", "")
     assert rounds >= 1 and same >= 1
+
+
+def test_board_is_owner_global_across_chats():
+    owner = "owner-g"
+
+    async def run(tool, args, chat="chat-A"):
+        return await asst._handle_kanban_tool(tool, args, None, owner, chat)
+
+    asyncio.run(run("board_create", {"chat_id": "chat-A", "cards": [{"title": "Card A"}]}))
+    asyncio.run(run("board_create", {"chat_id": "chat-B", "cards": [{"title": "Card B"}]}))
+    out = asyncio.run(run("board_list", {}, "chat-B"))
+    assert "all chats" in out and "Card A" in out and "Card B" in out
+
+    # Legacy board_post/read now use the same global Kanban store.
+    asyncio.run(asst._handle_board_tool(
+        "board_post", {"type": "plan", "text": "global note"},
+        owner, "", "u", "s", agent_name="agent-g"))
+    out = asyncio.run(asst._handle_board_tool(
+        "board_read", {"include_contract": True}, owner, "", "u", "s"))
+    assert "global note" in out
+
+    asyncio.run(run("board_contract", {"text": "global contract"}, "chat-A"))
+    out = asyncio.run(asst._handle_board_tool(
+        "board_read", {"include_contract": True}, owner, "", "u", "s"))
+    assert "global contract" in out

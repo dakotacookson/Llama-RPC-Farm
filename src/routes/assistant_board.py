@@ -130,7 +130,7 @@ async def board_settings_set(request: Request):
     owner, _key, _user = _ctx(request)
     b = await request.json()
     chat_id = str(b.get("chat_id") or "")
-    allowed = ("auto_dispatch", "webhook_url", "worktree_isolation",
+    allowed = ("auto_dispatch", "worktree_isolation",
                "review_required", "max_attempts", "max_depth",
                "max_children", "max_tool_rounds", "max_identical_steps",
                "lease_ttl", "heartbeat_window", "size_threshold")

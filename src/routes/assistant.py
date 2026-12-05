@@ -3836,63 +3836,58 @@ async def _handle_board_tool(tool: str, args: dict, owner: str, chat_id: str,
                              user: str, session: str,
                              board_dir: str = "",
                              agent_name: str = "orchestrator") -> str:
-    if board_dir:
-        run = {"dir": board_dir}
-    else:
-        run = _board_get(owner, chat_id)
-    if not run:
-        return ("[error] no shared board for this chat yet — spawn more than "
-                "one sub-agent first")
-    d = run["dir"]
-    if tool == "board_post":
-        typ = str(args.get("type") or "progress").strip().lower()[:24]
-        text = str(args.get("text") or "")[:4000]
-        files = args.get("files") or []
-        if not isinstance(files, list):
-            files = [files]
-        files = [str(f)[:300] for f in files[:50]]
-        out = await _board_exec(user, session, d, [
-            "post", "--agent", str(agent_name)[:80], "--type", typ,
-            "--text-b64", _b64(text),
-            "--files-b64", _b64(json.dumps(files))])
-        try:
-            obj = json.loads(out)
-            return f"Posted to shared board (seq {obj.get('seq')})."
-        except Exception:
-            return "Posted to shared board.\n" + out[:300]
-    if tool == "board_read":
-        try:
-            since = max(0, int(args.get("since") or 0))
-        except Exception:
-            since = 0
-        try:
-            limit = int(args.get("limit") or 50)
-        except Exception:
-            limit = 50
-        limit = max(1, min(limit, 200))
-        argv = ["read", "--since", str(since), "--limit", str(limit)]
-        if args.get("include_contract"):
-            argv.append("--include-contract")
-        out = await _board_exec(user, session, d, argv)
-        try:
-            obj = json.loads(out)
-        except Exception:
-            return out[:8000]
-        lines = []
-        if obj.get("contract"):
-            lines.append("CONTRACT:\n" + str(obj["contract"])[:12000])
-        for ev in (obj.get("events") or []):
-            lines.append(f"[{ev.get('seq')}] {ev.get('agent')} "
-                         f"({ev.get('type')}): {ev.get('text')}")
-        return "\n".join(lines)[:14000] or "Board is empty."
-    if tool == "contract_set":
-        text = str(args.get("text") or "").strip()
-        if not text:
-            return "[error] missing contract text"
-        await _board_exec(user, session, d, [
-            "contract-set", "--text-b64", _b64(text[:20000])])
-        return "Shared contract updated."
+    """Legacy board_post/read/contract_set, now backed by the Kanban store."""
+    import assistant_board
+    try:
+        if tool == "board_post":
+            typ = str(args.get("type") or "progress").strip().lower()[:24]
+            text = str(args.get("text") or "")
+            files = args.get("files") or []
+            if not isinstance(files, list):
+                files = [files]
+            out = assistant_board.add_note(
+                owner or "", chat_id or "", agent_name or "agent",
+                typ, text, files)
+            return f"Posted to board (seq {out.get('seq')})."
+        if tool == "board_read":
+            try:
+                since = max(0, int(args.get("since") or 0))
+            except Exception:
+                since = 0
+            try:
+                limit = int(args.get("limit") or 50)
+            except Exception:
+                limit = 50
+            limit = max(1, min(limit, 200))
+            lines = []
+            if args.get("include_contract"):
+                contract = assistant_board.get_contract(owner or "", chat_id or "")
+                if contract.get("text"):
+                    lines.append("CONTRACT:\n" + str(contract["text"])[:12000])
+            for ev in assistant_board.list_activity(
+                    owner or "", chat_id or "", since, limit):
+                d = ev.get("details") or {}
+                text = str(d.get("text") or d.get("summary")
+                           or d.get("title") or d.get("status") or "")
+                actor = (ev.get("actor_id") or ev.get("agent_id")
+                         or ev.get("actor_type") or "system")
+                typ = d.get("type") or ev.get("action") or ""
+                cid = ev.get("card_id") or ""
+                line = f"[{ev.get('seq')}] {actor} ({typ}): {text}"
+                if cid:
+                    line += f"  [card {str(cid)[:8]}]"
+                lines.append(line)
+            return "\n".join(lines)[:14000] or "Board is empty."
+        if tool == "contract_set":
+            text = str(args.get("text") or "").strip()
+            if not text:
+                return "[error] missing contract text"
+            out = assistant_board.set_contract(owner or "", chat_id or "", text)
+            return f"Contract updated (version {out.get('version')})."
+    except Exception as e:  # noqa: BLE001
+        return f"[error] {e}"
     return f"[error] unknown board tool: {tool}"
+
 
 
 async def _handle_kanban_tool(tool: str, args: dict, request: Request,
@@ -3901,7 +3896,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
     try:
         if tool == "board_create":
             if str(args.get("contract") or "").strip():
-                assistant_board.set_contract(owner, chat_id,
+                assistant_board.set_contract(owner, "",
                                              str(args.get("contract") or ""))
             cards = args.get("cards")
             if not isinstance(cards, list):
@@ -3932,19 +3927,22 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                 f"{c['id']} ({c['title']})" for c in created)
         if tool == "board_contract":
             out = assistant_board.set_contract(
-                owner, str(args.get("chat_id") or chat_id),
+                owner, str(args.get("chat_id") or ""),
                 str(args.get("text") or ""))
             return f"contract updated (version {out.get('version')})"
         if tool == "board_list":
-            board = assistant_board.get_board(owner, chat_id, include_activity=0)
-            lines = []
+            scope = str(args.get("chat_id") or "")
+            board = assistant_board.get_board(owner, scope, include_activity=0)
+            lines = [f"scope: {scope or 'all chats'} · "
+                     f"{len(board.get('cards') or [])} card(s)"]
             for c in board.get("cards") or []:
                 lines.append(
                     f"[{c['id']}] {c['status']} p{c['priority']} "
                     f"model={c.get('assignee_model') or '-'} "
                     f"agent={c.get('assignee_agent_id') or '-'} "
-                    f"deps={len(c.get('depends_on') or [])} · {c['title']}")
-            return "\n".join(lines) or "board is empty"
+                    f"deps={len(c.get('depends_on') or [])} "
+                    f"chat={c.get('chat_id') or '-'} · {c['title']}")
+            return "\n".join(lines)
         if tool == "board_update":
             fields = {k: args.get(k) for k in
                       ("title", "body", "status", "priority", "model")
@@ -5859,6 +5857,32 @@ async def _board_spawn_for_request(card: dict, request: Request,
     return a["id"]
 
 
+async def _board_alert(owner: str, card_id: str, title: str, status: str,
+                       summary: str) -> None:
+    """Send a card event to the built-in farm/companion notification inbox."""
+    try:
+        import assistant_events
+        import assistant_notifications
+        import companion_harness
+        note = {
+            "type": "notification",
+            "notification": {
+                "card_id": card_id, "name": title or "Board card",
+                "target": "board",
+                "outcome": status,
+                "status": "failed" if str(status) in ("failed", "error", "blocked")
+                          else "succeeded",
+                "summary": str(summary or "")[:2000],
+            },
+        }
+        stored = assistant_notifications.add(owner, note["notification"])
+        note["notification"] = stored
+        assistant_events.publish(owner, note)
+        await companion_harness.broadcast_event(owner, note)
+    except Exception:
+        pass
+
+
 async def _run_board_card_agent(agent: dict, ctx: dict, c, fwd: dict,
                                 user: str, session: str,
                                 companion: bool = False) -> None:
@@ -5889,15 +5913,8 @@ async def _run_board_card_agent(agent: dict, ctx: dict, c, fwd: dict,
                                       str(a.get("error") or "agent failed"))
         else:
             assistant_board.complete_card(owner, card_id, aid, summary=summary)
-        try:
-            import assistant_notify
-            await assistant_notify.emit(
-                owner, {"type": "card_completed", "card_id": card_id,
-                        "agent_id": aid, "status": status or "done",
-                        "summary": summary[:1000]},
-                chat_id=str(getattr(c, "chat_id", "") or ""))
-        except Exception:
-            pass
+        await _board_alert(owner, card_id, agent.get("name") or "",
+                           status or "done", summary)
     except asyncio.CancelledError:
         try:
             assistant_board.release_card(owner, card_id, aid, "cancelled")
@@ -5907,11 +5924,8 @@ async def _run_board_card_agent(agent: dict, ctx: dict, c, fwd: dict,
     except Exception as e:  # noqa: BLE001
         try:
             assistant_board.fail_card(owner, card_id, aid, str(e))
-            import assistant_notify
-            await assistant_notify.emit(
-                owner, {"type": "card_failed", "card_id": card_id,
-                        "agent_id": aid, "error": str(e)[:1000]},
-                chat_id=str(getattr(c, "chat_id", "") or ""))
+            await _board_alert(owner, card_id, agent.get("name") or "",
+                               "failed", str(e))
         except Exception:
             pass
     finally:
@@ -6172,7 +6186,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     elif spec.get("kind") == "board":
                         text = await _handle_board_tool(
                             spec.get("tool"), args, _owner(request),
-                            getattr(c, "chat_id", "") or "", user, session)
+                            "", user, session)
                     elif spec.get("kind") == "kanban":
                         text = await _handle_kanban_tool(
                             spec.get("tool"), args, request, _owner(request),

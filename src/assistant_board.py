@@ -35,7 +35,6 @@ DEFAULT_SETTINGS = {
     "auto_ready": True,
     "review_required": False,
     "auto_dispatch": False,
-    "webhook_url": "",
     "worktree_isolation": False,
 }
 
@@ -208,7 +207,7 @@ def _next_order(c, owner: str, chat_id: str) -> float:
 
 
 def _activity(c, owner, action, *, card_id="", details=None,
-              actor_type="user", actor_id="", agent_id="", run_id=""):
+              actor_type="user", actor_id="", agent_id="", run_id="") -> int:
     seq = int(c.execute("SELECT COALESCE(MAX(seq),0) FROM activity WHERE owner=?",
                         (owner,)).fetchone()[0] or 0) + 1
     c.execute(
@@ -217,6 +216,7 @@ def _activity(c, owner, action, *, card_id="", details=None,
         (owner, _now(), actor_type, str(actor_id or ""), str(agent_id or ""),
          str(run_id or ""), str(card_id or ""), str(action),
          _dumps(details or {}), seq))
+    return seq
 
 
 def _get_row(c, owner, card_id):
@@ -972,5 +972,24 @@ def land_card(owner, card_id, actor="user") -> dict:
             _check_epic(c, str(owner), row["parent_id"])
             c.commit()
             return _row_card(_get_row(c, str(owner), str(card_id)))
+        finally:
+            c.close()
+
+
+def add_note(owner, chat_id, agent, note_type="progress", text="",
+             files=None) -> dict:
+    """Append a free-form agent note to the board activity feed."""
+    typ = str(note_type or "progress").strip().lower()[:24]
+    txt = redact(text)[:4000]
+    fl = [str(x)[:300] for x in (files or [])][:50]
+    with _LOCK:
+        c = _conn()
+        try:
+            seq = _activity(c, str(owner or ""), "note:" + typ,
+                            actor_type="agent", actor_id=str(agent or ""),
+                            details={"chat_id": str(chat_id or ""),
+                                     "type": typ, "text": txt, "files": fl})
+            c.commit()
+            return {"seq": seq, "type": typ, "text": txt, "files": fl}
         finally:
             c.close()

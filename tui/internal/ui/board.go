@@ -545,17 +545,12 @@ func btoi(v bool) int {
 }
 
 func (m *Model) boardScopeChat() string {
-	if m.board != nil && m.board.scope == "all" {
-		return ""
-	}
-	return m.chat.ID
+	// The board is owner-global and persists across chats.
+	return ""
 }
 
 func (m *Model) openBoardCmd(scope string) tea.Cmd {
-	if scope != "all" {
-		scope = "chat"
-	}
-	m.board = &boardView{scope: scope, loading: true}
+	m.board = &boardView{scope: "all", loading: true}
 	return m.loadBoardCmd()
 }
 

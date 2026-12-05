@@ -68,7 +68,10 @@
     m.innerHTML =
       '<div class="kb-panel-head"><h3><i class="fa-solid fa-table-columns"></i> Board</h3>' +
       '<div class="kb-head-actions">' +
-      '<label class="hint kb-auto" title="Automatically dispatch ready cards"><input type="checkbox" id="kb-auto"> Auto</label>' +
+      '<div class="kb-toggle" role="radiogroup" aria-label="Automatic dispatch">' +
+      '<button type="button" data-kb-auto="0" role="radio" aria-checked="true">Manual</button>' +
+      '<button type="button" data-kb-auto="1" role="radio" aria-checked="false">Auto</button>' +
+      '</div>' +
       '<button type="button" class="small" data-kb-act="activity"><i class="fa-solid fa-list"></i> Activity</button>' +
       '<button type="button" class="small" data-kb-act="contract"><i class="fa-solid fa-file-contract"></i> Contract</button>' +
       '<button type="button" class="small" data-kb-act="refresh"><i class="fa-solid fa-rotate"></i></button>' +
@@ -84,14 +87,6 @@
     host.appendChild(m);
     S.root = m;
     m.addEventListener("click", onClick);
-    m.addEventListener("change", function (e) {
-      if (e.target && e.target.id === "kb-auto") {
-        call("POST", "/api/assistant/board/settings",
-          { chat_id: S.chatId, auto_dispatch: !!e.target.checked })
-          .then(function () { return load(false); })
-          .catch(function (x) { msg(x.message || x, "bad"); });
-      }
-    });
     return m;
   }
 
@@ -114,6 +109,38 @@
     });
   }
 
+  function setAutoControl(on) {
+    var box = document.getElementById("kb-panel");
+    if (!box) return;
+    box.querySelectorAll("[data-kb-auto]").forEach(function (b) {
+      var isOn = b.getAttribute("data-kb-auto") === "1";
+      var active = isOn === !!on;
+      b.classList.toggle("active", active);
+      b.setAttribute("aria-checked", active ? "true" : "false");
+    });
+  }
+
+  function setAuto(want) {
+    want = !!want;
+    if (S.busy || want === !!S.settings.auto_dispatch) return;
+    S.settings.auto_dispatch = want;
+    setAutoControl(want);
+    setStatus(want ? "auto-dispatch on" : "auto-dispatch off");
+    call("POST", "/api/assistant/board/settings",
+      { auto_dispatch: want })
+      .then(function (d) {
+        if (d && d.settings) S.settings = d.settings;
+        setAutoControl(!!S.settings.auto_dispatch);
+        return load(false);
+      })
+      .catch(function (e) {
+        S.settings.auto_dispatch = !want;
+        setAutoControl(!want);
+        setStatus("could not save auto setting");
+        msg(e.message || e, "bad");
+      });
+  }
+
   function setAgentsView(view) {
     var sw = document.getElementById("kb-agents-switch");
     if (!sw) return;
@@ -126,22 +153,14 @@
 
   function open() {
     build();
-    S.chatId = curChat();
+    S.chatId = "";
     S.open = true;
     S.root.classList.remove("hidden");
     setAgentsView("board");
     load(true);
     if (S.timer) clearInterval(S.timer);
     S.timer = setInterval(function () {
-      if (!S.open) return;
-      var cid = curChat();
-      if (cid !== S.chatId) {
-        if (!cid && S.chatId) { close(); return; }
-        S.chatId = cid;
-        load(true);
-      } else {
-        load(false);
-      }
+      if (S.open) load(false);
     }, 2500);
   }
   function close() {
@@ -154,14 +173,12 @@
   function load(showSpinner) {
     var seq = ++S.seq;
     if (showSpinner) setStatus("loading…");
-    var q = S.chatId ? ("?chat_id=" + encodeURIComponent(S.chatId)) : "";
-    return call("GET", "/api/assistant/board" + q).then(function (d) {
+    return call("GET", "/api/assistant/board").then(function (d) {
       if (seq !== S.seq) return;
       S.cards = (d && d.cards) || [];
       S.activity = (d && d.activity) || [];
       S.settings = (d && d.settings) || {};
-      var cb = document.getElementById("kb-auto");
-      if (cb) cb.checked = !!S.settings.auto_dispatch;
+      setAutoControl(!!S.settings.auto_dispatch);
       S.err = "";
       render();
     }).catch(function (e) {
@@ -197,7 +214,7 @@
     html += "</div>";
     body.innerHTML = html;
     if (S.detail) renderDetail();
-    setStatus(S.cards.length + " card(s)" + (S.chatId ? " · this chat" : " · all chats"));
+    setStatus(S.cards.length + " card(s) · owner board");
   }
 
   function column(status, label, cards) {
@@ -273,6 +290,11 @@
   function onClick(e) {
     var t = e.target;
     if (t.closest("[data-kb-close]")) { close(); return; }
+    var auto = t.closest("[data-kb-auto]");
+    if (auto) {
+      setAuto(auto.getAttribute("data-kb-auto") === "1");
+      return;
+    }
     var act = t.closest("[data-kb-act]");
     if (!act) return;
     var a = act.getAttribute("data-kb-act");
@@ -349,8 +371,7 @@
   function showActivity() {
     var el = document.getElementById("kb-detail");
     if (!el) return;
-    call("GET", "/api/assistant/board/activity?limit=100" +
-      (S.chatId ? "&chat_id=" + encodeURIComponent(S.chatId) : ""))
+    call("GET", "/api/assistant/board/activity?limit=100")
       .then(function (d) {
         var acts = (d && d.activity) || [];
         el.hidden = false;
@@ -367,7 +388,7 @@
   function showContract() {
     var el = document.getElementById("kb-detail");
     if (!el) return;
-    call("GET", "/api/assistant/board/contract" + (S.chatId ? "?chat_id=" + encodeURIComponent(S.chatId) : ""))
+    call("GET", "/api/assistant/board/contract")
       .then(function (d) {
         el.hidden = false;
         el.innerHTML = '<div class="kb-detail-head"><b>Shared contract</b>' +
@@ -380,22 +401,11 @@
 
   document.addEventListener("click", function (e) {
     if (!S.open || !e.target || !e.target.closest) return;
-    // Starting a brand-new chat must reveal the chat, not keep the board on top.
+    // Starting a brand-new chat reveals the chat; the board itself is global
+    // and keeps its cards across chats.
     if (e.target.closest("#asst-chat-new, [data-empty-action=\"new-chat\"], [data-asst-new]")) {
       close();
-      return;
     }
-    var item = e.target.closest("#asst-chat-list [data-chat-id]");
-    if (!item) return;
-    setTimeout(function () {
-      if (!S.open) return;
-      var cid = curChat();
-      if (!cid) { close(); return; }
-      if (cid !== S.chatId) {
-        S.chatId = cid;
-        load(true);
-      }
-    }, 180);
   }, true);
 
   document.addEventListener("keydown", function (e) {

@@ -338,7 +338,7 @@ var localCommands = []commandSpec{
 	{"automation-toggle", "Pick an automation to pause/resume", false},
 	{"automation-delete", "Pick an automation to delete", false},
 	{"automation-create", "Open the new automation form", false},
-	{"board", "Open the Kanban board (/board all for every chat)", false},
+	{"board", "Open the owner-wide Kanban board", false},
 	{"queue", "Show, remove, or clear queued messages", false},
 	{"retry", "Resend the last message if it was interrupted", false},
 	{"reload", "Reload everything from the farm", false},
@@ -5307,7 +5307,7 @@ const helpText = `Harness terminal commands:
   /import [path]          import chat JSON (empty = file picker)
   /search [text]          search session titles (empty = picker)
   /export [path]          export a session (empty = picker)
-  /board [all|close]      open the Kanban board (all chats with "all")
+  /board [close]          open the owner-wide Kanban board
   /queue [clear|remove N] queued messages (ctrl+q picker · esc removes last)
   /retry                  resend the last message if it was interrupted
   /reload                 reload from farm
