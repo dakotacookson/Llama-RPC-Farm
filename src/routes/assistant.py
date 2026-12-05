@@ -7740,6 +7740,23 @@ def _recent_transcript(messages, *, limit=40, max_chars=16000) -> str:
             "message follows):\n" + "\n".join(lines) + "\n\n")
 
 
+def _farm_delegation_policy() -> str:
+    """Steer an external harness to the farm's own orchestration surfaces."""
+    return (
+        "Farm delegation policy (use the FARM tools, not your built-in "
+        "equivalents, for any work on this farm):\n"
+        "- Sub-agents: farm_spawn_agent / farm_wait_agent / farm_agent_status. "
+        "They appear in the farm Agents tab and mirror to Kanban cards. Do NOT "
+        "use your built-in Agent/subagent tool for farm work.\n"
+        "- Kanban: farm_board_list / farm_board_new / farm_board_create / "
+        "farm_board_cards / farm_board_update.\n"
+        "- Scheduled/background: farm_automation_list / farm_automation_create / "
+        "farm_automation_run / farm_automation_toggle / farm_automation_delete. "
+        "Do NOT use CronCreate, CronList, ScheduleWakeup, /loop, or /schedule.\n"
+        "- Machines: farm_machine_list / farm_machine_select, and "
+        "farm_companion_* to read/run on the selected companion.\n\n")
+
+
 def _farm_skills_context(request, *, budget=24000) -> str:
     """The farm's own Skills library as context for an external harness.
 
@@ -7895,7 +7912,8 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
         acp.set_permission_handler(perm_handler)
         last_user = next((str(m.content) for m in reversed(c.messages)
                           if getattr(m, "role", "") == "user"), "")
-        prompt_text = ((_farm_skills_context(request)
+        prompt_text = ((_farm_delegation_policy()
+                        + _farm_skills_context(request)
                         + _recent_transcript(c.messages)
                         + "User: " + last_user) if is_new else last_user)
         prompt_task = asyncio.create_task(acp.prompt(sid, prompt_text))
@@ -8084,7 +8102,8 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             prompt_task = asyncio.create_task(companion_harness.enqueue_job(
                 owner, {"kind": "backend_prompt", "session_key": session_key,
                         "args": {"sessionId": sess["session_id"],
-                                 "text": ((_farm_skills_context(request)
+                                 "text": ((_farm_delegation_policy()
+                                           + _farm_skills_context(request)
                                            + _recent_transcript(c.messages)
                                            + "User: " + last_user)
                                           if new_session else last_user),

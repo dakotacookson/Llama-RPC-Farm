@@ -108,16 +108,21 @@ _NATIVE_TOOLS = [
                inputSchema={"type": "object", "properties": {
                    "slug": {"type": "string"}}, "required": ["slug"]}),
     types.Tool(name="farm_spawn_agent",
-               description=("Spawn a farm-native sub-agent (own context + tool "
-                            "loop) and optionally wait for its report. Use it for "
-                            "parallel work the farm's Skills/MCP/terminal tools "
-                            "can do; pick a role with `agent`."),
+               description=("PREFERRED delegation tool. Spawn a farm-native "
+                            "sub-agent (own context + tool loop) and optionally "
+                            "wait for its report. It is mirrored onto a farm "
+                            "Kanban card and appears in the farm Agents tab. Use "
+                            "this instead of your built-in Agent tool; pick a "
+                            "role with `agent` and a board with `board_id`."),
                inputSchema={"type": "object", "properties": {
                    "task": {"type": "string", "description": "Self-contained task"},
                    "name": {"type": "string"},
                    "agent": {"type": "string",
                              "description": "Farm role id (see farm_agent_list)"},
                    "model": {"type": "string"},
+                   "board_id": {"type": "string",
+                                "description": "Kanban board to mirror the card on"},
+                   "track_on_board": {"type": "boolean"},
                    "wait": {"type": "boolean"},
                    "timeout_seconds": {"type": "integer"}},
                    "required": ["task"]}),
@@ -134,6 +139,80 @@ _NATIVE_TOOLS = [
                description="Cancel a running farm sub-agent by id.",
                inputSchema={"type": "object", "properties": {
                    "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_automation_list",
+               description="List the farm scheduler's automations (cron/heartbeat/event).",
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_automation_create",
+               description=("Create a farm automation (PREFERRED for anything "
+                            "scheduled/recurring/background). target sandbox|"
+                            "companion|agent; cron for recurring or an ISO time "
+                            "for once; prompt+model for agent runs."),
+               inputSchema={"type": "object", "properties": {
+                   "name": {"type": "string"},
+                   "trigger_type": {"type": "string", "enum": ["cron", "event"]},
+                   "trigger_event": {"type": "string"},
+                   "cron": {"type": "string"},
+                   "kind": {"type": "string", "enum": ["task", "heartbeat"]},
+                   "target": {"type": "string", "enum": ["sandbox", "companion", "agent"]},
+                   "command": {"type": "string"}, "prompt": {"type": "string"},
+                   "model": {"type": "string"}, "harness_id": {"type": "string"},
+                   "workspace": {"type": "string"},
+                   "offline_policy": {"type": "string", "enum": ["skip", "queue"]},
+                   "timeout": {"type": "integer"}, "max_tokens": {"type": "integer"},
+                   "enabled": {"type": "boolean"}},
+                   "required": ["name"]}),
+    types.Tool(name="farm_automation_run",
+               description="Run a farm automation now.",
+               inputSchema={"type": "object", "properties": {
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_automation_toggle",
+               description="Pause/resume a farm automation.",
+               inputSchema={"type": "object", "properties": {
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_automation_delete",
+               description="Delete a farm automation.",
+               inputSchema={"type": "object", "properties": {
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_board_list",
+               description="List the farm Kanban boards and the current one.",
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_board_new",
+               description="Create a new farm Kanban board and select it.",
+               inputSchema={"type": "object", "properties": {
+                   "name": {"type": "string"}}, "required": ["name"]}),
+    types.Tool(name="farm_board_create",
+               description=("Create a farm Kanban card (use for planning; "
+                            "farm_spawn_agent mirrors agents to cards too)."),
+               inputSchema={"type": "object", "properties": {
+                   "title": {"type": "string"},
+                   "body": {"type": "string"},
+                   "agent": {"type": "string"},
+                   "board_id": {"type": "string"}},
+                   "required": ["title"]}),
+    types.Tool(name="farm_board_cards",
+               description="List cards on a farm Kanban board.",
+               inputSchema={"type": "object", "properties": {
+                   "board_id": {"type": "string"}}}),
+    types.Tool(name="farm_board_update",
+               description="Update a farm Kanban card (status/title/body/role).",
+               inputSchema={"type": "object", "properties": {
+                   "card_id": {"type": "string"},
+                   "status": {"type": "string"},
+                   "title": {"type": "string"},
+                   "body": {"type": "string"},
+                   "agent": {"type": "string"}},
+                   "required": ["card_id"]}),
+    types.Tool(name="farm_machine_list",
+               description=("List the backend machines available for tools: the "
+                            "farm host plus every connected companion, with "
+                            "workspace/platform and which is selected."),
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_machine_select",
+               description=("Select the companion machine used by default for "
+                            "farm_companion_* tools. Models can also pass a "
+                            "`machine` per call."),
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string"}}, "required": ["machine"]}),
     types.Tool(name="farm_companion_info",
                description=("The connected companion machine(s) and which one "
                             "is selected, with its workspace path."),
@@ -142,20 +221,24 @@ _NATIVE_TOOLS = [
                description=("List files on the selected companion machine "
                             "(relative to its workspace, e.g. 'Desktop')."),
                inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
                    "path": {"type": "string"}, "limit": {"type": "integer"}}}),
     types.Tool(name="farm_companion_read",
                description="Read a file from the selected companion machine.",
                inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
                    "path": {"type": "string"},
                    "max_bytes": {"type": "integer"}}, "required": ["path"]}),
     types.Tool(name="farm_companion_glob",
                description="Glob files on the selected companion machine.",
                inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
                    "pattern": {"type": "string"},
                    "limit": {"type": "integer"}}, "required": ["pattern"]}),
     types.Tool(name="farm_companion_grep",
                description="Search file contents on the selected companion machine.",
                inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
                    "pattern": {"type": "string"},
                    "path": {"type": "string"},
                    "limit": {"type": "integer"}}, "required": ["pattern"]}),
@@ -163,6 +246,7 @@ _NATIVE_TOOLS = [
                description=("Write a file on the selected companion machine "
                             "(confined to its workspace)."),
                inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
                    "path": {"type": "string"},
                    "content": {"type": "string"}},
                    "required": ["path", "content"]}),
@@ -170,6 +254,7 @@ _NATIVE_TOOLS = [
                description=("Run a shell command on the selected companion "
                             "machine (PowerShell on Windows, bash on Linux/macOS)."),
                inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
                    "command": {"type": "string"},
                    "cwd": {"type": "string"},
                    "timeout_seconds": {"type": "integer"}},
@@ -302,8 +387,27 @@ async def _farm_agent_tool(name: str, arguments: dict):
         a["agent_profile"] = prof.get("id") or ""
         a["profile_system"] = str(prof.get("system") or "")
         a["agent_rules"] = prof.get("permissions") or []
+    # Mirror farm sub-agents onto the Kanban board (the farm system), unless
+    # explicitly opted out.
+    if arguments.get("track_on_board", True) is not False:
+        try:
+            import assistant_board
+            board = (str(arguments.get("board_id") or "").strip()
+                     or assistant_board.current_board(owner))
+            card = assistant_board.create_card(
+                owner, board, str(arguments.get("name") or task)[:120], task,
+                priority=1, model=model,
+                agent_profile=str((prof or {}).get("id") or ""),
+                status="ready", created_by_type="agent",
+                created_by="farm_spawn_agent")
+            assistant_board.claim_card(owner, card["id"], agent_id=a["id"])
+            a["board_card_id"] = card["id"]
+        except Exception:
+            pass
+    _runner = (A._run_board_card_agent if a.get("board_card_id")
+               else A._run_subagent)
     assistant_agents.spawn(
-        a, lambda ag: A._run_subagent(
+        a, lambda ag: _runner(
             ag, ctx, c, headers, user, "assistant-" + owner[:16], False))
     if arguments.get("wait"):
         try:
@@ -317,6 +421,83 @@ async def _farm_agent_tool(name: str, arguments: dict):
                   "hint": "call farm_wait_agent or farm_agent_status"})
 
 
+async def _farm_automation_tool(name: str, arguments: dict):
+    import hashlib
+    import access
+    from starlette.requests import Request
+    import routes.assistant as A
+    tok = _mcp_identity()
+    if not tok:
+        return _error("no farm identity available", "no_identity")
+    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    scope = {"type": "http", "headers": [
+        (b"authorization", ("Bearer " + tok).encode())],
+        "method": "POST", "path": "/mcp", "query_string": b"",
+        "scheme": "https", "server": ("127.0.0.1", 8199),
+        "client": ("127.0.0.1", 1)}
+    req = Request(scope)
+    tool = name[len("farm_"):]
+    args = dict(arguments or {})
+    current_model = str(args.get("model")
+                        or A._load_settings(owner, tok).get("chat_model") or "")
+    try:
+        out = await A._handle_automation_tool(tool, args, req,
+                                              current_model=current_model)
+    except Exception as e:
+        return _error(str(e), "automation_error")
+    return _text(out)
+
+
+async def _farm_board_tool(name: str, arguments: dict):
+    import hashlib
+    import assistant_board
+    tok = _mcp_identity()
+    if not tok:
+        return _error("no farm identity available", "no_identity")
+    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    if name == "farm_board_list":
+        return _text({"current": assistant_board.current_board(owner),
+                      "boards": assistant_board.list_boards(owner)})
+    if name == "farm_board_new":
+        nm = str(arguments.get("name") or "").strip()
+        if not nm:
+            return _error("name is required", "invalid")
+        b = assistant_board.create_board(owner, nm)
+        try:
+            assistant_board.set_current_board(owner, b["id"])
+        except Exception:
+            pass
+        return _text(b)
+    board = (str(arguments.get("board_id") or "").strip()
+             or assistant_board.current_board(owner))
+    if name == "farm_board_create":
+        title = str(arguments.get("title") or "").strip()
+        if not title:
+            return _error("title is required", "invalid")
+        card = assistant_board.create_card(
+            owner, board, title[:300], str(arguments.get("body") or "")[:20000],
+            agent_profile=str(arguments.get("agent") or ""), status="ready",
+            created_by_type="agent", created_by="farm_board_create")
+        return _text(card)
+    if name == "farm_board_cards":
+        return _text(assistant_board.get_board(owner, board))
+    if name == "farm_board_update":
+        cid = str(arguments.get("card_id") or "").strip()
+        if not cid:
+            return _error("card_id is required", "invalid")
+        fields = {}
+        for k in ("status", "title", "body"):
+            if arguments.get(k) is not None:
+                fields[k] = arguments[k]
+        if arguments.get("agent") is not None:
+            fields["agent_profile"] = arguments["agent"]
+        try:
+            return _text(assistant_board.update_card(owner, cid, **fields))
+        except Exception as e:
+            return _error(str(e), "board_error")
+    return _error("unknown board tool " + name, "unknown_tool")
+
+
 async def _farm_companion_tool(name: str, arguments: dict):
     import hashlib
     import companion_harness
@@ -324,16 +505,54 @@ async def _farm_companion_tool(name: str, arguments: dict):
     if not tok:
         return _error("no farm identity available", "no_identity")
     owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
-    hid = companion_harness.selected(owner) or ""
+    harnesses = companion_harness.harnesses(owner, include_offline=True)
+    selected = companion_harness.selected(owner) or ""
+    if name == "farm_machine_list":
+        rows = [{"id": "farm-host", "name": "Farm host",
+                 "platform": "native", "connected": True,
+                 "selected": False,
+                 "note": "the farm's own Bash/Read tools run here"}]
+        for h in harnesses:
+            rows.append({"id": h.get("id"), "name": h.get("name"),
+                         "platform": h.get("platform") or "",
+                         "workspace": h.get("workspace") or "",
+                         "connected": bool(h.get("connected")),
+                         "selected": h.get("id") == selected})
+        return _text({"selected": selected, "machines": rows})
     if name == "farm_companion_info":
-        return _text({
-            "selected": hid,
-            "harnesses": companion_harness.harnesses(owner,
-                                                     include_offline=True),
-        })
+        return _text({"selected": selected, "harnesses": harnesses})
+    if name == "farm_machine_select":
+        want = str(arguments.get("machine") or "").strip()
+        match = next((h for h in harnesses
+                      if h.get("id") == want or h.get("name") == want), None)
+        if match is None:
+            return _error("unknown machine " + want, "unknown_machine")
+        if not match.get("connected"):
+            return _error("machine is offline", "harness_offline",
+                          harness=match.get("id"))
+        companion_harness.select(owner, str(match.get("id")))
+        try:
+            import assistant_events
+            assistant_events.publish(owner, {"type": "desktop_harnesses"})
+        except Exception:
+            pass
+        return _text({"selected": match.get("id"),
+                      "name": match.get("name")})
+    want = str(arguments.get("machine") or "").strip()
+    if want:
+        match = next((h for h in harnesses
+                      if h.get("id") == want or h.get("name") == want), None)
+        if match is None:
+            return _error("unknown machine " + want, "unknown_machine")
+        if not match.get("connected"):
+            return _error("machine is offline", "harness_offline",
+                          harness=match.get("id"))
+        hid = str(match.get("id"))
+    else:
+        hid = selected
     if not hid:
         return _error("no companion device is selected", "no_companion",
-                      hint="choose a machine in the Harness Machine panel")
+                      hint="call farm_machine_select or choose a machine")
     if not companion_harness.connected(owner, hid):
         return _error("the selected companion is offline", "harness_offline",
                       harness=hid)
@@ -430,7 +649,16 @@ def build_server(manager) -> Server:
                         "Farm Addons aggregates MCP servers hosted by the "
                         "Llama-RPC-Farm box. Upstream tools are namespaced as "
                         "'<server>__<tool>'. Use addons_* meta-tools to discover "
-                        "what is available and which servers you may access."))
+                        "what is available and which servers you may access. "
+                        "DELEGATION POLICY: for parallel, multi-step, or "
+                        "background work use the FARM system — farm_spawn_agent "
+                        "(optionally with board_id) plus farm_board_* — and "
+                        "track it on the farm Kanban board. Do NOT use your "
+                        "built-in Agent/subagent tool for farm work; it is not "
+                        "connected to the farm Agents tab or board. For "
+                        "scheduled, recurring, cron, or background jobs use the "
+                        "FARM scheduler via farm_automation_*; do NOT use your "
+                        "built-in Cron, ScheduleWakeup, loop, or schedule tools."))
 
     def _visible():
         return manager.connections_allowed()
