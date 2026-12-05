@@ -7731,7 +7731,9 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                             % backend_id})
                 return
             argv = found.get("command") or ["claude-agent-acp"]
-            cwd = ws or os.path.expanduser("~")
+            # A chat may carry a workspace path from a desktop/companion that
+            # does not exist on the farm host. Never spawn there: fall back.
+            cwd = ws if (ws and os.path.isdir(ws)) else os.path.expanduser("~")
             transport = harness_local.LocalAcpTransport(argv, cwd)
             acp = assistant_acp.AcpSession(transport.send)
             await transport.start(acp.handle_frame)
