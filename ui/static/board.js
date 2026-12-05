@@ -10,6 +10,7 @@
     open: false, chatId: "", cards: [], activity: [], models: [], settings: {},
     boards: [], boardId: "", boardsLoaded: false,
     selected: "", busy: false, timer: null, selectMode: false, sel: {},
+    boardSelectMode: false, boardSel: {},
     seq: 0, root: null, err: "", detail: false, renaming: "",
     loading: false, confirmCb: null, suppressCardClick: false,
     detailInfo: { comments: [], attachments: [] }, detailLoading: false
@@ -691,6 +692,14 @@
     }
     if (a === "select-all") { selectAllCards(); return; }
     if (a === "delete-selected") { deleteSelectedCards(); return; }
+    if (a === "board-select-toggle") {
+      S.boardSelectMode = !S.boardSelectMode;
+      if (!S.boardSelectMode) S.boardSel = {};
+      showBoards();
+      return;
+    }
+    if (a === "board-select-all") { selectAllBoards(); return; }
+    if (a === "board-delete-selected") { deleteSelectedBoards(); return; }
     if (a === "refresh") load(true);
     else if (a === "contract") showContract();
     else if (a === "activity") showActivity();
@@ -715,7 +724,10 @@
     }
     else if (a === "boards-close") closeBoardMenu();
     else if (a === "board-close") closeCurrentBoard();
-    else if (a === "board-select") selectBoard(id);
+    else if (a === "board-select") {
+      if (S.boardSelectMode) { toggleBoardSel(id); return; }
+      selectBoard(id);
+    }
     else if (a === "board-new") showBoardName("", "");
     else if (a === "board-rename") {
       showBoardName(id, el.getAttribute("data-name") || "");
@@ -758,6 +770,72 @@
   function closeBoardMenu() {
     var menu = document.getElementById("kb-board-menu");
     if (menu) menu.classList.add("hidden");
+    S.boardSelectMode = false;
+    S.boardSel = {};
+  }
+
+  function toggleBoardSel(id) {
+    if (!id) return;
+    if (S.boardSel[id]) delete S.boardSel[id]; else S.boardSel[id] = true;
+    var row = document.querySelector('.kb-bm-row[data-board-id="' + id + '"]');
+    if (row) {
+      row.classList.toggle("selected", !!S.boardSel[id]);
+      var box = row.querySelector(".kb-bm-selbox");
+      if (box) box.textContent = S.boardSel[id] ? "\u2713" : "";
+    }
+    updateBoardBulk();
+  }
+
+  function selectAllBoards() {
+    S.boardSelectMode = true;
+    S.boardSel = {};
+    S.boards.forEach(function (b) { S.boardSel[b.id] = true; });
+    showBoards();
+  }
+
+  function updateBoardBulk() {
+    var n = Object.keys(S.boardSel).length;
+    var bar = document.getElementById("kb-board-bulk");
+    if (bar) bar.hidden = !S.boardSelectMode;
+    var count = document.getElementById("kb-board-sel-count");
+    if (count) count.textContent = n + " selected";
+    var del = document.querySelector('[data-kb-act="board-delete-selected"]');
+    if (del) {
+      del.disabled = !n;
+      del.innerHTML = '<i class="fa-solid fa-trash"></i> Delete selected'
+        + (n ? " (" + n + ")" : "");
+    }
+    var tgl = document.querySelector('[data-kb-act="board-select-toggle"]');
+    if (tgl) tgl.innerHTML = S.boardSelectMode
+      ? '<i class="fa-solid fa-xmark"></i>'
+      : '<i class="fa-solid fa-square-check"></i>';
+    var all = document.querySelector('[data-kb-act="board-select-all"]');
+    if (all) all.disabled = !S.boards.length;
+  }
+
+  function deleteSelectedBoards() {
+    var ids = Object.keys(S.boardSel);
+    if (!ids.length) return;
+    askConfirm("Delete " + ids.length + " board(s)?",
+      "Delete these boards, all their cards and activity? This cannot be undone.",
+      "Delete boards", function () {
+        call("POST", "/api/assistant/board/boards/bulk-delete", { ids: ids })
+          .then(function (r) {
+            var failed = (r && r.errors && r.errors.length) || 0;
+            S.boardSel = {};
+            S.boardSelectMode = false;
+            if (ids.indexOf(S.boardId) >= 0) {
+              S.boardId = "";
+              saveBoard("");
+            }
+            if (failed) msg(failed + " board(s) could not be deleted", "bad");
+            else msg(((r && r.deleted && r.deleted.length) || ids.length)
+                     + " board(s) deleted", "ok");
+            return load(false);
+          }).then(function () {
+            if (S.boardsLoaded) showBoards();
+          }).catch(function (e) { msg(e.message || String(e), "bad"); });
+      }, true);
   }
 
   function showBoards() {
@@ -772,10 +850,15 @@
     }
     var rows = S.boards.map(function (b) {
       var cur = b.id === S.boardId;
-      return '<div class="kb-bm-row' + (cur ? " current" : "") + '">' +
+      var sel = S.boardSelectMode && S.boardSel[b.id];
+      return '<div class="kb-bm-row' + (cur ? " current" : "") +
+        (sel ? " selected" : "") + '" data-board-id="' + esc(b.id) + '">' +
+        (S.boardSelectMode ? '<span class="kb-bm-selbox">' +
+          (sel ? "\u2713" : "") + "</span>" : "") +
         '<button type="button" class="kb-bm-pick" role="menuitem" data-kb-act="board-select" data-id="' +
         esc(b.id) + '" title="Switch to ' + esc(b.name) + '">' +
-        '<span class="kb-bm-check">' + (cur ? "\u2713" : "") + "</span>" +
+        '<span class="kb-bm-check">' +
+          (S.boardSelectMode ? "" : (cur ? "\u2713" : "")) + "</span>" +
         '<span class="kb-bm-text"><span class="kb-bm-name">' + esc(b.name) +
         '</span><span class="kb-bm-meta">' + b.cards +
         (b.cards === 1 ? " card" : " cards") + "</span></span></button>" +
@@ -791,10 +874,18 @@
     }).join("");
     menu.innerHTML =
       '<div class="kb-bm-head"><span>Boards</span>' +
+      '<button type="button" class="kb-bm-icon" data-kb-act="board-select-toggle" ' +
+      'title="Select boards" aria-label="Select boards"><i class="fa-solid fa-square-check"></i></button>' +
+      '<button type="button" class="kb-bm-icon" data-kb-act="board-select-all" ' +
+      'title="Select all boards" aria-label="Select all boards"><i class="fa-solid fa-list-check"></i></button>' +
       '<button type="button" class="kb-bm-icon" data-kb-act="boards-close" ' +
       'title="Close menu" aria-label="Close menu"><i class="fa-solid fa-xmark"></i></button></div>' +
       '<div class="kb-bm-list">' + (rows ||
         '<p class="hint kb-bm-empty">No boards yet — create one below.</p>') + "</div>" +
+      '<div class="kb-bm-bulk" id="kb-board-bulk" hidden>' +
+      '<span id="kb-board-sel-count" class="hint"></span>' +
+      '<button type="button" class="small danger" data-kb-act="board-delete-selected" disabled>' +
+      '<i class="fa-solid fa-trash"></i> Delete selected</button></div>' +
       '<div class="kb-bm-add"><input id="kb-new-board" type="text" maxlength="80" ' +
       'placeholder="New board name" aria-label="New board name">' +
       '<button type="button" class="small" data-kb-act="board-create" title="Create board">' +
@@ -802,6 +893,7 @@
       (S.boardId ? '<div class="kb-bm-foot"><button type="button" class="kb-bm-close" ' +
         'data-kb-act="board-close"><i class="fa-solid fa-trash"></i> Close board</button></div>' : '');
     menu.classList.remove("hidden");
+    updateBoardBulk();
     var inp = document.getElementById("kb-new-board");
     if (inp) inp.addEventListener("keydown", function (e) {
       if (e.key === "Enter") { e.preventDefault(); createBoard(); }

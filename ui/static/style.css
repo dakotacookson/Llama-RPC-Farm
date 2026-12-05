@@ -8265,6 +8265,10 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
 .kb-bm-row { display: flex; align-items: center; gap: 1px; border: 1px solid transparent; border-radius: 9px; }
 .kb-bm-row:hover { background: var(--inset); }
 .kb-bm-row.current { background: var(--accent-dim); border-color: var(--accent); }
+.kb-bm-row.selected { background: var(--accent-dim); border-color: var(--accent); }
+.kb-bm-selbox { flex: 0 0 18px; width: 18px; height: 18px; margin-left: 6px; border: 1px solid var(--border-strong); border-radius: 4px; display: inline-flex; align-items: center; justify-content: center; font-size: 12px; color: var(--accent); background: var(--inset); }
+.kb-bm-bulk { display: flex; align-items: center; gap: 8px; padding: 7px 6px; border-top: 1px solid var(--border-soft); }
+.kb-bm-bulk[hidden] { display: none; }
 .kb-bm-pick { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text); cursor: pointer; font: inherit; text-align: left; overflow: hidden; }
 .kb-bm-check { flex: 0 0 14px; width: 14px; color: var(--accent); font-size: 12px; line-height: 1; text-align: center; }
 .kb-bm-text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }

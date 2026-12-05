@@ -103,6 +103,34 @@ async def boards_create(request: Request):
     return {"ok": True, "board": board}
 
 
+@router.post("/boards/bulk-delete")
+async def boards_bulk_delete(request: Request):
+    """Delete many boards (and their cards/activity) in one owner-scoped call."""
+    _require_enabled()
+    owner, _key, _user = _ctx(request)
+    body = await request.json()
+    ids = body.get("ids") if isinstance(body, dict) else None
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(400, detail={"code": "invalid",
+                                         "message": "ids required"})
+    deleted, errors = [], []
+    for bid in [str(x) for x in ids][:100]:
+        try:
+            assistant_agents.cancel_all(owner, bid)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if assistant_board.delete_board(owner, bid):
+                deleted.append(bid)
+            else:
+                errors.append(bid)
+        except Exception:  # noqa: BLE001
+            errors.append(bid)
+    for bid in deleted:
+        _publish(owner, bid, action="board_deleted")
+    return {"ok": True, "deleted": deleted, "errors": errors}
+
+
 @router.patch("/boards/{board_id}")
 async def boards_rename(board_id: str, request: Request):
     _require_enabled()

@@ -268,3 +268,17 @@ def test_bulk_delete_cards_and_children(client):
     assert assistant_board.get_card(owner, child["id"]) == {}
     assert client.post("/api/assistant/board/cards/bulk-delete",
                        json={"ids": []}).status_code == 400
+
+
+def test_bulk_delete_boards(client):
+    owner = client.owner["v"]
+    a = assistant_board.create_board(owner, "Bulk A")["id"]
+    b = assistant_board.create_board(owner, "Bulk B")["id"]
+    r = client.post("/api/assistant/board/boards/bulk-delete",
+                    json={"ids": [a, b]})
+    assert r.status_code == 200
+    assert set(r.json()["deleted"]) == {a, b}
+    ids = {x["id"] for x in assistant_board.list_boards(owner)}
+    assert not ({a, b} & ids)
+    assert client.post("/api/assistant/board/boards/bulk-delete",
+                       json={"ids": []}).status_code == 400

@@ -18363,6 +18363,48 @@ function renderBrain3D(canvasId, points, opts) {
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
+    // Focused subgraph: clicked node + its direct neighbours.
+    if (focusLast != null && focusAmt > 0.01) {
+      const fa = focusAmt;
+      ctx.globalCompositeOperation = "lighter";
+      ctx.strokeStyle = th.accent;
+      ctx.globalAlpha = 0.6 * fa;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (const [a, b] of edges) {
+        const aIn = a === focusLast || focusNeighbors.has(a);
+        const bIn = b === focusLast || focusNeighbors.has(b);
+        if (aIn && bIn) { ctx.moveTo(sxP[a], syP[a]); ctx.lineTo(sxP[b], syP[b]); }
+      }
+      ctx.stroke();
+      ctx.fillStyle = th.accent;
+      for (const j of focusNeighbors) {
+        ctx.globalAlpha = 0.9 * fa;
+        ctx.beginPath(); ctx.arc(sxP[j], syP[j], 2.6, 0, 6.2832); ctx.fill();
+      }
+      if (focusIdx != null) {
+        ctx.globalAlpha = 0.95 * fa;
+        ctx.strokeStyle = th.text; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(sxP[focusIdx], syP[focusIdx], 7, 0, 6.2832); ctx.stroke();
+        ctx.fillStyle = th.accent;
+        ctx.beginPath(); ctx.arc(sxP[focusIdx], syP[focusIdx], 3, 0, 6.2832); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+      if (focusIdx != null) {
+        const txt = String(lab[focusIdx] || "").slice(0, 70);
+        ctx.font = "12px system-ui, sans-serif";
+        const tw = Math.min(430, ctx.measureText(txt).width + 18);
+        let bx2 = sxP[focusIdx] + 10, by2 = syP[focusIdx] + 10;
+        if (bx2 + tw > w) bx2 = w - tw - 8;
+        if (by2 > h - 30) by2 = h - 34;
+        ctx.fillStyle = _rgba(th.surface, 0.96);
+        ctx.strokeStyle = _rgba(th.accent, 0.7);
+        ctx.fillRect(bx2, by2, tw, 24); ctx.strokeRect(bx2, by2, tw, 24);
+        ctx.fillStyle = th.text; ctx.textAlign = "left";
+        ctx.fillText(txt, bx2 + 9, by2 + 16);
+      }
+    }
 
     if (view.hover != null && view.hover < N) {
       const i = view.hover;
@@ -18383,25 +18425,50 @@ function renderBrain3D(canvasId, points, opts) {
     raf = _vizNext(canvas, frame);
   }
 
+  function pickNode(mx, my) {
+    let best = null, bd = 13 * 13;
+    for (let i = 0; i < N; i++) {
+      const dx = sxP[i] - mx, dy = syP[i] - my, d2 = dx * dx + dy * dy;
+      if (d2 < bd) { bd = d2; best = i; }
+    }
+    return best;
+  }
+  function focusOn(i) {
+    focusIdx = i; focusLast = i; auto = false;
+    const nb = (adj.get(i) || []);
+    focusNeighbors = new Set(nb);
+    _vizShowFocus({
+      label: lab[i] || idA[i], coll: collA[i],
+      neighbors: nb.map(j => ({
+        label: lab[j] || idA[j], coll: collA[j], onPick: () => focusOn(j),
+      })),
+      onExit: clearFocus,
+    });
+  }
+  function clearFocus() {
+    focusIdx = null;
+    _vizHideFocus();
+  }
   canvas.onmousedown = (e) => {
     drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
-    auto = false; canvas.style.cursor = "grabbing";
+    suppressClick = false; auto = false; canvas.style.cursor = "grabbing";
   };
   window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
   canvas.onmousemove = (e) => {
     if (drag) {
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) suppressClick = true;
       view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
       view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
       return;
     }
     const r = canvas.getBoundingClientRect();
-    const mx = e.clientX - r.left, my = e.clientY - r.top;
-    let best = null, bd = 12 * 12;
-    for (let i = 0; i < N; i++) {
-      const dx = sxP[i] - mx, dy = syP[i] - my, d2 = dx * dx + dy * dy;
-      if (d2 < bd) { bd = d2; best = i; }
-    }
-    view.hover = best;
+    view.hover = pickNode(e.clientX - r.left, e.clientY - r.top);
+  };
+  canvas.onclick = (e) => {
+    if (suppressClick) { suppressClick = false; return; }
+    const r = canvas.getBoundingClientRect();
+    const i = pickNode(e.clientX - r.left, e.clientY - r.top);
+    if (i == null) clearFocus(); else focusOn(i);
   };
   canvas.onwheel = (e) => {
     e.preventDefault();

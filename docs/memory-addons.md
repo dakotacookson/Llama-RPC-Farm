@@ -153,8 +153,12 @@ the UI hides the Memory tab and per-provider cards accordingly.
 - **Layers** sidebar lists Qdrant collections and the Obsidian vault (only
   those the key may use). Check one or more; use **Max points** to cap.
 - **View**: **Points** (projected point cloud with connecting lines) or
-  **Brain** (3D wireframe brain with points on the cortical surface, no
-  connecting lines).
+  **Brain** (3D wireframe brain with points on the cortical surface and
+  faint connecting lines).
+- **Focus / zoom-in**: click any node to zoom and centre on it and highlight
+  its direct connections (its nearest-neighbour subgraph). A side panel lists
+  the related nodes; click one to follow the link, or press **Esc** / the ✕
+  button (or click empty space) to zoom back out. Works in both Views.
 - **Activity**: when memory is touched, the base dims to a greyed accent
   and matching items light in the theme accent, bob/fire, then fade back to
   idle. Qdrant uses exact point IDs (proxy); Obsidian uses note paths
