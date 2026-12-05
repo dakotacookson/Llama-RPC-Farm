@@ -231,9 +231,12 @@ class LocalAcpTransport:
                     pass
         if self._reader is not None:
             self._reader.cancel()
+            # Cancelling a read raises asyncio.CancelledError (a BaseException),
+            # which `except Exception` does not catch — that crashed the model
+            # probe under uvloop. Gather with return_exceptions instead.
             try:
-                await self._reader
-            except Exception:
+                await asyncio.gather(self._reader, return_exceptions=True)
+            except BaseException:
                 pass
 
 

@@ -20356,8 +20356,11 @@ function _asstToolTraceHtml(tools) {
       try { args = JSON.stringify(args); } catch (_) { args = String(args); }
     }
     args = String(args || "").trim();
-    const running = t?.output == null;
-    const output = running ? "" : String(t.output);
+    const _st = String(t?.status || "").toLowerCase();
+    const running = _st
+      ? !["completed", "failed", "error"].includes(_st)
+      : t?.output == null;
+    const output = (t?.output == null) ? "" : String(t.output);
     const failed = /^\[error\]|^\[exit [1-9]/i.test(output.trim());
     const state = running
       ? '<i class="fa-solid fa-circle-notch fa-spin"></i> running'
@@ -23058,7 +23061,10 @@ async function asstSend() {
           setTimeout(() => card.classList.remove("asst-row-in"), 320);
         }
         rec.name.textContent = t.name || "tool";
-        const running = t.output == null;
+        const _st = String(t.status || "").toLowerCase();
+        const running = _st
+          ? !["completed", "failed", "error"].includes(_st)
+          : t.output == null;
         const text = running ? "" : String(t.output);
         const failed = !running && /^\[error\]|^\[exit [1-9]/i.test(text.trim());
         const argText = t.rawArgs || (t.args && Object.keys(t.args).length
@@ -23201,18 +23207,45 @@ async function asstSend() {
       }
       if (ev.tool_call) {
         const tc = ev.tool_call;
-        let row = toolTrace.find(t => t.output == null &&
-          ((tc.id && t.streamId === tc.id) ||
-           (tc.index != null && t.streamIndex === tc.index)));
+        let row = (tc.id && toolTrace.find(t => t.streamId === tc.id))
+          || toolTrace.find(t => t.output == null &&
+             (tc.index != null && t.streamIndex === tc.index));
         if (!row) {
           row = { name: tc.name || "tool", args: {}, rawArgs: "",
-                  output: null, streamId: tc.id || "", streamIndex: tc.index };
+                  output: null, streamId: tc.id || "", streamIndex: tc.index,
+                  status: "pending" };
           toolTrace.push(row);
           pushToolSegment(row);
         }
-        row.name = tc.name || row.name;
-        row.args = tc.arguments || {};
+        if (tc.name) row.name = tc.name;
+        if (tc.arguments && typeof tc.arguments === "object") row.args = tc.arguments;
         row.rawArgs = "";
+        if (!row.status) row.status = "pending";
+        render(); return;
+      }
+      if (ev.tool_update) {
+        const u = ev.tool_update || {};
+        let row = u.id ? toolTrace.find(t => t.streamId === u.id) : null;
+        if (!row) {
+          row = { name: u.name || "tool", args: {}, rawArgs: "", output: null,
+                  streamId: u.id || "", status: u.status || "pending" };
+          toolTrace.push(row);
+          pushToolSegment(row);
+        }
+        if (u.name) row.name = u.name;
+        if (u.arguments && typeof u.arguments === "object"
+            && Object.keys(u.arguments).length) {
+          row.args = u.arguments;
+          row.rawArgs = "";
+        }
+        if (u.status) row.status = String(u.status).toLowerCase();
+        if (u.output != null && u.output !== "" && u.output !== "[]") {
+          row.output = typeof u.output === "string" ? u.output : JSON.stringify(u.output);
+        }
+        const st = String(row.status || "").toLowerCase();
+        if (["completed", "failed", "error"].includes(st) && row.output == null) {
+          row.output = "";
+        }
         render(); return;
       }
       if (ev.tool_result) {

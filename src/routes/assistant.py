@@ -7841,14 +7841,16 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                         "reasoning_content": txt}}]})
             elif typ == "tool_call":
                 yield _sse({"tool_call": {
-                    "name": ev.get("name") or "tool",
+                    "name": ev.get("name") or ev.get("kind") or "tool",
                     "arguments": ev.get("arguments") or {},
                     "id": ev.get("id") or ""}})
             elif typ == "tool_update":
-                yield _sse({"tool_result": {
-                    "name": ev.get("name") or "tool",
+                yield _sse({"tool_update": {
                     "id": ev.get("id") or "",
-                    "output": ev.get("output") or ""}})
+                    "name": ev.get("title") or ev.get("name") or "",
+                    "arguments": ev.get("arguments"),
+                    "status": ev.get("status") or "",
+                    "output": ev.get("output")}})
         await prompt_task
         full = "".join(full_parts) or "(The harness finished without text output.)"
         reasoning = "".join(reason_parts)
@@ -8096,10 +8098,12 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                                 "arguments": out.get("arguments") or {},
                                 "id": out.get("id") or ""}})
                         elif typ == "tool_update":
-                            yield _sse({"tool_result": {
-                                "name": out.get("name") or "tool",
+                            yield _sse({"tool_update": {
                                 "id": out.get("id") or "",
-                                "output": out.get("output") or ""}})
+                                "name": out.get("title") or out.get("name") or "",
+                                "arguments": out.get("arguments"),
+                                "status": out.get("status") or "",
+                                "output": out.get("output")}})
             done = await prompt_task
             if not done.get("ok"):
                 yield _sse({"error": str(done.get("error") or "backend turn failed")})

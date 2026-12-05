@@ -123,6 +123,7 @@ def map_session_update(update):
             "status": update.get("status"),
             "output": _extract_output(update),
             "title": update.get("title"),
+            "arguments": update.get("rawInput"),
         })
         return events
 
