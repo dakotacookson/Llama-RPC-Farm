@@ -223,7 +223,7 @@ func main() {
 			PinSHA256: *pin, AllowHTTP: *allowHTTP, Cookies: c.Cookies})
 		saveCompanionURL(currentURL)
 	}
-	p := tea.NewProgram(ui.New(ui.Options{
+	tuiModel := ui.New(ui.Options{
 		URL: *url, Key: *key, Chat: *chat, Model: *model, User: *user, Pass: *pass,
 		Cookies: c.Cookies, PinSHA256: *pin, AllowHTTP: *allowHTTP,
 		Theme: c.Theme, ThemeMode: c.ThemeMode,
@@ -263,7 +263,15 @@ func main() {
 				PinSHA256: *pin, AllowHTTP: *allowHTTP,
 				Theme: c.Theme, ThemeMode: c.ThemeMode, Cookies: c.Cookies})
 		},
-	}), tea.WithAltScreen(), tea.WithMouseCellMotion())
+	})
+	// Native terminal selection/copy/paste is the default: enabling mouse
+	// reporting hijacks the terminal's own selection and makes drags laggy.
+	// Opt in to in-app click targets (tool cards, agent rows) with LRF_MOUSE=1.
+	progOpts := []tea.ProgramOption{tea.WithAltScreen()}
+	if ui.MouseEnabled() {
+		progOpts = append(progOpts, tea.WithMouseCellMotion())
+	}
+	p := tea.NewProgram(tuiModel, progOpts...)
 	final, err := p.Run()
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "harness:", err)

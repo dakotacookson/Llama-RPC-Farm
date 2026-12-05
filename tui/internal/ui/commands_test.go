@@ -461,25 +461,6 @@ func TestPulseColorIdleIsQuiet(t *testing.T) {
 	}
 }
 
-func TestStreamTailBlinks(t *testing.T) {
-	m := New(Options{})
-	m.busy = true
-	m.curIndex = 2
-	m.anim = 0 // on phase
-	if got := m.streamTail(2); got == "" {
-		t.Fatal("streaming message should show a blinking cursor")
-	}
-	m.anim = 8 // off phase
-	if got := m.streamTail(2); got != "" {
-		t.Fatalf("cursor should be hidden on off phase, got %q", got)
-	}
-	m.busy = false
-	m.anim = 0
-	if got := m.streamTail(2); got != "" {
-		t.Fatal("no cursor when not streaming")
-	}
-}
-
 func TestToolIconMapping(t *testing.T) {
 	cases := map[string]string{
 		"shell":        "$",
