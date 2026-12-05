@@ -1,0 +1,152 @@
+# Memory brain — tiers, provenance, and the write path
+
+The **memory brain** is the Harness's long-term memory. Plain files are the
+system of record; a SQLite full-text index is derived and rebuildable. The
+board (`docs/kanban-board.md`) remains the durable truth for work in progress;
+the brain remembers what happened, what is true, and what was decided.
+
+It works with Qdrant and Obsidian installed, and without them.
+
+## Goals
+
+- **Compounding**: finished work and explicit facts become recallable, so the
+  system gets more useful with use.
+- **Purity**: deterministic IDs, supersession, provenance, redaction, and a
+  hard promotion gate instead of silent drift.
+- **No hidden state**: every memory surface is a readable file an operator can
+  open, edit, or delete.
+- **Optional backends**: Qdrant and Obsidian are accelerators, never a
+  dependency for the core path.
+- **Gated**: a worker never reads the principal's private memory, and only
+  trusted interactive content can become a durable fact.
+
+## Tiers
+
+| Tier | What | Where | Loaded |
+|---|---|---|---|
+| Working | live turn, todos, card state, contract | process + board | always |
+| Curated core | small, labelled blocks (charter, human, open loops, watchlist) | `core/*.md` | always (budgeted) |
+| Episodic | what happened: run/card summaries, flushed context | `episodes/YYYY-MM-DD.jsonl` | on recall |
+| Semantic | durable facts/preferences/decisions | promoted; index | on recall |
+| Procedural | skills/roles that worked | Skills store | on demand |
+| Graph | entities and links | Obsidian (optional) | on recall |
+| Executive | the chief's private operating picture | planned | always (bounded) |
+
+## Files
+
+Per owner (sanitized to `[A-Za-z0-9_-]`), under
+`<data>/config/farm_addons/memory/<owner>/`:
+
+```
+core/<label>.md                  curated core blocks (human-editable markdown)
+core/.history/<label>-<ts>.md    pre-image written before every core_set
+episodes/YYYY-MM-DD.jsonl        append-only episode records, one JSON per line
+index.sqlite3                    derived FTS5 index (rebuildable)
+```
+
+`FARM_MEMORY_DIR` overrides the root (tests and alternate profiles).
+`src/farm_addons/memory_brain.py` owns the store; it does not import
+`qdrant`/`obsidian` so it always loads.
+
+## Provenance
+
+Every record carries:
+
+- **origin** — `owner` (the principal typed it), `agent` (derived from owner
+  content), `untrusted` (web/tool output), `system` (runtime/heartbeat/cron).
+- **session** — `interactive`, `run`, `cron`, `heartbeat`, `system`.
+- **created** — observed timestamp; **ttl** for expiry.
+- **supersedes / superseded_by** — the lineage key that lets newer facts
+  replace older ones instead of accumulating beside them.
+
+### The structural promotion gate
+
+`fact`, `preference`, and `decision` are **durable/promotable only when**
+`origin in {owner, agent}` **and** `session == interactive`. Untrusted/system
+content and `run`/`cron`/`heartbeat` sessions are written to the episode log
+for auditability but are **never indexed**: no amount of later recall can
+promote them. This is a code gate, not a prompt instruction.
+
+`episode` and `note` are always stored (they are evidence, provenance-tagged).
+
+Redaction runs at the write boundary (`sk-`, `hf_`, `github_pat_`, `ghp_`,
+`Bearer`), so a secret never reaches the file or index.
+
+## Scopes
+
+Records are tagged `private:<principal>`, `run:<run_id>`, `board:<board_id>`,
+`team:<role>`, or `org:<owner>`. Retrieval is filtered by scope:
+
+- the **main chat** searches `private + org`;
+- **sub-agents** search `org + team` only — never `private`;
+- an empty scope set returns nothing (default-deny).
+
+Callers without an identifiable owner (scripts/tests) keep the legacy Qdrant
+path, and the old per-user collection stays readable for migration.
+
+## Recall
+
+Two lanes, cheap first:
+
+1. **Rule-based (zero model calls).** SQLite FTS5 candidates, filtered by
+   scope, supersession, and TTL. Ranking is
+   `relevance × recency(30-day half-life) × importance`, with importance
+   assigned at write time. The legacy vector collection is only mixed in for
+   the main chat and only when the brain did not fill the budget.
+2. **Escalation (planned).** A sub-agent searches raw transcripts/history when
+   the message shows past-recall intent and Lane 1 misses.
+
+## Core blocks
+
+`core_set(owner, label, value)` writes an atomic file, copies the previous
+version into `.history/`, and enforces a hard character limit
+(`charter` 4000, `human` 3000, `open_loops` 4000, `watchlist` 2000; others
+4000). Overflow raises `ValueError` — it is never a silent drop. The model
+must consolidate or remove entries to make room.
+
+## Compaction contract
+
+Context compaction never mutates the stored chat. The main chat persists a
+rolling summary on the chat record. Sub-agents compact on **whole turns** (an
+assistant `tool_calls` turn is never separated from its `tool` results) and
+**flush the dropped prefix to episodic memory first** (`session=run`,
+non-promotable). A bounded copy is also kept on the agent record.
+
+## Optional backends
+
+- **Qdrant** — a derived vector index. Proxy-only through
+  `/api/addons/qdrant/proxy`, dimension-guarded by `src/farm_addons/ingest.py`.
+  Rebuild it from files; changing embedding models means re-indexing, not a
+  stuck collection. (planned wiring)
+- **Obsidian** — a human-editable graph mirror of episodes. Optional; the
+  vault is the operator's surface. (planned)
+
+Absence of either degrades recall quality, never the turn.
+
+## Write path (roadmap)
+
+Today: the main chat writes explicit memories; sub-agents can recall but not
+save. Next: one promotion path via a background consolidation pass (dreaming),
+board→episode consolidation on `complete_card`/`apply_verdict`/`land_card`, and
+durable agent-bus threads. Nothing promotes from a scheduled or sub-agent
+session.
+
+## Migration
+
+Existing data lives in `<login>-assistant-farm` (Qdrant). The brain starts
+empty and the main chat still merges legacy results; a one-shot
+`rebuild_index`/import can copy the old collection into episodic files and
+re-index without changing the API.
+
+## Non-goals
+
+- Not a replacement for the board's task truth.
+- No automatic embedding or recall on every turn.
+- No cross-owner reads, and no agent-writable durable memory in this phase.
+
+## See also
+
+- `docs/assistant.md` — chat, sub-agents, compaction
+- `docs/memory-addons.md` — Qdrant/Obsidian providers and the visualizer
+- `docs/kanban-board.md` — the durable board
+- `src/farm_addons/memory_brain.py`, `tests/test_memory_brain.py`

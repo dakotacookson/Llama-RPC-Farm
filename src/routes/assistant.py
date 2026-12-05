@@ -3243,11 +3243,29 @@ def _format_memory_hits(hits: list) -> str:
 
 
 async def _save_memory(collection: str, model: str, content: str,
-                      title: str = "") -> str:
+                      title: str = "", owner: str = "") -> str:
     text = str(content or "").strip()
     if not text:
         return "[error] memory content is empty"
     text = text[:12000]
+    # File-first brain: an explicit user-requested memory is durable and
+    # private to this identity. Callers without an owner keep the legacy
+    # Qdrant path (tests/scripts) and the old collection stays readable.
+    if owner:
+        try:
+            from farm_addons import memory_brain
+            body = ((title.strip() + "\n" + text) if title.strip() else text)
+            res = memory_brain.remember(
+                owner, scope="private:" + str(owner), kind="fact",
+                text=body, origin="owner", session="interactive",
+                importance=7, source="assistant-memory")
+            if res.get("stored"):
+                note = " (duplicate)" if res.get("duplicate") else ""
+                return f"Saved memory ({res['id']}){note} to the brain."
+            return ("[error] memory not stored: "
+                    + str(res.get("reason") or "ineligible"))
+        except Exception as e:  # noqa: BLE001
+            return f"[error] memory save failed: {e}"
     vectors = await ingest.embed_texts(model, [text])
     if not vectors or not vectors[0]:
         return "[error] embedding model returned no vector"
@@ -3270,36 +3288,60 @@ async def _save_memory(collection: str, model: str, content: str,
     return f"Saved memory ({pid}) to collection '{collection}'."
 
 
-async def _recall(collection: str, model: str, query: str, k: int) -> list:
-    if not (collection and model and query):
+async def _recall(collection: str, model: str, query: str, k: int,
+                  owner: str = "", scopes=None,
+                  legacy: bool = True) -> list:
+    if not query:
         return []
-    vectors = await ingest.embed_texts(model, [query])
-    if not vectors or not vectors[0]:
-        return []
-    st, body = await run_in_threadpool(
-        qdrant.request,
-        "POST", f"/collections/{collection}/points/search",
-        {"vector": vectors[0], "limit": max(1, min(int(k or 4), 12)),
-         "with_payload": True})
-    if st != 200 or not isinstance(body, dict):
-        return []
+    k = max(1, min(int(k or 4), 12))
     hits = []
-    for p in (body.get("result") or []):
-        payload = p.get("payload") or {}
-        text = payload.get("text") or ""
-        if text:
-            hits.append({
-                "source": payload.get("source") or "",
-                "doc_id": payload.get("doc_id") or "",
-                "title": payload.get("title") or "",
-                "chunk_index": payload.get("chunk_index"),
-                "chunk_count": payload.get("chunk_count"),
-                "headings": payload.get("headings") or [],
-                "text": text,
-                "context": payload.get("context") or text,
-                "score": p.get("score"),
-            })
-    return hits
+    if owner:
+        try:
+            from farm_addons import memory_brain
+            for r in memory_brain.recall(owner, scopes=scopes, query=query,
+                                         k=k):
+                hits.append({
+                    "source": (r.get("source")
+                               or "memory:" + str(r.get("kind") or "")),
+                    "doc_id": r.get("id") or "",
+                    "title": (str(r.get("origin") or "agent") + "/"
+                              + str(r.get("kind") or "note")),
+                    "text": r.get("text") or "",
+                    "context": r.get("text") or "",
+                    "score": r.get("score"),
+                    "origin": r.get("origin"),
+                    "kind": r.get("kind"),
+                    "scope": r.get("scope"),
+                })
+        except Exception:  # noqa: BLE001 - memory is optional
+            hits = []
+    # Legacy vector collection: only the main chat may mix it in, and only
+    # when the brain did not already fill the result budget.
+    if legacy and len(hits) < k and collection and model:
+        vectors = await ingest.embed_texts(model, [query])
+        if vectors and vectors[0]:
+            st, body = await run_in_threadpool(
+                qdrant.request,
+                "POST", f"/collections/{collection}/points/search",
+                {"vector": vectors[0], "limit": k, "with_payload": True})
+            if st == 200 and isinstance(body, dict):
+                for p in (body.get("result") or []):
+                    payload = p.get("payload") or {}
+                    text = payload.get("text") or ""
+                    if text:
+                        hits.append({
+                            "source": payload.get("source") or "",
+                            "doc_id": payload.get("doc_id") or "",
+                            "title": payload.get("title") or "",
+                            "chunk_index": payload.get("chunk_index"),
+                            "chunk_count": payload.get("chunk_count"),
+                            "headings": payload.get("headings") or [],
+                            "text": text,
+                            "context": payload.get("context") or text,
+                            "score": p.get("score"),
+                        })
+    hits.sort(key=lambda h: -(h.get("score") or 0))
+    return hits[:k]
 
 
 # ---------------- chat (streaming) ----------------
@@ -3717,6 +3759,122 @@ def _compact_messages(messages, limit: int, percent: int = 90):
     system, kept, dropped, pct = _compaction_split(messages, limit, percent)
     return (_assemble_compacted(system, kept, "", len(dropped), limit, pct),
             len(dropped))
+
+
+def _agent_turn_blocks(messages):
+    """Group an agent transcript into atomic turns.
+
+    A `tool` message must stay attached to the assistant turn that issued the
+    matching tool_calls; dropping one without the other makes the next request
+    invalid. Group the convo (non-system) into ``[anchor, *attached_tools]``.
+    """
+    blocks, cur = [], []
+    for m in messages or []:
+        role = m.get("role") if isinstance(m, dict) else ""
+        if role == "tool" and cur:
+            cur.append(m)
+        else:
+            if cur:
+                blocks.append(cur)
+            cur = [m]
+    if cur:
+        blocks.append(cur)
+    return blocks
+
+
+def _compact_agent_messages(messages, limit, percent=90):
+    """Turn-aware compaction for a sub-agent loop.
+
+    Unlike the chat helper this never splits an assistant tool_calls turn from
+    its tool results. Returns ``(messages, dropped_messages, pct)``. The caller
+    must flush ``dropped_messages`` to episodic memory before dropping them.
+    """
+    pct = max(50, min(100, int(percent or 90)))
+    budget = max(512, int(limit * pct / 100) - 512)
+    msgs = list(messages or [])
+    system = [m for m in msgs
+              if (m.get("role") if isinstance(m, dict) else "") == "system"]
+    convo = [m for m in msgs
+             if (m.get("role") if isinstance(m, dict) else "") != "system"]
+    blocks = _agent_turn_blocks(convo)
+    used = _estimate_tokens(system)
+    kept = []
+    for block in reversed(blocks):
+        t = _estimate_tokens(block)
+        if kept and used + t > budget:
+            break
+        kept.append(block)
+        used += t
+    kept.reverse()
+    dropped_blocks = blocks[:len(blocks) - len(kept)]
+    dropped = [m for block in dropped_blocks for m in block]
+    sys_text = "\n\n".join(str(m.get("content") or "").strip()
+                           for m in system if str(m.get("content") or "").strip())
+    if dropped:
+        marker = (f"[context compacted] {len(dropped)} earlier message(s) "
+                  f"omitted to fit this agent's context window ({limit} "
+                  f"tokens, {pct}% budget).")
+        sys_text = (sys_text + "\n\n" + marker) if sys_text else marker
+    out = [{"role": "system", "content": sys_text}] if sys_text else []
+    out.extend(m for block in kept for m in block)
+    return out, dropped, pct
+
+
+def _agent_context_limit(model: str) -> int:
+    """Per-slot context for a sub-agent's model; 0 when unknown."""
+    try:
+        return max(0, int(assistant_agents.context_per_slot(model) or 0))
+    except Exception:  # noqa: BLE001
+        return 0
+
+
+def _flush_agent_context(agent: dict, dropped) -> None:
+    """Persist what compaction is about to drop, before it is dropped.
+
+    Writes an episodic record (non-promotable, ``session=run``) through the
+    memory brain when it is installed, and keeps a bounded copy on the agent
+    record. Never raises: memory is optional and must not block a turn.
+    """
+    if not dropped:
+        return
+    aid = str(agent.get("id") or "")
+    lines = []
+    for m in dropped[-40:]:
+        role = str(m.get("role") or "")
+        body = str(m.get("content") or "")
+        if body:
+            lines.append(f"{role}: {body[:1500]}")
+    text = "\n".join(lines).strip()
+    if not text:
+        return
+    try:
+        agent["context_summary"] = (
+            (str(agent.get("context_summary") or "") + "\n" + text).strip()
+        )[-8000:]
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from farm_addons import memory_brain
+        memory_brain.remember(
+            agent.get("owner") or "",
+            scope="run:" + str(agent.get("run_id") or aid or "run"),
+            kind="episode",
+            text=memory_brain.redact(text)[:8000],
+            origin="agent",
+            session="run",
+            importance=4,
+            source="subagent-compaction",
+            run_id=str(agent.get("run_id") or aid or ""),
+            card_id=str(agent.get("board_card_id") or ""),
+        )
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        assistant_agents.add_step(
+            aid, "compact", "context",
+            f"flushed and dropped {len(dropped)} message(s)")
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # Below this many tokens in the *unsummarized tail*, reuse the existing rolling
@@ -5789,18 +5947,24 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         dispatch["mcp_get_prompt"] = {"kind": "mcp_prompt", "op": "get",
                                       "servers": namespaces}
     if c.collection and c.embedding_model:
+        # Sub-agents may recall scoped context but never write durable memory.
+        # Durable promotion is the chat's job (and, later, a gated background
+        # consolidation pass); a worker that can save is a poisoning vector.
         tools.append(_MEMORY_TOOL)
         dispatch["search_memory"] = {
             "kind": "memory",
             "collection": c.collection,
             "model": c.embedding_model,
+            "private": not for_subagent,
+            "legacy": not for_subagent,
         }
-        tools.append(_MEMORY_SAVE_TOOL)
-        dispatch["save_memory"] = {
-            "kind": "memory_save",
-            "collection": c.collection,
-            "model": c.embedding_model,
-        }
+        if not for_subagent:
+            tools.append(_MEMORY_SAVE_TOOL)
+            dispatch["save_memory"] = {
+                "kind": "memory_save",
+                "collection": c.collection,
+                "model": c.embedding_model,
+            }
     sel = set(c.mcp_servers) if c.mcp_servers is not None else None
     for row in (ctx.get("mcp") or []):
         ns = str(row.get("namespace") or "")
@@ -6273,7 +6437,7 @@ async def _execute_tool_text(name, args, spec, user, session,
             return "[error] missing memory content"
         try:
             text = await _save_memory(spec["collection"], spec["model"],
-                                      content, title)
+                                      content, title, owner=owner)
             _alog("memory_saved collection=%s chars=%d",
                   spec["collection"], len(content))
             return text
@@ -6289,7 +6453,13 @@ async def _execute_tool_text(name, args, spec, user, session,
         if not query:
             return "[error] missing memory query"
         try:
-            mh = await _recall(spec["collection"], spec["model"], query, n)
+            mh = await _recall(
+                spec["collection"], spec["model"], query, n,
+                owner=owner,
+                scopes=(["private:" + str(owner), "org:" + str(owner)]
+                        if spec.get("private") else
+                        ["org:" + str(owner), "team:" + str(owner)]),
+                legacy=bool(spec.get("legacy", True)))
             _alog("memory_tool collection=%s hits=%d",
                   spec["collection"], len(mh))
             return _format_memory_hits(mh)
@@ -6736,6 +6906,13 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     _max_rounds = (int(agent.get("max_rounds") or 0)
                    or int(getattr(c, "max_rounds", 0) or 0) or _cfg_rounds)
     _max_same = int(agent.get("max_identical") or _cfg_same)
+    try:
+        _pct = int(_load_settings(agent.get("owner") or "",
+                                  agent.get("store_key") or "")
+                   .get("context_compact_percent") or 90)
+    except Exception:  # noqa: BLE001
+        _pct = 90
+    _ctx_limit = _agent_context_limit(model)
     async with httpx.AsyncClient(timeout=timeout) as client:
         rounds = 0
         sig_counts = {}
@@ -6749,6 +6926,16 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                 convo.append({"role": "user",
                               "content": "[agent coordination]\n"
                               + assistant_agents.format_messages(_bus_msgs)})
+            # Sub-agents compact too, but only on whole turns so a tool result
+            # is never separated from its assistant tool_calls turn. Flush the
+            # dropped context to episodic memory first.
+            if (_ctx_limit > 0
+                    and _estimate_tokens(convo) >= int(_ctx_limit * _pct / 100)):
+                _compacted, _dropped, _ = _compact_agent_messages(
+                    convo, _ctx_limit, _pct)
+                if _dropped:
+                    _flush_agent_context(agent, _dropped)
+                    convo = _compacted
             payload = {"model": payload_model, "messages": convo,
                        "stream": True}
             if tools:

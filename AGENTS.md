@@ -865,3 +865,30 @@ anything that runs shell commands:
   agent over stdio with `assistant_acp` + `LocalAcpTransport`, a strict env
   allowlist (no FARM_* secrets), and the Farm MCP endpoint `127.0.0.1:8198/mcp`.
 - Detection is cached 60s; do not run it on the hot path uncached.
+
+## 2026-12-05 memory brain foundation (feat/memory-brain)
+
+- **Sub-agent compaction (turn-aware).** `_compact_agent_messages` +
+  `_agent_turn_blocks` in `src/routes/assistant.py` compact a sub-agent's live
+  `convo` under the model's per-slot context. Whole assistant→tool turns stay
+  atomic, so a `tool` message is never orphaned. Before dropping, the prefix is
+  flushed via `_flush_agent_context` (episodic record, `session=run`,
+  non-promotable) and a bounded copy is kept on `agent["context_summary"]`.
+  `assistant_agents.add_message` caps the persisted transcript (400 messages /
+  60k chars). The stored chat is never mutated.
+- **No durable memory writes from sub-agents.** `_assistant_tool_specs` gives
+  `for_subagent=True` callers `search_memory` only; `save_memory` is main-chat
+  only. Durable promotion belongs to the chat and (planned) the gated
+  consolidation pass — a worker that can save is a poisoning vector.
+- **Memory brain (new).** `src/farm_addons/memory_brain.py` = file-first,
+  human-inspectable memory: curated core markdown blocks with hard char limits
+  and pre-image history, append-only daily JSONL episodes, a derived
+  rebuildable SQLite FTS index, origin/session provenance, a structural
+  promotion gate (untrusted/system and run/cron/heartbeat sessions never
+  promote facts/preferences/decisions), deterministic uuid5 ids, and Jaccard
+  supersede. Qdrant/Obsidian are optional backends (planned); the file store
+  always works. See `docs/memory-brain.md`.
+- **Board auto-dispatch trap.** New boards default `auto_dispatch=true`, so
+  lead-authored tracking cards WILL be dispatched by the scheduler. Call
+  `assistant_board.set_setting(owner, board, "auto_dispatch", False)` before
+  using a board purely as a plan/tracking board.

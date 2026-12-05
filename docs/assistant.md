@@ -299,6 +299,10 @@ spawns more agents. The main chat folds their reports into one answer.
   turns behind a `[context compacted]` marker). Any summarization error, cold
   model, or timeout falls back to truncation so a turn is never blocked. The
   stored chat history is never mutated; the summary is context-only.
+  Sub-agents compact the same way but **turn-aware**: an assistant
+  ``tool_calls`` turn is never separated from its ``tool`` results. The
+  dropped prefix is flushed to episodic memory before it is dropped, and the
+  persisted per-agent transcript is capped.
 - **Shared run board (Phase 0)**: a spawn with more than one agent creates a
   run directory in the master user's space (`runs/<run_id>/`) with
   `CONTRACT.md`, an append-only `events.jsonl`, a human `BOARD.md`, and a
@@ -313,7 +317,9 @@ spawns more agents. The main chat folds their reports into one answer.
 - **Tools**: `spawn_agents` (batch of tasks, optional per-task model),
   `wait_agents`, `cancel_agent`. Sub-agents inherit the chat's Skills/MCP/
   terminal grants but never get `ask_user`/`spawn_agents`; destructive MCP
-  tools stay gated.
+  tools stay gated. When a collection + embedding model are selected,
+  sub-agents get scoped `search_memory` but **not** `save_memory` — durable
+  promotion stays on the chat (and the gated consolidation pass).
 - **Inter-agent messages**: `message_agents` (to a sibling id, the
   `orchestrator`, or `*` to broadcast) and `read_agent_messages` share a live
   coordination bus scoped to the run. Messages are delivered at each agent's

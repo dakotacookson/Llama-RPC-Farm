@@ -42,6 +42,7 @@ help, and `Ctrl`/`⌘` + `K` for the command palette.
 | [tuner.md](tuner.md) | Auto-tune: math estimate, staged live search, safe defaults |
 | [tuner-internals.md](tuner-internals.md) | Exact tuner phases, stages, TPS/PP ranking, constants, outputs |
 | [memory-addons.md](memory-addons.md) | Memory tab: Qdrant RAG + Obsidian graph providers, memory-pool key grants, Points/Brain visualizer, activity, client configs |
+| [memory-brain.md](memory-brain.md) | Harness long-term memory: file-first store, tiers, provenance/promotion gate, scopes, recall lanes, core blocks, compaction contract |
 | [terminals.md](terminals.md) | All terminal surfaces: admin Agent PTY (Linux/macOS only) and per-user Open Terminal sandbox (Docker; platform limits), security, artifacts |
 | [mcp-addons.md](mcp-addons.md) | MCP host: one keyed `/mcp` endpoint, registry install, runtime detection, Docker dependencies, per-key server grants, client configs |
 | [skills-addons.md](skills-addons.md) | Skills host: central catalog, private ownership, file/import flow, per-key scopes, derived-token URLs |

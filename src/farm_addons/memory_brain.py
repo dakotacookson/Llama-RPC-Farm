@@ -1,0 +1,553 @@
+"""File-first agent memory with provenance.
+
+Plain, human-inspectable files are the system of record; the SQLite FTS index
+is derived and rebuildable. A structural promotion gate keeps untrusted and
+scheduled (cron/heartbeat/run) content out of durable memory. Optional vector
+and graph backends (Qdrant/Obsidian) are intentionally not imported here.
+
+Layout per owner::
+
+    <root>/<owner>/core/<label>.md                  curated core blocks
+    <root>/<owner>/core/.history/<label>-<ts>.md    pre-image on every set
+    <root>/<owner>/episodes/<YYYY-MM-DD>.jsonl      append-only episodes
+    <root>/<owner>/index.sqlite3                    derived FTS index
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import sqlite3
+import threading
+import time
+import uuid
+from datetime import datetime, timezone
+
+try:  # pragma: no cover - fallback only when run outside the package
+    from . import config
+except Exception:  # pragma: no cover
+    config = None
+
+ORIGINS = {"owner", "agent", "untrusted", "system"}
+SESSIONS = {"interactive", "run", "cron", "heartbeat", "system"}
+DURABLE_KINDS = {"fact", "preference", "decision"}
+EPISODIC_KINDS = {"episode", "note"}
+ALL_KINDS = DURABLE_KINDS | EPISODIC_KINDS
+PROMOTABLE_ORIGINS = {"owner", "agent"}
+PROMOTABLE_SESSIONS = {"interactive"}
+
+CORE_DEFAULT_LIMITS = {
+    "charter": 4000,
+    "human": 3000,
+    "open_loops": 4000,
+    "watchlist": 2000,
+}
+CORE_FALLBACK_LIMIT = 4000
+NEAR_DUP_JACCARD = 0.92
+MAX_TEXT = 12000
+MAX_QUERY_K = 50
+
+_LOCK = threading.RLock()
+_NAME_RE = re.compile(r"[^A-Za-z0-9_-]+")
+_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_SECRET_PATTERNS = (
+    (re.compile(r"sk-[A-Za-z0-9_-]{8,}"), "sk-***"),
+    (re.compile(r"hf_[A-Za-z0-9_-]{8,}"), "hf_***"),
+    (re.compile(r"github_pat_[A-Za-z0-9_]{8,}"), "github_pat_***"),
+    (re.compile(r"ghp_[A-Za-z0-9]{8,}"), "ghp_***"),
+    (re.compile(r"(?i)(bearer\s+)\S+"), r"\1***"),
+)
+
+
+def _safe_name(value, fallback="user"):
+    name = _NAME_RE.sub("-", str(value or "")).strip("-_")[:100]
+    return name or fallback
+
+
+def redact(text) -> str:
+    """Strip common secret shapes before anything is persisted."""
+    out = str(text or "")
+    for pattern, repl in _SECRET_PATTERNS:
+        out = pattern.sub(repl, out)
+    return out
+
+
+def _root() -> str:
+    override = os.environ.get("FARM_MEMORY_DIR")
+    if override:
+        return override
+    if config is not None:
+        try:
+            return os.path.join(config.config_dir(), "memory")
+        except Exception:  # noqa: BLE001
+            pass
+    return os.path.join(os.getcwd(), "config", "farm_addons", "memory")
+
+
+def _dirs(owner) -> dict:
+    base = os.path.join(_root(), _safe_name(owner))
+    return {
+        "base": base,
+        "core": os.path.join(base, "core"),
+        "history": os.path.join(base, "core", ".history"),
+        "episodes": os.path.join(base, "episodes"),
+        "db": os.path.join(base, "index.sqlite3"),
+    }
+
+
+def init(owner) -> dict:
+    paths = _dirs(owner)
+    with _LOCK:
+        for key in ("base", "core", "history", "episodes"):
+            os.makedirs(paths[key], exist_ok=True)
+    return paths
+
+
+def _ensure_schema(c: sqlite3.Connection) -> None:
+    c.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS mem (
+          id TEXT PRIMARY KEY,
+          owner TEXT NOT NULL,
+          scope TEXT NOT NULL,
+          kind TEXT NOT NULL,
+          text TEXT NOT NULL,
+          origin TEXT NOT NULL,
+          session TEXT NOT NULL,
+          importance INTEGER NOT NULL DEFAULT 5,
+          source TEXT NOT NULL DEFAULT '',
+          card_id TEXT NOT NULL DEFAULT '',
+          run_id TEXT NOT NULL DEFAULT '',
+          chat_id TEXT NOT NULL DEFAULT '',
+          created REAL NOT NULL,
+          ttl REAL,
+          supersedes TEXT,
+          superseded_by TEXT,
+          origin_rank INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE INDEX IF NOT EXISTS mem_owner_scope ON mem(owner, scope);
+        CREATE INDEX IF NOT EXISTS mem_owner_kind ON mem(owner, kind);
+        """
+    )
+    try:
+        c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS mem_fts "
+                  "USING fts5(id UNINDEXED, owner UNINDEXED, text)")
+    except sqlite3.Error:  # pragma: no cover - FTS5 is present on supported builds
+        pass
+
+
+def _conn(owner) -> sqlite3.Connection:
+    path = _dirs(owner)["db"]
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    c = sqlite3.connect(path, timeout=10, check_same_thread=False)
+    c.row_factory = sqlite3.Row
+    try:
+        c.execute("PRAGMA journal_mode=WAL")
+        c.execute("PRAGMA synchronous=NORMAL")
+        c.execute("PRAGMA busy_timeout=5000")
+    except sqlite3.Error:  # pragma: no cover
+        pass
+    _ensure_schema(c)
+    return c
+
+
+def _tokens(text) -> set:
+    return {t for t in _TOKEN_RE.findall(str(text or "").lower())
+            if len(t) >= 2}
+
+
+def _norm(text) -> str:
+    return " ".join(str(text or "").split()).lower()[:4000]
+
+
+def _jaccard(a, b) -> float:
+    sa, sb = _tokens(a), _tokens(b)
+    if not sa and not sb:
+        return 1.0
+    if not sa or not sb:
+        return 0.0
+    return len(sa & sb) / float(len(sa | sb))
+
+
+def _eligible(origin, session, kind) -> bool:
+    if kind in EPISODIC_KINDS:
+        return True
+    return (kind in DURABLE_KINDS
+            and origin in PROMOTABLE_ORIGINS
+            and session in PROMOTABLE_SESSIONS)
+
+
+def _row(row) -> dict:
+    return {k: row[k] for k in row.keys()}
+
+
+def _append_jsonl(owner, rec: dict) -> str:
+    path = _dirs(owner)["episodes"]
+    os.makedirs(path, exist_ok=True)
+    day = datetime.fromtimestamp(float(rec.get("created") or time.time()),
+                                 tz=timezone.utc).strftime("%Y-%m-%d")
+    out = os.path.join(path, day + ".jsonl")
+    with open(out, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False, sort_keys=True) + "\n")
+    return out
+
+
+def _index_row(c: sqlite3.Connection, rec: dict) -> None:
+    c.execute(
+        "INSERT OR REPLACE INTO mem (id, owner, scope, kind, text, origin, "
+        "session, importance, source, card_id, run_id, chat_id, created, ttl, "
+        "supersedes, superseded_by, origin_rank) VALUES "
+        "(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        (rec["id"], rec["owner"], rec["scope"], rec["kind"], rec["text"],
+         rec["origin"], rec["session"], int(rec["importance"]),
+         rec.get("source") or "", rec.get("card_id") or "",
+         rec.get("run_id") or "", rec.get("chat_id") or "",
+         float(rec["created"]), rec.get("ttl"),
+         rec.get("supersedes"), rec.get("superseded_by"),
+         int(rec.get("origin_rank") or 0)),
+    )
+    try:
+        c.execute("DELETE FROM mem_fts WHERE id = ?", (rec["id"],))
+        c.execute("INSERT INTO mem_fts (id, owner, text) VALUES (?, ?, ?)",
+                  (rec["id"], rec["owner"], rec["text"]))
+    except sqlite3.Error:  # pragma: no cover - FTS optional
+        pass
+
+
+def remember(owner, *, scope, kind, text, origin="agent",
+             session="interactive", importance=5, source="", card_id="",
+             run_id="", chat_id="", ttl=None, supersedes=None) -> dict:
+    """Append one memory. Returns a dict; never raises for a gated write.
+
+    Durable kinds (fact/preference/decision) are indexed only for trusted
+    interactive content. Everything else is still written as an episode so it
+    remains auditable, but it is not recallable as durable memory.
+    """
+    owner = _safe_name(owner)
+    if origin not in ORIGINS:
+        raise ValueError(f"unknown origin: {origin}")
+    if session not in SESSIONS:
+        raise ValueError(f"unknown session: {session}")
+    if kind not in ALL_KINDS:
+        raise ValueError(f"unknown kind: {kind}")
+    body = redact(str(text or "")).strip()[:MAX_TEXT]
+    if not body:
+        raise ValueError("text is required")
+    scope = str(scope or "org").strip() or "org"
+    now = time.time()
+    try:
+        imp = max(1, min(10, int(importance)))
+    except (TypeError, ValueError):
+        imp = 5
+    norm = _norm(body)
+    mid = str(uuid.uuid5(uuid.NAMESPACE_URL,
+                         f"farm:{owner}|{scope}|{kind}|{norm}"))
+    eligible = _eligible(origin, session, kind)
+    rec = {
+        "id": mid,
+        "owner": owner,
+        "scope": scope,
+        "kind": kind,
+        "text": body,
+        "origin": origin,
+        "session": session,
+        "importance": imp,
+        "source": str(source or "")[:400],
+        "card_id": str(card_id or "")[:200],
+        "run_id": str(run_id or "")[:200],
+        "chat_id": str(chat_id or "")[:200],
+        "created": now,
+        "ttl": float(ttl) if ttl else None,
+        "supersedes": str(supersedes or "") or None,
+        "promotable": bool(eligible),
+        "origin_rank": {"owner": 3, "agent": 2, "untrusted": 0,
+                        "system": 1}.get(origin, 0),
+    }
+    with _LOCK:
+        init(owner)
+        if not eligible:
+            _append_jsonl(owner, rec)
+            return {"stored": False, "id": mid, "duplicate": False,
+                    "reason": ("ineligible_origin"
+                               if origin not in PROMOTABLE_ORIGINS
+                               else "ineligible_session")}
+        c = _conn(owner)
+        try:
+            existing = c.execute("SELECT id, superseded_by FROM mem "
+                                 "WHERE id = ?", (mid,)).fetchone()
+            if existing is not None:
+                return {"stored": True, "id": mid, "duplicate": True,
+                        "supersedes": rec.get("supersedes")}
+            if not rec["supersedes"]:
+                best, best_score = None, 0.0
+                rows = c.execute(
+                    "SELECT id, text FROM mem WHERE owner=? AND scope=? "
+                    "AND kind=? AND superseded_by IS NULL "
+                    "AND (ttl IS NULL OR ttl > ?)",
+                    (owner, scope, kind, now)).fetchall()
+                for row in rows:
+                    score = _jaccard(norm, _norm(row["text"]))
+                    if score > best_score:
+                        best, best_score = row["id"], score
+                if best and best_score >= NEAR_DUP_JACCARD:
+                    rec["supersedes"] = best
+            if rec.get("supersedes"):
+                c.execute("UPDATE mem SET superseded_by=? WHERE id=? "
+                          "AND superseded_by IS NULL",
+                          (mid, rec["supersedes"]))
+            _index_row(c, rec)
+            c.commit()
+            _append_jsonl(owner, rec)
+        finally:
+            c.close()
+    return {"stored": True, "id": mid, "duplicate": False,
+            "supersedes": rec.get("supersedes")}
+
+
+def _active(c, owner, scopes, kinds, now):
+    clauses = ["owner = ?", "superseded_by IS NULL",
+               "(ttl IS NULL OR ttl > ?)"]
+    params = [owner, now]
+    if scopes is not None:
+        clauses.append("scope IN (%s)" % ",".join("?" for _ in scopes))
+        params.extend(list(scopes))
+    if kinds:
+        clauses.append("kind IN (%s)" % ",".join("?" for _ in kinds))
+        params.extend(list(kinds))
+    sql = "SELECT * FROM mem WHERE " + " AND ".join(clauses)
+    return c.execute(sql, params).fetchall()
+
+
+def _fts_ids(c, owner, query):
+    words = sorted(_tokens(query))
+    if not words:
+        return None
+    match = " OR ".join(words[:24])
+    try:
+        rows = c.execute(
+            "SELECT id FROM mem_fts WHERE mem_fts MATCH ? AND owner = ?",
+            (match, owner)).fetchall()
+        return [r["id"] for r in rows]
+    except sqlite3.Error:  # pragma: no cover - FTS optional
+        return None
+
+
+def recall(owner, *, scopes, query, k=4, kinds=None, now=None) -> list:
+    """Scope-filtered recall. Zero model calls; deterministic ranking."""
+    owner = _safe_name(owner)
+    now = float(now or time.time())
+    k = max(1, min(int(k or 4), MAX_QUERY_K))
+    if not os.path.isdir(_dirs(owner)["base"]):
+        return []
+    all_scopes = scopes is None or "*" in set(scopes or ())
+    scope_list = None if all_scopes else sorted(set(scopes or ()))
+    kind_list = sorted(set(kinds)) if kinds else None
+    if not all_scopes and not scope_list:
+        return []
+    query = str(query or "").strip()
+    q_tokens = _tokens(query)
+    c = _conn(owner)
+    try:
+        rows = _active(c, owner, scope_list, kind_list, now)
+        if not rows:
+            return []
+        if query:
+            by_id = {r["id"]: r for r in rows}
+            ids = _fts_ids(c, owner, query)
+            if ids is None:
+                ids = [r["id"] for r in rows
+                       if any(w in r["text"].lower() for w in q_tokens)]
+            if not ids:
+                ids = [r["id"] for r in rows
+                       if any(w in r["text"].lower() for w in q_tokens)]
+            rows = [by_id[i] for i in ids if i in by_id]
+        scored = []
+        for row in rows:
+            rel = 1.0
+            if q_tokens:
+                seen = _tokens(row["text"])
+                rel = (len(q_tokens & seen) / float(len(q_tokens))
+                       if q_tokens else 1.0)
+                if rel <= 0:
+                    continue
+            age_days = max(0.0, (now - float(row["created"])) / 86400.0)
+            decay = 0.5 ** (age_days / 30.0)
+            imp = 0.5 + (int(row["importance"] or 5) / 10.0)
+            scored.append((rel * decay * imp, row))
+        scored.sort(key=lambda pair: (-pair[0], -float(pair[1]["created"]),
+                                      pair[1]["id"]))
+        out = []
+        for score, row in scored[:k]:
+            item = _row(row)
+            item["score"] = round(score, 6)
+            out.append(item)
+        return out
+    finally:
+        c.close()
+
+
+def _label(value) -> str:
+    return _safe_name(value, "block")
+
+
+def core_get(owner, label) -> str:
+    path = os.path.join(_dirs(owner)["core"], _label(label) + ".md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
+def core_labels(owner) -> list:
+    d = _dirs(owner)["core"]
+    try:
+        return sorted(os.path.splitext(n)[0] for n in os.listdir(d)
+                      if n.endswith(".md"))
+    except OSError:
+        return []
+
+
+def core_set(owner, label, value, *, limit=None) -> dict:
+    owner = _safe_name(owner)
+    name = _label(label)
+    text = str(value or "")
+    cap = int(limit) if limit else CORE_DEFAULT_LIMITS.get(
+        name, CORE_FALLBACK_LIMIT)
+    if len(text) > cap:
+        raise ValueError(f"core block exceeds limit ({len(text)} > {cap})")
+    paths = init(owner)
+    path = os.path.join(paths["core"], name + ".md")
+    history = ""
+    with _LOCK:
+        if os.path.exists(path):
+            stamp = datetime.now(tz=timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
+            history = os.path.join(paths["history"], f"{name}-{stamp}.md")
+            try:
+                with open(path, "rb") as src, open(history, "wb") as dst:
+                    dst.write(src.read())
+            except OSError:  # pragma: no cover
+                history = ""
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+    return {"label": name, "chars": len(text), "limit": cap,
+            "history": history}
+
+
+def consolidate(owner, *, scope=None, kinds=None) -> dict:
+    owner = _safe_name(owner)
+    now = time.time()
+    kind_list = sorted(set(kinds)) if kinds else None
+    scopes = [scope] if scope else None
+    c = _conn(owner)
+    scanned = superseded = 0
+    try:
+        rows = _active(c, owner, scopes, kind_list, now)
+        groups = {}
+        for row in rows:
+            groups.setdefault((row["scope"], row["kind"]), []).append(row)
+        for rows_g in groups.values():
+            rows_g.sort(key=lambda r: (-float(r["created"]), r["id"]))
+            kept = []
+            for row in rows_g:
+                scanned += 1
+                dup = next((k for k in kept
+                            if _jaccard(row["text"], k["text"])
+                            >= NEAR_DUP_JACCARD), None)
+                if dup is not None:
+                    c.execute("UPDATE mem SET superseded_by=? WHERE id=?",
+                              (dup["id"], row["id"]))
+                    superseded += 1
+                else:
+                    kept.append(row)
+        c.commit()
+    finally:
+        c.close()
+    return {"scanned": scanned, "superseded": superseded}
+
+
+def rebuild_index(owner) -> dict:
+    owner = _safe_name(owner)
+    paths = init(owner)
+    records = {}
+    try:
+        names = sorted(n for n in os.listdir(paths["episodes"])
+                       if n.endswith(".jsonl"))
+    except OSError:
+        names = []
+    for name in names:
+        try:
+            with open(os.path.join(paths["episodes"], name),
+                      encoding="utf-8") as f:
+                for line in f:
+                    line = line.strip()
+                    if not line:
+                        continue
+                    try:
+                        rec = json.loads(line)
+                    except ValueError:
+                        continue
+                    if rec.get("id"):
+                        records[rec["id"]] = rec
+        except OSError:
+            continue
+    ordered = sorted(records.values(), key=lambda r: float(r.get("created") or 0))
+    c = _conn(owner)
+    indexed = 0
+    try:
+        c.execute("DELETE FROM mem")
+        try:
+            c.execute("DELETE FROM mem_fts")
+        except sqlite3.Error:  # pragma: no cover
+            pass
+        for rec in ordered:
+            rec.setdefault("owner", owner)
+            if not _eligible(rec.get("origin"), rec.get("session"),
+                             rec.get("kind")):
+                continue
+            sup = rec.get("supersedes")
+            if sup:
+                c.execute("UPDATE mem SET superseded_by=? WHERE id=? "
+                          "AND superseded_by IS NULL", (rec["id"], sup))
+            _index_row(c, rec)
+            indexed += 1
+        c.commit()
+    finally:
+        c.close()
+    return {"records": len(records), "indexed": indexed}
+
+
+def stats(owner) -> dict:
+    owner = _safe_name(owner)
+    paths = init(owner)
+    episodes = 0
+    try:
+        for name in os.listdir(paths["episodes"]):
+            if not name.endswith(".jsonl"):
+                continue
+            with open(os.path.join(paths["episodes"], name),
+                      encoding="utf-8") as f:
+                episodes += sum(1 for line in f if line.strip())
+    except OSError:
+        pass
+    active = superseded = 0
+    try:
+        c = _conn(owner)
+        try:
+            active = c.execute(
+                "SELECT COUNT(*) FROM mem WHERE owner=? AND "
+                "superseded_by IS NULL AND (ttl IS NULL OR ttl > ?)",
+                (owner, time.time())).fetchone()[0]
+            superseded = c.execute(
+                "SELECT COUNT(*) FROM mem WHERE owner=? AND "
+                "superseded_by IS NOT NULL", (owner,)).fetchone()[0]
+        finally:
+            c.close()
+    except sqlite3.Error:  # pragma: no cover
+        pass
+    core = {label: len(core_get(owner, label))
+            for label in core_labels(owner)}
+    return {"episodes": episodes, "active": active, "superseded": superseded,
+            "core": core, "db": paths["db"]}

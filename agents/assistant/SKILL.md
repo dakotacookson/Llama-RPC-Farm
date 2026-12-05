@@ -8,6 +8,7 @@ files:
   - src/farm_addons/skills.py
   - src/farm_addons/terminal.py
   - src/farm_addons/ingest.py
+  - src/farm_addons/memory_brain.py
   - src/farm_addons/rag.py
   - config/assistant/
   - ui/static/app.js
@@ -94,6 +95,14 @@ Single sources of truth: `_owner(request)` (store identity), `_read_store`/
 - **Terminal auto-installs** on first tool use via `_ensure_terminal_sync`
   (`assistant.py:1171-1183`); keyless console uses a 0600 install-local
   `.secret` (`assistant.py:150-168`).
+- **Memory brain (file-first, gated).** `src/farm_addons/memory_brain.py` is
+  the system of record: curated `core/*.md` blocks (hard char limits,
+  pre-image history), append-only `episodes/*.jsonl`, a derived rebuildable
+  SQLite FTS index. Structural promotion gate: only `origin in {owner,agent}`
+  **and** `session == interactive` may promote `fact`/`preference`/`decision`;
+  `run`/`cron`/`heartbeat` and `untrusted`/`system` are episode-only. The main
+  chat searches `private+org`; sub-agents search `org+team` and never get
+  `save_memory`. Redaction is at the write boundary. See `docs/memory-brain.md`.
 - **Context compaction is two-tier.** `_compaction_split`/`_assemble_compacted`
   keep the newest turns; `_compact_with_summary` summarizes the dropped prefix
   with the active model into a rolling summary persisted on the chat

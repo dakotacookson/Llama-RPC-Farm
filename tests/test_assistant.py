@@ -1087,3 +1087,33 @@ def test_backend_refusal_text_names_code():
     txt = assistant._backend_refusal_text(
         "claude-code", {"ok": False, "code": "harness_offline"})
     assert "claude-code" in txt and "offline" in txt
+
+
+def test_save_memory_uses_brain_when_owner(monkeypatch, tmp_path):
+    import asyncio
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path))
+    out = asyncio.run(assistant._save_memory(
+        "farms", "nomic", "remember the vault path", "Vault", owner="own1"))
+    assert "brain" in out
+    from farm_addons import memory_brain as mb
+    hits = mb.recall("own1", scopes=None, query="vault")
+    assert hits and hits[0]["origin"] == "owner"
+    assert hits[0]["scope"] == "private:own1"
+
+
+def test_recall_brain_scope_isolation(monkeypatch, tmp_path):
+    import asyncio
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path))
+    from farm_addons import memory_brain as mb
+    mb.remember("o1", scope="private:o1", kind="fact",
+                text="secret plan", origin="owner")
+    mb.remember("o1", scope="org:o1", kind="fact",
+                text="public plan", origin="owner")
+    main = asyncio.run(assistant._recall(
+        "", "", "plan", 4, owner="o1",
+        scopes=["private:o1", "org:o1"], legacy=False))
+    sub = asyncio.run(assistant._recall(
+        "", "", "plan", 4, owner="o1",
+        scopes=["org:o1", "team:o1"], legacy=False))
+    assert {h["scope"] for h in main} == {"private:o1", "org:o1"}
+    assert {h["scope"] for h in sub} == {"org:o1"}
