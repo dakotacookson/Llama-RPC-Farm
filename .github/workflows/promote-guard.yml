@@ -1,0 +1,24 @@
+name: promote-guard
+
+# main is promotion-only: the sole allowed source branch is `staging`.
+# This check is required by branch protection on main, so even the repo
+# owner cannot merge a PR from any other branch.
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  promote-guard:
+    name: promote-guard
+    runs-on: ubuntu-latest
+    steps:
+      - name: Only staging may target main
+        run: |
+          if [ "${{ github.head_ref }}" != "staging" ]; then
+            echo "::error::Only the staging branch can be promoted to main (got '${{ github.head_ref }}')."
+            exit 1
+          fi
+          echo "Promotion from staging - allowed."
