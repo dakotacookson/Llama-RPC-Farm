@@ -295,6 +295,11 @@ def tick(owner):
             state["consolidated"] = now
         except Exception:  # noqa: BLE001
             pass
+    try:
+        import assistant_learning
+        assistant_learning.auto_scan(owner)
+    except Exception:  # noqa: BLE001
+        pass
     _save_state(owner, state)
     try:
         review(owner)
@@ -450,11 +455,19 @@ def tick_all():
 
 
 async def _loop():
+    last_learn = 0.0
     while True:
         try:
             await asyncio.to_thread(tick_all)
         except Exception:  # noqa: BLE001
             pass
+        if time.time() - last_learn >= 3600:
+            try:
+                import assistant_learning
+                await asyncio.to_thread(assistant_learning.sweep_all)
+            except Exception:  # noqa: BLE001
+                pass
+            last_learn = time.time()
         await asyncio.sleep(max(5.0, TICK_SECONDS))
 
 

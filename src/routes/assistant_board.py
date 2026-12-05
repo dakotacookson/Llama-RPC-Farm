@@ -236,6 +236,31 @@ async def board_settings_set(request: Request):
             "settings": assistant_board.get_settings(owner, board_id)}
 
 
+@router.post("/cards/bulk-delete")
+async def board_cards_bulk_delete(request: Request):
+    """Delete many cards (and their subtasks) in one owner-scoped call."""
+    _require_enabled()
+    owner, _key, user = _ctx(request)
+    body = await request.json()
+    ids = body.get("ids") if isinstance(body, dict) else None
+    if not isinstance(ids, list) or not ids:
+        raise HTTPException(400, detail={"code": "invalid",
+                                         "message": "ids required"})
+    deleted, errors = [], []
+    for cid in [str(x) for x in ids][:500]:
+        try:
+            if assistant_board.delete_card(owner, cid,
+                                           updated_by=user or "user"):
+                deleted.append(cid)
+            else:
+                errors.append(cid)
+        except Exception:  # noqa: BLE001
+            errors.append(cid)
+    for cid in deleted:
+        _publish(owner, "", cid, "deleted")
+    return {"ok": True, "deleted": deleted, "errors": errors}
+
+
 @router.get("/cards/{card_id}")
 async def board_card_get(card_id: str, request: Request):
     _require_enabled()

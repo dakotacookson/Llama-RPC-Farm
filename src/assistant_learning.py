@@ -101,6 +101,73 @@ def propose(owner):
     return list_candidates(owner)
 
 
+AUTO_SCAN_SECONDS = float(os.environ.get(
+    "FARM_LEARNING_AUTO_SECONDS", "3600") or 3600)
+
+
+def auto_scan(owner, *, min_interval=AUTO_SCAN_SECONDS, now=None):
+    """Automatic, throttled proposal scan. Returns the candidate list."""
+    owner = str(owner or "")
+    if not owner:
+        return []
+    now = float(now or time.time())
+    marker = os.path.join(memory_brain.state_dir(owner), "learning.auto")
+    have_marker = False
+    last = 0.0
+    try:
+        with open(marker, encoding="utf-8") as f:
+            last = float((f.read() or "0").strip() or 0)
+        have_marker = True
+    except (OSError, ValueError):
+        have_marker = False
+    if have_marker and min_interval and now - last < float(min_interval):
+        return list_candidates(owner)
+    result = propose(owner)
+    try:
+        with open(marker, "w", encoding="utf-8") as f:
+            f.write(str(now))
+    except OSError:
+        pass
+    return result
+
+
+def assistant_owners():
+    """Owner ids that have an Assistant store (for the background sweep)."""
+    try:
+        import runtime_paths
+        d = os.path.join(runtime_paths.data_dir(), "config", "assistant")
+        return sorted(name[:-5] for name in os.listdir(d)
+                      if name.endswith(".json") and name != ".secret.json")
+    except OSError:
+        return []
+
+
+def sweep_all(*, min_interval=AUTO_SCAN_SECONDS):
+    """Background sweep: auto-scan every Assistant owner (throttled)."""
+    out = {}
+    for owner in assistant_owners():
+        try:
+            out[owner] = auto_scan(owner, min_interval=min_interval)
+        except Exception:  # noqa: BLE001
+            continue
+    return out
+
+
+def dismiss(owner, candidate_id):
+    """Dismiss a staged candidate without installing it."""
+    items = _load(str(owner or ""))
+    for item in items:
+        if item.get("id") != candidate_id:
+            continue
+        if item.get("status") != "pending":
+            return False
+        item["status"] = "dismissed"
+        item["dismissed"] = time.time()
+        _save(str(owner or ""), items)
+        return True
+    return False
+
+
 def list_candidates(owner, include_closed=False):
     items = _load(owner)
     out = [x for x in items

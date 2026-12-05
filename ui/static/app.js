@@ -15052,6 +15052,66 @@ function renderAddonsSkills(list) {
   });
 }
 
+async function loadAddonsLearning() {
+  const host = $("#addons-learning-list");
+  if (!host) return;
+  try {
+    const r = await api("GET", "/api/assistant/learning");
+    renderAddonsLearning(r.candidates || []);
+  } catch (e) {
+    host.innerHTML = '<span class="hint">No learned-skill candidates '
+      + '(assistant memory unavailable).</span>';
+  }
+}
+
+function renderAddonsLearning(items) {
+  const host = $("#addons-learning-list");
+  if (!host) return;
+  if (!items.length) {
+    host.innerHTML = '<span class="hint">No candidates yet — scans run '
+      + 'automatically as work completes.</span>';
+    return;
+  }
+  host.innerHTML = items.map((c) => `
+    <div class="skill-card">
+      <div class="mcp-row">
+        <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-wand-magic-sparkles"></i></div>
+        <div style="flex:1;min-width:0">
+          <div class="mcp-row" style="gap:8px;flex-wrap:wrap">
+            <b>${escHtml(c.name || "")}</b>
+            <span class="addon-chip">${escHtml(c.eval || "structural")}${c.score ? " · " + Math.round(Number(c.score) * 100) + "%" : ""}</span>
+            ${c.source_card ? `<span class="hint">from ${escHtml(String(c.source_card).slice(0, 8))}</span>` : ""}
+          </div>
+          <div class="hint" style="margin-top:2px">${escHtml(c.description || "")}</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="small" data-learning-promote-addon="${escHtml(c.id || "")}"><i class="fa-solid fa-plus"></i> Promote</button>
+          <button class="small danger" data-learning-dismiss-addon="${escHtml(c.id || "")}"><i class="fa-solid fa-xmark"></i> Dismiss</button>
+        </div>
+      </div>
+    </div>`).join("");
+  host.querySelectorAll("[data-learning-promote-addon]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api("POST", "/api/assistant/learning/"
+          + encodeURIComponent(b.dataset.learningPromoteAddon) + "/promote", {});
+        toast("Skill promoted", "ok");
+        loadAddonsSkills();
+      } catch (e) { toast("Promote failed: " + (e.message || e), "bad"); }
+    };
+  });
+  host.querySelectorAll("[data-learning-dismiss-addon]").forEach((b) => {
+    b.onclick = async () => {
+      try {
+        await api("POST", "/api/assistant/learning/"
+          + encodeURIComponent(b.dataset.learningDismissAddon) + "/dismiss", {});
+        toast("Candidate dismissed", "ok");
+        loadAddonsLearning();
+      } catch (e) { toast("Dismiss failed: " + (e.message || e), "bad"); }
+    };
+  });
+}
+
 let _addonsPluginCatalog = [];
 let _addonsPluginsInstalled = [];
 let _addonsPluginInstalling = new Set();
@@ -15599,6 +15659,7 @@ async function loadAddonsSkills() {
     const host = $("#addons-skills-list");
     if (host) host.innerHTML = `<span class="status-bad">${escHtml(e.message)}</span>`;
   }
+  loadAddonsLearning();
 }
 
 async function addonsSkillView(slug) {
@@ -16505,7 +16566,9 @@ async function loadMemoryHub() {
       chips: (o.running ? ["vault linked"] : ["not running"]).concat(nNotes != null ? [nNotes + " notes"] : []),
       note: "Obsidian provider and client config."
     }));
-    const hasSrc = (nCols > 0) || obsReady;
+    const brainActive = (((brain.memory || {}).active) || 0) > 0
+      || (((brain.memory || {}).episodes) || 0) > 0;
+    const hasSrc = (nCols > 0) || obsReady || brainActive;
     cards.push(_memHubCard({
       icon: "brain", title: "Harness brain", desc: "File-first memory (per user)",
       status: brain.memory ? "available" : "—",
@@ -16518,8 +16581,9 @@ async function loadMemoryHub() {
       open: "viz", icon: "share-nodes", title: "Memory Visualize", desc: "3D Points + Brain",
       status: hasSrc ? "ready" : "no sources",
       tone: hasSrc ? "ok" : "warn",
-      chips: [nCols + " Qdrant"].concat(obsReady ? ["Obsidian"] : []).concat(["Points", "Brain"]),
-      note: "Explore collections/notes; live activity fires regions."
+      chips: [nCols + " Qdrant"].concat(obsReady ? ["Obsidian"] : [])
+        .concat(brainActive ? ["Harness brain"] : []).concat(["Points", "Brain"]),
+      note: "Explore collections/notes/brain; live activity fires regions."
     }));
     if (!cards.length) {
       if (host) host.innerHTML = '<span class="hint">No memory access for this key.</span>';
@@ -16818,6 +16882,11 @@ async function loadVizCollections() {
       const o = (g.providers || []).find(p => p.id === "obsidian");
       obs = !!(o && o.running && o.allowed !== false);
     } catch (_) {}
+    let brain = false;
+    try {
+      const b = await api("GET", "/api/assistant/brain");
+      brain = !!(b && b.memory);
+    } catch (_) {}
     const palette = _vizPalette();
     let html = "";
     names.forEach((n, i) => {
@@ -16834,7 +16903,14 @@ async function loadVizCollections() {
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1">Obsidian vault</span></label>`;
     }
-    if (st) st.textContent = names.length + " collections" + (obs ? " + Obsidian" : "");
+    if (brain) {
+      const color = palette[(names.length + (obs ? 1 : 0)) % palette.length];
+      html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
+        <input type="checkbox" data-viz-brain="1" checked>
+        <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
+        <span style="flex:1">Harness brain</span></label>`;
+    }
+    if (st) st.textContent = names.length + " collections" + (obs ? " + Obsidian" : "") + (brain ? " + Harness brain" : "");
     if (!list) return;
     if (!html) {
       list.innerHTML = '<span class="hint">No memory providers installed/granted.</span>';
@@ -18039,8 +18115,9 @@ async function runMemoryViz() {
   const legend = $("#memory-viz-legend");
   const chosen = [...document.querySelectorAll("[data-viz-coll]:checked")].map(c => c.dataset.vizColl);
   const obsOn = !!document.querySelector("[data-viz-obs]:checked");
-  if (!chosen.length && !obsOn) { if (meta) meta.textContent = "Select at least one memory layer."; return; }
-  const layers = chosen.length + (obsOn ? 1 : 0);
+  const brainOn = !!document.querySelector("[data-viz-brain]:checked");
+  if (!chosen.length && !obsOn && !brainOn) { if (meta) meta.textContent = "Select at least one memory layer."; return; }
+  const layers = chosen.length + (obsOn ? 1 : 0) + (brainOn ? 1 : 0);
   const maxTotal = Number($("#memory-viz-max")?.value || 0) || 0;
   const perColl = maxTotal > 0 ? Math.max(10, Math.floor(maxTotal / Math.max(1, layers))) : 0;
   if (meta) meta.textContent = "projecting…";
@@ -18074,9 +18151,24 @@ async function runMemoryViz() {
         counts.push(["Obsidian: " + (e.message || "unavailable"), 0]);
       }
     }
+    if (brainOn) {
+      try {
+        const q = perColl > 0 ? `?max=${perColl}` : "";
+        const r = await api("GET", `/api/assistant/brain/points3d${q}`);
+        const arr = r.points || [];
+        const color = palette[(chosen.length + (obsOn ? 1 : 0)) % palette.length];
+        for (const p of arr) {
+          all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
+                     color, id: p.id, coll: "brain" });
+        }
+        counts.push(["Harness brain", arr.length]);
+      } catch (e) {
+        counts.push(["Harness brain: " + (e.message || "unavailable"), 0]);
+      }
+    }
     if (all.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
     if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
-    if (st) st.textContent = chosen.length + " layers";
+    if (st) st.textContent = (chosen.length + (obsOn ? 1 : 0) + (brainOn ? 1 : 0)) + " layers";
     if (legend) legend.innerHTML = counts.map(([n, c], i) => {
       const color = palette[i % palette.length];
       return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
@@ -20495,37 +20587,6 @@ function _asstUpdateMemoryUi() {
   }
 }
 
-function _asstRenderLearning(items) {
-  const host = $("#asst-learning-list");
-  if (!host) return;
-  const st = $("#asst-learning-status");
-  if (st) st.textContent = items.length
-    ? `${items.length} candidate(s) awaiting review`
-    : "No candidates staged.";
-  host.innerHTML = (items || []).map((c) => `
-    <div class="board-event" style="margin-bottom:6px">
-      <div class="board-event-head"><b>${escHtml(c.name || "")}</b>
-        <span class="board-event-type">${escHtml(c.eval || "structural")}</span></div>
-      <div class="board-event-text">${escHtml(c.description || "")}</div>
-      <div class="agent-actions" style="margin-top:6px">
-        <button class="small" data-learning-promote="${escHtml(c.id || "")}">Promote</button>
-      </div>
-    </div>`).join("");
-  host.querySelectorAll("[data-learning-promote]").forEach((b) => {
-    b.onclick = async () => {
-      const msg = $("#asst-brain-msg");
-      try {
-        await api("POST", "/api/assistant/learning/"
-          + encodeURIComponent(b.dataset.learningPromote) + "/promote", {});
-        if (msg) msg.textContent = "Skill promoted.";
-        _asstLoadBrain();
-      } catch (e) {
-        if (msg) msg.textContent = "Promote failed: " + (e.message || e);
-      }
-    };
-  });
-}
-
 async function _asstLoadBrain() {
   const status = $("#asst-brain-status");
   if (!status) return;
@@ -20551,7 +20612,6 @@ async function _asstLoadBrain() {
       sEl.innerHTML = "Scopes: "
         + (sc.length ? sc.map(escHtml).join(", ") : "none granted");
     }
-    _asstRenderLearning(r.learning || []);
   } catch (e) {
     status.textContent = "brain unavailable: " + (e.message || e);
   }
@@ -24285,14 +24345,6 @@ on("#asst-brain-import", "click", async () => {
     if (msg) msg.textContent = `Imported ${r.imported || 0} record(s) from ${r.collection || collection}`;
     _asstLoadBrain();
   } catch (e) { if (msg) msg.textContent = "Import failed: " + (e.message || e); }
-});
-on("#asst-learning-scan", "click", async () => {
-  const msg = $("#asst-brain-msg");
-  try {
-    const r = await api("POST", "/api/assistant/learning/propose", {});
-    if (msg) msg.textContent = `${(r.candidates || []).length} candidate(s) staged.`;
-    _asstLoadBrain();
-  } catch (e) { if (msg) msg.textContent = "Scan failed: " + (e.message || e); }
 });
 on("#asst-create-collection", "click", async () => {
   const name = ($("#asst-new-collection")?.value || "").trim();

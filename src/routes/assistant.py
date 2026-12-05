@@ -11021,7 +11021,7 @@ async def brain_status(request: Request):
     return {"memory": memory_brain.stats(owner),
             "budget": assistant_budget.usage(owner),
             "decisions": assistant_decisions.list_open(owner),
-            "learning": assistant_learning.list_candidates(owner)[:20],
+            "learning": assistant_learning.auto_scan(owner)[:20],
             "scopes": scopes,
             "collection": str(settings.get("collection") or ""),
             "embedding_model": str(settings.get("embedding_model") or "")}
@@ -11060,16 +11060,31 @@ async def budget_set(k: BudgetIn, request: Request):
             "limit": limit}
 
 
+@router.get("/api/assistant/brain/points3d")
+async def brain_points3d(request: Request, max: int = 2000):
+    """File-brain records as 3D nodes for the Memory Visualize layer."""
+    from farm_addons import memory_backends
+    return memory_backends.brain_points(_owner(request), limit=max)
+
+
 @router.get("/api/assistant/learning")
 async def learning_list(request: Request):
     import assistant_learning
-    return {"candidates": assistant_learning.list_candidates(_owner(request))}
+    return {"candidates": assistant_learning.auto_scan(_owner(request))}
 
 
 @router.post("/api/assistant/learning/propose")
 async def learning_propose(request: Request):
     import assistant_learning
     return {"candidates": assistant_learning.propose(_owner(request))}
+
+
+@router.post("/api/assistant/learning/{candidate_id}/dismiss")
+async def learning_dismiss(candidate_id: str, request: Request):
+    import assistant_learning
+    if not assistant_learning.dismiss(_owner(request), candidate_id):
+        raise HTTPException(404, "candidate not found or already closed")
+    return {"ok": True}
 
 
 @router.post("/api/assistant/learning/{candidate_id}/promote")

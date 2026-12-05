@@ -970,3 +970,25 @@ anything that runs shell commands:
   rubric review (budget-gated) on top of the structural gate; it falls back to
   structural when no model target resolves. Execution-replay eval is still a
   separate, larger harness.
+
+## 2026-12-05 automatic learned-skill scan
+
+- `assistant_learning.auto_scan(owner)` is a throttled (1 h, `FARM_LEARNING_AUTO_SECONDS`)
+  proposal pass; `propose()` remains the explicit primitive. `/api/assistant/brain`
+  and `/api/assistant/learning` now use `auto_scan`, so the Memory pane fills
+  candidates without a button.
+- `assistant_chief.tick` calls `auto_scan` (throttled) per owner; the chief loop
+  also runs `assistant_learning.sweep_all()` hourly over Assistant owners, so
+  users with no auto-dispatch board still get automatic staging.
+- The Harness → Settings → Memory "Scan episodes" button is removed; the pane
+  says scans run automatically and only the promote action remains.
+
+## 2026-12-05 learned-skill candidates move to the Skills page
+
+- Harness → Settings → Memory no longer renders the Learned skills block; the
+  pane is brain stats/budget/scopes + Qdrant index controls only.
+- Farm Addons → Skills has a "Learned skill candidates" card (auto-scanned)
+  with Promote/Dismiss, beside Installed skills. `loadAddonsSkills()` also calls
+  `loadAddonsLearning()`, so the list loads with the page.
+- `assistant_learning.dismiss()` + `POST /api/assistant/learning/{id}/dismiss`;
+  promote reloads the installed skills list.

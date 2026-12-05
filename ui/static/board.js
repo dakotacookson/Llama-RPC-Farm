@@ -9,7 +9,7 @@
   var S = {
     open: false, chatId: "", cards: [], activity: [], models: [], settings: {},
     boards: [], boardId: "", boardsLoaded: false,
-    selected: "", busy: false, timer: null,
+    selected: "", busy: false, timer: null, selectMode: false, sel: {},
     seq: 0, root: null, err: "", detail: false, renaming: "",
     loading: false, confirmCb: null, suppressCardClick: false,
     detailInfo: { comments: [], attachments: [] }, detailLoading: false
@@ -118,6 +118,8 @@
       '<div class="kb-panel-head"><button type="button" class="small kb-board-btn" data-kb-act="boards" title="Switch or manage boards"><i class="fa-solid fa-table-columns"></i> <span id="kb-board-name">Board</span> <i class="fa-solid fa-chevron-down"></i></button>' +
       '<div class="kb-head-actions">' +
       '<button type="button" class="small kb-auto-btn" data-kb-auto-toggle aria-pressed="false" title="Automatic dispatch">Auto: Off</button>' +
+      '<button type="button" class="small" data-kb-act="select-toggle" title="Select multiple cards"><i class="fa-solid fa-square-check"></i> Select</button>' +
+      '<button type="button" class="small" data-kb-act="select-all" title="Select all cards on this board"><i class="fa-solid fa-list-check"></i> All</button>' +
       '<button type="button" class="small" data-kb-act="activity"><i class="fa-solid fa-list"></i> Activity</button>' +
       '<button type="button" class="small" data-kb-act="contract"><i class="fa-solid fa-file-contract"></i> Contract</button>' +
       '<button type="button" class="small" data-kb-act="refresh"><i class="fa-solid fa-rotate"></i></button>' +
@@ -129,7 +131,8 @@
       '<div class="kb-modal-backdrop" data-kb-modal-close></div>' +
       '<div class="kb-modal-dialog"><div id="kb-modal-content"></div></div>' +
       '</div>' +
-      '<div class="kb-footer"><span id="kb-status" class="hint"></span>' +
+      '<div class="kb-footer"><span id="kb-bulk" class="kb-bulk" hidden><span id="kb-sel-count" class="hint"></span><button type="button" class="small danger" data-kb-act="delete-selected" disabled><i class="fa-solid fa-trash"></i> Delete selected</button></span>' +
+      '<span id="kb-status" class="hint"></span>' +
       '<span class="kb-note">Cards and contracts are created by the Harness — ask it to plan work.</span>' +
       '<span class="kb-spacer"></span>' +
       '<label class="hint kb-legend"><span class="kb-dot active"></span>active ' +
@@ -296,6 +299,7 @@
   function render() {
     var body = document.getElementById("kb-body");
     if (!body) return;
+    updateBulk();
     if (!S.boards.length || !S.boardId) {
       body.innerHTML = '<div class="kb-empty-state">' +
         '<i class="fa-solid fa-table-columns"></i>' +
@@ -311,6 +315,9 @@
       body.innerHTML = '<div class="kb-error">' + esc(S.err) + "</div>";
       return;
     }
+    var live = {};
+    S.cards.forEach(function (c) { live[c.id] = 1; });
+    Object.keys(S.sel).forEach(function (id) { if (!live[id]) delete S.sel[id]; });
     var by = { backlog: [], ready: [], in_progress: [], review: [], done: [], blocked: [] };
     var extra = {};
     S.cards.forEach(function (c) {
@@ -324,6 +331,7 @@
     Object.keys(extra).forEach(function (s) { html += column(s, s, extra[s]); });
     html += "</div>";
     body.innerHTML = html;
+    updateBulk();
     var modal = document.getElementById("kb-modal");
     if (S.detail && modal && !modal.classList.contains("hidden")) renderDetail();
     setStatus(S.cards.length + " card(s) · " + boardName(S.boardId));
@@ -344,10 +352,13 @@
       (Date.now() / 1000 - c.heartbeat_at) < 180;
     if (active) cls += " kb-glow";
     if (c.parent_id) cls += " kb-sub";
+    if (S.selectMode) cls += " kb-selectable";
+    if (S.sel[c.id]) cls += " selected";
     var deps = (c.depends_on || []).length;
     var kids = S.cards.filter(function (x) { return x.parent_id === c.id; });
     var m = cardModel(c);
-    return '<article class="' + cls + '" draggable="true" data-card-id="' + esc(c.id) + '" title="Click to open · hold and drag to move">' +
+    return '<article class="' + cls + '" draggable="' + (S.selectMode ? "false" : "true") + '" data-card-id="' + esc(c.id) + '" title="Click to open · hold and drag to move">' +
+      (S.selectMode ? '<span class="kb-selbox" aria-hidden="true">' + (S.sel[c.id] ? "✓" : "") + '</span>' : '') +
       '<div class="kb-card-top"><span class="kb-prio p' + (c.priority | 0) + '" title="priority">' + prio(c.priority) + "</span>" +
       '<span class="kb-title">' + esc(c.title || "(untitled)") + "</span>" +
       (kids.length ? '<span class="kb-badge">epic ' + kids.length + "</span>" : "") +
@@ -587,6 +598,71 @@
     input.value = "";
   }
 
+  function updateBulk() {
+    var n = Object.keys(S.sel).length;
+    var bar = document.getElementById("kb-bulk");
+    if (bar) bar.hidden = !S.selectMode;
+    var count = document.getElementById("kb-sel-count");
+    if (count) count.textContent = n + " selected";
+    var del = document.querySelector('[data-kb-act="delete-selected"]');
+    if (del) {
+      del.disabled = !n || S.busy;
+      del.innerHTML = '<i class="fa-solid fa-trash"></i> Delete'
+        + (n ? " (" + n + ")" : "");
+    }
+    var tgl = document.querySelector('[data-kb-act="select-toggle"]');
+    if (tgl) tgl.innerHTML = S.selectMode
+      ? '<i class="fa-solid fa-xmark"></i> Cancel'
+      : '<i class="fa-solid fa-square-check"></i> Select';
+    var all = document.querySelector('[data-kb-act="select-all"]');
+    if (all) all.disabled = !S.cards.length;
+  }
+
+  function toggleCardSel(id) {
+    if (!id) return;
+    if (S.sel[id]) delete S.sel[id]; else S.sel[id] = true;
+    var el = document.querySelector('.kb-card[data-card-id="' + id + '"]');
+    if (el) {
+      el.classList.toggle("selected", !!S.sel[id]);
+      var box = el.querySelector(".kb-selbox");
+      if (box) box.textContent = S.sel[id] ? "✓" : "";
+    }
+    updateBulk();
+  }
+
+  function selectAllCards() {
+    S.selectMode = true;
+    S.sel = {};
+    S.cards.forEach(function (c) { S.sel[c.id] = true; });
+    render();
+  }
+
+  function deleteSelectedCards() {
+    var ids = Object.keys(S.sel);
+    if (!ids.length || S.busy) return;
+    askConfirm("Delete " + ids.length + " card(s)?",
+      "Delete these cards and their subtasks? This cannot be undone.",
+      "Delete cards", function () {
+        S.busy = true;
+        updateBulk();
+        call("POST", "/api/assistant/board/cards/bulk-delete", { ids: ids })
+          .then(function (r) {
+            var failed = (r && r.errors && r.errors.length) || 0;
+            S.sel = {};
+            S.selectMode = false;
+            S.busy = false;
+            if (failed) msg(failed + " card(s) could not be deleted", "bad");
+            else msg(((r && r.deleted && r.deleted.length) || ids.length)
+                     + " card(s) deleted", "ok");
+            return load(true);
+          }).catch(function (e) {
+            S.busy = false;
+            updateBulk();
+            msg(e.message || String(e), "bad");
+          });
+      }, true);
+  }
+
   function onClick(e) {
     var t = e.target;
     if (t.closest("[data-kb-modal-close]")) { closeModal(); return; }
@@ -596,6 +672,10 @@
     var el = t.closest("[data-kb-act]");
     if (!el) {
       var cardEl = t.closest(".kb-card");
+      if (cardEl && S.selectMode) {
+        toggleCardSel(cardEl.getAttribute("data-card-id") || "");
+        return;
+      }
       if (cardEl && !S.suppressCardClick) {
         openDetail(cardEl.getAttribute("data-card-id") || "");
       }
@@ -603,6 +683,14 @@
     }
     var a = el.getAttribute("data-kb-act");
     var id = el.getAttribute("data-id") || "";
+    if (a === "select-toggle") {
+      S.selectMode = !S.selectMode;
+      if (!S.selectMode) S.sel = {};
+      render();
+      return;
+    }
+    if (a === "select-all") { selectAllCards(); return; }
+    if (a === "delete-selected") { deleteSelectedCards(); return; }
     if (a === "refresh") load(true);
     else if (a === "contract") showContract();
     else if (a === "activity") showActivity();
@@ -804,6 +892,8 @@
 
   function selectBoard(id) {
     if (!id) return;
+    S.selectMode = false;
+    S.sel = {};
     closeBoardMenu();
     closeModal();
     return call("POST", "/api/assistant/board/boards/" +
@@ -845,6 +935,7 @@
   }
 
   function onDragStart(e) {
+    if (S.selectMode) { e.preventDefault(); return; }
     var card = e.target.closest(".kb-card");
     if (!card) return;
     S.dragId = card.getAttribute("data-card-id") || "";

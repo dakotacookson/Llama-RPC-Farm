@@ -144,8 +144,9 @@ Absence of either degrades recall quality, never the turn.
 ## UI surfaces
 
 - **Harness → Settings → Memory** — file-store stats, per-owner/per-model token
-  budget, granted scopes, "Rebuild Qdrant index", "Import legacy", and learned
-  skill staging/promotion.
+  budget, granted scopes, "Rebuild Qdrant index", "Import legacy".
+- **Farm Addons → Skills** — "Learned skill candidates" (scanned
+  automatically) with Promote/Dismiss, next to the installed skills.
 - **Farm Addons → Memory** — the provider/visualizer hub. It shows a read-only
   Harness brain card and notes that Qdrant is a derived index and Obsidian a
   mirror.

@@ -10,7 +10,10 @@ import re
 import time
 from datetime import datetime, timezone
 
-from . import ingest, memory_brain, obsidian, qdrant
+import hashlib
+import math
+
+from . import ingest, memory_brain, obsidian, qdrant, viz
 
 _SAFE = re.compile(r"[^A-Za-z0-9_-]+")
 
@@ -147,6 +150,69 @@ def qdrant_import(owner, *, collection, model="", limit=5000):
         if offset is None:
             break
     return {"imported": imported, "collection": coll}
+
+
+CORE_NODE_LABELS = ("charter", "human", "open_loops", "watchlist",
+                    "standing_orders")
+
+
+def _hash_vec(text, dim=64):
+    vec = [0.0] * dim
+    for tok in re.findall(r"[a-z0-9_]+", str(text or "").lower()):
+        if len(tok) < 2:
+            continue
+        h = int(hashlib.sha1(tok.encode("utf-8")).hexdigest()[:8], 16)
+        vec[h % dim] += 1.0
+    return vec
+
+
+def brain_points(owner, *, limit=2000):
+    """File-brain records as 3D nodes for the Memory Visualize layer.
+
+    Uses a token-hash feature vector (no embedding model, no Qdrant) and the
+    same PCA/random projection as vector collections. Core blocks are included
+    as anchors. Falls back to a deterministic ring for tiny sets.
+    """
+    owner = str(owner or "")
+    cap = max(1, min(int(limit or 2000), 5000))
+    records = []
+    for label in CORE_NODE_LABELS:
+        text = memory_brain.core_get(owner, label)
+        if text.strip():
+            records.append({"id": "core:" + label,
+                            "label": "core · " + label,
+                            "text": text, "kind": "core", "scope": "core",
+                            "origin": "owner", "created": 0.0})
+    active = memory_brain.active_records(owner)
+    active.sort(key=lambda r: -float(r.get("created") or 0))
+    records.extend(active[:max(0, cap - len(records))])
+    if not records:
+        return {"points": [], "count": 0, "method": "none", "dim": 64}
+    vectors = [_hash_vec(r.get("text")) for r in records]
+    if len(records) >= 3:
+        coords, method = viz.project(vectors)
+    else:
+        coords, method = [], "ring"
+    if not coords:
+        coords, method = [], "ring"
+        for i in range(len(records)):
+            a = 2.0 * math.pi * i / max(1, len(records))
+            coords.append([math.cos(a), 0.15 * math.sin(2 * a),
+                           math.sin(a)])
+    points = []
+    for i, rec in enumerate(records):
+        c = list(coords[i]) if i < len(coords) else []
+        c = (c + [0.0, 0.0, 0.0])[:3]
+        text = " ".join(str(rec.get("text") or "").split())
+        label = (str(rec.get("kind") or "note") + " · "
+                 + (text[:96] or str(rec.get("id") or "")))
+        points.append({"id": rec.get("id"), "label": label[:120],
+                       "x": float(c[0]), "y": float(c[1]),
+                       "z": float(c[2]), "kind": rec.get("kind"),
+                       "scope": rec.get("scope"),
+                       "origin": rec.get("origin")})
+    return {"points": points, "count": len(points), "method": method,
+            "dim": 64}
 
 
 def obsidian_write(owner, rec):

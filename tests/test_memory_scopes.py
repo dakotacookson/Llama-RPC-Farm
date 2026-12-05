@@ -76,6 +76,21 @@ def test_ui_has_scope_editor_and_budget():
     assert "/api/assistant/decisions/" in js
     # Chief modal reuses the board modal's markdown contract pattern.
     assert "renderMarkdown(core[k])" in js
+    assert "asst-learning-list" not in html
+
+
+def test_learned_skills_live_on_skills_page():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "ui", "templates", "index.html"),
+              encoding="utf-8") as f:
+        html = f.read()
+    assert "addons-learning-list" in html
+    assert "Learned skill candidates" in html
+    with open(os.path.join(here, "ui", "static", "app.js"),
+              encoding="utf-8") as f:
+        js = f.read()
+    assert "loadAddonsLearning" in js
+    assert "/dismiss" in js
 
 
 def test_memory_settings_exposes_brain_controls():
@@ -84,8 +99,7 @@ def test_memory_settings_exposes_brain_controls():
               encoding="utf-8") as f:
         html = f.read()
     for marker in ("asst-brain-status", "asst-budget-save",
-                   "asst-brain-sync", "asst-brain-import",
-                   "asst-learning-scan", "tool-driven"):
+                   "asst-brain-sync", "asst-brain-import", "tool-driven"):
         assert marker in html
     with open(os.path.join(here, "ui", "static", "app.js"),
               encoding="utf-8") as f:

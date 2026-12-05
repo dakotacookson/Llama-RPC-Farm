@@ -78,3 +78,24 @@ def test_model_review_skipped_falls_back_structural(monkeypatch, tmp_path):
     assert out["ok"] is True
     closed = learning.list_candidates("o3", include_closed=True)[0]
     assert closed["eval"] == "structural"
+
+
+def test_auto_scan_is_throttled(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    calls = []
+    monkeypatch.setattr(learning, "propose",
+                        lambda owner: calls.append(owner) or [])
+    learning.auto_scan("o", min_interval=3600, now=1000)
+    learning.auto_scan("o", min_interval=3600, now=1001)
+    assert calls == ["o"]
+    learning.auto_scan("o", min_interval=3600, now=5000)
+    assert calls == ["o", "o"]
+
+
+def test_dismiss_candidate(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    _success_episode("o4", "Dismiss me")
+    staged = learning.propose("o4")[0]
+    assert learning.dismiss("o4", staged["id"]) is True
+    assert learning.list_candidates("o4") == []
+    assert learning.dismiss("o4", staged["id"]) is False

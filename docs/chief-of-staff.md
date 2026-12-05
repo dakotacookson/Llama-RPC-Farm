@@ -96,6 +96,9 @@ always available to the main chat.
   cap is exceeded; `brain_budget` / `POST /api/assistant/budget` set it.
 - **Auto-retry.** A blocked card with attempts remaining is requeued once per
   cooldown, so the swarm keeps moving without the principal.
+- **Automatic learning scan.** The tick (and an hourly background sweep over
+  Assistant owners) stages skill candidates from successful episodes; the
+  principal only reviews/promotes them.
 - **Decision queue.** `assistant_decisions` stores async questions with options,
   a TTL, and an optional default. The Chief panel and
   `/api/assistant/decisions` list/answer them; `tick` expires them and applies
