@@ -51,6 +51,7 @@ DEFAULT_SETTINGS = {
             "experimental": True,
             "command": ["claude-agent-acp"],
             "install_hint": "npm i -g @agentclientprotocol/claude-agent-acp",
+            "login_hint": "claude",
             "capabilities": {"models": True, "reasoning": True,
                              "compaction": True, "mcp": True,
                              "resume": True, "steering": False},
@@ -59,10 +60,63 @@ DEFAULT_SETTINGS = {
         "codex": {
             "label": "Codex",
             "driver": "acp",
-            "enabled": False,
+            "enabled": True,
             "experimental": True,
             "command": ["codex-acp"],
-            "install_hint": "install the Codex ACP adapter on the host",
+            "install_hint": "npm i -g @agentclientprotocol/codex-acp",
+            "login_hint": "codex login",
+            "capabilities": {"models": True, "reasoning": True,
+                             "compaction": True, "mcp": True,
+                             "resume": True},
+            "permission_modes": ["supervised", "full_access"],
+        },
+        "cursor": {
+            "label": "Cursor",
+            "driver": "acp",
+            "enabled": True,
+            "experimental": True,
+            "command": ["agent", "acp"],
+            "install_hint": "install Cursor CLI (https://cursor.com/cli)",
+            "login_hint": "agent login  # or: cursor-agent login",
+            "capabilities": {"models": True, "reasoning": True,
+                             "compaction": True, "mcp": True,
+                             "resume": True},
+            "permission_modes": ["supervised", "full_access"],
+        },
+        "kiro": {
+            "label": "Kiro",
+            "driver": "acp",
+            "enabled": True,
+            "experimental": True,
+            "command": ["kiro-cli", "acp"],
+            "install_hint": "install Kiro CLI (https://kiro.dev/docs/cli/)",
+            "login_hint": "kiro-cli login",
+            "capabilities": {"models": True, "reasoning": True,
+                             "compaction": True, "mcp": True,
+                             "resume": True},
+            "permission_modes": ["supervised", "full_access"],
+        },
+        "copilot": {
+            "label": "GitHub Copilot",
+            "driver": "acp",
+            "enabled": True,
+            "experimental": True,
+            "command": ["copilot", "--acp", "--stdio"],
+            "install_hint": "npm i -g @github/copilot",
+            "login_hint": "copilot",
+            "capabilities": {"models": True, "reasoning": True,
+                             "compaction": True, "mcp": True,
+                             "resume": True},
+            "permission_modes": ["supervised", "full_access"],
+        },
+        "antigravity": {
+            "label": "Antigravity",
+            "driver": "acp",
+            "enabled": True,
+            "experimental": True,
+            "command": ["agy", "acp"],
+            "install_hint": "install Antigravity CLI (https://antigravity.google/docs/install)",
+            "login_hint": "agy acp --login",
             "capabilities": {"models": True, "reasoning": True,
                              "compaction": True, "mcp": True,
                              "resume": True},
@@ -83,7 +137,7 @@ DEFAULT_SETTINGS = {
     },
 }
 
-_STRING_FIELDS = ("label", "driver", "install_hint")
+_STRING_FIELDS = ("label", "driver", "install_hint", "login_hint")
 _BOOL_FIELDS = ("enabled", "experimental")
 
 
@@ -371,6 +425,10 @@ def resolve(definition: str, harnesses: list[dict], *, rec: dict | None = None,
     # real auth failure. Explicit "signed_out" is refused up front.
     ready = [inst for inst in connected
              if inst["auth"] in ("signed_in", "unknown")]
+    # Prefer hosts that look signed in; "unknown" is allowed but should not
+    # shadow a host we can positively see is configured. This is how a fresh
+    # or cleared install on one machine stops hijacking Claude turns.
+    ready.sort(key=lambda i: 0 if i.get("auth") == "signed_in" else 1)
     if not ready:
         return _resolve_refusal(
             "backend_auth_required", def_id,

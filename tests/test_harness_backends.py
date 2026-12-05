@@ -59,11 +59,13 @@ def test_default_config_ships_farm_plus_known_external_definitions():
     farm = cfg["definitions"]["farm"]
     assert farm["driver"] == "native"
     assert farm["enabled"] is True
-    # Known external harnesses ship as definitions; only claude-code is enabled
-    # by default, and nothing is available until a connected host advertises it.
-    assert "claude-code" in cfg["definitions"]
-    assert cfg["definitions"]["claude-code"]["enabled"] is True
-    assert cfg["definitions"]["codex"]["enabled"] is False
+    # Known external harnesses ship as definitions; the officially supported
+    # ACP agents are enabled and remain unavailable until a host advertises
+    # them. opencode stays opt-in.
+    for did in ("claude-code", "codex", "cursor", "kiro", "copilot",
+                "antigravity"):
+        assert did in cfg["definitions"]
+        assert cfg["definitions"][did]["enabled"] is True
     assert cfg["definitions"]["opencode"]["enabled"] is False
     assert hb.DEFAULT_SETTINGS["default"] == "farm"
     assert "farm" in hb.DEFAULT_SETTINGS["definitions"]

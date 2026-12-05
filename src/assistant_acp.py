@@ -123,6 +123,7 @@ def map_session_update(update):
             "status": update.get("status"),
             "output": _extract_output(update),
             "title": update.get("title"),
+            "arguments": update.get("rawInput"),
         })
         return events
 
@@ -131,11 +132,13 @@ def map_session_update(update):
         return events
 
     if kind == "usage_update":
-        events.append({
-            "type": "usage",
-            "used": update.get("used"),
-            "size": update.get("size"),
-        })
+        meta = update.get("_meta") if isinstance(update.get("_meta"), dict) else {}
+        ev = {"type": "usage", "used": update.get("used"),
+              "size": update.get("size")}
+        model = meta.get("_claude/model") or meta.get("model")
+        if model:
+            ev["model"] = model
+        events.append(ev)
         return events
 
     return [{"type": "unknown", "update": update}]
@@ -184,17 +187,38 @@ class AcpSession:
             self._agent_capabilities = {}
         return self._agent_capabilities
 
-    async def new_session(self, cwd, mcp_servers=None):
-        """Create a session and return its ``sessionId``."""
+    async def new_session_full(self, cwd, mcp_servers=None):
+        """Create a session and return the full ``session/new`` result."""
         result = await self._request("session/new", {
             "cwd": cwd,
             "mcpServers": list(mcp_servers or []),
         })
-        if isinstance(result, dict):
-            sid = result.get("sessionId")
-            if sid:
-                return sid
+        if not isinstance(result, dict):
+            raise AcpError("session/new returned no result")
+        return result
+
+    async def new_session(self, cwd, mcp_servers=None):
+        """Create a session and return its ``sessionId``."""
+        result = await self.new_session_full(cwd, mcp_servers)
+        sid = result.get("sessionId")
+        if sid:
+            return sid
         raise AcpError("session/new returned no sessionId")
+
+    async def set_mode(self, session_id, mode_id):
+        """Set the session permission mode (e.g. ``default`` / ``bypassPermissions``)."""
+        return await self._request("session/set_mode", {
+            "sessionId": session_id,
+            "modeId": mode_id,
+        })
+
+    async def set_config_option(self, session_id, config_id, value):
+        """Set one session config option (e.g. the model). Returns the result."""
+        return await self._request("session/set_config_option", {
+            "sessionId": session_id,
+            "configId": config_id,
+            "value": value,
+        })
 
     async def load_session(self, session_id, cwd, mcp_servers=None):
         """Resume an existing session; return its id (or None if not returned)."""
@@ -207,12 +231,27 @@ class AcpSession:
             return result.get("sessionId") or session_id
         return session_id if result is not None else None
 
-    async def prompt(self, session_id, text, *, idempotency_key=""):
-        """Send a text turn; resolves when the matching prompt response arrives."""
-        params = {
-            "sessionId": session_id,
-            "prompt": [{"type": "text", "text": text}],
-        }
+    async def set_model(self, session_id, model_id):
+        """Legacy ACP model selection (Kiro v2 and similar)."""
+        await self._request("session/set_model", {
+            "sessionId": session_id, "modelId": str(model_id)})
+
+    async def prompt(self, session_id, text, *, idempotency_key="", images=None):
+        """Send a turn; resolves when the matching prompt response arrives.
+
+        ``images`` is a list of ``{mimeType, data}`` base64 blocks. Claude's
+        ACP adapter maps them to native Messages API image blocks.
+        """
+        content = [{"type": "text", "text": text}]
+        for im in images or []:
+            if not isinstance(im, dict):
+                continue
+            data = str(im.get("data") or "")
+            mime = str(im.get("mimeType") or im.get("mime_type") or "")
+            if data and mime:
+                content.append({"type": "image", "mimeType": mime,
+                                "data": data})
+        params = {"sessionId": session_id, "prompt": content}
         if idempotency_key:
             params["_meta"] = {"idempotencyKey": idempotency_key}
         await self._request("session/prompt", params)

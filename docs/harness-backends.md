@@ -54,6 +54,27 @@ harness_backends:
       permission_modes: [supervised, full_access]
 ```
 
+### Supported ACP adapters
+
+All are driven the same way as Claude Code: install/sign in on a host, the host
+advertises the definition, the farm shows it for granted keys, and its own ACP
+`configOptions` supply the model list.
+
+| Definition | Host command | Install / sign in |
+|---|---|---|
+| `claude-code` | `claude-agent-acp` | `npm i -g @agentclientprotocol/claude-agent-acp`; `claude` |
+| `codex` | `codex-acp` | `npm i -g @agentclientprotocol/codex-acp`; `codex login` |
+| `cursor` | `agent acp` | Cursor CLI install; `cursor-agent login` (or `agent login`) |
+| `kiro` | `kiro-cli acp` | Kiro CLI install; `kiro-cli login` |
+| `copilot` | `copilot --acp --stdio` | GitHub Copilot CLI install; `copilot` login |
+| `antigravity` | `agy acp` | Antigravity CLI install; `agy` or `agy acp --login` |
+| `opencode` | `opencode acp` | OpenCode install |
+
+Kiro V3 selects models through ACP `session/set_config_option`; V2 uses
+`session/set_model`. The farm reads whichever `configOptions` the adapter
+reports. Codex/Copilot/Cursor/Antigravity follow the same ACP contract as
+Claude Code for sessions, permissions, MCP, and image prompts where advertised.
+
 **BackendInstance** — advertised by a connected host (no secrets):
 
 ```json
@@ -103,11 +124,12 @@ instance on the host.
 
 ## Selection, approvals, resume
 
-- **Per-chat picker.** The Harness composer has a **Harness** selector. It lists
-  the definitions your key is granted, marks unavailable ones with their refusal
-  code, and defaults to your saved backend. Each message sends the chosen
-  backend; the first external turn pins it on the chat record (`backend`).
-  Choosing `farm` pins the chat back to the native loop.
+- **Routing is the model picker.** The Harness **Settings → Models → Chat**
+  picker lists farm/cloud models plus a **Cloud harnesses** group with each
+  connected, granted harness (e.g. `Claude Code · Farm host`). Selecting one
+  routes the chat there; selecting a model routes to the farm loop. The choice
+  is saved as `harness_backend` and sent per turn (`backend`), and the chat
+  record keeps its backend.
 - **Approvals.** ACP `session/request_permission` becomes the normal Harness
   approval modal; the selected option is sent back as the ACP outcome, and a
   skip/cancel sends `cancelled`. The only auto-approval is **Full bypass**, which
@@ -136,3 +158,38 @@ echoes it) and is never written to farm config. Skills/Prompts/Agents are not MC
 tools — they remain Harness context/resources. Disable with `mcp_farm:false` on
 the job. Note the adapter needs Claude Code ≥ 2.1.328 to accept session MCP
 servers.
+
+## Farm-hosted backends
+
+The master can host an ACP agent itself, so Claude Code works with no desktop
+companion. `src/harness_local.py` passively detects installed agents on the farm
+host (`claude-agent-acp`, `codex-acp`, `opencode`) and advertises a synthetic
+host (`farm-host`) in the same instance list; the Cloud Harnesses panel shows it
+as **Farm host**. When no companion advertises the definition, the master runs
+the agent over stdio via `assistant_acp` with a **strict env allowlist** (no
+farm secrets), and passes the Farm MCP endpoint at `127.0.0.1:8198/mcp` with the
+caller's key. Detection is cached briefly and is passive (`--version` only).
+
+Security note: a farm-hosted agent runs as the farm OS user, so it can reach the
+farm host's files; only enable it on a trusted box.
+
+## Harness models
+
+For a backend installed on the farm host, the Chat model picker lists the
+harness's own ACP model options (e.g. Claude Code: **Auto (default)**, Opus 5.5,
+Sonnet 5.5, Haiku 5.5, …). The list comes from a short, cached ACP session probe
+(`configOptions`, 5 min TTL) and is shown both in the picker and on the Cloud
+Harnesses card. Selecting one sends `harness_model`; the farm calls
+`session/set_config_option(cfg="model", value=…)` before the prompt. The ACP
+`default` entry is offered as **Auto**.
+
+## Permissions and bypass
+
+The Harness **Full bypass** setting (`bypass_permissions`) is applied to the ACP
+session itself: when on, the farm calls `session/set_mode` with
+`bypassPermissions` and also auto-allows any permission request. When off, it
+sets the agent to **Manual** (`default`) so change requests come back as
+`session/request_permission`; the farm surfaces each as the normal Harness
+approval modal (Yes / Yes-always / No) and sends the chosen ACP option back.
+Companion hosts get the same `permission_mode` in the prompt job and set it on
+their ACP bridge.

@@ -84,21 +84,23 @@ type Model struct {
 	input    textarea.Model
 	viewport viewport.Model
 
-	busy       bool
-	follow     bool
-	genStart   time.Time
-	modelFlash time.Time
-	toasts     []toastItem
-	exportLink string
-	exportPath string
-	status     string
-	backend    string
-	notice     string
-	err        string
-	errHint    string
-	retryText  string
-	toolTrace  []api.Tool
-	curIndex   int
+	busy         bool
+	follow       bool
+	genStart     time.Time
+	modelFlash   time.Time
+	toasts       []toastItem
+	exportLink   string
+	exportPath   string
+	status       string
+	backend      string
+	harnessModel string
+	usedModel    string
+	notice       string
+	err          string
+	errHint      string
+	retryText    string
+	toolTrace    []api.Tool
+	curIndex     int
 
 	sidebar       bool
 	sidebarCursor int
@@ -314,6 +316,8 @@ var localCommands = []commandSpec{
 	{"export", "Export a session (pick, or active to path)", false},
 	{"search", "Search sessions by title", false},
 	{"model", "Switch the base chat model", false},
+	{"backend", "Switch this chat's cloud harness backend", false},
+	{"agent-model", "Assign a model to an agent role", false},
 	{"provider-catalog", "List provider presets", false},
 	{"provider-remove", "Choose a provider to remove", false},
 	{"decision", "Switch the decision model", false},
@@ -801,6 +805,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.modelFlash = time.Now()
 		}
 		m.settings = msg.settings
+		if m.backend == "" {
+			m.backend = msg.settings.HarnessBackend
+		}
+		if m.harnessModel == "" {
+			m.harnessModel = msg.settings.HarnessModel
+		}
 		m.syncAssistantName()
 		if m.opts.Model != "" {
 			m.settings.ChatModel = m.opts.Model
@@ -1098,6 +1108,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.toolTrace = nil
+		m.usedModel = ""
 		m.curIndex = -1
 		m.agents = nil
 		m.refresh()
@@ -2255,6 +2266,7 @@ func (m *Model) beginSend(text string) tea.Cmd {
 		"capability":       "chat",
 		"decision_model":   m.settings.DecisionModel,
 		"backend":          m.backend,
+		"harness_model":    m.harnessModel,
 		"messages":         m.chat.Messages[:len(m.chat.Messages)-1],
 		"system_prompt":    m.settings.SystemPrompt,
 		"skills":           m.settings.Skills,
@@ -2324,6 +2336,14 @@ func (m *Model) handleStreamEvent(ev map[string]any) {
 			m.appendReasoning(s)
 		}
 	}
+	if mi, ok := ev["model_info"].(map[string]any); ok {
+		if id, _ := mi["id"].(string); id != "" {
+			m.usedModel = id
+		}
+	}
+	if tu, ok := ev["tool_update"].(map[string]any); ok {
+		m.applyToolUpdate(tu)
+	}
 	if tc, ok := ev["tool_call"].(map[string]any); ok {
 		m.upsertTool(tc, false)
 		m.syncToolTrace()
@@ -2335,9 +2355,12 @@ func (m *Model) handleStreamEvent(ev map[string]any) {
 	if tr, ok := ev["tool_result"].(map[string]any); ok {
 		name, _ := tr["name"].(string)
 		out, _ := tr["output"].(string)
+		id, _ := tr["id"].(string)
 		for i := len(m.toolTrace) - 1; i >= 0; i-- {
-			if m.toolTrace[i].Name == name && m.toolTrace[i].Output == "" {
+			if (id != "" && m.toolTrace[i].ID == id) ||
+				(id == "" && m.toolTrace[i].Name == name && toolRunning(m.toolTrace[i])) {
 				m.toolTrace[i].Output = out
+				m.toolTrace[i].Status = "completed"
 				break
 			}
 		}
@@ -2375,8 +2398,18 @@ func (m *Model) appendReasoning(s string) {
 	m.chat.Messages[m.curIndex].Reasoning += s
 }
 
+func toolRunning(t api.Tool) bool {
+	st := strings.ToLower(strings.TrimSpace(t.Status))
+	if st != "" {
+		return st != "completed" && st != "failed" && st != "error"
+	}
+	return strings.TrimSpace(t.Output) == ""
+}
+
 func (m *Model) upsertTool(tc map[string]any, delta bool) {
 	name, _ := tc["name"].(string)
+	id, _ := tc["id"].(string)
+	status, _ := tc["status"].(string)
 	var args string
 	if v, ok := tc["arguments"]; ok {
 		switch x := v.(type) {
@@ -2388,32 +2421,136 @@ func (m *Model) upsertTool(tc map[string]any, delta bool) {
 		}
 	}
 	for i := len(m.toolTrace) - 1; i >= 0; i-- {
-		if m.toolTrace[i].Name == name && m.toolTrace[i].Output == "" {
-			if args != "" {
-				if delta {
-					m.toolTrace[i].Args += args
-				} else {
-					m.toolTrace[i].Args = args
-				}
-			}
-			if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
-				segs := m.chat.Messages[m.curIndex].Segments
-				for j := len(segs) - 1; j >= 0; j-- {
-					if segs[j].Type == "tool" && segs[j].Name == name && segs[j].Output == "" {
-						segs[j].Args = m.toolTrace[i].Args
-						break
-					}
-				}
-			}
-			return
+		match := false
+		if id != "" {
+			match = m.toolTrace[i].ID == id
+		} else {
+			match = m.toolTrace[i].Name == name && toolRunning(m.toolTrace[i])
 		}
+		if !match {
+			continue
+		}
+		if name != "" {
+			m.toolTrace[i].Name = name
+		}
+		if id != "" {
+			m.toolTrace[i].ID = id
+		}
+		if status != "" {
+			m.toolTrace[i].Status = status
+		}
+		if args != "" {
+			if delta {
+				m.toolTrace[i].Args += args
+			} else {
+				m.toolTrace[i].Args = args
+			}
+		}
+		if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+			segs := m.chat.Messages[m.curIndex].Segments
+			for j := len(segs) - 1; j >= 0; j-- {
+				if segs[j].Type != "tool" {
+					continue
+				}
+				if (id != "" && segs[j].ID == id) ||
+					(id == "" && segs[j].Name == name && strings.TrimSpace(segs[j].Output) == "") {
+					segs[j].Name = m.toolTrace[i].Name
+					segs[j].ID = m.toolTrace[i].ID
+					segs[j].Status = m.toolTrace[i].Status
+					segs[j].Args = m.toolTrace[i].Args
+					break
+				}
+			}
+		}
+		return
 	}
-	m.toolTrace = append(m.toolTrace, api.Tool{Name: name, Args: args})
+	m.toolTrace = append(m.toolTrace, api.Tool{Name: name, Args: args, ID: id, Status: status})
 	if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
 		m.chat.Messages[m.curIndex].Segments = append(
 			m.chat.Messages[m.curIndex].Segments,
-			api.Segment{Type: "tool", Name: name, Args: args})
+			api.Segment{Type: "tool", Name: name, Args: args, ID: id, Status: status})
 	}
+}
+
+func (m *Model) applyToolUpdate(tu map[string]any) {
+	id, _ := tu["id"].(string)
+	name, _ := tu["name"].(string)
+	status, _ := tu["status"].(string)
+	var args string
+	if v, ok := tu["arguments"]; ok && v != nil {
+		switch x := v.(type) {
+		case string:
+			args = x
+		default:
+			b, _ := json.Marshal(x)
+			args = string(b)
+		}
+	}
+	var outs string
+	hasOut := false
+	if v, ok := tu["output"]; ok && v != nil {
+		if s, ok := v.(string); ok {
+			outs = s
+		} else {
+			b, _ := json.Marshal(v)
+			outs = string(b)
+		}
+		hasOut = true
+	}
+	idx := -1
+	for i := len(m.toolTrace) - 1; i >= 0; i-- {
+		if id != "" && m.toolTrace[i].ID == id {
+			idx = i
+			break
+		}
+		if id == "" && name != "" && m.toolTrace[i].Name == name && toolRunning(m.toolTrace[i]) {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		m.toolTrace = append(m.toolTrace, api.Tool{Name: name, ID: id, Status: status})
+		idx = len(m.toolTrace) - 1
+		if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+			m.chat.Messages[m.curIndex].Segments = append(
+				m.chat.Messages[m.curIndex].Segments,
+				api.Segment{Type: "tool", Name: name, ID: id, Status: status})
+		}
+	}
+	t := &m.toolTrace[idx]
+	if name != "" {
+		t.Name = name
+	}
+	if id != "" {
+		t.ID = id
+	}
+	if status != "" {
+		t.Status = status
+	}
+	if args != "" {
+		t.Args = args
+	}
+	if hasOut {
+		t.Output = outs
+	}
+	if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+		segs := m.chat.Messages[m.curIndex].Segments
+		for j := len(segs) - 1; j >= 0; j-- {
+			if segs[j].Type != "tool" {
+				continue
+			}
+			if (id != "" && segs[j].ID == id) ||
+				(id == "" && segs[j].Name == name && strings.TrimSpace(segs[j].Output) == "") {
+				segs[j].Name = t.Name
+				segs[j].ID = t.ID
+				segs[j].Status = t.Status
+				segs[j].Args = t.Args
+				segs[j].Output = t.Output
+				break
+			}
+		}
+	}
+	m.syncToolTrace()
 }
 
 func (m *Model) saveChatCmd() tea.Cmd {
@@ -2453,10 +2590,25 @@ func (m *Model) saveChatCmd() tea.Cmd {
 func (m *Model) backendCmd(fields []string) tea.Cmd {
 	if len(fields) >= 2 && strings.TrimSpace(fields[1]) != "" {
 		m.backend = strings.TrimSpace(fields[1])
-		return func() tea.Msg { return noticeMsg{"harness backend: " + m.backend} }
+		model := ""
+		if len(fields) >= 3 {
+			model = strings.TrimSpace(fields[2])
+		}
+		if model != "" {
+			m.harnessModel = model
+		}
+		m.settings.HarnessBackend = m.backend
+		m.settings.HarnessModel = m.harnessModel
+		label := "harness backend: " + m.backend
+		if m.harnessModel != "" {
+			label += " · " + m.harnessModel
+		}
+		return tea.Batch(
+			func() tea.Msg { return noticeMsg{label} },
+			m.saveSettingsCmd("harness backend updated"))
 	}
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		var r struct {
 			Default     string `json:"default"`
@@ -2465,6 +2617,11 @@ func (m *Model) backendCmd(fields []string) tea.Cmd {
 				Label     string `json:"label"`
 				Available bool   `json:"available"`
 				Code      string `json:"code"`
+				Models    []struct {
+					Value string `json:"value"`
+					Name  string `json:"name"`
+				} `json:"models"`
+				CurrentModel string `json:"current_model"`
 			} `json:"definitions"`
 		}
 		if err := m.client.Get(ctx, "/api/assistant/harness-backends", &r); err != nil {
@@ -2475,7 +2632,11 @@ func (m *Model) backendCmd(fields []string) tea.Cmd {
 			cur = r.Default
 		}
 		var b strings.Builder
-		b.WriteString("harness backend: " + cur + "\n")
+		b.WriteString("harness backend: " + cur)
+		if m.harnessModel != "" {
+			b.WriteString(" · " + m.harnessModel)
+		}
+		b.WriteString("\n")
 		for _, d := range r.Definitions {
 			state := "available"
 			if !d.Available {
@@ -2485,8 +2646,22 @@ func (m *Model) backendCmd(fields []string) tea.Cmd {
 				}
 			}
 			b.WriteString("  " + d.ID + " — " + d.Label + " (" + state + ")\n")
+			if len(d.Models) > 0 {
+				names := make([]string, 0, len(d.Models))
+				for _, md := range d.Models {
+					nm := md.Name
+					if nm == "" {
+						nm = md.Value
+					}
+					if md.Value == "default" {
+						nm = "Auto (" + nm + ")"
+					}
+					names = append(names, nm)
+				}
+				b.WriteString("      models: " + strings.Join(names, ", ") + "\n")
+			}
 		}
-		b.WriteString("use /backend <id>; farm is the native loop")
+		b.WriteString("use /backend <id> [model]; farm is the native loop")
 		return noticeMsg{b.String()}
 	}
 }
@@ -2614,7 +2789,7 @@ func (m *Model) renderToolCard(key string, t api.Tool, width int) string {
 		arrow = "▾"
 	}
 	raw := strings.TrimSpace(t.Output)
-	running := raw == ""
+	running := toolRunning(t)
 	failed := strings.HasPrefix(raw, "[error]") || (strings.HasPrefix(raw, "[exit ") && !strings.HasPrefix(raw, "[exit 0]"))
 	dot := lipgloss.NewStyle().Foreground(good).Render("✓")
 	state := lipgloss.NewStyle().Foreground(good).Render("done")
@@ -3099,7 +3274,7 @@ func commandCategory(name string) string {
 		"export", "search", "stop", "back", "queue":
 		return "Sessions"
 	case "model", "decision", "provider-catalog", "provider-remove",
-		"provider-setup", "provider-add", "provider-models":
+		"provider-setup", "provider-add", "provider-models", "agent-model":
 		return "Models"
 	case "skills", "mcp", "prompts", "tools":
 		return "Tools"
@@ -3984,6 +4159,53 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	return lp
 }
 
+func (m *Model) openVisionPickerCmd() tea.Cmd {
+	return func() tea.Msg {
+		items := _optionItems(m.cfgData.Vision, m.settings.VisionModel, true)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		var hb struct {
+			Definitions []struct {
+				ID        string `json:"id"`
+				Label     string `json:"label"`
+				Available bool   `json:"available"`
+				Models    []struct {
+					Value string `json:"value"`
+					Name  string `json:"name"`
+				} `json:"models"`
+			} `json:"definitions"`
+		}
+		if err := m.client.Get(ctx, "/api/assistant/harness-backends", &hb); err == nil {
+			for _, d := range hb.Definitions {
+				if !d.Available || d.ID == "" {
+					continue
+				}
+				base := d.Label
+				if base == "" {
+					base = d.ID
+				}
+				bare := "harness:" + d.ID
+				items = append(items, pickerItem{ID: bare,
+					Label: base + " · Auto", Desc: "vision",
+					Selected: m.settings.VisionModel == bare})
+				for _, mv := range d.Models {
+					id := bare + ":" + mv.Value
+					name := mv.Name
+					if name == "" {
+						name = mv.Value
+					}
+					items = append(items, pickerItem{ID: id,
+						Label: base + " · " + name, Desc: "vision",
+						Selected: m.settings.VisionModel == id})
+				}
+			}
+		}
+		lp := &listPicker{Kind: "settings-value", Meta: "vision",
+			Title: "Vision model", Multi: false, Items: items}
+		return listPickerMsg{lp: lp}
+	}
+}
+
 func (m *Model) openSettingsPicker() tea.Cmd {
 	m.listPicker = m.buildSettingsPicker()
 	m.refresh()
@@ -4188,7 +4410,7 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 		case "chat":
 			return m.openSettingsValue("chat", "Chat model", false, _optionItems(m.cfgData.Chat, m.settings.ChatModel, false))
 		case "vision":
-			return m.openSettingsValue("vision", "Vision model", false, _optionItems(m.cfgData.Vision, m.settings.VisionModel, true))
+			return m.openVisionPickerCmd()
 		case "audio":
 			return m.openSettingsValue("audio", "Audio model", false, _optionItems(m.cfgData.Audio, m.settings.AudioModel, true))
 		case "embedding":
@@ -4316,6 +4538,76 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			}
 		}
 		return nil
+	case "agent-model-role":
+		if len(ids) == 0 {
+			return nil
+		}
+		role := ids[0]
+		return func() tea.Msg {
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			lp := &listPicker{Kind: "agent-model-model", Meta: role,
+				Title: "Model for " + role, Multi: false}
+			cur := m.settings.AgentModels[role]
+			lp.Items = append(lp.Items, pickerItem{ID: "", Label: "(Same as Chat)",
+				Desc: "use the role profile or chat model", Selected: cur == ""})
+			for _, id := range m.cfgData.Chat {
+				lp.Items = append(lp.Items, pickerItem{ID: id, Label: id,
+					Selected: cur == id})
+			}
+			var hb struct {
+				Definitions []struct {
+					ID        string `json:"id"`
+					Label     string `json:"label"`
+					Available bool   `json:"available"`
+					Models    []struct {
+						Value string `json:"value"`
+						Name  string `json:"name"`
+					} `json:"models"`
+				} `json:"definitions"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/harness-backends", &hb); err == nil {
+				for _, d := range hb.Definitions {
+					if !d.Available || d.ID == "" {
+						continue
+					}
+					base := d.Label
+					if base == "" {
+						base = d.ID
+					}
+					bare := "harness:" + d.ID
+					lp.Items = append(lp.Items, pickerItem{ID: bare,
+						Label: base + " · Auto", Selected: cur == bare})
+					for _, mv := range d.Models {
+						id := bare + ":" + mv.Value
+						name := mv.Name
+						if name == "" {
+							name = mv.Value
+						}
+						lp.Items = append(lp.Items, pickerItem{ID: id,
+							Label: base + " · " + name, Selected: cur == id})
+					}
+				}
+			}
+			return listPickerMsg{lp: lp}
+		}
+	case "agent-model-model":
+		role := lp.Meta
+		model := ""
+		if len(ids) > 0 {
+			model = ids[0]
+		}
+		if m.settings.AgentModels == nil {
+			m.settings.AgentModels = map[string]string{}
+		}
+		if model == "" {
+			delete(m.settings.AgentModels, role)
+		} else {
+			m.settings.AgentModels[role] = model
+			unified := false
+			m.settings.BoardUnifiedModel = &unified
+		}
+		return m.saveSettingsCmd("agent " + role + ": " + model)
 	case "model-provider":
 		if len(ids) == 0 {
 			return nil
@@ -4336,6 +4628,65 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 					lp.Items = append(lp.Items, pickerItem{ID: id, Label: strings.TrimPrefix(id, "ollama:"), Selected: id == m.settings.ChatModel})
 				}
 			}
+		} else if choice == "harness" || strings.HasPrefix(choice, "harness:") {
+			wanted := strings.TrimPrefix(choice, "harness:")
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				var r struct {
+					Definitions []struct {
+						ID        string `json:"id"`
+						Label     string `json:"label"`
+						Available bool   `json:"available"`
+						Models    []struct {
+							Value string `json:"value"`
+							Name  string `json:"name"`
+						} `json:"models"`
+					} `json:"definitions"`
+				}
+				if err := m.client.Get(ctx, "/api/assistant/harness-backends", &r); err != nil {
+					return errMsg{err}
+				}
+				hlp := &listPicker{Kind: "model-list", Title: "Cloud harnesses", Multi: false}
+				for _, d := range r.Definitions {
+					if !d.Available || d.ID == "farm" {
+						continue
+					}
+					if wanted != "" && d.ID != wanted {
+						continue
+					}
+					if wanted != "" && d.Label != "" {
+						hlp.Title = d.Label
+					}
+					if len(d.Models) == 0 {
+						hlp.Items = append(hlp.Items, pickerItem{
+							ID: "harness:" + d.ID, Label: d.Label,
+							Desc:     "default model",
+							Selected: m.backend == d.ID && m.harnessModel == "",
+						})
+						continue
+					}
+					for _, md := range d.Models {
+						nm := md.Name
+						if nm == "" {
+							nm = md.Value
+						}
+						label := d.Label + " · " + nm
+						if md.Value == "default" {
+							label = d.Label + " · Auto (" + nm + ")"
+						}
+						hlp.Items = append(hlp.Items, pickerItem{
+							ID:       "harness:" + d.ID + ":" + md.Value,
+							Label:    label,
+							Selected: m.backend == d.ID && m.harnessModel == md.Value,
+						})
+					}
+				}
+				if len(hlp.Items) == 0 {
+					return noticeMsg{"no cloud harness models available"}
+				}
+				return listPickerMsg{lp: hlp}
+			}
 		} else if strings.HasPrefix(choice, "prov:") {
 			pid := strings.TrimPrefix(choice, "prov:")
 			lp.Title = pid + " models"
@@ -4352,8 +4703,32 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 		return func() tea.Msg { return listPickerMsg{lp: lp} }
 	case "model-list":
 		if len(ids) > 0 {
-			m.settings.ChatModel = ids[0]
-			return m.setModelCmd(ids[0])
+			id := ids[0]
+			if strings.HasPrefix(id, "harness:") {
+				rest := strings.TrimPrefix(id, "harness:")
+				parts := strings.SplitN(rest, ":", 2)
+				m.backend = parts[0]
+				if len(parts) > 1 {
+					m.harnessModel = parts[1]
+				} else {
+					m.harnessModel = ""
+				}
+				m.settings.HarnessBackend = m.backend
+				m.settings.HarnessModel = m.harnessModel
+				label := "harness: " + m.backend
+				if m.harnessModel != "" {
+					label += " · " + m.harnessModel
+				}
+				return tea.Batch(
+					func() tea.Msg { return noticeMsg{label} },
+					m.saveSettingsCmd("harness updated"))
+			}
+			m.backend = ""
+			m.harnessModel = ""
+			m.settings.HarnessBackend = "farm"
+			m.settings.HarnessModel = ""
+			m.settings.ChatModel = id
+			return m.setModelCmd(id)
 		}
 		return nil
 	case "provider-remove":
@@ -5229,6 +5604,29 @@ func (m *Model) runCommand(line string) tea.Cmd {
 				active := providerOfModel(m.settings.ChatModel)
 				lp.Items = append(lp.Items, pickerItem{ID: "local", Label: "Local", Desc: "llama.cpp / llama-swap models", Selected: active == "local"})
 				lp.Items = append(lp.Items, pickerItem{ID: "ollama", Label: "Ollama Cloud", Desc: "Farm-managed cloud models", Selected: active == "ollama"})
+				var hbs struct {
+					Definitions []struct {
+						ID        string `json:"id"`
+						Label     string `json:"label"`
+						Available bool   `json:"available"`
+					} `json:"definitions"`
+				}
+				if err := m.client.Get(ctx, "/api/assistant/harness-backends", &hbs); err == nil {
+					for _, d := range hbs.Definitions {
+						if !d.Available || d.ID == "" || d.ID == "farm" {
+							continue
+						}
+						label := d.Label
+						if label == "" {
+							label = d.ID
+						}
+						lp.Items = append(lp.Items, pickerItem{
+							ID: "harness:" + d.ID, Label: label,
+							Desc:     "ACP harness models",
+							Selected: m.backend == d.ID,
+						})
+					}
+				}
 				seen := map[string]bool{}
 				for _, id := range m.cfgData.Chat {
 					if !strings.HasPrefix(id, "prov:") {
@@ -5495,6 +5893,8 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		return m.openBoardPickerCmd()
 	case "backend":
 		return m.backendCmd(fields)
+	case "agent-model", "agent-models":
+		return m.agentModelCmd(fields)
 	case "reload":
 		return tea.Batch(m.loadChats(), m.loadConfig(), m.loadSettings())
 	default:
@@ -5505,7 +5905,8 @@ func (m *Model) runCommand(line string) tea.Cmd {
 const helpText = `Harness terminal commands:
   /new [title]            new chat
   /session [name]         session picker, or open by name
-  /backend [id]           show or set this chat's agent harness
+  /backend [id] [model]   show or set this chat's agent harness + model
+  /agent-model [role] [model]  show or set a role's model (model "-" = chat)
   /delete [name]          delete chat (empty = picker)
   /stop                   stop the current model response
   /clear                  clear active history
@@ -6543,6 +6944,68 @@ func (m *Model) attachDocCmd(path string) tea.Cmd {
 	}
 }
 
+func (m *Model) openAgentModelPickerCmd() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		var r struct {
+			Roles []struct {
+				ID    string `json:"id"`
+				Name  string `json:"name"`
+				Model string `json:"model"`
+			} `json:"roles"`
+		}
+		if err := m.client.Get(ctx, "/api/assistant/agent-roles", &r); err != nil {
+			return errMsg{err}
+		}
+		lp := &listPicker{Kind: "agent-model-role", Title: "Agent role", Multi: false}
+		for _, role := range r.Roles {
+			cur := m.settings.AgentModels[role.ID]
+			desc := "Same as Chat"
+			if cur != "" {
+				desc = cur
+			}
+			lp.Items = append(lp.Items, pickerItem{
+				ID: role.ID, Label: role.Name + " (" + role.ID + ")",
+				Desc: desc, Selected: false,
+			})
+		}
+		if len(lp.Items) == 0 {
+			return noticeMsg{"no agent roles available"}
+		}
+		return listPickerMsg{lp: lp}
+	}
+}
+
+func (m *Model) agentModelCmd(fields []string) tea.Cmd {
+	if len(fields) < 3 {
+		return m.openAgentModelPickerCmd()
+	}
+	role := strings.TrimSpace(fields[1])
+	model := strings.TrimSpace(fields[2])
+	if m.settings.AgentModels == nil {
+		m.settings.AgentModels = map[string]string{}
+	}
+	if model == "-" || model == "chat" || model == "" {
+		delete(m.settings.AgentModels, role)
+	} else {
+		m.settings.AgentModels[role] = model
+	}
+	if len(fields) < 4 || fields[3] != "--unified" {
+		unified := false
+		m.settings.BoardUnifiedModel = &unified
+	}
+	save := func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := m.client.Post(ctx, "/api/assistant/settings", map[string]any{"settings": m.settings}, nil); err != nil {
+			return errMsg{err}
+		}
+		return noticeMsg{"agent " + role + ": " + model}
+	}
+	return save
+}
+
 func (m *Model) setModelCmd(id string) tea.Cmd {
 	m.settings.ChatModel = id
 	m.modelFlash = time.Now()
@@ -7378,7 +7841,15 @@ func (m *Model) View() string {
 		right += "  " + chip
 	}
 	if m.backend != "" && m.backend != "farm" {
-		right += "  " + lipgloss.NewStyle().Foreground(accent).Render("⇄ "+m.backend)
+		label := "⇄ " + m.backend
+		mn := m.usedModel
+		if mn == "" {
+			mn = m.harnessModel
+		}
+		if mn != "" {
+			label += " · " + mn
+		}
+		right += "  " + lipgloss.NewStyle().Foreground(accent).Render(label)
 	}
 	headerGap := m.width - 4 - lipgloss.Width(left) - lipgloss.Width(title) - lipgloss.Width(right) - 4
 	if headerGap < 1 {

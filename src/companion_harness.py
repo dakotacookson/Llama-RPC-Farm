@@ -410,11 +410,16 @@ def submit(owner: str, job_id: str, exit_code: int, output: str,
     if job_owner != owner:
         return False
     if not fut.done():
+        code = int(exit_code or 0)
+        err = ""
+        if isinstance(data, dict):
+            err = str(data.get("error") or "")
         fut.set_result({
-            "ok": True,
-            "exit_code": int(exit_code or 0),
+            "ok": code == 0,
+            "exit_code": code,
             "output": str(output or "")[:MAX_OUTPUT],
             "data": data,
+            "error": err,
         })
     if hid:
         _clear_degraded(_owner_state(owner)["harnesses"].get(hid))

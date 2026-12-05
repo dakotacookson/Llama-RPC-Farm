@@ -85,13 +85,680 @@ def _visible_tools(conn):
             if scoping.tool_allowed(conn.namespace, getattr(t, "name", ""))]
 
 
+_NATIVE_TOOLS = [
+    types.Tool(name="farm_skill_list",
+               description="List the farm's own Agent Skills (name, slug, description).",
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_skill_read",
+               description="Read a farm Skill's full SKILL.md by slug.",
+               inputSchema={"type": "object", "properties": {
+                   "slug": {"type": "string"}}, "required": ["slug"]}),
+    types.Tool(name="farm_agent_list",
+               description="List the farm's agent roles (built-in team + custom).",
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_agent_read",
+               description="Read an agent role's full instructions by id.",
+               inputSchema={"type": "object", "properties": {
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_prompt_list",
+               description="List the farm's reusable prompts.",
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_prompt_read",
+               description="Read a farm prompt's full text by slug.",
+               inputSchema={"type": "object", "properties": {
+                   "slug": {"type": "string"}}, "required": ["slug"]}),
+    types.Tool(name="farm_spawn_agent",
+               description=("PREFERRED delegation tool. Spawn a farm-native "
+                            "sub-agent (own context + tool loop) and optionally "
+                            "wait for its report. It is mirrored onto a farm "
+                            "Kanban card and appears in the farm Agents tab. Use "
+                            "this instead of your built-in Agent tool; pick a "
+                            "role with `agent` and a board with `board_id`."),
+               inputSchema={"type": "object", "properties": {
+                   "task": {"type": "string", "description": "Self-contained task"},
+                   "name": {"type": "string"},
+                   "agent": {"type": "string",
+                             "description": "Farm role id (see farm_agent_list)"},
+                   "model": {"type": "string"},
+                   "board_id": {"type": "string",
+                                "description": "Kanban board to mirror the card on"},
+                   "track_on_board": {"type": "boolean"},
+                   "wait": {"type": "boolean"},
+                   "timeout_seconds": {"type": "integer"}},
+                   "required": ["task"]}),
+    types.Tool(name="farm_agent_status",
+               description="Get a farm sub-agent's status and report by id.",
+               inputSchema={"type": "object", "properties": {
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_wait_agent",
+               description="Wait for farm sub-agent(s) and return their reports.",
+               inputSchema={"type": "object", "properties": {
+                   "ids": {"type": "array", "items": {"type": "string"}},
+                   "timeout_seconds": {"type": "integer"}}}),
+    types.Tool(name="farm_agent_cancel",
+               description="Cancel a running farm sub-agent by id.",
+               inputSchema={"type": "object", "properties": {
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_automation_list",
+               description="List the farm scheduler's automations (cron/heartbeat/event).",
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_automation_create",
+               description=("Create a farm automation (PREFERRED for anything "
+                            "scheduled/recurring/background). target sandbox|"
+                            "companion|agent; cron for recurring or an ISO time "
+                            "for once; prompt+model for agent runs."),
+               inputSchema={"type": "object", "properties": {
+                   "name": {"type": "string"},
+                   "trigger_type": {"type": "string", "enum": ["cron", "event"]},
+                   "trigger_event": {"type": "string"},
+                   "cron": {"type": "string"},
+                   "kind": {"type": "string", "enum": ["task", "heartbeat"]},
+                   "target": {"type": "string", "enum": ["sandbox", "companion", "agent"]},
+                   "command": {"type": "string"}, "prompt": {"type": "string"},
+                   "model": {"type": "string"}, "harness_id": {"type": "string"},
+                   "workspace": {"type": "string"},
+                   "offline_policy": {"type": "string", "enum": ["skip", "queue"]},
+                   "timeout": {"type": "integer"}, "max_tokens": {"type": "integer"},
+                   "enabled": {"type": "boolean"}},
+                   "required": ["name"]}),
+    types.Tool(name="farm_automation_run",
+               description="Run a farm automation now.",
+               inputSchema={"type": "object", "properties": {
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_automation_toggle",
+               description="Pause/resume a farm automation.",
+               inputSchema={"type": "object", "properties": {
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_automation_delete",
+               description="Delete a farm automation.",
+               inputSchema={"type": "object", "properties": {
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_board_list",
+               description="List the farm Kanban boards and the current one.",
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_board_new",
+               description="Create a new farm Kanban board and select it.",
+               inputSchema={"type": "object", "properties": {
+                   "name": {"type": "string"}}, "required": ["name"]}),
+    types.Tool(name="farm_board_create",
+               description=("Create a farm Kanban card (use for planning; "
+                            "farm_spawn_agent mirrors agents to cards too)."),
+               inputSchema={"type": "object", "properties": {
+                   "title": {"type": "string"},
+                   "body": {"type": "string"},
+                   "agent": {"type": "string"},
+                   "board_id": {"type": "string"}},
+                   "required": ["title"]}),
+    types.Tool(name="farm_board_cards",
+               description="List cards on a farm Kanban board.",
+               inputSchema={"type": "object", "properties": {
+                   "board_id": {"type": "string"}}}),
+    types.Tool(name="farm_board_update",
+               description="Update a farm Kanban card (status/title/body/role).",
+               inputSchema={"type": "object", "properties": {
+                   "card_id": {"type": "string"},
+                   "status": {"type": "string"},
+                   "title": {"type": "string"},
+                   "body": {"type": "string"},
+                   "agent": {"type": "string"}},
+                   "required": ["card_id"]}),
+    types.Tool(name="farm_machine_list",
+               description=("List the backend machines available for tools: the "
+                            "farm host plus every connected companion, with "
+                            "workspace/platform and which is selected."),
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_machine_select",
+               description=("Select the companion machine used by default for "
+                            "farm_companion_* tools. Models can also pass a "
+                            "`machine` per call."),
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string"}}, "required": ["machine"]}),
+    types.Tool(name="farm_companion_info",
+               description=("The connected companion machine(s) and which one "
+                            "is selected, with its workspace path."),
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_companion_list",
+               description=("List files on the selected companion machine "
+                            "(relative to its workspace, e.g. 'Desktop')."),
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "path": {"type": "string"}, "limit": {"type": "integer"}}}),
+    types.Tool(name="farm_companion_read",
+               description="Read a file from the selected companion machine.",
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "path": {"type": "string"},
+                   "max_bytes": {"type": "integer"}}, "required": ["path"]}),
+    types.Tool(name="farm_companion_glob",
+               description="Glob files on the selected companion machine.",
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "pattern": {"type": "string"},
+                   "limit": {"type": "integer"}}, "required": ["pattern"]}),
+    types.Tool(name="farm_companion_grep",
+               description="Search file contents on the selected companion machine.",
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "pattern": {"type": "string"},
+                   "path": {"type": "string"},
+                   "limit": {"type": "integer"}}, "required": ["pattern"]}),
+    types.Tool(name="farm_companion_write",
+               description=("Write a file on the selected companion machine "
+                            "(confined to its workspace)."),
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "path": {"type": "string"},
+                   "content": {"type": "string"}},
+                   "required": ["path", "content"]}),
+    types.Tool(name="farm_companion_edit",
+               description=("Replace text in a file on the selected companion "
+                            "(confined to its workspace)."),
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "path": {"type": "string"},
+                   "old_text": {"type": "string"},
+                   "new_text": {"type": "string"},
+                   "replace_all": {"type": "boolean"}},
+                   "required": ["path", "old_text", "new_text"]}),
+    types.Tool(name="farm_companion_patch",
+               description=("Apply a unified diff to files on the selected "
+                            "companion (confined to its workspace)."),
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "patch": {"type": "string"}},
+                   "required": ["patch"]}),
+    types.Tool(name="farm_companion_run",
+               description=("Run a shell command on the selected companion "
+                            "machine (PowerShell on Windows, bash on Linux/macOS). "
+                            "Short commands run inline (<=120s). For long work set "
+                            "background:true (or timeout_seconds>120): it returns "
+                            "a job id; poll with farm_companion_job and stop with "
+                            "farm_companion_job_kill."),
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "command": {"type": "string"},
+                   "cwd": {"type": "string"},
+                   "background": {"type": "boolean"},
+                   "timeout_seconds": {"type": "integer"}},
+                   "required": ["command"]}),
+    types.Tool(name="farm_companion_job",
+               description=("Status/output tail of a background companion command "
+                            "started by farm_companion_run."),
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_companion_job_kill",
+               description="Stop a background companion command.",
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_companion_job_list",
+               description="List background commands on the selected companion.",
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"}}}),
+]
+
+
+def _mcp_identity() -> str:
+    """The caller's access key for MCP-native farm tools.
+
+    Uses the request's auth headers (the MCP client sends its key); falls back
+    to an admin key for the trusted single-owner farm.
+    """
+    try:
+        import access
+        h = access.request_auth_headers() or {}
+        tok = str(h.get("authorization") or h.get("x-api-key") or "").strip()
+        if tok.lower().startswith("bearer "):
+            tok = tok[7:].strip()
+        if tok and access.key_record(tok):
+            return tok
+    except Exception:
+        pass
+    try:
+        import access
+        keys = access.access_keys()
+        for tok, rec in keys.items():
+            if rec.get("admin"):
+                return tok
+        return next(iter(keys), "")
+    except Exception:
+        return ""
+
+
+async def _farm_agent_tool(name: str, arguments: dict):
+    import hashlib
+    import access
+    import assistant_agents
+    from starlette.requests import Request
+    from fastapi.concurrency import run_in_threadpool
+    import routes.assistant as A
+
+    if name == "farm_agent_cancel":
+        aid = str(arguments.get("id") or "").strip()
+        ok = assistant_agents.cancel(aid)
+        return _text({"cancelled": bool(ok), "id": aid})
+
+    if name == "farm_agent_status":
+        aid = str(arguments.get("id") or "").strip()
+        a = assistant_agents.get(aid)
+        if not a:
+            return _error("agent not found", "not_found", id=aid)
+        return _text(A._agent_report(a))
+
+    if name == "farm_wait_agent":
+        ids = arguments.get("ids")
+        owner_tok = _mcp_identity()
+        owner = (hashlib.sha256(("assistant:" + owner_tok).encode())
+                 .hexdigest()[:16] if owner_tok else "")
+        if not isinstance(ids, list) or not ids:
+            ids = assistant_agents.active_ids(owner)
+        ids = [str(x) for x in ids][:32]
+        try:
+            timeout = float(arguments.get("timeout_seconds") or 300)
+        except Exception:
+            timeout = 300.0
+        res = await assistant_agents.wait(ids, max(1.0, min(timeout, 3600)))
+        return _text("\n\n".join(A._agent_report(a) for a in res) or "no agents")
+
+    # farm_spawn_agent
+    task = str(arguments.get("task") or "").strip()
+    if not task:
+        return _error("task is required", "invalid")
+    tok = _mcp_identity()
+    if not tok:
+        return _error("no farm identity available for spawning", "no_identity")
+    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    rec = access.key_record(tok) or {}
+    user = str(rec.get("name") or "user")
+    headers = {}
+    headers["authorization"] = "Bearer " + tok
+    scope = {"type": "http", "headers": [
+        (b"authorization", ("Bearer " + tok).encode())],
+        "method": "POST", "path": "/mcp", "query_string": b"",
+        "scheme": "https", "server": ("127.0.0.1", 8199),
+        "client": ("127.0.0.1", 1)}
+    req = Request(scope)
+    ctx = await run_in_threadpool(A._context, req)
+    settings = A._load_settings(owner, tok)
+    role = str(arguments.get("agent") or "")
+    assigned = str((settings.get("agent_models") or {}).get(role) or "").strip()
+    override = str(arguments.get("model") or assigned or "").strip()
+    model = str(override or settings.get("chat_model")
+                or (ctx.get("chat") or [""])[0] or "").strip()
+    if not model:
+        return _error("no chat model configured on the farm", "no_model")
+    # Pick a model that actually has a spare sub-agent slot; otherwise a
+    # single-slot model reserves its only slot for the main chat.
+    def _has_slot(m):
+        try:
+            return assistant_agents.subagent_capacity(m) > 0
+        except Exception:
+            return False
+    if not _has_slot(model):
+        alt = next((m for m in (ctx.get("chat") or []) if _has_slot(m)), None)
+        if alt is None:
+            return _error(
+                "no farm model has a spare sub-agent slot; raise --parallel or "
+                "use a load-balanced model", "no_capacity")
+        model = alt
+    c = A.ChatIn(
+        model=model, capability="chat", messages=[],
+        terminal_enabled=bool(settings.get("terminal")),
+        mcp_servers=settings.get("mcp_servers"),
+        skills=settings.get("skills"),
+        collection=str(settings.get("collection") or ""),
+        embedding_model=str(settings.get("embedding_model") or ""),
+        chat_id="")
+    prof = A._agent_profile(owner, tok, role, include_team=True)
+    if prof and prof.get("model") and not override:
+        model = str(prof["model"])
+        c.model = model
+    a = assistant_agents.create(owner, tok,
+                                str(arguments.get("name") or task)[:80],
+                                model, task, parent_chat="")
+    try:
+        a["max_rounds"] = A._dynamic_round_budget(model, task)
+    except Exception:
+        pass
+    if prof:
+        a["agent_profile"] = prof.get("id") or ""
+        a["profile_system"] = str(prof.get("system") or "")
+        a["agent_rules"] = prof.get("permissions") or []
+    # Mirror farm sub-agents onto the Kanban board (the farm system), unless
+    # explicitly opted out.
+    if arguments.get("track_on_board", True) is not False:
+        try:
+            import assistant_board
+            board = (str(arguments.get("board_id") or "").strip()
+                     or assistant_board.current_board(owner))
+            card = assistant_board.create_card(
+                owner, board, str(arguments.get("name") or task)[:120], task,
+                priority=1, model=model,
+                agent_profile=str((prof or {}).get("id") or ""),
+                status="ready", created_by_type="agent",
+                created_by="farm_spawn_agent")
+            assistant_board.claim_card(owner, card["id"], agent_id=a["id"])
+            a["board_card_id"] = card["id"]
+        except Exception:
+            pass
+    _runner = (A._run_harness_agent
+               if str(a.get("model") or "").startswith("harness:")
+               else (A._run_board_card_agent if a.get("board_card_id")
+                     else A._run_subagent))
+    assistant_agents.spawn(
+        a, lambda ag: _runner(
+            ag, ctx, c, headers, user, "assistant-" + owner[:16], False))
+    if arguments.get("wait"):
+        try:
+            timeout = float(arguments.get("timeout_seconds") or 300)
+        except Exception:
+            timeout = 300.0
+        res = await assistant_agents.wait([a["id"]],
+                                          max(1.0, min(timeout, 3600)))
+        return _text("\n\n".join(A._agent_report(x) for x in res))
+    return _text({"id": a["id"], "status": "started",
+                  "hint": "call farm_wait_agent or farm_agent_status"})
+
+
+async def _farm_automation_tool(name: str, arguments: dict):
+    import hashlib
+    import access
+    from starlette.requests import Request
+    import routes.assistant as A
+    tok = _mcp_identity()
+    if not tok:
+        return _error("no farm identity available", "no_identity")
+    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    scope = {"type": "http", "headers": [
+        (b"authorization", ("Bearer " + tok).encode())],
+        "method": "POST", "path": "/mcp", "query_string": b"",
+        "scheme": "https", "server": ("127.0.0.1", 8199),
+        "client": ("127.0.0.1", 1)}
+    req = Request(scope)
+    tool = name[len("farm_"):]
+    args = dict(arguments or {})
+    current_model = str(args.get("model")
+                        or A._load_settings(owner, tok).get("chat_model") or "")
+    try:
+        out = await A._handle_automation_tool(tool, args, req,
+                                              current_model=current_model)
+    except Exception as e:
+        return _error(str(e), "automation_error")
+    return _text(out)
+
+
+async def _farm_board_tool(name: str, arguments: dict):
+    import hashlib
+    import assistant_board
+    tok = _mcp_identity()
+    if not tok:
+        return _error("no farm identity available", "no_identity")
+    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    if name == "farm_board_list":
+        return _text({"current": assistant_board.current_board(owner),
+                      "boards": assistant_board.list_boards(owner)})
+    if name == "farm_board_new":
+        nm = str(arguments.get("name") or "").strip()
+        if not nm:
+            return _error("name is required", "invalid")
+        b = assistant_board.create_board(owner, nm)
+        try:
+            assistant_board.set_current_board(owner, b["id"])
+        except Exception:
+            pass
+        return _text(b)
+    board = (str(arguments.get("board_id") or "").strip()
+             or assistant_board.current_board(owner))
+    if name == "farm_board_create":
+        title = str(arguments.get("title") or "").strip()
+        if not title:
+            return _error("title is required", "invalid")
+        card = assistant_board.create_card(
+            owner, board, title[:300], str(arguments.get("body") or "")[:20000],
+            agent_profile=str(arguments.get("agent") or ""), status="ready",
+            created_by_type="agent", created_by="farm_board_create")
+        return _text(card)
+    if name == "farm_board_cards":
+        return _text(assistant_board.get_board(owner, board))
+    if name == "farm_board_update":
+        cid = str(arguments.get("card_id") or "").strip()
+        if not cid:
+            return _error("card_id is required", "invalid")
+        fields = {}
+        for k in ("status", "title", "body"):
+            if arguments.get(k) is not None:
+                fields[k] = arguments[k]
+        if arguments.get("agent") is not None:
+            fields["agent_profile"] = arguments["agent"]
+        try:
+            return _text(assistant_board.update_card(owner, cid, **fields))
+        except Exception as e:
+            return _error(str(e), "board_error")
+    return _error("unknown board tool " + name, "unknown_tool")
+
+
+async def _farm_companion_tool(name: str, arguments: dict):
+    import hashlib
+    import companion_harness
+    tok = _mcp_identity()
+    if not tok:
+        return _error("no farm identity available", "no_identity")
+    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    harnesses = companion_harness.harnesses(owner, include_offline=True)
+    selected = companion_harness.selected(owner) or ""
+    if name == "farm_machine_list":
+        rows = [{"id": "farm-host", "name": "Farm host",
+                 "platform": "native", "connected": True,
+                 "selected": False,
+                 "note": "the farm's own Bash/Read tools run here"}]
+        for h in harnesses:
+            rows.append({"id": h.get("id"), "name": h.get("name"),
+                         "platform": h.get("platform") or "",
+                         "workspace": h.get("workspace") or "",
+                         "connected": bool(h.get("connected")),
+                         "selected": h.get("id") == selected})
+        return _text({"selected": selected, "machines": rows})
+    if name == "farm_companion_info":
+        return _text({"selected": selected, "harnesses": harnesses})
+    if name == "farm_machine_select":
+        want = str(arguments.get("machine") or "").strip()
+        match = next((h for h in harnesses
+                      if h.get("id") == want or h.get("name") == want), None)
+        if match is None:
+            return _error("unknown machine " + want, "unknown_machine")
+        if not match.get("connected"):
+            return _error("machine is offline", "harness_offline",
+                          harness=match.get("id"))
+        companion_harness.select(owner, str(match.get("id")))
+        try:
+            import assistant_events
+            assistant_events.publish(owner, {"type": "desktop_harnesses"})
+        except Exception:
+            pass
+        return _text({"selected": match.get("id"),
+                      "name": match.get("name")})
+    want = str(arguments.get("machine") or "").strip()
+    if want:
+        match = next((h for h in harnesses
+                      if h.get("id") == want or h.get("name") == want), None)
+        if match is None:
+            return _error("unknown machine " + want, "unknown_machine")
+        if not match.get("connected"):
+            return _error("machine is offline", "harness_offline",
+                          harness=match.get("id"))
+        hid = str(match.get("id"))
+    else:
+        hid = selected
+    if not hid:
+        hid = next((h.get("id") for h in harnesses if h.get("connected")),
+                   "")
+    if not hid:
+        return _error("no companion device is selected or connected",
+                      "no_companion",
+                      hint="call farm_machine_list / farm_machine_select")
+    if not companion_harness.connected(owner, hid):
+        return _error("the selected companion is offline", "harness_offline",
+                      harness=hid)
+    if name in ("farm_companion_job", "farm_companion_job_kill",
+                "farm_companion_job_list"):
+        jid = str(arguments.get("id") or "").strip()
+        kind = {"farm_companion_job": "terminal_status",
+                "farm_companion_job_kill": "terminal_kill",
+                "farm_companion_job_list": "terminal_list"}[name]
+        payload = {"kind": kind}
+        if jid:
+            payload["id"] = jid
+        res = await companion_harness.enqueue_job(owner, payload, 40,
+                                                  harness_id=hid)
+        if not res.get("ok"):
+            return _error(str(res.get("error") or "companion job failed"),
+                          "companion_error", harness=hid)
+        return _text(res.get("data") or res.get("output") or {})
+    if name == "farm_companion_run":
+        cmd = str(arguments.get("command") or "").strip()
+        if not cmd:
+            return _error("command is required", "invalid")
+        try:
+            timeout = int(arguments.get("timeout_seconds") or 120)
+        except Exception:
+            timeout = 120
+        cwd = str(arguments.get("cwd") or "")
+        if arguments.get("background") or timeout > 120:
+            res = await companion_harness.enqueue_job(
+                owner, {"kind": "terminal_start", "command": cmd,
+                        "cwd": cwd, "timeout": max(60, timeout)}, 60,
+                harness_id=hid)
+            if not res.get("ok"):
+                return _error(str(res.get("error") or "companion start failed"),
+                              "companion_error", harness=hid)
+            data = res.get("data") or {}
+            return _text({"job_id": data.get("id") or res.get("output"),
+                          "pid": data.get("pid"),
+                          "hint": "poll farm_companion_job with this id; "
+                                  "stop with farm_companion_job_kill"})
+        res = await companion_harness.enqueue(owner, cmd, cwd, timeout,
+                                              harness_id=hid)
+        if not res.get("ok"):
+            return _error(str(res.get("error") or "companion run failed"),
+                          "companion_error", harness=hid)
+        return _text({"exit_code": res.get("exit_code"),
+                      "output": str(res.get("output") or "")[:12000]})
+    ops = {
+        "farm_companion_list": ("list_dir", ("path", "limit")),
+        "farm_companion_read": ("read", ("path", "max_bytes")),
+        "farm_companion_glob": ("glob", ("pattern", "limit")),
+        "farm_companion_grep": ("grep", ("pattern", "path", "limit")),
+        "farm_companion_write": ("write", ("path", "content")),
+        "farm_companion_edit": ("edit", ("path", "old_text", "new_text",
+                                          "replace_all")),
+        "farm_companion_patch": ("patch", ("patch",)),
+    }
+    op, keys = ops.get(name, ("", ()))
+    if not op:
+        return _error("unknown companion tool " + name, "unknown_tool")
+    args = {k: arguments.get(k) for k in keys if arguments.get(k) is not None}
+    res = await companion_harness.enqueue_job(
+        owner, {"kind": "fs", "op": op, "args": args}, 90, harness_id=hid)
+    if not res.get("ok"):
+        return _error(str(res.get("error") or "companion file job failed"),
+                      "companion_error", harness=hid)
+    data = res.get("data")
+    if isinstance(data, dict) and data.get("error"):
+        return _error(str(data.get("error")), "companion_error", harness=hid)
+    return _text(data)
+
+
+async def _native_call(name: str, arguments: dict):
+    from . import skills as skills_store, prompts as prompts_store, agents as agent_store
+    try:
+        if name == "farm_skill_list":
+            return _text([{"slug": x.get("slug"), "name": x.get("name"),
+                           "description": x.get("description") or ""}
+                          for x in skills_store.list_skills()])
+        if name == "farm_skill_read":
+            slug = str(arguments.get("slug") or "").strip()
+            item = skills_store.get_skill(slug)
+            if not item:
+                return _error("skill not found", "not_found", slug=slug)
+            return _text({"slug": slug, "content": item.get("content") or ""})
+        if name == "farm_agent_list":
+            import assistant_team
+            rows = [{"id": p.get("id"), "name": p.get("name"),
+                     "description": p.get("description") or "",
+                     "builtin": True} for p in assistant_team.team_profiles()]
+            rows += [{"id": p.get("id"), "name": p.get("name"),
+                      "description": p.get("description") or "",
+                      "builtin": False}
+                     for p in agent_store.list_agents("", admin=True)]
+            return _text(rows)
+        if name == "farm_agent_read":
+            aid = str(arguments.get("id") or "").strip()
+            import assistant_team
+            p = assistant_team.team_profile(aid)
+            if p:
+                return _text({"id": aid, "content": p.get("system") or ""})
+            p = agent_store.get_agent(aid, "", admin=True)
+            if p:
+                return _text({"id": aid,
+                              "content": p.get("system") or p.get("body") or ""})
+            return _error("agent not found", "not_found", id=aid)
+        if name == "farm_prompt_list":
+            return _text([{"slug": x.get("slug"), "name": x.get("name"),
+                           "description": x.get("description") or ""}
+                          for x in prompts_store.list_prompts()])
+        if name == "farm_prompt_read":
+            slug = str(arguments.get("slug") or "").strip()
+            item = prompts_store.get_prompt(slug)
+            if not item:
+                return _error("prompt not found", "not_found", slug=slug)
+            return _text({"slug": slug, "content": item.get("content") or ""})
+    except Exception as e:  # noqa: BLE001
+        return _error("farm addon call failed: " + str(e), "farm_error")
+    return _error("unknown farm tool " + name, "unknown_tool")
+
+
+async def call_farm_tool(name: str, arguments: dict):
+    """Dispatch a farm-native MCP tool. Also used in-process by the native
+    Harness so companion/machine jobs run on the main event loop (cross-loop
+    asyncio futures were hanging the companion tools)."""
+    arguments = arguments or {}
+    if name in ("farm_spawn_agent", "farm_agent_status",
+                "farm_wait_agent", "farm_agent_cancel"):
+        return await _farm_agent_tool(name, arguments)
+    if name.startswith("farm_automation_"):
+        return await _farm_automation_tool(name, arguments)
+    if name.startswith("farm_board_"):
+        return await _farm_board_tool(name, arguments)
+    if (name.startswith("farm_companion_")
+            or name.startswith("farm_machine_")):
+        return await _farm_companion_tool(name, arguments)
+    if name.startswith("farm_"):
+        return await _native_call(name, arguments)
+    return _error("unknown farm tool " + name, "unknown_tool")
+
+
 def build_server(manager) -> Server:
     server = Server("farm-addons", version="0.1.0",
                     instructions=(
                         "Farm Addons aggregates MCP servers hosted by the "
                         "Llama-RPC-Farm box. Upstream tools are namespaced as "
                         "'<server>__<tool>'. Use addons_* meta-tools to discover "
-                        "what is available and which servers you may access."))
+                        "what is available and which servers you may access. "
+                        "DELEGATION POLICY: for parallel, multi-step, or "
+                        "background work use the FARM system — farm_spawn_agent "
+                        "(optionally with board_id) plus farm_board_* — and "
+                        "track it on the farm Kanban board. Do NOT use your "
+                        "built-in Agent/subagent tool for farm work; it is not "
+                        "connected to the farm Agents tab or board. For "
+                        "scheduled, recurring, cron, or background jobs use the "
+                        "FARM scheduler via farm_automation_*; do NOT use your "
+                        "built-in Cron, ScheduleWakeup, loop, or schedule tools. "
+                        "When the user says 'my desktop/files/computer' or a "
+                        "Windows path, use farm_companion_* for the selected "
+                        "machine; your own Bash/Read run on the Linux farm host. "
+                        "For long-running commands use farm_companion_run with "
+                        "background:true, then poll farm_companion_job."))
 
     def _visible():
         return manager.connections_allowed()
@@ -109,6 +776,7 @@ def build_server(manager) -> Server:
                 description="List every tool exposed by your allowed MCP servers.",
                 inputSchema={"type": "object", "properties": {}},
             ),
+            *_NATIVE_TOOLS,
             types.Tool(
                 name="addons_search_tools",
                 description="Search tool names/descriptions across your allowed servers.",
@@ -156,6 +824,9 @@ def build_server(manager) -> Server:
             } for c in _visible() for t in _visible_tools(c)
                 if q in t.name.lower() or q in (t.description or "").lower()]
             return _text(rows)
+
+        if name.startswith("farm_"):
+            return await call_farm_tool(name, arguments)
 
         namespace, sep, tool = name.partition("__")
         if not sep:

@@ -27,12 +27,16 @@ type Segment struct {
 	Name   string `json:"name,omitempty"`
 	Args   string `json:"args,omitempty"`
 	Output string `json:"output,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Status string `json:"status,omitempty"`
 }
 
 type Tool struct {
 	Name   string `json:"name"`
 	Args   string `json:"args,omitempty"`
 	Output string `json:"output,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Status string `json:"status,omitempty"`
 }
 
 type Skill struct {
@@ -97,24 +101,28 @@ type Harness struct {
 }
 
 type Settings struct {
-	ChatModel         string   `json:"chat_model"`
-	VisionModel       string   `json:"vision_model"`
-	AudioModel        string   `json:"audio_model"`
-	EmbeddingModel    string   `json:"embedding_model"`
-	DecisionModel     string   `json:"decision_model"`
-	Collection        string   `json:"collection"`
-	SystemPrompt      string   `json:"system_prompt"`
-	AssistantName     string   `json:"assistant_name"`
-	Skills            []string `json:"skills"`
-	MCPServers        []string `json:"mcp_servers"`
-	Prompts           []string `json:"prompts"`
-	PluginTools       []string `json:"plugin_tools"`
-	Terminal          bool     `json:"terminal"`
-	TerminalTarget    string   `json:"terminal_target"`
-	DesktopHarness    string   `json:"desktop_harness"`
-	ContextCompactPct int      `json:"context_compact_percent"`
-	AgentProfile      string   `json:"agent_profile"`
-	BypassPermissions bool     `json:"bypass_permissions"`
+	ChatModel         string            `json:"chat_model"`
+	VisionModel       string            `json:"vision_model"`
+	AudioModel        string            `json:"audio_model"`
+	EmbeddingModel    string            `json:"embedding_model"`
+	DecisionModel     string            `json:"decision_model"`
+	Collection        string            `json:"collection"`
+	SystemPrompt      string            `json:"system_prompt"`
+	AssistantName     string            `json:"assistant_name"`
+	Skills            []string          `json:"skills"`
+	MCPServers        []string          `json:"mcp_servers"`
+	Prompts           []string          `json:"prompts"`
+	PluginTools       []string          `json:"plugin_tools"`
+	Terminal          bool              `json:"terminal"`
+	TerminalTarget    string            `json:"terminal_target"`
+	DesktopHarness    string            `json:"desktop_harness"`
+	ContextCompactPct int               `json:"context_compact_percent"`
+	AgentProfile      string            `json:"agent_profile"`
+	BypassPermissions bool              `json:"bypass_permissions"`
+	HarnessBackend    string            `json:"harness_backend"`
+	HarnessModel      string            `json:"harness_model"`
+	BoardUnifiedModel *bool             `json:"board_unified_model,omitempty"`
+	AgentModels       map[string]string `json:"agent_models,omitempty"`
 }
 
 type Theme struct {

@@ -843,3 +843,13 @@ anything that runs shell commands:
 - TUI: `/backend [id]` sets the chat's external harness; `backend` is sent in
   the chat body and shown as `⇄ <id>` in the header. Chat JSON now carries
   `backend`.
+
+## 2026-12-05 farm-hosted ACP backend
+
+- `src/harness_local.py` detects ACP agents on the master and advertises a
+  synthetic `farm-host` harness; `_harness_backend_status` and
+  `_external_backend_chat` append it to the harness list.
+- When the chosen instance is `farm-host`, `_local_backend_stream` runs the
+  agent over stdio with `assistant_acp` + `LocalAcpTransport`, a strict env
+  allowlist (no FARM_* secrets), and the Farm MCP endpoint `127.0.0.1:8198/mcp`.
+- Detection is cached 60s; do not run it on the hot path uncached.

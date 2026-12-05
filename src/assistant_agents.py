@@ -132,6 +132,12 @@ def cloud_concurrency() -> int:
 
 def capacity_for_model(model_id: str) -> int:
     """Total inference slots exposed by this model (replicas x parallel)."""
+    if str(model_id or "").startswith("prov:"):
+        # External providers are not capacity-managed by the farm; allow one
+        # agent per provider model so assigning one to a role always works.
+        return 1
+    if str(model_id or "").startswith("harness:"):
+        return 1
     if is_cloud_model(model_id):
         return cloud_concurrency()
     m = _models().get(str(model_id or ""))
@@ -158,10 +164,18 @@ def capacity_for_model(model_id: str) -> int:
 
 def subagent_capacity(model_id: str) -> int:
     """Concurrent sub-agent ceiling: total slots minus one for the chat."""
+    if str(model_id or "").startswith("prov:"):
+        return 1
+    if str(model_id or "").startswith("harness:"):
+        return 1
     return max(0, capacity_for_model(model_id) - 1)
 
 
 def _ctx_total(model_id: str) -> int:
+    if str(model_id or "").startswith("prov:"):
+        return 128000
+    if str(model_id or "").startswith("harness:"):
+        return 200000
     if is_cloud_model(model_id):
         return cloud_context(model_id) * cloud_concurrency()
     m = _models().get(str(model_id or ""))
