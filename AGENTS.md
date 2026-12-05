@@ -180,6 +180,18 @@ Terminal. Broker: `src/companion_harness.py`; detection/routing in
 `_execute_tool_text`). Do not route companion sessions to Open Terminal while
 the harness is active; keep job/result and cookie contracts compatible.
 
+**ACP cloud-harness contract:** definitions live in
+`src/harness_backends.py` (labels, commands, install/login hints, capabilities,
+gating) and are advertised by `src/harness_local.py` (farm host) /
+`farm_addons/manager`-adjacent companion detection. Only advertise a definition
+when both the ACP adapter and its backing CLI resolve. Model lists and context
+windows are read from a real ACP `session/new`; never hardcode them. A new
+session injects machine/delegation context, selected Skills, recent transcript,
+the farm MCP server, and selected MCP upstreams. Harness grants are per key
+(`harness_backends` in Access) and the farm backend is always-on with no card.
+Keep `docs/harness-backends.md`, `docs/assistant.md`, the companion README, and
+the site `harness.html` in sync for any new adapter or behavior.
+
 ## CLI, docs, and public-site sync (required)
 
 Every user-facing change must leave the CLI, docs, and public site in sync:

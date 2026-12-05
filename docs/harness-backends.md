@@ -96,8 +96,11 @@ A pinned definition that cannot start **refuses** the turn. Codes:
 | `backend_auth_required` | host advertises it but is signed out |
 | `capability_missing` | backend lacks a capability the request needs |
 
-The UI shows the code + host + Retry. It never substitutes another host or the
-farm loop.
+At the start of a turn the resolver picks a connected host that looks signed in.
+If the previous host is offline, another host advertising the same definition is
+used (the ACP session starts fresh because sessions are host-specific). If no
+usable host exists the turn refuses with the code above; it never falls back to
+the farm loop for a harness-selected chat.
 
 ## Access gating
 
@@ -125,11 +128,13 @@ instance on the host.
 ## Selection, approvals, resume
 
 - **Routing is the model picker.** The Harness **Settings → Models → Chat**
-  picker lists farm/cloud models plus a **Cloud harnesses** group with each
-  connected, granted harness (e.g. `Claude Code · Farm host`). Selecting one
-  routes the chat there; selecting a model routes to the farm loop. The choice
-  is saved as `harness_backend` and sent per turn (`backend`), and the chat
-  record keeps its backend.
+  picker lists farm/cloud models plus one provider group per connected,
+  granted harness (e.g. `Claude Code · Farm host`, `Kiro · Farm host`). The
+  groups and their models are built dynamically from each host's ACP session;
+  selecting a harness model routes the chat there, and selecting a farm/cloud
+  model routes to the farm loop. The choice is saved as `harness_backend` and
+  sent per turn (`backend`), and the chat record keeps its backend. The farm
+  backend is the always-on default and has no Cloud Harnesses card.
 - **Approvals.** ACP `session/request_permission` becomes the normal Harness
   approval modal; the selected option is sent back as the ACP outcome, and a
   skip/cancel sends `cancelled`. The only auto-approval is **Full bypass**, which
@@ -143,21 +148,53 @@ instance on the host.
 
 ## Anti-ban status
 
-Detection is passive (`--version` only); no login, MCP, hooks, or credential
-reads. Instances use the host's own sign-in. We do not share, centralize, or
-resell subscriptions, and we do not emulate provider permission modes.
+Supported adapters are the vendors' own ACP surfaces: `claude-agent-acp`,
+`codex-acp`, `agent acp` (Cursor), `kiro-cli acp`, `copilot --acp --stdio`,
+`agy acp` (Antigravity), and `opencode acp`.
 
-## Farm tools the agent receives
+Detection is passive (`--version` only); no login, MCP probe, hooks, or
+credential reads. Instances use the host's own sign-in. We do not share,
+centralize, relay, or resell subscriptions; we do not multiplex one account
+across users, auto-approve provider-mandated prompts, or emulate provider
+permission modes. Gating ensures a key only sees harnesses an admin granted.
+
+## Farm tools and context the agent receives
 
 `backend_session_new` asks the host to include the **Farm Addons MCP endpoint**
 (the plain addon surface, `http://<farm>:8198/mcp`, Bearer = the host's own
-access key) in ACP `session/new` as an HTTP MCP server named `farm`. That gives
-Claude Code the same aggregated MCP tools the Harness sees, scoped to the key's
-grants. The key stays on the host (the companion builds the entry; the farm never
-echoes it) and is never written to farm config. Skills/Prompts/Agents are not MCP
-tools — they remain Harness context/resources. Disable with `mcp_farm:false` on
-the job. Note the adapter needs Claude Code ≥ 2.1.328 to accept session MCP
-servers.
+access key) in ACP `session/new` as an HTTP MCP server named `farm`, plus the
+user's selected MCP upstreams as additional ACP `mcpServers` entries. That gives
+the external agent the same aggregated MCP tools the Harness sees, scoped to the
+key's grants. The key stays on the host and is never written to farm config.
+
+On a new session the prompt also carries:
+
+- machine/companion context and the Farm delegation policy;
+- the selected Skills' instructions (Skills/Prompts/Agents remain Harness
+  context/resources, not MCP tools);
+- a recent-transcript summary so a fresh host does not start blind;
+- the current user turn.
+
+Approvals use the normal modal. `mcp_farm:false` disables the farm MCP entry.
+Claude Code needs adapter ≥ 2.1.328 to accept session MCP servers.
+
+## Model discovery, context, and redundancy
+
+- Each definition is a **provider** in the picker. Its model list comes from a
+  short ACP session: `configOptions` (ACP v1) or `models.availableModels`
+  (Kiro v2). Nothing is hardcoded; if a host is not installed/signed in its
+  card shows the install/login command with a Copy button.
+- Context windows are read from model metadata where the adapter advertises
+  them (`contextWindow`, `contextSize`, `maxInputTokens`, metadata). Adapters
+  that do not advertise a window fall back to the provider's documented input
+  limit for budgeting.
+- **Redundancy:** multiple hosts can advertise the same definition. The
+  resolver prefers a host that reports `signed_in`, skips offline/signed-out
+  hosts, and honors a pinned `harness_id` when it is usable. A host dying
+  mid-turn fails that turn; the next turn resolves to another usable host.
+- **Gating:** `harness_backends` on the key/group controls which definitions a
+  user sees. `null` means all enabled definitions; a list is an allowlist. The
+  farm backend is always available and is not listed in Access grants.
 
 ## Farm-hosted backends
 
