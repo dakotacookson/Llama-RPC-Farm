@@ -191,8 +191,9 @@ _SETTINGS_KEYS = {
     "decision_model", "collection", "system_prompt", "assistant_name",
     "temperature", "max_tokens", "skills", "mcp_servers", "plugin_tools",
     "prompts", "terminal", "terminal_target", "desktop_harness",
-    "context_compact_percent", "agent_profile", "bypass_permissions",
-    "board_unified_model", "agent_models", "planner_model",
+    "context_compact_percent", "context_compaction", "agent_profile",
+    "bypass_permissions", "board_unified_model", "agent_models",
+    "planner_model",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -1348,6 +1349,9 @@ def _normalize_store(data: dict) -> dict:
                                       (c.get("pinned_docs") or [])[:16]],
                       "workspace": _clean_workspace(c.get("workspace")),
                       "harness_id": _clean_harness_id(c.get("harness_id")),
+                      "summary": str(c.get("summary") or "")[:24000],
+                      "summary_upto": int(c.get("summary_upto") or 0),
+                      "summary_anchor": str(c.get("summary_anchor") or "")[:64],
                       "archived": bool(c.get("archived")),
                       "created": float(c.get("created") or time.time()),
                       "updated": float(c.get("updated") or time.time())})
@@ -1468,6 +1472,9 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
                 clean[k] = max(50, min(100, int(v)))
             except Exception:
                 pass
+        elif k == "context_compaction":
+            mode = str(v or "").strip().lower()
+            clean[k] = mode if mode in ("summarize", "truncate") else "summarize"
         elif k in ("skills", "mcp_servers", "plugin_tools", "prompts"):
             vals = v if isinstance(v, list) else []
             clean[k] = [str(x)[:200] for x in vals[:200]]
@@ -1657,6 +1664,9 @@ def _clear_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
     chat["messages"] = []
     chat["pinned_docs"] = []
     chat["title"] = "New chat"
+    chat["summary"] = ""
+    chat["summary_upto"] = 0
+    chat["summary_anchor"] = ""
     chat["updated"] = time.time()
     data["active_chat"] = chat_id
     _write_store(owner, data, key)
@@ -1744,6 +1754,9 @@ async def revert_chat(chat_id: str, k: RevertIn, request: Request):
     msgs = chat.get("messages") or []
     keep = max(0, min(len(msgs), int(k.index or 0)))
     chat["messages"] = msgs[:keep]
+    chat["summary"] = ""
+    chat["summary_upto"] = 0
+    chat["summary_anchor"] = ""
     chat["updated"] = time.time()
     _write_store(owner, data, key)
     assistant_events.publish(owner, {
@@ -3352,11 +3365,17 @@ def _estimate_tokens(messages) -> int:
     return total
 
 
-def _compact_messages(messages, limit: int, percent: int = 90):
-    """Keep system context + the newest turns under the model's real window.
+def _msg_content(m) -> str:
+    return str((m.get("content") if isinstance(m, dict)
+                else getattr(m, "content", "")) or "")
 
-    This is deterministic context compaction: old turns are dropped behind a
-    visible system marker. It never mutates the stored chat history.
+
+def _compaction_split(messages, limit: int, percent: int = 90):
+    """Split history into (system, kept, dropped) under the model's window.
+
+    Deterministic: system blocks are trimmed first if they alone exceed the
+    budget, then the newest conversation turns that fit are kept. Returns the
+    dropped prefix (oldest turns) so callers can summarize it.
     """
     pct = max(50, min(100, int(percent or 90)))
     budget = max(512, int(limit * pct / 100) - 512)
@@ -3366,18 +3385,12 @@ def _compact_messages(messages, limit: int, percent: int = 90):
         role = m.get("role") if isinstance(m, dict) else getattr(m, "role", "")
         (system if role == "system" else convo).append(m)
 
-    def _content(m):
-        return str((m.get("content") if isinstance(m, dict)
-                    else getattr(m, "content", "")) or "")
-
-    # Keep system instructions/pinned context first, but trim the largest
-    # system blocks if they alone exceed the budget.
     sys_tokens = _estimate_tokens(system)
     if sys_tokens > budget and system:
         max_chars = max(512, (budget * 4) // max(1, len(system)))
         trimmed = []
         for m in system:
-            c = _content(m)
+            c = _msg_content(m)
             if len(c) > max_chars:
                 c = c[:max_chars] + "\n[context truncated to fit model window]"
             trimmed.append({"role": "system", "content": c})
@@ -3393,21 +3406,213 @@ def _compact_messages(messages, limit: int, percent: int = 90):
         kept.append(m)
         used += t
     kept.reverse()
-    dropped = len(convo) - len(kept)
-    # Qwen-family chat templates reject a system message anywhere except the
-    # first message. Combine all system context (and the compaction marker)
-    # into ONE leading system message instead of emitting a second system
-    # message ahead of the kept conversation.
+    dropped = convo[:len(convo) - len(kept)]
+    return system, kept, dropped, pct
+
+
+def _assemble_compacted(system, kept, summary: str, dropped: int,
+                        limit: int, pct: int):
+    """Combine system + optional rolling summary + kept turns into one leading
+    system message. Qwen-family chat templates reject a system message
+    anywhere except the first message, so never emit a second system turn."""
     sys_text = "\n\n".join(
-        c for c in (_content(m).strip() for m in system) if c)
+        c for c in (_msg_content(m).strip() for m in system) if c)
+    summary = str(summary or "").strip()
+    if summary:
+        label = ("[conversation summary] Earlier turns were condensed to fit "
+                 f"this model's context window ({limit} tokens, {pct}% budget):")
+        block = label + "\n" + summary
+        sys_text = (sys_text + "\n\n" + block) if sys_text else block
     if dropped:
         marker = (f"[context compacted] {dropped} earlier conversation "
                   "message(s) omitted to fit this model's configured "
                   f"context window ({limit} tokens, {pct}% budget).")
+        if summary:
+            marker += " Prefer the summary above for context that is missing."
         sys_text = (sys_text + "\n\n" + marker) if sys_text else marker
     out = [{"role": "system", "content": sys_text}] if sys_text else []
     out.extend(kept)
-    return out, dropped
+    return out
+
+
+def _compact_messages(messages, limit: int, percent: int = 90):
+    """Keep system context + the newest turns under the model's real window.
+
+    Deterministic truncation fallback: old turns are dropped behind a visible
+    system marker. It never mutates the stored chat history.
+    """
+    system, kept, dropped, pct = _compaction_split(messages, limit, percent)
+    return (_assemble_compacted(system, kept, "", len(dropped), limit, pct),
+            len(dropped))
+
+
+# Below this many tokens in the *unsummarized tail*, reuse the existing rolling
+# summary instead of paying for another summarization model call. This keeps a
+# sliding-window chat from summarizing on every single turn.
+SUMMARIZE_MIN_TAIL_TOKENS = 400
+SUMMARIZE_MAX_INPUT_CHARS = 60_000
+SUMMARIZE_MAX_MESSAGES = 240
+SUMMARIZE_MAX_OUTPUT_TOKENS = 700
+SUMMARIZE_TIMEOUT_SECONDS = 120.0
+
+
+def _chat_summary(owner: str, chat_id: str, key: str = "") -> dict:
+    """Rolling summary persisted on the chat record (empty when absent)."""
+    if not owner or not chat_id:
+        return {}
+    try:
+        data = _read_store(owner, key)
+        chat = _find_chat(data, chat_id) or {}
+    except Exception:
+        return {}
+    text = str(chat.get("summary") or "").strip()
+    if not text:
+        return {}
+    try:
+        upto = int(chat.get("summary_upto") or 0)
+    except Exception:
+        upto = 0
+    return {"text": text, "upto": upto,
+            "anchor": str(chat.get("summary_anchor") or "")}
+
+
+@_store_locked
+def _save_chat_summary(owner: str, chat_id: str, key: str, text: str,
+                       upto: int, anchor: str) -> None:
+    if not owner or not chat_id:
+        return
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        return
+    chat["summary"] = str(text or "")[:24000]
+    chat["summary_upto"] = max(0, int(upto or 0))
+    chat["summary_anchor"] = str(anchor or "")[:64]
+    _write_store(owner, data, key)
+
+
+def _summary_anchor(messages) -> str:
+    if not messages:
+        return ""
+    return hashlib.sha256(_msg_content(messages[0]).encode("utf-8")).hexdigest()[:32]
+
+
+async def _summarize_dropped(dropped, prev_summary: str, *, base: str,
+                             headers: dict, payload_model: str) -> str:
+    """Summarize the dropped turns (plus the prior rolling summary) with the
+    active model. Returns the new summary text; raises on failure."""
+    if not base or not payload_model:
+        raise RuntimeError("no model endpoint for summarization")
+    lines = []
+    budget = SUMMARIZE_MAX_INPUT_CHARS
+    if prev_summary:
+        block = "Previous summary:\n" + str(prev_summary)[:8000]
+        lines.append(block)
+        budget -= len(block)
+    for m in list(dropped)[:SUMMARIZE_MAX_MESSAGES]:
+        content = _msg_content(m).strip()
+        if not content:
+            continue
+        if len(content) > 4000:
+            content = content[:4000] + " …"
+        role = str(m.get("role") if isinstance(m, dict)
+                   else getattr(m, "role", "") or "user")
+        line = f"{role}: {content}"
+        if budget - len(line) < 0:
+            break
+        budget -= len(line)
+        lines.append(line)
+    if not lines:
+        raise RuntimeError("nothing to summarize")
+    system = (
+        "You compress chat history for an AI assistant. Write a dense, "
+        "faithful summary of the earlier conversation. Preserve: user goals "
+        "and constraints, decisions and rationale, key facts/values/IDs, the "
+        "current state of any task, files or commands touched, open questions, "
+        "and commitments. Drop pleasantries, filler, and repetition. Use short "
+        "labelled bullets. Never invent details. Output only the summary.")
+    payload = {
+        "model": payload_model,
+        "messages": [
+            {"role": "system", "content": system},
+            {"role": "user", "content": "\n\n".join(lines)},
+        ],
+        "stream": False,
+        "max_tokens": SUMMARIZE_MAX_OUTPUT_TOKENS,
+    }
+    timeout = httpx.Timeout(connect=10.0, read=SUMMARIZE_TIMEOUT_SECONDS,
+                            write=30.0, pool=30.0)
+    async with httpx.AsyncClient(timeout=timeout) as client:
+        r = await client.post(_openai_chat_url(base), json=payload,
+                              headers=headers or {})
+        if r.status_code != 200:
+            body = (await r.aread()).decode("utf-8", "replace")[:400]
+            raise RuntimeError(f"summarize HTTP {r.status_code}: {body}")
+        ev = r.json()
+    msg = ((ev.get("choices") or [{}])[0].get("message") or {})
+    out = msg.get("content")
+    if isinstance(out, list):
+        out = "".join(str((x or {}).get("text") or "")
+                      if isinstance(x, dict) else str(x) for x in out)
+    out = str(out or "").strip()
+    if not out:
+        raise RuntimeError("empty summary")
+    return out[:24000]
+
+
+async def _compact_with_summary(messages, limit: int, percent: int, *,
+                                owner: str, chat_id: str, key: str,
+                                base: str, headers: dict,
+                                payload_model: str):
+    """Summarization compaction with a persisted rolling summary.
+
+    Falls back to deterministic truncation when no summary can be produced
+    (no model, cold/error/timeout), so a turn is never blocked by compaction.
+    """
+    system, kept, dropped, pct = _compaction_split(messages, limit, percent)
+    if not dropped:
+        return _assemble_compacted(system, kept, "", 0, limit, pct), 0
+    prev = {}
+    try:
+        prev = await run_in_threadpool(_chat_summary, owner, chat_id, key)
+    except Exception:
+        prev = {}
+    anchor = _summary_anchor(dropped)
+    prev_text = str(prev.get("text") or "").strip()
+    try:
+        prev_upto = int(prev.get("upto") or 0)
+    except Exception:
+        prev_upto = 0
+    # A stored summary is reusable only when it still starts at the same oldest
+    # dropped message and does not over-claim the current dropped prefix.
+    valid = (bool(prev_text) and prev.get("anchor") == anchor
+             and 0 <= prev_upto <= len(dropped))
+    summary = prev_text if valid else ""
+    tail = dropped[prev_upto:] if valid else dropped
+
+    if not summary or _estimate_tokens(tail) >= SUMMARIZE_MIN_TAIL_TOKENS:
+        try:
+            merged = await _summarize_dropped(
+                tail, summary, base=base, headers=headers,
+                payload_model=payload_model)
+            summary = merged
+            try:
+                await run_in_threadpool(
+                    _save_chat_summary, owner, chat_id, key,
+                    summary, len(dropped), anchor)
+            except Exception:
+                pass
+        except Exception as e:  # noqa: BLE001
+            _alog("compact_summary_failed model=%s error=%s",
+                  payload_model, str(e)[:300], level=logging.WARNING)
+            if not summary:
+                out = _assemble_compacted(system, kept, "", len(dropped),
+                                          limit, pct)
+                return out, len(dropped)
+    out = _assemble_compacted(system, kept, summary, len(dropped), limit, pct)
+    return out, len(dropped)
+
+
 
 
 def _terminal_harness(request: Request | None) -> bool:
@@ -4231,8 +4436,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
     return f"[error] unknown kanban tool: {tool}"
 
 
-_BOARD_POST_TOOL = {
-    "type": "function",
+_BOARD_POST_TOOL = {    "type": "function",
     "function": {
         "name": "board_post",
         "description": (
@@ -4522,6 +4726,40 @@ _CANCEL_AGENT_TOOL = {
     },
 }
 
+_MESSAGE_AGENTS_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "message_agents",
+        "description": (
+            "Send a short coordination message to another agent in the same "
+            "run, or broadcast to all of them. Recipients receive it at their "
+            "next tool round, so use it for hand-offs, shared facts, "
+            "interface/contract changes, and blockers — not for results "
+            "(wait_agents returns those). Keep it terse."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "to": {"type": "string",
+                       "description": "Agent id, or * to broadcast to the run"},
+                "text": {"type": "string"},
+            },
+            "required": ["to", "text"],
+        },
+    },
+}
+
+_READ_AGENT_MESSAGES_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "read_agent_messages",
+        "description": (
+            "Read coordination messages sent to you (or broadcast to your run) "
+            "by other agents since your last check."),
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+
 
 _AUTOMATION_TOOLS = [
     ("automation_list", "List this user's scheduled tasks and heartbeats.", {}),
@@ -4785,6 +5023,30 @@ def _terminal_text(out: dict) -> str:
     return (head + "\n" + body + tail)[:12000]
 
 
+_BOARD_VERDICT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "board_verdict",
+        "description": (
+            "Final review verdict for the card you are reviewing. Call this "
+            "exactly once when your review is complete. PASS lands the card; "
+            "FAIL blocks it with your findings so it can be retried. Inspect "
+            "the actual change first (git diff/status or the changed files). "
+            "Be strict: PASS only when the change matches the card and the "
+            "prior reports, with no unaddressed correctness/security issue."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "verdict": {"type": "string", "enum": ["pass", "fail"]},
+                "text": {"type": "string",
+                         "description": "Findings, evidence, and (for fail) the exact fixes needed"},
+            },
+            "required": ["verdict", "text"],
+        },
+    },
+}
+
+
 _KANBAN_TOOLS = [
     ({"type": "function", "function": {
         "name": "board_create",
@@ -4903,8 +5165,14 @@ _SOFTWARE_TEAM_TOOL = {
 }
 
 def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
-                          companion=False, farm_native=False):
+                          companion=False, farm_native=False, review_card=""):
     tools, dispatch = [], {}
+    # Final-review agents submit a verdict instead of using the interactive
+    # board tools. Offered only when this agent is bound to a review card.
+    if review_card:
+        tools.append(_BOARD_VERDICT_TOOL)
+        dispatch["board_verdict"] = {"kind": "board_verdict",
+                                     "card_id": str(review_card)}
     # Main chat only: structured clarifying questions. Sub-agents must never
     # talk to the user, so they get no ask_user tool.
     tools.append(_TODOS_TOOL)
@@ -4995,6 +5263,12 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                            (_CANCEL_AGENT_TOOL, "cancel_agent")):
             tools.append(spec)
             dispatch[name] = {"kind": "agents", "tool": name}
+    # Inter-agent coordination is available to the orchestrator and to
+    # sub-agents (messaging only — it never grants spawn).
+    for spec, name in ((_MESSAGE_AGENTS_TOOL, "message_agents"),
+                       (_READ_AGENT_MESSAGES_TOOL, "read_agent_messages")):
+        tools.append(spec)
+        dispatch[name] = {"kind": "agent_bus", "tool": name}
     if c.terminal_enabled and (companion or farm_native or
                                ctx.get("terminal_installed")):
         tools.append(_TERMINAL_TOOL)
@@ -5875,6 +6149,34 @@ def _loop_limits(owner: str, store_key: str) -> tuple[int, int]:
     return max(1, min(rounds, 500)), max(1, min(same, 50))
 
 
+def _handle_board_verdict(agent: dict, args: dict) -> str:
+    """Final review agent submits PASS/FAIL for its bound card."""
+    owner = str(agent.get("owner") or "")
+    card_id = str(agent.get("review_card_id") or "")
+    verdict = str(args.get("verdict") or "").strip().lower()
+    text = str(args.get("text") or "")
+    if not card_id:
+        return "[error] no card is bound to this review"
+    if verdict not in ("pass", "fail", "passed", "failed"):
+        return "[error] verdict must be pass or fail"
+    try:
+        card = assistant_board.apply_verdict(
+            owner, card_id, verdict, text=text,
+            actor=str(agent.get("id") or ""))
+    except Exception as e:  # noqa: BLE001
+        return f"[error] {e}"
+    agent["_verdict"] = ("pass" if card.get("review_state") == "passed"
+                         else "fail")
+    try:
+        assistant_events.publish(owner, {
+            "type": "board", "chat_id": card.get("chat_id") or "",
+            "card_id": card_id, "action": "review_verdict"})
+    except Exception:
+        pass
+    return (f"Verdict recorded: {card.get('review_verdict')} — card status "
+            f"{card.get('status')}.")
+
+
 async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                         user: str, session: str, companion: bool = False) -> None:
     """Background sub-agent: own context, own tool loop, concise report."""
@@ -5898,7 +6200,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
         headers = fwd
     tools, dispatch = _assistant_tool_specs(
         ctx, c, allow_agents=False, for_subagent=True, companion=companion,
-        farm_native=bool(ctx.get("farm_native")))
+        farm_native=bool(ctx.get("farm_native")),
+        review_card=str(agent.get("review_card_id") or ""))
     system = _agent_system_prompt(agent, ctx, c)
     if str(agent.get("profile_system") or "").strip():
         system += ("\n\nAgent profile (" +
@@ -5923,6 +6226,11 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                 raise asyncio.CancelledError()
             if _max_rounds > 0 and rounds >= _max_rounds:
                 raise RuntimeError("tool_round_limit: agent exceeded its round budget")
+            _bus_msgs = assistant_agents.drain_messages(agent)
+            if _bus_msgs:
+                convo.append({"role": "user",
+                              "content": "[agent coordination]\n"
+                              + assistant_agents.format_messages(_bus_msgs)})
             payload = {"model": payload_model, "messages": convo,
                        "stream": True}
             if tools:
@@ -6073,6 +6381,12 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     todos = _normalize_todos(args)
                     assistant_agents.set_todos(aid, todos)
                     text_out = _todo_summary(todos)
+                elif spec.get("kind") == "agent_bus":
+                    text_out = await _handle_agent_bus_tool(
+                        spec.get("tool"), args,
+                        owner=agent.get("owner") or "", agent=agent)
+                elif spec.get("kind") == "board_verdict":
+                    text_out = _handle_board_verdict(agent, args)
                 else:
                     text_out = await _execute_tool_text(
                         name, args, spec, user, session, terminal_err,
@@ -6087,6 +6401,41 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     and rounds == 0):
                 convo.append({"role": "user", "content": _board_nudge(agent)})
             rounds += 1
+
+
+async def _handle_agent_bus_tool(tool, args, *, owner: str,
+                                 agent: dict | None = None,
+                                 scope: str = "", from_name: str = "") -> str:
+    """Shared agent-to-agent coordination bus (message_agents / read)."""
+    owner = str(owner or "")
+    if agent is not None:
+        scope = assistant_agents.scope_of(agent)
+        from_id = str(agent.get("id") or "")
+        from_name = str(agent.get("name") or from_id)
+    else:
+        from_id = "orchestrator"
+        from_name = from_name or "orchestrator"
+    if tool == "read_agent_messages":
+        try:
+            msgs = (assistant_agents.drain_messages(agent) if agent is not None
+                    else assistant_agents.drain_orchestrator(owner, scope))
+        except Exception as e:  # noqa: BLE001
+            return f"[error] {e}"
+        if not msgs:
+            return "No new messages."
+        return assistant_agents.format_messages(msgs)
+    if tool == "message_agents":
+        to = str(args.get("to") or "*").strip() or "*"
+        text = str(args.get("text") or "")
+        try:
+            m = assistant_agents.send_message(
+                owner, scope, from_id, to, text, from_name=from_name)
+        except ValueError as e:
+            return f"[error] {e}"
+        except Exception as e:  # noqa: BLE001
+            return f"[error] {e}"
+        return f"Message sent to {to} (seq {m.get('seq')})."
+    return f"[error] unknown agent bus tool: {tool}"
 
 
 async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
@@ -6566,6 +6915,90 @@ async def _board_alert(owner: str, card_id: str, title: str, status: str,
         pass
 
 
+_FILE_WRITE_TOOL_NAMES = {
+    "write", "edit", "patch", "apply_patch", "write_bin",
+    "worktree_create", "vcs_commit", "git_commit",
+}
+
+
+def _agent_changed_files(agent: dict, card: dict) -> list:
+    """Heuristic: did this card change any files? Used to decide whether the
+    final review agent must run. Explicit tool writes (or card-declared files)
+    count; read-only research/planning cards do not."""
+    files = [str(x).strip() for x in (card.get("files") or [])
+             if str(x).strip()]
+    if files:
+        return files[:200]
+    for s in (agent.get("steps") or []):
+        if not isinstance(s, dict) or s.get("kind") != "tool_call":
+            continue
+        if str(s.get("name") or "") in _FILE_WRITE_TOOL_NAMES:
+            return ["(workspace diff — see review findings)"]
+    return []
+
+
+def _spawn_review_agent(agent: dict, ctx: dict, c, fwd: dict, user: str,
+                        session: str, companion: bool, card: dict,
+                        changed: list) -> dict:
+    """Spawn the final review agent bound to `card` (verdict is final)."""
+    owner = agent.get("owner") or ""
+    key = agent.get("store_key") or ""
+    card_id = str(card.get("id") or "")
+    model = str(agent.get("model") or getattr(c, "model", "") or "")
+    prof = _agent_profile(owner, key, "code-reviewer",
+                          include_team=True) or {}
+    rmodel = str(prof.get("model") or model)
+    ev = card.get("evidence") or {}
+    task = (
+        "You are the FINAL REVIEW agent for a Kanban card. The implementation "
+        "is finished; do not redo it. Decide whether it can land.\n\n"
+        f"Card: {card.get('title') or ''}\n\n{card.get('body') or ''}\n\n"
+        "Worker report:\n" + str(ev.get("summary") or "")[:8000] + "\n\n"
+        "Files changed:\n"
+        + ("\n".join("- " + str(f) for f in changed[:50]) or "- (see workspace)")
+        + "\n\nInspect the actual change in the workspace (git_status / git_diff, "
+        "or read the changed files). Check correctness, scope, tests, secrets, "
+        "path confinement, and that it satisfies the card and prior stage "
+        "reports. Then call `board_verdict` exactly once with pass or fail and "
+        "concrete findings. PASS only when it is safe to land; FAIL must say "
+        "exactly what needs fixing.")
+    rev = assistant_agents.create(
+        owner, key, "review: " + str(card.get("title") or "")[:60],
+        rmodel, task, parent_chat=str(card.get("chat_id") or ""))
+    rev["run_id"] = str(agent.get("run_id") or "")
+    rev["board_dir"] = str(agent.get("board_dir") or "")
+    rev["review_card_id"] = card_id
+    rev["agent_profile"] = "code-reviewer"
+    rev["profile_system"] = str(prof.get("system") or "")
+    rev["agent_rules"] = prof.get("permissions") or []
+    rev["max_rounds"] = _dynamic_round_budget(rmodel, task)
+    assistant_agents.spawn(
+        rev, lambda ag, ctx=ctx: _run_review_agent(
+            ag, ctx, c, fwd, user, session, companion))
+    return rev
+
+
+async def _run_review_agent(agent: dict, ctx: dict, c, fwd: dict,
+                            user: str, session: str,
+                            companion: bool = False) -> None:
+    card_id = str(agent.get("review_card_id") or "")
+    try:
+        await _run_subagent(agent, ctx, c, fwd, user, session, companion)
+    finally:
+        if card_id and not agent.get("_verdict"):
+            try:
+                assistant_board.apply_verdict(
+                    agent.get("owner") or "", card_id, "fail",
+                    text=("Reviewer finished without calling board_verdict; "
+                          "treated as FAIL. Inspect the change manually."),
+                    actor=str(agent.get("id") or ""))
+                assistant_events.publish(agent.get("owner") or "", {
+                    "type": "board", "card_id": card_id,
+                    "action": "review_verdict"})
+            except Exception:
+                pass
+
+
 async def _run_board_card_agent(agent: dict, ctx: dict, c, fwd: dict,
                                 user: str, session: str,
                                 companion: bool = False) -> None:
@@ -6594,10 +7027,31 @@ async def _run_board_card_agent(agent: dict, ctx: dict, c, fwd: dict,
         if status in ("error", "failed"):
             assistant_board.fail_card(owner, card_id, aid,
                                       str(a.get("error") or "agent failed"))
+            await _board_alert(owner, card_id, agent.get("name") or "",
+                               "failed", str(a.get("error") or "agent failed"))
         else:
-            assistant_board.complete_card(owner, card_id, aid, summary=summary)
-        await _board_alert(owner, card_id, agent.get("name") or "",
-                           status or "done", summary)
+            card = assistant_board.get_card(owner, card_id) or {}
+            changed = _agent_changed_files(a, card)
+            review_requested = False
+            if changed:
+                try:
+                    rev = _spawn_review_agent(agent, ctx, c, fwd, user, session,
+                                              companion, card, changed)
+                    assistant_board.request_review(
+                        owner, card_id, reviewer_agent=rev["id"],
+                        files=changed, actor=aid)
+                    review_requested = True
+                    await _board_alert(
+                        owner, card_id, agent.get("name") or "", "review",
+                        "final review agent started: " + rev["name"])
+                except Exception as e:  # noqa: BLE001
+                    _alog("review_spawn_failed card=%s error=%s", card_id,
+                          str(e)[:300], level=logging.WARNING)
+            if not review_requested:
+                assistant_board.complete_card(owner, card_id, aid,
+                                              summary=summary)
+                await _board_alert(owner, card_id, agent.get("name") or "",
+                                   "done", summary)
     except asyncio.CancelledError:
         try:
             assistant_board.release_card(owner, card_id, aid, "cancelled")
@@ -6683,6 +7137,20 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     final = f"Stopped after {max_rounds} tool rounds."
                     break
                 rounds += 1
+                _bus_scope = ""
+                try:
+                    _run = _board_get(_owner(request),
+                                      getattr(c, "chat_id", "") or "") or {}
+                    _bus_scope = str(_run.get("run_id")
+                                     or getattr(c, "chat_id", "") or "")
+                except Exception:
+                    _bus_scope = str(getattr(c, "chat_id", "") or "")
+                _bus_msgs = assistant_agents.drain_orchestrator(
+                    _owner(request), _bus_scope)
+                if _bus_msgs:
+                    convo.append({"role": "user",
+                                  "content": "[agent coordination]\n"
+                                  + assistant_agents.format_messages(_bus_msgs)})
                 latest_user = _latest_user_text(convo)
                 if plugin_owner and companion_harness.connected(plugin_owner):
                     tr = await _desktop_plugin_transform(
@@ -6890,6 +7358,15 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         text = await _handle_agent_tool(
                             spec.get("tool"), args, ctx or {}, c, request,
                             fwd, user, session, companion=companion)
+                    elif spec.get("kind") == "agent_bus":
+                        _run = _board_get(_owner(request),
+                                          getattr(c, "chat_id", "") or "") or {}
+                        text = await _handle_agent_bus_tool(
+                            spec.get("tool"), args, owner=_owner(request),
+                            agent=None,
+                            scope=str(_run.get("run_id")
+                                      or getattr(c, "chat_id", "") or ""),
+                            from_name="orchestrator")
                     elif spec.get("kind") == "automation":
                         text = await _handle_automation_tool(
                             spec.get("tool"), args, request,
@@ -7194,11 +7671,35 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         _settings = _load_settings(_owner(request), _store_key(request))
         _pct = int(_settings.get("context_compact_percent") or 90)
     except Exception:
+        _settings = {}
         _pct = 90
     _ctx_limit = _model_context_tokens(
         c.model, (provider or {}).get("context") if provider else None)
     _before = len(msgs)
-    msgs, _dropped = _compact_messages(msgs, _ctx_limit, _pct)
+    if str(_settings.get("context_compaction") or "summarize") == "truncate":
+        msgs, _dropped = _compact_messages(msgs, _ctx_limit, _pct)
+    else:
+        _sum_base = (provider_base if provider else
+                     (OLLAMA_CLOUD_BASE if cloud else _gateway_url("")))
+        _sum_headers = {}
+        if provider:
+            if provider_key:
+                _sum_headers["authorization"] = "Bearer " + provider_key
+        elif cloud:
+            if cloud_key:
+                _sum_headers["authorization"] = f"Bearer {cloud_key}"
+        else:
+            _sid = request.cookies.get("farm_session") if request else ""
+            if _sid:
+                _sum_headers["cookie"] = "farm_session=" + _sid
+            _tok = access.request_key(request) if request else ""
+            if _tok:
+                _sum_headers["authorization"] = f"Bearer {_tok}"
+        msgs, _dropped = await _compact_with_summary(
+            msgs, _ctx_limit, _pct, owner=_owner(request),
+            chat_id=c.chat_id, key=_store_key(request),
+            base=_sum_base, headers=_sum_headers,
+            payload_model=(provider_model or cloud_model or c.model))
     if _dropped:
         _alog("chat_compact model=%s context=%d pct=%d dropped=%d",
               c.model, _ctx_limit, _pct, _dropped)

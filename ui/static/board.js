@@ -354,6 +354,7 @@
       (c.parent_id ? '<span class="kb-badge sub">sub</span>' : "") + "</div>" +
       '<div class="kb-meta"><span class="kb-model">' + esc(m || "no model") + "</span>" +
       (c.agent_profile ? '<span class="kb-role">' + esc(c.agent_profile) + "</span>" : "") +
+      (c.review_state ? '<span class="kb-badge review ' + esc(c.review_state) + '">review ' + esc(c.review_state) + "</span>" : "") +
       (c.assignee_agent_id ? '<span class="kb-agent">● agent</span>' : "") +
       (deps ? '<span class="kb-deps">⛓ ' + deps + "</span>" : "") +
       (c.attempts ? '<span class="kb-attempts">try ' + c.attempts + "/" + (c.max_attempts || 3) + "</span>" : "") +
@@ -456,6 +457,17 @@
         '<button type="button" class="small danger" data-kb-act="attach-delete" data-id="' +
         esc(a.id) + '">Delete</button></div>';
     }).join("") || '<p class="hint">No attachments yet.</p>';
+    var reviewHtml = "";
+    if (c.review_state || c.review_verdict || c.review_text || c.diff_text) {
+      reviewHtml = "<h4>Review</h4>" +
+        '<p class="hint">state ' + esc(c.review_state || "—") +
+        (c.review_verdict ? " · verdict " + esc(c.review_verdict) : "") +
+        (c.reviewer_agent ? " · agent " + esc(String(c.reviewer_agent).slice(0, 8)) : "") +
+        "</p>" +
+        (c.review_text ? '<pre class="kb-review-text">' + esc(c.review_text) + "</pre>" : "") +
+        (c.diff_text ? '<details class="kb-diff"><summary>Diff</summary><pre>' +
+          esc(c.diff_text) + "</pre></details>" : "");
+    }
     openModal(
       '<div class="kb-modal-head"><h3>' + esc(c.title || "(untitled)") + "</h3>" +
       '<button type="button" class="small" data-kb-modal-close>Close</button></div>' +
@@ -472,6 +484,7 @@
       (kids.length ? "<h4>Subtasks</h4><ul>" + kids.map(function (k) {
         return "<li>" + esc(k.title) + " — " + esc(k.status) + "</li>";
       }).join("") + "</ul>" : "") + "</div></div>" +
+      reviewHtml +
       '<h4>Workspace</h4>' +
       '<div class="kb-workspace-row">' +
       '<select data-kb-workspace-type>' +

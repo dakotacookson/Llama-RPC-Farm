@@ -205,3 +205,58 @@ def test_chat_scoping_frontend_contract():
     assert "_asstAgentVisible" in js
     assert "chat_id=" in js
     assert "assistant_agents.purge_chat" in _src(os.path.join("src", "routes", "assistant.py"))
+
+
+def test_agent_bus_delivers_within_scope(monkeypatch):
+    monkeypatch.setattr(aa, "_models", lambda: {"m": {"flags": {"parallel": 4}}})
+    aa.purge_owner("bus-owner")
+    a = aa.create("bus-owner", "k", "A", "m", "task", parent_chat="chat1")
+    b = aa.create("bus-owner", "k", "B", "m", "task", parent_chat="chat1")
+    a["run_id"] = b["run_id"] = "run1"
+    aa.send_message("bus-owner", "run1", a["id"], b["id"], "use api_v2",
+                    from_name="A")
+    msgs = aa.drain_messages(b)
+    assert len(msgs) == 1 and "api_v2" in msgs[0]["text"]
+    # delivered once, and never echoed back to the sender
+    assert aa.drain_messages(b) == []
+    assert aa.drain_messages(a) == []
+    aa.purge_owner("bus-owner")
+
+
+def test_agent_bus_broadcast_and_orchestrator(monkeypatch):
+    monkeypatch.setattr(aa, "_models", lambda: {"m": {"flags": {"parallel": 4}}})
+    aa.purge_owner("bus-owner2")
+    a = aa.create("bus-owner2", "k", "A", "m", "task", parent_chat="chat2")
+    b = aa.create("bus-owner2", "k", "B", "m", "task", parent_chat="chat2")
+    a["run_id"] = b["run_id"] = "run2"
+    aa.send_message("bus-owner2", "run2", a["id"], "*", "shared contract v1")
+    assert aa.drain_messages(b) and aa.drain_orchestrator("bus-owner2", "run2")
+    # drain_orchestrator does not replay after delivery
+    assert aa.drain_orchestrator("bus-owner2", "run2") == []
+    aa.purge_owner("bus-owner2")
+
+
+def test_agent_bus_rejects_cross_run_and_unknown(monkeypatch):
+    monkeypatch.setattr(aa, "_models", lambda: {"m": {"flags": {"parallel": 4}}})
+    aa.purge_owner("bus-owner3")
+    a = aa.create("bus-owner3", "k", "A", "m", "task", parent_chat="c1")
+    b = aa.create("bus-owner3", "k", "B", "m", "task", parent_chat="c2")
+    a["run_id"], b["run_id"] = "runA", "runB"
+    with __import__("pytest").raises(ValueError):
+        aa.send_message("bus-owner3", "runA", a["id"], b["id"], "hi")
+    with __import__("pytest").raises(ValueError):
+        aa.send_message("bus-owner3", "runA", a["id"], "missing", "hi")
+    aa.purge_owner("bus-owner3")
+
+
+def test_agent_bus_tools_are_offered_to_subagents():
+    c = types.SimpleNamespace(collection="", embedding_model="",
+                              terminal_enabled=False, mcp_servers=[])
+    tools, dispatch = assistant._assistant_tool_specs(
+        {"terminal_installed": False, "mcp": []}, c,
+        allow_agents=False, for_subagent=True)
+    names = {t["function"]["name"] for t in tools}
+    assert {"message_agents", "read_agent_messages"} <= names
+    assert dispatch["message_agents"]["kind"] == "agent_bus"
+    # sub-agents still cannot spawn
+    assert "spawn_agents" not in names

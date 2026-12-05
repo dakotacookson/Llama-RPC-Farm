@@ -404,6 +404,16 @@ No agent edits another agent's files. Do not commit; the integrator commits.
   tells the card agent to use a dedicated worktree and report its branch/files.
   A full git merge-train is still a follow-up (the desktop companion owns
   worktree/git execution).
+- **Final review agent (verdict final).** When a completed card changed files
+  (explicit `write`/`edit`/`patch`/commit/worktree tool use, or card-declared
+  `files`), the farm moves it to `review` and spawns a **code-reviewer** agent
+  bound to that card. The reviewer inspects the actual change
+  (`git_status`/`git_diff` or the changed files), then calls `board_verdict`
+  exactly once: **pass** lands the card (`done`, dependencies propagate) with
+  no human click; **fail** moves it to `blocked` with findings, and
+  `board_retry` clears the review and re-queues it. Read-only/planning cards
+  skip review. The verdict, findings, reviewer id, and any captured diff are
+  stored on the card and shown in the board detail.
 - **Multiple boards, persistent.** Boards survive chat switches and restarts.
   The Board header opens a picker to choose/create/rename boards and to
   **Close board**: closing any board (including Main/default) fully deletes the

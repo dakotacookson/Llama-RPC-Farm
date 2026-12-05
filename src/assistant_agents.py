@@ -289,6 +289,141 @@ def publish(owner: str, payload: dict) -> None:
             pass
 
 
+# ---------------- inter-agent message bus ----------------
+# Live coordination between agents in the same run (siblings, board cards, and
+# the orchestrator). Messages are scoped to an owner + run scope and delivered
+# at each agent's tool-round boundary so a busy agent is never preempted
+# mid-stream. This is in-process state; the persisted board/agent transcripts
+# remain the durable record.
+_BUS: dict = {}          # owner -> list[message dict]
+_BUS_SEQ: dict = {}      # owner -> last allocated seq
+MAX_BUS_MESSAGES = 500
+MAX_MESSAGE_CHARS = 8000
+MAX_BROADCAST_SEEN = 4000
+
+_BUS_PUBLIC_KEYS = ("seq", "scope", "from", "from_name", "to", "text", "ts")
+
+
+def scope_of(agent: dict | None) -> str:
+    """Coordination scope: the shared run id, else the parent chat / board."""
+    a = agent or {}
+    return str(a.get("run_id") or a.get("parent_chat")
+               or a.get("board_card_id") or "")
+
+
+def _trim_bus(owner: str) -> list:
+    bus = _BUS.setdefault(owner, [])
+    if len(bus) > MAX_BUS_MESSAGES:
+        del bus[:len(bus) - MAX_BUS_MESSAGES]
+    return bus
+
+
+def send_message(owner: str, scope: str, from_id: str, to_id: str,
+                 text: str, *, from_name: str = "") -> dict:
+    """Append one message to the owner's run bus and fan it out to the UI.
+
+    ``to_id`` is an agent id or ``"*"`` for every agent in the scope. Raises
+    ValueError on an empty body, an unknown/foreign recipient, or a
+    cross-run target.
+    """
+    owner = str(owner or "")
+    if not owner:
+        raise ValueError("owner required")
+    text = str(text or "").strip()
+    if not text:
+        raise ValueError("message text required")
+    text = text[:MAX_MESSAGE_CHARS]
+    scope = str(scope or "")
+    from_id = str(from_id or "")
+    to_id = str(to_id or "*").strip() or "*"
+    if to_id not in ("*", "orchestrator"):
+        target = AGENTS.get(to_id)
+        if target is None:
+            raise ValueError(f"unknown agent {to_id}")
+        if target.get("owner") != owner:
+            raise ValueError("recipient is not in your run")
+        if scope and scope_of(target) != scope:
+            raise ValueError("recipient is in a different run")
+    seq = int(_BUS_SEQ.get(owner, 0)) + 1
+    _BUS_SEQ[owner] = seq
+    msg = {"seq": seq, "scope": scope, "from": from_id,
+           "from_name": str(from_name or from_id)[:80], "to": to_id,
+           "text": text, "ts": time.time()}
+    _trim_bus(owner).append(msg)
+    try:
+        publish(owner, {"type": "agent_message",
+                        "message": {k: msg[k] for k in _BUS_PUBLIC_KEYS}})
+    except Exception:
+        pass
+    return msg
+
+
+def drain_messages(agent: dict) -> list:
+    """Return new bus messages for this agent (marks them delivered).
+
+    Delivers messages addressed to the agent id or broadcast to ``"*"`` in its
+    scope, excluding its own sends. Advances the agent's cursor to the highest
+    delivered seq so later rounds do not replay them.
+    """
+    if not agent:
+        return []
+    owner = str(agent.get("owner") or "")
+    aid = str(agent.get("id") or "")
+    scope = scope_of(agent)
+    if not owner or not aid:
+        return []
+    seen = int(agent.get("bus_seen") or 0)
+    out = []
+    for m in _BUS.get(owner) or ():
+        if int(m.get("seq") or 0) <= seen:
+            continue
+        if scope and m.get("scope") != scope:
+            continue
+        if m.get("from") == aid:
+            continue
+        if m.get("to") not in ("*", aid):
+            continue
+        out.append({k: m[k] for k in _BUS_PUBLIC_KEYS})
+    if out:
+        agent["bus_seen"] = max(int(m["seq"]) for m in out)
+    return out
+
+
+def format_messages(msgs: list) -> str:
+    lines = ["Messages from other agents in this run:"]
+    for m in msgs:
+        who = m.get("from_name") or m.get("from") or "agent"
+        kind = "broadcast" if m.get("to") == "*" else "to you"
+        lines.append(f"- from {who} ({kind}): {m.get('text') or ''}")
+    return "\n".join(lines)[:12000]
+
+
+_ORCH_SEEN: dict = {}  # (owner, scope) -> delivered seq
+
+
+def drain_orchestrator(owner: str, scope: str) -> list:
+    """Messages for the parent/orchestrator from agents in this run."""
+    owner = str(owner or "")
+    scope = str(scope or "")
+    if not owner:
+        return []
+    key = (owner, scope)
+    seen = int(_ORCH_SEEN.get(key, 0))
+    out = []
+    for m in _BUS.get(owner) or ():
+        if int(m.get("seq") or 0) <= seen:
+            continue
+        if scope and m.get("scope") != scope:
+            continue
+        if m.get("to") not in ("*", "orchestrator"):
+            continue
+        out.append({k: m[k] for k in _BUS_PUBLIC_KEYS})
+    if out:
+        _ORCH_SEEN[key] = max(int(m["seq"]) for m in out)
+    return out
+
+
+
 # ---------------- persistence ----------------
 
 def set_persister(fn) -> None:
@@ -653,3 +788,5 @@ def purge_owner(owner: str) -> None:
             t = _TASKS.pop(aid, None)
             if t:
                 t.cancel()
+    _BUS.pop(owner, None)
+    _BUS_SEQ.pop(owner, None)

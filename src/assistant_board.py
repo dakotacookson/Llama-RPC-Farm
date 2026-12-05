@@ -119,6 +119,11 @@ def _ensure_schema(c: sqlite3.Connection) -> None:
           heartbeat_at REAL NOT NULL DEFAULT 0,
           evidence TEXT NOT NULL DEFAULT '',
           error TEXT NOT NULL DEFAULT '',
+          review_state TEXT NOT NULL DEFAULT '',
+          review_verdict TEXT NOT NULL DEFAULT '',
+          review_text TEXT NOT NULL DEFAULT '',
+          diff_text TEXT NOT NULL DEFAULT '',
+          reviewer_agent TEXT NOT NULL DEFAULT '',
           created_by_type TEXT NOT NULL DEFAULT 'user',
           created_by TEXT NOT NULL DEFAULT '',
           updated_by TEXT NOT NULL DEFAULT '',
@@ -205,6 +210,11 @@ def _ensure_schema(c: sqlite3.Connection) -> None:
         if "workspace_path" not in cols:
             c.execute("ALTER TABLE cards ADD COLUMN "
                       "workspace_path TEXT NOT NULL DEFAULT ''")
+        for col in ("review_state", "review_verdict", "review_text",
+                    "diff_text", "reviewer_agent"):
+            if col not in cols:
+                c.execute("ALTER TABLE cards ADD COLUMN "
+                          f"{col} TEXT NOT NULL DEFAULT ''")
     except Exception:
         pass
     c.commit()
@@ -1034,6 +1044,87 @@ def complete_card(owner, card_id, agent_id="", summary="", evidence=None,
             c.close()
 
 
+def request_review(owner, card_id, *, reviewer_agent="", files=None,
+                   diff_text="", actor="") -> dict:
+    """Move a completed card into review and bind the final review agent."""
+    with _LOCK:
+        c = _conn()
+        try:
+            row = _get_row(c, owner, card_id)
+            if row is None:
+                raise BoardError("not_found", "card not found")
+            file_list = ([str(x)[:300] for x in (files or [])][:200]
+                         if files is not None else None)
+            sets = ["status='review'", "review_state='pending'",
+                    "review_verdict=''", "review_text=''",
+                    "reviewer_agent=?", "assignee_agent_id=''",
+                    "lease_until=0", "heartbeat_at=0", "updated_at=?"]
+            vals = [str(reviewer_agent or ""), _now()]
+            if diff_text:
+                sets.insert(4, "diff_text=?")
+                vals.insert(0, redact(diff_text)[:400000])
+            if file_list is not None:
+                sets.insert(4, "files=?")
+                vals.insert(0, _dumps(file_list))
+            vals.extend([str(card_id), str(owner)])
+            c.execute("UPDATE cards SET " + ",".join(sets) +
+                      " WHERE id=? AND owner=?", vals)
+            _activity(c, owner, "review_requested", card_id=str(card_id),
+                      actor_type="agent", actor_id=str(actor or ""),
+                      agent_id=str(actor or ""),
+                      details={"reviewer": str(reviewer_agent or ""),
+                               "files": (file_list or [])[:50]})
+            c.commit()
+            return _row_card(_get_row(c, owner, card_id))
+        finally:
+            c.close()
+
+
+def apply_verdict(owner, card_id, verdict, *, text="", actor="",
+                  evidence=None) -> dict:
+    """Record the final review agent's verdict.
+
+    PASS moves the card to ``done`` (and propagates dependencies); FAIL moves
+    it to ``blocked`` with the findings so it can be retried. The agent verdict
+    is final — no human click is required for PASS.
+    """
+    v = str(verdict or "").strip().lower()
+    passed = v in ("pass", "passed", "approve", "approved", "ok", "yes", "true")
+    status = "done" if passed else "blocked"
+    with _LOCK:
+        c = _conn()
+        try:
+            row = _get_row(c, owner, card_id)
+            if row is None:
+                raise BoardError("not_found", "card not found")
+            ev = _loads(row["evidence"], {}) if row["evidence"] else {}
+            if not isinstance(ev, dict):
+                ev = {}
+            if isinstance(evidence, dict):
+                ev.update(evidence)
+            ev["review"] = redact(text)[:12000]
+            c.execute(
+                "UPDATE cards SET status=?, review_state=?, review_verdict=?, "
+                "review_text=?, reviewer_agent='', evidence=?, updated_at=? "
+                "WHERE id=? AND owner=?",
+                (status, "passed" if passed else "failed",
+                 "pass" if passed else "fail", redact(text)[:20000],
+                 _dumps(ev), _now(), str(card_id), str(owner)))
+            _activity(c, owner, "review_verdict", card_id=str(card_id),
+                      actor_type="agent", actor_id=str(actor or ""),
+                      agent_id=str(actor or ""),
+                      details={"verdict": "pass" if passed else "fail",
+                               "status": status,
+                               "text": redact(text)[:2000]})
+            if passed:
+                _propagate(c, owner)
+                _check_epic(c, owner, row["parent_id"])
+            c.commit()
+            return _row_card(_get_row(c, owner, card_id))
+        finally:
+            c.close()
+
+
 def fail_card(owner, card_id, agent_id="", error="", decompose=True) -> dict:
     with _LOCK:
         c = _conn()
@@ -1087,7 +1178,9 @@ def retry_card(owner, card_id, updated_by="") -> dict:
             st = _gated_status(c, owner, _row_card(row), "ready")
             c.execute(
                 "UPDATE cards SET status=?, assignee_agent_id='', "
-                "lease_until=0, heartbeat_at=0, error='', updated_at=? "
+                "lease_until=0, heartbeat_at=0, error='', "
+                "review_state='', review_verdict='', review_text='', "
+                "reviewer_agent='', updated_at=? "
                 "WHERE id=? AND owner=?",
                 (st, _now(), str(card_id), str(owner)))
             _activity(c, owner, "card_retried", card_id=str(card_id),
