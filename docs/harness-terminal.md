@@ -49,7 +49,7 @@ Every install creates the short alias `lrf` (and `LRF` where the filesystem is c
 GUI through commands and a chat-first interface:
 
 - chats: `/new`, `/open`, `/delete`, `/fork`, `/archive`, `/import`, `/export`, `/search`
-- models/settings: `/model` (provider picker first, then that provider's model list), `/decision`, `/settings`, `/config`
+- models/settings: `/model` (provider picker first, then that provider's model list), `/decision`, `/settings` (includes **Assistant name**), `/config`
 - providers: `/provider-catalog` (choose a preset, then configure it in a modal), `/provider-remove`
 - tools: `/skills`, `/mcp`, `/prompts`, `/terminal`
 - memory: `/collection`, `/memory ensure|create|clear|delete`
@@ -60,8 +60,12 @@ GUI through commands and a chat-first interface:
 - `/reload` resynchronizes from the farm
 
 Live sync reconnects automatically with capped backoff if the farm restarts or
-the network drops. If a response is cut off before any text arrives, the
-message is kept in a local outbox and `/retry` works even after relaunching.
+the network drops. Transient reads retry (429/5xx/timeouts, honoring
+`Retry-After`) and permanent TLS/config errors do not. A response that ends
+without its terminal frame is reported as interrupted, not as a clean finish.
+If it is cut off before any text arrives, the message is kept in a local outbox
+and `/retry` works even after relaunching. The footer shows an actionable hint
+for the last error (auth, rate limit, farm error, dropped connection).
 
 ## Keys
 

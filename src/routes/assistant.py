@@ -6231,6 +6231,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                 await q.put(("error", f"swap error: {e}"))
 
         task = asyncio.create_task(pump())
+        collected = ""
+        completed = False
         try:
             yield ": connected\n\n"
             if hits:
@@ -6242,12 +6244,51 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                     yield ": keepalive\n\n"
                     continue
                 if kind == "line":
+                    line = str(value or "").strip()
+                    if line.startswith("data:"):
+                        payload = line[5:].strip()
+                        if payload == "[DONE]":
+                            # Emit our own structured terminal frame below so
+                            # clients can tell a clean finish from a cut stream.
+                            completed = True
+                            continue
+                        try:
+                            ev = json.loads(payload)
+                        except Exception:
+                            ev = None
+                        if isinstance(ev, dict):
+                            ch = ev.get("choices") or []
+                            if ch and isinstance(ch[0], dict):
+                                delta = ch[0].get("delta") or {}
+                                part = delta.get("content")
+                                if isinstance(part, str):
+                                    collected += part
                     yield value + "\n"
                 elif kind == "error":
                     yield f"data: {json.dumps({'error': value})}\n\n"
                     break
                 else:
+                    completed = True
                     break
+            if completed:
+                chat_id = str(getattr(c, "chat_id", "") or "")
+                if chat_id:
+                    try:
+                        saved = [{"role": str(getattr(m, "role", "user") or "user"),
+                                  "content": str(getattr(m, "content", "") or "")}
+                                 for m in (getattr(c, "messages", None) or [])]
+                        saved.append({"role": "assistant",
+                                      "content": str(collected or "")})
+                        await run_in_threadpool(
+                            _save_chat, _owner(request), chat_id, saved,
+                            None, None, _store_key(request))
+                    except Exception as e:  # noqa: BLE001
+                        _alog("turn_persist_failed chat=%s error=%s",
+                              chat_id, str(e)[:300], level=logging.WARNING)
+                yield "data: " + json.dumps(
+                    {"type": "done",
+                     "final": str(collected or "")[:200000]}) + "\n\n"
+            yield "data: [DONE]\n\n"
         finally:
             task.cancel()
             try:

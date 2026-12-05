@@ -128,6 +128,7 @@ prefill probes; see [tuner-internals.md](tuner-internals.md).
 
 | `GET /api/downloads` | Download job list |
 | `POST /api/downloads` | Start download (`link` = `hf://repo/file`, `store` alias, `all_shards`) |
+| `POST /api/downloads/{job_id}/retry` | Re-plan a failed/canceled job's bundle; already-present files are skipped, so this resumes the missing pieces |
 | `POST /api/downloads/{job_id}/cancel` | Cancel |
 | `GET /api/downloads/stores` | `store://` aliases |
 | `GET /api/hf/search` | GGUF search (quant filters, author snapshots) |
@@ -276,7 +277,7 @@ dependencies on the machine running the app. See `docs/host-dependencies.md`.
 | `GET/POST /api/assistant/chats` | List / create per-user chats |
 | `GET/POST/DELETE /api/assistant/chats/{id}` | Open / save / delete one chat |
 | `POST /api/assistant/chats/{id}/clear` | Clear one chat's messages |
-| `GET/POST /api/assistant/settings` | Per-user models, skills, MCP servers, terminal preference |
+| `GET/POST /api/assistant/settings` | Per-user models, skills, MCP servers, terminal preference, assistant name |
 | `POST /api/assistant/system-prompt` | Preview the assembled dynamic system prompt for current capabilities + extra instructions |
 | `GET /api/assistant/sessions/search?q=` | Search this owner's saved chats; returns chat ids, titles, and snippets |
 | `GET /api/addons/prompts` | Installed prompt templates allowed for this key |
@@ -297,7 +298,7 @@ dependencies on the machine running the app. See `docs/host-dependencies.md`.
 | `GET /api/assistant/agents/stream` | SSE: live sub-agent status/step/delta events |
 | `GET /api/assistant/agents/{id}` | Sub-agent detail/transcript |
 | `POST /api/assistant/agents/{id}/cancel` | Cancel a running sub-agent |
-| `POST /api/assistant/chat` | SSE chat; emits `memory`, `ask_user`, `tool_call`, `tool_result`, content/reasoning deltas |
+| `POST /api/assistant/chat` | SSE chat; emits `memory`, `ask_user`, `tool_call`, `tool_result`, content/reasoning deltas, a structured `{"type":"done"}` marker, then `[DONE]`. The finished turn is persisted server-side before the terminal frame |
 | `POST /api/assistant/warm` | Wait for selected models to be ready before a turn |
 | `POST /api/assistant/docs/context` | Reconstruct pinned docs once for hidden chat-history context |
 | `POST /api/assistant/ingest` | Extract + embed documents |

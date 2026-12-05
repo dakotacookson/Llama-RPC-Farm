@@ -24133,7 +24133,8 @@ document.addEventListener("click", function (e) {
       body: `<p>Llama RPC Farm runs stock llama.cpp across one or more machines and puts a single OpenAI- and Anthropic-compatible endpoint in front of them.</p>
       <ul><li>Clients point at the <b>gateway</b> on port <code>8090</code> with an access key.</li>
       <li>The sidebar manages machines, models, downloads, groups, access and the Harness.</li>
-      <li>Search (top bar or <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>K</kbd>) jumps anywhere.</li></ul>
+      <li>Search (top bar or <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>K</kbd>) jumps anywhere.</li>
+      <li>Press <kbd>?</kbd> or the <b>Help</b> button for this access-aware documentation.</li></ul>
       <div class="docs-tip">What you see is filtered by your access key. Missing sections mean your key lacks that permission.</div>` },
     { id: "concepts", cat: "Basics", title: "Core concepts", icon: "fa-lightbulb", gate: null, search: "master peer gateway swap rpc store key grants replica",
       body: `<h4>Master & peers</h4><p>The machine running this app is the <b>master</b>; others are <b>peers</b> reached through their peer agent (no SSH).</p>
@@ -24145,6 +24146,10 @@ document.addEventListener("click", function (e) {
       <ul><li><b>Start All</b> starts RPC on every machine then llama-swap. <b>Stop All</b> stops them.</li>
       <li>Machine cards show live GPU/VRAM/temp; click for details.</li>
       <li>The readiness banner shows anything missing per machine.</li></ul>` },
+    { id: "appearance", cat: "Basics", title: "Appearance & motion", icon: "fa-palette", gate: null, search: "theme dark light motion animations calms reduce accessibility background sidebar",
+      body: `<p>Choose a theme family and light/dark mode under <b>Settings → Theme</b>; themes apply instantly and sync to other signed-in clients.</p>
+      <ul><li><b>Motion</b> (same Theme section) switches the animated background and ambient effects on or off. It is remembered on this device and also honors your OS <code>prefers-reduced-motion</code> setting.</li>
+      <li>The setting is client-local (<code>localStorage</code>), so a calm dashboard stays calm across theme changes and reloads.</li></ul>` },
     /* ---------------- Cluster ---------------- */
     { id: "machines", cat: "Cluster", title: "Machines & agents", icon: "fa-server", gate: "machines", search: "add machine peer agent detect install engines update rdma offline ip token discovery",
       body: `<p>Every row is a machine. All remote actions go through the peer agent.</p>
@@ -24189,11 +24194,12 @@ document.addEventListener("click", function (e) {
     { id: "tests", cat: "Models & serving", title: "Test bench", icon: "fa-flask", gate: () => tabVis("chat") || tabVis("vision") || tabVis("audio") || tabVis("embeddings") || tabVis("decision"), search: "test chat vision audio embeddings decision benchmark",
       body: `<p>Quickly test configured models — chat, vision, audio, embeddings and the decision layer — through the same endpoints clients use.</p>` },
     /* ---------------- Harness ---------------- */
-    { id: "harness", cat: "Harness", title: "Harness chat", icon: "fa-wand-magic-sparkles", gate: "assistant", search: "chat composer vision audio dictation documents memory tools model commands",
+    { id: "harness", cat: "Harness", title: "Harness chat", icon: "fa-wand-magic-sparkles", gate: "assistant", search: "chat composer vision audio dictation documents memory tools model commands name retry reconnect reliability",
       body: `<p>One per-user chat with tools, vision, dictation and document memory.</p>
-      <ul><li>Pick the chat model in Settings → Models; set an <b>Assistant name</b> in Settings → Generation.</li>
+      <ul><li>Pick the chat model in Settings → Models; set an <b>Assistant name</b> in Settings → Generation. The name is injected into the system prompt so the model introduces itself correctly.</li>
       <li><b>+</b> queues images (vision) or documents (memory). The mic transcribes into the box (no auto-send).</li>
-      <li>Type <code>/</code> for commands (e.g. <code>/model</code>, <code>/session</code>).</li></ul>` },
+      <li>Type <code>/</code> for commands (e.g. <code>/model</code>, <code>/session</code>).</li>
+      <li>Live sync reconnects automatically. If a reply is cut off, the error card offers <b>Retry</b> (and <b>Details</b>); a finished turn is saved server-side.</li></ul>` },
     { id: "harness-tools", cat: "Harness", title: "Skills, MCP & plugins", icon: "fa-puzzle-piece", gate: "assistant", search: "skills mcp servers prompts plugins tools permissions grants selection",
       body: `<p>Only checked Skills and MCP servers are offered to the model. Skills are scoped to your key; MCP servers expose tools; Prompts become slash commands; Plugins add desktop tools/hooks (farm-managed).</p>` },
     { id: "harness-memory", cat: "Harness", title: "Memory (RAG)", icon: "fa-brain", gate: "assistant", search: "memory qdrant collection rag obsidian documents recall ingest",
@@ -24261,14 +24267,17 @@ document.addEventListener("click", function (e) {
       body: `<h4>Machine offline</h4><p>Check power, the peer agent, and TCP 8198 over LAN/VPN; open the machine for Retry.</p>
       <h4>Swap down</h4><p>Start All or Launch; models load on first request.</p>
       <h4>401 / access denied</h4><p>Your key lacks the model or surface — ask an admin.</p>
+      <h4>Response interrupted</h4><p>A dropped stream is detected even without the final frame. In the web Harness use the error card's <b>Retry</b>; in the TUI use <code>/retry</code>. Live sync reconnects on its own.</p>
       <h4>Download failed</h4><p>Open the job's error + log; use Retry to resume missing files.</p>
       <h4>Slow over RPC</h4><p>Expected: RPC trades speed for reach. Keep models that fit on one box there.</p>` },
     { id: "faq", cat: "Help", title: "FAQ", icon: "fa-circle-question", gate: null, search: "faq rpc speed matching gpus windows mac security common questions",
       body: `<p><b>Does RPC need matching GPUs?</b> No, but mismatched cards share the slowest link. <b>Windows peers?</b> Supported via the agent. <b>Expose to the internet?</b> No — use a VPN/Tailscale or the reverse-proxy setup. <b>Can I run CPU-only?</b> Yes, single-box or as an RPC RAM/CPU peer.</p>` },
     { id: "cli", cat: "Help", title: "CLI (farmctl)", icon: "fa-terminal", gate: null, search: "cli farmctl status start launch tune assistant ask terminal addons deps doctor",
       body: `<p><code>farmctl</code> drives the same API headlessly: <code>status</code>, <code>start</code>, <code>launch --model</code>, <code>tune</code>, <code>assistant</code>, <code>ask</code>, <code>terminal</code>, <code>addons</code>, <code>deps</code>, <code>doctor</code>.</p>` },
-    { id: "tui", cat: "Help", title: "Terminal UI (lrf)", icon: "fa-keyboard", gate: null, search: "tui lrf harness commands session model search settings export mouse copy",
-      body: `<p>The <code>lrf</code>/<code>harness</code> TUI shares the Harness. Commands include <code>/session</code>, <code>/model</code>, <code>/search</code>, <code>/settings</code>, <code>/export</code>. Drag to select and copy; Ctrl/Cmd+K opens commands.</p>` },
+    { id: "tui", cat: "Help", title: "Terminal UI (lrf)", icon: "fa-keyboard", gate: null, search: "tui lrf harness commands session model search settings export mouse copy retry reconnect outbox interrupted",
+      body: `<p>The <code>lrf</code>/<code>harness</code> TUI shares the Harness. Commands include <code>/session</code>, <code>/model</code>, <code>/search</code>, <code>/settings</code> (including <b>Assistant name</b>), <code>/export</code>, and <code>/retry</code>. Drag to select and copy; Ctrl/Cmd+K opens commands.</p>
+      <ul><li>Live sync reconnects automatically with capped backoff after a farm restart or network blip.</li>
+      <li>Transient reads retry; if a reply is cut off before any text, the message is kept in a local outbox and <code>/retry</code> works even after relaunching.</li></ul>` },
     { id: "license", cat: "Help", title: "License", icon: "fa-scale-balanced", gate: null, search: "license agpl mit llama.cpp llama-swap",
       body: `<p>This app is AGPL-3.0; llama.cpp and llama-swap are MIT under their own terms. Network use of modified versions must offer corresponding source.</p>` },
   ];
