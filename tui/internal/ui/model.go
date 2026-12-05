@@ -92,6 +92,7 @@ type Model struct {
 	exportLink string
 	exportPath string
 	status     string
+	backend    string
 	notice     string
 	err        string
 	errHint    string
@@ -1056,6 +1057,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case chatLoadedMsg:
 		m.chat = msg.chat
+		m.backend = msg.chat.Backend
 		m.follow = true
 		if msg.chat.ID != "" {
 			found := false
@@ -2252,6 +2254,7 @@ func (m *Model) beginSend(text string) tea.Cmd {
 		"model":            model,
 		"capability":       "chat",
 		"decision_model":   m.settings.DecisionModel,
+		"backend":          m.backend,
 		"messages":         m.chat.Messages[:len(m.chat.Messages)-1],
 		"system_prompt":    m.settings.SystemPrompt,
 		"skills":           m.settings.Skills,
@@ -2447,8 +2450,50 @@ func (m *Model) saveChatCmd() tea.Cmd {
 	}
 }
 
+func (m *Model) backendCmd(fields []string) tea.Cmd {
+	if len(fields) >= 2 && strings.TrimSpace(fields[1]) != "" {
+		m.backend = strings.TrimSpace(fields[1])
+		return func() tea.Msg { return noticeMsg{"harness backend: " + m.backend} }
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		var r struct {
+			Default     string `json:"default"`
+			Definitions []struct {
+				ID        string `json:"id"`
+				Label     string `json:"label"`
+				Available bool   `json:"available"`
+				Code      string `json:"code"`
+			} `json:"definitions"`
+		}
+		if err := m.client.Get(ctx, "/api/assistant/harness-backends", &r); err != nil {
+			return errMsg{err}
+		}
+		cur := m.backend
+		if cur == "" {
+			cur = r.Default
+		}
+		var b strings.Builder
+		b.WriteString("harness backend: " + cur + "\n")
+		for _, d := range r.Definitions {
+			state := "available"
+			if !d.Available {
+				state = d.Code
+				if state == "" {
+					state = "unavailable"
+				}
+			}
+			b.WriteString("  " + d.ID + " — " + d.Label + " (" + state + ")\n")
+		}
+		b.WriteString("use /backend <id>; farm is the native loop")
+		return noticeMsg{b.String()}
+	}
+}
+
 func (m *Model) newChatCmd(title string) tea.Cmd {
 	m.chat = api.Chat{}
+	m.backend = ""
 	m.toolTrace = nil
 	m.curIndex = -1
 	m.agents = nil
@@ -5448,6 +5493,8 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		return m.retryLastCmd()
 	case "board":
 		return m.openBoardPickerCmd()
+	case "backend":
+		return m.backendCmd(fields)
 	case "reload":
 		return tea.Batch(m.loadChats(), m.loadConfig(), m.loadSettings())
 	default:
@@ -5458,6 +5505,7 @@ func (m *Model) runCommand(line string) tea.Cmd {
 const helpText = `Harness terminal commands:
   /new [title]            new chat
   /session [name]         session picker, or open by name
+  /backend [id]           show or set this chat's agent harness
   /delete [name]          delete chat (empty = picker)
   /stop                   stop the current model response
   /clear                  clear active history
@@ -7328,6 +7376,9 @@ func (m *Model) View() string {
 			}
 		}
 		right += "  " + chip
+	}
+	if m.backend != "" && m.backend != "farm" {
+		right += "  " + lipgloss.NewStyle().Foreground(accent).Render("⇄ "+m.backend)
 	}
 	headerGap := m.width - 4 - lipgloss.Width(left) - lipgloss.Width(title) - lipgloss.Width(right) - 4
 	if headerGap < 1 {

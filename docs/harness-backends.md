@@ -124,3 +124,15 @@ instance on the host.
 Detection is passive (`--version` only); no login, MCP, hooks, or credential
 reads. Instances use the host's own sign-in. We do not share, centralize, or
 resell subscriptions, and we do not emulate provider permission modes.
+
+## Farm tools the agent receives
+
+`backend_session_new` asks the host to include the **Farm Addons MCP endpoint**
+(the plain addon surface, `http://<farm>:8198/mcp`, Bearer = the host's own
+access key) in ACP `session/new` as an HTTP MCP server named `farm`. That gives
+Claude Code the same aggregated MCP tools the Harness sees, scoped to the key's
+grants. The key stays on the host (the companion builds the entry; the farm never
+echoes it) and is never written to farm config. Skills/Prompts/Agents are not MCP
+tools — they remain Harness context/resources. Disable with `mcp_farm:false` on
+the job. Note the adapter needs Claude Code ≥ 2.1.328 to accept session MCP
+servers.
