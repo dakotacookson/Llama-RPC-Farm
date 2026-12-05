@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"os"
@@ -31,6 +32,7 @@ import (
 var (
 	accent      = lipgloss.Color("75")
 	muted       = lipgloss.Color("244")
+	text        = lipgloss.Color("252")
 	good        = lipgloss.Color("78")
 	warn        = lipgloss.Color("214")
 	bad         = lipgloss.Color("203")
@@ -39,6 +41,10 @@ var (
 	borderCol   = lipgloss.Color("240")
 	surface     = lipgloss.Color("235")
 	surfaceUser = lipgloss.Color("237")
+
+	// Hex copies used for smooth breathing/glow mixes (set from the theme).
+	themeAccentHex = "#5fafff"
+	themeBorderHex = "#585858"
 )
 
 type Options struct {
@@ -75,12 +81,17 @@ type Model struct {
 	input    textarea.Model
 	viewport viewport.Model
 
-	busy      bool
-	status    string
-	notice    string
-	err       string
-	toolTrace []api.Tool
-	curIndex  int
+	busy       bool
+	genStart   time.Time
+	modelFlash time.Time
+	toasts     []toastItem
+	exportLink string
+	exportPath string
+	status     string
+	notice     string
+	err        string
+	toolTrace  []api.Tool
+	curIndex   int
 
 	sidebar       bool
 	sidebarCursor int
@@ -103,34 +114,54 @@ type Model struct {
 	modelPicker       bool
 	modelCursor       int
 	chatPicker        bool
+	chatPickerDelete  bool
+	chatPickerExport  bool
 	chatCursor        int
+	searchPicker      bool
+	searchInput       textinput.Model
+	searchCursor      int
 	cmdCursor         int
 	cmdOpen           bool
-	toolDetails       bool
-	thinkingOpen      map[int]bool
-	toolOpen          map[string]bool
-	clickRegions      []clickRegion
-	agentModalID      string
-	agentData         map[string]any
-	agentVP           viewport.Model
-	agentErr          string
-	agentPanel        bool
-	agentPanelCursor  int
-	agentSel          map[string]bool
-	agentViewID       string
-	sideAgentHits     []agentHit
-	spinner           int
-	spinning          bool
-	anim              int
-	animOn            bool
-	started           bool
-	exitHint          bool
-	queue             []string
-	listPicker        *listPicker
-	artifactSources   map[string]string
-	filePicker        *filePicker
-	automationForm    *automationForm
-	providerForm      *providerForm
+	// inputHistory is per-process, per-identity only. It is never persisted
+	// to disk and never sent to the farm; it is cleared whenever the
+	// effective farm identity changes (see resetIdentityState).
+	inputHistory     []string
+	historyIdx       int
+	historyDraft     string
+	toolDetails      bool
+	thinkingOpen     map[int]bool
+	toolOpen         map[string]bool
+	clickRegions     []clickRegion
+	frameLines       []string
+	mouseDown        bool
+	selActive        bool
+	selStartRow      int
+	selStartCol      int
+	selEndRow        int
+	selEndCol        int
+	agentModalID     string
+	agentData        map[string]any
+	agentVP          viewport.Model
+	agentErr         string
+	agentPanel       bool
+	agentPanelCursor int
+	agentSel         map[string]bool
+	agentViewID      string
+	sideAgentHits    []agentHit
+	spinner          int
+	spinning         bool
+	anim             int
+	animOn           bool
+	started          bool
+	cfgLoaded        bool
+	exitHint         bool
+	queue            []string
+	listPicker       *listPicker
+	artifactSources  map[string]string
+	filePicker       *filePicker
+	automationForm   *automationForm
+	providerForm     *providerForm
+	settingsEdit     *settingsEdit
 
 	loginNeeded bool
 	loginURL    textinput.Model
@@ -150,7 +181,6 @@ type Model struct {
 	agentsCancel  context.CancelFunc
 	agentsCh      chan tea.Msg
 	agents        []map[string]any
-	showAgents    bool
 	todos         []api.Todo
 	capacity      api.Capacity
 	capModel      string
@@ -197,9 +227,17 @@ type pickerItem struct {
 type listPicker struct {
 	Kind   string
 	Title  string
+	Meta   string
 	Items  []pickerItem
 	Cursor int
 	Multi  bool
+}
+
+type settingsEdit struct {
+	Field string
+	Title string
+	Input textinput.Model
+	Err   string
 }
 
 type filePickerItem struct {
@@ -255,23 +293,20 @@ var thinkPhrases = []string{"Thinking", "Pondering", "Brainstorming",
 
 var localCommands = []commandSpec{
 	{"new", "Start a new chat", false},
-	{"sessions", "Open the session picker", false},
-	{"chats", "Open the session picker", false},
-	{"open", "Open a session picker, or by id/number", false},
-	{"delete", "Delete the active session", true},
+	{"session", "Open a session picker, or open by name", false},
+	{"delete", "Delete a session (pick, or by name)", false},
 	{"stop", "Stop the current model response", false},
 	{"clear", "Clear the active session history", false},
 	{"fork", "Fork the active session", true},
 	{"archive", "Archive the active session", true},
 	{"import", "Pick and import a session JSON file", false},
-	{"export", "Export the active session", true},
-	{"search", "Search saved sessions", true},
+	{"export", "Export a session (pick, or active to path)", false},
+	{"search", "Search sessions by title", false},
 	{"model", "Switch the base chat model", false},
 	{"provider-catalog", "List provider presets", false},
 	{"provider-remove", "Choose a provider to remove", false},
 	{"decision", "Switch the decision model", false},
-	{"settings", "Show Harness settings", false},
-	{"config", "Show capability config", false},
+	{"settings", "Edit Harness settings", false},
 	{"skills", "List or select Skills", false},
 	{"mcp", "List or select MCP servers", false},
 	{"prompts", "List or select prompt commands", false},
@@ -288,7 +323,6 @@ var localCommands = []commandSpec{
 	{"artifact-download", "Pick an artifact to download", false},
 	{"artifact-delete", "Pick an artifact to delete", false},
 	{"back", "Return from an agent view to the main chat", false},
-	{"info", "Toggle the right info panel", false},
 	{"automations", "List automations", false},
 	{"automation-run", "Pick an automation to run", false},
 	{"automation-toggle", "Pick an automation to pause/resume", false},
@@ -331,6 +365,12 @@ type commandDoneMsg struct {
 	err    error
 	reload bool
 }
+type toastItem struct {
+	text string
+	kind string // "", "ok", "warn", "bad"
+	ts   time.Time
+}
+type exportDoneMsg struct{ path string }
 type artifactsMsg struct{ items []string }
 type themesMsg struct{ themes []api.Theme }
 type appThemeMsg struct{ family, mode string }
@@ -408,7 +448,6 @@ func New(opts Options) *Model {
 		agentSel:       map[string]bool{},
 		status:         "connecting…",
 		sidebar:        false,
-		showAgents:     true,
 		themeBG:        "#2f333b",
 		themeFG:        "#e6ecf7",
 		surfaceHex:     "#24262b",
@@ -614,6 +653,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case loginMsg:
+		// A successful login may switch the farm identity. Never carry one
+		// user's in-memory history, drafts, attachments, or tool traces into
+		// another user's session.
+		m.resetIdentityState()
 		m.loginNeeded = false
 		m.loginBusy = false
 		m.loginErr = ""
@@ -653,11 +696,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case configMsg:
 		m.cfgData = msg.cfg
+		m.cfgLoaded = true
 		if m.settings.ChatModel == "" && len(msg.cfg.Chat) > 0 {
 			m.settings.ChatModel = msg.cfg.Chat[0]
 		}
 
 	case settingsMsg:
+		if msg.settings.ChatModel != "" && msg.settings.ChatModel != m.settings.ChatModel {
+			m.modelFlash = time.Now()
+		}
 		m.settings = msg.settings
 		if m.opts.Model != "" {
 			m.settings.ChatModel = m.opts.Model
@@ -715,7 +762,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case listPickerMsg:
 		m.listPicker = msg.lp
 		m.refresh()
-		return m, nil
+		return m, m.animCmd()
 
 	case automationsPickerMsg:
 		kind := msg.kind
@@ -843,14 +890,36 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.chats = append([]api.Chat{msg.chat}, m.chats...)
 			}
 		}
+		// Restore the session's machine backend. The farm only reports
+		// CONNECTED companions, so a saved-but-offline backend will not be in
+		// the list: in that case warn and fall back to the Open Terminal
+		// sandbox. Wait until config is loaded so we don't warn on startup.
+		if hid := strings.TrimSpace(msg.chat.HarnessID); hid != "" && hid != "none" && m.cfgLoaded {
+			name := ""
+			online := false
+			for _, h := range m.cfgData.DesktopHarnesses {
+				if h.ID == hid {
+					online = h.Online
+					name = strings.TrimSpace(h.Name)
+					break
+				}
+			}
+			if online {
+				cmds = append(cmds, m.setMachineCmd("companion:"+hid))
+			} else {
+				if name != "" {
+					m.notice = fmt.Sprintf("machine backend %q isn't available — switched to Open Terminal sandbox", name)
+				} else {
+					m.notice = "machine backend isn't available — switched to Open Terminal sandbox"
+				}
+				cmds = append(cmds, m.setMachineCmd("sandbox"))
+			}
+		}
 		m.toolTrace = nil
 		m.curIndex = -1
 		m.agents = nil
 		m.refresh()
-		cmds = append(cmds, m.animCmd(), m.loadAgents())
-		if m.showAgents {
-			cmds = append(cmds, m.listenAgents())
-		}
+		cmds = append(cmds, m.animCmd(), m.loadAgents(), m.listenAgents())
 		cmds = append(cmds, m.loadTodos(), m.loadCapacity(m.currentModel()))
 
 	case streamStartedMsg:
@@ -865,6 +934,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case streamDoneMsg:
 		m.busy = false
+		m.genStart = time.Time{}
 		m.streamCh = nil
 		m.streamCancel = nil
 		if msg.err != nil && m.status != "stopped" {
@@ -884,6 +954,21 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case animTickMsg:
 		m.anim++
+		uiFrame = m.anim
+		if len(m.toasts) > 0 {
+			now := time.Now()
+			before := len(m.toasts)
+			kept := m.toasts[:0]
+			for _, t := range m.toasts {
+				if now.Sub(t.ts) < 4*time.Second {
+					kept = append(kept, t)
+				}
+			}
+			m.toasts = kept
+			if len(m.toasts) != before {
+				m.layout()
+			}
+		}
 		if m.needsAnim() {
 			m.refresh()
 			return m, tea.Tick(110*time.Millisecond,
@@ -982,7 +1067,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil {
 			m.err = msg.err.Error()
 		} else if msg.text != "" {
-			m.notice = msg.text
+			m.flash(msg.text, "ok")
 		}
 		if msg.reload {
 			cmds = append(cmds, m.loadChats(), m.loadConfig(), m.loadSettings())
@@ -993,7 +1078,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.openProviderForm(msg.preset)
 
 	case noticeMsg:
-		m.notice = msg.text
+		m.flash(msg.text, "")
+		cmds = append(cmds, func() tea.Msg { return layoutMsg{} })
+
+	case exportDoneMsg:
+		// Exported on THIS machine (where the TUI runs); show a clickable
+		// file:// link localized to this host and a confirmation modal.
+		u := url.URL{Scheme: "file", Path: msg.path}
+		m.exportPath = msg.path
+		m.exportLink = hyperlink(u.String(), truncate(msg.path, max(20, m.width-14)))
+		m.notice = ""
+		m.pushToast("exported "+filepath.Base(msg.path), "ok")
 		cmds = append(cmds, func() tea.Msg { return layoutMsg{} })
 
 	case errMsg:
@@ -1025,31 +1120,40 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.MouseMsg:
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
-			panelX := 2 + m.viewport.Width + 2
-			for _, h := range m.sideAgentHits {
-				y := msg.Y - 1
-				x := msg.X
-				if y >= h.Start && y <= h.End && x >= panelX+h.Col*16 && x < panelX+(h.Col+1)*16 {
-					return m, m.openAgentCmd(h.ID)
-				}
+			// Begin a possible text selection; a click (no drag) still toggles.
+			m.mouseDown = true
+			m.selActive = false
+			m.selStartRow, m.selStartCol = msg.Y-1, msg.X
+			m.selEndRow, m.selEndCol = m.selStartRow, m.selStartCol
+			m.refresh()
+			return m, nil
+		}
+		if msg.Action == tea.MouseActionMotion && m.mouseDown {
+			m.selEndRow, m.selEndCol = msg.Y-1, msg.X
+			if m.selEndRow != m.selStartRow || m.selEndCol != m.selStartCol {
+				m.selActive = true
 			}
-			line := msg.Y - 1 + m.viewport.YOffset
-			for _, r := range m.clickRegions {
-				if line < r.Start-1 || line > r.End+1 {
-					continue
-				}
-				if r.Kind == "thinking" {
-					m.thinkingOpen[r.Index] = !m.thinkingOpen[r.Index]
-				}
-				if r.Kind == "tool" {
-					m.toolOpen[r.ID] = !m.toolOpen[r.ID]
-				}
-				if r.Kind == "agent" {
-					return m, m.openAgentCmd(r.ID)
+			m.refresh()
+			return m, nil
+		}
+		if msg.Action == tea.MouseActionRelease && msg.Button == tea.MouseButtonLeft {
+			wasDown := m.mouseDown
+			m.mouseDown = false
+			if wasDown && m.selActive {
+				text := m.selectionText()
+				m.selActive = false
+				if strings.TrimSpace(text) != "" {
+					m.copySelection(text)
 				}
 				m.refresh()
 				return m, nil
 			}
+			m.selActive = false
+			m.refresh()
+			if wasDown {
+				return m, m.handleClickAt(msg.Y-1, msg.X)
+			}
+			return m, nil
 		}
 		var cmd tea.Cmd
 		m.viewport, cmd = m.viewport.Update(msg)
@@ -1072,19 +1176,25 @@ func waitForStream(ch <-chan tea.Msg) tea.Cmd {
 }
 
 func (m *Model) layout() {
-	fixed := 9
+	fixed := 10
 	if len(m.queue) > 0 {
 		fixed += len(m.queue) + 6
 	}
 	if n := len(m.pendingImageNames) + len(m.pendingDocs); n > 0 {
 		fixed += n + 6
 	}
+	if len(m.toasts) > 0 {
+		fixed += len(m.toasts)
+	}
+	if m.exportLink != "" {
+		fixed++
+	}
 	h := m.height - fixed
 	if h < 5 {
 		h = 5
 	}
 	w := m.width - 4
-	if m.showAgents && w >= 110 {
+	if !m.welcomeMode() && w >= 110 {
 		w -= 36
 	}
 	if w < 30 {
@@ -1304,34 +1414,118 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if m.exportPath != "" {
+		// Export confirmation modal: any close key dismisses it.
+		if k == "esc" || k == "enter" || k == " " {
+			m.exportPath = ""
+			m.refresh()
+		}
+		return m, nil
+	}
 	if m.chatPicker {
 		switch k {
 		case "esc":
 			m.chatPicker = false
+			m.chatPickerDelete = false
+			m.chatPickerExport = false
 			m.refresh()
 			return m, nil
 		case "up":
-			m.chatCursor--
-			if m.chatCursor < 0 {
-				m.chatCursor = 0
-			}
+			m.moveChatCursor(-1)
 			m.refresh()
 			return m, nil
 		case "down":
-			m.chatCursor++
-			if m.chatCursor >= len(m.chats) {
-				m.chatCursor = len(m.chats) - 1
-			}
+			m.moveChatCursor(1)
 			m.refresh()
 			return m, nil
 		case "enter":
-			if m.chatCursor >= 0 && m.chatCursor < len(m.chats) {
-				id := m.chats[m.chatCursor].ID
+			if m.chatCursor < 0 || m.chatCursor >= len(m.chats) {
+				return m, nil
+			}
+			id := m.chats[m.chatCursor].ID
+			if m.chatPickerDelete {
+				m.chatPicker = false
+				m.chatPickerDelete = false
+				return m, m.deleteChatCmd(id)
+			}
+			if m.chatPickerExport {
+				m.chatPicker = false
+				m.chatPickerExport = false
+				return m, m.exportChatCmd(id, "")
+			}
+			if m.chatAvailable(m.chats[m.chatCursor]) {
 				m.chatPicker = false
 				return m, m.loadChat(id)
 			}
+			// Offline rows can be highlighted but Enter won't open them.
+			return m, m.noticeCmd("session's machine backend is unavailable — cannot open")
 		}
 		return m, nil
+	}
+	if m.searchPicker {
+		switch k {
+		case "esc":
+			m.searchPicker = false
+			m.searchInput.Blur()
+			m.refresh()
+			return m, nil
+		case "up", "ctrl+p":
+			m.moveSearchCursor(-1)
+			m.refresh()
+			return m, nil
+		case "down", "ctrl+n":
+			m.moveSearchCursor(1)
+			m.refresh()
+			return m, nil
+		case "enter":
+			rows := m.searchRows()
+			if m.searchCursor >= 0 && m.searchCursor < len(rows) {
+				c := rows[m.searchCursor]
+				if !m.chatAvailable(c) {
+					return m, m.noticeCmd("session's machine backend is unavailable — cannot open")
+				}
+				m.searchPicker = false
+				m.searchInput.Blur()
+				return m, m.loadChat(c.ID)
+			}
+			return m, nil
+		}
+		var cmd tea.Cmd
+		m.searchInput, cmd = m.searchInput.Update(msg)
+		m.searchCursor = 0
+		m.refresh()
+		return m, cmd
+	}
+	if m.settingsEdit != nil {
+		e := m.settingsEdit
+		switch k {
+		case "esc":
+			m.settingsEdit = nil
+			m.refresh()
+			return m, nil
+		case "enter":
+			val := strings.TrimSpace(e.Input.Value())
+			switch e.Field {
+			case "system_prompt":
+				m.settings.SystemPrompt = e.Input.Value()
+			case "compact":
+				n, err := strconv.Atoi(val)
+				if err != nil || n < 50 || n > 100 {
+					e.Err = "enter a number between 50 and 100"
+					m.refresh()
+					return m, nil
+				}
+				m.settings.ContextCompactPct = n
+			case "agent_profile":
+				m.settings.AgentProfile = val
+			}
+			m.settingsEdit = nil
+			m.listPicker = m.buildSettingsPicker()
+			return m, m.saveSettingsCmd("settings updated")
+		}
+		var cmd tea.Cmd
+		e.Input, cmd = e.Input.Update(msg)
+		return m, cmd
 	}
 	if m.commandMode() {
 		rows := m.filteredCommands()
@@ -1360,9 +1554,11 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		if k == "tab" {
-			if len(rows) > 0 {
-				r := rows[m.cmdCursor]
-				m.input.SetValue("/" + r.Name + " ")
+			// Linux-style completion: complete from the typed prefix, not
+			// from whatever palette row is highlighted. A unique match (or
+			// an exact name) completes; multiple matches do nothing.
+			if name, ok := m.completeCommand(); ok {
+				m.input.SetValue("/" + name + " ")
 				m.input.CursorEnd()
 				m.layout()
 			}
@@ -1452,6 +1648,14 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	// Esc with nothing streaming cancels the newest queued message.
+	if k == "esc" && m.streamCancel == nil && len(m.queue) > 0 {
+		m.removeLastQueued()
+		return m, nil
+	}
+	if k == "ctrl+q" {
+		return m, m.openQueuePicker()
+	}
 	if k == "ctrl+n" {
 		return m, m.newChatCmd("")
 	}
@@ -1467,17 +1671,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 	if k == "ctrl+a" {
-		m.showAgents = !m.showAgents
-		if m.showAgents {
-			m.layout()
-			return m, m.listenAgents()
-		}
-		if m.agentsCancel != nil {
-			m.agentsCancel()
-			m.agentsCancel = nil
-		}
-		m.layout()
-		return m, nil
+		// The right info panel is always visible now; ctrl+a refreshes agents.
+		m.pushToast("agents refreshed", "ok")
+		return m, m.listenAgents()
 	}
 	if m.pendingQ != nil {
 		q := m.pendingQ
@@ -1584,11 +1780,17 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.viewport.ViewDown()
 		return m, nil
 	}
+	if k == "up" || k == "down" {
+		if m.recallHistory(k == "up") {
+			return m, nil
+		}
+	}
 	if k == "enter" {
 		text := strings.TrimSpace(m.input.Value())
 		if text == "" {
 			return m, nil
 		}
+		m.pushHistory(text)
 		if strings.HasPrefix(text, "/") {
 			m.input.Reset()
 			return m, m.runCommand(strings.TrimSpace(strings.TrimPrefix(text, "/")))
@@ -1612,6 +1814,14 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.input.Focused() {
 		m.input.Focus()
 	}
+	// Any edit invalidates the previous palette selection: snap back to the
+	// best-ranked match so Tab never completes a stale row.
+	if m.commandMode() {
+		m.cmdCursor = 0
+	}
+	// Typing also leaves history-recall mode and makes the current text the
+	// new draft, matching shell behaviour.
+	m.historyIdx = len(m.inputHistory)
 	return m, cmd
 }
 
@@ -1718,6 +1928,7 @@ func (m *Model) beginSend(text string) tea.Cmd {
 	m.curIndex = len(m.chat.Messages)
 	m.chat.Messages = append(m.chat.Messages, api.Message{Role: "assistant"})
 	m.busy = true
+	m.genStart = time.Now()
 	m.thinkPhrase = 0
 	m.status = "generating…"
 	body := map[string]any{
@@ -1968,6 +2179,17 @@ func (m *Model) refresh() {
 	}
 }
 
+// withGuide prefixes a dim vertical guide so tool/thinking/assistant blocks
+// read as a nested section under the conversation.
+func withGuide(s string) string {
+	guide := lipgloss.NewStyle().Foreground(borderCol).Render("▏")
+	lines := strings.Split(s, "\n")
+	for i := range lines {
+		lines[i] = guide + lines[i]
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (m *Model) renderThinkingBlock(idx int, msg api.Message, width int) string {
 	open := m.thinkingOpen[idx]
 	arrow := "▸"
@@ -1977,7 +2199,8 @@ func (m *Model) renderThinkingBlock(idx int, msg api.Message, width int) string 
 	label := arrow + " Thinking · click"
 	streaming := m.busy && m.curIndex == idx
 	if streaming {
-		label += " · streaming…"
+		spin := agentSpinnerFrames[m.anim%len(agentSpinnerFrames)]
+		label = arrow + " " + spin + " Thinking · streaming…"
 	}
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(label) + "\n")
@@ -1990,7 +2213,32 @@ func (m *Model) renderThinkingBlock(idx int, msg api.Message, width int) string 
 	}
 	bg := mixHex(m.surfaceHex, m.themeBG, 0.55)
 	box := lipgloss.NewStyle().Padding(0, 1).Width(max(30, width)).Render(strings.TrimRight(b.String(), "\n"))
-	return paintBlock(box, bg, max(30, width))
+	return withGuide(paintBlock(box, bg, max(30, width)))
+}
+
+// toolIcon gives each tool a small glyph so tool cards scan quickly.
+func toolIcon(name string) string {
+	n := strings.ToLower(name)
+	switch {
+	case strings.Contains(n, "terminal") || strings.Contains(n, "shell") ||
+		strings.Contains(n, "bash") || strings.Contains(n, "exec") || strings.Contains(n, "run"):
+		return "$"
+	case strings.Contains(n, "search") || strings.Contains(n, "grep") ||
+		strings.Contains(n, "glob") || strings.Contains(n, "find"):
+		return "⌕"
+	case strings.Contains(n, "write") || strings.Contains(n, "edit") || strings.Contains(n, "patch"):
+		return "✎"
+	case strings.Contains(n, "read") || strings.Contains(n, "cat") || strings.Contains(n, "file"):
+		return "▤"
+	case strings.Contains(n, "web") || strings.Contains(n, "fetch") || strings.Contains(n, "http"):
+		return "☁"
+	case strings.Contains(n, "memory") || strings.Contains(n, "rag") || strings.Contains(n, "embed"):
+		return "◈"
+	case strings.Contains(n, "agent") || strings.Contains(n, "task"):
+		return "◉"
+	default:
+		return "•"
+	}
 }
 
 func (m *Model) renderToolCard(key string, t api.Tool, width int) string {
@@ -2014,7 +2262,9 @@ func (m *Model) renderToolCard(key string, t api.Tool, width int) string {
 		state = lipgloss.NewStyle().Foreground(bad).Render("error")
 		stateCol = bad
 	}
-	header := arrow + " " + dot + " " + lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Bold(true).Render(t.Name) + "  " + state
+	header := arrow + " " + dot + " " +
+		lipgloss.NewStyle().Foreground(accent).Render(toolIcon(t.Name)) + " " +
+		lipgloss.NewStyle().Foreground(text).Bold(true).Render(t.Name) + "  " + state
 	var body strings.Builder
 	if open {
 		args := summarizeToolArgs(t, max(20, width-12))
@@ -2028,11 +2278,16 @@ func (m *Model) renderToolCard(key string, t api.Tool, width int) string {
 	}
 	box := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(stateCol).
+		BorderForeground(func() lipgloss.Color {
+			if running && m.animOn {
+				return m.pulseColor()
+			}
+			return stateCol
+		}()).
 		Padding(0, 1).
 		Width(max(24, width-2)).
 		Render(header + body.String())
-	return paintBlock(box, mixHex(m.surfaceHex, m.themeBG, 0.30), lipgloss.Width(box))
+	return withGuide(paintBlock(box, mixHex(m.surfaceHex, m.themeBG, 0.30), lipgloss.Width(box)))
 }
 
 func (m *Model) renderToolBlock(idx int, tools []api.Tool, width int) string {
@@ -2091,7 +2346,9 @@ func renderToolCompact(t api.Tool, width, frame int) string {
 		dot = lipgloss.NewStyle().Foreground(bad).Render("✕")
 		state = lipgloss.NewStyle().Foreground(bad).Render("error")
 	}
-	line := "  " + dot + " " + lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Bold(true).Render(t.Name) +
+	line := "  " + dot + " " +
+		lipgloss.NewStyle().Foreground(accent).Render(toolIcon(t.Name)) + " " +
+		lipgloss.NewStyle().Foreground(text).Bold(true).Render(t.Name) +
 		"  " + state
 	args := summarizeToolArgs(t, max(20, width-24))
 	if args != "" {
@@ -2110,9 +2367,155 @@ func (m *Model) syncToolTrace() {
 	}
 }
 
+// streamTail returns a blinking cursor to append to the message currently
+// streaming, or "" when nothing is streaming / during the off phase.
+func (m *Model) streamTail(idx int) string {
+	if m.busy && m.curIndex == idx && m.anim%10 < 6 {
+		return " ▋"
+	}
+	return ""
+}
+
+func chatAgo(ts float64) string {
+	if ts <= 0 {
+		return ""
+	}
+	d := time.Since(time.Unix(int64(ts), 0))
+	switch {
+	case d < time.Minute:
+		return "just now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm ago", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh ago", int(d.Hours()))
+	default:
+		return fmt.Sprintf("%dd ago", int(d.Hours()/24))
+	}
+}
+
+// handleClickAt performs the press action that used to fire on mousedown,
+// now on click-release so drags become text selections instead.
+func (m *Model) handleClickAt(screenY, x int) tea.Cmd {
+	panelX := 2 + m.viewport.Width + 2
+	for _, h := range m.sideAgentHits {
+		if screenY >= h.Start && screenY <= h.End &&
+			x >= panelX+h.Col*16 && x < panelX+(h.Col+1)*16 {
+			return m.openAgentCmd(h.ID)
+		}
+	}
+	line := screenY + m.viewport.YOffset
+	for _, r := range m.clickRegions {
+		if line < r.Start-1 || line > r.End+1 {
+			continue
+		}
+		switch r.Kind {
+		case "thinking":
+			m.thinkingOpen[r.Index] = !m.thinkingOpen[r.Index]
+		case "tool":
+			m.toolOpen[r.ID] = !m.toolOpen[r.ID]
+		case "agent":
+			return m.openAgentCmd(r.ID)
+		}
+		m.refresh()
+		return nil
+	}
+	return nil
+}
+
+// selectionText extracts the plain text under the current mouse selection.
+func (m *Model) selectionText() string {
+	if len(m.frameLines) == 0 {
+		return ""
+	}
+	sr, sc, er, ec := m.selStartRow, m.selStartCol, m.selEndRow, m.selEndCol
+	if sr > er || (sr == er && sc > ec) {
+		sr, sc, er, ec = er, ec, sr, sc
+	}
+	if sr < 0 {
+		sr = 0
+	}
+	if er >= len(m.frameLines) {
+		er = len(m.frameLines) - 1
+	}
+	var parts []string
+	for r := sr; r <= er; r++ {
+		line := m.frameLines[r]
+		w := ansi.StringWidth(line)
+		from := 0
+		if r == sr {
+			from = sc
+		}
+		to := w
+		if r == er {
+			to = ec
+		}
+		if from < 0 {
+			from = 0
+		}
+		if to > w {
+			to = w
+		}
+		if to <= from {
+			continue
+		}
+		parts = append(parts, ansi.Cut(line, from, to))
+	}
+	return strings.TrimRight(strings.Join(parts, "\n"), " \n")
+}
+
+// copySelection copies text to the terminal clipboard via OSC 52 (works over
+// SSH and in most modern terminals).
+func (m *Model) copySelection(text string) {
+	enc := base64.StdEncoding.EncodeToString([]byte(text))
+	fmt.Fprintf(os.Stdout, "\x1b]52;c;%s\x07", enc)
+	m.pushToast(fmt.Sprintf("copied %d chars", len([]rune(text))), "ok")
+}
+
+// applySelectionOverlay reverse-videos the selected row/column range in an
+// already-rendered frame (ANSI-aware).
+func applySelectionOverlay(frame string, sr, sc, er, ec int) string {
+	lines := strings.Split(frame, "\n")
+	if sr > er || (sr == er && sc > ec) {
+		sr, sc, er, ec = er, ec, sr, sc
+	}
+	for r := sr; r <= er && r < len(lines); r++ {
+		if r < 0 {
+			continue
+		}
+		line := lines[r]
+		w := ansi.StringWidth(line)
+		from := 0
+		if r == sr {
+			from = sc
+		}
+		to := w
+		if r == er {
+			to = ec
+		}
+		if from < 0 {
+			from = 0
+		}
+		if to > w {
+			to = w
+		}
+		if to <= from {
+			continue
+		}
+		// Strip styling from the selected span so background/color resets in
+		// model/tool blocks can't cancel the reverse-video highlight.
+		sel := ansi.Strip(ansi.Cut(line, from, to))
+		lines[r] = ansi.Cut(line, 0, from) + "\x1b[7m" + sel + "\x1b[0m" + ansi.Cut(line, to, w)
+	}
+	return strings.Join(lines, "\n")
+}
+
 func (m *Model) renderAssistantText(text string) string {
 	var ab strings.Builder
-	ab.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ Harness") + "\n")
+	head := "◆ Harness"
+	if tok := len([]rune(strings.TrimSpace(text))) / 4; tok > 0 {
+		head += fmt.Sprintf("  · ~%d tok", tok)
+	}
+	ab.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(head) + "\n")
 	r := newMarkdownRenderer(max(20, m.viewport.Width-8))
 	if out, err := r.Render(text); err == nil {
 		ab.WriteString(strings.TrimRight(out, "\n"))
@@ -2122,7 +2525,7 @@ func (m *Model) renderAssistantText(text string) string {
 	boxW := max(30, m.viewport.Width-4)
 	box := lipgloss.NewStyle().Padding(0, 1).Width(boxW).
 		Render(strings.TrimRight(ab.String(), "\n"))
-	return paintBlock(box, m.surfaceHex, boxW)
+	return withGuide(paintBlock(box, m.surfaceHex, boxW))
 }
 
 func (m *Model) renderLog() string {
@@ -2149,7 +2552,14 @@ func (m *Model) renderLog() string {
 			continue
 		}
 		if msg.Role == "user" {
-			inner := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("You") + "\n" +
+			head := "➤ You"
+			if tok := len([]rune(msg.Content)) / 4; tok > 0 {
+				head += fmt.Sprintf("  · ~%d tok", tok)
+			}
+			if msg.Ts > 0 {
+				head += "  · " + chatAgo(msg.Ts)
+			}
+			inner := lipgloss.NewStyle().Foreground(accent).Bold(true).Render(head) + "\n" +
 				lipgloss.NewStyle().Foreground(lipgloss.Color(m.themeFG)).Render(msg.Content)
 			block := lipgloss.NewStyle().
 				Border(lipgloss.ThickBorder(), false, false, false, true).
@@ -2183,6 +2593,10 @@ func (m *Model) renderLog() string {
 					b.WriteString(m.renderAssistantText(seg.Text) + "\n\n")
 				}
 			}
+			// Blinking cursor while this message is still streaming.
+			if m.busy && m.curIndex == idx && m.anim%10 < 6 {
+				b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▋") + "\n\n")
+			}
 		} else {
 			for ti, tool := range msg.Tools {
 				lineNo := strings.Count(b.String(), "\n")
@@ -2193,7 +2607,9 @@ func (m *Model) renderLog() string {
 				b.WriteString(tb + "\n\n")
 			}
 			if msg.Content != "" {
-				b.WriteString(m.renderAssistantText(msg.Content) + "\n\n")
+				b.WriteString(m.renderAssistantText(msg.Content+m.streamTail(idx)) + "\n\n")
+			} else if m.streamTail(idx) != "" {
+				b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▋") + "\n\n")
 			}
 		}
 	}
@@ -2232,6 +2648,40 @@ func highlightSelected(s string) string {
 	return "\x1b[7m" + s + "\x1b[0m"
 }
 
+// uiFrame mirrors the animation tick so free renderers can pulse markers.
+var uiFrame int
+
+// checkMark renders a selection state as a circle instead of [ ]/[x]:
+// unselected = hollow muted, selected = filled green pulsing.
+func checkMark(selected bool) string {
+	if !selected {
+		return lipgloss.NewStyle().Foreground(muted).Render("○")
+	}
+	g := "●"
+	if uiFrame/4%2 == 0 {
+		g = "◉"
+	}
+	return lipgloss.NewStyle().Foreground(good).Render(g)
+}
+
+// providerOfModel maps a model id to its provider picker id: "local",
+// "ollama", or "prov:<id>".
+func providerOfModel(model string) string {
+	if strings.HasPrefix(model, "ollama:") {
+		return "ollama"
+	}
+	if strings.HasPrefix(model, "prov:") {
+		rest := strings.TrimPrefix(model, "prov:")
+		if i := strings.Index(rest, ":"); i >= 0 {
+			rest = rest[:i]
+		}
+		if rest != "" {
+			return "prov:" + rest
+		}
+	}
+	return "local"
+}
+
 func renderListPicker(lp *listPicker, limit int) string {
 	var b strings.Builder
 	hint := "↑/↓ choose · enter apply · esc close"
@@ -2245,6 +2695,23 @@ func renderListPicker(lp *listPicker, limit int) string {
 		return b.String()
 	}
 	start, end := windowRange(len(lp.Items), lp.Cursor, limit)
+	// Single-select pickers that carry a current selection (models,
+	// collection, decision, terminal, …) get the same green circle radio.
+	radio := false
+	if !lp.Multi {
+		// Model/provider lists always show circles so every provider reads as
+		// a radio group even when the active model belongs to another one.
+		if lp.Kind == "model-list" || lp.Kind == "model-provider" {
+			radio = true
+		} else {
+			for _, it := range lp.Items {
+				if it.Selected {
+					radio = true
+					break
+				}
+			}
+		}
+	}
 	for i := start; i < end; i++ {
 		it := lp.Items[i]
 		mark := "  "
@@ -2252,11 +2719,8 @@ func renderListPicker(lp *listPicker, limit int) string {
 			mark = "▸ "
 		}
 		check := " "
-		if lp.Multi {
-			check = "[ ]"
-			if it.Selected {
-				check = "[x]"
-			}
+		if lp.Multi || radio {
+			check = checkMark(it.Selected)
 		}
 		label := truncate(it.Label, 34)
 		line := mark + check + " " + label
@@ -2272,7 +2736,42 @@ func renderListPicker(lp *listPicker, limit int) string {
 	return b.String()
 }
 
-func renderCommandPalette(rows []commandSpec, cursor, limit int) string {
+// commandCategory groups slash commands for the palette headers.
+func commandCategory(name string) string {
+	switch name {
+	case "new", "session", "delete", "clear", "fork", "archive", "import",
+		"export", "search", "stop", "back", "queue":
+		return "Sessions"
+	case "model", "decision", "provider-catalog", "provider-remove",
+		"provider-setup", "provider-add", "provider-models":
+		return "Models"
+	case "skills", "mcp", "prompts", "tools":
+		return "Tools"
+	case "terminal", "machine", "image", "attach", "artifacts",
+		"artifact-download", "artifact-delete", "memory", "collection":
+		return "Addons"
+	default:
+		return "App"
+	}
+}
+
+// highlightMatch renders s with the query substring emphasized.
+func highlightMatch(s, q string, base, hi lipgloss.Style) string {
+	if q == "" {
+		return base.Render(s)
+	}
+	idx := strings.Index(strings.ToLower(s), q)
+	if idx < 0 {
+		return base.Render(s)
+	}
+	end := idx + len(q)
+	if end > len(s) {
+		end = len(s)
+	}
+	return base.Render(s[:idx]) + hi.Render(s[idx:end]) + base.Render(s[end:])
+}
+
+func renderCommandPalette(rows []commandSpec, cursor, limit int, query string) string {
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Commands") + "  " +
 		lipgloss.NewStyle().Foreground(muted).Render("type to filter · ↑/↓ move · tab complete · enter run · esc clear") + "\n\n")
@@ -2280,15 +2779,29 @@ func renderCommandPalette(rows []commandSpec, cursor, limit int) string {
 		b.WriteString(lipgloss.NewStyle().Foreground(muted).Render("No matching commands."))
 		return b.String()
 	}
+	q := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(query, "/")))
+	baseName := lipgloss.NewStyle().Foreground(accent)
+	hiName := lipgloss.NewStyle().Foreground(accent).Bold(true).Underline(true)
+	baseDesc := lipgloss.NewStyle().Foreground(muted)
+	hiDesc := lipgloss.NewStyle().Foreground(text).Bold(true)
 	start, end := windowRange(len(rows), cursor, limit)
+	lastCat := ""
 	for i := start; i < end; i++ {
 		r := rows[i]
+		cat := commandCategory(r.Name)
+		if cat != lastCat {
+			if lastCat != "" {
+				b.WriteString("\n")
+			}
+			b.WriteString(lipgloss.NewStyle().Foreground(muted).Bold(true).Render(strings.ToUpper(cat)) + "\n")
+			lastCat = cat
+		}
 		mark := "  "
 		if i == cursor {
 			mark = "▸ "
 		}
-		line := mark + lipgloss.NewStyle().Foreground(accent).Render("/"+r.Name)
-		line += "  " + lipgloss.NewStyle().Foreground(muted).Render(r.Desc)
+		line := mark + highlightMatch("/"+r.Name, q, baseName, hiName)
+		line += "  " + highlightMatch(r.Desc, q, baseDesc, hiDesc)
 		if i == cursor {
 			line = highlightSelected(line)
 		}
@@ -2297,10 +2810,194 @@ func renderCommandPalette(rows []commandSpec, cursor, limit int) string {
 	return b.String()
 }
 
-func renderChatPicker(chats []api.Chat, current string, cursor, limit int) string {
+// harnessLabel resolves a desktop-harness id to its friendly machine name.
+func (m *Model) harnessLabel(id string) string {
+	id = strings.TrimSpace(id)
+	if id == "" || id == "none" {
+		return "Farm"
+	}
+	for _, h := range m.cfgData.DesktopHarnesses {
+		if h.ID == id {
+			if strings.TrimSpace(h.Name) != "" {
+				return h.Name
+			}
+			return id
+		}
+	}
+	if id == "farm-native" {
+		return "Farm native"
+	}
+	if id == "sandbox" {
+		return "Open Terminal"
+	}
+	// The farm only reports *connected* companions, so an offline one cannot
+	// be resolved to its name. Never show the raw id.
+	return "Offline backend"
+}
+
+// chatAvailable reports whether a session's saved machine backend can run it.
+// Chats with no companion backend use the farm/Open Terminal and are always
+// available; a companion backend must be present AND connected.
+func (m *Model) chatAvailable(c api.Chat) bool {
+	hid := strings.TrimSpace(c.HarnessID)
+	if hid == "" || hid == "none" {
+		return true
+	}
+	if !m.cfgLoaded {
+		return true // config not loaded yet: don't grey everything out
+	}
+	for _, h := range m.cfgData.DesktopHarnesses {
+		if h.ID == hid {
+			return h.Online
+		}
+	}
+	return false
+}
+
+func (m *Model) chatSelectableAt(i int) bool {
+	if i < 0 || i >= len(m.chats) {
+		return false
+	}
+	// Delete/export modes may select any session, including offline ones.
+	if m.chatPickerDelete || m.chatPickerExport {
+		return true
+	}
+	return m.chatAvailable(m.chats[i])
+}
+
+// moveChatCursor moves through every session, including offline ones (which
+// can still be highlighted); Enter is what refuses to open them.
+func (m *Model) moveChatCursor(dir int) {
+	n := len(m.chats)
+	if n == 0 {
+		m.chatCursor = 0
+		return
+	}
+	m.chatCursor += dir
+	if m.chatCursor < 0 {
+		m.chatCursor = 0
+	}
+	if m.chatCursor >= n {
+		m.chatCursor = n - 1
+	}
+}
+
+// searchRows returns sessions whose title matches the search box (all chats
+// when the query is empty).
+func (m *Model) searchRows() []api.Chat {
+	q := strings.ToLower(strings.TrimSpace(m.searchInput.Value()))
+	out := make([]api.Chat, 0, len(m.chats))
+	for _, c := range m.chats {
+		if q == "" || strings.Contains(strings.ToLower(c.Title), q) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func (m *Model) moveSearchCursor(dir int) {
+	rows := m.searchRows()
+	n := len(rows)
+	if n == 0 {
+		m.searchCursor = 0
+		return
+	}
+	m.searchCursor += dir
+	if m.searchCursor < 0 {
+		m.searchCursor = 0
+	}
+	if m.searchCursor >= n {
+		m.searchCursor = n - 1
+	}
+}
+
+func (m *Model) openChatSearch(initial string) tea.Cmd {
+	m.searchPicker = true
+	m.searchInput = newFormInput("Search session titles…")
+	m.searchInput.Prompt = "⌕ "
+	m.searchInput.PromptStyle = lipgloss.NewStyle().Foreground(accent).Bold(true)
+	m.searchInput.SetValue(initial)
+	m.searchInput.CursorEnd()
+	m.searchInput.Focus()
+	m.searchCursor = 0
+	rows := m.searchRows()
+	if len(rows) > 0 && !m.chatAvailable(rows[0]) {
+		for i := range rows {
+			if m.chatAvailable(rows[i]) {
+				m.searchCursor = i
+				break
+			}
+		}
+	}
+	m.refresh()
+	return textinput.Blink
+}
+
+func (m *Model) renderChatSearch(limit int) string {
 	var b strings.Builder
-	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Sessions") + "  " +
-		lipgloss.NewStyle().Foreground(muted).Render("↑/↓ choose · enter open · esc close") + "\n\n")
+	rows := m.searchRows()
+	count := fmt.Sprintf("%d result", len(rows))
+	if len(rows) != 1 {
+		count += "s"
+	}
+	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("Search sessions") + "  " +
+		lipgloss.NewStyle().Foreground(muted).Render("type to filter · ↑/↓ choose · enter open · esc close") +
+		"  " + lipgloss.NewStyle().Foreground(muted).Render("("+count+")") + "\n\n")
+
+	// Styled search field: rounded accent border, glyph prompt, padded.
+	barW := min(88, max(40, m.width-24))
+	in := m.searchInput
+	in.Width = max(16, barW-6)
+	searchBar := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(accent).
+		Padding(0, 1).
+		Width(barW).
+		Render(in.View())
+	b.WriteString(searchBar + "\n\n")
+
+	if len(rows) == 0 {
+		b.WriteString(lipgloss.NewStyle().Foreground(muted).Render("No matching sessions."))
+		return b.String()
+	}
+	start, end := windowRange(len(rows), m.searchCursor, limit)
+	for i := start; i < end; i++ {
+		c := rows[i]
+		backend := truncate(m.harnessLabel(c.HarnessID), 28)
+		mark := "  "
+		if i == m.searchCursor {
+			mark = "▸ "
+		}
+		tag := ""
+		if c.ID == m.chat.ID {
+			tag = lipgloss.NewStyle().Foreground(good).Render("  current")
+		}
+		var line string
+		if !m.chatAvailable(c) {
+			line = mark + lipgloss.NewStyle().Foreground(muted).Render(truncate(c.Title, 52)) +
+				tag + "  " + lipgloss.NewStyle().Foreground(bad).Render("· "+backend)
+		} else {
+			line = mark + truncate(c.Title, 52) + tag + "  " +
+				lipgloss.NewStyle().Foreground(muted).Render("· "+backend)
+		}
+		if i == m.searchCursor {
+			line = highlightSelected(line)
+		}
+		b.WriteString(line + "\n")
+	}
+	return b.String()
+}
+
+func (m *Model) renderChatPicker(chats []api.Chat, current string, cursor, limit int) string {
+	var b strings.Builder
+	title, hint := "Sessions", "↑/↓ choose · enter open · esc close"
+	if m.chatPickerDelete {
+		title, hint = "Delete session", "↑/↓ choose · enter delete · esc close"
+	} else if m.chatPickerExport {
+		title, hint = "Export session", "↑/↓ choose · enter export · esc close"
+	}
+	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(title) + "  " +
+		lipgloss.NewStyle().Foreground(muted).Render(hint) + "\n\n")
 	if len(chats) == 0 {
 		b.WriteString(lipgloss.NewStyle().Foreground(muted).Render("No chats yet. Use /new to start one."))
 		return b.String()
@@ -2308,24 +3005,27 @@ func renderChatPicker(chats []api.Chat, current string, cursor, limit int) strin
 	start, end := windowRange(len(chats), cursor, limit)
 	for i := start; i < end; i++ {
 		c := chats[i]
+		// Machine backend on the same row as the name so it is part of the
+		// highlight; show the friendly backend, never the raw id/workspace.
+		backend := truncate(m.harnessLabel(c.HarnessID), 28)
 		mark := "  "
 		if i == cursor {
 			mark = "▸ "
 		}
-		title := truncate(c.Title, 64)
 		tag := ""
 		if c.ID == current {
 			tag = lipgloss.NewStyle().Foreground(good).Render("  current")
 		}
-		backend := "Farm"
-		if c.HarnessID != "" && c.HarnessID != "none" {
-			backend = c.HarnessID
+		var line string
+		if !m.chatPickerDelete && !m.chatPickerExport && !m.chatAvailable(c) {
+			// Offline backend: greyed-out title + red backend label. Still
+			// navigable/highlightable, but Enter refuses to open it.
+			line = mark + lipgloss.NewStyle().Foreground(muted).Render(truncate(c.Title, 52)) +
+				tag + "  " + lipgloss.NewStyle().Foreground(bad).Render("· "+backend)
+		} else {
+			line = mark + truncate(c.Title, 52) + tag + "  " +
+				lipgloss.NewStyle().Foreground(muted).Render("· "+backend)
 		}
-		if c.Workspace != "" && c.Workspace != "none" {
-			backend += " · " + c.Workspace
-		}
-		line := mark + title + tag + "\n    " +
-			lipgloss.NewStyle().Foreground(muted).Render(truncate(backend, 72))
 		if i == cursor {
 			line = highlightSelected(line)
 		}
@@ -2395,11 +3095,7 @@ func renderModels(models []string, current string, cursor, limit int) string {
 		if i == cursor {
 			mark = "▸ "
 		}
-		tag := ""
-		if id == current {
-			tag = lipgloss.NewStyle().Foreground(good).Render("  current")
-		}
-		line := mark + id + tag
+		line := mark + checkMark(id == current) + " " + id
 		if i == cursor {
 			line = highlightSelected(line)
 		}
@@ -2436,7 +3132,7 @@ func renderThemes(themes []api.Theme, cursor, width, limit int, mode string) str
 		}
 		line := mark + sw + t.Name + lipgloss.NewStyle().Foreground(muted).Render("  "+t.Genre)
 		if i == cursor {
-			line = lipgloss.NewStyle().Foreground(accent).Render(line)
+			line = highlightSelected(line)
 		}
 		b.WriteString(line + "\n")
 	}
@@ -2451,14 +3147,15 @@ func renderTool(t api.Tool, width int) string {
 	if failed {
 		status = lipgloss.NewStyle().Foreground(bad).Render("●")
 	}
-	head := "  " + status + " " + lipgloss.NewStyle().Foreground(accent).Bold(true).Render(t.Name)
+	head := "  " + status + " " + lipgloss.NewStyle().Foreground(accent).Render(toolIcon(t.Name)) + " " +
+		lipgloss.NewStyle().Foreground(accent).Bold(true).Render(t.Name)
 	args := summarizeToolArgs(t, width-8)
 	out := summarizeToolOutput(t, width-8)
 	if args != "" {
 		head += "  " + lipgloss.NewStyle().Foreground(muted).Render(args)
 	}
 	if out != "" {
-		head += "\n    " + lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(out)
+		head += "\n    " + lipgloss.NewStyle().Foreground(text).Render(out)
 	}
 	return head + "\n\n"
 }
@@ -2552,7 +3249,7 @@ func renderQuestion(q *question) string {
 	if it.Header != "" {
 		b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(it.Header) + "\n")
 	}
-	b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(it.Question) + "\n\n")
+	b.WriteString(lipgloss.NewStyle().Foreground(text).Render(it.Question) + "\n\n")
 	sel := q.Selected[q.Page]
 	for i, o := range it.Options {
 		mark := "  "
@@ -2561,10 +3258,7 @@ func renderQuestion(q *question) string {
 		}
 		check := " "
 		if it.Multi {
-			check = "[ ]"
-			if sel[o] {
-				check = "[x]"
-			}
+			check = checkMark(sel[o])
 		}
 		line := mark + check + " " + o
 		if i == q.Cursor {
@@ -2674,19 +3368,291 @@ func (m *Model) filteredCommands() []commandSpec {
 	if q == "" {
 		return all
 	}
-	var out []commandSpec
+	// Rank matches so the command the user is typing always wins:
+	// name prefix first, then name substring, then description only.
+	// Without this, "/mod" matched "stop" via its "model response"
+	// description and Tab completed the wrong command.
+	var prefix, substr, desc []commandSpec
 	for _, c := range all {
-		if strings.Contains(strings.ToLower(c.Name), q) || strings.Contains(strings.ToLower(c.Desc), q) {
-			out = append(out, c)
+		name := strings.ToLower(c.Name)
+		switch {
+		case strings.HasPrefix(name, q):
+			prefix = append(prefix, c)
+		case strings.Contains(name, q):
+			substr = append(substr, c)
+		case strings.Contains(strings.ToLower(c.Desc), q):
+			desc = append(desc, c)
 		}
 	}
+	out := make([]commandSpec, 0, len(prefix)+len(substr)+len(desc))
+	out = append(out, prefix...)
+	out = append(out, substr...)
+	out = append(out, desc...)
 	return out
+}
+
+func (m *Model) completeCommand() (string, bool) {
+	q := strings.ToLower(strings.TrimPrefix(m.input.Value(), "/"))
+	if q == "" {
+		return "", false
+	}
+	var matches []string
+	seen := map[string]bool{}
+	for _, c := range m.allCommands() {
+		name := strings.ToLower(c.Name)
+		if seen[name] || !strings.HasPrefix(name, q) {
+			continue
+		}
+		seen[name] = true
+		matches = append(matches, c.Name)
+	}
+	if len(matches) == 1 {
+		return matches[0], true
+	}
+	// Multiple prefix matches: mirror bash and do nothing. An exact name is
+	// still unambiguous even when it is also a prefix of longer commands.
+	for _, n := range matches {
+		if strings.EqualFold(n, q) {
+			return n, true
+		}
+	}
+	return "", false
+}
+
+// resetIdentityState drops every piece of per-identity in-memory state. The
+// Harness is user-gated: history, drafts, attachments, tool traces, and the
+// cached config belong to the signed-in access key and must not remain
+// visible after the effective identity changes.
+func (m *Model) resetIdentityState() {
+	m.input.Reset()
+	m.inputHistory = nil
+	m.historyIdx = 0
+	m.historyDraft = ""
+	m.chats = nil
+	m.chat = api.Chat{}
+	m.chatPicker = false
+	m.chatPickerDelete = false
+	m.chatPickerExport = false
+	m.searchPicker = false
+	m.searchInput = textinput.Model{}
+	m.searchCursor = 0
+	m.toolTrace = nil
+	m.curIndex = 0
+	m.queue = nil
+	m.pendingImages = nil
+	m.pendingImageNames = nil
+	m.pendingDocs = nil
+	m.thinkingOpen = nil
+	m.toolOpen = nil
+	m.cfgData = api.Config{}
+	m.settings = api.Settings{}
+	m.settingsEdit = nil
+	m.toasts = nil
+	m.exportLink = ""
+	m.exportPath = ""
+	m.modelFlash = time.Time{}
+	m.notice = ""
+	m.err = ""
+	m.status = ""
+	m.started = false
+	m.cfgLoaded = false
+}
+
+// pushToast adds a short-lived one-line notice to the toast stack.
+func (m *Model) pushToast(text, kind string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	m.toasts = append(m.toasts, toastItem{text: text, kind: kind, ts: time.Now()})
+	if len(m.toasts) > 3 {
+		m.toasts = m.toasts[len(m.toasts)-3:]
+	}
+}
+
+// flash shows transient feedback: a short single-line message becomes a toast,
+// while long/multi-line output stays in the status line where it can be read.
+func (m *Model) flash(text, kind string) {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return
+	}
+	m.exportLink = ""
+	if strings.Contains(t, "\n") || len([]rune(t)) > 80 {
+		m.notice = t
+		return
+	}
+	m.notice = ""
+	m.pushToast(t, kind)
+}
+
+func (m *Model) pushHistory(text string) {
+	if text == "" {
+		return
+	}
+	if n := len(m.inputHistory); n == 0 || m.inputHistory[n-1] != text {
+		m.inputHistory = append(m.inputHistory, text)
+		if len(m.inputHistory) > 200 {
+			m.inputHistory = m.inputHistory[len(m.inputHistory)-200:]
+		}
+	}
+	m.historyIdx = len(m.inputHistory)
+	m.historyDraft = ""
+}
+
+func (m *Model) recallHistory(up bool) bool {
+	// Defer to the textarea for multi-line drafts so line navigation still
+	// works; history recall is shell-style for single-line input.
+	if strings.Contains(m.input.Value(), "\n") {
+		return false
+	}
+	if up {
+		if len(m.inputHistory) == 0 {
+			return false
+		}
+		if m.historyIdx >= len(m.inputHistory) {
+			m.historyDraft = m.input.Value()
+			m.historyIdx = len(m.inputHistory)
+		}
+		if m.historyIdx > 0 {
+			m.historyIdx--
+		}
+		m.input.SetValue(m.inputHistory[m.historyIdx])
+		m.input.CursorEnd()
+		m.layout()
+		return true
+	}
+	if m.historyIdx >= len(m.inputHistory) {
+		return true
+	}
+	m.historyIdx++
+	if m.historyIdx >= len(m.inputHistory) {
+		m.input.SetValue(m.historyDraft)
+	} else {
+		m.input.SetValue(m.inputHistory[m.historyIdx])
+	}
+	m.input.CursorEnd()
+	m.layout()
+	return true
+}
+
+// openQueuePicker lists queued messages; Enter removes the highlighted one.
+// Reachable with Ctrl+Q and /queue, and it works while a response streams
+// because list pickers capture keys before the stream's Esc handler.
+func (m *Model) openQueuePicker() tea.Cmd {
+	if len(m.queue) == 0 {
+		return m.noticeCmd("queue is empty")
+	}
+	lp := &listPicker{Kind: "queue", Title: "Queued messages — enter removes · esc cancel"}
+	for i, q := range m.queue {
+		lp.Items = append(lp.Items, pickerItem{
+			ID:    strconv.Itoa(i),
+			Label: fmt.Sprintf("%d. %s", i+1, truncate(q, 70)),
+			Desc:  "enter removes",
+		})
+	}
+	m.listPicker = lp
+	m.refresh()
+	return nil
+}
+
+// removeLastQueued pops the newest queued message (Esc when idle).
+func (m *Model) removeLastQueued() {
+	if len(m.queue) == 0 {
+		return
+	}
+	removed := m.queue[len(m.queue)-1]
+	m.queue = m.queue[:len(m.queue)-1]
+	m.notice = fmt.Sprintf("removed queued message · %s (%d left)",
+		truncate(removed, 50), len(m.queue))
+	m.refresh()
 }
 
 func (m *Model) openListPicker(kind string) tea.Cmd {
 	m.listPicker = buildListPicker(kind, m.cfgData, m.settings)
 	m.refresh()
+	return m.animCmd()
+}
+
+func _orDash(v string) string {
+	if strings.TrimSpace(v) == "" {
+		return "(none)"
+	}
+	return v
+}
+
+func _onOff(v bool) string {
+	if v {
+		return "on"
+	}
+	return "off"
+}
+
+// buildSettingsPicker is the highlightable Harness settings menu. Each row
+// opens a themed editor; editing returns here so you can change many settings.
+func (m *Model) buildSettingsPicker() *listPicker {
+	s := m.settings
+	lp := &listPicker{Kind: "settings", Title: "Harness settings", Multi: false}
+	add := func(id, label, val string) {
+		lp.Items = append(lp.Items, pickerItem{ID: id, Label: label, Desc: truncate(val, 54)})
+	}
+	add("chat", "Chat model", _orDash(s.ChatModel))
+	add("vision", "Vision model", _orDash(s.VisionModel))
+	add("audio", "Audio model", _orDash(s.AudioModel))
+	add("embedding", "Embedding model", _orDash(s.EmbeddingModel))
+	add("decision", "Decision model", _orDash(s.DecisionModel))
+	add("collection", "Memory collection", _orDash(s.Collection))
+	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
+	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
+	add("agent_profile", "Agent profile", _orDash(s.AgentProfile))
+	add("terminal", "Terminal tool", _onOff(s.Terminal))
+	add("machine", "Terminal machine", m.currentMachineLabel())
+	add("skills", "Skills", fmt.Sprintf("%d selected", len(s.Skills)))
+	add("mcp", "MCP servers", fmt.Sprintf("%d selected", len(s.MCPServers)))
+	add("prompts", "Prompt commands", fmt.Sprintf("%d selected", len(s.Prompts)))
+	add("bypass", "Bypass permissions", _onOff(s.BypassPermissions))
+	add("done", "Done", "close settings")
+	return lp
+}
+
+func (m *Model) openSettingsPicker() tea.Cmd {
+	m.listPicker = m.buildSettingsPicker()
+	m.refresh()
 	return nil
+}
+
+func _optionItems(options []string, current string, addNone bool) []pickerItem {
+	var items []pickerItem
+	if addNone {
+		items = append(items, pickerItem{ID: "", Label: "(none)", Selected: current == ""})
+	}
+	for _, x := range options {
+		items = append(items, pickerItem{ID: x, Label: x, Selected: x == current})
+	}
+	return items
+}
+
+func (m *Model) openSettingsValue(meta, title string, multi bool, items []pickerItem) tea.Cmd {
+	lp := &listPicker{Kind: "settings-value", Meta: meta, Title: title, Multi: multi, Items: items}
+	for i, it := range lp.Items {
+		if it.Selected {
+			lp.Cursor = i
+			break
+		}
+	}
+	m.listPicker = lp
+	m.refresh()
+	return m.animCmd()
+}
+
+func (m *Model) openSettingsEdit(field, title, value string) tea.Cmd {
+	in := newFormInput(title)
+	in.SetValue(value)
+	in.CursorEnd()
+	in.Focus()
+	m.settingsEdit = &settingsEdit{Field: field, Title: title, Input: in}
+	m.refresh()
+	return textinput.Blink
 }
 
 func buildListPicker(kind string, cfg api.Config, s api.Settings) *listPicker {
@@ -2751,6 +3717,103 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 		}
 	}
 	switch lp.Kind {
+	case "settings":
+		if len(ids) == 0 {
+			return nil
+		}
+		switch ids[0] {
+		case "chat":
+			return m.openSettingsValue("chat", "Chat model", false, _optionItems(m.cfgData.Chat, m.settings.ChatModel, false))
+		case "vision":
+			return m.openSettingsValue("vision", "Vision model", false, _optionItems(m.cfgData.Vision, m.settings.VisionModel, true))
+		case "audio":
+			return m.openSettingsValue("audio", "Audio model", false, _optionItems(m.cfgData.Audio, m.settings.AudioModel, true))
+		case "embedding":
+			return m.openSettingsValue("embedding", "Embedding model", false, _optionItems(m.cfgData.Embedding, m.settings.EmbeddingModel, true))
+		case "decision":
+			return m.openSettingsValue("decision", "Decision model", false, _optionItems(m.cfgData.Decision, m.settings.DecisionModel, true))
+		case "collection":
+			return m.openSettingsValue("collection", "Memory collection", false, _optionItems(m.cfgData.Collections, m.settings.Collection, true))
+		case "skills":
+			var items []pickerItem
+			sel := map[string]bool{}
+			for _, x := range m.settings.Skills {
+				sel[x] = true
+			}
+			for _, x := range m.cfgData.Skills {
+				items = append(items, pickerItem{ID: x.Slug, Label: x.Slug, Desc: x.Description, Selected: sel[x.Slug]})
+			}
+			return m.openSettingsValue("skills", "Skills", true, items)
+		case "mcp":
+			var items []pickerItem
+			sel := map[string]bool{}
+			for _, x := range m.settings.MCPServers {
+				sel[x] = true
+			}
+			for _, x := range m.cfgData.MCP {
+				items = append(items, pickerItem{ID: x.Namespace, Label: x.Namespace, Desc: x.Status, Selected: sel[x.Namespace]})
+			}
+			return m.openSettingsValue("mcp", "MCP servers", true, items)
+		case "prompts":
+			var items []pickerItem
+			sel := map[string]bool{}
+			for _, x := range m.settings.Prompts {
+				sel[x] = true
+			}
+			for _, x := range m.cfgData.Prompts {
+				items = append(items, pickerItem{ID: x.Slug, Label: x.Slug, Desc: x.Description, Selected: sel[x.Slug]})
+			}
+			return m.openSettingsValue("prompts", "Prompt commands", true, items)
+		case "terminal":
+			m.settings.Terminal = !m.settings.Terminal
+			m.listPicker = m.buildSettingsPicker()
+			return m.saveSettingsCmd("settings updated")
+		case "bypass":
+			m.settings.BypassPermissions = !m.settings.BypassPermissions
+			m.listPicker = m.buildSettingsPicker()
+			return m.saveSettingsCmd("settings updated")
+		case "machine":
+			return m.openMachinePicker()
+		case "system_prompt":
+			return m.openSettingsEdit("system_prompt", "System prompt", m.settings.SystemPrompt)
+		case "compact":
+			return m.openSettingsEdit("compact", "Context compact % (50-100)", fmt.Sprint(m.settings.ContextCompactPct))
+		case "agent_profile":
+			return m.openSettingsEdit("agent_profile", "Agent profile", m.settings.AgentProfile)
+		case "done":
+			return nil
+		}
+		return nil
+	case "settings-value":
+		first := ""
+		if len(ids) > 0 {
+			first = ids[0]
+		}
+		switch lp.Meta {
+		case "chat":
+			if first != m.settings.ChatModel {
+				m.modelFlash = time.Now()
+			}
+			m.settings.ChatModel = first
+		case "vision":
+			m.settings.VisionModel = first
+		case "audio":
+			m.settings.AudioModel = first
+		case "embedding":
+			m.settings.EmbeddingModel = first
+		case "decision":
+			m.settings.DecisionModel = first
+		case "collection":
+			m.settings.Collection = first
+		case "skills":
+			m.settings.Skills = ids
+		case "mcp":
+			m.settings.MCPServers = ids
+		case "prompts":
+			m.settings.Prompts = ids
+		}
+		m.listPicker = m.buildSettingsPicker()
+		return m.saveSettingsCmd("settings updated")
 	case "skills":
 		m.settings.Skills = ids
 		return m.saveSettingsCmd("skills updated")
@@ -2798,14 +3861,14 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			lp.Title = "Local models"
 			for _, id := range m.cfgData.Chat {
 				if !strings.HasPrefix(id, "ollama:") && !strings.HasPrefix(id, "prov:") {
-					lp.Items = append(lp.Items, pickerItem{ID: id, Label: id})
+					lp.Items = append(lp.Items, pickerItem{ID: id, Label: id, Selected: id == m.settings.ChatModel})
 				}
 			}
 		} else if choice == "ollama" {
 			lp.Title = "Ollama Cloud models"
 			for _, id := range m.cfgData.Chat {
 				if strings.HasPrefix(id, "ollama:") {
-					lp.Items = append(lp.Items, pickerItem{ID: id, Label: strings.TrimPrefix(id, "ollama:")})
+					lp.Items = append(lp.Items, pickerItem{ID: id, Label: strings.TrimPrefix(id, "ollama:"), Selected: id == m.settings.ChatModel})
 				}
 			}
 		} else if strings.HasPrefix(choice, "prov:") {
@@ -2814,7 +3877,7 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			prefix := "prov:" + pid + ":"
 			for _, id := range m.cfgData.Chat {
 				if strings.HasPrefix(id, prefix) {
-					lp.Items = append(lp.Items, pickerItem{ID: id, Label: strings.TrimPrefix(id, prefix)})
+					lp.Items = append(lp.Items, pickerItem{ID: id, Label: strings.TrimPrefix(id, prefix), Selected: id == m.settings.ChatModel})
 				}
 			}
 		}
@@ -2932,18 +3995,16 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			return m.noticeCmd("notification selected")
 		}
 		return nil
-	case "queue":
-		if len(ids) > 0 {
-			return m.noticeCmd("use /queue remove <number>")
-		}
-		return nil
-	case "queue-remove":
+	case "queue", "queue-remove":
 		if len(ids) > 0 {
 			n, err := strconv.Atoi(ids[0])
 			if err == nil && n >= 0 && n < len(m.queue) {
+				removed := m.queue[n]
 				m.queue = append(m.queue[:n], m.queue[n+1:]...)
+				return m.noticeCmd(fmt.Sprintf("removed queued message · %s (%d left)",
+					truncate(removed, 50), len(m.queue)))
 			}
-			return m.noticeCmd("queued message removed")
+			return m.noticeCmd("queued message already gone")
 		}
 		return nil
 	}
@@ -3036,10 +4097,7 @@ func (m *Model) renderAgentPanel() string {
 		task := fmt.Sprint(a["task"])
 		used := int(num(a["context_used"]))
 		budget := int(num(a["context_budget"]))
-		check := "[ ]"
-		if m.agentSel[id] {
-			check = "[x]"
-		}
+		check := checkMark(m.agentSel[id])
 		mark := "  "
 		if i == m.agentPanelCursor {
 			mark = "▸ "
@@ -3121,7 +4179,7 @@ func renderAgentDetail(a map[string]any, width int) string {
 	}
 	if live := fmt.Sprint(a["live"]); live != "" && live != "<nil>" {
 		b.WriteString(lipgloss.NewStyle().Foreground(muted).Bold(true).Render("LIVE") + "\n")
-		b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(live) + "\n\n")
+		b.WriteString(lipgloss.NewStyle().Foreground(text).Render(live) + "\n\n")
 	}
 	if steps, ok := a["steps"].([]any); ok && len(steps) > 0 {
 		b.WriteString(lipgloss.NewStyle().Foreground(muted).Bold(true).Render("STEPS") + "\n")
@@ -3166,8 +4224,35 @@ func num(v any) float64 {
 	return 0
 }
 
+// sessionByName resolves a session title case-insensitively. An exact title
+// wins; otherwise a unique substring. Returns the chat id and match count.
+func (m *Model) sessionByName(name string) (string, int) {
+	q := strings.ToLower(strings.TrimSpace(name))
+	if q == "" {
+		return "", 0
+	}
+	partialID := ""
+	partial := 0
+	for _, c := range m.chats {
+		t := strings.ToLower(strings.TrimSpace(c.Title))
+		if t == q {
+			return c.ID, 1
+		}
+		if strings.Contains(t, q) {
+			partial++
+			partialID = c.ID
+		}
+	}
+	if partial == 1 {
+		return partialID, 1
+	}
+	return "", partial
+}
+
 func (m *Model) openChatPicker() tea.Cmd {
 	m.chatPicker = true
+	m.chatPickerDelete = false
+	m.chatPickerExport = false
 	m.chatCursor = 0
 	for i, c := range m.chats {
 		if c.ID == m.chat.ID {
@@ -3177,6 +4262,128 @@ func (m *Model) openChatPicker() tea.Cmd {
 	}
 	m.refresh()
 	return nil
+}
+
+// openDeletePicker opens the same session picker in delete mode. Unlike open
+// mode, every session is selectable here, including offline ones.
+func (m *Model) openDeletePicker() tea.Cmd {
+	m.chatPicker = true
+	m.chatPickerDelete = true
+	m.chatPickerExport = false
+	m.chatCursor = 0
+	for i, c := range m.chats {
+		if c.ID == m.chat.ID {
+			m.chatCursor = i
+			break
+		}
+	}
+	m.refresh()
+	return nil
+}
+
+// openExportPicker opens the session picker in export mode. Export works for
+// any session, online or with an offline machine backend.
+func (m *Model) openExportPicker() tea.Cmd {
+	m.chatPicker = true
+	m.chatPickerDelete = false
+	m.chatPickerExport = true
+	m.chatCursor = 0
+	for i, c := range m.chats {
+		if c.ID == m.chat.ID {
+			m.chatCursor = i
+			break
+		}
+	}
+	m.refresh()
+	return nil
+}
+
+// exportChatCmd fetches one session from the farm and writes it as JSON.
+// exportDir is where the TUI (the machine the user is running it on, not the
+// session's backend) writes exported sessions.
+func exportDir() string {
+	if home, err := os.UserHomeDir(); err == nil {
+		if st, e := os.Stat(filepath.Join(home, "Downloads")); e == nil && st.IsDir() {
+			d := filepath.Join(home, "Downloads", "llama-farm")
+			if os.MkdirAll(d, 0o700) == nil {
+				return d
+			}
+		}
+		d := filepath.Join(home, ".local", "share", "llama-farm", "exports")
+		if os.MkdirAll(d, 0o700) == nil {
+			return d
+		}
+	}
+	if c, err := os.UserCacheDir(); err == nil {
+		d := filepath.Join(c, "llama-farm", "exports")
+		if os.MkdirAll(d, 0o700) == nil {
+			return d
+		}
+	}
+	return "."
+}
+
+func hyperlink(uri, text string) string {
+	return "\x1b]8;;" + uri + "\x1b\\" + text + "\x1b]8;;\x1b\\"
+}
+
+// exportChatCmd fetches one session from the farm and writes it as JSON on the
+// LOCAL machine, then reports a clickable file:// link.
+func (m *Model) exportChatCmd(id, path string) tea.Cmd {
+	if id == "" {
+		return m.noticeCmd("no session to export")
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var c api.Chat
+		if err := m.client.Get(ctx, "/api/assistant/chats/"+id, &c); err != nil {
+			return errMsg{err}
+		}
+		b, _ := json.MarshalIndent(c, "", "  ")
+		if path == "" {
+			path = filepath.Join(exportDir(), "harness-"+id+".json")
+		}
+		if abs, err := filepath.Abs(path); err == nil {
+			path = abs
+		}
+		if err := os.WriteFile(path, b, 0o600); err != nil {
+			return errMsg{err}
+		}
+		return exportDoneMsg{path: path}
+	}
+}
+
+// deleteChatCmd removes a session locally and on the farm, in one place.
+func (m *Model) deleteChatCmd(id string) tea.Cmd {
+	if id == "" {
+		return m.noticeCmd("no active chat")
+	}
+	kept := make([]api.Chat, 0, len(m.chats))
+	for _, c := range m.chats {
+		if c.ID != id {
+			kept = append(kept, c)
+		}
+	}
+	m.chats = kept
+	if m.chat.ID == id {
+		m.chat = api.Chat{}
+		m.toolTrace = nil
+		m.curIndex = -1
+		m.agents = nil
+		m.busy = false
+	}
+	m.notice = "Chat deleted"
+	m.status = "chat deleted"
+	m.refresh()
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		if err := m.client.Delete(ctx, "/api/assistant/chats/"+id, nil); err != nil {
+			return errMsg{err}
+		}
+		return commandDoneMsg{text: "deleted " + id, reload: true}
+	}
 }
 
 func (m *Model) runCommand(line string) tea.Cmd {
@@ -3192,11 +4399,7 @@ func (m *Model) runCommand(line string) tea.Cmd {
 	case "queue":
 		parts := strings.Fields(arg)
 		if len(parts) == 0 || parts[0] == "list" {
-			lp := &listPicker{Kind: "queue", Title: "Queued messages"}
-			for i, q := range m.queue {
-				lp.Items = append(lp.Items, pickerItem{ID: strconv.Itoa(i), Label: fmt.Sprintf("%d. %s", i+1, truncate(q, 60)), Desc: "remove with /queue remove N"})
-			}
-			return func() tea.Msg { return listPickerMsg{lp} }
+			return m.openQueuePicker()
 		}
 		switch parts[0] {
 		case "clear":
@@ -3232,66 +4435,36 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		return tea.Quit
 	case "new":
 		return m.newChatCmd(arg)
-	case "chats", "sessions":
-		if arg == "list" {
-			var b strings.Builder
-			for i, c := range m.chats {
-				backend := "farm"
-				if c.HarnessID != "" && c.HarnessID != "none" {
-					backend = c.HarnessID
-				}
-				if c.Workspace != "" && c.Workspace != "none" {
-					backend += " · " + c.Workspace
-				}
-				b.WriteString(fmt.Sprintf("%2d  %s  %s  [%s]\n", i+1, c.ID, c.Title, backend))
-			}
-			return func() tea.Msg { return noticeMsg{b.String()} }
+	case "session":
+		if strings.TrimSpace(arg) == "" {
+			return m.openChatPicker()
 		}
-		return m.openChatPicker()
-	case "open", "switch":
-		if len(fields) > 1 {
+		id, matches := m.sessionByName(arg)
+		switch {
+		case matches == 1 && id != "":
 			for _, c := range m.chats {
-				if c.ID == fields[1] {
-					return m.loadChat(c.ID)
+				if c.ID == id && !m.chatAvailable(c) {
+					return m.noticeCmd("session's machine backend is unavailable — cannot open")
 				}
 			}
-			if n, err := strconv.Atoi(fields[1]); err == nil && n > 0 && n <= len(m.chats) {
-				return m.loadChat(m.chats[n-1].ID)
-			}
+			return m.loadChat(id)
+		case matches == 0:
+			return m.noticeCmd("no session named: " + arg)
+		default:
+			return m.noticeCmd(fmt.Sprintf("%d sessions match %q — use /session to pick", matches, arg))
 		}
-		return m.openChatPicker()
 	case "delete":
-		id := m.chat.ID
-		if len(fields) > 1 {
-			id = fields[1]
+		if strings.TrimSpace(arg) == "" {
+			return m.openDeletePicker()
 		}
-		if id == "" {
-			return m.noticeCmd("no active chat")
-		}
-		kept := make([]api.Chat, 0, len(m.chats))
-		for _, c := range m.chats {
-			if c.ID != id {
-				kept = append(kept, c)
-			}
-		}
-		m.chats = kept
-		if m.chat.ID == id {
-			m.chat = api.Chat{}
-			m.toolTrace = nil
-			m.curIndex = -1
-			m.agents = nil
-			m.busy = false
-		}
-		m.notice = "Chat deleted"
-		m.status = "chat deleted"
-		m.refresh()
-		return func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			if err := m.client.Delete(ctx, "/api/assistant/chats/"+id, nil); err != nil {
-				return errMsg{err}
-			}
-			return commandDoneMsg{text: "deleted " + id, reload: true}
+		id, matches := m.sessionByName(arg)
+		switch {
+		case matches == 1 && id != "":
+			return m.deleteChatCmd(id)
+		case matches == 0:
+			return m.noticeCmd("no session named: " + arg)
+		default:
+			return m.noticeCmd(fmt.Sprintf("%d sessions match %q — use /delete to pick", matches, arg))
 		}
 	case "stop":
 		if m.streamCancel != nil {
@@ -3585,8 +4758,12 @@ func (m *Model) runCommand(line string) tea.Cmd {
 					}
 				}
 				lp := &listPicker{Kind: "model-provider", Title: "Provider", Multi: false}
-				lp.Items = append(lp.Items, pickerItem{ID: "local", Label: "Local", Desc: "llama.cpp / llama-swap models"})
-				lp.Items = append(lp.Items, pickerItem{ID: "ollama", Label: "Ollama Cloud", Desc: "Farm-managed cloud models"})
+				// Which provider owns the current chat model? Mark it so all
+				// provider rows get the radio circle, not just the active one's
+				// models.
+				active := providerOfModel(m.settings.ChatModel)
+				lp.Items = append(lp.Items, pickerItem{ID: "local", Label: "Local", Desc: "llama.cpp / llama-swap models", Selected: active == "local"})
+				lp.Items = append(lp.Items, pickerItem{ID: "ollama", Label: "Ollama Cloud", Desc: "Farm-managed cloud models", Selected: active == "ollama"})
 				seen := map[string]bool{}
 				for _, id := range m.cfgData.Chat {
 					if !strings.HasPrefix(id, "prov:") {
@@ -3605,7 +4782,7 @@ func (m *Model) runCommand(line string) tea.Cmd {
 					if name == "" {
 						name = pid
 					}
-					lp.Items = append(lp.Items, pickerItem{ID: "prov:" + pid, Label: name, Desc: pid})
+					lp.Items = append(lp.Items, pickerItem{ID: "prov:" + pid, Label: name, Desc: pid, Selected: active == "prov:"+pid})
 				}
 				for _, p := range provs.Providers {
 					pid := fmt.Sprint(p["id"])
@@ -3617,7 +4794,7 @@ func (m *Model) runCommand(line string) tea.Cmd {
 					if name == "" {
 						name = pid
 					}
-					lp.Items = append(lp.Items, pickerItem{ID: "prov:" + pid, Label: name, Desc: pid})
+					lp.Items = append(lp.Items, pickerItem{ID: "prov:" + pid, Label: name, Desc: pid, Selected: active == "prov:"+pid})
 				}
 				return listPickerMsg{lp: lp}
 			}
@@ -3631,11 +4808,7 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		m.settings.DecisionModel = fields[1]
 		return m.saveSettingsCmd("decision model set to " + fields[1])
 	case "settings":
-		b, _ := json.MarshalIndent(m.settings, "", "  ")
-		return func() tea.Msg { return noticeMsg{string(b)} }
-	case "config":
-		b, _ := json.MarshalIndent(m.cfgData, "", "  ")
-		return func() tea.Msg { return noticeMsg{string(b)} }
+		return m.openSettingsPicker()
 	case "skills":
 		if len(fields) > 1 {
 			m.settings.Skills = strings.Split(arg, ",")
@@ -3727,29 +4900,7 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		}
 		return m.importChatCmd(arg)
 	case "search":
-		if arg == "" {
-			return m.noticeCmd("usage: /search <text>")
-		}
-		return func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-			defer cancel()
-			var out struct {
-				Results []map[string]any `json:"results"`
-			}
-			if err := m.client.Get(ctx, "/api/assistant/sessions/search?q="+urlQuery(arg), &out); err != nil {
-				return errMsg{err}
-			}
-			lp := &listPicker{Kind: "search", Title: "Session search"}
-			for _, r := range out.Results {
-				id := fmt.Sprint(r["id"])
-				title := fmt.Sprint(r["title"])
-				if title == "" || title == "<nil>" {
-					title = id
-				}
-				lp.Items = append(lp.Items, pickerItem{ID: id, Label: title, Desc: truncate(fmt.Sprint(r["snippet"]), 70)})
-			}
-			return listPickerMsg{lp}
-		}
+		return m.openChatSearch(arg)
 	case "automations":
 		return m.automationsCmd("automations")
 	case "artifact-download", "artifact-delete":
@@ -3766,18 +4917,6 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			return m.artifactDeleteCmd(path)
 		}
 		return m.artifactDownloadCmd(path, out)
-	case "info":
-		m.showAgents = !m.showAgents
-		if m.showAgents {
-			m.layout()
-			return m.listenAgents()
-		}
-		if m.agentsCancel != nil {
-			m.agentsCancel()
-			m.agentsCancel = nil
-		}
-		m.layout()
-		return nil
 	case "agents":
 		m.agentPanel = true
 		m.agentPanelCursor = 0
@@ -3881,23 +5020,10 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		m.refresh()
 		return nil
 	case "export":
-		return func() tea.Msg {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			var c api.Chat
-			if err := m.client.Get(ctx, "/api/assistant/chats/"+m.chat.ID, &c); err != nil {
-				return errMsg{err}
-			}
-			b, _ := json.MarshalIndent(c, "", "  ")
-			path := arg
-			if path == "" {
-				path = filepath.Join(".", "harness-"+m.chat.ID+".json")
-			}
-			if err := os.WriteFile(path, b, 0o600); err != nil {
-				return errMsg{err}
-			}
-			return noticeMsg{"exported " + path}
+		if strings.TrimSpace(arg) == "" {
+			return m.openExportPicker()
 		}
+		return m.exportChatCmd(m.chat.ID, arg)
 	case "reload":
 		return tea.Batch(m.loadChats(), m.loadConfig(), m.loadSettings())
 	default:
@@ -3907,9 +5033,8 @@ func (m *Model) runCommand(line string) tea.Cmd {
 
 const helpText = `Harness terminal commands:
   /new [title]            new chat
-  /sessions               session picker (/chats list for text)
-  /open [id|number]       open chat (empty = picker)
-  /delete [id]            delete chat
+  /session [name]         session picker, or open by name
+  /delete [name]          delete chat (empty = picker)
   /stop                   stop the current model response
   /clear                  clear active history
   /model [id]             pick/show chat model
@@ -3922,7 +5047,7 @@ const helpText = `Harness terminal commands:
   /terminal [on|off]      terminal tool (empty = picker)
   /machine [id]           choose terminal machine backend
   /collection <name>      memory collection
-  /settings /config       show settings/config
+  /settings               edit Harness settings (modal)
   /image [path]           attach image(s) (empty = picker)
   /attach [path]          attach file(s) (empty = picker)
   /theme                  show Osaka Jade theme
@@ -3939,14 +5064,14 @@ const helpText = `Harness terminal commands:
   /fork [index]           fork active chat
   /archive [true|false]
   /import [path]          import chat JSON (empty = file picker)
-  /search <text>          search saved chats
-  /export [path]          export active chat
-  /queue [clear|remove N] queued messages
+  /search [text]          search session titles (empty = picker)
+  /export [path]          export a session (empty = picker)
+  /queue [clear|remove N] queued messages (ctrl+q picker · esc removes last)
   /reload                 reload from farm
   /quit                   exit
 
 Keys: enter send · shift+enter newline · esc/ctrl+x stop · ctrl+n new chat
-      ctrl+b sessions · ctrl+a info · ctrl+t tools · alt+up/down scroll
+      ctrl+b sessions · ctrl+q queue · ctrl+a agents · ctrl+t tools · alt+up/down scroll
 Flags: --url URL --key KEY --pin-sha256 FP --allow-http --user NAME`
 
 func (m *Model) saveSettingsCmd(text string) tea.Cmd {
@@ -3968,9 +5093,9 @@ func skillList(cfg api.Config, s api.Settings) string {
 	}
 	var b strings.Builder
 	for _, x := range cfg.Skills {
-		mark := "[ ]"
+		mark := "○"
 		if sel[x.Slug] {
-			mark = "[x]"
+			mark = "●"
 		}
 		b.WriteString(fmt.Sprintf("%s %s — %s\n", mark, x.Slug, x.Description))
 	}
@@ -3983,9 +5108,9 @@ func mcpList(cfg api.Config, s api.Settings) string {
 	}
 	var b strings.Builder
 	for _, x := range cfg.MCP {
-		mark := "[ ]"
+		mark := "○"
 		if sel[x.Namespace] {
-			mark = "[x]"
+			mark = "●"
 		}
 		b.WriteString(fmt.Sprintf("%s %s (%s)\n", mark, x.Namespace, x.Status))
 	}
@@ -3998,9 +5123,9 @@ func promptList(cfg api.Config, s api.Settings) string {
 	}
 	var b strings.Builder
 	for _, x := range cfg.Prompts {
-		mark := "[ ]"
+		mark := "○"
 		if sel[x.Slug] {
-			mark = "[x]"
+			mark = "●"
 		}
 		b.WriteString(fmt.Sprintf("%s %s — %s\n", mark, x.Slug, x.Description))
 	}
@@ -4331,6 +5456,9 @@ func (m *Model) openFilePicker(purpose string) tea.Cmd {
 	}
 	m.filePicker = fp
 	m.refresh()
+	if purpose == "image" || purpose == "attach" {
+		return m.animCmd()
+	}
 	return nil
 }
 
@@ -4477,10 +5605,7 @@ func renderFilePicker(fp *filePicker, limit int) string {
 		}
 		check := " "
 		if fp.Purpose == "image" || fp.Purpose == "attach" {
-			check = "[ ]"
-			if fp.Marked[it.Path] {
-				check = "[x]"
-			}
+			check = checkMark(fp.Marked[it.Path])
 		}
 		if fp.Selected[it.Path] {
 			icon = "✓"
@@ -4499,6 +5624,13 @@ func newFormInput(placeholder string) textinput.Model {
 	in.Placeholder = placeholder
 	in.CharLimit = 500
 	in.Width = 52
+	// Match the rest of the Harness (the /models picker and composer) so
+	// command forms follow the active theme instead of textinput defaults.
+	in.PromptStyle = lipgloss.NewStyle().Foreground(accent)
+	in.TextStyle = lipgloss.NewStyle().Foreground(text)
+	in.PlaceholderStyle = lipgloss.NewStyle().Foreground(muted)
+	in.CompletionStyle = lipgloss.NewStyle().Foreground(muted)
+	in.Cursor.Style = lipgloss.NewStyle().Foreground(muted)
 	return in
 }
 
@@ -4634,7 +5766,11 @@ func renderProviderForm(f *providerForm, limit int) string {
 		if i == f.Focus {
 			mark = "▸ "
 		}
-		b.WriteString(mark + lipgloss.NewStyle().Foreground(muted).Render(f.Fields[i].Label) + "\n  " +
+		label := mark + lipgloss.NewStyle().Foreground(muted).Render(f.Fields[i].Label)
+		if i == f.Focus {
+			label = highlightSelected(label)
+		}
+		b.WriteString(label + "\n  " +
 			f.Fields[i].Input.View() + "\n\n")
 	}
 	if f.Err != "" {
@@ -4695,6 +5831,29 @@ func (m *Model) submitProviderForm() tea.Cmd {
 	}
 }
 
+func renderExportModal(path string) string {
+	u := url.URL{Scheme: "file", Path: path}
+	link := hyperlink(u.String(), lipgloss.NewStyle().Foreground(accent).Underline(true).Render(truncate(path, 72)))
+	var b strings.Builder
+	b.WriteString(lipgloss.NewStyle().Foreground(good).Bold(true).Render("✓ Exported") + "  " +
+		lipgloss.NewStyle().Foreground(muted).Render("saved on this machine") + "\n\n")
+	b.WriteString(link + "\n\n")
+	b.WriteString(lipgloss.NewStyle().Foreground(muted).Render("enter/esc close"))
+	return b.String()
+}
+
+func renderSettingsEdit(e *settingsEdit) string {
+	var b strings.Builder
+	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(e.Title) + "  " +
+		lipgloss.NewStyle().Foreground(muted).Render("enter save · esc cancel") + "\n\n")
+	label := highlightSelected("▸ " + lipgloss.NewStyle().Foreground(muted).Render(e.Title))
+	b.WriteString(label + "\n  " + e.Input.View() + "\n")
+	if e.Err != "" {
+		b.WriteString("\n" + lipgloss.NewStyle().Foreground(bad).Render(e.Err))
+	}
+	return strings.TrimRight(b.String(), "\n")
+}
+
 func renderAutomationForm(f *automationForm, limit int) string {
 	var b strings.Builder
 	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("New automation") + "  " +
@@ -4705,8 +5864,11 @@ func renderAutomationForm(f *automationForm, limit int) string {
 		if i == f.Focus {
 			mark = "▸ "
 		}
-		label := lipgloss.NewStyle().Foreground(muted).Render(f.Fields[i].Label)
-		b.WriteString(mark + label + "\n  " + f.Fields[i].Input.View() + "\n\n")
+		label := mark + lipgloss.NewStyle().Foreground(muted).Render(f.Fields[i].Label)
+		if i == f.Focus {
+			label = highlightSelected(label)
+		}
+		b.WriteString(label + "\n  " + f.Fields[i].Input.View() + "\n\n")
 	}
 	if f.Err != "" {
 		b.WriteString(lipgloss.NewStyle().Foreground(bad).Render(f.Err))
@@ -4892,6 +6054,7 @@ func (m *Model) attachDocCmd(path string) tea.Cmd {
 
 func (m *Model) setModelCmd(id string) tea.Cmd {
 	m.settings.ChatModel = id
+	m.modelFlash = time.Now()
 	m.refresh()
 	save := func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -4973,7 +6136,9 @@ func (m *Model) applyTheme(family, mode string) {
 				m.surfaceUserHex = mixHex(m.surfaceHex, accentHex, 0.07)
 			}
 			if accentHex != "" {
-				borderCol = lipgloss.Color(mixHex(m.themeBG, accentHex, 0.30))
+				themeAccentHex = accentHex
+				themeBorderHex = mixHex(m.themeBG, accentHex, 0.30)
+				borderCol = lipgloss.Color(themeBorderHex)
 			}
 		} else if len(t.Swatch) >= 2 {
 			m.themeBG = t.Swatch[0]
@@ -4994,10 +6159,13 @@ func (m *Model) applyTheme(family, mode string) {
 				m.surfaceUserHex = mixHex(m.themeBG, t.Swatch[1], 0.18)
 			}
 			borderCol = lipgloss.Color(mixHex(m.themeBG, m.themeFG, 0.22))
+			themeAccentHex = t.Swatch[1]
+			themeBorderHex = mixHex(m.themeBG, m.themeFG, 0.22)
 		}
 		surface = lipgloss.Color(m.surfaceHex)
 		surfaceUser = lipgloss.Color(m.surfaceUserHex)
 		bg = lipgloss.Color(m.themeBG)
+		text = lipgloss.Color(m.themeFG)
 		m.input.FocusedStyle.Base = lipgloss.NewStyle()
 		m.input.BlurredStyle.Base = lipgloss.NewStyle()
 		m.input.FocusedStyle.CursorLine = lipgloss.NewStyle()
@@ -5078,8 +6246,12 @@ func (m *Model) modal() (string, bool) {
 	limit := max(5, min(12, m.height-16))
 	var content string
 	switch {
+	case m.exportPath != "":
+		content = renderExportModal(m.exportPath)
 	case m.chatPicker:
-		content = renderChatPicker(m.chats, m.chat.ID, m.chatCursor, limit)
+		content = m.renderChatPicker(m.chats, m.chat.ID, m.chatCursor, limit)
+	case m.searchPicker:
+		content = m.renderChatSearch(limit)
 	case m.modelPicker:
 		content = renderModels(m.cfgData.Chat, m.settings.ChatModel, m.modelCursor, limit)
 	case m.themePicker:
@@ -5088,6 +6260,8 @@ func (m *Model) modal() (string, bool) {
 		content = renderQuestion(m.pendingQ)
 	case m.automationForm != nil:
 		content = renderAutomationForm(m.automationForm, limit)
+	case m.settingsEdit != nil:
+		content = renderSettingsEdit(m.settingsEdit)
 	case m.providerForm != nil:
 		content = renderProviderForm(m.providerForm, limit)
 	case m.filePicker != nil:
@@ -5095,7 +6269,7 @@ func (m *Model) modal() (string, bool) {
 	case m.listPicker != nil:
 		content = renderListPicker(m.listPicker, limit)
 	case m.commandMode():
-		content = renderCommandPalette(m.filteredCommands(), m.cmdCursor, limit)
+		content = renderCommandPalette(m.filteredCommands(), m.cmdCursor, limit, m.input.Value())
 	default:
 		return "", false
 	}
@@ -5103,13 +6277,17 @@ func (m *Model) modal() (string, bool) {
 }
 
 func modalBox(content string, width int, hex string) string {
+	border := borderCol
+	if uiFrame > 0 {
+		border = mixBreathe(uiFrame, 0.04, 0.30)
+	}
 	box := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(borderCol).
+		BorderForeground(border).
 		Padding(1, 2).
 		Width(width).
 		Render(content)
-	box = paintBorderFG(box, borderCol)
+	box = paintBorderFG(box, border)
 	return paintBlock(box, hex, width)
 }
 
@@ -5376,8 +6554,26 @@ func (m *Model) renderInfoPanel(h int) string {
 	} else if pct >= 70 {
 		color = warn
 	}
+	// Pulse amber near the limit and red near overflow so a full context
+	// reads as urgent instead of a static bar.
+	if m.animOn && pct >= 70 {
+		on := m.anim/4%2 == 0
+		if pct >= 90 {
+			if on {
+				color = bad
+			} else {
+				color = lipgloss.Color("124")
+			}
+		} else {
+			if on {
+				color = warn
+			} else {
+				color = lipgloss.Color("130")
+			}
+		}
+	}
 	bar := lipgloss.NewStyle().Foreground(color).Render(strings.Repeat("█", fill)) +
-		lipgloss.NewStyle().Foreground(lipgloss.Color("240")).Render(strings.Repeat("░", barW-fill))
+		lipgloss.NewStyle().Foreground(borderCol).Render(strings.Repeat("░", barW-fill))
 	b.WriteString(bar + "\n")
 	b.WriteString(lipgloss.NewStyle().Foreground(muted).Render(fmt.Sprintf("%s / %s  (%d%%)", fmtTokens(used), fmtTokens(limit), pct)) + "\n")
 	compactPct := m.settings.ContextCompactPct
@@ -5411,7 +6607,7 @@ func (m *Model) renderInfoPanel(h int) string {
 				col = muted
 			}
 			b.WriteString(lipgloss.NewStyle().Foreground(col).Render(mark+" ") +
-				lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(truncate(t.Content, 26)) + "\n")
+				lipgloss.NewStyle().Foreground(text).Render(truncate(t.Content, 26)) + "\n")
 		}
 	}
 	if len(m.agents) > 0 {
@@ -5473,7 +6669,26 @@ func fmtTokens(n int) string {
 }
 
 func (m *Model) needsAnim() bool {
-	return m.welcomeMode() || m.busy
+	if m.welcomeMode() || m.busy {
+		return true
+	}
+	if m.anyRunningAgents() {
+		return true
+	}
+	if !m.modelFlash.IsZero() && time.Since(m.modelFlash) < 2*time.Second {
+		return true
+	}
+	if len(m.toasts) > 0 {
+		return true
+	}
+	// Keep the pulsing selection circles animating while a chooser is open.
+	if m.listPicker != nil || m.modelPicker {
+		return true
+	}
+	if m.filePicker != nil || m.pendingQ != nil {
+		return true
+	}
+	return false
 }
 
 func (m *Model) animCmd() tea.Cmd {
@@ -5484,11 +6699,19 @@ func (m *Model) animCmd() tea.Cmd {
 	return tea.Tick(110*time.Millisecond, func(time.Time) tea.Msg { return animTickMsg{} })
 }
 
+// mixBreathe interpolates between the theme border and accent over an
+// animation frame, giving a smooth "breathing" glow instead of a hard blink.
+func mixBreathe(frame int, lo, hi float64) lipgloss.Color {
+	phase := float64(frame%40) / 40.0
+	t := 0.5 - 0.5*math.Cos(2*math.Pi*phase) // 0..1..0
+	return lipgloss.Color(mixHex(themeBorderHex, themeAccentHex, lo+(hi-lo)*t))
+}
+
 func (m *Model) pulseColor() lipgloss.Color {
-	if m.animOn && m.anim/6%2 == 0 {
-		return accent
+	if !m.animOn {
+		return borderCol
 	}
-	return borderCol
+	return mixBreathe(m.anim, 0.10, 0.62)
 }
 
 func shimmerLine(width, frame int) string {
@@ -5527,6 +6750,13 @@ func (m *Model) welcomeView() string {
 	box = paintBorderFG(box, borderCol)
 	box = paintBlock(box, m.surfaceHex, lipgloss.Width(box))
 	hints := lipgloss.NewStyle().Foreground(muted).Render("enter send · / commands · ctrl+a agents · ctrl+b sessions")
+	chip := func(s string) string { return lipgloss.NewStyle().Foreground(accent).Render(s) }
+	quick := lipgloss.NewStyle().Foreground(muted).Render("try ") +
+		chip("/help") + lipgloss.NewStyle().Foreground(muted).Render("  ") +
+		chip("/model") + lipgloss.NewStyle().Foreground(muted).Render("  ") +
+		chip("/session") + lipgloss.NewStyle().Foreground(muted).Render("  ") +
+		chip("/settings") + lipgloss.NewStyle().Foreground(muted).Render("  ") +
+		chip("/theme")
 	tip := lipgloss.NewStyle().Foreground(warn).Render("• ") +
 		lipgloss.NewStyle().Foreground(muted).Render("Tip: type /help for commands, or /image and /attach to add files")
 	notice := ""
@@ -5537,7 +6767,14 @@ func (m *Model) welcomeView() string {
 	}
 	title := lipgloss.NewStyle().Foreground(m.pulseColor()).Bold(true).Render("◆  LRF Harness")
 	subtitle := lipgloss.NewStyle().Foreground(muted).Render("terminal interface")
-	body := title + "\n" + subtitle + "\n" + shimmerLine(min(46, width), m.anim) + "\n\n" + box + "\n" + hints + "\n\n" + tip + notice
+	// On the brand-new-chat title page, render any command palette / picker
+	// ABOVE the title (not over the input box). Other chat pages keep the
+	// modal above the composer, never on the text form.
+	modalView := ""
+	if modal, ok := m.modal(); ok {
+		modalView = modal + "\n\n"
+	}
+	body := modalView + title + "\n" + subtitle + "\n" + shimmerLine(min(46, width), m.anim) + "\n\n" + box + "\n" + hints + "\n" + quick + "\n\n" + tip + notice
 	main := lipgloss.NewStyle().Width(m.width).Height(max(8, m.height-2)).
 		Align(lipgloss.Center, lipgloss.Center).Render(body)
 	left := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ LRF") +
@@ -5582,11 +6819,7 @@ func (m *Model) View() string {
 		return paintCanvas(m.loginView(), m.themeBG, m.width, m.height)
 	}
 	if m.welcomeMode() {
-		base := m.welcomeView()
-		if modal, ok := m.modal(); ok {
-			base = overlayCenteredArea(base, modal, m.width-4, m.height, 0, m.viewport.Width)
-		}
-		return paintCanvas(base, m.themeBG, m.width, m.height)
+		return paintCanvas(m.welcomeView(), m.themeBG, m.width, m.height)
 	}
 	model := m.settings.ChatModel
 	if model == "" && len(m.cfgData.Chat) > 0 {
@@ -5598,24 +6831,49 @@ func (m *Model) View() string {
 	} else if m.err != "" {
 		statusDot = lipgloss.NewStyle().Foreground(bad).Render("●")
 	}
-	left := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ LRF") +
+	diamond := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆")
+	if m.animOn {
+		diamond = lipgloss.NewStyle().Foreground(m.pulseColor()).Bold(true).Render("◆")
+	}
+	left := diamond + lipgloss.NewStyle().Foreground(accent).Bold(true).Render(" LRF") +
 		" " + lipgloss.NewStyle().Foreground(muted).Render("Harness · "+m.currentMachineLabel())
 	title := ""
 	if m.chat.Title != "" {
-		title = lipgloss.NewStyle().Foreground(lipgloss.Color("252")).Render(truncate(m.chat.Title, 52))
+		title = lipgloss.NewStyle().Foreground(text).Render(truncate(m.chat.Title, 52))
 	}
-	right := statusDot + " " + lipgloss.NewStyle().Foreground(muted).Render(m.status)
+	statusText := m.status
+	if m.busy && !m.genStart.IsZero() {
+		elapsed := int(time.Since(m.genStart).Seconds())
+		statusText = fmt.Sprintf("generating · %ds", elapsed)
+		if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+			tok := len([]rune(m.chat.Messages[m.curIndex].Content)) / 4
+			if tok > 0 {
+				statusText += fmt.Sprintf(" · ~%d tok", tok)
+			}
+		}
+	}
+	right := statusDot + " " + lipgloss.NewStyle().Foreground(muted).Render(statusText)
 	if model != "" {
-		right += "  " + lipgloss.NewStyle().Foreground(muted).Render(model)
+		chip := lipgloss.NewStyle().Foreground(muted).Render(model)
+		if !m.modelFlash.IsZero() && time.Since(m.modelFlash) < 2*time.Second {
+			if m.animOn {
+				chip = lipgloss.NewStyle().Foreground(m.pulseColor()).Bold(true).Render(model)
+			} else {
+				chip = lipgloss.NewStyle().Foreground(accent).Bold(true).Render(model)
+			}
+		}
+		right += "  " + chip
 	}
 	headerGap := m.width - 4 - lipgloss.Width(left) - lipgloss.Width(title) - lipgloss.Width(right) - 4
 	if headerGap < 1 {
 		headerGap = 1
 	}
 	header := left + "  " + title + strings.Repeat(" ", headerGap) + right
+	// Animated separator under the header (subtle moving sheen).
+	sep := shimmerLine(max(8, m.width-4), m.anim)
 
 	body := m.viewport.View()
-	if m.showAgents && m.width >= 110 {
+	if m.width >= 110 {
 		info := m.renderInfoPanel(m.viewport.Height)
 		panel := lipgloss.NewStyle().
 			Width(33).
@@ -5632,7 +6890,7 @@ func (m *Model) View() string {
 	if len(m.queue) > 0 {
 		var qb strings.Builder
 		qb.WriteString(lipgloss.NewStyle().Foreground(warn).Bold(true).Render(fmt.Sprintf("Queued %d", len(m.queue))) +
-			lipgloss.NewStyle().Foreground(muted).Render("  /queue remove N · /queue clear") + "\n")
+			lipgloss.NewStyle().Foreground(muted).Render("  esc remove last · ctrl+q pick · /queue clear") + "\n")
 		for i, q := range m.queue {
 			qb.WriteString(lipgloss.NewStyle().Foreground(muted).Render(fmt.Sprintf("%d. ", i+1)) + truncate(q, max(20, m.width-14)) + "\n")
 		}
@@ -5651,6 +6909,25 @@ func (m *Model) View() string {
 		}
 		attachView = modalBox(ab.String(), min(90, max(40, m.width-10)), m.surfaceHex) + "\n"
 	}
+	toastView := ""
+	if len(m.toasts) > 0 {
+		var tb strings.Builder
+		for i := len(m.toasts) - 1; i >= 0; i-- {
+			t := m.toasts[i]
+			col := accent
+			switch t.kind {
+			case "ok":
+				col = good
+			case "warn":
+				col = warn
+			case "bad":
+				col = bad
+			}
+			tb.WriteString(lipgloss.NewStyle().Foreground(col).Render("● ") +
+				lipgloss.NewStyle().Foreground(text).Render(truncate(t.text, max(20, m.width-10))) + "\n")
+		}
+		toastView = tb.String()
+	}
 	composerInner := lipgloss.NewStyle().
 		Border(lipgloss.RoundedBorder()).
 		BorderForeground(m.pulseColor()).
@@ -5660,27 +6937,57 @@ func (m *Model) View() string {
 	composerInner = paintBorderFG(composerInner, borderCol)
 	composer := composerInner
 	statusLine := ""
+	if m.exportLink != "" {
+		// Raw OSC-8 hyperlink line so the exported file is clickable.
+		statusLine = m.exportLink + "\n"
+	}
 	if m.err != "" {
-		statusLine = lipgloss.NewStyle().Foreground(bad).MaxWidth(m.width).Render(m.err) + "\n"
+		statusLine += lipgloss.NewStyle().Foreground(bad).MaxWidth(m.width).Render(m.err) + "\n"
 	} else if m.notice != "" {
-		statusLine = lipgloss.NewStyle().Foreground(muted).MaxWidth(m.width).Render(m.notice) + "\n"
+		statusLine += lipgloss.NewStyle().Foreground(muted).MaxWidth(m.width).Render(m.notice) + "\n"
 	}
 	hintText := "enter send · shift+enter newline · click thinking/tools · pgup/pgdn scroll"
 	if m.busy {
-		hintText = "esc/ctrl+x stop · enter queue · pgup/pgdn scroll"
+		hintText = "esc/ctrl+x stop · enter queue · ctrl+q queue · pgup/pgdn scroll"
 	}
 	hints := lipgloss.NewStyle().Foreground(muted).Render(hintText)
+	if !m.viewport.AtTop() || !m.viewport.AtBottom() {
+		var parts []string
+		if !m.viewport.AtTop() {
+			parts = append(parts, "↑ more")
+		}
+		if !m.viewport.AtBottom() {
+			parts = append(parts, "↓ more")
+		}
+		hints = lipgloss.NewStyle().Foreground(accent).Render(strings.Join(parts, "  ")) +
+			"  " + hints
+	}
 	rightInfo := lipgloss.NewStyle().Foreground(muted).Render(fmt.Sprintf("%s · %s", truncate(model, 28), m.themeFamily))
 	gap := m.width - 4 - lipgloss.Width(hints) - lipgloss.Width(rightInfo) - 2
 	if gap < 1 {
 		gap = 1
 	}
 	statusLine += hints + strings.Repeat(" ", gap) + rightInfo
-	inner := header + "\n" + body + "\n" + queueView + attachView + composer + "\n" + statusLine
+	// Keep the composer (and status) out of the modal overlay region so a
+	// command palette / picker can never cover the text input.
+	top := header + "\n" + sep + "\n" + body + "\n" + queueView + attachView + toastView
+	bottom := composer + "\n" + statusLine
 	if modal, ok := m.modal(); ok {
-		inner = overlayCenteredArea(inner, modal, m.width-4, m.height, 0, m.viewport.Width)
+		top = overlayCenteredArea(top, modal, m.width-4, lipgloss.Height(top), 0, m.viewport.Width)
 	}
+	inner := top + bottom
 	inner = lipgloss.NewStyle().Foreground(lipgloss.Color(m.themeFG)).Padding(0, 2).Render(inner)
+	// Cache plain lines so mouse drags can extract the selected text, then
+	// paint the selection highlight (reverse video) on the styled frame.
+	lines := strings.Split(inner, "\n")
+	plain := make([]string, len(lines))
+	for i, l := range lines {
+		plain[i] = ansi.Strip(l)
+	}
+	m.frameLines = plain
+	if m.mouseDown || m.selActive {
+		inner = applySelectionOverlay(inner, m.selStartRow, m.selStartCol, m.selEndRow, m.selEndCol)
+	}
 	return paintCanvas(inner, m.themeBG, m.width, m.height)
 }
 
@@ -5699,7 +7006,7 @@ func renderChats(chats []api.Chat, current string, h int) string {
 		if c.ID == current {
 			b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("▌ "+title) + "\n")
 		} else {
-			b.WriteString(lipgloss.NewStyle().Foreground(lipgloss.Color("250")).Render("  "+title) + "\n")
+			b.WriteString(lipgloss.NewStyle().Foreground(text).Render("  "+title) + "\n")
 		}
 	}
 	return b.String()
