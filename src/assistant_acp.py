@@ -132,11 +132,13 @@ def map_session_update(update):
         return events
 
     if kind == "usage_update":
-        events.append({
-            "type": "usage",
-            "used": update.get("used"),
-            "size": update.get("size"),
-        })
+        meta = update.get("_meta") if isinstance(update.get("_meta"), dict) else {}
+        ev = {"type": "usage", "used": update.get("used"),
+              "size": update.get("size")}
+        model = meta.get("_claude/model") or meta.get("model")
+        if model:
+            ev["model"] = model
+        events.append(ev)
         return events
 
     return [{"type": "unknown", "update": update}]

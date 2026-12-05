@@ -22852,7 +22852,7 @@ async function asstSend() {
   const _chatSel = $("#asst-chat")?.value || "";
   const _hm = _chatSel.match(/^harness:([^:]+)(?::(.+))?$/);
   const _isHarness = !!_hm;
-  const harnessBackend = _isHarness ? _hm[1] : "farm";
+  const harnessBackend = _isHarness ? _hm[1] : "";
   const harnessModel = _isHarness && _hm[2] ? _hm[2] : "";
   const chatModel = _isHarness
     ? (_asstLastFarmModel || ((_asst.cfg || {}).chat || [])[0] || "")
@@ -22981,7 +22981,7 @@ async function asstSend() {
   };
 
   _asstSetStatus("generating…", "status-warn");
-  let full = "", reasoning = "";
+  let full = "", reasoning = "", usedModel = "";
   let streamSkel = null, renderRaf = 0;
   const t0 = performance.now();
   try {
@@ -23180,6 +23180,7 @@ async function asstSend() {
       let ev; try { ev = JSON.parse(payload); } catch (_) { return; }
       if (ev.error) throw new Error(ev.error);
       if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
+      if (ev.model_info) { usedModel = String(ev.model_info.id || ""); return; }
       if (ev.todos) {
         const cid = ev.todos.chat_id || "";
         if (!cid || cid === (_asst.chatId || "")) {
@@ -23319,9 +23320,31 @@ async function asstSend() {
     }
     renderMermaidIn(holder);
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
+    let displayModel = model;
+    if (usedModel) {
+      // The external harness reported the model it actually used; show that
+      // even when the picker is stale, instead of the farm model label.
+      const def = (_asstHarnessBackends || []).find(d =>
+        (d.models || []).some(x => String(x.value) === usedModel
+          || String(x.name || "").toLowerCase() === usedModel.toLowerCase()));
+      let mname = usedModel;
+      const hit = def && (def.models || []).find(x => String(x.value) === usedModel
+        || String(x.name || "").toLowerCase() === usedModel.toLowerCase());
+      if (hit) mname = hit.name || hit.value;
+      displayModel = (def ? (def.label || def.id) : "Cloud harness") + " · " + mname;
+    } else if (_isHarness) {
+      const def = (_asstHarnessBackends || []).find(d => d.id === harnessBackend);
+      let mname = "";
+      if (harnessModel) {
+        const hit = (def && def.models || []).find(x => String(x.value) === harnessModel);
+        mname = hit ? (hit.name || hit.value) : harnessModel;
+      }
+      displayModel = (def ? (def.label || def.id) : harnessBackend)
+        + (mname ? " · " + mname : " · Auto");
+    }
     const meta = document.createElement("div");
     meta.className = "chat-meta";
-    meta.textContent = `${model} · ${secs}s`;
+    meta.textContent = `${displayModel} · ${secs}s`;
     holder.appendChild(meta);
     const segPayload = segments.map(seg => seg.type === "tool"
       ? { type: "tool", name: (seg.row && seg.row.name) || "tool",

@@ -85,6 +85,80 @@ def _visible_tools(conn):
             if scoping.tool_allowed(conn.namespace, getattr(t, "name", ""))]
 
 
+_NATIVE_TOOLS = [
+    types.Tool(name="farm_skill_list",
+               description="List the farm's own Agent Skills (name, slug, description).",
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_skill_read",
+               description="Read a farm Skill's full SKILL.md by slug.",
+               inputSchema={"type": "object", "properties": {
+                   "slug": {"type": "string"}}, "required": ["slug"]}),
+    types.Tool(name="farm_agent_list",
+               description="List the farm's agent roles (built-in team + custom).",
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_agent_read",
+               description="Read an agent role's full instructions by id.",
+               inputSchema={"type": "object", "properties": {
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_prompt_list",
+               description="List the farm's reusable prompts.",
+               inputSchema={"type": "object", "properties": {}}),
+    types.Tool(name="farm_prompt_read",
+               description="Read a farm prompt's full text by slug.",
+               inputSchema={"type": "object", "properties": {
+                   "slug": {"type": "string"}}, "required": ["slug"]}),
+]
+
+
+async def _native_call(name: str, arguments: dict):
+    from . import skills as skills_store, prompts as prompts_store, agents as agent_store
+    try:
+        if name == "farm_skill_list":
+            return _text([{"slug": x.get("slug"), "name": x.get("name"),
+                           "description": x.get("description") or ""}
+                          for x in skills_store.list_skills()])
+        if name == "farm_skill_read":
+            slug = str(arguments.get("slug") or "").strip()
+            item = skills_store.get_skill(slug)
+            if not item:
+                return _error("skill not found", "not_found", slug=slug)
+            return _text({"slug": slug, "content": item.get("content") or ""})
+        if name == "farm_agent_list":
+            import assistant_team
+            rows = [{"id": p.get("id"), "name": p.get("name"),
+                     "description": p.get("description") or "",
+                     "builtin": True} for p in assistant_team.team_profiles()]
+            rows += [{"id": p.get("id"), "name": p.get("name"),
+                      "description": p.get("description") or "",
+                      "builtin": False}
+                     for p in agent_store.list_agents("", admin=True)]
+            return _text(rows)
+        if name == "farm_agent_read":
+            aid = str(arguments.get("id") or "").strip()
+            import assistant_team
+            p = assistant_team.team_profile(aid)
+            if p:
+                return _text({"id": aid, "content": p.get("system") or ""})
+            p = agent_store.get_agent(aid, "", admin=True)
+            if p:
+                return _text({"id": aid,
+                              "content": p.get("system") or p.get("body") or ""})
+            return _error("agent not found", "not_found", id=aid)
+        if name == "farm_prompt_list":
+            return _text([{"slug": x.get("slug"), "name": x.get("name"),
+                           "description": x.get("description") or ""}
+                          for x in prompts_store.list_prompts()])
+        if name == "farm_prompt_read":
+            slug = str(arguments.get("slug") or "").strip()
+            item = prompts_store.get_prompt(slug)
+            if not item:
+                return _error("prompt not found", "not_found", slug=slug)
+            return _text({"slug": slug, "content": item.get("content") or ""})
+    except Exception as e:  # noqa: BLE001
+        return _error("farm addon call failed: " + str(e), "farm_error")
+    return _error("unknown farm tool " + name, "unknown_tool")
+
+
 def build_server(manager) -> Server:
     server = Server("farm-addons", version="0.1.0",
                     instructions=(
@@ -109,6 +183,7 @@ def build_server(manager) -> Server:
                 description="List every tool exposed by your allowed MCP servers.",
                 inputSchema={"type": "object", "properties": {}},
             ),
+            *_NATIVE_TOOLS,
             types.Tool(
                 name="addons_search_tools",
                 description="Search tool names/descriptions across your allowed servers.",
@@ -156,6 +231,9 @@ def build_server(manager) -> Server:
             } for c in _visible() for t in _visible_tools(c)
                 if q in t.name.lower() or q in (t.description or "").lower()]
             return _text(rows)
+
+        if name.startswith("farm_"):
+            return await _native_call(name, arguments)
 
         namespace, sep, tool = name.partition("__")
         if not sep:

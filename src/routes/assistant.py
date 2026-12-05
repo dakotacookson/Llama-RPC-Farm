@@ -7712,6 +7712,79 @@ def _backend_refusal_text(backend_id: str, res: dict) -> str:
 _LOCAL_ACP: dict = {}
 
 
+def _recent_transcript(messages, *, limit=40, max_chars=16000) -> str:
+    """Compact prior-chat transcript used when a fresh ACP session starts.
+
+    The adapter keeps its own conversation for a live session, so this is only
+    prepended to the first prompt after a new session (farm restart, lost
+    session) so Claude does not lose the chat context.
+    """
+    msgs = list(messages or [])
+    prior = msgs[:-1][-limit:] if msgs else []
+    lines, budget = [], max_chars
+    for m in prior:
+        role = getattr(m, "role", "") or ""
+        content = str(getattr(m, "content", "") or "").strip()
+        if not content:
+            continue
+        if len(content) > 4000:
+            content = content[:4000] + " …"
+        line = f"{role}: {content}"
+        if budget - len(line) < 0:
+            break
+        budget -= len(line)
+        lines.append(line)
+    if not lines:
+        return ""
+    return ("Earlier conversation in this chat (for context; the user's new "
+            "message follows):\n" + "\n".join(lines) + "\n\n")
+
+
+def _farm_skills_context(request, *, budget=24000) -> str:
+    """The farm's own Skills library as context for an external harness.
+
+    Claude Code only knows its own skills; this injects the granted farm
+    Skills (name, description, body) so the agent can follow them.
+    """
+    try:
+        allow = skills_host.allowed_for_request(request)
+    except Exception:
+        allow = None
+    try:
+        metas = skills.list_skills()
+    except Exception:
+        metas = []
+    parts, used = [], 0
+    for meta in metas:
+        slug = str(meta.get("slug") or "")
+        if not slug:
+            continue
+        if allow is not None and slug not in allow:
+            continue
+        try:
+            full = skills.get_skill(slug) or {}
+        except Exception:
+            full = {}
+        name = str(meta.get("name") or slug)
+        desc = str(meta.get("description") or "").strip()
+        content = str(full.get("content") or "").strip()
+        block = f"### {name} [{slug}]\n{desc}\n{content}"
+        if used + len(block) > budget:
+            short = f"### {name} [{slug}]\n{desc}"
+            if used + len(short) > budget:
+                break
+            parts.append(short)
+            used += len(short)
+            continue
+        parts.append(block)
+        used += len(block)
+    if not parts:
+        return ""
+    return ("Farm Skills available to you (the farm's own Skills library; use "
+            "their instructions when relevant):\n" + "\n\n".join(parts)
+            + "\n\n")
+
+
 async def _local_backend_stream(c, request, settings, backend_id, ws,
                                 session_key, owner, key, user,
                                 harness_model=""):
@@ -7720,6 +7793,8 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
     _alog("backend_local_start backend=%s session=%s", backend_id,
           str(session_key)[:40])
     full_parts, reason_parts = [], []
+    used_model = ""
+    is_new = False
     try:
         entry = _LOCAL_ACP.get((owner, session_key))
         if not entry or entry.get("definition") != backend_id:
@@ -7748,6 +7823,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
             entry = {"definition": backend_id, "transport": transport,
                      "acp": acp, "session_id": sid, "cwd": cwd}
             _LOCAL_ACP[(owner, session_key)] = entry
+            is_new = True
             if c.chat_id:
                 await run_in_threadpool(_set_chat_backend, owner, c.chat_id,
                                         key, backend_id, sid)
@@ -7816,7 +7892,10 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
         acp.set_permission_handler(perm_handler)
         last_user = next((str(m.content) for m in reversed(c.messages)
                           if getattr(m, "role", "") == "user"), "")
-        prompt_task = asyncio.create_task(acp.prompt(sid, last_user))
+        prompt_text = ((_farm_skills_context(request)
+                        + _recent_transcript(c.messages)
+                        + "User: " + last_user) if is_new else last_user)
+        prompt_task = asyncio.create_task(acp.prompt(sid, prompt_text))
         while True:
             if prompt_task.done() and q.empty():
                 break
@@ -7853,6 +7932,9 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                     "arguments": ev.get("arguments"),
                     "status": ev.get("status") or "",
                     "output": ev.get("output")}})
+            elif typ == "usage" and ev.get("model") and not used_model:
+                used_model = str(ev.get("model"))
+                yield _sse({"model_info": {"id": used_model}})
         await prompt_task
         full = "".join(full_parts) or "(The harness finished without text output.)"
         reasoning = "".join(reason_parts)
@@ -7914,9 +7996,11 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             res = harness_backends.resolve(
                 backend_id, harnesses, rec=rec, settings=cfg,
                 prefer_harness=str(chat.get("harness_id") or ""))
-            _alog("backend_chat backend=%s ok=%s code=%s host=%s",
+            _hm = str(getattr(c, "harness_model", "")
+                      or settings.get("harness_model") or "")
+            _alog("backend_chat backend=%s ok=%s code=%s host=%s model=%s",
                   backend_id, res.get("ok"), res.get("code") or "",
-                  (res.get("instance") or {}).get("harness_id") or "")
+                  (res.get("instance") or {}).get("harness_id") or "", _hm)
             if not res.get("ok"):
                 yield _sse({"error": _backend_refusal_text(backend_id, res)})
                 return
@@ -7925,11 +8009,11 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             ws = (str(chat.get("workspace") or "")
                   or companion_harness.workspace(owner, hid) or "")
             session_key = str(c.chat_id or ("adhoc-" + owner))
+            new_session = False
             if hid == harness_local.LOCAL_ID:
                 async for chunk in _local_backend_stream(
                         c, request, settings, backend_id, ws, session_key,
-                        owner, key, user,
-                        str(getattr(c, "harness_model", "") or "")):
+                        owner, key, user, _hm):
                     yield chunk
                 local_done = True
                 return
@@ -7979,6 +8063,7 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                 sess = {"session_id": sid, "definition": backend_id,
                         "harness_id": hid, "workspace": ws}
                 _ACP_SESSIONS[(owner, session_key)] = sess
+                new_session = True
                 if c.chat_id:
                     await run_in_threadpool(_set_chat_backend,
                                             owner, c.chat_id, key, backend_id,
@@ -7996,13 +8081,17 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             prompt_task = asyncio.create_task(companion_harness.enqueue_job(
                 owner, {"kind": "backend_prompt", "session_key": session_key,
                         "args": {"sessionId": sess["session_id"],
-                                 "text": last_user,
-                                 "harness_model": str(getattr(c, "harness_model", "") or ""),
+                                 "text": ((_farm_skills_context(request)
+                                           + _recent_transcript(c.messages)
+                                           + "User: " + last_user)
+                                          if new_session else last_user),
+                                 "harness_model": _hm,
                                  "permission_mode": ("bypassPermissions"
                                                      if settings.get("bypass_permissions")
                                                      else "default")}},
                 timeout=7200, harness_id=hid, on_event=on_event))
             full_parts, reason_parts = [], []
+            used_model = ""
             perm_tasks = set()
 
             def ask_permission(frame):
@@ -8106,6 +8195,9 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                                 "arguments": out.get("arguments"),
                                 "status": out.get("status") or "",
                                 "output": out.get("output")}})
+                        elif typ == "usage" and out.get("model") and not used_model:
+                            used_model = str(out.get("model"))
+                            yield _sse({"model_info": {"id": used_model}})
             done = await prompt_task
             if not done.get("ok"):
                 yield _sse({"error": str(done.get("error") or "backend turn failed")})
