@@ -76,6 +76,18 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
   [Harness](docs/assistant.md) and the
   [Android/desktop companion apps](https://github.com/dakotacookson/llama-farm-chat-companion).
 
+- **Cloud harnesses (ACP)** — run a Harness turn on an external agent runtime
+  instead of the farm loop. Claude Code, Codex, Cursor, Kiro, GitHub Copilot,
+  Antigravity, and OpenCode are supported through their official ACP adapters.
+  Each host advertises only the adapters that are installed **and** signed in;
+  the farm shows them as separate providers in the model picker, discovers
+  their models dynamically from the agent, and keeps chat history, Skills,
+  selected MCP upstreams, delegation, and machine context in the session.
+  Harnesses are gated per access key, run only on the host's own credentials,
+  and fail over to another configured host if one goes offline. The farm
+  backend stays the always-on default. See
+  [Harness backends](docs/harness-backends.md).
+
   <p align="center">
     <img src="docs/img/assistant-chat.png" alt="Harness with tools, memory, and sub-agents" width="90%">
   </p>

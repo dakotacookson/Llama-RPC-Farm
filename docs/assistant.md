@@ -173,6 +173,46 @@ The Ollama card remains admin-managed:
 Cloud endpoints: `POST/DELETE /api/assistant/cloud/models`,
 `GET /api/assistant/cloud/status`, and `POST /api/assistant/stop`.
 
+## Cloud harness backends (ACP)
+
+The Harness can hand a turn to an external coding agent instead of the farm
+tool loop. Supported definitions ship for **Claude Code**, **Codex**,
+**Cursor**, **Kiro**, **GitHub Copilot**, **Antigravity**, and **OpenCode**;
+the adapter command and install/login hint are shown on the Cloud Harnesses
+page when a host does not have it.
+
+- **Hosts, not relays.** An ACP agent runs on a farm-registered host (the farm
+  master or a connected companion) under that host's own login. The farm
+  brokers sessions and streams them into the same transcript; it never copies
+  or centralizes provider credentials.
+- **Per-key gating.** Access → *Agent harnesses this key may use* controls
+  which definitions a key can see and select. The farm backend is not gated and
+  has no card; it is always the default.
+- **Dynamic model discovery.** A host advertises its definition after a passive
+  `--version` probe. The farm opens a short ACP session and reads the adapter's
+  own model list (`configOptions` for ACP v1, `models.availableModels` for
+  Kiro v2) plus any context-window metadata. Each active harness appears as its
+  own provider in the Chat/Vision/Agent model pickers.
+- **Redundancy.** If several hosts advertise the same definition, one that
+  looks signed in is preferred. If the active host is offline before a turn,
+  another configured host is used; if none is usable the turn refuses with
+  `harness_offline`, `backend_auth_required`, or `backend_unavailable` instead
+  of silently swapping runtimes.
+- **Session content.** On a new ACP session the prompt carries the machine
+  context, delegation policy, selected Skills, recent transcript, and the
+  farm MCP server; selected Farm Addons MCP upstreams are passed as ACP
+  `mcpServers`. Approvals use the normal Harness modal (or Full bypass when
+  enabled).
+- **Vision and model choice.** Vision turns can target a harness image-capable
+  model; the selected model is applied with `session/set_config_option` or the
+  legacy `session/set_model` fallback.
+- **Context budget.** Where the adapter advertises a model context window the
+  Harness uses it; otherwise it uses the provider's documented input window so
+  compaction does not silently exceed a small backend.
+
+See [Harness backends](harness-backends.md) for the host/definition protocol
+and the anti-ban policy.
+
 ## Skills and prompts
 
 The Harness can list, create, update, delete, and import existing skill/prompt
