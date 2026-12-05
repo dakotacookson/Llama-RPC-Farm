@@ -18822,13 +18822,24 @@ function _asstFillModelSelect(id, list, withNone) {
   if (id === "#asst-chat" && Array.isArray(_asstHarnessBackends)) {
     const hs = _asstHarnessBackends.filter(d => d && d.available && d.id);
     if (hs.length) {
-      parts.push('<optgroup label="Cloud harnesses">' +
-        hs.map(d => {
-          const label = (d.label || d.id)
-            + (d.host ? " · " + d.host : "")
-            + (d.experimental ? " (experimental)" : "");
-          return `<option value="harness:${escHtml(d.id)}">${escHtml(label)}</option>`;
-        }).join("") + "</optgroup>");
+      const rows = [];
+      hs.forEach(d => {
+        const base = (d.label || d.id) + (d.host ? " · " + d.host : "");
+        const models = Array.isArray(d.models) ? d.models : [];
+        if (models.length) {
+          models.forEach(m => {
+            const mv = String(m.value || "");
+            const name = String(m.name || mv);
+            const label = mv === "default"
+              ? base + " · Auto" + (m.description ? " (" + m.description + ")" : "")
+              : base + " · " + name;
+            rows.push(`<option value="harness:${escHtml(d.id)}:${escHtml(mv)}">${escHtml(label)}</option>`);
+          });
+        } else {
+          rows.push(`<option value="harness:${escHtml(d.id)}">${escHtml(base)}</option>`);
+        }
+      });
+      parts.push('<optgroup label="Cloud harnesses">' + rows.join("") + "</optgroup>");
     }
   }
   sel.innerHTML = parts.join("") || '<option value="">(none)</option>';
@@ -22833,8 +22844,10 @@ async function asstSend() {
   // chat payload carries the current selections explicitly.
   _asstFlushSettings().catch(() => {});
   const _chatSel = $("#asst-chat")?.value || "";
-  const _isHarness = _chatSel.startsWith("harness:");
-  const harnessBackend = _isHarness ? _chatSel.slice(8) : "farm";
+  const _hm = _chatSel.match(/^harness:([^:]+)(?::(.+))?$/);
+  const _isHarness = !!_hm;
+  const harnessBackend = _isHarness ? _hm[1] : "farm";
+  const harnessModel = _isHarness && _hm[2] ? _hm[2] : "";
   const chatModel = _isHarness
     ? (_asstLastFarmModel || ((_asst.cfg || {}).chat || [])[0] || "")
     : _chatSel;
@@ -22944,6 +22957,7 @@ async function asstSend() {
     decision_model: $("#asst-decision")?.value || "",
     agent: $("#asst-agent")?.value || "",
     backend: harnessBackend,
+    harness_model: harnessModel,
     messages: _asst.history
       .filter(m => m.role !== "assistant" || String(m.content || "").trim())
       .map(m => ({ role: m.role, content: m.content })),
@@ -23729,10 +23743,11 @@ function _asstRenderHarnessBackends() {
     return `<div class="card" style="padding:12px;display:flex;flex-direction:column;gap:6px">
       <div class="row" style="gap:6px;align-items:center;flex-wrap:wrap">
         <b>${escHtml(d.label || id)}</b><span class="hint">${escHtml(id)}</span>
-        ${d.experimental ? '<span class="addon-chip">experimental</span>' : ""}
         ${isDefault ? '<span class="addon-chip">default</span>' : ""}
       </div>
       <div class="hint">${escHtml(d.driver || "")}${caps ? " · " + escHtml(caps) : ""}</div>
+      ${(Array.isArray(d.models) && d.models.length)
+        ? `<div class="hint" style="font-size:11px">Models: ${escHtml(d.models.map(m => m.name || m.value).join(", "))}</div>` : ""}
       <div class="${tone[0]}">${escHtml(tone[1])}</div>
       <div class="hint" style="font-size:11px">${hosts}</div>
       ${!d.available && d.install_hint ? `<div class="hint" style="font-size:11px">Install: <code>${escHtml(d.install_hint)}</code></div>` : ""}
@@ -23791,10 +23806,14 @@ async function _asstLoadBackendPicker() {
       });
     _asstFillModelSelect("#asst-chat", (_asst.cfg || {}).chat || []);
     const hb = String((_asst.cfg || {}).harness_backend || "");
+    const hm = String((_asst.cfg || {}).harness_model || "");
     const sel = $("#asst-chat");
-    if (hb && hb !== "farm" && sel
-        && [...sel.options].some(o => o.value === "harness:" + hb)) {
-      sel.value = "harness:" + hb;
+    if (hb && hb !== "farm" && sel) {
+      const want = "harness:" + hb + (hm ? ":" + hm : "");
+      if ([...sel.options].some(o => o.value === want)) sel.value = want;
+      else if ([...sel.options].some(o => o.value === "harness:" + hb)) {
+        sel.value = "harness:" + hb;
+      }
     }
     _asstUpdateContextBudget();
   } catch (_) {}
@@ -23818,10 +23837,12 @@ let _asstSaveTimer = null;
 function _asstCollectSettings() {
   const v = (id) => $(id)?.value;
   const _selChat = v("#asst-chat") || "";
-  const _isH = _selChat.startsWith("harness:");
+  const _hmatch = _selChat.match(/^harness:([^:]+)(?::(.+))?$/);
+  const _isH = !!_hmatch;
   return {
     chat_model: _isH ? (_asstLastFarmModel || "") : _selChat,
-    harness_backend: _isH ? _selChat.slice(8) : "farm",
+    harness_backend: _isH ? _hmatch[1] : "farm",
+    harness_model: _isH && _hmatch[2] ? _hmatch[2] : "",
     agent_profile: v("#asst-agent") || "",
     vision_model: v("#asst-vision") || "",
     audio_model: v("#asst-audio") || "",
@@ -23871,9 +23892,13 @@ function _asstApplySettings(s) {
   };
   setSel("#asst-chat", s.chat_model);
   const _chatSel = $("#asst-chat");
-  if (s.harness_backend && s.harness_backend !== "farm" && _chatSel
-      && [..._chatSel.options].some(o => o.value === "harness:" + s.harness_backend)) {
-    _chatSel.value = "harness:" + s.harness_backend;
+  if (s.harness_backend && s.harness_backend !== "farm" && _chatSel) {
+    const want = "harness:" + s.harness_backend
+      + (s.harness_model ? ":" + s.harness_model : "");
+    if ([..._chatSel.options].some(o => o.value === want)) _chatSel.value = want;
+    else if ([..._chatSel.options].some(o => o.value === "harness:" + s.harness_backend)) {
+      _chatSel.value = "harness:" + s.harness_backend;
+    }
   } else if (s.chat_model) {
     _asstLastFarmModel = s.chat_model;
   }

@@ -184,17 +184,31 @@ class AcpSession:
             self._agent_capabilities = {}
         return self._agent_capabilities
 
-    async def new_session(self, cwd, mcp_servers=None):
-        """Create a session and return its ``sessionId``."""
+    async def new_session_full(self, cwd, mcp_servers=None):
+        """Create a session and return the full ``session/new`` result."""
         result = await self._request("session/new", {
             "cwd": cwd,
             "mcpServers": list(mcp_servers or []),
         })
-        if isinstance(result, dict):
-            sid = result.get("sessionId")
-            if sid:
-                return sid
+        if not isinstance(result, dict):
+            raise AcpError("session/new returned no result")
+        return result
+
+    async def new_session(self, cwd, mcp_servers=None):
+        """Create a session and return its ``sessionId``."""
+        result = await self.new_session_full(cwd, mcp_servers)
+        sid = result.get("sessionId")
+        if sid:
+            return sid
         raise AcpError("session/new returned no sessionId")
+
+    async def set_config_option(self, session_id, config_id, value):
+        """Set one session config option (e.g. the model). Returns the result."""
+        return await self._request("session/set_config_option", {
+            "sessionId": session_id,
+            "configId": config_id,
+            "value": value,
+        })
 
     async def load_session(self, session_id, cwd, mcp_servers=None):
         """Resume an existing session; return its id (or None if not returned)."""

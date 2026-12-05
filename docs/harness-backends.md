@@ -151,3 +151,13 @@ caller's key. Detection is cached briefly and is passive (`--version` only).
 
 Security note: a farm-hosted agent runs as the farm OS user, so it can reach the
 farm host's files; only enable it on a trusted box.
+
+## Harness models
+
+For a backend installed on the farm host, the Chat model picker lists the
+harness's own ACP model options (e.g. Claude Code: **Auto (default)**, Opus 5.5,
+Sonnet 5.5, Haiku 5.5, …). The list comes from a short, cached ACP session probe
+(`configOptions`, 5 min TTL) and is shown both in the picker and on the Cloud
+Harnesses card. Selecting one sends `harness_model`; the farm calls
+`session/set_config_option(cfg="model", value=…)` before the prompt. The ACP
+`default` entry is offered as **Auto**.

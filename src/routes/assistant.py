@@ -196,7 +196,7 @@ _SETTINGS_KEYS = {
     "prompts", "terminal", "terminal_target", "desktop_harness",
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
-    "planner_model", "harness_backend",
+    "planner_model", "harness_backend", "harness_model",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -2408,7 +2408,7 @@ async def list_agent_roles(request: Request):
     return {"roles": out}
 
 
-def _harness_backend_status(owner: str, key: str, settings: dict) -> dict:
+async def _harness_backend_status(owner: str, key: str, settings: dict) -> dict:
     """Resolved backend catalog + per-host availability for one user."""
     try:
         global_settings = _load_settings_yaml_preserving(
@@ -2433,7 +2433,7 @@ def _harness_backend_status(owner: str, key: str, settings: dict) -> dict:
         availability[did] = {"ok": bool(res.get("ok")),
                              "code": str(res.get("code") or ""),
                              "instance": res.get("instance")}
-        defs.append({
+        entry = {
             "id": did,
             "label": str(d.get("label") or did),
             "driver": str(d.get("driver") or "native"),
@@ -2443,7 +2443,17 @@ def _harness_backend_status(owner: str, key: str, settings: dict) -> dict:
             "permission_modes": harness_backends.permission_modes(cfg, did),
             "available": bool(res.get("ok")),
             "code": str(res.get("code") or ""),
-        })
+        }
+        inst = res.get("instance") or {}
+        if did != "farm" and inst.get("harness_id") == harness_local.LOCAL_ID:
+            try:
+                model_info = await harness_local.probe_models(did)
+                entry["models"] = model_info.get("models") or []
+                entry["current_model"] = model_info.get("current") or ""
+            except Exception:
+                entry["models"] = []
+                entry["current_model"] = ""
+        defs.append(entry)
     return {"default": default,
             "granted": sorted(grants) if grants is not None else None,
             "definitions": defs,
@@ -2455,11 +2465,22 @@ def _harness_backend_status(owner: str, key: str, settings: dict) -> dict:
 async def get_harness_backends(request: Request):
     owner = _owner(request)
     key = _store_key(request)
-    return _harness_backend_status(owner, key, _load_settings(owner, key))
+    return await _harness_backend_status(owner, key, _load_settings(owner, key))
 
 
 class HarnessBackendSelectIn(pydantic.BaseModel):
     definition: str = ""
+
+
+@router.get("/api/assistant/harness-backends/models")
+async def harness_backend_models(request: Request, definition: str = ""):
+    did = str(definition or "").strip()
+    if not did:
+        raise HTTPException(400, "definition required")
+    try:
+        return await harness_local.probe_models(did)
+    except Exception:
+        return {"models": [], "current": ""}
 
 
 @router.post("/api/assistant/harness-backends/select")
@@ -2467,7 +2488,7 @@ async def select_harness_backend(k: HarnessBackendSelectIn, request: Request):
     owner = _owner(request)
     key = _store_key(request)
     settings = _load_settings(owner, key)
-    status = _harness_backend_status(owner, key, settings)
+    status = await _harness_backend_status(owner, key, settings)
     did = str(k.definition or "").strip()
     valid = {d.get("id") for d in status.get("definitions") or []}
     if did not in valid:
@@ -3081,7 +3102,9 @@ async def assistant_config(request: Request):
         _key = _store_key(request)
         _settings = _load_settings(owner, _key)
         ctx["harness_backend"] = str(_settings.get("harness_backend") or "")
-        ctx["harness_backends"] = _harness_backend_status(owner, _key, _settings)
+        ctx["harness_model"] = str(_settings.get("harness_model") or "")
+        ctx["harness_backends"] = await _harness_backend_status(
+            owner, _key, _settings)
     except Exception:
         ctx.setdefault("harness_backend", "")
         ctx.setdefault("harness_backends", {"definitions": [], "instances": [],
@@ -3291,6 +3314,7 @@ class ChatIn(pydantic.BaseModel):
     chat_id: str = ""
     agent: str = ""
     backend: str = ""
+    harness_model: str = ""
     max_rounds: int = 0
 
 
@@ -7689,7 +7713,8 @@ _LOCAL_ACP: dict = {}
 
 
 async def _local_backend_stream(c, request, settings, backend_id, ws,
-                                session_key, owner, key, user):
+                                session_key, owner, key, user,
+                                harness_model=""):
     """Run one turn on an ACP agent hosted by the farm master itself."""
     yield ": connected\n\n"
     _alog("backend_local_start backend=%s session=%s", backend_id,
@@ -7726,6 +7751,11 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                                         key, backend_id, sid)
         acp = entry["acp"]
         sid = entry["session_id"]
+        if harness_model:
+            try:
+                await acp.set_config_option(sid, "model", harness_model)
+            except Exception:
+                pass
         q: asyncio.Queue = asyncio.Queue()
 
         def on_event(ev):
@@ -7886,7 +7916,8 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             if hid == harness_local.LOCAL_ID:
                 async for chunk in _local_backend_stream(
                         c, request, settings, backend_id, ws, session_key,
-                        owner, key, user):
+                        owner, key, user,
+                        str(getattr(c, "harness_model", "") or "")):
                     yield chunk
                 local_done = True
                 return
@@ -7953,7 +7984,8 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             prompt_task = asyncio.create_task(companion_harness.enqueue_job(
                 owner, {"kind": "backend_prompt", "session_key": session_key,
                         "args": {"sessionId": sess["session_id"],
-                                 "text": last_user}},
+                                 "text": last_user,
+                                 "harness_model": str(getattr(c, "harness_model", "") or "")}},
                 timeout=7200, harness_id=hid, on_event=on_event))
             full_parts, reason_parts = [], []
             perm_tasks = set()

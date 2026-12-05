@@ -235,3 +235,57 @@ class LocalAcpTransport:
                 await self._reader
             except Exception:
                 pass
+
+
+_MODEL_CACHE = {}
+_MODEL_TTL = 300.0
+
+
+async def probe_models(definition: str, force: bool = False) -> dict:
+    """Read an ACP backend's config options (models) from a short session.
+
+    Only works for backends installed on the farm host. Cached; a probe spawns
+    the adapter, opens a session with no MCP servers, reads ``configOptions``,
+    and closes. Never prompts or signs in.
+    """
+    did = str(definition or "").strip()
+    now = time.time()
+    cached = _MODEL_CACHE.get(did)
+    if cached and not force and now - cached[0] < _MODEL_TTL:
+        return dict(cached[1])
+    out = {"models": [], "current": ""}
+    found = next((b for b in detect_backends()
+                  if b.get("definition") == did), None)
+    if found:
+        import assistant_acp
+        transport = LocalAcpTransport(found.get("command") or [],
+                                      os.path.expanduser("~"))
+        try:
+            acp = assistant_acp.AcpSession(transport.send)
+            await transport.start(acp.handle_frame)
+            await acp.initialize()
+            res = await acp.new_session_full(os.path.expanduser("~"),
+                                             mcp_servers=[])
+            opts = res.get("configOptions") or []
+            for opt in opts:
+                if not isinstance(opt, dict):
+                    continue
+                if str(opt.get("id")) == "model" or str(opt.get("category")) == "model":
+                    out["current"] = str(opt.get("currentValue") or "")
+                    out["models"] = [
+                        {"value": str(x.get("value")),
+                         "name": str(x.get("name") or x.get("value")),
+                         "description": str(x.get("description") or "")}
+                        for x in (opt.get("options") or [])
+                        if isinstance(x, dict) and x.get("value")
+                    ]
+                    break
+        except Exception:
+            pass
+        finally:
+            try:
+                await transport.close()
+            except Exception:
+                pass
+    _MODEL_CACHE[did] = (now, out)
+    return dict(out)
