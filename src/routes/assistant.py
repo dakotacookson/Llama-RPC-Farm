@@ -7711,10 +7711,19 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             sess = _ACP_SESSIONS.get((owner, session_key))
             if (not sess or sess.get("definition") != backend_id
                     or sess.get("harness_id") != hid):
-                new = await companion_harness.enqueue_job(owner, {
-                    "kind": "backend_session_new", "session_key": session_key,
-                    "args": {"definition": backend_id, "cwd": ws},
-                }, timeout=100, harness_id=hid)
+                _new_task = asyncio.create_task(
+                    companion_harness.enqueue_job(owner, {
+                        "kind": "backend_session_new",
+                        "session_key": session_key,
+                        "args": {"definition": backend_id, "cwd": ws},
+                    }, timeout=100, harness_id=hid))
+                while True:
+                    try:
+                        new = await asyncio.wait_for(
+                            asyncio.shield(_new_task), timeout=10.0)
+                        break
+                    except asyncio.TimeoutError:
+                        yield ": keepalive\n\n"
                 if not new.get("ok"):
                     yield _sse({"error": "Could not start %s: %s" % (
                         backend_id, new.get("error") or "error")})
