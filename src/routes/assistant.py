@@ -7814,8 +7814,11 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
             await transport.start(acp.handle_frame)
             try:
                 await acp.initialize()
+                # Cookie-aware identity: the web Harness uses a session
+                # cookie, so request_key() alone is empty and the MCP server
+                # was silently omitted. _store_key resolves the cookie.
                 mcp = harness_local.farm_mcp_server(
-                    access.request_key(request) or "")
+                    _store_key(request) or "")
                 sid = await acp.new_session(cwd, mcp_servers=mcp)
             except Exception:
                 await transport.close()
