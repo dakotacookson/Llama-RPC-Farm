@@ -7692,6 +7692,8 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                                 session_key, owner, key, user):
     """Run one turn on an ACP agent hosted by the farm master itself."""
     yield ": connected\n\n"
+    _alog("backend_local_start backend=%s session=%s", backend_id,
+          str(session_key)[:40])
     full_parts, reason_parts = [], []
     try:
         entry = _LOCAL_ACP.get((owner, session_key))
@@ -7829,6 +7831,8 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001
+        _alog("backend_local_error backend=%s error=%s", backend_id,
+              str(e)[:400], level=logging.WARNING)
         yield _sse({"error": type(e).__name__ + ": " + str(e)})
     finally:
         yield _sse({"type": "done", "final": "".join(full_parts)[:200000]})
@@ -7845,6 +7849,7 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
         yield ": connected\n\n"
         full = ""
         reasoning = ""
+        local_done = False
         try:
             try:
                 global_settings = _load_settings_yaml_preserving(
@@ -7867,6 +7872,9 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             res = harness_backends.resolve(
                 backend_id, harnesses, rec=rec, settings=cfg,
                 prefer_harness=str(chat.get("harness_id") or ""))
+            _alog("backend_chat backend=%s ok=%s code=%s host=%s",
+                  backend_id, res.get("ok"), res.get("code") or "",
+                  (res.get("instance") or {}).get("harness_id") or "")
             if not res.get("ok"):
                 yield _sse({"error": _backend_refusal_text(backend_id, res)})
                 return
@@ -7880,6 +7888,7 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                         c, request, settings, backend_id, ws, session_key,
                         owner, key, user):
                     yield chunk
+                local_done = True
                 return
             sess = _ACP_SESSIONS.get((owner, session_key))
             if (not sess or sess.get("definition") != backend_id
@@ -8075,8 +8084,9 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
         except Exception as e:  # noqa: BLE001
             yield _sse({"error": type(e).__name__ + ": " + str(e)})
         finally:
-            yield _sse({"type": "done", "final": full[:200000]})
-            yield "data: [DONE]\n\n"
+            if not local_done:
+                yield _sse({"type": "done", "final": full[:200000]})
+                yield "data: [DONE]\n\n"
 
     return StreamingResponse(gen(), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache",
