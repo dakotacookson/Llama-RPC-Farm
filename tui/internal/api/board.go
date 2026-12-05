@@ -5,9 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
 )
 
 // BoardPrefix is the root of the farm's Kanban board API.
@@ -25,6 +30,9 @@ type BoardCard struct {
 	OrderIdx        float64   `json:"order_idx"`
 	AssigneeAgentID string    `json:"assignee_agent_id"`
 	AssigneeModel   string    `json:"assignee_model"`
+	AgentProfile    string    `json:"agent_profile"`
+	WorkspaceType   string    `json:"workspace_type"`
+	WorkspacePath   string    `json:"workspace_path"`
 	DependsOn       BoardDeps `json:"depends_on"`
 	Attempts        int       `json:"attempts"`
 	MaxAttempts     int       `json:"max_attempts"`
@@ -276,4 +284,178 @@ func BoardErrorText(err error) string {
 		return text
 	}
 	return err.Error()
+}
+
+// BoardComment is one per-card comment row.
+type BoardComment struct {
+	ID         string  `json:"id"`
+	CardID     string  `json:"card_id"`
+	AuthorType string  `json:"author_type"`
+	AuthorID   string  `json:"author_id"`
+	AuthorName string  `json:"author_name"`
+	Body       string  `json:"body"`
+	CreatedAt  float64 `json:"created_at"`
+}
+
+// BoardAttachment is one per-card attachment.
+type BoardAttachment struct {
+	ID          string  `json:"id"`
+	CardID      string  `json:"card_id"`
+	Filename    string  `json:"filename"`
+	Size        int64   `json:"size"`
+	ContentType string  `json:"content_type"`
+	CreatedBy   string  `json:"created_by"`
+	CreatedAt   float64 `json:"created_at"`
+}
+
+// BoardCardDetail is the card detail payload (card + comments + attachments).
+type BoardCardDetail struct {
+	Card        BoardCard         `json:"card"`
+	Comments    []BoardComment    `json:"comments"`
+	Attachments []BoardAttachment `json:"attachments"`
+}
+
+func (c *Client) BoardDetail(ctx context.Context, id string) (BoardCardDetail, error) {
+	var d BoardCardDetail
+	err := c.Get(ctx, boardCardPath(id, ""), &d)
+	return d, err
+}
+
+func (c *Client) BoardComments(ctx context.Context, id string) ([]BoardComment, error) {
+	var d struct {
+		Comments []BoardComment `json:"comments"`
+	}
+	err := c.Get(ctx, boardCardPath(id, "/comments"), &d)
+	return d.Comments, err
+}
+
+func (c *Client) AddBoardComment(ctx context.Context, id, body string) (BoardComment, error) {
+	var d struct {
+		Comment BoardComment `json:"comment"`
+	}
+	err := c.Post(ctx, boardCardPath(id, "/comments"), map[string]any{"body": body}, &d)
+	return d.Comment, err
+}
+
+func (c *Client) DeleteBoardComment(ctx context.Context, id string) error {
+	return c.Delete(ctx, BoardPrefix+"/comments/"+url.PathEscape(id), nil)
+}
+
+func (c *Client) BoardAttachments(ctx context.Context, id string) ([]BoardAttachment, error) {
+	var d struct {
+		Attachments []BoardAttachment `json:"attachments"`
+	}
+	err := c.Get(ctx, boardCardPath(id, "/attachments"), &d)
+	return d.Attachments, err
+}
+
+func (c *Client) UploadBoardAttachment(ctx context.Context, cardID, path string) (BoardAttachment, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return BoardAttachment{}, err
+	}
+	defer f.Close()
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	part, err := mw.CreateFormFile("file", filepath.Base(path))
+	if err != nil {
+		return BoardAttachment{}, err
+	}
+	if _, err := io.Copy(part, f); err != nil {
+		return BoardAttachment{}, err
+	}
+	if err := mw.Close(); err != nil {
+		return BoardAttachment{}, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		c.Base+boardCardPath(cardID, "/attachments"), &buf)
+	if err != nil {
+		return BoardAttachment{}, err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Accept", "application/json")
+	if c.Key != "" {
+		req.Header.Set("Authorization", "Bearer "+c.Key)
+	}
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return BoardAttachment{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return BoardAttachment{}, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	var d struct {
+		Attachment BoardAttachment `json:"attachment"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&d); err != nil {
+		return BoardAttachment{}, err
+	}
+	return d.Attachment, nil
+}
+
+func (c *Client) DownloadBoardAttachment(ctx context.Context, id, out string) (int, error) {
+	raw, err := c.RawArtifact(ctx, http.MethodGet,
+		BoardPrefix+"/attachments/"+url.PathEscape(id), nil)
+	if err != nil {
+		return 0, err
+	}
+	if out == "" {
+		out = id
+	}
+	if err := os.WriteFile(out, raw, 0o600); err != nil {
+		return 0, err
+	}
+	return len(raw), nil
+}
+
+func (c *Client) DeleteBoardAttachment(ctx context.Context, id string) error {
+	return c.Delete(ctx, BoardPrefix+"/attachments/"+url.PathEscape(id), nil)
+}
+
+func (c *Client) BoardActivity(ctx context.Context, boardID string) ([]BoardActivity, error) {
+	var d struct {
+		Activity []BoardActivity `json:"activity"`
+	}
+	q := ""
+	if boardID != "" {
+		q = "?board_id=" + url.QueryEscape(boardID)
+	}
+	err := c.Get(ctx, BoardPrefix+"/activity"+q, &d)
+	return d.Activity, err
+}
+
+// BoardSummary is one entry in GET /api/assistant/board/boards.
+type BoardSummary struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Cards   int    `json:"cards"`
+	Current bool   `json:"current"`
+}
+
+func (c *Client) BoardBoards(ctx context.Context) ([]BoardSummary, string, error) {
+	var d struct {
+		Boards  []BoardSummary `json:"boards"`
+		Current string         `json:"current"`
+	}
+	err := c.Get(ctx, BoardPrefix+"/boards", &d)
+	return d.Boards, d.Current, err
+}
+
+func (c *Client) BoardCreate(ctx context.Context, name string) (BoardSummary, error) {
+	var d struct {
+		Board BoardSummary `json:"board"`
+	}
+	err := c.Post(ctx, BoardPrefix+"/boards", map[string]any{"name": name}, &d)
+	return d.Board, err
+}
+
+func (c *Client) BoardDelete(ctx context.Context, id string) error {
+	return c.Delete(ctx, BoardPrefix+"/boards/"+url.PathEscape(id), nil)
+}
+
+func (c *Client) BoardSelect(ctx context.Context, id string) error {
+	return c.Post(ctx, BoardPrefix+"/boards/"+url.PathEscape(id)+"/select",
+		map[string]any{}, nil)
 }

@@ -89,11 +89,14 @@ OpenCode does not send an `Authorization` header for a remote skills catalog.
 The farm therefore also serves the catalog under a derived token in the path:
 
 ```text
-/skills/k/<derived-token>
-/skills/k/<derived-token>/index.json
-/skills/k/<derived-token>/<slug>/SKILL.md
-/skills/k/<derived-token>/export.zip
+http://<farm>:8198/skills/k/<derived-token>
+http://<farm>:8198/skills/k/<derived-token>/index.json
+http://<farm>:8198/skills/k/<derived-token>/<slug>/SKILL.md
+http://<farm>:8198/skills/k/<derived-token>/export.zip
 ```
+
+This is the plain-HTTP addon surface (no CA/TLS); the dashboard/management API
+stays on HTTPS `8199`. Admins can disable it in Settings → Defaults.
 
 The derived token is:
 
@@ -103,7 +106,7 @@ HMAC-SHA256(settings.skills_token_secret, "skills:" + <access-key>)[:32]
 
 It is stable for a key, cannot be reversed into the key, and is safe to place
 in a URL. **Raw API keys in the URL are rejected.** Obtain the scoped base from
-`GET /api/addons/skills` (`skills_scoped_url`), or build it with the farm UI.
+`GET /api/addons/skills` (`skills_plain_scoped_url`), or build it with the farm UI.
 Do not log or share the derived token: anyone holding it can fetch that key's
 allowed skills.
 
@@ -121,14 +124,14 @@ key; other users do not see them unless an admin adds the slug to their
 curl -fsS -X POST \
   -H "Authorization: Bearer $FARM_KEY" \
   --data-binary @my-skill.zip \
-  http://aibox1:8199/api/addons/skills/upload
+  https://aibox1:8199/api/addons/skills/upload
 
 # or create one from JSON
 curl -fsS -X POST \
   -H "Authorization: Bearer $FARM_KEY" \
   -H "Content-Type: application/json" \
   -d '{"name":"my-skill","description":"What it does","body":"## When to use\n..."}' \
-  http://aibox1:8199/api/addons/skills
+  https://aibox1:8199/api/addons/skills
 ```
 
 Import/upload is cross-platform: Windows-created zips using backslash entry
@@ -151,8 +154,8 @@ mode `0600`) as a slug -> key-fingerprint mapping. Raw keys are never stored.
 The farm ships a read-only skill that documents this API. It is rendered per
 request with:
 
-- the farm's LAN URL (for example `http://192.0.2.10:8199`; override with
-  `FARM_PUBLIC_URL`),
+- the management URL on HTTPS `8199` and the plain addon URL on `8198`
+  (override host with `FARM_PUBLIC_URL`),
 - the caller's own access key.
 
 Different keys therefore see the same guide with their own URL and key filled
@@ -169,7 +172,7 @@ into the local skills directory:
 ```bash
 curl -fsSL \
   -H "Authorization: Bearer $FARM_KEY" \
-  http://aibox1:8199/skills/export.zip \
+  http://aibox1:8198/skills/export.zip \
   -o /tmp/farm-skills.zip
 unzip -o /tmp/farm-skills.zip -d ~/.config/opencode/skills
 ```
@@ -182,10 +185,10 @@ skills.
 If the client supports a remote catalog URL, point it at the scoped base:
 
 ```text
-http://aibox1:8199/skills/k/<derived-token>
+http://aibox1:8198/skills/k/<derived-token>
 ```
 
-Header-capable clients can instead use `http://aibox1:8199/skills` with
+Header-capable clients can instead use `http://aibox1:8198/skills` with
 `Authorization: Bearer <farm-key>`.
 
 ## Endpoints
@@ -200,7 +203,7 @@ Header-capable clients can instead use `http://aibox1:8199/skills` with
 | GET | `/skills/k/<token>/export.zip` | derived token | scoped zip |
 | GET | `/skills/k/<token>/<path>` | derived token | raw skill file |
 | GET | `/.well-known/skills` | header/cookie | well-known manifest alias |
-| GET | `/api/addons/skills` | farm key | installed skills + `skills_scoped_url` |
+| GET | `/api/addons/skills` | farm key | installed skills + `skills_plain_scoped_url` |
 | GET | `/api/addons/skills/export.zip` | farm key | scoped zip |
 | POST | `/api/addons/skills` | farm key | create private skill |
 | POST | `/api/addons/skills/install` | admin | install from URL or path |

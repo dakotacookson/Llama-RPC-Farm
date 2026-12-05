@@ -6,9 +6,9 @@ work on desktop and mobile; the TUI must build on Linux/macOS/Windows.
 
 ## Goals
 
-1. A durable, owner-global Kanban board (persistent across chats)
-   with cards, columns, claims/leases/heartbeats, dependencies, priorities,
-   evidence, an append-only activity log, and contract versioning.
+1. Durable, owner-global Kanban **boards** (multiple, switchable, persistent
+   across chats) with cards, columns, claims/leases/heartbeats, dependencies,
+   priorities, evidence, an append-only activity log, and contract versioning.
 2. An optional Kanban modal in the Harness (web + companion/mobile) with glowing
    active cards, blocked styling, epic/subtask nesting, and dynamic model
    assignment per card.
@@ -75,9 +75,18 @@ actor_id TEXT, agent_id TEXT, run_id TEXT, card_id TEXT, action TEXT,
 details TEXT (JSON), seq INTEGER`. Append-only; never update/delete except owner
 purge.
 
+### `boards`
+`id TEXT PK, owner TEXT, name TEXT, created REAL, updated REAL`, indexed by
+owner. A `default` / `Main` board is auto-created per owner. Card `chat_id`
+stores the **board id** (no extra card column / migration). Deleting a board
+deletes its cards, activity and meta; the default board cannot be deleted.
+`meta(owner, chat_id='', key='current_board')` records the selected board.
+
 ### `meta`
 `owner TEXT, chat_id TEXT, key TEXT, value TEXT, updated_at REAL`,
-PK `(owner, chat_id, key)`. Used for `contract`, `contract_version`, settings.
+PK `(owner, chat_id, key)`. `chat_id` is the board id for board-scoped values.
+Used for `contract`, `contract_version`, settings, and `current_board`
+(stored with an empty `chat_id`).
 
 ## Status machine
 
@@ -104,7 +113,8 @@ PK `(owner, chat_id, key)`. Used for `contract`, `contract_version`, settings.
 
 ## Claims / leases
 
-- Default lease TTL 300s, heartbeat window 120s. Config via `meta` settings:
+- Default lease TTL 300s, heartbeat window 120s. New boards start with
+  `auto_dispatch=true` (Auto On) by default. Config via `meta` settings:
   `lease_ttl`, `heartbeat_window`, `max_attempts`, `max_depth`, `max_children`,
   `max_tool_rounds`, `max_identical_steps`.
 - A card may be re-claimed after lease expiry. Only the current assignee may
@@ -365,34 +375,57 @@ No agent edits another agent's files. Do not commit; the integrator commits.
   Board modal has no "new card" or contract editor; a user who tries
   `POST /api/assistant/board/cards` or `/contract` gets 405. The main chat owns
   the create/set tools:
-  `board_create` (optional `contract`), `board_contract`, `board_list`,
-  `board_update`, `board_dispatch`, `board_decompose`, `board_retry`,
-  `board_land`. Sub-agents do not get these tools.
+  `board_list_boards`, `board_new`, `board_create` (optional `contract`),
+  `board_contract`, `board_list`, `board_update`, `board_dispatch`,
+  `board_decompose`, `board_retry`, `board_land`. The main chat lists boards
+  and creates one when no existing board fits; sub-agents do not get these
+  tools.
 - **Automatic dispatcher.** A farm-process scheduler ticks every 5 s. When a
-  chat has `auto_dispatch` on and the owner has a recently authenticated board
+  board has `auto_dispatch` on and the owner has a recently authenticated board
   dispatcher (registered by any board API call, 1 h TTL), it reclaims stale
-  leases and dispatches ready cards up to spare model slots. No auth is stored
-  on disk; cards wait when no recent client has authenticated.
+  leases and scans all ready cards. It starts as many as each model's spare
+  sub-agent slots allow (e.g. 2 sub-agent slots => at most 2 in-progress cards
+  for that model; the main chat slot is never used). There is no fixed
+  four-card cap. Dependency-gated cards stay `backlog`/`ready` until every
+  prerequisite is `done`; the scheduler, claim, update, retry, and lease-reclaim
+  paths all re-check dependencies. No auth is stored on disk; cards wait when no
+  recent client has authenticated. **Startup recovery:** the scheduler resets
+  cards left `in_progress` by the previous process back to `ready` (no old agent
+  can still hold a lease) and rebuilds each owner's dispatcher from the stored
+  access keys, so Auto On boards resume without anyone opening the UI. The
+  automation scheduler starts in the same app startup and runs due jobs.
 - **Built-in alerts.** Card completion/failure is written to the farm's
   notification inbox (`assistant_notifications`) and published on the settings
   stream, so it appears in the Harness bell and the companion apps. No external
   webhook configuration is exposed yet. Alerts are best-effort and never block
   the run.
 - **Review + landing.** With `review_required`, completion moves a card to
-  `review`; `board_land` (Harness tool) or the Board → Land button approves it
-  to `done`. `worktree_isolation` tells the card agent to use a dedicated
-  worktree and report its branch/files. A full git merge-train is still a
-  follow-up (the desktop companion owns worktree/git execution).
-- **Owner-global and persistent.** Cards survive chat switches and restarts; the
-  Board shows every card the signed-in owner has. `chat_id` on a card records the
-  originating chat and can be used as an optional filter (default is all chats).
-  Settings, auto-dispatch, and the contract are owner-global. Access is still
-  owner/auth-gated exactly like the rest of the Harness.
+  `review`; `board_land` (Harness tool) approves it to `done`. `worktree_isolation`
+  tells the card agent to use a dedicated worktree and report its branch/files.
+  A full git merge-train is still a follow-up (the desktop companion owns
+  worktree/git execution).
+- **Multiple boards, persistent.** Boards survive chat switches and restarts.
+  The Board header opens a picker to choose/create/rename boards and to
+  **Close board**: closing any board (including Main/default) fully deletes the
+  board and all of its cards, activity, contract and settings. When the last
+  board is closed the owner enters an explicit **no-board state** (the picker
+  offers Create board; nothing is auto-recreated). The selection persists
+  (`/boards/{id}/select`, UI `lrf-board-id`). Settings, auto-dispatch, and the
+  contract are scoped **per board**. Cards belong to one board; the board
+  API/UI/tools default to the selected board, and `board_list` can pass
+  `board_id:"all"` for a cross-board view. Access is owner/auth-gated exactly
+  like the rest of the Harness.
+- **Boards.** Users create/rename/delete boards in the UI; the main chat can
+  list/create boards through `board_list_boards`/`board_new` when no suitable
+  board exists. Cards and contracts are still authored only by the Harness. The
+  API exposes boards
+  (`GET/POST /boards`, `PATCH/DELETE /boards/{id}`,
+  `POST /boards/{id}/select`, `POST /boards/{id}/close` where close fully
+  deletes the board); card-creation endpoints remain 405.
 - **Integrated location.** The board is not a toolbar button: open **Harness →
   Agents → Board** (a segmented Agents/Board switch inside the Agents side tab).
-  The board fills the main Harness area; Close returns to chat. Cards/contracts
-  are still created only by the Harness.
-- **Audit viewer.** Web Board → Activity shows the global/per-chat activity
+  The board fills the main Harness area; Close returns to chat.
+- **Audit viewer.** Web Board → Activity shows the selected board's activity
   feed; each card's Details shows its activity, evidence, subtasks. TUI:
   `A` toggles the activity feed, `a` toggles auto-dispatch, `m` opens the model
   picker with spare capacity, `L` lands a card in review.
@@ -421,10 +454,19 @@ No agent edits another agent's files. Do not commit; the integrator commits.
 ## Unified with the existing sub-agent system
 
 - `spawn_agents` now mirrors every task to a board card by default (set
-  `track_on_board:false` to opt out). The agent runs through the same runner as
-  card dispatch, so the Agents panel and the Board show the same work; agent
-  cards expose `board_card_id`/`backend` and the agent card shows the short card
-  id.
+  `track_on_board:false` to opt out). Pass `agent` to use a developer team role:
+  the same role is stored on the card (`agent_profile`), the Agents tab shows
+  the role + card, and the Board shows the role badge. The agent runs through
+  the same runner as card dispatch, so the Agents panel and the Board show the
+  same work. Board agents are visible in the Agents tab even while you are in a
+  different chat (they are not hidden by the chat/model filter), and their card
+  shows role + short card id; agent cards expose
+  `board_card_id`/`agent_profile`/`backend`.
+- **Decision policy:** the main chat inspects scope/evidence and uses
+  `spawn_agents` for 1-2 self-contained subtasks; for 3+ dependent steps,
+  multiple areas, tests + security, or long-running work it uses `software_team`
+  to stage the board. Ambiguous scope/priority is asked with `ask_user`;
+  otherwise the assistant decides and proceeds.
 - Card workers inherit the selected machine backend exactly like chat:
   `terminal_target` (`sandbox` | `farm` | `companion`) and the selected desktop
   harness determine whether terminal tools run in Open Terminal, Farm native, or

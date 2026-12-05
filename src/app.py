@@ -81,6 +81,8 @@ from routes.addons_status import router as addons_status_router
 from routes.host_deps import router as host_deps_router
 from routes.addons_skills import router as addons_skills_router
 from routes.addons_prompts import router as addons_prompts_router
+from routes.addons_agents import router as addons_agents_router
+from routes.agents_host import router as agents_host_router
 from routes.prompts_host import router as prompts_host_router
 from routes.addons_qdrant import router as addons_qdrant_router
 from routes.addons_graph import router as addons_graph_router
@@ -101,7 +103,8 @@ for _router in (flow_router, hf_router, hardware_router, files_router,
                 model_sync_router, setup_router, onboarding_router,
                 rpc_security_router, addons_mcp_router,
                 addons_status_router, host_deps_router, addons_skills_router,
-                addons_prompts_router, prompts_host_router,
+                addons_prompts_router, addons_agents_router, agents_host_router,
+                prompts_host_router,
                 addons_qdrant_router, addons_graph_router, skills_host_router,
                 terminal_router, assistant_router, assistant_board_router,
                 endpoints_router, addons_terminal_router, addons_plugins_router):
@@ -539,6 +542,10 @@ async def _start_farm_addons():
     except Exception as e:
         print(f"[farm-addons] startup failed: {e}")
     try:
+        await _plain_cfg.start()
+    except Exception as e:
+        print(f"[farm-addons-http] startup failed: {e}")
+    try:
         import assistant_automation
         await assistant_automation.start()
     except Exception as e:
@@ -557,6 +564,10 @@ async def _stop_farm_addons():
         assistant_board_scheduler.stop()
     except Exception:
         pass
+    try:
+        await _plain_cfg.stop()
+    except Exception as e:
+        print(f"[farm-addons-http] shutdown failed: {e}")
     try:
         import farm_addons
         await farm_addons.shutdown()
@@ -643,8 +654,31 @@ class IpGateMiddleware:
 
 app.add_middleware(IpGateMiddleware)
 
+# ---------------------------------------------------------------------------
+# Plain-HTTP addon surface (no TLS/CA) for local/LAN MCP, Skills, Prompts and
+# Agents clients. The control plane and dashboard stay on the HTTPS app.
+# Same IpGateMiddleware + per-key/addon grants apply here.
+from farm_addons import plain_http as _plain_cfg  # noqa: E402
 
-# ---------------- pages ----------------
+plain_addons_app = FastAPI(title="Farm Addons (plain HTTP)",
+                           docs_url=None, redoc_url=None, openapi_url=None)
+plain_addons_app.add_middleware(IpGateMiddleware)
+plain_addons_app.include_router(skills_host_router)
+plain_addons_app.include_router(prompts_host_router)
+plain_addons_app.include_router(agents_host_router)
+for _mpath in ("/mcp", "/mcp/"):
+    plain_addons_app.router.routes.append(
+        _StarletteRoute(_mpath, endpoint=_farm_addons_mcp_asgi))
+
+
+@plain_addons_app.get("/health")
+async def _plain_health():
+    return {"ok": True, "service": "farm-addons-http"}
+
+
+_plain_cfg.set_app(plain_addons_app)
+
+
 @app.middleware("http")
 async def _no_cache_static(request: Request, call_next):
     """Keep API responses live; static assets use the cache policy from

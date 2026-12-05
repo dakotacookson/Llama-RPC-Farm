@@ -1,0 +1,324 @@
+"""Private custom agents (farm addon, no catalog).
+
+Built-in team roles live as read-only Markdown in ``agents/team/``. User-created
+agents are ``<slug>.md`` files under ``config/farm_addons/agents/`` with the same
+frontmatter format, owned by the access key that created them. Admins may see
+and edit all custom agents; normal keys only see their own. Nothing here is
+catalogued or shared unless an admin creates it.
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import os
+import re
+import shutil
+import threading
+import zipfile
+from pathlib import Path
+
+import yaml
+
+from . import config
+
+_NAME_RE = re.compile(r"^[a-z0-9]+(?:-[a-z0-9]+)*$")
+_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+_OWNERS_LOCK = threading.RLock()
+
+
+def store_dir() -> str:
+    d = os.path.join(config.config_dir(), "agents")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def owners_path() -> str:
+    return os.path.join(config.config_dir(), "agent_owners.yaml")
+
+
+def _builtin_dir() -> Path:
+    return Path(__file__).resolve().parents[2] / "agents" / "team"
+
+
+def builtin_slugs() -> set:
+    try:
+        return {p.stem for p in _builtin_dir().glob("*.md")
+                if p.stem.lower() != "readme"}
+    except OSError:
+        return set()
+
+
+def is_builtin(slug: str) -> bool:
+    return str(slug or "") in builtin_slugs()
+
+
+def owner_id(token: str) -> str:
+    return hashlib.sha256(("agents:" + (token or "")).encode("utf-8")).hexdigest()[:16]
+
+
+def _owners_load() -> dict:
+    try:
+        with open(owners_path(), encoding="utf-8") as f:
+            data = yaml.safe_load(f) or {}
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
+
+
+def _owners_save(data: dict):
+    path = owners_path()
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = f"{path}.tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, sort_keys=True)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+
+
+def owner_of(slug: str):
+    with _OWNERS_LOCK:
+        return _owners_load().get(str(slug or "")) or None
+
+
+def set_owner(slug: str, token: str, name: str = ""):
+    with _OWNERS_LOCK:
+        data = _owners_load()
+        data[str(slug)] = {"owner": owner_id(token),
+                           "name": (name or "key")[:80]}
+        _owners_save(data)
+
+
+def clear_owner(slug: str):
+    with _OWNERS_LOCK:
+        data = _owners_load()
+        if data.pop(str(slug), None) is not None:
+            _owners_save(data)
+
+
+def installed_slugs() -> set:
+    d = store_dir()
+    try:
+        return {os.path.splitext(n)[0] for n in os.listdir(d)
+                if n.endswith(".md") and os.path.isfile(os.path.join(d, n))}
+    except OSError:
+        return set()
+
+
+def owned_slugs(oid: str) -> set:
+    owners = _owners_load()
+    return {s for s in installed_slugs()
+            if (owners.get(s) or {}).get("owner") == oid}
+
+
+def _frontmatter(text: str):
+    raw = str(text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    if not raw.startswith("---"):
+        return {}, raw
+    parts = raw.split("---", 2)
+    if len(parts) < 3:
+        return {}, raw
+    try:
+        meta = yaml.safe_load(parts[1]) or {}
+        if not isinstance(meta, dict):
+            meta = {}
+    except Exception:
+        meta = {}
+    return meta, parts[2].lstrip("\n")
+
+
+def _slug(text: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")
+    return s[:64]
+
+
+def _title(slug: str, body: str) -> str:
+    for line in (body or "").splitlines():
+        if line.startswith("# "):
+            return line[2:].split("—", 1)[0].strip() or slug
+    return slug.replace("-", " ").title()
+
+
+def _permissions(meta: dict) -> list:
+    raw = meta.get("permission") or {}
+    if not isinstance(raw, dict):
+        return []
+    out = []
+    for action, effect in raw.items():
+        effect = str(effect or "").lower()
+        if effect in ("allow", "deny"):
+            act = "shell" if str(action) in ("bash", "shell") else str(action)
+            out.append({"action": act, "resource": "*", "effect": effect})
+    return out
+
+
+def _profile(slug: str, text: str) -> dict:
+    meta, body = _frontmatter(text)
+    return {
+        "id": slug,
+        "name": _title(slug, body),
+        "mode": "subagent",
+        "description": str(meta.get("description") or ""),
+        "system": body.strip(),
+        "model": "" if str(meta.get("model") or "").lower() in (
+            "", "inherit") else str(meta.get("model") or ""),
+        "permissions": _permissions(meta),
+        "custom": True,
+    }
+
+
+def list_agents(token: str = "", admin: bool = False) -> list:
+    oid = owner_id(token) if token else ""
+    owners = _owners_load()
+    out = []
+    for slug in sorted(installed_slugs()):
+        own = owners.get(slug) or {}
+        if not admin and (not own or own.get("owner") != oid):
+            continue
+        try:
+            text = Path(os.path.join(store_dir(), slug + ".md")).read_text(
+                encoding="utf-8")
+        except OSError:
+            continue
+        p = _profile(slug, text)
+        p["owner_name"] = own.get("name") or ""
+        out.append(p)
+    return out
+
+
+def get_agent(slug: str, token: str = "", admin: bool = False):
+    slug = str(slug or "")
+    for p in list_agents(token, admin):
+        if p["id"] == slug:
+            return p
+    return None
+
+
+def validate(text: str):
+    meta, body = _frontmatter(text)
+    errors = []
+    if not str(meta.get("description") or "").strip():
+        errors.append("description is required")
+    if not body.strip():
+        errors.append("prompt body is required")
+    return errors
+
+
+def _write_agent(slug: str, text: str, guard=None):
+    if not _SLUG_RE.match(slug or ""):
+        raise ValueError("invalid agent id")
+    if is_builtin(slug):
+        raise ValueError("built-in agent is read-only")
+    errors = validate(text)
+    if errors:
+        raise ValueError("; ".join(errors))
+    if guard:
+        err = guard(slug)
+        if err:
+            raise ValueError(err)
+    path = os.path.join(store_dir(), slug + ".md")
+    tmp = path + f".tmp.{os.getpid()}"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, path)
+    return slug
+
+
+def _dump(meta: dict, body: str) -> str:
+    head = yaml.safe_dump(meta, sort_keys=False, allow_unicode=True).strip()
+    return "---\n" + head + "\n---\n\n" + (body or "").strip() + "\n"
+
+
+def create_agent(name: str, description: str, body: str, *, model: str = "",
+                 edit: str = "ask", terminal: str = "ask", guard=None):
+    slug = _slug(name)
+    if not _NAME_RE.match(slug):
+        raise ValueError("name must produce a valid id")
+    desc = str(description or "").strip()
+    if not desc:
+        raise ValueError("description is required")
+    if not str(body or "").strip():
+        raise ValueError("prompt body is required")
+    edit = str(edit or "ask").lower()
+    terminal = str(terminal or "ask").lower()
+    if edit not in ("allow", "deny", "ask"):
+        raise ValueError("edit must be allow, deny or ask")
+    if terminal not in ("allow", "deny", "ask"):
+        raise ValueError("terminal must be allow, deny or ask")
+    meta = {
+        "description": desc,
+        "mode": "subagent",
+        "model": str(model or "inherit"),
+        "permission": {"edit": edit, "bash": terminal},
+    }
+    text = _dump(meta, f"# {name}\n\n{body}")
+    return _write_agent(slug, text, guard=guard)
+
+
+def save_agent(slug: str, content: str, guard=None):
+    return _write_agent(str(slug or ""), str(content or ""), guard=guard)
+
+
+def delete_agent(slug: str) -> bool:
+    slug = str(slug or "")
+    if is_builtin(slug) or not _SLUG_RE.match(slug):
+        return False
+    path = os.path.join(store_dir(), slug + ".md")
+    if not os.path.isfile(path):
+        return False
+    os.remove(path)
+    clear_owner(slug)
+    return True
+
+
+def _safe_extract(zf: zipfile.ZipFile, dest: str):
+    for name in zf.namelist():
+        clean = name.replace("\\", "/").lstrip("/")
+        if not clean or clean.startswith("../") or "/../" in clean:
+            continue
+        target = os.path.realpath(os.path.join(dest, clean))
+        if not target.startswith(os.path.realpath(dest) + os.sep):
+            continue
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        with zf.open(name) as src, open(target, "wb") as dst:
+            shutil.copyfileobj(src, dst)
+
+
+def install_zip_bytes(data: bytes, guard=None):
+    installed, errors = [], []
+    with __import__("tempfile").TemporaryDirectory() as tmp:
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as zf:
+                _safe_extract(zf, tmp)
+        except Exception as e:
+            return [], [f"invalid zip: {e}"]
+        for root, _dirs, files in os.walk(tmp):
+            for fn in files:
+                if not fn.lower().endswith(".md") or fn.lower() == "readme.md":
+                    continue
+                path = os.path.join(root, fn)
+                try:
+                    text = Path(path).read_text(encoding="utf-8")
+                    errors.extend(validate(text))
+                    if validate(text):
+                        continue
+                    meta, body = _frontmatter(text)
+                    slug = _slug(meta.get("name") or Path(fn).stem)
+                    if not _SLUG_RE.match(slug):
+                        errors.append(f"{fn}: invalid agent id")
+                        continue
+                    if is_builtin(slug):
+                        errors.append(f"{slug}: built-in agent is read-only")
+                        continue
+                    if guard:
+                        err = guard(slug)
+                        if err:
+                            errors.append(f"{slug}: {err}")
+                            continue
+                    if not body.strip():
+                        continue
+                    _write_agent(slug, text, guard=None)
+                    installed.append(slug)
+                except Exception as e:
+                    errors.append(f"{fn}: {e}")
+    return installed, errors

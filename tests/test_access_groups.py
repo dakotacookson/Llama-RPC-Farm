@@ -19,6 +19,7 @@ def test_group_grants_merge_without_narrowing_unrestricted_key(tmp_path, monkeyp
     path = _settings(tmp_path, {
         "access_groups": {
             "family": {"name": "Family", "skills": ["deep-research"],
+                       "agents": ["qe"],
                        "prompts": ["code-review"], "plugins": ["demo"]},
             "dev": {"prompts": ["release-notes"], "models": ["qwen"]},
         },
@@ -34,6 +35,7 @@ def test_group_grants_merge_without_narrowing_unrestricted_key(tmp_path, monkeyp
     assert keys["sk-open"]["skills"] == {"deep-research"}
     assert keys["sk-open"]["prompts"] == {"code-review"}
     assert keys["sk-open"]["plugins"] == {"demo"}
+    assert keys["sk-open"]["agents"] == {"qe"}
     assert keys["sk-scoped"]["prompts"] == {"release-notes"}
 
 
@@ -72,7 +74,7 @@ def test_feature_and_catalog_gates(tmp_path, monkeypatch):
     path = _settings(tmp_path, {
         "access_keys": {
             "sk-gated": {"name": "Gated", "assistant": False,
-                         "addons": ["skills"], "catalogs": []},
+                         "addons": ["skills", "agents"], "catalogs": []},
             "sk-open": {"name": "Open"},
         },
     })
@@ -82,9 +84,11 @@ def test_feature_and_catalog_gates(tmp_path, monkeypatch):
     assert f["assistant"] is False
     assert f["addons"]["skills"] is True
     assert f["addons"]["mcp"] is False
+    assert f["addons"]["agents"] is True
     assert f["catalogs"]["skills"] is False
     assert access.feature_denial_for_path("/api/assistant/chat", rec) == "assistant"
     assert access.feature_denial_for_path("/api/addons/skills", rec) == ""
+    assert access.feature_denial_for_path("/api/addons/agents", rec) == ""
     assert access.feature_denial_for_path("/api/addons/skills/catalog", rec) == "catalog:skills"
     assert access.feature_denial_for_path("/api/addons/mcp", rec) == "mcp"
     open_rec = access.key_record("sk-open")

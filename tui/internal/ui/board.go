@@ -31,6 +31,28 @@ type boardActionDoneMsg struct {
 	err    error
 }
 
+type boardOpenMsg struct {
+	id  string
+	err error
+}
+
+type boardDeletedMsg struct {
+	id  string
+	err error
+}
+
+type boardCreatedMsg struct {
+	id  string
+	err error
+}
+
+type boardDetailMsg struct {
+	kind        string
+	comments    []api.BoardComment
+	attachments []api.BoardAttachment
+	err         error
+}
+
 type boardRow struct {
 	card  api.BoardCard
 	depth int
@@ -54,19 +76,24 @@ type boardLine struct {
 }
 
 type boardView struct {
-	scope        string
-	index        boardIndex
-	cursor       string
-	loading      bool
-	seq          int
-	err          string
-	notice       string
-	models       []api.BoardModel
-	picking      bool
-	pickIndex    int
-	activity     []api.BoardActivity
-	auto         bool
-	showActivity bool
+	scope           string
+	boardID         string
+	index           boardIndex
+	cursor          string
+	loading         bool
+	seq             int
+	err             string
+	notice          string
+	models          []api.BoardModel
+	picking         bool
+	pickIndex       int
+	activity        []api.BoardActivity
+	comments        []api.BoardComment
+	attachments     []api.BoardAttachment
+	auto            bool
+	showActivity    bool
+	showComments    bool
+	showAttachments bool
 }
 
 func indexBoard(cards []api.BoardCard) boardIndex {
@@ -306,10 +333,7 @@ func boardDepsPending(c api.BoardCard, byID map[string]api.BoardCard) int {
 func boardMuted(s string) string { return lipgloss.NewStyle().Foreground(muted).Render(s) }
 
 func boardHint(innerW int) string {
-	if innerW < 64 {
-		return boardMuted("↑/↓ card · d dispatch · s status · x split · esc close")
-	}
-	return boardMuted("↑/↓ card · d dispatch · m model · s status · r retry · x split · D delete · R refresh · esc close")
+	return boardMuted("↑/↓ card · ←/→ column · enter card actions · esc close")
 }
 
 func boardCardLine(row boardRow, selected bool, innerW int) string {
@@ -400,6 +424,16 @@ func (m *Model) boardDetailLines(b *boardView, innerW int) []string {
 	}
 	if c.ParentID != "" {
 		parts = append(parts, "subtask of "+boardShortID(c.ParentID))
+	}
+	if c.WorkspaceType != "" {
+		ws := c.WorkspaceType
+		if c.WorkspacePath != "" && c.WorkspaceType != "scratch" {
+			ws += ":" + c.WorkspacePath
+		}
+		parts = append(parts, "workspace "+ws)
+	}
+	if c.AgentProfile != "" {
+		parts = append(parts, "role "+c.AgentProfile)
 	}
 	parts = append(parts, "id "+boardShortID(c.ID))
 	line := lipgloss.NewStyle().Foreground(boardStatusColor(c.Status)).Render(boardStatusLabel(c.Status)) +
@@ -494,6 +528,29 @@ func (m *Model) renderBoard(innerW, maxLines int) string {
 			}
 			out = append(out, line)
 		}
+	} else if b.showComments {
+		out = append(out, lipgloss.NewStyle().Foreground(accent).Bold(true).Render("COMMENTS"))
+		if len(b.comments) == 0 {
+			out = append(out, boardMuted("No comments yet."))
+		}
+		for _, cm := range b.comments {
+			line := boardMuted(boardAgo(cm.CreatedAt)+" ") +
+				firstNonEmpty(cm.AuthorName, firstNonEmpty(cm.AuthorID, cm.AuthorType)) + ": " +
+				boardOneLine(cm.Body)
+			out = append(out, ansi.Truncate(line, innerW, "…"))
+		}
+		out = append(out, boardHint(innerW))
+	} else if b.showAttachments {
+		out = append(out, lipgloss.NewStyle().Foreground(accent).Bold(true).Render("ATTACHMENTS"))
+		if len(b.attachments) == 0 {
+			out = append(out, boardMuted("No attachments yet."))
+		}
+		for _, at := range b.attachments {
+			line := at.Filename + boardMuted(fmt.Sprintf(" · %d B · %s",
+				at.Size, boardShortID(at.ID)))
+			out = append(out, ansi.Truncate(line, innerW, "…"))
+		}
+		out = append(out, boardHint(innerW))
 	} else if b.showActivity {
 		out = append(out, lipgloss.NewStyle().Foreground(accent).Bold(true).Render("ACTIVITY"))
 		acts := b.activity
@@ -545,13 +602,79 @@ func btoi(v bool) int {
 }
 
 func (m *Model) boardScopeChat() string {
-	// The board is owner-global and persists across chats.
+	// The selected board id is sent through the API's chat_id alias so the TUI
+	// sees only that board. Empty means the server's current board.
+	if m.board != nil && m.board.boardID != "" {
+		return m.board.boardID
+	}
 	return ""
 }
 
 func (m *Model) openBoardCmd(scope string) tea.Cmd {
 	m.board = &boardView{scope: "all", loading: true}
 	return m.loadBoardCmd()
+}
+
+func (m *Model) openBoardViewCmd(id string) tea.Cmd {
+	m.board = &boardView{scope: "all", boardID: id, loading: true}
+	return m.loadBoardCmd()
+}
+
+func (m *Model) openBoardPickerCmd() tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		boards, current, err := client.BoardBoards(ctx)
+		if err != nil {
+			return boardActionDoneMsg{err: err}
+		}
+		lp := &listPicker{Kind: "boards", Title: "Boards", Multi: false}
+		if len(boards) == 0 {
+			lp.Kind = "boards-empty"
+			lp.Items = append(lp.Items, pickerItem{
+				ID: "new", Label: "No boards yet — create one"})
+			return listPickerMsg{lp: lp}
+		}
+		for _, b := range boards {
+			desc := fmt.Sprintf("%d card(s)", b.Cards)
+			if b.ID == current {
+				desc += " · current"
+			}
+			lp.Items = append(lp.Items, pickerItem{
+				ID: "view:" + b.ID, Label: b.Name, Desc: desc,
+				Selected: b.ID == current})
+		}
+		lp.Items = append(lp.Items,
+			pickerItem{ID: "new", Label: "New board…"},
+			pickerItem{ID: "delete", Label: "Delete a board…"})
+		return listPickerMsg{lp: lp}
+	}
+}
+
+func (m *Model) openBoardDeletePickerCmd() tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		boards, current, err := client.BoardBoards(ctx)
+		if err != nil {
+			return boardActionDoneMsg{err: err}
+		}
+		lp := &listPicker{Kind: "boards-delete", Title: "Delete board", Multi: false}
+		if len(boards) == 0 {
+			lp.Items = append(lp.Items, pickerItem{ID: "", Label: "No boards"})
+			return listPickerMsg{lp: lp}
+		}
+		for _, b := range boards {
+			desc := fmt.Sprintf("%d card(s) · delete cards/data", b.Cards)
+			if b.ID == current {
+				desc += " · current"
+			}
+			lp.Items = append(lp.Items, pickerItem{ID: b.ID, Label: b.Name, Desc: desc})
+		}
+		return listPickerMsg{lp: lp}
+	}
 }
 
 func (m *Model) loadBoardCmd() tea.Cmd {
@@ -599,6 +722,167 @@ func (m *Model) boardActCmd(kind, id, model, status string) tea.Cmd {
 			return boardActionDoneMsg{err: err}
 		}
 		return boardActionDoneMsg{notice: kind + " ok"}
+	}
+}
+
+func (m *Model) openBoardCardMenu(c api.BoardCard) tea.Cmd {
+	items := []string{"Details", "Comments", "Attachments",
+		"Add comment", "Upload attachment", "Workspace",
+		"Assign model", "Move status", "Dispatch", "Retry", "Split",
+		"Land", "Activity", "Switch board", "Toggle auto-dispatch", "Delete"}
+	lp := &listPicker{Kind: "board-card", Title: "Card actions", Meta: c.ID,
+		Multi: false}
+	for _, it := range items {
+		lp.Items = append(lp.Items, pickerItem{ID: it, Label: it})
+	}
+	return func() tea.Msg { return listPickerMsg{lp: lp} }
+}
+
+func (m *Model) boardCommentsPickerCmd(id string) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		rows, err := client.BoardComments(ctx, id)
+		if err != nil {
+			return boardActionDoneMsg{err: err}
+		}
+		lp := &listPicker{Kind: "board-comments", Title: "Comments", Multi: false}
+		for _, c := range rows {
+			lp.Items = append(lp.Items, pickerItem{
+				ID: c.ID,
+				Label: firstNonEmpty(c.AuthorName,
+					firstNonEmpty(c.AuthorID, c.AuthorType)) + " · " + boardAgo(c.CreatedAt),
+				Desc: c.Body,
+			})
+		}
+		if len(lp.Items) == 0 {
+			lp.Items = append(lp.Items, pickerItem{ID: "", Label: "No comments yet"})
+		}
+		return listPickerMsg{lp: lp}
+	}
+}
+
+func (m *Model) boardAttachmentsPickerCmd(id string) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		rows, err := client.BoardAttachments(ctx, id)
+		if err != nil {
+			return boardActionDoneMsg{err: err}
+		}
+		lp := &listPicker{Kind: "board-attachments", Title: "Attachments", Multi: false}
+		for _, a := range rows {
+			lp.Items = append(lp.Items, pickerItem{
+				ID: a.ID, Label: a.Filename,
+				Desc: fmt.Sprintf("%d bytes · %s", a.Size, boardShortID(a.ID)),
+			})
+		}
+		if len(lp.Items) == 0 {
+			lp.Items = append(lp.Items, pickerItem{ID: "", Label: "No attachments yet"})
+		}
+		return listPickerMsg{lp: lp}
+	}
+}
+
+func (m *Model) loadBoardDetailCmd(kind, id string) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		if kind == "comments" {
+			rows, err := client.BoardComments(ctx, id)
+			return boardDetailMsg{kind: kind, comments: rows, err: err}
+		}
+		rows, err := client.BoardAttachments(ctx, id)
+		return boardDetailMsg{kind: kind, attachments: rows, err: err}
+	}
+}
+
+func (m *Model) boardCommentCmd(id, text string) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		_, err := client.AddBoardComment(ctx, id, text)
+		return boardActionDoneMsg{notice: "comment added", err: err}
+	}
+}
+
+func (m *Model) boardUploadCmd(id, path string) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		_, err := client.UploadBoardAttachment(ctx, id, path)
+		return boardActionDoneMsg{notice: "attachment uploaded", err: err}
+	}
+}
+
+func (m *Model) boardWorkspaceCmd(id, typ, path string) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		err := client.UpdateBoardCard(ctx, id,
+			map[string]any{"workspace_type": typ, "workspace_path": path})
+		return boardActionDoneMsg{notice: "workspace saved", err: err}
+	}
+}
+
+func (m *Model) boardAttachmentDeleteCmd(id string) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		return boardActionDoneMsg{notice: "attachment deleted",
+			err: client.DeleteBoardAttachment(ctx, id)}
+	}
+}
+
+func (m *Model) boardAttachmentDownloadCmd(id, out string) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		n, err := client.DownloadBoardAttachment(ctx, id, out)
+		return boardActionDoneMsg{
+			notice: fmt.Sprintf("downloaded %d bytes", n), err: err}
+	}
+}
+
+func (m *Model) boardSelectCmd(id string) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		return boardOpenMsg{id: id, err: client.BoardSelect(ctx, id)}
+	}
+}
+
+func (m *Model) boardDeleteCmd(id string) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		return boardDeletedMsg{id: id, err: client.BoardDelete(ctx, id)}
+	}
+}
+
+func (m *Model) boardCreateCmd(name string) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		b, err := client.BoardCreate(ctx, name)
+		if err != nil {
+			return boardCreatedMsg{err: err}
+		}
+		if err := client.BoardSelect(ctx, b.ID); err != nil {
+			return boardCreatedMsg{err: err}
+		}
+		return boardCreatedMsg{id: b.ID}
 	}
 }
 
@@ -679,70 +963,20 @@ func (m *Model) handleBoardKey(k string) (tea.Model, tea.Cmd) {
 	}
 	b.notice = ""
 	switch k {
-	case "esc", "q", "ctrl+b":
+	case "esc", "ctrl+b":
 		m.board = nil
 		return m, nil
-	case "up", "k":
+	case "up":
 		b.move(-1)
-	case "down", "j":
+	case "down":
 		b.move(1)
-	case "left", "h":
+	case "left":
 		b.moveColumn(-1)
-	case "right", "l":
+	case "right":
 		b.moveColumn(1)
-	case "R", "ctrl+r":
-		return m, m.loadBoardCmd()
-	case "d":
+	case "enter":
 		if c, ok := b.selected(); ok {
-			return m, m.boardActCmd("dispatch", c.ID, c.AssigneeModel, "")
-		}
-	case "r":
-		if c, ok := b.selected(); ok {
-			return m, m.boardActCmd("retry", c.ID, "", "")
-		}
-	case "x":
-		if c, ok := b.selected(); ok {
-			return m, m.boardActCmd("decompose", c.ID, "", "")
-		}
-	case "D":
-		if c, ok := b.selected(); ok {
-			return m, m.boardActCmd("delete", c.ID, "", "")
-		}
-	case "s":
-		if c, ok := b.selected(); ok {
-			next := "ready"
-			for i, st := range boardColumnStatuses {
-				if st == c.Status {
-					next = boardColumnStatuses[(i+1)%len(boardColumnStatuses)]
-					break
-				}
-			}
-			return m, m.boardActCmd("status", c.ID, "", next)
-		}
-	case "m":
-		if _, ok := b.selected(); ok {
-			if len(b.models) == 0 {
-				b.notice = "no models with spare sub-agent slots"
-				return m, nil
-			}
-			b.picking = true
-			b.pickIndex = 0
-			c, _ := b.selected()
-			for i, mm := range b.models {
-				if mm.Key() == c.AssigneeModel {
-					b.pickIndex = i
-					break
-				}
-			}
-		}
-	case "a":
-		b.auto = !b.auto
-		return m, m.boardSettingsCmd(map[string]any{"auto_dispatch": b.auto})
-	case "A":
-		b.showActivity = !b.showActivity
-	case "L":
-		if c, ok := b.selected(); ok && c.Status == "review" {
-			return m, m.boardActCmd("land", c.ID, "", "")
+			return m, m.openBoardCardMenu(c)
 		}
 	}
 	return m, nil

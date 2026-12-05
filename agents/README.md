@@ -21,9 +21,8 @@ agents/
   <area>/SKILL.md        # one codebase-area editing skill per folder (44 built)
   team/                  # tailored role agents (see "Agent team" below)
     README.md
-    tech-lead.md architect.md backend-engineer.md frontend-engineer.md
-    security-reviewer.md qa-engineer.md code-reviewer.md
-    devops-release.md docs-site-writer.md
+    project-manager.md developer.md qe.md secops.md devops.md
+    docs-site-writer.md web-designer.md code-reviewer.md
 ```
 
 One folder per area, each containing `SKILL.md` (frontmatter + playbook).
@@ -31,11 +30,11 @@ Optional extra reference files (`.md`) may sit beside it for deep detail.
 
 ## Agent team
 
-`agents/team/` holds role agents (design, backend, frontend, security, QA,
-review, devops, docs, plus a lead) tailored to this repo. They read the area
-skills here before editing. See **`agents/team/README.md`** for roles, how to
-activate them in opencode (symlink/copy into `.opencode/agent/`), and workflow
-recipes.
+`agents/team/` holds the eight tailored role agents: project-manager,
+developer, qe, secops, devops, docs-site-writer, web-designer, and
+code-reviewer. They read the area skills here before editing. See
+**`agents/team/README.md`** for roles, how to activate them in opencode
+(symlink/copy into `.opencode/agent/`), and workflow recipes.
 
 ## Skill format
 
@@ -109,6 +108,7 @@ P0 = highest risk / most trafficked (build first); P1 = high; P2 = nice-to-have.
 | Addons core (shared config/scoping/compat/backup/status) | `addons-core/` | P1 | ✅ |
 | Addons — MCP (aggregated `/mcp`, upstream manager, grants) | `addons-mcp/` | P1 | ✅ |
 | Addons — Skills (install/export, derived-token host, catalog) | `addons-skills/` | P1 | ✅ |
+| Addons — Agents (private custom roles, per-key allowlist, `/agents` host) | `addons-agents/` | P1 | ✅ |
 | Addons — Memory (Qdrant RAG, Obsidian, visualizers, tracking) | `addons-memory/` | P1 | ✅ |
 | Addons — Terminals (Open Terminal sandbox, agent PTY, artifacts) | `addons-terminal/` | P1 | ✅ |
 | Assistant (per-identity store, streaming tool loop, ingest) | `assistant/` | P1 | ✅ |
@@ -123,8 +123,9 @@ P0 = highest risk / most trafficked (build first); P1 = high; P2 = nice-to-have.
 | UI downloads & HF (browser, jobs, file explorer) | `ui-downloads-hf/` | P2 | ✅ |
 | UI launch & serve groups (launch, groups, metrics, perf) | `ui-launch-servegroups/` | P1 | ✅ |
 | UI visualizer & logs (flow, sched WS, live logs, backdrops) | `ui-visualizer-logs/` | P1 | ✅ |
-| UI addons (MCP/Skills/Memory/Terminal tabs) | `ui-addons/` | P1 | ✅ |
+| UI addons (MCP/Skills/Agents/Memory/Terminal tabs) | `ui-addons/` | P1 | ✅ |
 | UI assistant (chat/vision/audio/embeddings/decision tabs) | `ui-assistant/` | P1 | ✅ |
+| TUI shell (Go/Bubble Tea Harness: modal navigation, pickers, board overlay) | `tui-shell/` | P1 | ✅ |
 
 ### Infra / packaging / deploy / cross-cutting
 | Area | Folder | Pri | Status |

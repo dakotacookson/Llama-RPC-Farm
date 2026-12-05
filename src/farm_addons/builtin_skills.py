@@ -11,146 +11,136 @@ SKILLS_API = "farm-skills-api"
 
 _TEMPLATE = """---
 name: farm-skills-api
-description: Upload, edit, and delete your own Agent Skills through this Llama RPC Farm API. Use when asked to add, update, or remove a skill on the farm.
+description: Manage Farm Addons content exposed by this Llama RPC Farm API — MCP servers, Skills, prompts, and private custom agents. Use when asked to add, update, remove, inspect, or connect any of them.
 license: MIT
 metadata:
-  version: "1.1"
+  version: "2.0"
   builtin: "true"
 ---
 
-# Farm Skills API
+# Farm Addons API
 
 This built-in guide is read-only and cannot be deleted or edited. Copy it if
 you want your own editable version.
 
-- **Farm URL:** `{{FARM_URL}}`
+- **Management API (HTTPS):** `{{FARM_URL}}`
+- **Plain addon endpoint (LAN, no CA/TLS):** `{{FARM_ADDONS_URL}}`
 - **Your access key:** `{{FARM_KEY}}`
 - **Auth header:** `Authorization: Bearer {{FARM_KEY}}`
 
-Your uploads are **private to your key**. Admins see all skills; other users do
-not see yours unless an admin grants the skill explicitly. Never share this
-file or your key.
+The plain endpoint exposes only content, not management APIs:
 
-## List your skills
+```text
+{{FARM_ADDONS_URL}}/mcp       aggregated MCP (Streamable HTTP)
+{{FARM_ADDONS_URL}}/skills    skill manifest/files
+{{FARM_ADDONS_URL}}/prompts   prompt catalog/files
+{{FARM_ADDONS_URL}}/agents    agent-role manifest/files
+```
+
+Management stays on HTTPS (`{{FARM_URL}}/api/addons/...`). Use the plain URL for
+local/LAN clients; use HTTPS or a trusted reverse proxy for public/remote
+clients.
+
+## Auth, ownership, scoping
+
+- Every management call needs `Authorization: Bearer ...`; the MCP endpoint
+  needs it too.
+- Skills, prompts, and custom agents you create are **private to your key**.
+  Admins see all. Shared/global items are admin-managed.
+- Per-key grants still apply: `skills`, `prompts`, `agents`, `mcp_servers`,
+  `mcp_tools`, `mcp_destructive`, and the `agents` role allowlist.
+- Scoped content URLs are HMAC-derived (`/skills/k/<token>`,
+  `/prompts/k/<token>`, `/agents/k/<token>`). Raw keys in URLs are rejected.
+  Treat a scoped URL as a secret.
+
+## MCP
+
+One aggregated MCP endpoint:
+
+```text
+{{FARM_ADDONS_URL}}/mcp
+```
+
+- Transport: **Streamable HTTP** (not legacy SSE). Send the Bearer header.
+- OpenCode: `mcp.servers.farm-addons` with `type: remote`, `url`, `headers`,
+  `oauth: false`.
+- Claude Code: `claude mcp add --transport http farm-addons <url> --header ...`.
+- Discovery meta-tools: `addons_list_servers`, `addons_list_tools`,
+  `addons_search_tools`.
+- Upstream tools are namespaced `<server>__<tool>`; per-key server/tool grants
+  are enforced server-side.
+- Management: `GET /api/addons/status`, `/api/addons/clients`,
+  `/api/addons/mcp/servers`.
+
+## Skills
+
+Management:
 
 ```bash
-curl -fsS \\
-  -H "Authorization: Bearer {{FARM_KEY}}" \\
+curl -fsS -H "Authorization: Bearer {{FARM_KEY}}" \
+  "{{FARM_URL}}/api/addons/skills"
+
+curl -fsS -X POST -H "Authorization: Bearer {{FARM_KEY}}" \
+  -H "Content-Type: application/json" \
+  -d '{"name":"my-skill","description":"What it does","body":"## When to use"}' \
   "{{FARM_URL}}/api/addons/skills"
 ```
 
-## Create a skill from JSON
+- Import a folder without rewriting: Harness `skill_import` with
+  `{"path":"Downloads/skills/my-skill"}`; or zip-upload to
+  `/api/addons/skills/upload` (25 MiB).
+- Update with `PUT /api/addons/skills/{slug}` and complete `content`; delete
+  with `DELETE`.
+- Content: `{{FARM_ADDONS_URL}}/skills`,
+  `/skills/index.json`, `/skills/export.zip`, scoped `/skills/k/<token>`.
+- The built-in skill is immutable and always visible.
 
-```bash
-curl -fsS -X POST \\
-  -H "Authorization: Bearer {{FARM_KEY}}" \\
-  -H "Content-Type: application/json" \\
-  -d '{"name":"my-skill","description":"What this skill does","body":"## When to use\\n..."}' \\
-  "{{FARM_URL}}/api/addons/skills"
-```
+## Prompts
 
-The server derives the slug (lowercase letters/numbers/hyphens) and returns
-`{"ok":true,"slug":"my-skill","owner":"..."}`.
+- Management: `GET/POST /api/addons/prompts`, `GET/PUT/DELETE
+  /api/addons/prompts/{slug}`, `/upload`, `/install`, `/export.zip`,
+  `/client-config`.
+- Harness tools: `prompt_create`, `prompt_update`, `prompt_delete`,
+  `prompt_import`.
+- Content: `{{FARM_ADDONS_URL}}/prompts` and scoped
+  `/prompts/k/<token>` (index.json + `<slug>/PROMPT.md`).
+- Prompts are private to the creating key; admins see all.
 
-## Import an existing skill folder without rewriting it
+## Agents
 
-When using the Harness agent, call the `skill_import` tool with the folder path
-on the desktop instead of reading and recreating every file:
+- Management: `GET/POST /api/addons/agents`,
+  `GET/PUT/DELETE /api/addons/agents/{id}`, `/export.zip`.
+- Harness tools: `agent_create`, `agent_update`, `agent_delete`,
+  `agent_import`; then call the role with `spawn_agents` using `agent`.
+- Custom agents are private to the creating key and gated by the **Agents**
+  addon plus the key’s `agents` allowlist. Built-in `agents/team/*.md` roles are
+  read-only.
+- Content: `{{FARM_ADDONS_URL}}/agents`, `/agents/index.json`,
+  `/agents/export.zip`, scoped `/agents/k/<token>`.
+- Attached model: set in the agent frontmatter (`model:`) or inherit the chat
+  model.
 
-```json
-{"path": "Downloads/skills/my-skill"}
-```
+## Not part of this skill
 
-You can also point it at a folder containing several skill folders. The farm
-zips and installs the files byte-for-byte, then records you as the owner.
-
-For direct HTTP clients, upload the existing folder as a zip (do not rebuild
-the SKILL.md by hand):
-
-## Upload a skill folder as a zip
-
-A skill is a folder containing `SKILL.md` (plus optional `references/`,
-`scripts/`, `assets/`).
-
-```bash
-zip -r my-skill.zip my-skill/
-curl -fsS -X POST \\
-  -H "Authorization: Bearer {{FARM_KEY}}" \\
-  --data-binary @my-skill.zip \\
-  "{{FARM_URL}}/api/addons/skills/upload"
-```
-
-The response lists `installed` slugs and any per-skill `errors`. The zip limit
-is 25 MiB. A slug you do not own cannot be overwritten; shared skills are
-admin-managed.
-
-## Edit one of your skills
-
-```bash
-curl -fsS -X PUT \\
-  -H "Authorization: Bearer {{FARM_KEY}}" \\
-  -H "Content-Type: application/json" \\
-  -d '{"content":"---\\nname: my-skill\\ndescription: Updated\\n---\\n\\nNew body\\n"}' \\
-  "{{FARM_URL}}/api/addons/skills/my-skill"
-```
-
-`content` is the complete `SKILL.md` including frontmatter. You can only edit
-skills owned by your key; admins can edit any.
-
-## Delete one of your skills
-
-```bash
-curl -fsS -X DELETE \\
-  -H "Authorization: Bearer {{FARM_KEY}}" \\
-  "{{FARM_URL}}/api/addons/skills/my-skill"
-```
-
-Built-in skills (including this guide) cannot be deleted.
-
-## Import prompts
-
-Prompts use the same private ownership model. In the Harness agent you can
-create one directly with `prompt_create`, update/delete with
-`prompt_update`/`prompt_delete`, or import existing files with:
-
-```json
-{"path": "Downloads/prompts/my-prompt.md"}
-```
-
-or point it at a folder. The `prompt_import` tool uploads the existing files
-without rewriting them. Direct clients can POST the prompt text to
-`{{FARM_URL}}/api/addons/prompts` or upload a zip to
-`{{FARM_URL}}/api/addons/prompts/upload` with the same auth header. Prompts you
-create are private to your key; admins see all.
-
-## Download or sync everything
-
-```bash
-curl -fsSL \\
-  -H "Authorization: Bearer {{FARM_KEY}}" \\
-  "{{FARM_URL}}/skills/export.zip" -o farm-skills.zip
-unzip -o farm-skills.zip -d ~/.config/opencode/skills
-```
-
-Header-capable clients can use the catalog at `{{FARM_URL}}/skills`. Clients
-that cannot send headers can use the scoped base returned as
-`skills_scoped_url` from `GET /api/addons/skills`; raw keys in URLs are
-rejected.
+The Kanban board is a Harness feature, not a Farm Addons content API. Use the
+Harness board tools/UI (`/api/assistant/board`, `/board` in the TUI) for cards,
+comments, attachments, and workspaces.
 
 ## Rules
 
-- Skill folders may contain executable scripts. Review third-party skills
-  before running them.
-- Built-in skills are immutable and always visible.
-- Editing or deleting another user's private skill returns `403`.
+- Never share your access key or scoped content URLs.
+- Review executable skill/agent content before running it.
+- Built-ins are immutable; editing/deleting another key’s private item returns
+  `403`.
+- Plain HTTP is for trusted LAN/VPN only; management stays on HTTPS.
 """
 
 _BUILTINS = {
     SKILLS_API: {
         "name": SKILLS_API,
-        "description": ("Upload, edit, and delete your own Agent Skills through "
-                        "this Llama RPC Farm API."),
-        "version": "1.1",
+        "description": ("Manage Farm Addons content exposed by this Llama RPC Farm "
+                        "API: MCP servers, Skills, prompts, and private custom agents."),
+        "version": "2.0",
         "template": _TEMPLATE,
     },
 }
@@ -182,8 +172,14 @@ def base_url(request) -> str:
     override = (os.environ.get("FARM_PUBLIC_URL") or "").strip().rstrip("/")
     if override:
         return override
-    scheme = getattr(getattr(request, "url", None), "scheme", None) or "http"
-    port = getattr(getattr(request, "url", None), "port", None)
+    scheme = "https"
+    port = 8199
+    try:
+        import os as _os
+        if str(_os.environ.get("FARM_TLS_CERT") or "").strip() == "":
+            scheme, port = "http", 8199
+    except Exception:
+        pass
     host = ""
     try:
         import local_node
@@ -200,6 +196,16 @@ def base_url(request) -> str:
     return f"{scheme}://{host}{suffix}"
 
 
+def addon_url(request) -> str:
+    try:
+        from . import plain_http
+        if plain_http.enabled():
+            return plain_http.base_url(request)
+    except Exception:
+        pass
+    return base_url(request)
+
+
 def render(slug: str, request, key: str = "") -> str:
     meta = _BUILTINS.get(str(slug or ""))
     if not meta:
@@ -208,6 +214,7 @@ def render(slug: str, request, key: str = "") -> str:
     shown_key = (key or "").strip() or "<your-access-key>"
     return (meta["template"]
             .replace("{{FARM_URL}}", url)
+            .replace("{{FARM_ADDONS_URL}}", addon_url(request))
             .replace("{{FARM_KEY}}", shown_key))
 
 

@@ -5,19 +5,30 @@ seams, invariants, and verification gates, and defers to the area skills in
 `agents/` for the details. They are plain opencode agent files (frontmatter +
 prompt body).
 
+## Three apps
+
+- **Farm** (this repo): FastAPI backend, vanilla web UI, Go TUI, Harness, board,
+  agents/addons, config/state.
+- **Companion** (`../llama-farm-chat-companion`): Electron desktop + Android
+  WebView; thin Harness shell, framing, native terminal harness, LSP, updates.
+- **Site** (`../llama-rpc-farm-site`): static marketing/docs; docs sourced from
+  Farm Markdown, downloads from latest releases.
+
+Every role checks the three-app impact. A contract change must update the
+affected app docs/AGENTS.md and be committed per repo.
+
 ## Roles
 
 | Agent file | Mode | Use it for |
 |---|---|---|
-| `tech-lead.md` | primary | Default entry point: plan, route to specialists, integrate, verify, sync. |
-| `architect.md` | subagent | System design, boundaries, topologies, migration plans (design, not code). |
-| `backend-engineer.md` | subagent | Python in `src/`, serving/engines, addons, `peer_agent`. |
-| `frontend-engineer.md` | subagent | `ui/` — `index.html`, `app.js`, `style.css`, tabs, themes. |
-| `security-reviewer.md` | subagent | Read-only security audit (auth, secrets, injection, proxy, TLS, sandbox). |
-| `qa-engineer.md` | subagent | Tests, fixtures, exact-string asserts, syntax gates. |
-| `code-reviewer.md` | subagent | Read-only maintainability/abstraction review. |
-| `devops-release.md` | subagent | Packaging, CI, Docker, deploy, restart semantics. |
+| `project-manager.md` | subagent | Board contract, acceptance criteria, staged delivery, final acceptance. |
+| `developer.md` | subagent | End-to-end scoped implementation across Python/UI with tests and evidence. |
+| `qe.md` | subagent | Quality engineering: acceptance-to-test mapping, regression coverage, release gates. |
+| `secops.md` | subagent | Security operations: exposure, secrets, TLS/auth boundaries, incident readiness. |
+| `devops.md` | subagent | CI/CD, containers, packaging, deploy/rollback, restart semantics. |
 | `docs-site-writer.md` | subagent | `docs/`, root README, `farmctl` docs, public site sync. |
+| `web-designer.md` | subagent | Layout, visual hierarchy, responsive states, themes, accessibility. |
+| `code-reviewer.md` | subagent | Read-only maintainability/abstraction review. |
 
 Every role is told to read `AGENTS.md`, `agents/README.md`, and the relevant
 `agents/<area>/SKILL.md` before acting — the area skills are the shared source of
@@ -39,7 +50,7 @@ ln -sfn ../../agents/team/*.md .opencode/agent/
 ```
 
 Then **quit and restart opencode** — agent files load at startup, not live.
-Verify with the agent picker / `default_agent: tech-lead` in your config.
+Verify with the agent picker / `default_agent: project-manager` in your config.
 
 To make them global instead, copy to `~/.config/opencode/agent/`.
 
@@ -53,18 +64,66 @@ effect: deny }]`. The `mode` and `description` fields are unchanged.
 If you don't want `.opencode/` in git, add it to `.gitignore` (it is project
 config, so decide per your workflow).
 
+## Custom private agents
+
+Users can create their own sub-agent roles from the Harness with `agent_create`
+(name, description, prompt body, optional model, edit/terminal policy). Custom
+agents are **gated to the creating access key** (admins see all) and stored as
+`config/farm_addons/agents/<id>.md`; built-in team files are read-only. There is
+no catalog. `agent_update`, `agent_delete`, and `agent_import` manage them, and
+`spawn_agents` accepts the custom id with `agent`. Farm Addons → Agents lists
+and manages them, and Access → Edit key → Tools can restrict a key to selected
+agent roles (`agents` allowlist; key-owned customs are always included). Other
+tools can fetch the same roles from `/agents` (or the key-in-path
+`/agents/k/<derived-token>`) and `/agents/export.zip`.
+
+## Runtime software team (Harness)
+
+`src/assistant_team.py` loads these same files as runtime sub-agent profiles.
+The roles are exposed only to the project developer/control identity (the
+`software_team` board pipeline and the `agent` argument on `spawn_agents`).
+
+- **Pipeline:** `project-manager` (plan/acceptance contract) -> `developer`
+  -> `qe` -> `secops` -> `project-manager` (final acceptance). Cards are
+  dependency-ordered so a stage cannot start before the previous one is done.
+- **One delegation path:** `spawn_agents` with an `agent` role creates a
+  mirrored board card with that role; the card and the sub-agent share the same
+  work item (Agents tab shows role + card id, Board shows role badge). For a
+  3+ stage project, the main chat should call `software_team` instead of
+  manually fanning out one or two agents.
+- **Aliases:** `pm`/`project_manager`, `engineer`/`software_engineer`/
+  `software-engineer` -> `developer`, `tester`/`qa` -> `qe`,
+  `security`/`security_expert` -> `secops`, `docs`/`writer` ->
+  `docs-site-writer`, `web_designer` -> `web-designer`, `reviewer` ->
+  `code-reviewer`.
+- **Models:** each role may set `model:` in frontmatter. Empty or `inherit`
+  uses the current chat model; an explicit model id pins that role. Sub-agent
+  concurrency still follows the inference-slot capacity math.
+- The project manager never edits code or commits; the security expert and
+  code reviewer are read-only. All agents stop before commits/pushes/landing
+  unless the parent explicitly asks.
+
 ## Suggested workflows
 
-- **Feature / change:** `tech-lead` → (design) `architect` → `backend-engineer`
-  and/or `frontend-engineer` → `qa-engineer` → `security-reviewer` /
-  `code-reviewer` → `docs-site-writer`.
-- **Bug fix:** `tech-lead` → owning engineer (read the area skill) →
-  `qa-engineer` adds a regression test.
-- **Security pass:** `security-reviewer` over the diff + `secrets-vault`,
-  `access-auth`, `swap-gateway`, `peer-agent` skills.
-- **Release:** `devops-release` + `docs-site-writer`, honoring restart semantics.
+- **Feature / change:** `project-manager` → `developer` → `qe` → `secops`
+  → `project-manager` acceptance; add `web-designer` for UI-heavy work and
+  `docs-site-writer` for user-facing changes.
+- **Bug fix:** `project-manager` → `developer` → `qe` adds a regression test.
+- **Security pass:** `secops` over the diff + `secrets-vault`, `access-auth`,
+  `swap-gateway`, `peer-agent` skills.
+- **Release:** `devops` + `docs-site-writer`, honoring restart semantics.
 - **Refactor:** `code-reviewer` (optionally the thermo-nuclear skill) → plan →
-  owning engineer → `qa-engineer`.
+  `developer` → `qe`.
+
+## Research influences
+
+The role prompts were reviewed against public sub-agent collections and then
+rewritten for this repo (synthesized, not copied): [contains-studio/agents](https://github.com/contains-studio/agents)
+(UI designer, devops automator, test-writer-fixer, frontend developer) and
+[wshobson/agents](https://github.com/wshobson/agents) (security auditor, test
+automator, docs architect). Useful patterns adopted: explicit state/checklists,
+severity rubrics, definition-of-done/evidence contracts, risk-based testing, and
+handoff formats.
 
 ## House rules baked into every role
 

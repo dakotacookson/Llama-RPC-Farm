@@ -42,5 +42,9 @@ not fall back to recreating the prompt.
 | GET | `/api/addons/prompts/client-config` | farm key | client snippet + scoped catalog URL |
 | GET | `/api/addons/prompts/catalog` | farm key | remote prompt catalog |
 
-Clients fetch prompts through `/prompts` or the derived-token `/prompts/k/<token>`
-catalog. The same ownership scope applies to lists, files, and exports.
+Clients fetch prompts over the plain addon surface at
+`http://<farm>:8198/prompts` or the derived-token
+`http://<farm>:8198/prompts/k/<token>` catalog. No CA/TLS is required; the
+dashboard/management API stays on HTTPS `8199`. The same ownership scope
+applies to lists, files, and exports. Admins can disable the plain listener in
+Settings → Defaults.

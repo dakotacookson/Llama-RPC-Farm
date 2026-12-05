@@ -36,6 +36,7 @@ async def get_settings():
         with open(settings_store.SETTINGS_FILE, "r", encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
         defaults.update(data)
+    defaults["addons_plain_http"] = bool(defaults.get("addons_plain_http", True))
     defaults["skills_dir"] = str(defaults.get("skills_dir") or "").strip()
     try:
         from farm_addons import config as _addons_cfg
@@ -118,6 +119,7 @@ class AppSettingsIn(pydantic.BaseModel):
     model_sync_enabled: bool | None = None
     model_sync_default_dir: str | None = None
     storage_mode: str | None = None   # shared | sync
+    addons_plain_http: bool | None = None  # admin: plain LAN addon listener
     skills_dir: str | None = None     # central skills store (empty = default .skills)
 
 
@@ -268,6 +270,7 @@ async def save_settings(s: AppSettingsIn, r: Request):
             or s.model_sync_enabled is not None
             or s.model_sync_default_dir is not None
             or s.storage_mode is not None
+            or s.addons_plain_http is not None
             or s.skills_dir is not None):
         raise HTTPException(404, "not found")
     # merge over the CURRENT FILE so unknown/future keys survive the write;
@@ -289,6 +292,7 @@ async def save_settings(s: AppSettingsIn, r: Request):
     clear_tok = update.pop("clear_hf_token", False)
     engine = update.pop("engine", None)
     skills_dir = update.pop("skills_dir", None)
+    plain_http = update.pop("addons_plain_http", None)
     # per-key UI state: scoped identities write theme and background
     # choices into THEIR access_keys ui: block instead of the shared
     # file — farm-wide state untouched.
@@ -314,6 +318,8 @@ async def save_settings(s: AppSettingsIn, r: Request):
         if update.get(_k) is None:
             update.pop(_k, None)
     current.update(update)
+    if plain_http is not None:
+        current["addons_plain_http"] = bool(plain_http)
     if skills_dir is not None:
         sd = str(skills_dir).strip()
         if sd:
@@ -373,6 +379,12 @@ async def save_settings(s: AppSettingsIn, r: Request):
     # scrubs the stale copy from disk.
     current.pop("_engine_save_warnings", None)
     _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+    if "addons_plain_http" in s.model_fields_set:
+        try:
+            from farm_addons import plain_http as _plain
+            await _plain.restart()
+        except Exception as exc:
+            print(f"[farm-addons-http] restart after settings save failed: {exc}")
     if str(current.get("storage_mode") or "shared").lower() == "sync":
         # Turning sync on is an explicit request to fill the gaps now.
         try:

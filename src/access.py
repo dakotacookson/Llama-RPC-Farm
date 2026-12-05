@@ -50,7 +50,8 @@ ADMIN_IPS_SETTINGS_KEY = "admin_ips"    # legacy, no longer grants trust
 ADMINS_UNRESTRICTED_KEY = "admins_unrestricted"  # legacy flag, moot under keys
 KEYS_SETTINGS_KEY = "access_keys"
 GROUPS_SETTINGS_KEY = "access_groups"
-ADDON_IDS = ("mcp", "skills", "prompts", "plugins", "memory", "terminal")
+ADDON_IDS = ("mcp", "skills", "prompts", "agents", "plugins", "memory",
+             "terminal")
 CATALOG_IDS = ("mcp", "skills", "prompts", "plugins")
 SURFACE_IDS = ("tests", "serve", "logs", "code_terminals", "machines", "groups")
 QUOTA_WINDOWS = ("day", "week", "month")
@@ -263,7 +264,7 @@ def _merge_group_grants(ent: dict, groups: dict) -> dict:
                     merged.update(_as_list(v) or [])
                 out["models"] = sorted(merged)
 
-    for field in ("skills", "plugins", "mcp_servers", "prompts"):
+    for field in ("skills", "plugins", "mcp_servers", "prompts", "agents"):
         if out.get(field) is not None:
             continue
         vals = [g.get(field) for g in group_defs if field in g]
@@ -364,6 +365,13 @@ def access_keys():
             if isinstance(prompts, str):
                 prompts = [prompts]
             prompts_set = {str(x).strip() for x in prompts if str(x).strip()}
+        agents = ent.get("agents")
+        if agents is None:
+            agents_set = None  # legacy: all static/custom agents
+        else:
+            if isinstance(agents, str):
+                agents = [agents]
+            agents_set = {str(x).strip() for x in agents if str(x).strip()}
         addons = ent.get("addons")
         if addons is None:
             addons_set = None
@@ -438,6 +446,7 @@ def access_keys():
                     "skills": skills_set,
                     "plugins": plugins_set,
                     "prompts": prompts_set,
+                    "agents": agents_set,
                     "assistant": bool(ent.get("assistant", True)),
                     "addons": addons_set,
                     "catalogs": catalogs_set,
@@ -615,6 +624,10 @@ def _addon_for_path(path: str) -> str:
         return "skills"
     if p.startswith("/api/addons/prompts") or p.startswith("/prompts"):
         return "prompts"
+    if (p.startswith("/api/addons/agents") or p == "/agents"
+            or p.startswith("/agents/")
+            or p.startswith("/.well-known/agents")):
+        return "agents"
     if p.startswith("/api/addons/plugins"):
         return "plugins"
     if (p.startswith("/api/addons/qdrant") or p.startswith("/api/addons/rag")
@@ -1039,12 +1052,16 @@ def admin_sees_everything():
 # here (every /api and /ws route, plus root routes like /img-proxy) needs a
 # credential. The login/bootstrap UX and the static shell live here.
 _PUBLIC_PATHS = {
-    "/", "/favicon.ico", "/index.html",
+    "/", "/favicon.ico", "/index.html", "/health",
     "/skills", "/skills/index.json",
+    "/prompts", "/prompts/index.json",
+    "/agents", "/agents/index.json",
     "/.well-known/skills", "/.well-known/skills/index.json",
+    "/.well-known/agents", "/.well-known/agents/index.json",
     "/companion/pair",
 }
-_PUBLIC_PREFIXES = ("/static/", "/skills/", "/.well-known/skills/")
+_PUBLIC_PREFIXES = ("/static/", "/skills/", "/prompts/", "/agents/",
+                    "/.well-known/skills/", "/.well-known/agents/")
 _PUBLIC_API_PATHS = {
     "/api/auth/login", "/api/auth/me", "/api/auth/logout",
     "/api/auth/bootstrap", "/api/version", "/api/app-version",

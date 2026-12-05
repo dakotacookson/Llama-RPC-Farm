@@ -5,7 +5,7 @@ import pydantic
 from fastapi import APIRouter, HTTPException, Request, Response
 
 import access
-from farm_addons import prompts
+from farm_addons import plain_http, prompts
 
 router = APIRouter()
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
@@ -85,7 +85,15 @@ async def list_prompts(r: Request):
     allow = _allowed_for_request(r)
     items = [p for p in prompts.list_prompts()
              if allow is None or p["slug"] in allow]
-    return {"prompts": items, "dir": prompts.store_dir()}
+    tok = _token(r)
+    plain = plain_http.base_url(r) if plain_http.enabled() else ""
+    scoped = ""
+    if tok:
+        from routes.prompts_host import derive
+        scoped = "/prompts/k/" + derive(tok)
+    return {"prompts": items, "dir": prompts.store_dir(),
+            "prompts_plain_url": (plain + "/prompts") if plain else "",
+            "prompts_plain_scoped_url": (plain + scoped) if (plain and scoped) else ""}
 
 
 @router.post("/api/addons/prompts")
@@ -173,7 +181,8 @@ async def prompt_client_config(r: Request):
     allow = _allowed_for_request(r)
     items = [p for p in prompts.list_prompts()
              if allow is None or p["slug"] in allow]
-    base = str(r.base_url).rstrip("/")
+    base = (plain_http.base_url(r) if plain_http.enabled()
+            else str(r.base_url).rstrip("/"))
     from routes.prompts_host import derive
     scoped = base + "/prompts/k/" + derive(tok) if tok else ""
     lines = ["# Farm prompt library", "",

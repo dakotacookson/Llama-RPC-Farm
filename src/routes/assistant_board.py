@@ -6,7 +6,8 @@ to HTTP and publishes SSE change notices.
 """
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, File, HTTPException, Request, UploadFile
+from fastapi.responses import Response
 
 import assistant_agents
 import assistant_board
@@ -52,6 +53,10 @@ def _publish(owner: str, chat_id: str, card_id: str = "", action: str = ""):
         pass
 
 
+def _resolve_board(owner: str, board_id: str = "", chat_id: str = "") -> str:
+    return str(board_id or chat_id or "") or assistant_board.current_board(owner)
+
+
 def _err(e: assistant_board.BoardError):
     code = getattr(e, "code", "error")
     status = {"not_found": 404, "busy": 409, "blocked": 409,
@@ -65,14 +70,97 @@ def _err(e: assistant_board.BoardError):
 
 @router.get("")
 @router.get("/")
-async def board_get(request: Request, chat_id: str = "", activity: int = 50):
+async def board_get(request: Request, board_id: str = "", chat_id: str = "",
+                    activity: int = 50):
+    _require_enabled()
+    owner, _key, _user = _ctx(request)
+    bid = _resolve_board(owner, board_id, chat_id)
+    try:
+        assistant_board.reclaim_stale(owner)
+        return assistant_board.get_board(owner, bid, include_activity=activity)
+    except assistant_board.BoardError as e:
+        _err(e)
+
+
+@router.get("/boards")
+async def boards_list(request: Request):
+    _require_enabled()
+    owner, _key, _user = _ctx(request)
+    return {"boards": assistant_board.list_boards(owner),
+            "current": assistant_board.current_board(owner)}
+
+
+@router.post("/boards")
+async def boards_create(request: Request):
+    _require_enabled()
+    owner, _key, _user = _ctx(request)
+    b = await request.json()
+    try:
+        board = assistant_board.create_board(owner, str(b.get("name") or ""))
+    except assistant_board.BoardError as e:
+        _err(e)
+    _publish(owner, board["id"], action="board_created")
+    return {"ok": True, "board": board}
+
+
+@router.patch("/boards/{board_id}")
+async def boards_rename(board_id: str, request: Request):
+    _require_enabled()
+    owner, _key, _user = _ctx(request)
+    b = await request.json()
+    try:
+        board = assistant_board.rename_board(
+            owner, board_id, str(b.get("name") or ""))
+    except assistant_board.BoardError as e:
+        _err(e)
+    _publish(owner, board_id, action="board_renamed")
+    return {"ok": True, "board": board}
+
+
+@router.delete("/boards/{board_id}")
+async def boards_delete(board_id: str, request: Request):
     _require_enabled()
     owner, _key, _user = _ctx(request)
     try:
-        assistant_board.reclaim_stale(owner)
-        return assistant_board.get_board(owner, chat_id, include_activity=activity)
+        ok = assistant_board.delete_board(owner, board_id)
     except assistant_board.BoardError as e:
         _err(e)
+    if not ok:
+        raise HTTPException(404, detail={"code": "not_found",
+                                         "message": "board not found"})
+    _publish(owner, board_id, action="board_deleted")
+    return {"ok": True}
+
+
+@router.post("/boards/{board_id}/select")
+async def boards_select(board_id: str, request: Request):
+    _require_enabled()
+    owner, _key, _user = _ctx(request)
+    try:
+        assistant_board.set_current_board(owner, board_id)
+    except assistant_board.BoardError as e:
+        _err(e)
+    _publish(owner, board_id, action="board_selected")
+    return {"ok": True, "current": board_id}
+
+
+@router.post("/boards/{board_id}/close")
+async def boards_close(board_id: str, request: Request):
+    _require_enabled()
+    owner, _key, _user = _ctx(request)
+    try:
+        assistant_agents.cancel_all(owner, board_id)
+    except Exception:
+        pass
+    try:
+        out = assistant_board.close_board(owner, board_id)
+    except assistant_board.BoardError as e:
+        _err(e)
+    if not out.get("deleted") and not out.get("cleared"):
+        raise HTTPException(404, detail={"code": "not_found",
+                                         "message": "board not found"})
+    _publish(owner, board_id, action="board_closed")
+    return {"ok": True, **out}
 
 
 @router.get("/models")
@@ -103,25 +191,30 @@ async def board_models(request: Request, chat_id: str = ""):
 
 
 @router.get("/activity")
-async def board_activity(request: Request, chat_id: str = "", since: int = 0,
-                         limit: int = 100):
+async def board_activity(request: Request, board_id: str = "",
+                         chat_id: str = "", since: int = 0, limit: int = 100):
     _require_enabled()
     owner, _key, _user = _ctx(request)
-    return {"activity": assistant_board.list_activity(owner, chat_id, since, limit)}
+    bid = _resolve_board(owner, board_id, chat_id)
+    return {"activity": assistant_board.list_activity(owner, bid, since, limit)}
 
 
 @router.get("/contract")
-async def board_contract_get(request: Request, chat_id: str = ""):
+async def board_contract_get(request: Request, board_id: str = "",
+                             chat_id: str = ""):
     _require_enabled()
     owner, _key, _user = _ctx(request)
-    return assistant_board.get_contract(owner, chat_id)
+    bid = _resolve_board(owner, board_id, chat_id)
+    return assistant_board.get_contract(owner, bid)
 
 
 @router.get("/settings")
-async def board_settings_get(request: Request, chat_id: str = ""):
+async def board_settings_get(request: Request, board_id: str = "",
+                             chat_id: str = ""):
     _require_enabled()
     owner, _key, _user = _ctx(request)
-    return {"settings": assistant_board.get_settings(owner, chat_id)}
+    bid = _resolve_board(owner, board_id, chat_id)
+    return {"settings": assistant_board.get_settings(owner, bid)}
 
 
 @router.post("/settings")
@@ -129,16 +222,113 @@ async def board_settings_set(request: Request):
     _require_enabled()
     owner, _key, _user = _ctx(request)
     b = await request.json()
-    chat_id = str(b.get("chat_id") or "")
+    board_id = _resolve_board(
+        owner, str(b.get("board_id") or ""), str(b.get("chat_id") or ""))
     allowed = ("auto_dispatch", "worktree_isolation",
                "review_required", "max_attempts", "max_depth",
                "max_children", "max_tool_rounds", "max_identical_steps",
                "lease_ttl", "heartbeat_window", "size_threshold")
     for k in allowed:
         if k in b:
-            assistant_board.set_setting(owner, chat_id, k, b[k])
-    _publish(owner, chat_id, action="settings")
-    return {"ok": True, "settings": assistant_board.get_settings(owner, chat_id)}
+            assistant_board.set_setting(owner, board_id, k, b[k])
+    _publish(owner, board_id, action="settings")
+    return {"ok": True,
+            "settings": assistant_board.get_settings(owner, board_id)}
+
+
+@router.get("/cards/{card_id}")
+async def board_card_get(card_id: str, request: Request):
+    _require_enabled()
+    owner, _key, _user = _ctx(request)
+    card = assistant_board.get_card(owner, card_id)
+    if not card:
+        raise HTTPException(404, detail={"code": "not_found",
+                                         "message": "card not found"})
+    return {"card": card,
+            "comments": assistant_board.list_comments(owner, card_id),
+            "attachments": assistant_board.list_attachments(owner, card_id)}
+
+
+@router.get("/cards/{card_id}/comments")
+async def board_comments(card_id: str, request: Request):
+    _require_enabled()
+    owner, _key, _user = _ctx(request)
+    return {"comments": assistant_board.list_comments(owner, card_id)}
+
+
+@router.post("/cards/{card_id}/comments")
+async def board_comment_add(card_id: str, request: Request):
+    _require_enabled()
+    owner, _key, user = _ctx(request)
+    b = await request.json()
+    try:
+        c = assistant_board.add_comment(
+            owner, card_id, str(b.get("body") or ""),
+            author_type="user", author_id=user or "user",
+            author_name=user or "user")
+    except assistant_board.BoardError as e:
+        _err(e)
+    _publish(owner, "", card_id, "comment_added")
+    return {"ok": True, "comment": c}
+
+
+@router.delete("/comments/{comment_id}")
+async def board_comment_delete(comment_id: str, request: Request):
+    _require_enabled()
+    owner, _key, _user = _ctx(request)
+    if not assistant_board.delete_comment(owner, comment_id):
+        raise HTTPException(404, detail={"code": "not_found",
+                                         "message": "comment not found"})
+    return {"ok": True}
+
+
+@router.get("/cards/{card_id}/attachments")
+async def board_attachments(card_id: str, request: Request):
+    _require_enabled()
+    owner, _key, _user = _ctx(request)
+    return {"attachments": assistant_board.list_attachments(owner, card_id)}
+
+
+@router.post("/cards/{card_id}/attachments")
+async def board_attachment_add(card_id: str, request: Request,
+                               file: UploadFile = File(...)):
+    _require_enabled()
+    owner, _key, user = _ctx(request)
+    data = await file.read()
+    try:
+        a = assistant_board.add_attachment(
+            owner, card_id, file.filename or "attachment", data,
+            content_type=file.content_type or "", created_by=user or "user")
+    except assistant_board.BoardError as e:
+        _err(e)
+    _publish(owner, "", card_id, "attachment_added")
+    return {"ok": True, "attachment": a}
+
+
+@router.get("/attachments/{attachment_id}")
+async def board_attachment_get(attachment_id: str, request: Request):
+    _require_enabled()
+    owner, _key, _user = _ctx(request)
+    rec, path = assistant_board.attachment_path(owner, attachment_id)
+    if not rec or not path:
+        raise HTTPException(404, detail={"code": "not_found",
+                                         "message": "attachment not found"})
+    safe = str(rec.get("filename") or "attachment").replace('"', "")
+    return Response(content=open(path, "rb").read(),
+                    media_type=rec.get("content_type") or
+                    "application/octet-stream",
+                    headers={"Content-Disposition":
+                             f'attachment; filename="{safe}"'})
+
+
+@router.delete("/attachments/{attachment_id}")
+async def board_attachment_delete(attachment_id: str, request: Request):
+    _require_enabled()
+    owner, _key, _user = _ctx(request)
+    if not assistant_board.delete_attachment(owner, attachment_id):
+        raise HTTPException(404, detail={"code": "not_found",
+                                         "message": "attachment not found"})
+    return {"ok": True}
 
 
 @router.patch("/cards/{card_id}")
@@ -146,8 +336,10 @@ async def board_update(card_id: str, request: Request):
     _require_enabled()
     owner, _key, user = _ctx(request)
     b = await request.json()
-    fields = {k: b.get(k) for k in ("title", "body", "status", "priority", "model",
-                                   "depends_on", "parent_id", "order_idx")
+    fields = {k: b.get(k) for k in ("title", "body", "status", "priority",
+                                   "model", "agent_profile", "workspace_type",
+                                   "workspace_path", "depends_on",
+                                   "parent_id", "order_idx")
               if k in b}
     try:
         card = assistant_board.update_card(owner, card_id, updated_by=user or "user",

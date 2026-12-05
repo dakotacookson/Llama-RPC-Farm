@@ -135,3 +135,119 @@ def test_settings_auto_dispatch(client):
     assert r.status_code == 200 and r.json()["settings"]["auto_dispatch"] is True
     r = client.get("/api/assistant/board", params={"chat_id": "chat1"})
     assert r.json()["settings"]["auto_dispatch"] is True
+
+
+def test_boards_crud_select_and_isolation(client):
+    owner = client.owner["v"]
+    r = client.get("/api/assistant/board/boards")
+    assert r.status_code == 200
+    d = r.json()
+    assert d["current"] == "default" and len(d["boards"]) == 1
+
+    r = client.post("/api/assistant/board/boards", json={"name": "Work"})
+    assert r.status_code == 200
+    work = r.json()["board"]
+    r = client.patch(f"/api/assistant/board/boards/{work['id']}",
+                     json={"name": "Work 2"})
+    assert r.status_code == 200 and r.json()["board"]["name"] == "Work 2"
+    r = client.post(f"/api/assistant/board/boards/{work['id']}/select")
+    assert r.status_code == 200
+    assert client.get("/api/assistant/board/boards").json()["current"] == work["id"]
+
+    a = assistant_board.create_card(owner, "default", "Main card")
+    bb = assistant_board.create_card(owner, work["id"], "Work card")
+    r = client.get("/api/assistant/board", params={"board_id": "default"})
+    ids = [c["id"] for c in r.json()["cards"]]
+    assert a["id"] in ids and bb["id"] not in ids
+    r = client.get("/api/assistant/board", params={"board_id": work["id"]})
+    ids = [c["id"] for c in r.json()["cards"]]
+    assert bb["id"] in ids and a["id"] not in ids
+
+    r = client.get("/api/assistant/board/settings", params={"board_id": work["id"]})
+    assert r.status_code == 200
+    r = client.post("/api/assistant/board/settings",
+                    json={"board_id": work["id"], "auto_dispatch": True})
+    assert r.status_code == 200 and r.json()["settings"]["auto_dispatch"] is True
+    assert client.get("/api/assistant/board/settings",
+                      params={"board_id": work["id"]}).json()["settings"][
+                          "auto_dispatch"] is True
+    client.post("/api/assistant/board/settings",
+                json={"board_id": "default", "auto_dispatch": False})
+    assert client.get("/api/assistant/board/settings",
+                      params={"board_id": "default"}).json()["settings"][
+                          "auto_dispatch"] is False
+
+    r = client.delete(f"/api/assistant/board/boards/{work['id']}")
+    assert r.status_code == 200
+    assert assistant_board.get_card(owner, bb["id"]) == {}
+    assert client.get("/api/assistant/board/boards").json()["current"] == "default"
+
+
+def test_boards_are_owner_scoped(client):
+    client.post("/api/assistant/board/boards", json={"name": "Mine"})
+    client.owner["v"] = "owner-b"
+    r = client.get("/api/assistant/board/boards")
+    assert [b["name"] for b in r.json()["boards"]] == ["Main"]
+
+
+def test_close_board_deletes_main_and_enters_no_board_state(client):
+    client.owner["v"] = "owner-close"
+    owner = client.owner["v"]
+    client.get("/api/assistant/board/boards")
+    main_card = assistant_board.create_card(owner, "default", "Main card")
+    r = client.post("/api/assistant/board/boards", json={"name": "Work"})
+    work = r.json()["board"]
+    work_card = assistant_board.create_card(owner, work["id"], "Work card")
+
+    r = client.post("/api/assistant/board/boards/default/close")
+    assert r.status_code == 200
+    assert r.json()["deleted"] is True and r.json()["cleared"] is False
+    assert assistant_board.get_card(owner, main_card["id"]) == {}
+    kept = assistant_board.get_card(owner, work_card["id"])
+    assert kept["id"] == work_card["id"] and kept["chat_id"] == work["id"]
+    boards = client.get("/api/assistant/board/boards").json()
+    assert all(b["id"] != "default" for b in boards["boards"])
+    assert boards["current"] == work["id"]
+    # the deleted board's activity/history is gone
+    assert assistant_board.list_activity(owner, "default") == []
+
+    r = client.post(f"/api/assistant/board/boards/{work['id']}/close")
+    assert r.status_code == 200
+    assert r.json()["deleted"] is True and r.json()["cleared"] is False
+    assert assistant_board.get_card(owner, work_card["id"]) == {}
+    boards = client.get("/api/assistant/board/boards").json()
+    assert boards["boards"] == [] and boards["current"] == ""
+
+    # creating a board after the explicit no-board state works
+    r = client.post("/api/assistant/board/boards", json={"name": "Fresh"})
+    assert r.status_code == 200
+    boards = client.get("/api/assistant/board/boards").json()
+    assert [b["name"] for b in boards["boards"]] == ["Fresh"]
+
+
+def test_card_workspace_comments_attachments(client):
+    owner = client.owner["v"]
+    card = assistant_board.create_card(owner, "chat1", "Rich card")
+    r = client.patch(f"/api/assistant/board/cards/{card['id']}",
+                     json={"workspace_type": "dir", "workspace_path": "/tmp/x"})
+    assert r.status_code == 200
+    assert r.json()["card"]["workspace_type"] == "dir"
+
+    r = client.post(f"/api/assistant/board/cards/{card['id']}/comments",
+                    json={"body": "hello **card**"})
+    assert r.status_code == 200 and r.json()["comment"]["body"].startswith("hello")
+    cid = r.json()["comment"]["id"]
+    r = client.get(f"/api/assistant/board/cards/{card['id']}")
+    assert r.json()["card"]["workspace_path"] == "/tmp/x"
+    assert r.json()["comments"][0]["id"] == cid
+
+    r = client.post(f"/api/assistant/board/cards/{card['id']}/attachments",
+                    files={"file": ("note.txt", b"artifact body", "text/plain")})
+    assert r.status_code == 200
+    aid = r.json()["attachment"]["id"]
+    r = client.get(f"/api/assistant/board/attachments/{aid}")
+    assert r.status_code == 200 and r.content == b"artifact body"
+    r = client.delete(f"/api/assistant/board/attachments/{aid}")
+    assert r.status_code == 200
+    assert client.get(f"/api/assistant/board/attachments/{aid}").status_code == 404
+    assert client.delete(f"/api/assistant/board/comments/{cid}").status_code == 200
