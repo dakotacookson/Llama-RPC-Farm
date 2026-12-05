@@ -140,6 +140,9 @@ def child_env(exe: str) -> dict:
     # Ensure the adapter's own bin dir (and node) is on PATH.
     d = os.path.dirname(exe)
     env["PATH"] = d + os.pathsep + _search_path()
+    # Claude Code defaults thinking.display to "omitted" (empty thought
+    # chunks). Summarized streams readable reasoning to the Harness.
+    env.setdefault("CLAUDE_CODE_THINKING_DISPLAY", "summarized")
     return env
 
 

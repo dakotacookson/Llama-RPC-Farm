@@ -20416,7 +20416,7 @@ function _asstAddMessage(role, text, images, opts = {}) {
   } else {
     const reasoning = String(opts.reasoning || "");
     const reasonHtml = reasoning
-      ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+      ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
       : "";
     const segs = Array.isArray(opts.segments) ? opts.segments : [];
     div.innerHTML = reasonHtml + (segs.length
@@ -21151,7 +21151,7 @@ function _asstAutoTraceHtml(trace) {
   return (trace || []).map(ev => {
     if (!ev) return "";
     if (ev.kind === "reasoning") {
-      return `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(String(ev.text || ""))}</div></details>`;
+      return `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(String(ev.text || ""))}</div></details>`;
     }
     if (ev.kind === "tool") {
       return _asstToolTraceHtml([{ name: ev.name, args: ev.args, output: ev.output || "" }]);
@@ -22888,9 +22888,11 @@ async function asstSend() {
 
   const memColl = $("#asst-collection")?.value || "";
   const memEmbed = $("#asst-embed")?.value || "";
+  // On a cloud-harness turn the farm model is only a placeholder; never warm
+  // it (that loaded Inkling via llama-swap while using Claude Code).
   const warmModels = [...new Set([
-    model,
-    ...(hasImages ? [visionModel] : []),
+    ...(_isHarness ? [] : [model]),
+    ...(!_isHarness && hasImages ? [visionModel] : []),
     ...(_asst.audio ? [audioModel] : []),
     ...(((_asst.docs || []).length) ? [memEmbed] : []),
   ])].filter(Boolean);
@@ -23137,6 +23139,10 @@ async function asstSend() {
           s.reason.hidden = false;
           s.reason.classList.add("asst-fade-in");
         }
+        if (!s.reason.dataset.opened) {
+          s.reason.dataset.opened = "1";
+          s.reason.open = true;
+        }
         if (reasoning !== lastReasonSig) {
           lastReasonSig = reasoning;
           s.reasonMd.innerHTML = assistantMd(reasoning);
@@ -23301,7 +23307,7 @@ async function asstSend() {
       // Rebuild once in true event order so interleaved narration and tool
       // cards survive the final frame.
       holder.innerHTML = (reasoning
-        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+        ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
         : "") + memHtml() + (segments.length
           ? _asstSegmentsHtml(segments)
           : (toolHtml() + `<div class="chat-answer">${_asstAnswerHtml(full || "")}</div>`));
@@ -23313,7 +23319,7 @@ async function asstSend() {
         ? _asstAnswerHtml(full)
         : (reasoning ? '<p class="hint">No final text was returned.</p>' : _asstAnswerHtml(full));
       holder.innerHTML = (reasoning
-        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+        ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
         : "") + memHtml() + (segments.length
           ? _asstSegmentsHtml(segments)
           : (toolHtml() + `<div class="chat-answer">${finalAnswer}</div>`));
@@ -23371,7 +23377,7 @@ async function asstSend() {
       /abort/i.test(String(e?.message || e));
     if (stopped) {
       holder.innerHTML = (reasoning
-        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+        ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
         : "") + toolHtml() + memHtml() +
         `<div class="chat-answer">${_asstAnswerHtml(full || "_(stopped)_")}</div>`;
       renderMermaidIn(holder);

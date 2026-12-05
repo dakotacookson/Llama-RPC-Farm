@@ -20,10 +20,12 @@ def test_tool_cards_start_collapsed():
     assert 'asst-tool-card asst-tool-trace-row ${running' in js
 
 
-def test_assistant_reasoning_starts_collapsed():
+def test_assistant_reasoning_is_visible():
+    # Thinking/reasoning is shown by default so a long pre-tool pause is not a
+    # blank "Thinking…" card (summarized Claude thinking streams here).
     js = _appjs()
-    assert '<details class="chat-reasoning"><summary>' in js
-    assert '<details class="chat-reasoning" open>' not in js
+    assert '<details class="chat-reasoning" open>' in js
+    assert 's.reason.dataset.opened' in js
 
 
 def test_tool_trace_is_incremental():
