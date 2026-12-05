@@ -2963,7 +2963,8 @@ technical | bugs, errors, login problems</textarea></label>
           <div class="modal-body">
             <div class="asst-settings-grid">
               <nav class="asst-settings-nav">
-                <button type="button" class="hw-chip active" data-asst-sec="models"><i class="fa-solid fa-microchip"></i> Models</button>
+                <button type="button" class="hw-chip active" data-asst-sec="welcome"><i class="fa-solid fa-house"></i> Welcome</button>
+                <button type="button" class="hw-chip" data-asst-sec="models"><i class="fa-solid fa-microchip"></i> Models</button>
                 <button type="button" class="hw-chip" data-asst-sec="context"><i class="fa-solid fa-puzzle-piece"></i> Context</button>
                 <button type="button" class="hw-chip" data-asst-sec="memory"><i class="fa-solid fa-brain"></i> Memory</button>
                 <button type="button" class="hw-chip" data-asst-sec="generation"><i class="fa-solid fa-sliders"></i> Generation</button>
@@ -2972,7 +2973,20 @@ technical | bugs, errors, login problems</textarea></label>
                 <button type="button" class="hw-chip" data-asst-sec="harness-backends"><i class="fa-solid fa-cloud-arrow-up"></i> Cloud Harnesses</button>
               </nav>
               <div class="asst-settings-panels">
-                <div class="asst-sec active" data-asst-panel="models">
+                <div class="asst-sec" data-asst-panel="welcome">
+                  <h3>Harness settings</h3>
+                  <p class="hint">Pick a section on the left. <b>Models</b> and <b>Cloud harnesses</b> choose what answers your chats; Context, Memory, Generation, and Machine tune tools and behaviour.</p>
+                  <div class="row" style="gap:6px; flex-wrap:wrap; margin-top:8px">
+                    <button type="button" class="small" data-asst-goto="models">Models</button>
+                    <button type="button" class="small" data-asst-goto="context">Context</button>
+                    <button type="button" class="small" data-asst-goto="memory">Memory</button>
+                    <button type="button" class="small" data-asst-goto="generation">Generation</button>
+                    <button type="button" class="small" data-asst-goto="desktop">Machine</button>
+                    <button type="button" class="small" data-asst-goto="cloud">Cloud API</button>
+                    <button type="button" class="small" data-asst-goto="harness-backends">Cloud Harnesses</button>
+                  </div>
+                </div>
+                <div class="asst-sec" data-asst-panel="models">
                   <h3>Models</h3>
                   <p class="hint">Pick which farm model each capability uses. Lists are scoped to your key.</p>
                   <label>Chat <select id="asst-chat"></select></label>

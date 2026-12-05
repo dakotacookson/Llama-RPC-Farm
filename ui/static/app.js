@@ -18931,7 +18931,10 @@ function _asstRenderConfig() {
   const cloudPanel = document.querySelector('[data-asst-panel="cloud"]');
   const admin = !!c.cloud_admin;
   if (cloudSec) cloudSec.hidden = false;
-  if (cloudPanel) cloudPanel.hidden = false;
+  // Keep the Cloud API panel hidden unless it is the selected section; it used
+  // to be forced visible, which showed Models and Cloud API stacked on open.
+  if (cloudPanel) cloudPanel.hidden =
+    !(cloudSec && cloudSec.classList.contains("active"));
   const ollamaAdmin = $("#asst-ollama-admin");
   if (ollamaAdmin) ollamaAdmin.hidden = !admin;
   const conc = $("#asst-cloud-concurrency");
@@ -23672,6 +23675,9 @@ function _asstOpenSettings() {
   _asstSettingsTrigger = document.activeElement;
   const m = $("#asst-settings-modal");
   if (!m) return;
+  const active = document.querySelector("[data-asst-sec].active")?.dataset.asstSec
+    || "welcome";
+  _asstSelectSection(active);
   _asstMountModal(m);
   m.classList.remove("hidden", "modal-closing");
   m.setAttribute("aria-hidden", "false");
@@ -23828,6 +23834,12 @@ document.querySelectorAll("[data-asst-sec]").forEach(b => {
   b.onclick = () => {
     _asstSelectSection(b.dataset.asstSec);
     if (b.dataset.asstSec === "harness-backends") _asstLoadHarnessBackends();
+  };
+});
+document.querySelectorAll("[data-asst-goto]").forEach(b => {
+  b.onclick = () => {
+    _asstSelectSection(b.dataset.asstGoto);
+    if (b.dataset.asstGoto === "harness-backends") _asstLoadHarnessBackends();
   };
 });
 
