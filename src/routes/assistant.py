@@ -2327,6 +2327,45 @@ async def list_agent_profiles(request: Request, custom: bool = False):
                                            or _agents_addon_allowed(key))))}
 
 
+@router.get("/api/assistant/agent-roles")
+async def list_agent_roles(request: Request):
+    """Canonical sub-agent role catalog owned by Farm Addons → Agents.
+
+    Built-in team roles plus this key's custom roles. This is the single list
+    that the Tools → Agents pane advertises and that spawn_agents / board cards
+    resolve against; managing roles in Farm Addons changes exactly this set.
+    Agent *profiles* (`/agent-profiles`, including Build/Plan/Explore/Review)
+    remain a separate concept for the chat/desktop agent.
+    """
+    key = _store_key(request)
+    roles = []
+    try:
+        roles.extend(dict(p, builtin=True) for p
+                     in assistant_team.team_profiles())
+    except Exception:
+        pass
+    try:
+        from farm_addons import agents as agent_store
+        rec = access.key_record(key) if key else None
+        admin = bool((rec or {}).get("admin")) or bool(access.is_admin(None))
+        if _agents_addon_allowed(key):
+            roles.extend(dict(p, custom=True) for p
+                         in agent_store.list_agents(key, admin=admin))
+    except Exception:
+        pass
+    allow = _agents_allow(key)
+    if allow is not None:
+        roles = [p for p in roles if str(p.get("id") or "") in allow]
+    seen, out = set(), []
+    for p in roles:
+        pid = str(p.get("id") or "")
+        if not pid or pid in seen:
+            continue
+        seen.add(pid)
+        out.append(p)
+    return {"roles": out}
+
+
 @router.post("/api/assistant/agent-profiles")
 async def save_agent_profile(k: ProfileIn, request: Request):
     p = dict(k.profile or {})

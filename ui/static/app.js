@@ -15303,7 +15303,7 @@ function renderAddonsAgents(list) {
       if (!await uiConfirm(`Delete private agent '${b.dataset.agentDel}'?`)) return;
       try {
         await api("DELETE", `/api/addons/agents/${encodeURIComponent(b.dataset.agentDel)}`);
-        toast("deleted", "ok"); loadAddonsAgents();
+        toast("deleted", "ok"); loadAddonsAgents(); _syncAgentRoles();
       } catch (e) { toast(e.message, "bad"); }
     };
   });
@@ -15398,6 +15398,7 @@ async function addonsCreateAgent() {
     $("#addons-agents-model").value = "";
     toast("agent created", "ok");
     loadAddonsAgents();
+    _syncAgentRoles();
   } catch (e) {
     if (msg) msg.textContent = e.message || String(e);
   }
@@ -19868,8 +19869,8 @@ function _asstRenderAgentRoles() {
 
 async function _asstLoadAgentRoles() {
   try {
-    const r = await api("GET", "/api/assistant/agent-profiles");
-    _asstAgentRoles = (r.profiles || []).slice().sort((a, b) =>
+    const r = await api("GET", "/api/assistant/agent-roles");
+    _asstAgentRoles = (r.roles || []).slice().sort((a, b) =>
       String(a.id || "").localeCompare(String(b.id || "")));
     _asstAgentRolesLoaded = true;
     _asstRenderAgentRoles();
@@ -19878,6 +19879,13 @@ async function _asstLoadAgentRoles() {
     _asstAgentRolesLoaded = true;
     _asstRenderAgentRoles();
   }
+}
+
+// Farm Addons is the canonical role catalog; after any role mutation refresh
+// the Harness Tools → Agents list so the two never drift.
+function _syncAgentRoles() {
+  _asstAgentRolesLoaded = false;
+  try { _asstLoadAgentRoles(); } catch (_) {}
 }
 
 function _asstRenderTools() {
