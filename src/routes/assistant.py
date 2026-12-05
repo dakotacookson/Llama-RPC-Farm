@@ -3369,6 +3369,19 @@ async def assistant_warm(w: WarmIn, request: Request):
     cloud = [m for m in models if m.startswith(("ollama:", "prov:"))]
     models = [m for m in models
               if not m.startswith(("ollama:", "prov:"))]
+    # Never send harness ids to llama-swap, and never preload the farm chat
+    # model when the caller's saved default is a cloud harness (stale clients
+    # used to warm Inkling during Claude turns).
+    models = [m for m in models if not m.startswith("harness:")]
+    try:
+        _st = _load_settings(_owner(request), _store_key(request))
+        _hb = str(_st.get("harness_backend") or "")
+        if _hb and _hb != "farm":
+            _chatm = str(_st.get("chat_model") or "")
+            if _chatm:
+                models = [m for m in models if m != _chatm]
+    except Exception:
+        pass
     if not models:
         # Cloud-only chats need no local llama-swap model.
         return {"ok": True, "models": cloud,

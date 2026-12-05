@@ -22855,10 +22855,10 @@ async function asstSend() {
   // chat payload carries the current selections explicitly.
   _asstFlushSettings().catch(() => {});
   const _chatSel = $("#asst-chat")?.value || "";
-  const _hm = _chatSel.match(/^harness:([^:]+)(?::(.+))?$/);
-  const _isHarness = !!_hm;
-  const harnessBackend = _isHarness ? _hm[1] : "";
-  const harnessModel = _isHarness && _hm[2] ? _hm[2] : "";
+  const _savedBackend = String(_asstHarnessBackend || "");
+  const _isHarness = !!(_savedBackend && _savedBackend !== "farm");
+  const harnessBackend = _isHarness ? _savedBackend : "";
+  const harnessModel = _isHarness ? String(_asstHarnessModel || "") : "";
   const chatModel = _isHarness
     ? (_asstLastFarmModel || ((_asst.cfg || {}).chat || [])[0] || "")
     : _chatSel;
@@ -23868,6 +23868,8 @@ on("#asst-hb-refresh", "click", () => {
 let _asstBackendDefault = "farm";
 let _asstHarnessBackends = [];
 let _asstLastFarmModel = "";
+let _asstHarnessBackend = "";
+let _asstHarnessModel = "";
 async function _asstLoadBackendPicker() {
   try {
     const r = await api("GET", "/api/assistant/harness-backends");
@@ -23883,6 +23885,8 @@ async function _asstLoadBackendPicker() {
     _asstFillModelSelect("#asst-chat", (_asst.cfg || {}).chat || []);
     const hb = String((_asst.cfg || {}).harness_backend || "");
     const hm = String((_asst.cfg || {}).harness_model || "");
+    _asstHarnessBackend = hb || "farm";
+    _asstHarnessModel = hm;
     const sel = $("#asst-chat");
     if (hb && hb !== "farm" && sel) {
       const want = "harness:" + hb + (hm ? ":" + hm : "");
@@ -23919,12 +23923,11 @@ let _asstSaveTimer = null;
 function _asstCollectSettings() {
   const v = (id) => $(id)?.value;
   const _selChat = v("#asst-chat") || "";
-  const _hmatch = _selChat.match(/^harness:([^:]+)(?::(.+))?$/);
-  const _isH = !!_hmatch;
+  const _isH = !!(_asstHarnessBackend && _asstHarnessBackend !== "farm");
   return {
     chat_model: _isH ? (_asstLastFarmModel || "") : _selChat,
-    harness_backend: _isH ? _hmatch[1] : "farm",
-    harness_model: _isH && _hmatch[2] ? _hmatch[2] : "",
+    harness_backend: _asstHarnessBackend || "farm",
+    harness_model: _asstHarnessModel || "",
     agent_profile: v("#asst-agent") || "",
     vision_model: v("#asst-vision") || "",
     audio_model: v("#asst-audio") || "",
@@ -23973,6 +23976,8 @@ function _asstApplySettings(s) {
     if ([...el.options].some(o => o.value === val)) el.value = val;
   };
   setSel("#asst-chat", s.chat_model);
+  _asstHarnessBackend = String(s.harness_backend || "farm");
+  _asstHarnessModel = String(s.harness_model || "");
   const _chatSel = $("#asst-chat");
   if (s.harness_backend && s.harness_backend !== "farm" && _chatSel) {
     const want = "harness:" + s.harness_backend
@@ -24209,7 +24214,15 @@ async function _asstLoadSettings() {
     _asstScheduleSave(true);
     if (sel === "#asst-chat") {
       const val = $(sel)?.value || "";
-      if (!val.startsWith("harness:")) _asstLastFarmModel = val;
+      const m = val.match(/^harness:([^:]+)(?::(.+))?$/);
+      if (m) {
+        _asstHarnessBackend = m[1];
+        _asstHarnessModel = m[2] || "";
+      } else {
+        _asstLastFarmModel = val;
+        _asstHarnessBackend = "farm";
+        _asstHarnessModel = "";
+      }
       _asstUpdateContextBudget();
     }
   });

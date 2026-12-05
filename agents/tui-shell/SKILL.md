@@ -119,6 +119,10 @@ the cloud-harness features:
   (`applyToolUpdate`) which updates a tool row in place (name/args/status/
   output). `api.Tool`/`api.Segment` carry `ID` and `Status`; `toolRunning`
   treats an explicit `status` as authoritative.
+- **`/model`** now includes a **Cloud harnesses** entry: it lists each
+  available harness's ACP models (e.g. `Claude Code · Opus 5.5`, `Auto`); choosing
+  one sets `backend` + `harness_model` and persists them, while choosing a farm
+  model switches back to `farm`. `/backend [id] [model]` remains the direct form.
 - **`/backend [id] [model]`:** sets the harness and optional model, persists via
   `/api/assistant/settings` (`harness_backend`, `harness_model`), and lists the
   granted backends with their models (from `definitions[].models`) when called

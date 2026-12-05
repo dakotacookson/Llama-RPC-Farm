@@ -4509,6 +4509,58 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 					lp.Items = append(lp.Items, pickerItem{ID: id, Label: strings.TrimPrefix(id, "ollama:"), Selected: id == m.settings.ChatModel})
 				}
 			}
+		} else if choice == "harness" {
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				var r struct {
+					Definitions []struct {
+						ID        string `json:"id"`
+						Label     string `json:"label"`
+						Available bool   `json:"available"`
+						Models    []struct {
+							Value string `json:"value"`
+							Name  string `json:"name"`
+						} `json:"models"`
+					} `json:"definitions"`
+				}
+				if err := m.client.Get(ctx, "/api/assistant/harness-backends", &r); err != nil {
+					return errMsg{err}
+				}
+				hlp := &listPicker{Kind: "model-list", Title: "Cloud harnesses", Multi: false}
+				for _, d := range r.Definitions {
+					if !d.Available || d.ID == "farm" {
+						continue
+					}
+					if len(d.Models) == 0 {
+						hlp.Items = append(hlp.Items, pickerItem{
+							ID: "harness:" + d.ID, Label: d.Label,
+							Desc:     "default model",
+							Selected: m.backend == d.ID && m.harnessModel == "",
+						})
+						continue
+					}
+					for _, md := range d.Models {
+						nm := md.Name
+						if nm == "" {
+							nm = md.Value
+						}
+						label := d.Label + " · " + nm
+						if md.Value == "default" {
+							label = d.Label + " · Auto (" + nm + ")"
+						}
+						hlp.Items = append(hlp.Items, pickerItem{
+							ID:       "harness:" + d.ID + ":" + md.Value,
+							Label:    label,
+							Selected: m.backend == d.ID && m.harnessModel == md.Value,
+						})
+					}
+				}
+				if len(hlp.Items) == 0 {
+					return noticeMsg{"no cloud harness models available"}
+				}
+				return listPickerMsg{lp: hlp}
+			}
 		} else if strings.HasPrefix(choice, "prov:") {
 			pid := strings.TrimPrefix(choice, "prov:")
 			lp.Title = pid + " models"
@@ -4525,8 +4577,32 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 		return func() tea.Msg { return listPickerMsg{lp: lp} }
 	case "model-list":
 		if len(ids) > 0 {
-			m.settings.ChatModel = ids[0]
-			return m.setModelCmd(ids[0])
+			id := ids[0]
+			if strings.HasPrefix(id, "harness:") {
+				rest := strings.TrimPrefix(id, "harness:")
+				parts := strings.SplitN(rest, ":", 2)
+				m.backend = parts[0]
+				if len(parts) > 1 {
+					m.harnessModel = parts[1]
+				} else {
+					m.harnessModel = ""
+				}
+				m.settings.HarnessBackend = m.backend
+				m.settings.HarnessModel = m.harnessModel
+				label := "harness: " + m.backend
+				if m.harnessModel != "" {
+					label += " · " + m.harnessModel
+				}
+				return tea.Batch(
+					func() tea.Msg { return noticeMsg{label} },
+					m.saveSettingsCmd("harness updated"))
+			}
+			m.backend = ""
+			m.harnessModel = ""
+			m.settings.HarnessBackend = "farm"
+			m.settings.HarnessModel = ""
+			m.settings.ChatModel = id
+			return m.setModelCmd(id)
 		}
 		return nil
 	case "provider-remove":
@@ -5402,6 +5478,28 @@ func (m *Model) runCommand(line string) tea.Cmd {
 				active := providerOfModel(m.settings.ChatModel)
 				lp.Items = append(lp.Items, pickerItem{ID: "local", Label: "Local", Desc: "llama.cpp / llama-swap models", Selected: active == "local"})
 				lp.Items = append(lp.Items, pickerItem{ID: "ollama", Label: "Ollama Cloud", Desc: "Farm-managed cloud models", Selected: active == "ollama"})
+				var hbs struct {
+					Definitions []struct {
+						ID        string `json:"id"`
+						Label     string `json:"label"`
+						Available bool   `json:"available"`
+					} `json:"definitions"`
+				}
+				if err := m.client.Get(ctx, "/api/assistant/harness-backends", &hbs); err == nil {
+					var avail []string
+					for _, d := range hbs.Definitions {
+						if d.Available && d.ID != "farm" {
+							avail = append(avail, d.Label)
+						}
+					}
+					if len(avail) > 0 {
+						lp.Items = append(lp.Items, pickerItem{
+							ID: "harness", Label: "Cloud harnesses",
+							Desc:     strings.Join(avail, ", "),
+							Selected: m.backend != "" && m.backend != "farm",
+						})
+					}
+				}
 				seen := map[string]bool{}
 				for _, id := range m.cfgData.Chat {
 					if !strings.HasPrefix(id, "prov:") {
