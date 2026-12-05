@@ -12,6 +12,15 @@ function on(sel, evt, fn) {
 }
 console.log("[ui] app.js loaded");
 
+/* Embedded companion (cookie set by the desktop/mobile shell): tag <body> so
+   the layout CSS can keep fixed-height panes from clipping the composer under
+   the global status strip. Works even for companion builds that predate it. */
+try {
+  if (/(?:^|;\s*)farm_companion=1(?:;|$)/.test(document.cookie || "")) {
+    document.body.classList.add("companion");
+  }
+} catch (_) {}
+
 /* Access-key identity: persisted locally, attached to every API call.
    Set once via the key modal (or pre-seeded by pasting the generated
    token). Keys scope model visibility server-side; loopback console
@@ -20275,6 +20284,57 @@ function _asstInitSide() {
   _asstSyncMobileChrome();
 }
 
+// Mobile navigation gestures: swipe right opens a drawer, swipe left closes.
+// The hamburger buttons are hidden on phones; a swipe from the left edge opens
+// the farm nav (or the Harness panel when there is no farm sidebar), and a
+// swipe inside the Harness opens its Chats/Tools panel.
+function _initMobileSwipeNav() {
+  if (!('ontouchstart' in window)) return;
+  const mqNav = window.matchMedia('(max-width: 880px)');
+  const mqHarness = window.matchMedia('(max-width: 720px)');
+  let sx = 0, sy = 0, t0 = 0, tracking = false, edge = false, target = null;
+  const ignore = (el) => {
+    try {
+      return !!(el && el.closest &&
+        el.closest('input,textarea,select,pre,table,[contenteditable="true"],.asst-composer,.flow-canvas'));
+    } catch (_) { return false; }
+  };
+  document.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1 || ignore(e.target)) { tracking = false; return; }
+    const t = e.touches[0];
+    sx = t.clientX; sy = t.clientY; t0 = Date.now();
+    tracking = true; edge = sx <= 28; target = e.target;
+  }, { passive: true });
+  document.addEventListener('touchend', (e) => {
+    if (!tracking) return;
+    tracking = false;
+    const t = e.changedTouches && e.changedTouches[0];
+    if (!t) return;
+    const dx = t.clientX - sx;
+    const dy = t.clientY - sy;
+    if (Date.now() - t0 > 900) return;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+    const companion = document.body.classList.contains('companion');
+    const wrap = document.getElementById('asst-wrap');
+    const harnessOpen = !!(wrap && !wrap.classList.contains('side-collapsed'));
+    const inHarness = !!(target && target.closest &&
+      target.closest('#tab-assistant.active'));
+    if (mqHarness.matches && inHarness && (!edge || companion)) {
+      if (dx > 0 && !harnessOpen) { _asstSetSideCollapsed(false); return; }
+      if (dx < 0 && harnessOpen) { _asstSetSideCollapsed(true); return; }
+    }
+    if (!companion && mqNav.matches) {
+      const hidden = document.body.classList.contains('sidebar-hidden');
+      if (dx > 0 && edge && hidden) {
+        document.body.classList.remove('sidebar-hidden');
+        return;
+      }
+      if (dx < 0 && !hidden) document.body.classList.add('sidebar-hidden');
+    }
+  }, { passive: true });
+}
+_initMobileSwipeNav();
+
 function _asstNearBottom(el, threshold = 80) {
   if (!el) return true;
   return el.scrollHeight - el.scrollTop - el.clientHeight < threshold;
@@ -24275,7 +24335,7 @@ document.addEventListener("click", function (e) {
     { id: "cli", cat: "Help", title: "CLI (farmctl)", icon: "fa-terminal", gate: null, search: "cli farmctl status start launch tune assistant ask terminal addons deps doctor",
       body: `<p><code>farmctl</code> drives the same API headlessly: <code>status</code>, <code>start</code>, <code>launch --model</code>, <code>tune</code>, <code>assistant</code>, <code>ask</code>, <code>terminal</code>, <code>addons</code>, <code>deps</code>, <code>doctor</code>.</p>` },
     { id: "tui", cat: "Help", title: "Terminal UI (lrf)", icon: "fa-keyboard", gate: null, search: "tui lrf harness commands session model search settings export mouse copy retry reconnect outbox interrupted",
-      body: `<p>The <code>lrf</code>/<code>harness</code> TUI shares the Harness. Commands include <code>/session</code>, <code>/model</code>, <code>/search</code>, <code>/settings</code> (including <b>Assistant name</b>), <code>/export</code>, and <code>/retry</code>. Terminal-native selection/copy/paste works by default; opt into in-app click targets (tool cards, agent rows) with <code>LRF_MOUSE=1</code> on Linux/macOS, <code>$env:LRF_MOUSE=1</code> in PowerShell, or <code>set LRF_MOUSE=1</code> in cmd. Ctrl/Cmd+K opens commands.</p>
+      body: `<p>The <code>lrf</code>/<code>harness</code> TUI shares the Harness. Commands include <code>/session</code>, <code>/model</code>, <code>/search</code>, <code>/settings</code> (including <b>Assistant name</b>), <code>/export</code>, and <code>/retry</code>. Mouse capture is on by default: the wheel scrolls and clicking tool/thinking/agent cards expands them. For terminal-native selection/copy use <code>LRF_MOUSE=0</code> (or hold Shift while dragging in most terminals). Ctrl/Cmd+K opens commands.</p>
       <ul><li>Live sync and the agent side panel reconnect automatically with capped backoff after a farm restart or network blip.</li>
       <li>If a desktop companion stops answering, it is marked offline and deselected instead of blocking the turn; it reconnects and re-registers on its own.</li>
       <li>Transient reads retry; if a reply is cut off before any text, the message is kept in a local outbox and <code>/retry</code> works even after relaunching.</li></ul>` },

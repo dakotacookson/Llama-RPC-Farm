@@ -668,9 +668,11 @@ async def index(request: Request):
     # Never cache the shell page: a stale cached index.html with mismatched
     # element IDs used to silently break every button below the mismatch.
     # (app.js itself is versioned via ?v=mtime.)
+    companion = (request.cookies.get("farm_companion") or "").strip() == "1"
     resp = templates.TemplateResponse(
         request, "index.html", {"asset_v": _asset_version(),
-                                "assistant_enabled": features.assistant_enabled()})
+                                "assistant_enabled": features.assistant_enabled(),
+                                "companion": companion})
     resp.headers["Cache-Control"] = "no-store, max-age=0"
     return resp
 

@@ -85,6 +85,7 @@ type Model struct {
 	viewport viewport.Model
 
 	busy       bool
+	follow     bool
 	genStart   time.Time
 	modelFlash time.Time
 	toasts     []toastItem
@@ -407,11 +408,14 @@ type agentsReconnectMsg struct{}
 // MouseEnabled reports whether in-app mouse click targets are opted in.
 // Default off so the terminal owns selection/copy/paste (no motion lag).
 func MouseEnabled() bool {
+	// Mouse capture is ON by default so wheel-scroll and click-to-expand work.
+	// Set LRF_MOUSE=0 for full native terminal selection (or use Shift+drag in
+	// most terminals while capture is on).
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("LRF_MOUSE"))) {
-	case "1", "true", "on", "yes":
-		return true
+	case "0", "false", "off", "no":
+		return false
 	}
-	return false
+	return true
 }
 
 func New(opts Options) *Model {
@@ -470,6 +474,7 @@ func New(opts Options) *Model {
 		agentVP:        viewport.New(80, 20),
 		agentSel:       map[string]bool{},
 		status:         "connecting…",
+		follow:         true,
 		sidebar:        false,
 		themeBG:        "#2f333b",
 		themeFG:        "#e6ecf7",
@@ -966,6 +971,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case chatThenSendMsg:
 		m.chat = msg.chat
+		m.follow = true
 		if msg.chat.ID != "" {
 			found := false
 			for i := range m.chats {
@@ -983,6 +989,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case chatLoadedMsg:
 		m.chat = msg.chat
+		m.follow = true
 		if msg.chat.ID != "" {
 			found := false
 			for i := range m.chats {
@@ -1285,44 +1292,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.status = "error"
 
 	case tea.MouseMsg:
+		// Wheel scrolls; left click toggles a tool/thinking/agent card. Motion
+		// is ignored so dragging can't cause repaint lag (use Shift+drag for
+		// native selection, or LRF_MOUSE=0 to disable capture entirely).
 		if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
-			// Begin a possible text selection; a click (no drag) still toggles.
-			m.mouseDown = true
-			m.selActive = false
-			m.selStartRow, m.selStartCol = msg.Y-1, msg.X
-			m.selEndRow, m.selEndCol = m.selStartRow, m.selStartCol
-			m.refresh()
-			return m, nil
-		}
-		if msg.Action == tea.MouseActionMotion && m.mouseDown {
-			m.selEndRow, m.selEndCol = msg.Y-1, msg.X
-			if m.selEndRow != m.selStartRow || m.selEndCol != m.selStartCol {
-				m.selActive = true
-			}
-			m.refresh()
-			return m, nil
-		}
-		if msg.Action == tea.MouseActionRelease && msg.Button == tea.MouseButtonLeft {
-			wasDown := m.mouseDown
-			m.mouseDown = false
-			if wasDown && m.selActive {
-				text := m.selectionText()
-				m.selActive = false
-				if strings.TrimSpace(text) != "" {
-					m.copySelection(text)
-				}
-				m.refresh()
-				return m, nil
-			}
-			m.selActive = false
-			m.refresh()
-			if wasDown {
-				return m, m.handleClickAt(msg.Y-1, msg.X)
+			if cmd := m.handleClickAt(msg.Y-1, msg.X); cmd != nil {
+				return m, cmd
 			}
 			return m, nil
 		}
 		var cmd tea.Cmd
 		m.viewport, cmd = m.viewport.Update(msg)
+		m.follow = m.viewport.AtBottom()
 		return m, cmd
 
 	case tea.KeyMsg:
@@ -1949,26 +1930,32 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	}
 	if k == "alt+up" || k == "ctrl+up" {
 		m.viewport.ScrollUp(3)
+		m.follow = false
 		return m, nil
 	}
 	if k == "alt+down" || k == "ctrl+down" {
 		m.viewport.ScrollDown(3)
+		m.follow = m.viewport.AtBottom()
 		return m, nil
 	}
 	if k == "pgup" {
 		m.viewport.ViewUp()
+		m.follow = false
 		return m, nil
 	}
 	if k == "pgdown" {
 		m.viewport.ViewDown()
+		m.follow = m.viewport.AtBottom()
 		return m, nil
 	}
 	if k == "ctrl+u" {
 		m.viewport.ViewUp()
+		m.follow = false
 		return m, nil
 	}
 	if k == "ctrl+d" {
 		m.viewport.ViewDown()
+		m.follow = m.viewport.AtBottom()
 		return m, nil
 	}
 	if k == "up" || k == "down" {
@@ -2151,6 +2138,7 @@ func (m *Model) beginSend(text string) tea.Cmd {
 	m.curIndex = len(m.chat.Messages)
 	m.chat.Messages = append(m.chat.Messages, api.Message{Role: "assistant"})
 	m.busy = true
+	m.follow = true
 	m.genStart = time.Now()
 	m.thinkPhrase = 0
 	m.status = "generating…"
@@ -2384,7 +2372,7 @@ func (m *Model) handleSync(ev map[string]any) {
 }
 
 func (m *Model) refresh() {
-	atBottom := m.viewport.AtBottom()
+	follow := m.follow || m.viewport.AtBottom()
 	m.viewport.SetContent(m.renderLog())
 	if m.themePicker {
 		off := m.themeCursor - m.viewport.Height/2
@@ -2397,8 +2385,9 @@ func (m *Model) refresh() {
 	if m.modelPicker || m.chatPicker {
 		return
 	}
-	if atBottom {
+	if follow {
 		m.viewport.GotoBottom()
+		m.follow = true
 	}
 }
 
@@ -2438,7 +2427,7 @@ func (m *Model) renderThinkingBlock(idx int, msg api.Message, width int) string 
 		b.WriteString(lipgloss.NewStyle().Foreground(accent).Italic(true).Render(phrase+"…") + "\n")
 	}
 	bg := mixHex(m.surfaceHex, m.themeBG, 0.55)
-	box := lipgloss.NewStyle().Padding(0, 1).Width(max(30, width)).Render(strings.TrimRight(b.String(), "\n"))
+	box := lipgloss.NewStyle().Padding(1, 1).Width(max(30, width)).Render(strings.TrimRight(b.String(), "\n"))
 	return withGuide(paintBlock(box, bg, max(30, width)))
 }
 
@@ -2510,7 +2499,7 @@ func (m *Model) renderToolCard(key string, t api.Tool, width int) string {
 			}
 			return stateCol
 		}()).
-		Padding(0, 1).
+		Padding(1, 1).
 		Width(max(24, width-2)).
 		Render(header + body.String())
 	return withGuide(paintBlock(box, mixHex(m.surfaceHex, m.themeBG, 0.30), lipgloss.Width(box)))
@@ -2548,7 +2537,7 @@ func (m *Model) renderToolBlock(idx int, tools []api.Tool, width int) string {
 	}
 	bg := mixHex(m.surfaceHex, m.themeBG, 0.35)
 	boxW := max(30, width)
-	box := lipgloss.NewStyle().Padding(0, 1).Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
+	box := lipgloss.NewStyle().Padding(1, 1).Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
 	return paintBlock(box, bg, boxW)
 }
 
@@ -2740,7 +2729,7 @@ func (m *Model) renderAssistantText(text string) string {
 		ab.WriteString(text)
 	}
 	boxW := max(30, m.viewport.Width-4)
-	box := lipgloss.NewStyle().Padding(0, 1).Width(boxW).
+	box := lipgloss.NewStyle().Padding(1, 1).Width(boxW).
 		Render(strings.TrimRight(ab.String(), "\n"))
 	return withGuide(paintBlock(box, m.surfaceHex, boxW))
 }
