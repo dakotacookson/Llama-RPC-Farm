@@ -250,15 +250,52 @@ _NATIVE_TOOLS = [
                    "path": {"type": "string"},
                    "content": {"type": "string"}},
                    "required": ["path", "content"]}),
+    types.Tool(name="farm_companion_edit",
+               description=("Replace text in a file on the selected companion "
+                            "(confined to its workspace)."),
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "path": {"type": "string"},
+                   "old_text": {"type": "string"},
+                   "new_text": {"type": "string"},
+                   "replace_all": {"type": "boolean"}},
+                   "required": ["path", "old_text", "new_text"]}),
+    types.Tool(name="farm_companion_patch",
+               description=("Apply a unified diff to files on the selected "
+                            "companion (confined to its workspace)."),
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "patch": {"type": "string"}},
+                   "required": ["patch"]}),
     types.Tool(name="farm_companion_run",
                description=("Run a shell command on the selected companion "
-                            "machine (PowerShell on Windows, bash on Linux/macOS)."),
+                            "machine (PowerShell on Windows, bash on Linux/macOS). "
+                            "Short commands run inline (<=120s). For long work set "
+                            "background:true (or timeout_seconds>120): it returns "
+                            "a job id; poll with farm_companion_job and stop with "
+                            "farm_companion_job_kill."),
                inputSchema={"type": "object", "properties": {
                    "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
                    "command": {"type": "string"},
                    "cwd": {"type": "string"},
+                   "background": {"type": "boolean"},
                    "timeout_seconds": {"type": "integer"}},
                    "required": ["command"]}),
+    types.Tool(name="farm_companion_job",
+               description=("Status/output tail of a background companion command "
+                            "started by farm_companion_run."),
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_companion_job_kill",
+               description="Stop a background companion command.",
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
+                   "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(name="farm_companion_job_list",
+               description="List background commands on the selected companion.",
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "Target companion id/name (default: selected)"}}}),
 ]
 
 
@@ -551,11 +588,30 @@ async def _farm_companion_tool(name: str, arguments: dict):
     else:
         hid = selected
     if not hid:
-        return _error("no companion device is selected", "no_companion",
-                      hint="call farm_machine_select or choose a machine")
+        hid = next((h.get("id") for h in harnesses if h.get("connected")),
+                   "")
+    if not hid:
+        return _error("no companion device is selected or connected",
+                      "no_companion",
+                      hint="call farm_machine_list / farm_machine_select")
     if not companion_harness.connected(owner, hid):
         return _error("the selected companion is offline", "harness_offline",
                       harness=hid)
+    if name in ("farm_companion_job", "farm_companion_job_kill",
+                "farm_companion_job_list"):
+        jid = str(arguments.get("id") or "").strip()
+        kind = {"farm_companion_job": "terminal_status",
+                "farm_companion_job_kill": "terminal_kill",
+                "farm_companion_job_list": "terminal_list"}[name]
+        payload = {"kind": kind}
+        if jid:
+            payload["id"] = jid
+        res = await companion_harness.enqueue_job(owner, payload, 40,
+                                                  harness_id=hid)
+        if not res.get("ok"):
+            return _error(str(res.get("error") or "companion job failed"),
+                          "companion_error", harness=hid)
+        return _text(res.get("data") or res.get("output") or {})
     if name == "farm_companion_run":
         cmd = str(arguments.get("command") or "").strip()
         if not cmd:
@@ -564,9 +620,22 @@ async def _farm_companion_tool(name: str, arguments: dict):
             timeout = int(arguments.get("timeout_seconds") or 120)
         except Exception:
             timeout = 120
-        res = await companion_harness.enqueue(
-            owner, cmd, str(arguments.get("cwd") or ""), timeout,
-            harness_id=hid)
+        cwd = str(arguments.get("cwd") or "")
+        if arguments.get("background") or timeout > 120:
+            res = await companion_harness.enqueue_job(
+                owner, {"kind": "terminal_start", "command": cmd,
+                        "cwd": cwd, "timeout": max(60, timeout)}, 60,
+                harness_id=hid)
+            if not res.get("ok"):
+                return _error(str(res.get("error") or "companion start failed"),
+                              "companion_error", harness=hid)
+            data = res.get("data") or {}
+            return _text({"job_id": data.get("id") or res.get("output"),
+                          "pid": data.get("pid"),
+                          "hint": "poll farm_companion_job with this id; "
+                                  "stop with farm_companion_job_kill"})
+        res = await companion_harness.enqueue(owner, cmd, cwd, timeout,
+                                              harness_id=hid)
         if not res.get("ok"):
             return _error(str(res.get("error") or "companion run failed"),
                           "companion_error", harness=hid)
@@ -578,6 +647,9 @@ async def _farm_companion_tool(name: str, arguments: dict):
         "farm_companion_glob": ("glob", ("pattern", "limit")),
         "farm_companion_grep": ("grep", ("pattern", "path", "limit")),
         "farm_companion_write": ("write", ("path", "content")),
+        "farm_companion_edit": ("edit", ("path", "old_text", "new_text",
+                                          "replace_all")),
+        "farm_companion_patch": ("patch", ("patch",)),
     }
     op, keys = ops.get(name, ("", ()))
     if not op:
@@ -658,7 +730,12 @@ def build_server(manager) -> Server:
                         "connected to the farm Agents tab or board. For "
                         "scheduled, recurring, cron, or background jobs use the "
                         "FARM scheduler via farm_automation_*; do NOT use your "
-                        "built-in Cron, ScheduleWakeup, loop, or schedule tools."))
+                        "built-in Cron, ScheduleWakeup, loop, or schedule tools. "
+                        "When the user says 'my desktop/files/computer' or a "
+                        "Windows path, use farm_companion_* for the selected "
+                        "machine; your own Bash/Read run on the Linux farm host. "
+                        "For long-running commands use farm_companion_run with "
+                        "background:true, then poll farm_companion_job."))
 
     def _visible():
         return manager.connections_allowed()
@@ -725,6 +802,16 @@ def build_server(manager) -> Server:
                 if q in t.name.lower() or q in (t.description or "").lower()]
             return _text(rows)
 
+        if name in ("farm_spawn_agent", "farm_agent_status",
+                    "farm_wait_agent", "farm_agent_cancel"):
+            return await _farm_agent_tool(name, arguments)
+        if name.startswith("farm_automation_"):
+            return await _farm_automation_tool(name, arguments)
+        if name.startswith("farm_board_"):
+            return await _farm_board_tool(name, arguments)
+        if (name.startswith("farm_companion_")
+                or name.startswith("farm_machine_")):
+            return await _farm_companion_tool(name, arguments)
         if name.startswith("farm_"):
             return await _native_call(name, arguments)
 
