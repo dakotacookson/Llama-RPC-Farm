@@ -68,10 +68,7 @@
     m.innerHTML =
       '<div class="kb-panel-head"><h3><i class="fa-solid fa-table-columns"></i> Board</h3>' +
       '<div class="kb-head-actions">' +
-      '<div class="kb-toggle" role="radiogroup" aria-label="Automatic dispatch">' +
-      '<button type="button" data-kb-auto="0" role="radio" aria-checked="true">Manual</button>' +
-      '<button type="button" data-kb-auto="1" role="radio" aria-checked="false">Auto</button>' +
-      '</div>' +
+      '<button type="button" class="small kb-auto-btn" data-kb-auto-toggle aria-pressed="false" title="Automatic dispatch">Auto: Off</button>' +
       '<button type="button" class="small" data-kb-act="activity"><i class="fa-solid fa-list"></i> Activity</button>' +
       '<button type="button" class="small" data-kb-act="contract"><i class="fa-solid fa-file-contract"></i> Contract</button>' +
       '<button type="button" class="small" data-kb-act="refresh"><i class="fa-solid fa-rotate"></i></button>' +
@@ -110,14 +107,11 @@
   }
 
   function setAutoControl(on) {
-    var box = document.getElementById("kb-panel");
-    if (!box) return;
-    box.querySelectorAll("[data-kb-auto]").forEach(function (b) {
-      var isOn = b.getAttribute("data-kb-auto") === "1";
-      var active = isOn === !!on;
-      b.classList.toggle("active", active);
-      b.setAttribute("aria-checked", active ? "true" : "false");
-    });
+    var b = document.querySelector("[data-kb-auto-toggle]");
+    if (!b) return;
+    b.classList.toggle("active", !!on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+    b.textContent = on ? "Auto: On" : "Auto: Off";
   }
 
   function setAuto(want) {
@@ -290,9 +284,9 @@
   function onClick(e) {
     var t = e.target;
     if (t.closest("[data-kb-close]")) { close(); return; }
-    var auto = t.closest("[data-kb-auto]");
+    var auto = t.closest("[data-kb-auto-toggle]");
     if (auto) {
-      setAuto(auto.getAttribute("data-kb-auto") === "1");
+      setAuto(!S.settings.auto_dispatch);
       return;
     }
     var act = t.closest("[data-kb-act]");
