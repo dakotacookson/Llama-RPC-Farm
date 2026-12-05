@@ -22,6 +22,7 @@ affected app docs/AGENTS.md and be committed per repo.
 | Agent file | Mode | Use it for |
 |---|---|---|
 | `project-manager.md` | subagent | Board contract, acceptance criteria, staged delivery, final acceptance. |
+| `chief-of-staff.md` | subagent | Operating picture, oversight/escalation, principal directives; delegates to the board, no code edits. |
 | `developer.md` | subagent | End-to-end scoped implementation across Python/UI with tests and evidence. |
 | `qe.md` | subagent | Quality engineering: acceptance-to-test mapping, regression coverage, release gates. |
 | `secops.md` | subagent | Security operations: exposure, secrets, TLS/auth boundaries, incident readiness. |

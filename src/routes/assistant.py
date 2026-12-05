@@ -3288,6 +3288,26 @@ async def _save_memory(collection: str, model: str, content: str,
     return f"Saved memory ({pid}) to collection '{collection}'."
 
 
+def _scope_allowed(scope, allowed) -> bool:
+    """True when a memory scope satisfies the key's allowlist.
+
+    ``None``/``"*"`` means unrestricted; a pattern ending in ``*`` is a prefix
+    grant (for example ``board:*``). Default-deny otherwise.
+    """
+    if allowed is None:
+        return True
+    if "*" in allowed:
+        return True
+    scope = str(scope or "")
+    for pattern in allowed or ():
+        pat = str(pattern or "")
+        if pat == scope:
+            return True
+        if pat.endswith("*") and scope.startswith(pat[:-1]):
+            return True
+    return False
+
+
 async def _recall(collection: str, model: str, query: str, k: int,
                   owner: str = "", scopes=None,
                   legacy: bool = True) -> list:
@@ -5615,6 +5635,26 @@ _SOFTWARE_TEAM_TOOL = {
         }, "required": ["goal"]},
     },
 }
+_CHIEF_TOOLS = [
+    ({"type": "function", "function": {
+        "name": "chief_status",
+        "description": (
+            "Show the Chief of Staff operating picture: board health across "
+            "projects, blocked/failed/stalled cards, running agents, memory "
+            "health, and standing orders. Deterministic; no model call."),
+        "parameters": {"type": "object", "properties": {}}}}, "chief_status"),
+    ({"type": "function", "function": {
+        "name": "chief_directive",
+        "description": (
+            "Record a standing directive or decision for the Chief of Staff. "
+            "Kept in the private operating picture and steering guidance; it "
+            "is not shared with workers."),
+        "parameters": {"type": "object", "properties": {
+            "text": {"type": "string"},
+            "title": {"type": "string"}}, "required": ["text"]}}},
+     "chief_directive"),
+]
+
 
 def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                           companion=False, farm_native=False, review_card=""):
@@ -5644,6 +5684,9 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             tools.append(_SOFTWARE_TEAM_TOOL)
             dispatch["software_team"] = {"kind": "kanban",
                                          "tool": "software_team"}
+        for spec, name in _CHIEF_TOOLS:
+            tools.append(spec)
+            dispatch[name] = {"kind": "chief", "tool": name}
     if not for_subagent:
         tools.append(_ASK_USER_TOOL)
         dispatch["ask_user"] = {"kind": "ask_user"}
@@ -5951,12 +5994,18 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         # Durable promotion is the chat's job (and, later, a gated background
         # consolidation pass); a worker that can save is a poisoning vector.
         tools.append(_MEMORY_TOOL)
+        try:
+            _allowed_scopes = (access.current_key_record() or {}).get(
+                "memory_scopes")
+        except Exception:  # noqa: BLE001
+            _allowed_scopes = None
         dispatch["search_memory"] = {
             "kind": "memory",
             "collection": c.collection,
             "model": c.embedding_model,
             "private": not for_subagent,
             "legacy": not for_subagent,
+            "allowed_scopes": _allowed_scopes,
         }
         if not for_subagent:
             tools.append(_MEMORY_SAVE_TOOL)
@@ -5964,6 +6013,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                 "kind": "memory_save",
                 "collection": c.collection,
                 "model": c.embedding_model,
+                "allowed_scopes": _allowed_scopes,
             }
     sel = set(c.mcp_servers) if c.mcp_servers is not None else None
     for row in (ctx.get("mcp") or []):
@@ -6435,6 +6485,9 @@ async def _execute_tool_text(name, args, spec, user, session,
         title = str(args.get("title") or "").strip()
         if not content:
             return "[error] missing memory content"
+        if not _scope_allowed("private:" + str(owner),
+                              spec.get("allowed_scopes")):
+            return "[error] memory write is not granted for this key"
         try:
             text = await _save_memory(spec["collection"], spec["model"],
                                       content, title, owner=owner)
@@ -6452,19 +6505,30 @@ async def _execute_tool_text(name, args, spec, user, session,
         n = max(1, min(n, 12))
         if not query:
             return "[error] missing memory query"
+        base = (["private:" + str(owner), "org:" + str(owner)]
+                if spec.get("private") else
+                ["org:" + str(owner), "team:" + str(owner)])
+        allowed = spec.get("allowed_scopes")
+        scopes = [s for s in base if _scope_allowed(s, allowed)]
+        if not scopes:
+            return "[error] no memory scope is granted for this key"
         try:
             mh = await _recall(
                 spec["collection"], spec["model"], query, n,
-                owner=owner,
-                scopes=(["private:" + str(owner), "org:" + str(owner)]
-                        if spec.get("private") else
-                        ["org:" + str(owner), "team:" + str(owner)]),
+                owner=owner, scopes=scopes,
                 legacy=bool(spec.get("legacy", True)))
-            _alog("memory_tool collection=%s hits=%d",
-                  spec["collection"], len(mh))
+            _alog("memory_tool collection=%s hits=%d scopes=%s",
+                  spec["collection"], len(mh), ",".join(scopes))
             return _format_memory_hits(mh)
         except Exception as e:  # noqa: BLE001
             return f"[error] memory search failed: {e}"
+    if kind == "chief":
+        import assistant_chief
+        if spec.get("tool") == "chief_directive":
+            return assistant_chief.directive(
+                owner, str(args.get("text") or ""),
+                title=str(args.get("title") or ""))
+        return assistant_chief.render(owner)
     if kind == "mcp":
         if spec.get("destructive") and not scoping.destructive_allowed():
             return "[error] destructive tool is not permitted for this key"
@@ -10712,3 +10776,27 @@ async def memory_document(k: DocumentIn, request: Request):
     if not doc:
         raise HTTPException(404, "document not found")
     return doc
+
+
+class ChiefDirectiveIn(pydantic.BaseModel):
+    text: str
+    title: str = ""
+
+
+@router.get("/api/assistant/chief")
+async def chief_status(request: Request):
+    """Chief of Staff operating picture (board, agents, memory)."""
+    import assistant_chief
+    return assistant_chief.status(_owner(request))
+
+
+@router.post("/api/assistant/chief/directive")
+async def chief_directive(k: ChiefDirectiveIn, request: Request):
+    """Record a principal directive as private standing guidance."""
+    import assistant_chief
+    owner = _owner(request)
+    out = assistant_chief.directive(owner, k.text, title=k.title)
+    if out.startswith("[error]"):
+        raise HTTPException(400, out)
+    return {"ok": True, "message": out,
+            "status": assistant_chief.status(owner)}

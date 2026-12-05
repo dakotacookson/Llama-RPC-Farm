@@ -298,6 +298,8 @@ dependencies on the machine running the app. See `docs/host-dependencies.md`.
 | `GET /api/assistant/agents/stream` | SSE: live sub-agent status/step/delta events |
 | `GET /api/assistant/agents/{id}` | Sub-agent detail/transcript |
 | `POST /api/assistant/agents/{id}/cancel` | Cancel a running sub-agent |
+| `GET /api/assistant/chief` | Chief of Staff operating picture (board, agents, memory, standing orders) |
+| `POST /api/assistant/chief/directive` | Record a private standing directive/decision (`{text,title}`) |
 | `POST /api/assistant/chat` | SSE chat; emits `memory`, `ask_user`, `tool_call`, `tool_result`, content/reasoning deltas, a structured `{"type":"done"}` marker, then `[DONE]`. The finished turn is persisted server-side before the terminal frame |
 | `POST /api/assistant/warm` | Wait for selected models to be ready before a turn |
 | `POST /api/assistant/docs/context` | Reconstruct pinned docs once for hidden chat-history context |

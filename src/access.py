@@ -301,6 +301,10 @@ def _merge_group_grants(ent: dict, groups: dict) -> dict:
         if "memory_pools" in g and not out.get("memory_pools"):
             vals = _as_list(g.get("memory_pools"))
             out["memory_pools"] = ["*"] if vals is None or "*" in (vals or []) else vals
+        if "memory_scopes" in g and not out.get("memory_scopes"):
+            vals = _as_list(g.get("memory_scopes"))
+            out["memory_scopes"] = (["*"] if vals is None
+                                    or "*" in (vals or []) else vals)
         if "admin" in g and "admin" not in out:
             out["admin"] = bool(g.get("admin"))
         if "terminal" in g and "terminal" not in out:
@@ -441,6 +445,14 @@ def access_keys():
                 vals = [qd] if isinstance(qd, str) else list(qd or [])
                 ss = {str(x).strip() for x in vals if str(x).strip()}
                 mem["qdrant"] = None if "*" in ss else ss
+        memory_scopes = ent.get("memory_scopes")
+        if memory_scopes is None:
+            scopes_out = None
+        else:
+            vals = ([memory_scopes] if isinstance(memory_scopes, str)
+                    else list(memory_scopes or []))
+            ss = {str(x).strip() for x in vals if str(x).strip()}
+            scopes_out = ["*"] if "*" in ss else sorted(ss)
         if mem_all or any(v is None for v in mem.values()):
             mem_all = True
             pools_out = ["*"]
@@ -469,6 +481,7 @@ def access_keys():
                     "groups": ent.get("groups") or [],
                     "memory": mem,
                     "memory_pools": pools_out,
+                    "memory_scopes": scopes_out,
                     "memory_all": mem_all,
                     "qdrant": qdrant_set,
                     "admin": bool(ent.get("admin", False)),
@@ -582,6 +595,7 @@ def key_record(token: str):
                                      "mcp_servers": None, "mcp_tools": None,
                                      "mcp_destructive": True, "skills": None,
                                      "memory": {}, "memory_pools": [],
+                                     "memory_scopes": None,
                                      "memory_all": False, "qdrant": None,
                                      "prompts": None, "terminal": True,
                                      "assistant": True, "addons": None,

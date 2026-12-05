@@ -374,6 +374,18 @@ def send_message(owner: str, scope: str, from_id: str, to_id: str,
                         "message": {k: msg[k] for k in _BUS_PUBLIC_KEYS}})
     except Exception:
         pass
+    # Durable thread: persist the message as an episodic record so a run
+    # remains auditable after the in-process bus is gone. Best-effort only.
+    try:
+        from farm_addons import memory_brain
+        memory_brain.remember(
+            owner, scope="run:" + scope, kind="note",
+            text=((str(from_name or from_id) + " -> " + str(to_id) + ": "
+                   + text))[:8000],
+            origin="agent", session="run", importance=2,
+            source="agent-bus", run_id=scope)
+    except Exception:  # noqa: BLE001 - memory is optional
+        pass
     return msg
 
 

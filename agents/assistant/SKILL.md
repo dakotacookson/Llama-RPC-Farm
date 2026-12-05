@@ -9,6 +9,7 @@ files:
   - src/farm_addons/terminal.py
   - src/farm_addons/ingest.py
   - src/farm_addons/memory_brain.py
+  - src/assistant_chief.py
   - src/farm_addons/rag.py
   - config/assistant/
   - ui/static/app.js
@@ -103,6 +104,8 @@ Single sources of truth: `_owner(request)` (store identity), `_read_store`/
   `run`/`cron`/`heartbeat` and `untrusted`/`system` are episode-only. The main
   chat searches `private+org`; sub-agents search `org+team` and never get
   `save_memory`. Redaction is at the write boundary. See `docs/memory-brain.md`.
+- **Chief of Staff.** `src/assistant_chief.py` is deterministic oversight: `status`/`render` across all boards, private `directive` (decision + bounded `standing_orders`), and a tick that reclaims stale leases, raises deduped notifications, and consolidates memory. Main-chat tools only. No model call on the tick path. See `docs/chief-of-staff.md`.
+- **Memory scopes.** `access_keys.<key>.memory_scopes` (exact or `prefix:*`) rides into `_assistant_tool_specs` as `allowed_scopes`; `_scope_allowed` filters retrieval and gates `save_memory`. Default-deny.
 - **Context compaction is two-tier.** `_compaction_split`/`_assemble_compacted`
   keep the newest turns; `_compact_with_summary` summarizes the dropped prefix
   with the active model into a rolling summary persisted on the chat

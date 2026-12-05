@@ -22414,6 +22414,56 @@ on("#asst-agent-select-all", "click", _asstSelectAllAgents);
 on("#asst-agent-delete", "click", _asstDeleteSelectedAgents);
 on("#asst-agents-board", "click", _asstOpenBoard);
 
+async function _asstOpenChief() {
+  try {
+    const r = await api("GET", "/api/assistant/chief");
+    const counts = Object.entries(r.counts || {}).filter(([, v]) => v)
+      .map(([k, v]) => `${k}=${v}`).join(", ") || "none";
+    const mem = r.memory || {};
+    const core = r.core || {};
+    const attn = (r.attention || []).map((a) =>
+      `<div class="board-event"><div class="board-event-head"><b>${escHtml(a.status || "")}</b> ${escHtml(a.card_id || "")}</div><div class="board-event-text">${escHtml(a.title || "")} ${escHtml(a.error || "")}</div></div>`
+    ).join("") || '<div class="hint">Nothing blocked, failed, or stalled.</div>';
+    const coreHtml = ["charter", "standing_orders", "open_loops", "watchlist"]
+      .filter((k) => core[k]).map((k) =>
+        `<details><summary>${escHtml(k)}</summary><pre class="log-box" style="white-space:pre-wrap">${escHtml(core[k])}</pre></details>`
+      ).join("");
+    const back = document.createElement("div");
+    back.className = "agent-backdrop";
+    back.innerHTML = `
+      <div class="agent-modal" role="dialog" aria-modal="true" aria-label="Chief of Staff">
+        <div class="agent-head"><span class="agent-title"><i class="fa-solid fa-user-tie"></i> Chief of Staff</span></div>
+        <div class="agent-sub">Cards: ${escHtml(counts)} · Agents: ${r.running || 0} active, ${(r.failed_agents || []).length} failed · Notifications: ${r.notifications || 0}</div>
+        <div class="agent-sub">Memory: ${mem.active || 0} active · ${mem.episodes || 0} episodes · ${mem.superseded || 0} superseded</div>
+        <div class="agent-log board-log">${attn}${coreHtml}</div>
+        <div class="agent-actions">
+          <input type="text" id="asst-chief-directive" placeholder="Standing directive…" style="flex:1; min-width:180px">
+          <button type="button" class="small" id="asst-chief-send">Record</button>
+          <button type="button" class="small board-close">Close</button>
+        </div>
+      </div>`;
+    const close = () => back.remove();
+    back.querySelector(".board-close").onclick = close;
+    back.querySelector("#asst-chief-send").onclick = async () => {
+      const input = back.querySelector("#asst-chief-directive");
+      const text = (input.value || "").trim();
+      if (!text) return;
+      try {
+        await api("POST", "/api/assistant/chief/directive", { text });
+        toast("Directive recorded", "good");
+        close();
+      } catch (e) {
+        toast("Directive failed: " + (e.message || e), "bad");
+      }
+    };
+    back.addEventListener("keydown", (e) => { if (e.key === "Escape") close(); });
+    _asstMountModal(back);
+  } catch (e) {
+    toast("Could not load chief: " + (e.message || e), "bad");
+  }
+}
+on("#asst-agents-chief", "click", _asstOpenChief);
+
 function _asstChatAgo(ts) {
   const s = Math.max(0, Date.now() / 1000 - (Number(ts) || 0));
   if (s < 60) return "now";

@@ -103,6 +103,13 @@ def init(owner) -> dict:
     return paths
 
 
+def state_dir(owner) -> str:
+    """Private per-owner scratch dir for the Chief's small bookkeeping."""
+    d = os.path.join(_dirs(owner)["base"], "chief")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
 def _ensure_schema(c: sqlite3.Connection) -> None:
     c.executescript(
         """

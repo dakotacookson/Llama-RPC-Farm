@@ -123,13 +123,19 @@ non-promotable). A bounded copy is also kept on the agent record.
 
 Absence of either degrades recall quality, never the turn.
 
-## Write path (roadmap)
+## Write path
 
-Today: the main chat writes explicit memories; sub-agents can recall but not
-save. Next: one promotion path via a background consolidation pass (dreaming),
-board→episode consolidation on `complete_card`/`apply_verdict`/`land_card`, and
-durable agent-bus threads. Nothing promotes from a scheduled or sub-agent
-session.
+- **Main chat** — explicit `save_memory` becomes a private durable fact.
+- **Board** — `complete_card`, `apply_verdict`, `land_card`, and `fail_card`
+  append episodic records (scope `board:<id>`, `session=run`).
+- **Agent bus** — each message is persisted as a run episode (`run:<run_id>`).
+- **Sub-agents** — recall only; no durable writes.
+- **Chief** — directives are private decisions plus standing orders; its tick
+  consolidates memory hourly.
+- **Scopes** — an access key's `memory_scopes` narrows what a caller may read
+  or write (exact name or `prefix:*`); default-deny inside the granted set.
+- **Planned** — LLM review/escalation lane, optional Qdrant vector index and
+  Obsidian mirror, Access UI for scopes, and the procedural learning loop.
 
 ## Migration
 

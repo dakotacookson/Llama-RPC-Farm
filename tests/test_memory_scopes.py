@@ -1,0 +1,53 @@
+"""Key-level memory scopes: parsing, matching, and tool dispatch wiring."""
+import os
+import types
+
+import access
+import routes.assistant as assistant
+
+
+def test_scope_allowed_matching():
+    assert assistant._scope_allowed("private:o", None) is True
+    assert assistant._scope_allowed("private:o", ["*"]) is True
+    assert assistant._scope_allowed("private:o", ["private:o"]) is True
+    assert assistant._scope_allowed("board:b1", ["board:*", "org:o"]) is True
+    assert assistant._scope_allowed("private:o", ["org:*"]) is False
+    assert assistant._scope_allowed("org:o", []) is False
+
+
+def test_memory_dispatch_carries_key_scopes(monkeypatch):
+    monkeypatch.setattr(assistant.access, "current_key_record",
+                        lambda: {"memory_scopes": ["org:*"]})
+    c = types.SimpleNamespace(collection="farms", embedding_model="nomic",
+                              terminal_enabled=False, mcp_servers=[])
+    _tools, disp = assistant._assistant_tool_specs(
+        {"terminal_installed": False, "mcp": []}, c)
+    assert disp["search_memory"]["allowed_scopes"] == ["org:*"]
+    assert disp["save_memory"]["allowed_scopes"] == ["org:*"]
+
+
+def test_access_normalizes_memory_scopes(monkeypatch, tmp_path):
+    p = tmp_path / "settings.yaml"
+    p.write_text(
+        "access_keys:\n"
+        "  k:\n"
+        "    name: k\n"
+        "    memory_scopes: ['org:*', 'board:b1']\n"
+        "  w:\n"
+        "    name: w\n"
+        "    memory_scopes: ['*']\n", encoding="utf-8")
+    monkeypatch.setenv("FARM_SETTINGS_FILE", str(p))
+    access._SETTINGS_CACHE["key"] = None
+    keys = access.access_keys()
+    assert keys["k"]["memory_scopes"] == ["board:b1", "org:*"]
+    assert keys["w"]["memory_scopes"] == ["*"]
+
+
+def test_chief_ui_wired():
+    here = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(here, "ui", "static", "app.js"),
+              encoding="utf-8") as f:
+        assert "_asstOpenChief" in f.read()
+    with open(os.path.join(here, "ui", "templates", "index.html"),
+              encoding="utf-8") as f:
+        assert 'id="asst-agents-chief"' in f.read()

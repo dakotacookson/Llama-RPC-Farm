@@ -320,6 +320,16 @@ spawns more agents. The main chat folds their reports into one answer.
   tools stay gated. When a collection + embedding model are selected,
   sub-agents get scoped `search_memory` but **not** `save_memory` — durable
   promotion stays on the chat (and the gated consolidation pass).
+- **Memory scopes.** An access key's `memory_scopes` narrows what the memory
+  tools may read or write (exact scope or `prefix:*`); default-deny. The main
+  chat searches `private+org`, sub-agents `org+team`.
+- **Chief of Staff.** Main chat gets `chief_status` (a deterministic operating
+  picture: board health across projects, blocked/failed/stalled cards, agents,
+  memory, standing orders) and `chief_directive` (private standing guidance).
+  A background chief tick reclaims stale leases, raises escalations into the
+  notification inbox (deduped for 6 h), and consolidates memory hourly.
+  `GET /api/assistant/chief` and `POST /api/assistant/chief/directive` expose
+  the same; the Agents toolbar's Chief button renders it.
 - **Inter-agent messages**: `message_agents` (to a sibling id, the
   `orchestrator`, or `*` to broadcast) and `read_agent_messages` share a live
   coordination bus scoped to the run. Messages are delivered at each agent's

@@ -892,3 +892,28 @@ anything that runs shell commands:
   lead-authored tracking cards WILL be dispatched by the scheduler. Call
   `assistant_board.set_setting(owner, board, "auto_dispatch", False)` before
   using a board purely as a plan/tracking board.
+
+## 2026-12-05 memory brain phases 2–4
+
+- **Board → episodic memory.** `assistant_board._episode` writes a bounded,
+  redacted episode on `complete_card`, `apply_verdict`, `land_card`, and
+  `fail_card` (scope `board:<chat_id>`, `origin=agent`, `session=run` →
+  non-promotable). Best-effort; it never blocks or fails a board write.
+- **Durable agent bus.** `assistant_agents.send_message` also persists each
+  message as a run episode (`scope run:<run_id>`, kind `note`). The in-process
+  bus stays the delivery path; memory is the durable thread.
+- **Chief of Staff.** `src/assistant_chief.py` + `agents/team/chief-of-staff.md`.
+  Deterministic `status`/`render`, private `directive` (decision @
+  `private:<owner>` + bounded `standing_orders`), and a background tick
+  (`start`/`stop` in `app.py`) that reclaims stale leases, raises deduped
+  notifications, and consolidates memory hourly. Main-chat tools `chief_status`
+  and `chief_directive`; routes `GET /api/assistant/chief` and
+  `POST /api/assistant/chief/directive`; Agents-toolbar Chief button.
+  No model call on the tick path.
+- **Key-level memory scopes.** `access_keys.<key>.memory_scopes` (exact or
+  `prefix:*`, `*` = all) normalizes into the key record. `_assistant_tool_specs`
+  carries it as `allowed_scopes`; `_scope_allowed` filters the base scopes and
+  gates `save_memory` — default-deny for scopes outside the key grant.
+- **Still planned:** LLM review/escalation lane, hard token-budget enforcement,
+  optional Qdrant/Obsidian mirrors, Access-UI editor for `memory_scopes`, and
+  the procedural learning loop.
