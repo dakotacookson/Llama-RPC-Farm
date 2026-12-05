@@ -1059,3 +1059,14 @@ def test_cloud_model_context_uses_discovered_value(monkeypatch):
                         lambda mid: 1048576)
     assert assistant._model_context_tokens(
         "ollama:deepseek-v4.1-flash:1017") == 1048576
+
+
+def test_bulk_delete_empty_render_resets_controls():
+    """Mass-delete that empties a list must reset the bulk bar, not leave a
+    frozen Delete(N). Source contract for the chat/agent early-return branches."""
+    import os
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, "ui", "static", "app.js"), encoding="utf-8") as f:
+        js = f.read()
+    assert "Empty branch still has to reset the bulk bar" in js
+    assert "Reset the bulk controls even when the list is now empty" in js

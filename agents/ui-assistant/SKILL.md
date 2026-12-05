@@ -70,6 +70,11 @@ simple request/response.
 - **Artifacts are sandbox-confined.** They come from the terminal addon's
   `~/artifacts` via `/api/addons/terminal/artifacts`; never accept a host path.
   A test tab is independent request/response — its loader is not the Assistant.
+- **Bulk selection bars must reset on the empty render.** `_asstRenderChatList`,
+  `_asstRenderAgents`, and `_asstLoadArtifacts` each have an early return when
+  the list is empty; every branch must clear the selection/visible-id set and
+  call its bulk-render function. Otherwise a mass delete that empties the list
+  leaves `Delete (N)` frozen on screen even though the backend succeeded.
 
 ## Recipes
 ### Add an SSE event type
