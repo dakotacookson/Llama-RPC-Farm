@@ -93,6 +93,16 @@ peer to act as a copy SOURCE from a mount outside home (e.g.
 `/mnt/cassiel_cifs`), add that root to the agent's
 `PEER_AGENT_MODEL_ROOTS`. The master can always read its own mounts.
 
+### Client-side UI preferences
+
+Not every appearance setting lives in `config/`. Theme family and light/dark
+mode are server settings (above) and sync across signed-in clients. Motion is
+a per-device browser preference: **Settings → Theme → Motion** writes
+`farm-calm` to `localStorage` and also honors the OS
+`prefers-reduced-motion` setting, so a calm dashboard stays calm across theme
+changes and reloads. The in-app **Help & docs** modal (`?`) and the command
+palette (`Ctrl`/`⌘` + `K`) are UI-only and need no configuration.
+
 ### engine selection (schema in `src/engine_registry.py` / `config_loader.py`)
 
 ```yaml

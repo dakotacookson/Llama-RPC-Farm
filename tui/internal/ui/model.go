@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/rand"
 	"net/http"
 	"net/url"
 	"os"
@@ -64,6 +65,8 @@ type Options struct {
 	SaveURL     func(string)
 	SavePin     func(string)
 	SaveAuth    func(string, string, string)
+	LoadOutbox  func() string
+	SaveOutbox  func(string)
 }
 
 type Model struct {
@@ -90,6 +93,8 @@ type Model struct {
 	status     string
 	notice     string
 	err        string
+	errHint    string
+	retryText  string
 	toolTrace  []api.Tool
 	curIndex   int
 
@@ -178,6 +183,7 @@ type Model struct {
 	eventsCancel  context.CancelFunc
 	eventsCh      chan tea.Msg
 	eventsStarted bool
+	eventsRetry   int
 	agentsCancel  context.CancelFunc
 	agentsCh      chan tea.Msg
 	agents        []map[string]any
@@ -329,6 +335,7 @@ var localCommands = []commandSpec{
 	{"automation-delete", "Pick an automation to delete", false},
 	{"automation-create", "Open the new automation form", false},
 	{"queue", "Show, remove, or clear queued messages", false},
+	{"retry", "Resend the last message if it was interrupted", false},
 	{"reload", "Reload everything from the farm", false},
 	{"help", "Show all commands", false},
 	{"quit", "Exit the terminal", false},
@@ -359,7 +366,9 @@ type agentDetailMsg struct {
 type agentTickMsg struct{}
 type agentSpinMsg struct{}
 type syncMsg struct{ ev map[string]any }
+type syncConnectedMsg struct{}
 type syncClosedMsg struct{}
+type eventsReconnectMsg struct{}
 type commandDoneMsg struct {
 	text   string
 	err    error
@@ -462,7 +471,18 @@ func New(opts Options) *Model {
 		themeMode:      mode,
 	}
 	m.applyTheme(family, mode)
+	if opts.LoadOutbox != nil {
+		m.retryText = strings.TrimSpace(opts.LoadOutbox())
+	}
 	return m
+}
+
+// persistOutbox writes (or clears) the interrupted-message outbox so a
+// dropped session can be retried even after the terminal is relaunched.
+func (m *Model) persistOutbox(text string) {
+	if m.opts.SaveOutbox != nil {
+		m.opts.SaveOutbox(text)
+	}
 }
 
 func (m *Model) Init() tea.Cmd {
@@ -624,6 +644,12 @@ func (m *Model) listenEvents() tea.Cmd {
 	ctx, cancel := context.WithCancel(context.Background())
 	m.eventsCancel = cancel
 	m.eventsCh = ch
+	m.client.OnConnect = func() {
+		select {
+		case ch <- syncConnectedMsg{}:
+		case <-ctx.Done():
+		}
+	}
 	go func() {
 		defer close(ch)
 		err := m.client.EventStream(ctx, func(ev map[string]any) {
@@ -638,6 +664,20 @@ func (m *Model) listenEvents() tea.Cmd {
 		ch <- syncClosedMsg{}
 	}()
 	return waitForStream(ch)
+}
+
+// nextEventsBackoff returns a bounded, jittered delay for the next live-sync
+// reconnect attempt. Attempts are reset whenever the stream reconnects.
+func (m *Model) nextEventsBackoff() time.Duration {
+	if m.eventsRetry < 6 {
+		m.eventsRetry++
+	}
+	base := time.Duration(1<<uint(m.eventsRetry-1)) * 500 * time.Millisecond
+	if base > 30*time.Second {
+		base = 30 * time.Second
+	}
+	jitter := time.Duration(rand.Int63n(int64(base/2) + 1))
+	return base + jitter
 }
 
 func waitMsg(ch <-chan tea.Msg) tea.Msg { return <-ch }
@@ -672,6 +712,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		cmds = append(cmds, m.animCmd())
 		if !m.started {
 			m.started = true
+			if m.retryText != "" {
+				m.pushToast("restored an interrupted message — /retry to resend", "warn")
+			}
 			found := false
 			if m.opts.Chat != "" {
 				for _, c := range m.chats {
@@ -939,9 +982,30 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.streamCancel = nil
 		if msg.err != nil && m.status != "stopped" {
 			m.err = msg.err.Error()
+			m.errHint = errHintFor(msg.err)
 			m.status = "error"
+			// Offer a one-shot resend when nothing was streamed, so a dropped
+			// connection never silently loses the user's message.
+			streamed := false
+			if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+				cur := m.chat.Messages[m.curIndex]
+				streamed = strings.TrimSpace(cur.Content) != "" ||
+					strings.TrimSpace(cur.Reasoning) != ""
+			}
+			if streamed {
+				m.retryText = ""
+				m.persistOutbox("")
+			} else if m.retryText != "" {
+				m.pushToast("response interrupted — /retry to resend", "warn")
+				m.persistOutbox(m.retryText)
+			}
 		} else if m.status != "stopped" {
 			m.status = "ready"
+			m.retryText = ""
+			m.persistOutbox("")
+		} else {
+			m.retryText = ""
+			m.persistOutbox("")
 		}
 		m.syncToolTrace()
 		m.refresh()
@@ -993,6 +1057,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Tick(2400*time.Millisecond, func(time.Time) tea.Msg { return thinkTickMsg{} })
 
 	case syncMsg:
+		m.eventsRetry = 0
+		if m.status == "reconnecting…" || m.status == "connecting…" {
+			m.status = "ready"
+		}
 		m.handleSync(msg.ev)
 		if t, _ := msg.ev["type"].(string); t == "chats" {
 			action, _ := msg.ev["action"].(string)
@@ -1054,11 +1122,40 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case syncConnectedMsg:
+		// The server confirmed the live-sync stream: reset backoff and leave
+		// any reconnecting state. Keep the reader armed for the next event.
+		m.eventsRetry = 0
+		if m.status == "reconnecting…" || m.status == "connecting…" {
+			m.status = "ready"
+		}
+		if m.err != "" && m.errHint != "" {
+			m.err, m.errHint = "", ""
+		}
+		if m.eventsCh != nil {
+			return m, waitForStream(m.eventsCh)
+		}
+		return m, nil
+
 	case syncClosedMsg:
 		m.eventsCh = nil
 		m.eventsStarted = false
 		m.eventsCancel = nil
-		return m, nil
+		m.client.OnConnect = nil
+		if m.loginNeeded {
+			return m, nil
+		}
+		m.status = "reconnecting…"
+		delay := m.nextEventsBackoff()
+		return m, tea.Tick(delay, func(time.Time) tea.Msg { return eventsReconnectMsg{} })
+
+	case eventsReconnectMsg:
+		if m.eventsStarted || m.loginNeeded {
+			return m, nil
+		}
+		m.status = "connecting…"
+		m.refresh()
+		return m, m.listenEvents()
 
 	case artifactsMsg:
 		m.notice = fmt.Sprintf("artifacts (%d):\n%s", len(msg.items), strings.Join(msg.items, "\n"))
@@ -1116,6 +1213,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, textinput.Blink
 		}
 		m.err = msg.err.Error()
+		m.errHint = errHintFor(msg.err)
 		m.status = "error"
 
 	case tea.MouseMsg:
@@ -1173,6 +1271,29 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func waitForStream(ch <-chan tea.Msg) tea.Cmd {
 	return func() tea.Msg { return <-ch }
+}
+
+// errHintFor turns a raw error into a short, actionable hint for the footer.
+func errHintFor(err error) string {
+	if err == nil {
+		return ""
+	}
+	var he *api.HTTPError
+	switch {
+	case errors.As(err, &he) && he.Status == http.StatusUnauthorized:
+		return "sign in required"
+	case errors.As(err, &he) && he.Status == http.StatusTooManyRequests:
+		return "rate limited — retry shortly"
+	case errors.As(err, &he) && he.Status >= 500:
+		return "farm error — ctrl+r retries"
+	case errors.Is(err, api.ErrStreamTruncated):
+		return "connection dropped — /retry resends"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "timed out — retry"
+	case strings.Contains(err.Error(), "cannot reach"):
+		return "farm unreachable — live sync reconnects automatically"
+	}
+	return ""
 }
 
 func (m *Model) layout() {
@@ -1508,6 +1629,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			switch e.Field {
 			case "system_prompt":
 				m.settings.SystemPrompt = e.Input.Value()
+			case "assistant_name":
+				m.settings.AssistantName = val
 			case "compact":
 				n, err := strconv.Atoi(val)
 				if err != nil || n < 50 || n > 100 {
@@ -1908,6 +2031,36 @@ func (m *Model) sendChat(text string) tea.Cmd {
 	return m.beginSend(text)
 }
 
+// retryLastCmd resends the most recent message when its turn failed before
+// any assistant text arrived. It trims the empty assistant placeholder and the
+// original user message first so the resend doesn't duplicate history.
+func (m *Model) retryLastCmd() tea.Cmd {
+	if m.busy {
+		return m.noticeCmd("a response is already streaming")
+	}
+	if strings.TrimSpace(m.retryText) == "" {
+		return m.noticeCmd("nothing to retry")
+	}
+	text := m.retryText
+	if n := len(m.chat.Messages); n > 0 {
+		last := m.chat.Messages[n-1]
+		if last.Role == "assistant" && strings.TrimSpace(last.Content) == "" &&
+			strings.TrimSpace(last.Reasoning) == "" {
+			m.chat.Messages = m.chat.Messages[:n-1]
+		}
+	}
+	if n := len(m.chat.Messages); n > 0 {
+		last := m.chat.Messages[n-1]
+		if last.Role == "user" && last.Content == text {
+			m.chat.Messages = m.chat.Messages[:n-1]
+		}
+	}
+	m.retryText = ""
+	m.err = ""
+	m.errHint = ""
+	return m.beginSend(text)
+}
+
 func (m *Model) beginSend(text string) tea.Cmd {
 	chatID := m.chat.ID
 	model := m.settings.ChatModel
@@ -1915,7 +2068,9 @@ func (m *Model) beginSend(text string) tea.Cmd {
 		model = m.cfgData.Chat[0]
 	}
 	m.err = ""
+	m.errHint = ""
 	m.notice = ""
+	m.retryText = text
 	m.toolTrace = nil
 	images := append([]string{}, m.pendingImages...)
 	if text == "" && (len(images) > 0 || len(m.pendingDocs) > 0) {
@@ -3602,6 +3757,7 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("embedding", "Embedding model", _orDash(s.EmbeddingModel))
 	add("decision", "Decision model", _orDash(s.DecisionModel))
 	add("collection", "Memory collection", _orDash(s.Collection))
+	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
 	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
 	add("agent_profile", "Agent profile", _orDash(s.AgentProfile))
@@ -3774,6 +3930,8 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			return m.saveSettingsCmd("settings updated")
 		case "machine":
 			return m.openMachinePicker()
+		case "assistant_name":
+			return m.openSettingsEdit("assistant_name", "Assistant name", m.settings.AssistantName)
 		case "system_prompt":
 			return m.openSettingsEdit("system_prompt", "System prompt", m.settings.SystemPrompt)
 		case "compact":
@@ -5024,6 +5182,8 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			return m.openExportPicker()
 		}
 		return m.exportChatCmd(m.chat.ID, arg)
+	case "retry":
+		return m.retryLastCmd()
 	case "reload":
 		return tea.Batch(m.loadChats(), m.loadConfig(), m.loadSettings())
 	default:
@@ -5067,6 +5227,7 @@ const helpText = `Harness terminal commands:
   /search [text]          search session titles (empty = picker)
   /export [path]          export a session (empty = picker)
   /queue [clear|remove N] queued messages (ctrl+q picker · esc removes last)
+  /retry                  resend the last message if it was interrupted
   /reload                 reload from farm
   /quit                   exit
 
@@ -6761,7 +6922,11 @@ func (m *Model) welcomeView() string {
 		lipgloss.NewStyle().Foreground(muted).Render("Tip: type /help for commands, or /image and /attach to add files")
 	notice := ""
 	if m.err != "" {
-		notice = "\n\n" + lipgloss.NewStyle().Foreground(bad).MaxWidth(width+8).Render(m.err)
+		errText := m.err
+		if m.errHint != "" {
+			errText += "\n" + m.errHint
+		}
+		notice = "\n\n" + lipgloss.NewStyle().Foreground(bad).MaxWidth(width+8).Render(errText)
 	} else if m.notice != "" {
 		notice = "\n\n" + lipgloss.NewStyle().Foreground(muted).MaxWidth(width+8).Render(m.notice)
 	}
@@ -6942,7 +7107,11 @@ func (m *Model) View() string {
 		statusLine = m.exportLink + "\n"
 	}
 	if m.err != "" {
-		statusLine += lipgloss.NewStyle().Foreground(bad).MaxWidth(m.width).Render(m.err) + "\n"
+		errLine := m.err
+		if m.errHint != "" {
+			errLine += "  ·  " + m.errHint
+		}
+		statusLine += lipgloss.NewStyle().Foreground(bad).MaxWidth(m.width).Render(errLine) + "\n"
 	} else if m.notice != "" {
 		statusLine += lipgloss.NewStyle().Foreground(muted).MaxWidth(m.width).Render(m.notice) + "\n"
 	}

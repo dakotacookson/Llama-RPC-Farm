@@ -37,6 +37,34 @@ func configPath() string {
 	return filepath.Join(dir, "llama-farm", "harness.json")
 }
 
+// outboxPath stores the one message whose turn was interrupted (stream
+// dropped, farm restarted) so /retry still works after a relaunch.
+func outboxPath() string {
+	return filepath.Join(filepath.Dir(configPath()), "harness-outbox.json")
+}
+
+func loadOutbox() string {
+	var v struct {
+		Text string `json:"text"`
+	}
+	if readJSONFile(outboxPath(), &v) != nil {
+		return ""
+	}
+	return strings.TrimSpace(v.Text)
+}
+
+func saveOutbox(text string) {
+	p := outboxPath()
+	text = strings.TrimSpace(text)
+	if text == "" {
+		_ = os.Remove(p)
+		return
+	}
+	_ = os.MkdirAll(filepath.Dir(p), 0o700)
+	b, _ := json.MarshalIndent(map[string]string{"text": text}, "", "  ")
+	_ = os.WriteFile(p, b, 0o600)
+}
+
 func companionConfigPath() string {
 	dir, err := os.UserConfigDir()
 	if err != nil || dir == "" {
@@ -221,6 +249,8 @@ func main() {
 				PinSHA256: p, AllowHTTP: *allowHTTP,
 				Theme: c.Theme, ThemeMode: c.ThemeMode, Cookies: c.Cookies})
 		},
+		LoadOutbox: loadOutbox,
+		SaveOutbox: saveOutbox,
 		SaveAuth: func(base, k, p string) {
 			currentURL = base
 			*key = k

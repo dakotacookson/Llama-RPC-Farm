@@ -846,8 +846,11 @@ async function loadMyKey() {
   if (!card) return;
   try {
     const k = await api("GET", "/api/auth/my-key");
-    $("#acc-my-key").textContent = k.key;
+    const url = `${location.protocol}//${location.hostname}:8090/v1`;
+    card.dataset.credKey = k.key;
+    card.dataset.credUrl = url;
     card.hidden = false;
+    if (window.__renderCred) window.__renderCred();
   } catch (_) {
     // console-only session or non-admin: the raw key isn't yours to copy
     card.hidden = true;
@@ -859,12 +862,6 @@ on("#acc-edit-key-copy", "click", async () => {
     await copyText($("#acc-edit-key").textContent);
     toast("key copied", "ok");
   } catch (_) { toast("select the key and Ctrl+C", "bad"); }
-});
-on("#acc-my-key-copy", "click", async () => {
-  try {
-    await copyText($("#acc-my-key").textContent);
-    toast("key copied", "ok");
-  } catch (_) { toast("clipboard unavailable — click the key text and Ctrl+C", "bad"); }
 });
 
 
@@ -1556,7 +1553,7 @@ async function _accessEditKeyFromMask(mask, name) {
 }
 
 async function _accessRevokeKey(mask, name) {
-  if (!confirm("Revoke " + (name || mask) + "? Its clients lose access on the next request.")) return;
+  if (!(await window.farmConfirm({ title: "Revoke key?", body: "Revoke " + (name || mask) + "? Its clients lose access on the next request.", ok: "Revoke", danger: true }))) return;
   try {
     await api("POST", "/api/views/keys/revoke", {name: mask});
     toast("key revoked", "ok");
@@ -1617,7 +1614,7 @@ async function loadAccessGroups() {
       });
       host.querySelectorAll("[data-group-delete]").forEach(b => {
         b.onclick = async () => {
-          if (!confirm("Delete group " + b.dataset.groupDelete + "?")) return;
+          if (!(await window.farmConfirm({ title: "Delete group?", body: "Delete group " + b.dataset.groupDelete + "? This cannot be undone.", ok: "Delete", danger: true }))) return;
           try {
             await api("DELETE", "/api/views/groups/" + encodeURIComponent(b.dataset.groupDelete));
             toast("group deleted", "ok");
@@ -2251,7 +2248,16 @@ function renderMachineDetail(body, d) {
   const rdma = d.rdma || {};
   const rdmaEnabled = !!rdma.enabled;
   const activeTab = _mdActiveTab || "resources";
+  const diag = online ? "" : `<div class="diag-card">
+      <span class="diag-icon"><i class="fa-solid fa-triangle-exclamation"></i></span>
+      <div class="diag-main"><strong>${escHtml(d.name)} is offline</strong>
+        <p class="hint">The peer agent isn't responding. Check that the machine is powered on, the agent service is running, and TCP ${escHtml(String(d.agent_port || 8198))} is reachable over the LAN/VPN.</p></div>
+      <div class="diag-actions">
+        <button type="button" class="small" data-diag-retry="${escHtml(d.name)}"><i class="fa-solid fa-rotate"></i> Retry</button>
+        <button type="button" class="small" data-diag-machines>Machines tab</button>
+      </div></div>`;
   body.innerHTML = `
+    ${diag}
     <div class="md-hero">
       <div class="md-hero-main">
         <span class="md-hero-glyph">${machineGlyph(d)}</span>
@@ -3342,6 +3348,12 @@ async function loadMachines(skipCaps = false) {
   if (body && !body.querySelector(".arch-section") && !body.querySelector(".scan-model"))
     body.innerHTML = loadingSpinner("Loading machines…");
   const machines = await api("GET", "/api/machines");
+  if (!machines.length) {
+    body.innerHTML = emptyStateHTML("fa-server", "No machines yet",
+      "Add a machine to pool its GPU/RAM or run models on it.",
+      "Add a machine", "machines-add");
+    return;
+  }
   let groups = [];
   try { groups = await api("GET", "/api/groups"); } catch (_) {}
   let readiness = {};
@@ -4120,7 +4132,7 @@ async function loadGroups() {
   try { groups = await api("GET", "/api/groups"); }
   catch (e) { body.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`; return; }
   body.innerHTML = "";
-  if (!groups.length) body.innerHTML = '<p class="hint">No groups yet — use <b>New group</b> to bundle machines that deploy together.</p>';
+  if (!groups.length) body.innerHTML = emptyStateHTML("fa-layer-group", "No groups yet", "Bundle machines that deploy and run together.", "New group", "groups-new");
   for (const g of groups) {
     const card = document.createElement("div");
     card.classList.add("sg-group-card");
@@ -5879,6 +5891,12 @@ async function loadModels() {
   }
   body.innerHTML = "";
   const valid = models.filter(m => (m.model_id || "").trim());
+  if (!valid.length) {
+    body.innerHTML = emptyStateHTML("fa-box-open", "No models yet",
+      "Download a GGUF model or scan your model folder to get started.",
+      "Browse Hugging Face", "models-downloads");
+    return;
+  }
   // group by architecture, then sort each group alphabetically by model_id
   const groups = new Map();
   for (const m of valid) {
@@ -10164,7 +10182,7 @@ async function loadDownloads() {
     const n = jobs.filter(j => j.status === "downloading").length;
     h2.innerHTML = `Downloads${n ? ` <i class="fa-solid fa-spinner fa-spin" title="${n} download(s) in flight"></i>` : ""}`;
   }
-  if (!jobs.length) { box.innerHTML = `<p class="hint">No downloads yet.</p>`; }
+  if (!jobs.length) { box.innerHTML = emptyStateHTML("fa-cloud-arrow-down", "No downloads yet", "Search Hugging Face and download a GGUF model.", "Browse models", "hf-focus"); }
   else {
     /* each job renders its own card + bar; concurrent jobs update
        independently on every poll. Progress bars must GLIDE, not
@@ -10202,7 +10220,7 @@ async function loadDownloads() {
         <div class="metric-bar"><div class="metric-fill" style="width:${pct}%; background:${pct >= 100 ? "var(--ok)" : "var(--warn)"}"></div></div>
         <small>${fmtBytes(j.done_bytes || 0)} / ${fmtBytes(total)} (${pct}%)${j.error ? ` — <span class="status-bad">${escHtml(j.error)}</span>` : ""}</small>
         ${(j.log || []).length ? `<pre class="dl-log">${escHtml(j.log.slice(-8).join("\n"))}</pre>` : ""}
-        ${active ? `<div class="actions"><button class="small danger" data-act="cancel">Cancel</button></div>` : ""}
+        ${active ? `<div class="actions"><button class="small danger" data-act="cancel">Cancel</button></div>` : (j.status !== "done" ? `<div class="actions"><button class="small" data-act="retry"><i class="fa-solid fa-rotate"></i> Retry</button></div>` : "")}
       </div>`;
       if (existing) {
         // status changed: replace in place so ordering stays stable
@@ -10218,12 +10236,20 @@ async function loadDownloads() {
     box.querySelectorAll(".dl-job").forEach(c => {
       if (!liveIds.has(c.dataset.job)) c.remove();
     });
-    if (!box.querySelector(".dl-job")) box.innerHTML = `<p class="hint">No downloads yet.</p>`;
+    if (!box.querySelector(".dl-job")) box.innerHTML = emptyStateHTML("fa-cloud-arrow-down", "No downloads yet", "Search Hugging Face and download a GGUF model.", "Browse models", "hf-focus");
     box.querySelectorAll('[data-act="cancel"]').forEach(btn => {
       btn.onclick = async () => {
         const id = btn.closest(".dl-job").dataset.job;
         try { await api("POST", `/api/downloads/${id}/cancel`); loadDownloads(); }
         catch (err) { toast(err.message, "bad"); }
+      };
+    });
+    box.querySelectorAll('[data-act="retry"]').forEach(btn => {
+      btn.onclick = async () => {
+        const id = btn.closest(".dl-job").dataset.job;
+        btn.disabled = true; btn.textContent = "retrying…";
+        try { await api("POST", `/api/downloads/${id}/retry`); toast("retry started", "ok"); loadDownloads(); }
+        catch (err) { toast(err.message || "retry failed", "bad"); btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-rotate"></i> Retry'; }
       };
     });
   }
@@ -12890,7 +12916,7 @@ function logsRefilter() {
     e.hit = logsLineMatches(e);
     if (e.hit) { logsRenderAppend(e); shown++; }
   }
-  if (!shown) view.innerHTML = '<span class="log-empty">no matching lines</span>';
+  if (!shown) view.innerHTML = '<span class="log-empty">Waiting for activity…</span>';
   const count = $("#logs-count");
   if (count) count.textContent = `${shown} shown / ${logsBuffer.length} buffered`;
   if (logsAutoScroll) view.scrollTop = view.scrollHeight;
@@ -15410,7 +15436,7 @@ async function loadAddonsPrompts() {
           </div>
         </div>`).join("") : '<span class="hint">No prompts installed yet.</span>';
       host.querySelectorAll("[data-prompt-del]").forEach(b => b.onclick = async () => {
-        if (!confirm("Delete prompt " + b.dataset.promptDel + "?")) return;
+        if (!(await window.farmConfirm({ title: "Delete prompt?", body: "Delete prompt " + b.dataset.promptDel + "?", ok: "Delete", danger: true }))) return;
         try { await api("DELETE", "/api/addons/prompts/" + encodeURIComponent(b.dataset.promptDel)); toast("prompt deleted", "ok"); loadAddonsPrompts(); }
         catch (e) { toast(e.message || "delete failed", "bad"); }
       });
@@ -19334,6 +19360,15 @@ on("#asst-provider-delete", "click", () => _asstDeleteProvider(($("#asst-provide
 on("#asst-provider-close", "click", _asstCloseProviderModal);
 document.querySelectorAll("[data-provider-close]").forEach(el => el.addEventListener("click", _asstCloseProviderModal));
 on("#asst-custom-agents-save", "click", () => _asstSaveCustom("agents"));
+on("#asst-log", "click", (e) => {
+  const retry = e.target.closest("[data-asst-retry]");
+  if (retry) { _asstRetrySend(_asst.lastFailed); return; }
+  const details = e.target.closest("[data-asst-err-details]");
+  if (details) {
+    const pre = details.closest(".chat-err-card")?.querySelector(".chat-err-details");
+    if (pre) pre.hidden = !pre.hidden;
+  }
+});
 on("#asst-harness-cards", "click", (e) => {
   const card = e.target.closest("[data-harness-id]");
   if (card) _asstSelectHarness(card.dataset.harnessId);
@@ -21749,7 +21784,7 @@ function _asstRenderChatList() {
   const rows = (_asst.chatList || []).filter(c =>
     !q || String(c.title || "").toLowerCase().includes(q));
   if (!rows.length) {
-    host.innerHTML = `<span class="hint">${q ? "No matching chats." : "No chats yet."}</span>`;
+    host.innerHTML = q ? '<span class="hint">No matching chats.</span>' : emptyStateHTML("fa-comments", "No chats yet", "Start a conversation with your Harness.", "New chat", "new-chat");
     _asstKnownChatIds = new Set();
     return;
   }
@@ -22501,6 +22536,7 @@ async function asstSend() {
   }
   const images = [...(_asst.images || [])];
   const userText = text || (capability === "vision" ? "[image]" : "");
+  _asst.lastSend = { rawText: text, userContent: userText, images: [...images] };
   const userMsg = { role: "user", content: userText };
   if (images.length) userMsg.images = images;
   _asst.history.push(userMsg);
@@ -22724,11 +22760,13 @@ async function asstSend() {
       if (renderRaf) return;
       renderRaf = requestAnimationFrame(doRender);
     };
+    let sawDone = false;
     const consumeLine = (ln) => {
       const t = String(ln || "").trim();
       if (!t.startsWith("data:")) return;
       const payload = t.slice(5).trim();
-      if (!payload || payload === "[DONE]") return;
+      if (!payload) return;
+      if (payload === "[DONE]") { sawDone = true; return; }
       let ev; try { ev = JSON.parse(payload); } catch (_) { return; }
       if (ev.error) throw new Error(ev.error);
       if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
@@ -22808,6 +22846,9 @@ async function asstSend() {
     }
     buf += dec.decode();
     if (buf.trim()) consumeLine(buf);
+    if (!sawDone && !_asst.stopRequested) {
+      throw new Error("response interrupted — the connection dropped before completion");
+    }
     flushTextSegment();
     // The SSE turn is over, so no tool can still be running. Close any row
     // whose result event was lost or never emitted.
@@ -22856,6 +22897,8 @@ async function asstSend() {
                          })) } : {}),
                          ...(segPayload.length ? { segments: segPayload } : {}) });
     _asstSaveHistory();
+    _asst.lastSend = null;
+    _asst.lastFailed = null;
     _asstSetStatus("ready", "status-ok");
   } catch (e) {
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
@@ -22881,9 +22924,20 @@ async function asstSend() {
       }
       _asstSetStatus("stopped", "status-warn");
     } else {
-      holder.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+      const msg = (e && e.message) ? String(e.message) : String(e || "request failed");
+      const stack = (e && e.stack) ? String(e.stack) : msg;
+      _asst.lastFailed = _asst.lastSend;
+      holder.innerHTML =
+        `<div class="chat-err-card" style="border:1px solid var(--bad,#d05);border-radius:10px;padding:10px 12px">` +
+        `<p class="status-bad" style="margin:0 0 8px"><b>Request failed.</b> ${escHtml(msg)}</p>` +
+        `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">` +
+        (_asst.lastFailed ? `<button type="button" class="small" data-asst-retry>Retry</button>` : "") +
+        `<button type="button" class="small" data-asst-err-details>Details</button>` +
+        `</div>` +
+        `<pre class="chat-err-details" hidden style="white-space:pre-wrap;margin:8px 0 0;font-size:11px;opacity:.75">${escHtml(stack)}</pre>` +
+        `</div>`;
       _asstSetStatus("error", "status-bad");
-      toast(e.message, "bad");
+      toast(msg, "bad");
     }
   } finally {
     const stopped = _asst.stopRequested;
@@ -22901,6 +22955,37 @@ async function asstSend() {
       setTimeout(() => { _asstOutboxFlush().catch(() => {}); }, 250);
     }
   }
+}
+
+async function _asstRetrySend(info) {
+  if (!info) return;
+  const content = info.userContent;
+  // Remove the failed turn's user message (and any empty assistant shell) so
+  // the retry doesn't duplicate history.
+  for (let i = _asst.history.length - 1; i >= 0; i--) {
+    const m = _asst.history[i];
+    if (m.role === "assistant" && !String(m.content || "").trim()) {
+      _asst.history.splice(i, 1);
+      continue;
+    }
+    if (m.role === "user" && m.content === content) {
+      _asst.history.splice(i, 1);
+      break;
+    }
+    break;
+  }
+  _asst.lastFailed = null;
+  _asstRenderHistory();
+  try { await _asstSaveHistory(); } catch (_) {}
+  _asst.images = Array.isArray(info.images) ? [...info.images] : [];
+  _asstRenderAttachments();
+  const input = $("#asst-input");
+  if (input) {
+    input.value = info.rawText || "";
+    _asstAutoGrow();
+    input.focus();
+  }
+  await asstSend();
 }
 
 async function _asstEnsureDocContext(docIds) {
@@ -23236,6 +23321,7 @@ function _asstCollectSettings() {
     decision_model: v("#asst-decision") || "",
     collection: v("#asst-collection") || "",
     system_prompt: v("#asst-system") || "",
+    assistant_name: v("#asst-name") || "",
     skills: _asstSelectedSkills(),
     prompts: _asstSelectedPrompts(),
     mcp_servers: _asstSelectedMcp(),
@@ -23263,6 +23349,7 @@ function _asstApplySettings(s) {
   setSel("#asst-embed", s.embedding_model);
   setSel("#asst-decision", s.decision_model);
   setSel("#asst-collection", s.collection);
+  if (s.assistant_name != null && $("#asst-name")) $("#asst-name").value = s.assistant_name;
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
   if (Array.isArray(s.prompts)) _asst.promptsSel = new Set(s.prompts);
@@ -23436,6 +23523,27 @@ function _asstStartSettingsStream() {
         }
       } catch (_) {}
     };
+    es.onopen = () => {
+      _asst.settingsStreamRetry = 0;
+      clearTimeout(_asst.settingsReconnectTimer);
+      _asst.settingsReconnectTimer = null;
+    };
+    es.onerror = () => {
+      // EventSource retries automatically while CONNECTING. If the browser
+      // gives up (CLOSED), rebuild the stream ourselves with capped backoff
+      // so live settings/chat/notification sync can never stay dead.
+      if (es.readyState !== EventSource.CLOSED) return;
+      if (_asst.settingsStream !== es) return;
+      _asst.settingsStream = null;
+      const n = Math.min(6, (_asst.settingsStreamRetry || 0) + 1);
+      _asst.settingsStreamRetry = n;
+      const delay = Math.min(30000, 1000 * (1 << (n - 1)));
+      clearTimeout(_asst.settingsReconnectTimer);
+      _asst.settingsReconnectTimer = setTimeout(() => {
+        _asst.settingsReconnectTimer = null;
+        _asstStartSettingsStream();
+      }, delay);
+    };
     _asst.settingsStream = es;
   } catch (_) {}
 }
@@ -23463,6 +23571,7 @@ on("#asst-log", "scroll", () => {
   _asst.followStream = _asstNearBottom(el, 32);
 });
 on("#asst-system", "input", () => _asstScheduleSave(false));
+on("#asst-name", "input", () => _asstScheduleSave(false));
 on("#asst-system-expand", "click", _asstOpenSystemPrompt);
 on("#asst-cloud-save", "click", async (e) => {
   const btn = e.currentTarget;
@@ -23545,3 +23654,741 @@ document.addEventListener("visibilitychange", () => {
 setTimeout(_asstStartSettingsStream, 1200);
 setTimeout(_asstModelPollStart, 2500);
 setTimeout(_asstNotifPollStart, 1500);
+
+/* =====================================================================
+   Farm UI polish module: command palette, status strip, dashboard widgets,
+   calm-motion, shortcuts, unified confirm, toast/activity.
+   ===================================================================== */
+(function () {
+  function navTo(name) {
+    const b = document.querySelector(`nav button[data-tab="${name}"]`);
+    if (b) b.click();
+  }
+  // Respect the same gating as the sidebar: hidden tabs/actions stay hidden.
+  function tabVisible(name) {
+    const b = document.querySelector(`nav button[data-tab="${name}"]`);
+    return !!(b && !b.hidden && b.offsetParent !== null);
+  }
+
+  /* ---------- unified confirm ---------- */
+  let _cfResolve = null;
+  function closeConfirm(v) {
+    $("#confirm-modal")?.classList.add("hidden");
+    if (_cfResolve) { const r = _cfResolve; _cfResolve = null; r(v); }
+  }
+  function confirmAction(opts) {
+    const o = opts || {};
+    return new Promise((resolve) => {
+      _cfResolve = resolve;
+      $("#cf-title").textContent = o.title || "Confirm";
+      $("#cf-body").textContent = o.body || "";
+      const ok = $("#cf-ok");
+      ok.textContent = o.ok || "Confirm";
+      ok.className = "small " + (o.danger === false ? "" : "danger");
+      $("#confirm-modal").classList.remove("hidden");
+      setTimeout(() => ok.focus(), 0);
+    });
+  }
+  document.querySelectorAll("#confirm-modal [data-cf-cancel]").forEach(el => el.addEventListener("click", () => closeConfirm(false)));
+  on("#cf-ok", "click", () => closeConfirm(true));
+
+  /* ---------- activity feed ---------- */
+  const ACTIVITY = [];
+  function addActivity(msg, kind) {
+    const t = String(msg || "").trim();
+    if (!t) return;
+    const k = kind === "bad" || kind === "warn" || kind === "ok" ? kind : "info";
+    ACTIVITY.unshift({ t, k, at: Date.now() });
+    if (ACTIVITY.length > 30) ACTIVITY.length = 30;
+    renderActivity();
+  }
+  function renderActivity() {
+    const host = $("#dash-activity");
+    if (!host) return;
+    if (!ACTIVITY.length) { host.innerHTML = '<span class="hint">Waiting for activity…</span>'; return; }
+    host.innerHTML = ACTIVITY.slice(0, 20).map((a) => {
+      const d = new Date(a.at);
+      const hh = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+      return `<div class="dash-act ${escHtml(a.k)}"><span class="da-dot">●</span><time>${hh}</time><span>${escHtml(a.t)}</span></div>`;
+    }).join("");
+  }
+  // Patch toast: dedupe rapid identical toasts + record activity.
+  const _origToast = toast;
+  let _lastToast = "", _lastToastAt = 0;
+  toast = function (msg, kind = "info", ms = 6000) {
+    addActivity(msg, kind);
+    const now = Date.now();
+    if (msg === _lastToast && now - _lastToastAt < 1500) return;
+    _lastToast = msg; _lastToastAt = now;
+    return _origToast(msg, kind, ms);
+  };
+
+  /* ---------- command palette ---------- */
+  let _cmdRows = [], _cmdSel = 0, _cmdCache = { models: null, machines: null };
+  const CMD_ACTIONS = [
+    { g: "Actions", t: "Copy OpenAI endpoint", ic: "fa-copy", run: () => copyEndpoint() },
+    { g: "Actions", t: "Start all (RPC + swap)", ic: "fa-play", admin: true, run: () => $("#start-all")?.click() },
+    { g: "Actions", t: "Stop all (swap + RPC)", ic: "fa-stop", admin: true, danger: true, run: () => $("#stop-swap")?.click() },
+    { g: "Actions", t: "Restart farm app", ic: "fa-rotate", admin: true, danger: true, run: () => $("#restart-app")?.click() },
+    { g: "Actions", t: "Refresh dashboard", ic: "fa-arrows-rotate", run: () => { try { startAutoRefresh(); } catch (_) {} } },
+  ];
+  async function armClick(sel, body) {
+    const ok = await confirmAction({ title: "Are you sure?", body, ok: "Continue", danger: true });
+    if (!ok) return;
+    const b = $(sel);
+    if (!b) return;
+    b.click();
+    setTimeout(() => b.click(), 60); // first click arms the inline confirm
+  }
+  function refreshPaletteIfOpen() {
+    if ($("#cmd-palette")?.classList.contains("hidden")) return;
+    _cmdRows = buildCmdRows();
+    renderPalette();
+  }
+  function loadCmdLists() {
+    if (_cmdCache.machines === null) {
+      api("GET", "/api/machines").then((r) => {
+        _cmdCache.machines = Array.isArray(r) ? r.map((m) => (typeof m === "string" ? m : (m.name || m.id || ""))).filter(Boolean) : [];
+        refreshPaletteIfOpen();
+      }).catch(() => { _cmdCache.machines = []; refreshPaletteIfOpen(); });
+    }
+  }
+  function buildCmdRows() {
+    const groups = [];
+    const tabs = [];
+    document.querySelectorAll("nav button[data-tab]").forEach((b) => {
+      if (b.hidden || b.offsetParent === null) return;
+      const label = (b.querySelector("span")?.textContent || b.textContent || "").trim();
+      if (label) tabs.push({ g: "Tabs", t: label, ic: "fa-arrow-right", run: () => b.click() });
+    });
+    const admin = !!(window.__me && window.__me.admin);
+    groups.push(...CMD_ACTIONS.filter((a) => !a.admin || admin), ...tabs);
+    if (tabVisible("machines")) {
+      (_cmdCache.machines || []).forEach((name) => groups.push({ g: "Machines", t: String(name), ic: "fa-server", run: () => { navTo("machines"); setTimeout(() => { try { openMachineDetail(name); } catch (_) {} }, 250); } }));
+    }
+    return groups;
+  }
+  function openPalette() {
+    if (!$("#login-modal")?.classList.contains("hidden")) return;
+    loadCmdLists();
+    _cmdRows = buildCmdRows();
+    _cmdSel = 0;
+    $("#cmd-input").value = "";
+    $("#cmd-palette").classList.remove("hidden");
+    renderPalette();
+    setTimeout(() => $("#cmd-input")?.focus(), 0);
+  }
+  function closePalette() { $("#cmd-palette")?.classList.add("hidden"); }
+  function paletteMatches() {
+    const q = ($("#cmd-input")?.value || "").trim().toLowerCase();
+    if (!q) return _cmdRows;
+    return _cmdRows.filter((r) => (r.t + " " + r.g).toLowerCase().includes(q));
+  }
+  function renderPalette() {
+    const rows = paletteMatches();
+    if (_cmdSel >= rows.length) _cmdSel = Math.max(0, rows.length - 1);
+    const host = $("#cmd-results");
+    if (!rows.length) { host.innerHTML = '<div class="cmd-empty">No matches.</div>'; $("#cmd-count").textContent = "0"; return; }
+    let html = "", lastG = "";
+    rows.forEach((r, i) => {
+      if (r.g !== lastG) { html += `<div class="cmd-group">${escHtml(r.g)}</div>`; lastG = r.g; }
+      html += `<button type="button" class="cmd-row${i === _cmdSel ? " sel" : ""}" data-ci="${i}" role="option" aria-selected="${i === _cmdSel}"><i class="fa-solid ${escHtml(r.ic || "fa-angle-right")} ci"></i><span class="ct">${escHtml(r.t)}</span><span class="ch">${escHtml(r.g)}</span></button>`;
+    });
+    host.innerHTML = html;
+    $("#cmd-count").textContent = rows.length + " result" + (rows.length === 1 ? "" : "s");
+    host.querySelectorAll("[data-ci]").forEach((b) => {
+      b.onclick = () => runPaletteRow(rows[Number(b.dataset.ci)]);
+    });
+    host.querySelector(".cmd-row.sel")?.scrollIntoView({ block: "nearest" });
+  }
+  function runPaletteRow(r) {
+    closePalette();
+    try { r.run(); } catch (e) { toast(String(e.message || e), "bad"); }
+  }
+  on("#fs-palette", "click", openPalette);
+  on("#cmd-palette [data-cmd-close]", "click", closePalette);
+  on("#cmd-input", "input", () => { _cmdSel = 0; renderPalette(); });
+  on("#cmd-input", "keydown", (e) => {
+    const rows = paletteMatches();
+    if (e.key === "ArrowDown") { e.preventDefault(); _cmdSel = Math.min(rows.length - 1, _cmdSel + 1); renderPalette(); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); _cmdSel = Math.max(0, _cmdSel - 1); renderPalette(); }
+    else if (e.key === "Enter") { e.preventDefault(); if (rows[_cmdSel]) runPaletteRow(rows[_cmdSel]); }
+    else if (e.key === "Escape") { e.preventDefault(); closePalette(); }
+  });
+
+  /* ---------- status strip ---------- */
+  function copyEndpoint() {
+    const url = `${location.protocol}//${location.hostname}:8090/v1`;
+    const done = () => toast("Endpoint copied: " + url, "ok");
+    if (navigator.clipboard?.writeText) navigator.clipboard.writeText(url).then(done).catch(() => toast(url, "info"));
+    else toast(url, "info");
+  }
+  async function refreshStatusStrip() {
+    try {
+      const [st, sw, ver] = await Promise.all([
+        api("GET", "/api/stats?light=true").catch(() => null),
+        api("GET", "/api/swap/status").catch(() => null),
+        api("GET", "/api/app-version").catch(() => null),
+      ]);
+      let online = 0, total = 0;
+      if (st && Array.isArray(st.data)) { total = st.data.length; online = st.data.filter((d) => d.status === "online").length; }
+      const eh = $("#fs-health");
+      if (eh) eh.innerHTML = `<span class="status-dot ${online === total && total > 0 ? "on" : total && online ? "on" : "off"}"></span><span>${total ? (online === total ? "healthy" : online + "/" + total + " online") : "no machines"}</span>`;
+      const em = $("#fs-machines");
+      if (em) em.textContent = `${online}/${total} machine${total === 1 ? "" : "s"}`;
+      const es = $("#fs-swap");
+      if (es) es.innerHTML = `<span class="status-dot ${sw && sw.running ? "on" : "off"}"></span>swap ${sw && sw.running ? "up" : "down"}`;
+      const ev = $("#fs-version");
+      if (ev && ver) { const v = ver.version || ver.app_version || ver.app || ""; if (v) ev.textContent = "v" + String(v); }
+    } catch (_) {}
+  }
+  refreshStatusStrip();
+  setInterval(refreshStatusStrip, 10000);
+
+  /* ---------- calm motion ---------- */
+  function calmOn() {
+    const saved = localStorage.getItem("farm-calm");
+    if (saved === "1") return true;
+    if (saved === "0") return false;
+    return !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  }
+  function applyCalm() {
+    const on = calmOn();
+    document.documentElement.classList.toggle("calm-motion", on);
+    try { if (on) stopBackground(); else applyRibbons(); } catch (_) {}
+    const b = $("#fs-calm");
+    if (b) { b.classList.toggle("active", on); b.title = on ? "Background motion off — click for full motion" : "Reduce background motion"; }
+  }
+  function toggleCalm() { localStorage.setItem("farm-calm", calmOn() ? "0" : "1"); applyCalm(); }
+  // Exposed for the Settings → Motion checkbox (no status-bar button).
+  window.__farmCalmOn = calmOn;
+  window.__farmSetCalm = function (on) { localStorage.setItem("farm-calm", on ? "1" : "0"); applyCalm(); };
+  applyCalm();
+
+  document.addEventListener("visibilitychange", () => {
+    try {
+      if (document.visibilityState === "hidden") stopBackground();
+      else if (!calmOn()) applyRibbons();
+    } catch (_) {}
+  });
+
+  /* ---------- command palette hotkey ---------- */
+  document.addEventListener("keydown", (e) => {
+    if ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")) { e.preventDefault(); openPalette(); }
+  });
+
+  /* ---------- dashboard quick actions + checklist ---------- */
+  function buildQuickActions() {
+    const host = $("#dash-quick");
+    if (!host || host.dataset.built) return;
+    host.dataset.built = "1";
+    const acts = [
+      ["fa-wand-magic-sparkles", "Open Harness", "assistant"],
+      ["fa-box", "Browse models", "models"],
+      ["fa-cloud-arrow-down", "Downloads", "downloads"],
+      ["fa-server", "Machines", "machines"],
+      ["fa-diagram-project", "Visualizer", "visualizer"],
+      ["fa-scroll", "Logs", "logs"],
+      ["fa-gear", "Settings", "settings"],
+    ].filter((a) => tabVisible(a[2]));
+    const html = acts.map((a) =>
+      `<button type="button" class="small" data-qa="${a[2]}"><i class="fa-solid ${a[0]}"></i> ${escHtml(a[1])}</button>`).join("") +
+      '<button type="button" class="small" data-qa="__copy"><i class="fa-solid fa-copy"></i> Copy endpoint</button>';
+    host.innerHTML = html;
+    host.querySelectorAll("[data-qa]").forEach((b) => {
+      b.onclick = () => { if (b.dataset.qa === "__copy") copyEndpoint(); else navTo(b.dataset.qa); };
+    });
+  }
+  async function refreshChecklist() {
+    const card = $("#dash-checklist-card");
+    const host = $("#dash-checklist");
+    if (!card || !host) return;
+    // Admin-only: this is an install/setup aid for control identities.
+    if (!(window.__me && window.__me.admin)) { card.style.display = "none"; return; }
+    card.style.display = "";
+    const open = localStorage.getItem("farm-checklist-open") !== "0";
+    host.style.display = open ? "" : "none";
+    const tb = $("#dash-checklist-toggle");
+    if (tb) { tb.textContent = open ? "Hide" : "Show"; tb.setAttribute("aria-expanded", open ? "true" : "false"); }
+    let machines = 0, models = 0, enginesOK = false;
+    try { const m = await api("GET", "/api/machines").catch(() => []); machines = Array.isArray(m) ? m.length : 0; } catch (_) {}
+    try { const mm = await api("GET", "/api/models").catch(() => []); models = Array.isArray(mm) ? mm.length : 0; } catch (_) {}
+    try {
+      if (typeof fetchReadiness === "function") {
+        const data = await fetchReadiness(false);
+        enginesOK = !(typeof _readinessIssues === "function" && _readinessIssues(data).length);
+      }
+    } catch (_) {}
+    const steps = [
+      { t: "Add a machine", done: machines > 0, tab: "machines" },
+      { t: "Install engines & llama-swap", done: enginesOK, tab: "setup-guide" },
+      { t: "Add or download a model", done: models > 0, tab: "models" },
+      { t: "Open the Harness", done: models > 0, tab: "assistant" },
+    ];
+    const hasTab = (name) => !!document.querySelector(`nav button[data-tab="${name}"]`);
+    const visibleSteps = steps.filter((s) => hasTab(s.tab));
+    if (!visibleSteps.length) { card.style.display = "none"; return; }
+    host.innerHTML = visibleSteps.map((s) =>
+      `<button type="button" class="dash-check${s.done ? " done" : ""}" data-go="${escHtml(s.tab)}"><span class="dc-dot">${s.done ? "✓" : ""}</span><span>${escHtml(s.t)}</span></button>`).join("") +
+      (visibleSteps.every((s) => s.done) ? '<span class="hint" style="margin-top:4px">All set — you\'re ready to go. 🎉</span>' : "");
+    host.querySelectorAll("[data-go]").forEach((b) => { b.onclick = () => navTo(b.dataset.go); });
+  }
+  document.querySelectorAll("[data-goto-tab]").forEach((a) => {
+    a.addEventListener("click", (e) => { e.preventDefault(); navTo(a.dataset.gotoTab); });
+  });
+  on("#dash-checklist-toggle", "click", () => {
+    const open = localStorage.getItem("farm-checklist-open") !== "0";
+    localStorage.setItem("farm-checklist-open", open ? "0" : "1");
+    refreshChecklist();
+  });
+
+  // Dismissible setup banner
+  function setupBanner() {
+    const el = $("#setup-readiness");
+    if (!el) return;
+    if (localStorage.getItem("farm-setup-dismissed") === "1") { el.style.display = "none"; return; }
+    if (el.querySelector(".setup-dismiss") || el.style.display === "none") return;
+    const b = document.createElement("button");
+    b.type = "button"; b.className = "small setup-dismiss"; b.textContent = "×";
+    b.title = "Dismiss"; b.setAttribute("aria-label", "Dismiss setup notice");
+    b.style.cssText = "float:right;margin-left:8px";
+    b.onclick = () => { localStorage.setItem("farm-setup-dismissed", "1"); el.style.display = "none"; };
+    el.prepend(b);
+  }
+  setInterval(setupBanner, 2500);
+  setInterval(() => { if (document.querySelector("#tab-dashboard.active")) buildQuickActions(); if (document.querySelector("#tab-user.active")) refreshChecklist(); }, 20000);
+  setTimeout(() => { buildQuickActions(); setupBanner(); renderActivity(); if (document.querySelector("#tab-user.active")) refreshChecklist(); }, 1200);
+  document.addEventListener("click", (e) => {
+    if (e.target.closest('nav button[data-tab="user"]')) setTimeout(refreshChecklist, 300);
+  });
+
+  window.farmConfirm = confirmAction;
+  window.farmPalette = openPalette;
+})();
+
+/* Settings search */
+(function () {
+  const input = document.getElementById("settings-search");
+  const tab = document.getElementById("tab-settings");
+  if (!input || !tab) return;
+  function apply() {
+    const q = input.value.trim().toLowerCase();
+    let shown = 0, total = 0;
+    tab.querySelectorAll(":scope > .card").forEach((card) => {
+      if (card.id === "settings-search-card") return;
+      total++;
+      const hit = !q || card.textContent.toLowerCase().includes(q);
+      card.style.display = hit ? "" : "none";
+      if (hit) shown++;
+    });
+    const c = document.getElementById("settings-search-count");
+    if (c) c.textContent = q ? `${shown}/${total} sections` : "";
+  }
+  input.addEventListener("input", apply);
+  input.addEventListener("keydown", (e) => { if (e.key === "Escape") { input.value = ""; apply(); } });
+})();
+
+/* Remember Downloads / HF filters */
+(function () {
+  const ids = ["hf-query", "hf-store", "hf-company", "hf-collection", "hf-company-search"];
+  const restore = () => ids.forEach((id) => {
+    const el = document.getElementById(id); if (!el) return;
+    const v = localStorage.getItem("farm-hf-" + id);
+    if (v != null && !el.value) el.value = v;
+  });
+  ids.forEach((id) => {
+    const el = document.getElementById(id); if (!el) return;
+    el.addEventListener("change", () => localStorage.setItem("farm-hf-" + id, el.value || ""));
+    el.addEventListener("input", () => localStorage.setItem("farm-hf-" + id, el.value || ""));
+  });
+  restore(); setTimeout(restore, 1500); setTimeout(restore, 4000);
+})();
+
+/* Gauge deltas (▲/▼ vs previous totals) */
+(function () {
+  if (typeof _paintTotals !== "function") return;
+  const orig = _paintTotals;
+  let prev = null;
+  _paintTotals = function (totals) {
+    orig(totals);
+    if (!totals) return;
+    ["vram", "ram", "cpu"].forEach((k) => {
+      const el = document.getElementById("ov-" + k + "-meta");
+      if (!el) return;
+      if (el.dataset.base == null) el.dataset.base = el.textContent;
+      let d = 0;
+      if (prev && prev[k] && totals[k]) d = (totals[k].pct || 0) - (prev[k].pct || 0);
+      const arrow = Math.abs(d) < 1 ? "" : (d > 0 ? `  ▲${Math.abs(d).toFixed(0)}%` : `  ▼${Math.abs(d).toFixed(0)}%`);
+      el.textContent = (el.dataset.base || "") + arrow;
+    });
+    prev = JSON.parse(JSON.stringify(totals));
+  };
+})();
+
+/* Skeleton loaders: upgrade every loadingSpinner() call to a skeleton. */
+(function () {
+  if (typeof loadingSpinner !== "function") return;
+  loadingSpinner = function (label) {
+    return '<div class="ui-skeleton-wrap" role="status" aria-live="polite">' +
+      '<span class="hint">' + escHtml(label || "Loading…") + '</span>' +
+      '<div class="ui-skel"></div><div class="ui-skel" style="width:72%"></div>' +
+      '<div class="ui-skel" style="width:46%"></div></div>';
+  };
+})();
+
+/* ================= Batch 2: unified confirm, empty states, diagnostics ================= */
+
+/* Replace inline two-click arming with the unified confirm modal everywhere. */
+(function () {
+  if (typeof armed !== "function" || typeof window.farmConfirm !== "function") return;
+  armed = function (btn, label) {
+    if (btn.dataset.cfConfirmed === "1") {
+      delete btn.dataset.cfConfirmed;
+      delete btn.dataset.armed;
+      return true;
+    }
+    const body = (btn.getAttribute && btn.getAttribute("title")) || "";
+    window.farmConfirm({ title: label || "Are you sure?", body, ok: "Continue", danger: true }).then((ok) => {
+      if (!ok) return;
+      btn.dataset.cfConfirmed = "1";
+      btn.click();
+    });
+    return false;
+  };
+})();
+
+/* Reusable empty state with a CTA. */
+window.emptyStateHTML = function (icon, title, body, btn, action) {
+  return '<div class="empty-state"><div class="es-icon"><i class="fa-solid ' + icon + '"></i></div>' +
+    '<div class="es-title">' + escHtml(title) + '</div>' +
+    '<p class="hint">' + escHtml(body) + '</p>' +
+    (btn ? '<button type="button" class="small" data-empty-action="' + escHtml(action) + '">' + escHtml(btn) + '</button>' : '') +
+    '</div>';
+};
+document.addEventListener("click", function (e) {
+  const b = e.target.closest("[data-empty-action]");
+  if (!b) return;
+  const a = b.dataset.emptyAction;
+  if (a === "hf-focus") { const q = $("#hf-query"); if (q) { q.focus(); q.scrollIntoView({ block: "center" }); } }
+  else if (a === "groups-new") { $("#grp-add")?.click(); }
+  else if (a === "new-chat") { $("#asst-chat-new")?.click(); }
+  else if (a === "models-downloads") { document.querySelector('nav button[data-tab="downloads"]')?.click(); setTimeout(() => $("#hf-query")?.focus(), 150); }
+  else if (a === "machines-add") { document.querySelector("#machine-form")?.scrollIntoView({ behavior: "smooth", block: "center" }); document.querySelector("#machine-form input, #machine-form select")?.focus(); }
+});
+
+/* Remember HF quant/task chip choices (restored after init). */
+(function () {
+  try {
+    if (typeof hfSetQuant === "function") {
+      const o = hfSetQuant;
+      hfSetQuant = function (q) { try { localStorage.setItem("farm-hf-quant", q || ""); } catch (_) {} return o(q); };
+    }
+    if (typeof hfSetTask === "function") {
+      const o = hfSetTask;
+      hfSetTask = function (t) { try { localStorage.setItem("farm-hf-task", t || ""); } catch (_) {} return o(t); };
+    }
+    if (typeof initHfBrowse === "function") {
+      const o = initHfBrowse;
+      initHfBrowse = async function () {
+        const r = await o.apply(this, arguments);
+        try {
+          const q = localStorage.getItem("farm-hf-quant") || "";
+          const t = localStorage.getItem("farm-hf-task") || "";
+          if (q) hfSetQuant(q);
+          if (t) hfSetTask(t);
+        } catch (_) {}
+        return r;
+      };
+    }
+  } catch (_) {}
+})();
+
+/* Offline-machine "why + fix" actions. */
+document.addEventListener("click", function (e) {
+  const r = e.target.closest("[data-diag-retry]");
+  if (r) { try { openMachineDetail(r.dataset.diagRetry); } catch (_) {} return; }
+  if (e.target.closest("[data-diag-machines]")) {
+    try { closeMachineDetail(); } catch (_) {}
+    document.querySelector('nav button[data-tab="machines"]')?.click();
+  }
+});
+
+/* ===================== Help & documentation (auth-gated) ===================== */
+(function () {
+  function tabVis(name) {
+    const b = document.querySelector(`nav button[data-tab="${name}"]`);
+    return !!(b && !b.hidden && b.offsetParent !== null);
+  }
+  function isAdmin() { return !!(window.__me && window.__me.admin); }
+  function gateOK(g) {
+    if (!g) return true;
+    if (g === "admin") return isAdmin();
+    if (typeof g === "function") { try { return !!g(); } catch (_) { return false; } }
+    return tabVis(g);
+  }
+
+  const DOCS = [
+    /* ---------------- Basics ---------------- */
+    { id: "overview", cat: "Basics", title: "Overview", icon: "fa-compass", gate: null, search: "start intro endpoints openai anthropic gateway",
+      body: `<p>Llama RPC Farm runs stock llama.cpp across one or more machines and puts a single OpenAI- and Anthropic-compatible endpoint in front of them.</p>
+      <ul><li>Clients point at the <b>gateway</b> on port <code>8090</code> with an access key.</li>
+      <li>The sidebar manages machines, models, downloads, groups, access and the Harness.</li>
+      <li>Search (top bar or <kbd>Ctrl</kbd>/<kbd>⌘</kbd> + <kbd>K</kbd>) jumps anywhere.</li>
+      <li>Press <kbd>?</kbd> or the <b>Help</b> button for this access-aware documentation.</li></ul>
+      <div class="docs-tip">What you see is filtered by your access key. Missing sections mean your key lacks that permission.</div>` },
+    { id: "concepts", cat: "Basics", title: "Core concepts", icon: "fa-lightbulb", gate: null, search: "master peer gateway swap rpc store key grants replica",
+      body: `<h4>Master & peers</h4><p>The machine running this app is the <b>master</b>; others are <b>peers</b> reached through their peer agent (no SSH).</p>
+      <h4>Gateway vs swap</h4><p>The <b>gateway</b> (:8090) is the client entry point (keys, grants, quotas). <b>llama-swap</b> (:8080, loopback) starts/stops models on demand behind it.</p>
+      <h4>RPC</h4><p><code>ggml-rpc-server</code> on peers lets one model span multiple machines/GPUs. Ports are deterministic per model.</p>
+      <h4>Stores & keys</h4><p>Models live under <code>store://</code> aliases. Access is by API key; each key sees only its grants.</p>` },
+    { id: "dashboard", cat: "Basics", title: "Dashboard", icon: "fa-gauge-high", gate: "dashboard", search: "overview vram ram cpu swap loaded start stop readiness",
+      body: `<p>The live cluster board: combined VRAM/RAM/CPU, loaded models, and swap status.</p>
+      <ul><li><b>Start All</b> starts RPC on every machine then llama-swap. <b>Stop All</b> stops them.</li>
+      <li>Machine cards show live GPU/VRAM/temp; click for details.</li>
+      <li>The readiness banner shows anything missing per machine.</li></ul>` },
+    { id: "appearance", cat: "Basics", title: "Appearance & motion", icon: "fa-palette", gate: null, search: "theme dark light motion animations calms reduce accessibility background sidebar",
+      body: `<p>Choose a theme family and light/dark mode under <b>Settings → Theme</b>; themes apply instantly and sync to other signed-in clients.</p>
+      <ul><li><b>Motion</b> (same Theme section) switches the animated background and ambient effects on or off. It is remembered on this device and also honors your OS <code>prefers-reduced-motion</code> setting.</li>
+      <li>The setting is client-local (<code>localStorage</code>), so a calm dashboard stays calm across theme changes and reloads.</li></ul>` },
+    /* ---------------- Cluster ---------------- */
+    { id: "machines", cat: "Cluster", title: "Machines & agents", icon: "fa-server", gate: "machines", search: "add machine peer agent detect install engines update rdma offline ip token discovery",
+      body: `<p>Every row is a machine. All remote actions go through the peer agent.</p>
+      <ul><li><b>Add machine</b>: name, IP, agent port and token (token stored in the vault).</li>
+      <li><b>Detect</b> refreshes hardware/GPU/OS; <b>Install engines</b> installs llama.cpp + RPC; swap hosts also need llama-swap.</li>
+      <li><b>Agent ⟳</b> updates the peer agent; app pill updates the farm app on the master.</li>
+      <li><b>RDMA</b> (RoCE) can be enabled per machine for faster cross-box RPC.</li></ul>
+      <div class="docs-tip">Offline? Click the machine for a diagnosis and Retry. Check power, the agent service and TCP 8198 over LAN/VPN.</div>` },
+    { id: "model-sync", cat: "Cluster", title: "Storage & model sync", icon: "fa-hard-drive", gate: "machines", search: "shared nas cifs store sync model_dir copy peer",
+      body: `<p>Two storage modes:</p><ul><li><b>Shared</b>: one NAS/CIFS store every machine reads (<code>storage_mode: shared</code>).</li>
+      <li><b>Sync</b>: each machine has a local model dir; the farm copies missing GGUFs through the agent (<code>storage_mode: sync</code>).</li></ul>
+      <div class="docs-note">Only the main GGUF is copied in sync mode; mmproj/draft companions still need the shared store.</div>` },
+    { id: "visualizer", cat: "Cluster", title: "Flow Visualizer", icon: "fa-diagram-project", gate: "visualizer", search: "flow tensors gpu assignment scheduler rpc map live",
+      body: `<p>Real per-tensor device assignment from llama.cpp's scheduler: which GPU on which machine handles what, live as models run. Pulsing GPUs = compute in flight.</p>` },
+    { id: "perf", cat: "Cluster", title: "Performance", icon: "fa-chart-line", gate: "perf", search: "performance history gpu cpu ram samples interval chart",
+      body: `<p>Rolling per-machine hardware history (GPU util/VRAM/temp, CPU, RAM), sampled in the background. Admins can change the sample interval.</p>` },
+    { id: "logs", cat: "Cluster", title: "Logs & activity", icon: "fa-scroll", gate: "logs", search: "logs live stream filter errors activity",
+      body: `<p>Live llama-swap and server logs with filters — see load/start/stop events and errors as they happen.</p>` },
+    /* ---------------- Models & serving ---------------- */
+    { id: "models", cat: "Models & serving", title: "Models", icon: "fa-box", gate: "models", search: "scan add model flags context cache variants placement devices tune load balance pin delete",
+      body: `<p>Configure how each model is served. The editor has three synced views of the same flags: common inputs, chip rows, and raw text.</p>
+      <ul><li><b>Scan</b> finds GGUFs in your store; <b>Add</b> creates a config.</li>
+      <li><b>Placement</b>: pick GPU/RAM chips across machines; order matters for RPC splitting.</li>
+      <li><b>Tune</b> estimates fit and benchmarks for the fastest safe settings; <b>Pin</b> keeps it visible.</li></ul>
+      <div class="docs-note">A model is one of: single-box, RPC split, peer-local, custom runtime, or MLX — not a mix.</div>` },
+    { id: "rpc-model", cat: "Models & serving", title: "RPC split & placement", icon: "fa-microchip", gate: "models", search: "rpc split device order tensor split gpu ram host cuda rocm metal",
+      body: `<p>For models too big for one box, the farm generates launch scripts that start RPC servers on peers, then runs <code>llama-server --rpc host:port,...</code>.</p>
+      <ul><li>Device tokens are vendor-prefixed: <code>CUDA0</code>, <code>ROCm0</code>, <code>SYCL0</code>, <code>Metal</code>, <code>CPU</code>.</li>
+      <li>Peer order equals the <code>--rpc</code> order; per peer, GPUs by index then CPU if RAM was selected.</li></ul>
+      <div class="docs-tip">RPC trades tokens/sec for reach. If a model fits on one machine, keep it there.</div>` },
+    { id: "variants", cat: "Models & serving", title: "Variants & load balancing", icon: "fa-code-branch", gate: "models", search: "variants load balance replicas parallel same model different flags",
+      body: `<p><b>Variants</b> reuse the same GGUF with different flags (e.g. a 128k context copy). <b>Load balance</b> runs one full replica per machine and distributes requests through the same public model name.</p>` },
+    { id: "downloads", cat: "Models & serving", title: "Downloads (Hugging Face)", icon: "fa-cloud-arrow-down", gate: "downloads", search: "hugging face hf gguf quant task store custom link bundles retry cancel",
+      body: `<p>Find and fetch models without leaving the farm.</p>
+      <ul><li><b>Browse Hugging Face</b> with GGUF-aware filters (quant, task, company, collection).</li>
+      <li>Downloads land in self-contained per-model folders (weights, shards, mmproj, tokenizer, manifest).</li>
+      <li><b>Custom link</b> accepts an hf:// link; jobs show progress, logs, <b>Retry</b> and <b>Cancel</b>.</li></ul>` },
+    { id: "groups", cat: "Models & serving", title: "Groups & serve groups", icon: "fa-layer-group", gate: "groups", search: "machine groups serve groups always on take turns solo co-serve behavior together",
+      body: `<p><b>Machine groups</b> bundle machines that deploy and update together. <b>Serve groups</b> choose behavior: always-on, take turns, solo, or co-serve.</p>` },
+    { id: "launch", cat: "Models & serving", title: "Launch & serve", icon: "fa-rocket", gate: "launch", search: "launch start stop warm load evict serve models daemon",
+      body: `<p>Start/stop the swap daemon and warm or evict individual models. Models load on first request; the daemon keeps them warm until evicted or stopped.</p>` },
+    { id: "tests", cat: "Models & serving", title: "Test bench", icon: "fa-flask", gate: () => tabVis("chat") || tabVis("vision") || tabVis("audio") || tabVis("embeddings") || tabVis("decision"), search: "test chat vision audio embeddings decision benchmark",
+      body: `<p>Quickly test configured models — chat, vision, audio, embeddings and the decision layer — through the same endpoints clients use.</p>` },
+    /* ---------------- Harness ---------------- */
+    { id: "harness", cat: "Harness", title: "Harness chat", icon: "fa-wand-magic-sparkles", gate: "assistant", search: "chat composer vision audio dictation documents memory tools model commands name retry reconnect reliability",
+      body: `<p>One per-user chat with tools, vision, dictation and document memory.</p>
+      <ul><li>Pick the chat model in Settings → Models; set an <b>Assistant name</b> in Settings → Generation. The name is injected into the system prompt so the model introduces itself correctly.</li>
+      <li><b>+</b> queues images (vision) or documents (memory). The mic transcribes into the box (no auto-send).</li>
+      <li>Type <code>/</code> for commands (e.g. <code>/model</code>, <code>/session</code>).</li>
+      <li>Live sync reconnects automatically. If a reply is cut off, the error card offers <b>Retry</b> (and <b>Details</b>); a finished turn is saved server-side.</li></ul>` },
+    { id: "harness-tools", cat: "Harness", title: "Skills, MCP & plugins", icon: "fa-puzzle-piece", gate: "assistant", search: "skills mcp servers prompts plugins tools permissions grants selection",
+      body: `<p>Only checked Skills and MCP servers are offered to the model. Skills are scoped to your key; MCP servers expose tools; Prompts become slash commands; Plugins add desktop tools/hooks (farm-managed).</p>` },
+    { id: "harness-memory", cat: "Harness", title: "Memory (RAG)", icon: "fa-brain", gate: "assistant", search: "memory qdrant collection rag obsidian documents recall ingest",
+      body: `<p>Memory is tool-driven: the model calls <code>search_memory</code> when it needs stored context. Pick a collection, upload docs from the composer; the farm manages Qdrant and shows an Obsidian graph.</p>` },
+    { id: "harness-terminal", cat: "Harness", title: "Terminal & artifacts", icon: "fa-terminal", gate: "assistant", search: "terminal sandbox open terminal companion harness artifacts download zip",
+      body: `<p>The model can run terminal commands in the farm's Open Terminal sandbox or on a connected companion you trust. Files saved to the artifacts folder appear in the Artifacts tab (download/ZIP/delete).</p>
+      <div class="docs-note">Sandbox is per-user workspace separation, not a hard security boundary.</div>` },
+    { id: "harness-agents", cat: "Harness", title: "Sub-agents & todos", icon: "fa-sitemap", gate: "assistant", search: "agents sub-agents todos tasks capacity reports profiles",
+      body: `<p>Independent subtasks run as background sub-agents with their own context and tool loop. The Agents panel shows status/slots/context; completed runs return a report. Todos show the live checklist.</p>` },
+    { id: "automations", cat: "Harness", title: "Automations", icon: "fa-clock-rotate-left", gate: "assistant", search: "automations cron once event heartbeat scheduled tasks runs history",
+      body: `<p>Schedule tasks or heartbeats (cron, one-time, or event triggers). Each run has a history you can open, and results can notify you.</p>` },
+    { id: "cloud", cat: "Harness", title: "Cloud providers", icon: "fa-cloud", gate: "assistant", search: "cloud ollama openrouter openai deepseek qwen gemini opencode anthropic provider keys",
+      body: `<p>Admins can configure cloud providers per key: Ollama Cloud, OpenRouter, OpenAI, DeepSeek, Qwen, Gemini, OpenCode, and Anthropic via a farm-managed bridge. Cloud models are granted per access key; keys stay in the vault.</p>` },
+    { id: "companions", cat: "Harness", title: "Companions & TUI", icon: "fa-mobile-screen", gate: null, search: "android desktop companion tui lrf harness terminal pairing qr",
+      body: `<p>Thin Harness clients: an Electron desktop app, an Android app, and the <code>lrf</code>/<code>harness</code> terminal UI. Connect with your farm login or a one-time pairing QR/deep link; the desktop companion can act as the Harness terminal.</p>` },
+    /* ---------------- Access ---------------- */
+    { id: "access", cat: "Access", title: "Access, keys & quotas", icon: "fa-key", gate: "access", search: "users keys grants groups models quotas limits access gateway views client",
+      body: `<p>Access is by API key, not IP. Each key sees only its granted models/tools; grants can be set directly or via access groups.</p>
+      <ul><li>Optional daily/weekly/monthly request limits are enforced at the gateway (429 + Retry-After).</li>
+      <li>Surface gates control which pages/tools a key can open.</li></ul>
+      <div class="docs-tip">Changes apply on the next request — no restart.</div>` },
+    { id: "client-config", cat: "Access", title: "Client config", icon: "fa-plug", gate: "client-config", search: "client config endpoint copy openai anthropic key connect",
+      body: `<p>Ready-to-copy connection snippets for your key — every system it can actually use (models, MCP, Skills, Terminal, Harness) with per-system config text and an all-in-one setup.</p>` },
+    { id: "user-page", cat: "Access", title: "Your account", icon: "fa-id-badge", gate: "user", search: "user account api key url copy companion pairing usage logout",
+      body: `<p>Your identity, API key and gateway URL (with a switcher to copy key, URL, or both), companion pairing QR, and your usage stats over time.</p>` },
+    { id: "addons-mcp", cat: "Addons", title: "MCP host", icon: "fa-server", gate: "addons-mcp", search: "mcp model context protocol host servers tools registry grants",
+      body: `<p>Host MCP servers behind one keyed endpoint; grant servers per key. The Harness can call their tools.</p>` },
+    { id: "addons-skills", cat: "Addons", title: "Skills host", icon: "fa-graduation-cap", gate: "addons-skills", search: "skills host catalog export zip scoped tokens opencode sync",
+      body: `<p>Serve private Agent Skills from a catalog; export zips, use derived-token URLs, and sync with OpenCode. Skills are scoped per access key.</p>` },
+    { id: "addons-prompts", cat: "Addons", title: "Prompt library", icon: "fa-scroll", gate: "addons-prompts", search: "prompts library catalog promptmd slash commands host",
+      body: `<p>Browse a public prompt catalog, install reusable prompts, and serve them as slash commands in the Harness.</p>` },
+    { id: "addons-plugins", cat: "Addons", title: "Plugins catalog", icon: "fa-plug-circle-bolt", gate: "addons-plugins", search: "plugins catalog opencode desktop plugins install grants",
+      body: `<p>Farm-managed plugin catalog for desktop companions (OpenCode-style packages work without OpenCode installed). Plugin tools go through the desktop permission policy.</p>` },
+    { id: "addons-memory", cat: "Addons", title: "Memory addon", icon: "fa-brain", gate: "addons-rag", search: "memory qdrant obsidian raft brain visualizer collections pools",
+      body: `<p>The RAG/memory stack: Docker-managed Qdrant, Obsidian graph, and the live Points/Brain visualizer. Access is per-key via memory pools.</p>` },
+    { id: "addons-terminal", cat: "Addons", title: "Terminals", icon: "fa-terminal", gate: "addons-terminal", search: "terminal open terminal sandbox docker per user artifacts egress",
+      body: `<p>Per-user Open Terminal sandbox (Docker-managed), plus the admin Agent PTY. Workspace separation is per-user; set an egress allowlist if needed.</p>` },
+    /* ---------------- Admin ---------------- */
+    { id: "setup", cat: "Admin", title: "Setup guide", icon: "fa-list-check", gate: "setup-guide", search: "setup wizard storage engines model access addons harness ready onboarding",
+      body: `<p>The admin walkthrough: create the admin account, choose storage (shared or sync), install engines, add a model, configure access, addons, Harness defaults, and readiness.</p>` },
+    { id: "peer-agent", cat: "Admin", title: "Peer agents", icon: "fa-server", gate: "admin", search: "peer agent install update token rotate tls discovery systemd scheduled task launchd pairing",
+      body: `<p>Peers run a small token-authenticated agent (systemd+linger on Linux, boot task on Windows, launchd on macOS). Tokens are per-machine, stored as digests; updates are release-driven. Discovery uses UDP 8199.</p>` },
+    { id: "secrets", cat: "Admin", title: "Secrets vault", icon: "fa-lock", gate: "admin", search: "secrets vault fernet hf token agent token env encryption .env",
+      body: `<p>HF token and agent tokens live in an encrypted Fernet vault (.env, 0600), never in YAML or generated scripts. The UI only shows “set” flags, not values.</p>` },
+    { id: "secure-rpc", cat: "Admin", title: "Secure RPC (mTLS)", icon: "fa-shield-halved", gate: "admin", search: "secure rpc mtls tls certs ca tunnel 5399 53000",
+      body: `<p>Optional mutual-TLS transport for RPC (<code>rpc_security: mtls</code>) without changing llama.cpp or port numbering. The master proxies over one TLS tunnel per peer; peers get certs issued/installed automatically.</p>` },
+    { id: "reverse-proxy", cat: "Admin", title: "Reverse proxy & public API", icon: "fa-globe", gate: "admin", search: "reverse proxy nginx tls https public 443 tailscale trusted proxy firewall",
+      body: `<p>Put HTTPS in front with nginx; forwarded headers are trusted only from loopback or <code>FARM_TRUSTED_PROXIES</code>. Tailscale HTTPS is the easiest trusted option. Never expose RPC ports or the UI to the internet.</p>` },
+    { id: "host-deps", cat: "Admin", title: "Host dependencies", icon: "fa-screwdriver-wrench", gate: "admin", search: "host deps docker node uv pipx git install detect",
+      body: `<p>Docker/Node/uv/pipx/git are detected and (optionally) installed on the <b>app machine</b> with OS-aware recipes. Peer engines stay on the agent install path.</p>` },
+    { id: "engine-updates", cat: "Admin", title: "Engine updates", icon: "fa-arrows-rotate", gate: "admin", search: "engine update llama.cpp group preflight version fleet tag",
+      body: `<p>Engines update per machine; a group only updates when every member can reach the same llama.cpp tag. The group update preflights each peer's assets/toolchain first.</p>` },
+    { id: "backup", cat: "Admin", title: "Backups & restore", icon: "fa-box-archive", gate: "admin", search: "backup restore config vault export import",
+      body: `<p>Config lives in <code>config/*.yaml</code> (git-ignored user data) and secrets in the vault. Back up the whole data dir; restore by placing it back and restarting.</p>` },
+    { id: "config-map", cat: "Admin", title: "Configuration map", icon: "fa-folder-tree", gate: "admin", search: "config files machines models groups stores swap settings secrets env",
+      body: `<p>The source of truth is <code>config/*.yaml</code> (machines, groups, models/, stores, swap, settings). The swap host's <code>~/.config/llama-swap/</code> is generated output — never hand-edit it.</p>` },
+    { id: "distribution", cat: "Admin", title: "Distribution", icon: "fa-box-open", gate: "admin", search: "docker ghcr homebrew winget proxmox unraid casaos install release",
+      body: `<p>Install via release packages, Docker compose profiles, GHCR images, Homebrew, winget, or Proxmox/Unraid/CasaOS. Apple Metal cannot run in a Linux container; use the native macOS app.</p>` },
+    { id: "staging", cat: "Admin", title: "Staging & releases", icon: "fa-code-branch", gate: "admin", search: "staging release promote prerelease stage version signature checksum",
+      body: `<p>Pushes to <code>staging</code> build a <code>stage-*</code> prerelease; promote via PR to <code>main</code>. Releases include signed <code>SHA256SUMS.txt</code>; verify before installing.</p>` },
+    { id: "admin-security", cat: "Admin", title: "Security model", icon: "fa-shield", gate: "admin", search: "security lan vpn token auth default deny ipgate middleware grants rpc unauthenticated",
+      body: `<p>Control plane is default-deny (valid key or session cookie for /api and /ws, loopback included). RPC is unauthenticated by design — keep it on a trusted LAN/VPN or use the mTLS wrapper.</p>` },
+    /* ---------------- Help ---------------- */
+    { id: "troubleshooting", cat: "Help", title: "Troubleshooting", icon: "fa-life-ring", gate: null, search: "offline swap down 401 model not loading download failed oom slow rpc",
+      body: `<h4>Machine offline</h4><p>Check power, the peer agent, and TCP 8198 over LAN/VPN; open the machine for Retry.</p>
+      <h4>Swap down</h4><p>Start All or Launch; models load on first request.</p>
+      <h4>401 / access denied</h4><p>Your key lacks the model or surface — ask an admin.</p>
+      <h4>Response interrupted</h4><p>A dropped stream is detected even without the final frame. In the web Harness use the error card's <b>Retry</b>; in the TUI use <code>/retry</code>. Live sync reconnects on its own.</p>
+      <h4>Download failed</h4><p>Open the job's error + log; use Retry to resume missing files.</p>
+      <h4>Slow over RPC</h4><p>Expected: RPC trades speed for reach. Keep models that fit on one box there.</p>` },
+    { id: "faq", cat: "Help", title: "FAQ", icon: "fa-circle-question", gate: null, search: "faq rpc speed matching gpus windows mac security common questions",
+      body: `<p><b>Does RPC need matching GPUs?</b> No, but mismatched cards share the slowest link. <b>Windows peers?</b> Supported via the agent. <b>Expose to the internet?</b> No — use a VPN/Tailscale or the reverse-proxy setup. <b>Can I run CPU-only?</b> Yes, single-box or as an RPC RAM/CPU peer.</p>` },
+    { id: "cli", cat: "Help", title: "CLI (farmctl)", icon: "fa-terminal", gate: null, search: "cli farmctl status start launch tune assistant ask terminal addons deps doctor",
+      body: `<p><code>farmctl</code> drives the same API headlessly: <code>status</code>, <code>start</code>, <code>launch --model</code>, <code>tune</code>, <code>assistant</code>, <code>ask</code>, <code>terminal</code>, <code>addons</code>, <code>deps</code>, <code>doctor</code>.</p>` },
+    { id: "tui", cat: "Help", title: "Terminal UI (lrf)", icon: "fa-keyboard", gate: null, search: "tui lrf harness commands session model search settings export mouse copy retry reconnect outbox interrupted",
+      body: `<p>The <code>lrf</code>/<code>harness</code> TUI shares the Harness. Commands include <code>/session</code>, <code>/model</code>, <code>/search</code>, <code>/settings</code> (including <b>Assistant name</b>), <code>/export</code>, and <code>/retry</code>. Drag to select and copy; Ctrl/Cmd+K opens commands.</p>
+      <ul><li>Live sync reconnects automatically with capped backoff after a farm restart or network blip.</li>
+      <li>Transient reads retry; if a reply is cut off before any text, the message is kept in a local outbox and <code>/retry</code> works even after relaunching.</li></ul>` },
+    { id: "license", cat: "Help", title: "License", icon: "fa-scale-balanced", gate: null, search: "license agpl mit llama.cpp llama-swap",
+      body: `<p>This app is AGPL-3.0; llama.cpp and llama-swap are MIT under their own terms. Network use of modified versions must offer corresponding source.</p>` },
+  ];
+  let cur = localStorage.getItem("farm-docs-topic") || "overview";
+
+  function visible(q) {
+    q = String(q || "").trim().toLowerCase();
+    return DOCS.filter((d) => gateOK(d.gate) &&
+      (!q || (d.title + " " + (d.search || "") + " " + d.body).toLowerCase().includes(q)));
+  }
+  function render() {
+    const list = visible($("#docs-search")?.value || "");
+    const nav = $("#docs-nav"), content = $("#docs-content");
+    if (!nav || !content) return;
+    if (!list.length) { nav.innerHTML = '<span class="docs-empty">No topics.</span>'; content.innerHTML = '<div class="docs-empty">No matching help.</div>'; return; }
+    if (!list.some((d) => d.id === cur)) cur = list[0].id;
+    let navHtml = "", lastCat = "";
+    for (const d of list) {
+      if (d.cat && d.cat !== lastCat) { navHtml += `<div class="docs-cat">${escHtml(d.cat)}</div>`; lastCat = d.cat; }
+      navHtml += `<button type="button" data-doc="${d.id}" class="${d.id === cur ? "sel" : ""}"><i class="fa-solid ${d.icon}"></i>${escHtml(d.title)}</button>`;
+    }
+    nav.innerHTML = navHtml;
+    nav.querySelectorAll("[data-doc]").forEach((b) => {
+      b.onclick = () => { cur = b.dataset.doc; localStorage.setItem("farm-docs-topic", cur); render(); };
+    });
+    const d = list.find((x) => x.id === cur) || list[0];
+    content.innerHTML = `<h3><i class="fa-solid ${d.icon}" style="color:var(--accent)"></i> ${escHtml(d.title)}</h3>` + d.body;
+  }
+  function openDocs() {
+    if (!$("#login-modal")?.classList.contains("hidden")) return;
+    $("#docs-modal")?.classList.remove("hidden");
+    render();
+    setTimeout(() => $("#docs-search")?.focus(), 0);
+  }
+  function closeDocs() { $("#docs-modal")?.classList.add("hidden"); }
+
+  on("#fs-help", "click", openDocs);
+  document.querySelectorAll("#docs-modal [data-docs-close]").forEach((el) => el.addEventListener("click", closeDocs));
+  on("#docs-search", "input", render);
+  document.addEventListener("keydown", (e) => {
+    const typing = /^(INPUT|TEXTAREA|SELECT)$/.test((e.target?.tagName || "")) || e.target?.isContentEditable;
+    if (!typing && e.key === "?") { e.preventDefault(); openDocs(); }
+    if (e.key === "Escape" && !$("#docs-modal")?.classList.contains("hidden")) closeDocs();
+  });
+  window.openFarmDocs = openDocs;
+})();
+
+/* User page credential switcher: API key / URL / URL+key, side by side. */
+(function () {
+  const card = $("#acc-my-key-card");
+  if (!card) return;
+  let mode = localStorage.getItem("farm-cred-mode") || "key";
+  function values() {
+    const key = card.dataset.credKey || "";
+    const url = card.dataset.credUrl || "";
+    return { key, url, both: `URL: ${url}\nKey: ${key}` };
+  }
+  function render() {
+    const v = values();
+    const val = mode === "url" ? v.url : mode === "both" ? v.both : v.key;
+    const el = $("#acc-cred-value");
+    if (el) { el.textContent = val; el.style.whiteSpace = mode === "both" ? "pre-wrap" : "nowrap"; }
+    card.querySelectorAll("[data-cred]").forEach((b) => b.classList.toggle("active", b.dataset.cred === mode));
+    const btn = $("#acc-cred-copy");
+    if (btn) btn.innerHTML = '<i class="fa-solid fa-copy"></i> Copy' + (mode === "url" ? " URL" : mode === "both" ? " both" : " key");
+  }
+  window.__renderCred = render;
+  card.querySelectorAll("[data-cred]").forEach((b) => {
+    b.onclick = () => { mode = b.dataset.cred; localStorage.setItem("farm-cred-mode", mode); render(); };
+  });
+  on("#acc-cred-copy", "click", async () => {
+    const v = values();
+    const val = mode === "url" ? v.url : mode === "both" ? v.both : v.key;
+    try { await copyText(val); toast("copied", "ok"); }
+    catch (_) { toast("clipboard unavailable", "bad"); }
+  });
+  render();
+})();
+
+/* Settings → Motion: nice on/off chip-switch for animations. */
+(function () {
+  const b = document.getElementById("set-calm");
+  if (!b) return;
+  const lbl = document.getElementById("set-calm-label");
+  function sync() {
+    const animOn = !(window.__farmCalmOn && window.__farmCalmOn());
+    b.setAttribute("aria-pressed", animOn ? "true" : "false");
+    if (lbl) lbl.textContent = animOn ? "Animations on" : "Animations off";
+  }
+  b.addEventListener("click", () => {
+    const animOn = b.getAttribute("aria-pressed") === "true";
+    // calm is the inverse of "animations on": pass the CURRENT animOn so the
+    // state flips (on -> off, off -> on).
+    if (window.__farmSetCalm) window.__farmSetCalm(animOn);
+    sync();
+  });
+  sync();
+})();
+
+
+/* Calm must win even if a theme change tries to restart the background. */
+(function () {
+  if (typeof applyRibbons !== "function") return;
+  const orig = applyRibbons;
+  applyRibbons = function () {
+    if (window.__farmCalmOn && window.__farmCalmOn()) {
+      try { stopBackground(); } catch (_) {}
+      const cv = document.getElementById("bg-waves");
+      if (cv) cv.style.display = "none";
+      return;
+    }
+    return orig.apply(this, arguments);
+  };
+})();

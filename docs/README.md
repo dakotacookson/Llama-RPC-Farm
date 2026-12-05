@@ -4,17 +4,19 @@ Web UI (FastAPI, port 8199) that manages a llama.cpp RPC cluster through
 peer agents: a Linux master runs llama-swap + llama-server, peers run
 `ggml-rpc-server`. Agents ship as separate platform packages.
 Frontend is vanilla JS; all state lives in `config/*.yaml`.
+In the running app, press `?` (or the **Help** button) for access-aware
+help, and `Ctrl`/`⌘` + `K` for the command palette.
 
 ## Reading order
 
 | Doc | What it covers |
 |-----|----------------|
 | [quickstart.md](quickstart.md) | One-command solo demo, Docker, starter recipes, endpoints |
-| [assistant.md](assistant.md) | Harness tab: per-user chat, tools/memory/terminal, cloud provider catalog, per-model contexts, ordered chat sync |
+| [assistant.md](assistant.md) | Harness tab: per-user chat, assistant name, tools/memory/terminal, cloud provider catalog, per-model contexts, ordered chat sync, live-sync reconnect and interrupted-turn recovery |
 | [cloud-providers.md](cloud-providers.md) | Provider presets, discovery, per-model contexts, Anthropic bridge, provider endpoints |
 | [prompts-addons.md](prompts-addons.md) | Prompt store, ownership, create/import/lifecycle tools, HTTP endpoints |
 | [plugins-addons.md](plugins-addons.md) | Farm-managed desktop plugin catalog, runtime shims, per-key default-deny |
-| [harness-terminal.md](harness-terminal.md) | LRF TUI (`harness`/`lrf`): login, provider/model picker, machine header, stop controls, parity with the web Harness |
+| [harness-terminal.md](harness-terminal.md) | LRF TUI (`harness`/`lrf`): login, provider/model picker, machine header, stop controls, `/retry`, auto-reconnect, local outbox, parity with the web Harness |
 | [litellm-proxy.md](litellm-proxy.md) | Trial LiteLLM cloud gateway and the farm-managed Anthropic bridge |
 | [setup.md](setup.md) | Full setup & installation guide: prerequisites, vault, machines, stores, llama.cpp build, llama-swap, gateway, client config, troubleshooting |
 | [staging.md](staging.md) | Staging branch, downloaded test builds, and manual promotion to main |

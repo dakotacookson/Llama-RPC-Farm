@@ -100,6 +100,9 @@ Qdrant collections, the terminal sandbox identity, and the stored conversation.
 - The message log sticks to the bottom only when already near it, so scrolling
   up to read doesn't get yanked back.
 - Chats can be searched by title; an empty chat shows starter suggestions.
+- **Assistant name** (Settings → Generation, and the TUI `/settings` picker)
+  is per user and injected into the dynamic system prompt, so the model can
+  introduce itself by the name you chose.
 - The old separate Image / Document / Speech buttons and the integrated
   Decision mode are removed. The standalone **Decision** test tab remains.
 
@@ -197,6 +200,15 @@ must not fall back to `skill_create` unless the user explicitly asks.
   TUI session picker show the backend machine and workspace when known.
 - Assistant text and tool calls are persisted as ordered `segments`; interleaved
   narration/tool output re-renders in the original order after reload.
+- **Live sync reconnects** on its own. The web client retries its settings
+  event stream with capped backoff (and recovers if the browser closes it);
+  the TUI reconnects its sync stream with jittered backoff up to 30 s.
+- **Interrupted turns are recoverable.** A stream that ends without its
+  terminal frame is treated as a dropped connection rather than a clean
+  finish. The web Harness shows a Retry/Details error card; the TUI keeps an
+  interrupted message in a local outbox and offers `/retry`. The farm persists
+  the finished turn server-side before the terminal frame, so a client that
+  disconnects right after the last token still sees the answer on reload.
 
 ## Companion terminal harness
 
@@ -251,11 +263,14 @@ spawns more agents. The main chat folds their reports into one answer.
   rebuild or scroll jump); a new/removed agent is the only structural change.
   Click a card to watch its live transcript and tool steps, or cancel it.
   Completed transcripts persist per owner (encrypted store, last 40).
-- **Reliability/retries**: sub-agent model calls retry up to 3× on transient
-  429/5xx and on malformed tool-call JSON (llama-server's "Failed to parse
-  tool call arguments"), with a corrective nudge to keep tool arguments small
-  and avoid large heredocs. Unknown per-task `model` overrides fall back to the
-  chat model with a warning instead of launching against a hallucinated id.
+- **Reliability/retries**: model calls share one retry policy
+  (`src/model_retry.py`): up to 5 attempts with jittered exponential backoff,
+  a server `Retry-After` honored but capped at 15 s, and a separate retry nudge
+  for malformed tool-call JSON (llama-server's "Failed to parse tool call
+  arguments") that keeps tool arguments small and avoids large heredocs. The
+  same policy covers transient 429/5xx and connection errors. Unknown per-task
+  `model` overrides fall back to the chat model with a warning instead of
+  launching against a hallucinated id.
   The orchestrator is told to split failed work into smaller tasks and retry;
   tool loops are uncapped by default; profile step budgets or request max_rounds can cap them.
 - **Decision policy** (dynamic prompt): clarify below 0.5 confidence →
@@ -603,7 +618,9 @@ browser localStorage.
   block. Reasoning is display-only; it is not re-sent as assistant context.
 - **Streaming:** both direct chat and the tool-calling loop stream content
   deltas as they arrive; tool calls/results are emitted as separate SSE
-  events before the final answer.
+  events before the final answer. A structured `{"type":"done"}` event and
+  `[DONE]` close the stream, so a truncated response is detected instead of
+  being mistaken for a completed one.
 - **Model preflight:** before a send, the UI calls `POST /api/assistant/warm`
   for every model that turn needs (audio, embedding, chat/vision) and waits
   for all to be ready before audio transcription, ingest, recall, or chat.

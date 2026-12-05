@@ -49,6 +49,9 @@ machine as master. Chat testing is a native tab in the same UI (no extra service
 - Shell-injection tests (`test_shell_injection.py`,
   `test_script_injection.py`) fail on any unquoted metacharacter from
   user-controlled values — a feature; keep the quoting.
+- Farm Addons stores are isolated per test (`FARM_ADDONS_CONFIG_DIR`,
+  `FARM_ADDONS_SKILLS_DIR`, `FARM_ADDONS_LOG_DIR` point at `tmp_path`), so a
+  test can never write into the operator's live Skills catalog or logs.
 
 ## Syntax gates (no linter configured)
 

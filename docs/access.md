@@ -301,16 +301,17 @@ for the main chat; every concurrent request gets the model's full context.
 
 ## User page and pairing
 
-The **User** page shows your identity, role, API key/copy control, model access,
+The **User** page shows your identity, role, credentials, model access,
 request limits, usage, and the companion pairing card.
 
+- Credentials use a segmented switcher: **API key**, **URL**, or **URL + key**.
+  Copy adapts to the selected form, so you can paste a bare key, a gateway base
+  URL, or a ready-to-use pair into a client.
 - The API key is shown only for a real per-user identity; console/non-admin
   sessions may not have a copy path.
 - **Show pairing QR** creates a one-time code that expires in 5 minutes. The
   QR/deep link contains the farm HTTPS URL, pairing code, and TLS fingerprint;
   the companion exchanges it for the user key and pins the certificate.
-- The farm URL is not duplicated on the User page anymore; pairing and client
-  config carry it automatically.
 - Pairing is login-only for the user. Self-signed farms use trust-on-first-use,
   then strict pinning. Other users cannot reuse the one-time code.
 

@@ -103,6 +103,7 @@ type Settings struct {
 	DecisionModel     string   `json:"decision_model"`
 	Collection        string   `json:"collection"`
 	SystemPrompt      string   `json:"system_prompt"`
+	AssistantName     string   `json:"assistant_name"`
 	Skills            []string `json:"skills"`
 	MCPServers        []string `json:"mcp_servers"`
 	Prompts           []string `json:"prompts"`

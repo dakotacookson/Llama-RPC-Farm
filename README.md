@@ -63,13 +63,17 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
   [Memory addons](docs/memory-addons.md), and [Terminals](docs/terminals.md).
 
 - **Harness** — one per-user chat across chat, vision, audio dictation,
-  document memory, and tools. Pick which Skills and MCP servers the model may
-  use, optionally enable the per-user terminal sandbox, and watch the tool
-  calls it makes. Cloud providers are configured per user from a preset card
-  list (Ollama Cloud, OpenRouter, OpenAI, DeepSeek, Qwen, Gemini, OpenCode,
-  Anthropic through a farm-managed bridge), with discovered per-model contexts.
-  Settings and history stay scoped to the signed-in user.
-  See [Harness](docs/assistant.md) and the
+  document memory, and tools. Give the assistant a name, pick which Skills and
+  MCP servers the model may use, optionally enable the per-user terminal
+  sandbox, and watch the tool calls it makes. Live sync reconnects on its own;
+  retries handle transient provider errors; an interrupted reply is detected
+  and can be retried instead of silently lost. Cloud providers are configured
+  per user from a preset card list (Ollama Cloud, OpenRouter, OpenAI, DeepSeek,
+  Qwen, Gemini, OpenCode, Anthropic through a farm-managed bridge), with
+  discovered per-model contexts. Settings and history stay scoped to the
+  signed-in user. The **Help** modal (`?`) documents everything in-app, and the
+  User page copies your API key, gateway URL, or both. See
+  [Harness](docs/assistant.md) and the
   [Android/desktop companion apps](https://github.com/dakotacookson/llama-farm-chat-companion).
 
   <p align="center">
@@ -94,7 +98,8 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
   task, company, collection), shows sharded variants as one model, and
   downloads them as self-contained per-model folders (weights + shards,
   `mmproj`/draft GGUFs, tokenizer metadata, license). Xet-backed repos use
-  `hf_xet` when installed.
+  `hf_xet` when installed. Failed or canceled jobs have a real **Retry** that
+  re-plans the bundle and resumes only the missing files.
 
   ![Hugging Face browser: search, filter by quant/task, download to a store](docs/img/downloads-2026b.png)
 
