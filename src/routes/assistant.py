@@ -945,8 +945,9 @@ async def _desktop_plugin_catalog(owner: str, wait: float | None = None) -> dict
     cached = _PLUGIN_TOOLS_CACHE.get(owner)
     if cached and now - cached.get("ts", 0) < cached.get("ttl", 10):
         return cached.get("catalog") or {"tools": [], "commands": [], "agents": []}
+    kwargs = {} if wait is None else {"wait": wait}
     res = await companion_harness.enqueue_job(
-        owner, {"kind": "fs", "op": "plugin_catalog", "args": {}}, 8, wait=wait)
+        owner, {"kind": "fs", "op": "plugin_catalog", "args": {}}, 8, **kwargs)
     ok = bool(res.get("ok"))
     err = str(res.get("error") or "")
     data = res.get("data") if ok else None
