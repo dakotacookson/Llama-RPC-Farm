@@ -91,6 +91,8 @@ def test_learned_skills_live_on_skills_page():
         js = f.read()
     assert "loadAddonsLearning" in js
     assert "/dismiss" in js
+    # Guard the TDZ regression: brainOk must be declared before its first use.
+    assert js.index("const brainOk") < js.index('_memStat("Harness brain"')
 
 
 def test_memory_settings_exposes_brain_controls():

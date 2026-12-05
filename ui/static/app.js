@@ -16629,6 +16629,9 @@ async function loadMemoryHub() {
         nNotes = (nn.points || []).length;
       } catch (_) {}
     }
+    const brainOk = !!(brain && brain.memory);
+    const brainActive = brainOk && (((brain.memory.active) || 0) > 0
+      || ((brain.memory.episodes) || 0) > 0);
     if (statsHost) {
       const running = (q.running ? 1 : 0) + (obsReady ? 1 : 0);
       statsHost.innerHTML = [
@@ -16654,9 +16657,6 @@ async function loadMemoryHub() {
       chips: (o.running ? ["vault linked"] : ["not running"]).concat(nNotes != null ? [nNotes + " notes"] : []),
       note: "Obsidian provider and client config."
     }));
-    const brainOk = !!(brain && brain.memory);
-    const brainActive = brainOk && (((brain.memory.active) || 0) > 0
-      || ((brain.memory.episodes) || 0) > 0);
     const hasSrc = (nCols > 0) || obsReady || brainActive;
     cards.push(_memHubCard({
       icon: "brain", title: "Harness brain", desc: "File-first memory (per user)",
