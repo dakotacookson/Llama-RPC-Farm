@@ -781,15 +781,13 @@ main {
     min-width: var(--sidebar-w);
   }
   body.sidebar-hidden #sidebar { transform: translateX(-100%); }
-  /* desktop has no collapse control; the mobile drawer needs one */
-  #sidebar-toggle { display: inline-grid; left: 12px; }
-  body:not(.sidebar-hidden) #sidebar-toggle { left: calc(var(--sidebar-w) - 18px); }
-  body.sidebar-hidden #sidebar-toggle i { transform: rotate(180deg); }
-  body:not(.sidebar-hidden) #sidebar-toggle i { transform: rotate(0deg); }
-  main { padding-top: 56px; }
+  /* Mobile nav uses an edge-swipe (see app.js); no fixed hamburger to
+     overlap the page header. */
+  #sidebar-toggle { display: none !important; }
+  main { padding-top: var(--s-4); }
 }
 @media (max-width: 560px) {
-  main { padding: var(--s-4) var(--s-4) var(--s-6); padding-top: 56px; }
+  main { padding: var(--s-4) var(--s-4) var(--s-6); }
 }
 
 h2 {
@@ -7585,12 +7583,16 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
   #tab-assistant .asst-header .addon-hero-icon { display:none; }
   #tab-assistant .asst-header {
     display:grid;
-    grid-template-columns:auto minmax(0,1fr) auto auto auto;
-    grid-template-areas:"menu title status settings notif";
+    grid-template-columns:minmax(0,1fr) auto auto auto;
+    grid-template-areas:"title status settings notif";
     align-items:center;
     column-gap:4px; row-gap:0;
   }
-  #tab-assistant #asst-side-toggle { grid-area:menu; }
+  /* Chats/Tools drawer opens with a swipe; the redundant hamburger and the
+     machine chip (also in the side panel's Machine tab) are hidden on phones
+     so they can't overlap the title. */
+  #tab-assistant #asst-side-toggle { display:none !important; }
+  #tab-assistant #asst-machine-chip { display:none !important; }
   #tab-assistant .asst-head-copy { grid-area:title; min-width:0 !important; }
   #tab-assistant .asst-head-copy h2 {
     font-size:1.05em; white-space:nowrap; overflow:hidden;
@@ -8109,4 +8111,31 @@ body.companion main > #tab-settings.active {
   height: auto !important;
   min-height: 0 !important;
   overflow: auto !important;
+}
+
+/* ============================== mobile / embedded WebView polish ============================== */
+/* Best practice for wrapped apps: the native shell owns the top chrome, so on
+   phones the companion hides the web status strip instead of stacking two
+   headers. Content fills the dynamic viewport and the composer respects the
+   home-indicator inset. */
+html { -webkit-text-size-adjust: 100%; }
+img, video, canvas { max-width: 100%; }
+button, [role="button"], .fs-main, .small { touch-action: manipulation; }
+
+@media (max-width: 720px) {
+  body.companion #farm-status-strip { display: none !important; }
+  #fs-version, #fs-machines, #fs-swap { display: none !important; }
+  .fs-main { flex: 1 1 auto; min-width: 0; }
+  .fs-main kbd { display: none; }
+  .farm-status .small { min-height: 40px; min-width: 40px; }
+  #tab-assistant .asst-composer {
+    padding-bottom: max(12px, env(safe-area-inset-bottom)) !important;
+  }
+  #asst-input, .asst-composer textarea, .asst-composer input { font-size: 16px; }
+  .asst-log { -webkit-overflow-scrolling: touch; overscroll-behavior: contain; }
+}
+
+@media (pointer: coarse) {
+  .farm-status button, .small { min-height: 40px; }
+  #sidebar nav button, .sidebar-footer button { min-height: 44px; }
 }

@@ -20284,6 +20284,57 @@ function _asstInitSide() {
   _asstSyncMobileChrome();
 }
 
+// Mobile navigation gestures: swipe right opens a drawer, swipe left closes.
+// The hamburger buttons are hidden on phones; a swipe from the left edge opens
+// the farm nav (or the Harness panel when there is no farm sidebar), and a
+// swipe inside the Harness opens its Chats/Tools panel.
+function _initMobileSwipeNav() {
+  if (!('ontouchstart' in window)) return;
+  const mqNav = window.matchMedia('(max-width: 880px)');
+  const mqHarness = window.matchMedia('(max-width: 720px)');
+  let sx = 0, sy = 0, t0 = 0, tracking = false, edge = false, target = null;
+  const ignore = (el) => {
+    try {
+      return !!(el && el.closest &&
+        el.closest('input,textarea,select,pre,table,[contenteditable="true"],.asst-composer,.flow-canvas'));
+    } catch (_) { return false; }
+  };
+  document.addEventListener('touchstart', (e) => {
+    if (e.touches.length !== 1 || ignore(e.target)) { tracking = false; return; }
+    const t = e.touches[0];
+    sx = t.clientX; sy = t.clientY; t0 = Date.now();
+    tracking = true; edge = sx <= 28; target = e.target;
+  }, { passive: true });
+  document.addEventListener('touchend', (e) => {
+    if (!tracking) return;
+    tracking = false;
+    const t = e.changedTouches && e.changedTouches[0];
+    if (!t) return;
+    const dx = t.clientX - sx;
+    const dy = t.clientY - sy;
+    if (Date.now() - t0 > 900) return;
+    if (Math.abs(dx) < 60 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+    const companion = document.body.classList.contains('companion');
+    const wrap = document.getElementById('asst-wrap');
+    const harnessOpen = !!(wrap && !wrap.classList.contains('side-collapsed'));
+    const inHarness = !!(target && target.closest &&
+      target.closest('#tab-assistant.active'));
+    if (mqHarness.matches && inHarness && (!edge || companion)) {
+      if (dx > 0 && !harnessOpen) { _asstSetSideCollapsed(false); return; }
+      if (dx < 0 && harnessOpen) { _asstSetSideCollapsed(true); return; }
+    }
+    if (!companion && mqNav.matches) {
+      const hidden = document.body.classList.contains('sidebar-hidden');
+      if (dx > 0 && edge && hidden) {
+        document.body.classList.remove('sidebar-hidden');
+        return;
+      }
+      if (dx < 0 && !hidden) document.body.classList.add('sidebar-hidden');
+    }
+  }, { passive: true });
+}
+_initMobileSwipeNav();
+
 function _asstNearBottom(el, threshold = 80) {
   if (!el) return true;
   return el.scrollHeight - el.scrollTop - el.clientHeight < threshold;
