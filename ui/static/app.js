@@ -19360,6 +19360,15 @@ on("#asst-provider-delete", "click", () => _asstDeleteProvider(($("#asst-provide
 on("#asst-provider-close", "click", _asstCloseProviderModal);
 document.querySelectorAll("[data-provider-close]").forEach(el => el.addEventListener("click", _asstCloseProviderModal));
 on("#asst-custom-agents-save", "click", () => _asstSaveCustom("agents"));
+on("#asst-log", "click", (e) => {
+  const retry = e.target.closest("[data-asst-retry]");
+  if (retry) { _asstRetrySend(_asst.lastFailed); return; }
+  const details = e.target.closest("[data-asst-err-details]");
+  if (details) {
+    const pre = details.closest(".chat-err-card")?.querySelector(".chat-err-details");
+    if (pre) pre.hidden = !pre.hidden;
+  }
+});
 on("#asst-harness-cards", "click", (e) => {
   const card = e.target.closest("[data-harness-id]");
   if (card) _asstSelectHarness(card.dataset.harnessId);
@@ -22527,6 +22536,7 @@ async function asstSend() {
   }
   const images = [...(_asst.images || [])];
   const userText = text || (capability === "vision" ? "[image]" : "");
+  _asst.lastSend = { rawText: text, userContent: userText, images: [...images] };
   const userMsg = { role: "user", content: userText };
   if (images.length) userMsg.images = images;
   _asst.history.push(userMsg);
@@ -22750,11 +22760,13 @@ async function asstSend() {
       if (renderRaf) return;
       renderRaf = requestAnimationFrame(doRender);
     };
+    let sawDone = false;
     const consumeLine = (ln) => {
       const t = String(ln || "").trim();
       if (!t.startsWith("data:")) return;
       const payload = t.slice(5).trim();
-      if (!payload || payload === "[DONE]") return;
+      if (!payload) return;
+      if (payload === "[DONE]") { sawDone = true; return; }
       let ev; try { ev = JSON.parse(payload); } catch (_) { return; }
       if (ev.error) throw new Error(ev.error);
       if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
@@ -22834,6 +22846,9 @@ async function asstSend() {
     }
     buf += dec.decode();
     if (buf.trim()) consumeLine(buf);
+    if (!sawDone && !_asst.stopRequested) {
+      throw new Error("response interrupted — the connection dropped before completion");
+    }
     flushTextSegment();
     // The SSE turn is over, so no tool can still be running. Close any row
     // whose result event was lost or never emitted.
@@ -22882,6 +22897,8 @@ async function asstSend() {
                          })) } : {}),
                          ...(segPayload.length ? { segments: segPayload } : {}) });
     _asstSaveHistory();
+    _asst.lastSend = null;
+    _asst.lastFailed = null;
     _asstSetStatus("ready", "status-ok");
   } catch (e) {
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
@@ -22907,9 +22924,20 @@ async function asstSend() {
       }
       _asstSetStatus("stopped", "status-warn");
     } else {
-      holder.innerHTML = `<p class="status-bad">${escHtml(e.message)}</p>`;
+      const msg = (e && e.message) ? String(e.message) : String(e || "request failed");
+      const stack = (e && e.stack) ? String(e.stack) : msg;
+      _asst.lastFailed = _asst.lastSend;
+      holder.innerHTML =
+        `<div class="chat-err-card" style="border:1px solid var(--bad,#d05);border-radius:10px;padding:10px 12px">` +
+        `<p class="status-bad" style="margin:0 0 8px"><b>Request failed.</b> ${escHtml(msg)}</p>` +
+        `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">` +
+        (_asst.lastFailed ? `<button type="button" class="small" data-asst-retry>Retry</button>` : "") +
+        `<button type="button" class="small" data-asst-err-details>Details</button>` +
+        `</div>` +
+        `<pre class="chat-err-details" hidden style="white-space:pre-wrap;margin:8px 0 0;font-size:11px;opacity:.75">${escHtml(stack)}</pre>` +
+        `</div>`;
       _asstSetStatus("error", "status-bad");
-      toast(e.message, "bad");
+      toast(msg, "bad");
     }
   } finally {
     const stopped = _asst.stopRequested;
@@ -22927,6 +22955,37 @@ async function asstSend() {
       setTimeout(() => { _asstOutboxFlush().catch(() => {}); }, 250);
     }
   }
+}
+
+async function _asstRetrySend(info) {
+  if (!info) return;
+  const content = info.userContent;
+  // Remove the failed turn's user message (and any empty assistant shell) so
+  // the retry doesn't duplicate history.
+  for (let i = _asst.history.length - 1; i >= 0; i--) {
+    const m = _asst.history[i];
+    if (m.role === "assistant" && !String(m.content || "").trim()) {
+      _asst.history.splice(i, 1);
+      continue;
+    }
+    if (m.role === "user" && m.content === content) {
+      _asst.history.splice(i, 1);
+      break;
+    }
+    break;
+  }
+  _asst.lastFailed = null;
+  _asstRenderHistory();
+  try { await _asstSaveHistory(); } catch (_) {}
+  _asst.images = Array.isArray(info.images) ? [...info.images] : [];
+  _asstRenderAttachments();
+  const input = $("#asst-input");
+  if (input) {
+    input.value = info.rawText || "";
+    _asstAutoGrow();
+    input.focus();
+  }
+  await asstSend();
 }
 
 async function _asstEnsureDocContext(docIds) {
@@ -23463,6 +23522,27 @@ function _asstStartSettingsStream() {
           _asstRefreshHarnessState();
         }
       } catch (_) {}
+    };
+    es.onopen = () => {
+      _asst.settingsStreamRetry = 0;
+      clearTimeout(_asst.settingsReconnectTimer);
+      _asst.settingsReconnectTimer = null;
+    };
+    es.onerror = () => {
+      // EventSource retries automatically while CONNECTING. If the browser
+      // gives up (CLOSED), rebuild the stream ourselves with capped backoff
+      // so live settings/chat/notification sync can never stay dead.
+      if (es.readyState !== EventSource.CLOSED) return;
+      if (_asst.settingsStream !== es) return;
+      _asst.settingsStream = null;
+      const n = Math.min(6, (_asst.settingsStreamRetry || 0) + 1);
+      _asst.settingsStreamRetry = n;
+      const delay = Math.min(30000, 1000 * (1 << (n - 1)));
+      clearTimeout(_asst.settingsReconnectTimer);
+      _asst.settingsReconnectTimer = setTimeout(() => {
+        _asst.settingsReconnectTimer = null;
+        _asstStartSettingsStream();
+      }, delay);
     };
     _asst.settingsStream = es;
   } catch (_) {}

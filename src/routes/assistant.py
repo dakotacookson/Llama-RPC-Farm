@@ -40,6 +40,7 @@ import config_loader as cfg
 import engine_registry
 import features
 import farm_native
+import model_retry
 import runtime_paths
 import secrets_vault
 import settings_store
@@ -3135,7 +3136,7 @@ async def assistant_warm(w: WarmIn, request: Request):
         timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
                                 pool=60.0)
         last = ""
-        for attempt in range(3):
+        for attempt in range(model_retry.MAX_ATTEMPTS):
             try:
                 async with httpx.AsyncClient(timeout=timeout) as client:
                     r = await client.post(_gateway_url(path), json=payload,
@@ -3144,18 +3145,23 @@ async def assistant_warm(w: WarmIn, request: Request):
                 last = f"{type(e).__name__}: {e}"
                 _alog("warm_retry model=%s attempt=%d error=%s",
                       mid, attempt + 1, last[:300], level=logging.WARNING)
-                if attempt < 2:
-                    await asyncio.sleep(1.5 * (attempt + 1))
+                if (attempt < model_retry.MAX_ATTEMPTS - 1
+                        and model_retry.is_retryable(last)):
+                    await asyncio.sleep(model_retry.backoff_delay(
+                        attempt, model_retry.parse_retry_after(last)))
                     continue
                 break
             if r.status_code < 400 or mid in _swap_running_models():
                 _alog("warm_ready model=%s", mid)
                 return mid
             last = f"HTTP {r.status_code} {r.text[:400]}"
-            if r.status_code in (500, 502, 503) and attempt < 2:
+            if (r.status_code in (429, 500, 502, 503, 504)
+                    and attempt < model_retry.MAX_ATTEMPTS - 1):
                 _alog("warm_retry model=%s attempt=%d error=%s",
                       mid, attempt + 1, last[:300], level=logging.WARNING)
-                await asyncio.sleep(1.5 * (attempt + 1))
+                await asyncio.sleep(model_retry.backoff_delay(
+                    attempt, model_retry.parse_retry_after(r.headers.get(
+                        "Retry-After", ""))))
                 continue
             break
         _alog("warm_error model=%s error=%s", mid, last[:500],
@@ -5147,11 +5153,7 @@ async def _execute_tool_text(name, args, spec, user, session,
 
 
 def _is_model_retryable(msg: str) -> bool:
-    m = str(msg).lower()
-    return any(s in m for s in (
-        "parse tool call", "parse_error", "invalid string", "failed to parse",
-        "(429", " 429", "(500", " 500", "(502", " 502", "(503", " 503",
-        "(504", " 504", "timeout", "connection", "temporarily"))
+    return model_retry.is_retryable(msg)
 
 
 def _model_retry_nudge(msg: str) -> str:
@@ -5309,7 +5311,7 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                 payload["tool_choice"] = "auto"
             text, reasoning, calls = "", "", {}
             last_err = None
-            for attempt in range(3):
+            for attempt in range(model_retry.MAX_ATTEMPTS):
                 if agent["cancel"].is_set():
                     raise asyncio.CancelledError()
                 content_parts, reasoning_parts, calls = [], [], {}
@@ -5377,13 +5379,16 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     last_err = e
                     msg = str(e)
                     assistant_agents.reset_live(aid)
-                    if attempt < 2 and _is_model_retryable(msg):
+                    if (attempt < model_retry.MAX_ATTEMPTS - 1
+                            and _is_model_retryable(msg)):
                         assistant_agents.add_step(
                             aid, "retry", "model",
                             f"attempt {attempt + 1} failed: {msg[:400]}")
                         convo.append({"role": "user",
                                       "content": _model_retry_nudge(msg)})
-                        await asyncio.sleep(0.8 * (attempt + 1))
+                        delay = model_retry.backoff_delay(
+                            attempt, model_retry.parse_retry_after(msg))
+                        await asyncio.sleep(delay)
                         continue
                     raise
             if last_err is not None:
@@ -5901,6 +5906,29 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 {"choices": [{"delta": {"content": final}}]}) + "\n\n"
         if final:
             yield "data: " + json.dumps({"final": str(final)[:200000]}) + "\n\n"
+        # Persist the completed turn server-side so a client that disconnects
+        # right after the last token (or a farm restart) still has the answer
+        # on next load. The client's richer save (tools/reasoning) wins later.
+        chat_id = str(getattr(c, "chat_id", "") or "")
+        if chat_id:
+            try:
+                # Save the client's clean conversation (no injected system
+                # prompt/tool scaffolding) plus the final assistant turn.
+                saved = [{"role": str(getattr(m, "role", "user") or "user"),
+                          "content": str(getattr(m, "content", "") or "")}
+                         for m in (getattr(c, "messages", None) or [])]
+                saved.append({"role": "assistant", "content": str(final or "")})
+                await run_in_threadpool(
+                    _save_chat, _owner(request), chat_id, saved,
+                    None, None, _store_key(request))
+            except Exception as e:  # noqa: BLE001
+                _alog("turn_persist_failed chat=%s error=%s",
+                      chat_id, str(e)[:300], level=logging.WARNING)
+        # Structured terminal marker (in addition to [DONE]) so clients can
+        # distinguish a clean finish from a truncated stream even when a proxy
+        # swallows the [DONE] frame.
+        yield "data: " + json.dumps(
+            {"type": "done", "final": str(final or "")[:200000]}) + "\n\n"
         yield "data: [DONE]\n\n"
         _alog("chat_done model=%s mode=tools chars=%d", c.model, len(final or ""))
 

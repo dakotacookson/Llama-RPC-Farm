@@ -56,7 +56,12 @@ GUI through commands and a chat-first interface:
 - artifacts/agents: `/artifacts`, `/artifact-download`, `/artifact-delete`; sub-agents appear in the live side panel
 - automations/notifications: `/automations`, `/automation-run`, `/automation-toggle`, `/automation-delete`, `/notifications`
 - stop: `/stop` or `esc`/`ctrl+x`
+- recovery: `/retry` resends a message whose turn was interrupted
 - `/reload` resynchronizes from the farm
+
+Live sync reconnects automatically with capped backoff if the farm restarts or
+the network drops. If a response is cut off before any text arrives, the
+message is kept in a local outbox and `/retry` works even after relaunching.
 
 ## Keys
 
