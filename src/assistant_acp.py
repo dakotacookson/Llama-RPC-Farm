@@ -231,6 +231,11 @@ class AcpSession:
             return result.get("sessionId") or session_id
         return session_id if result is not None else None
 
+    async def set_model(self, session_id, model_id):
+        """Legacy ACP model selection (Kiro v2 and similar)."""
+        await self._request("session/set_model", {
+            "sessionId": session_id, "modelId": str(model_id)})
+
     async def prompt(self, session_id, text, *, idempotency_key="", images=None):
         """Send a turn; resolves when the matching prompt response arrives.
 

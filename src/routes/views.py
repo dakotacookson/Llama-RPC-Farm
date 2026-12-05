@@ -62,6 +62,8 @@ async def list_views(r: Request):
                      if e.get("prompts") is not None else None),
          "agents": (sorted(e["agents"])
                     if e.get("agents") is not None else None),
+         "harness_backends": (sorted(e["harness_backends"])
+                              if e.get("harness_backends") is not None else None),
          "assistant": e.get("assistant", True),
          "addons": (sorted(e["addons"])
                     if e.get("addons") is not None else None),
@@ -154,6 +156,7 @@ class KeyIn(pydantic.BaseModel):
     plugins: list[str] | None = None      # None = all plugins
     prompts: list[str] | None = None      # None = all prompts
     agents: list[str] | None = None       # None = all agent roles
+    harness_backends: list[str] | None = None  # None = all enabled harnesses
     assistant: bool | None = None
     addons: list[str] | None = None
     catalogs: list[str] | None = None
@@ -203,6 +206,11 @@ async def key_generate(k: KeyIn, r: Request):
         ent["plugins"] = [s.strip() for s in k.plugins if s.strip()]
     if k.prompts is not None:
         ent["prompts"] = [s.strip() for s in k.prompts if s.strip()]
+    if k.agents is not None:
+        ent["agents"] = [s.strip() for s in k.agents if s.strip()]
+    if k.harness_backends is not None:
+        ent["harness_backends"] = [s.strip() for s in k.harness_backends
+                                   if s.strip()]
     if k.assistant is not None:
         ent["assistant"] = bool(k.assistant)
     if k.addons is not None:
@@ -300,6 +308,12 @@ async def key_update(token_masked: str, k: KeyIn, r: Request):
             new_ent["agents"] = [s.strip() for s in k.agents if s.strip()]
         elif "agents" in ent:
             new_ent["agents"] = ent.get("agents")
+        if k.harness_backends is not None:
+            new_ent["harness_backends"] = [s.strip()
+                                           for s in k.harness_backends
+                                           if s.strip()]
+        elif "harness_backends" in ent:
+            new_ent["harness_backends"] = ent.get("harness_backends")
         if "mcp_tools" in k.model_fields_set:
             if k.mcp_tools is None:
                 new_ent.pop("mcp_tools", None)

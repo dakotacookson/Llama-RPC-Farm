@@ -4628,7 +4628,8 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 					lp.Items = append(lp.Items, pickerItem{ID: id, Label: strings.TrimPrefix(id, "ollama:"), Selected: id == m.settings.ChatModel})
 				}
 			}
-		} else if choice == "harness" {
+		} else if choice == "harness" || strings.HasPrefix(choice, "harness:") {
+			wanted := strings.TrimPrefix(choice, "harness:")
 			return func() tea.Msg {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
@@ -4650,6 +4651,12 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 				for _, d := range r.Definitions {
 					if !d.Available || d.ID == "farm" {
 						continue
+					}
+					if wanted != "" && d.ID != wanted {
+						continue
+					}
+					if wanted != "" && d.Label != "" {
+						hlp.Title = d.Label
 					}
 					if len(d.Models) == 0 {
 						hlp.Items = append(hlp.Items, pickerItem{
@@ -5605,17 +5612,18 @@ func (m *Model) runCommand(line string) tea.Cmd {
 					} `json:"definitions"`
 				}
 				if err := m.client.Get(ctx, "/api/assistant/harness-backends", &hbs); err == nil {
-					var avail []string
 					for _, d := range hbs.Definitions {
-						if d.Available && d.ID != "farm" {
-							avail = append(avail, d.Label)
+						if !d.Available || d.ID == "" || d.ID == "farm" {
+							continue
 						}
-					}
-					if len(avail) > 0 {
+						label := d.Label
+						if label == "" {
+							label = d.ID
+						}
 						lp.Items = append(lp.Items, pickerItem{
-							ID: "harness", Label: "Cloud harnesses",
-							Desc:     strings.Join(avail, ", "),
-							Selected: m.backend != "" && m.backend != "farm",
+							ID: "harness:" + d.ID, Label: label,
+							Desc:     "ACP harness models",
+							Selected: m.backend == d.ID,
 						})
 					}
 				}

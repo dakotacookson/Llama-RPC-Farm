@@ -2444,6 +2444,7 @@ async def _harness_backend_status(owner: str, key: str, settings: dict) -> dict:
             "driver": str(d.get("driver") or "native"),
             "experimental": bool(d.get("experimental")),
             "install_hint": str(d.get("install_hint") or ""),
+            "login_hint": str(d.get("login_hint") or ""),
             "capabilities": d.get("capabilities") or {},
             "permission_modes": harness_backends.permission_modes(cfg, did),
             "available": bool(res.get("ok")),
@@ -3535,6 +3536,19 @@ def _model_context_tokens(model_id: str, provider_context: int | None = None) ->
             return OLLAMA_CLOUD_CONTEXT
     if str(model_id or "").startswith("prov:"):
         return int(provider_context or 32768)
+    if str(model_id or "").startswith("harness:"):
+        hb, hm = _parse_harness_model(model_id)
+        try:
+            ctx = harness_local.model_context(hb, hm)
+        except Exception:
+            ctx = 0
+        if ctx:
+            return ctx
+        # Adapters that do not advertise a window (Claude Code/Kiro today)
+        # fall back to the provider's published input window.
+        return {"claude-code": 200000, "codex": 256000,
+                "cursor": 200000, "kiro": 200000,
+                "copilot": 128000, "antigravity": 200000}.get(hb, 128000)
     try:
         # resolve base OR `mid--variant` ids from the effective config map
         m = assistant_agents.model_config(model_id) or cfg.get_model(model_id) or {}
@@ -6479,6 +6493,54 @@ def _handle_board_verdict(agent: dict, args: dict) -> str:
             f"{card.get('status')}.")
 
 
+def _acp_user_mcp_servers(settings: dict) -> list:
+    """Selected Farm Addons MCP upstreams as ACP ``mcpServers`` entries.
+
+    The farm MCP endpoint is added separately by each transport. This mirrors
+    the Harness tool selection so external agents see the same MCP tools.
+    """
+    try:
+        selected = settings.get("mcp_servers")
+    except Exception:
+        selected = None
+    sel = set(str(x) for x in selected) if isinstance(selected, list) else None
+    out = []
+    try:
+        conns = (mcp_manager.connections_allowed() if sel is None
+                 else [mcp_manager.get_by_namespace(n) for n in sel])
+    except Exception:
+        return out
+    for conn in conns:
+        if conn is None or str(getattr(conn, "status", "")) != "connected":
+            continue
+        launch = getattr(conn, "launch", None) or {}
+        name = str(getattr(conn, "namespace", "") or "")
+        if not name:
+            continue
+        transport = str(launch.get("transport") or "stdio").lower()
+        if transport in ("http", "streamable-http", "streamable_http"):
+            url = str(launch.get("url") or "")
+            if url:
+                out.append({"type": "http", "name": name, "url": url,
+                            "headers": list(launch.get("headers") or [])})
+        elif transport == "sse":
+            url = str(launch.get("url") or "")
+            if url:
+                out.append({"type": "sse", "name": name, "url": url,
+                            "headers": list(launch.get("headers") or [])})
+        else:
+            command = str(launch.get("command") or "")
+            if not command:
+                continue
+            env = [{"name": str(k), "value": str(v)}
+                   for k, v in (launch.get("env") or {}).items()]
+            out.append({"type": "stdio", "name": name,
+                        "command": command,
+                        "args": [str(a) for a in (launch.get("args") or [])],
+                        "env": env})
+    return out
+
+
 def _acp_images(images) -> list:
     """Convert data-URL / raw base64 images to ACP image content blocks."""
     out = []
@@ -6576,13 +6638,16 @@ async def _run_harness_agent(agent: dict, ctx: dict, c, fwd: dict,
     try:
         await transport.start(acp.handle_frame)
         await acp.initialize()
-        mcp = harness_local.farm_mcp_server(key)
+        mcp = harness_local.farm_mcp_server(key) + _acp_user_mcp_servers(settings)
         sid = await acp.new_session(cwd, mcp_servers=mcp)
         if harness_model:
             try:
                 await acp.set_config_option(sid, "model", harness_model)
             except Exception:
-                pass
+                try:
+                    await acp.set_model(sid, harness_model)
+                except Exception:
+                    pass
         try:
             await acp.set_mode(
                 sid, "bypassPermissions" if settings.get("bypass_permissions")
@@ -8127,7 +8192,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 # cookie, so request_key() alone is empty and the MCP server
                 # was silently omitted. _store_key resolves the cookie.
                 mcp = harness_local.farm_mcp_server(
-                    _store_key(request) or "")
+                    _store_key(request) or "") + _acp_user_mcp_servers(settings)
                 sid = await acp.new_session(cwd, mcp_servers=mcp)
             except Exception:
                 await transport.close()
@@ -8153,7 +8218,10 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
             try:
                 await acp.set_config_option(sid, "model", harness_model)
             except Exception:
-                pass
+                try:
+                    await acp.set_model(sid, harness_model)
+                except Exception:
+                    pass
         q: asyncio.Queue = asyncio.Queue()
 
         def on_event(ev):
@@ -8380,7 +8448,8 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                         "kind": "backend_session_new",
                         "session_key": session_key,
                         "args": {"definition": backend_id, "cwd": ws,
-                                 "mcp_farm": True},
+                                 "mcp_farm": True,
+                                 "mcpServers": _acp_user_mcp_servers(settings)},
                     }, timeout=100, harness_id=hid))
                 while True:
                     try:

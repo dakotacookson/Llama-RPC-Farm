@@ -1672,6 +1672,16 @@ technical | bugs, errors, login problems</textarea></label>
             <input type="hidden" id="acc-agents-restrict" value="false">
             <div class="launch-grid" id="acc-agents-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
           </div>
+          <div class="card" id="acc-harness-card" style="padding:10px; margin-top:6px">
+            <h3 style="font-size:0.95em; margin:0 0 6px">Agent harnesses this key may use</h3>
+            <p class="hint" style="margin:0 0 6px">Cloud/ACP harnesses (Claude Code, Codex, Cursor, Kiro, Copilot, Antigravity, OpenCode) this key can select. The farm backend is always available and is not listed here.</p>
+            <div class="chip-group" id="chips-harness-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
+              <button type="button" class="hw-chip active" data-value="all" title="Every enabled harness"><i class="fa-solid fa-lock-open"></i> All harnesses</button>
+              <button type="button" class="hw-chip" data-value="selected" title="Only the harnesses selected below"><i class="fa-solid fa-lock"></i> Selected only</button>
+            </div>
+            <input type="hidden" id="acc-harness-restrict" value="false">
+            <div class="launch-grid" id="acc-harness-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
+          </div>
           <div class="card" id="acc-prompts-card" style="padding:10px; margin-top:6px">
             <h3 style="font-size:0.95em; margin:0 0 6px">Prompts this key may use</h3>
             <p class="hint" style="margin:0 0 6px">Which prompt templates this key sees at <code>/prompts</code> and can use as slash commands. “All prompts” includes shared prompts plus this key's own prompts.</p>

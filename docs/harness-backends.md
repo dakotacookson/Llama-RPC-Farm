@@ -54,6 +54,27 @@ harness_backends:
       permission_modes: [supervised, full_access]
 ```
 
+### Supported ACP adapters
+
+All are driven the same way as Claude Code: install/sign in on a host, the host
+advertises the definition, the farm shows it for granted keys, and its own ACP
+`configOptions` supply the model list.
+
+| Definition | Host command | Install / sign in |
+|---|---|---|
+| `claude-code` | `claude-agent-acp` | `npm i -g @agentclientprotocol/claude-agent-acp`; `claude` |
+| `codex` | `codex-acp` | `npm i -g @agentclientprotocol/codex-acp`; `codex login` |
+| `cursor` | `agent acp` | Cursor CLI install; `cursor-agent login` (or `agent login`) |
+| `kiro` | `kiro-cli acp` | Kiro CLI install; `kiro-cli login` |
+| `copilot` | `copilot --acp --stdio` | GitHub Copilot CLI install; `copilot` login |
+| `antigravity` | `agy acp` | Antigravity CLI install; `agy` or `agy acp --login` |
+| `opencode` | `opencode acp` | OpenCode install |
+
+Kiro V3 selects models through ACP `session/set_config_option`; V2 uses
+`session/set_model`. The farm reads whichever `configOptions` the adapter
+reports. Codex/Copilot/Cursor/Antigravity follow the same ACP contract as
+Claude Code for sessions, permissions, MCP, and image prompts where advertised.
+
 **BackendInstance** — advertised by a connected host (no secrets):
 
 ```json

@@ -973,6 +973,13 @@ async function loadAccess() {
     .catch(() => ({ prompts: [] }))).prompts || [];
   accessAgents = (await api("GET", "/api/addons/agents")
     .catch(() => ({ agents: [] }))).agents || [];
+  accessHarnessBackends = ((await api("GET", "/api/assistant/harness-backends")
+    .catch(() => ({ definitions: [] }))).definitions || [])
+    .filter(d => d && d.id && d.id !== "farm");
+  try {
+    renderAccessHarnessGrid(accessHarnessBackends, []);
+    syncHarnessAccessChips();
+  } catch (_) {}
   accessQdrant = (await api("GET", "/api/addons/qdrant/collections")
     .catch(() => ({ collections: [] }))).collections || [];
   accessMemoryPools = (accessQdrant || []).map(n => ({
@@ -999,6 +1006,8 @@ let accessSkills = [];
 let accessSkillsSel = new Set();
 let accessAgents = [];
 let accessAgentsSel = new Set();
+let accessHarnessBackends = [];
+let accessHarnessSel = new Set();
 let accessPlugins = [];
 let accessPluginsSel = new Set();
 let accessPrompts = [];
@@ -1284,6 +1293,11 @@ function accessLoadIntoEditor(k) {
   accessAgentsSel = new Set(k.agents || []);
   renderAccessAgentsGrid(accessAgents, k.agents || []);
   syncAgentsAccessChips();
+  const hbRestrict = $("#acc-harness-restrict");
+  if (hbRestrict) hbRestrict.value = k.harness_backends != null ? "true" : "false";
+  accessHarnessSel = new Set(k.harness_backends || []);
+  renderAccessHarnessGrid(accessHarnessBackends, k.harness_backends || []);
+  syncHarnessAccessChips();
   const qAll = !k.qdrant || k.qdrant.includes("*");
   const poolsAll = !k.pools || k.pools.includes("*");
   const memRestrict = $("#acc-memory-restrict");
@@ -1719,6 +1733,7 @@ on("#acc-key-generate", "click", async () => {
       mcp_destructive,
       skills: $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null,
       agents: $("#acc-agents-restrict")?.value === "true" ? [...accessAgentsSel] : null,
+      harness_backends: $("#acc-harness-restrict")?.value === "true" ? [...accessHarnessSel] : null,
       prompts: $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null,
       plugins: $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null,
       memory_pools: $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"],
@@ -1745,6 +1760,7 @@ on("#acc-key-generate", "click", async () => {
   const { mcp_tools, mcp_destructive } = _readAccessTools();
   const skills = $("#acc-skills-restrict")?.value === "true" ? [...accessSkillsSel] : null;
   const agentsSel = $("#acc-agents-restrict")?.value === "true" ? [...accessAgentsSel] : null;
+  const harnessBackendsSel = $("#acc-harness-restrict")?.value === "true" ? [...accessHarnessSel] : null;
   const plugins = $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null;
   const promptsSel = $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null;
   const memory_pools = $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"];
@@ -1752,10 +1768,10 @@ on("#acc-key-generate", "click", async () => {
   const appGrants = _collectAppGrants();
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, groups, admin, unrestricted, limits });
       const loginUser = String($("#acc-web-username")?.value || "").trim();
       const loginPass = String($("#acc-web-password")?.value || "");
       let loginMsg = "";
@@ -18955,27 +18971,25 @@ function _asstModelOptionsHtml(list, withNone, withHarness) {
   }
   if (withHarness && Array.isArray(_asstHarnessBackends)) {
     const hs = _asstHarnessBackends.filter(d => d && d.available && d.id);
-    if (hs.length) {
+    // Each harness is its own provider group, built from what the host
+    // actually advertises (ACP configOptions or legacy models). Never a
+    // hardcoded catalog.
+    hs.forEach(d => {
+      const base = (d.label || d.id) + (d.host ? " · " + d.host : "");
+      const models = Array.isArray(d.models) ? d.models : [];
       const rows = [];
-      hs.forEach(d => {
-        const base = (d.label || d.id) + (d.host ? " · " + d.host : "");
-        rows.push(`<option value="harness:${escHtml(d.id)}">${escHtml(base)} · Auto</option>`);
-        const models = Array.isArray(d.models) ? d.models : [];
-        if (models.length) {
-          models.forEach(m => {
-            const mv = String(m.value || "");
-            const name = String(m.name || mv);
-            const label = mv === "default"
-              ? base + " · Auto" + (m.description ? " (" + m.description + ")" : "")
-              : base + " · " + name;
-            rows.push(`<option value="harness:${escHtml(d.id)}:${escHtml(mv)}">${escHtml(label)}</option>`);
-          });
-        } else {
-          rows.push(`<option value="harness:${escHtml(d.id)}">${escHtml(base)}</option>`);
-        }
+      rows.push(`<option value="harness:${escHtml(d.id)}">${escHtml(base)} · Auto</option>`);
+      models.forEach(m => {
+        const mv = String(m.value || "");
+        if (!mv) return;
+        const name = String(m.name || mv);
+        const label = mv === "default"
+          ? "Auto" + (m.description ? " (" + m.description + ")" : "")
+          : name;
+        rows.push(`<option value="harness:${escHtml(d.id)}:${escHtml(mv)}">${escHtml(label)}</option>`);
       });
-      parts.push('<optgroup label="Cloud harnesses">' + rows.join("") + "</optgroup>");
-    }
+      parts.push(`<optgroup label="${escHtml(base)}">` + rows.join("") + "</optgroup>");
+    });
   }
   return parts.join("");
 }
@@ -24180,7 +24194,10 @@ function _asstRenderHarnessBackends() {
   const hintEl = $("#asst-hb-hint");
   if (!list) return;
   const data = _asstHb || {};
-  const defs = data.definitions || [];
+  // The farm backend is the built-in default and always on; it never needs a
+  // card on the cloud harnesses page.
+  const defs = (data.definitions || [])
+    .filter(d => d && d.id && d.id !== "farm");
   const instances = data.instances || [];
   const defaultId = String(data.default || "");
   if (statusEl) {
@@ -24211,7 +24228,21 @@ function _asstRenderHarnessBackends() {
         ? `<div class="hint" style="font-size:11px">Models: ${escHtml(d.models.map(m => m.name || m.value).join(", "))}</div>` : ""}
       <div class="${tone[0]}">${escHtml(tone[1])}</div>
       <div class="hint" style="font-size:11px">${hosts}</div>
-      ${!d.available && d.install_hint ? `<div class="hint" style="font-size:11px">Install: <code>${escHtml(d.install_hint)}</code></div>` : ""}
+      ${(() => {
+        const signedOut = inst.some(i => String(i.auth || "") === "signed_out")
+          || String(d.code || "") === "backend_auth_required";
+        if (!d.available && d.install_hint) {
+          return `<div class="hint" style="font-size:11px">Install on a host: <code>${escHtml(d.install_hint)}</code>
+            <button type="button" class="small" data-hb-copy="${escHtml(d.install_hint)}">Copy</button></div>`
+            + (d.login_hint ? `<div class="hint" style="font-size:11px">Then sign in: <code>${escHtml(d.login_hint)}</code>
+              <button type="button" class="small" data-hb-copy="${escHtml(d.login_hint)}">Copy</button></div>` : "");
+        }
+        if (signedOut && d.login_hint) {
+          return `<div class="hint" style="font-size:11px">Installed but signed out. Sign in on the host: <code>${escHtml(d.login_hint)}</code>
+            <button type="button" class="small" data-hb-copy="${escHtml(d.login_hint)}">Copy</button></div>`;
+        }
+        return "";
+      })()}
       <button type="button" class="small" data-hb-use="${escHtml(id)}" ${d.available ? "" : "disabled"}>${isDefault ? "Default" : "Use as default"}</button>
     </div>`;
   }).join("");
@@ -24229,6 +24260,12 @@ function _asstRenderHarnessBackends() {
   if (hintEl) {
     hintEl.textContent = "A chat keeps the backend it started with. If the hosting machine's companion is offline the harness shows offline and is never substituted for another backend.";
   }
+  list.querySelectorAll("[data-hb-copy]").forEach(b => {
+    b.onclick = async () => {
+      try { await copyText(b.dataset.hbCopy); toast("command copied", "ok"); }
+      catch (_) { toast("clipboard unavailable", "bad"); }
+    };
+  });
 }
 
 async function _asstLoadHarnessBackends(force) {
@@ -24250,12 +24287,14 @@ on("#asst-hb-refresh", "click", () => {
   _asstLoadBackendPicker();
 });
 
-let _asstBackendDefault = "farm";
-let _asstHarnessBackends = [];
-let _asstHarnessStatusLoaded = false;
-let _asstLastFarmModel = "";
-let _asstHarnessBackend = "";
-let _asstHarnessModel = "";
+// var (not let): early startup hooks can touch these before this point; let
+// would put them in the temporal dead zone and abort the Harness load.
+var _asstBackendDefault = "farm";
+var _asstHarnessBackends = [];
+var _asstHarnessStatusLoaded = false;
+var _asstLastFarmModel = "";
+var _asstHarnessBackend = "";
+var _asstHarnessModel = "";
 function _asstAvailableHarnessIds() {
   return new Set((_asstHarnessBackends || [])
     .filter(d => d && d.available && d.id)

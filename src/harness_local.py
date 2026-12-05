@@ -28,12 +28,38 @@ DEFINITIONS = {
     "claude-code": {
         "label": "Claude Code",
         "command": ["claude-agent-acp"],
+        "requires": "claude",
         "capabilities": {"models": True, "reasoning": True, "compaction": True,
                          "mcp": True, "resume": True, "steering": False},
     },
     "codex": {
         "label": "Codex",
         "command": ["codex-acp"],
+        "requires": "codex",
+        "capabilities": {"models": True, "reasoning": True, "compaction": True,
+                         "mcp": True, "resume": True},
+    },
+    "cursor": {
+        "label": "Cursor",
+        "command": ["agent", "acp"],
+        "capabilities": {"models": True, "reasoning": True, "compaction": True,
+                         "mcp": True, "resume": True},
+    },
+    "kiro": {
+        "label": "Kiro",
+        "command": ["kiro-cli", "acp"],
+        "capabilities": {"models": True, "reasoning": True, "compaction": True,
+                         "mcp": True, "resume": True},
+    },
+    "copilot": {
+        "label": "GitHub Copilot",
+        "command": ["copilot", "--acp", "--stdio"],
+        "capabilities": {"models": True, "reasoning": True, "compaction": True,
+                         "mcp": True, "resume": True},
+    },
+    "antigravity": {
+        "label": "Antigravity",
+        "command": ["agy", "acp"],
         "capabilities": {"models": True, "reasoning": True, "compaction": True,
                          "mcp": True, "resume": True},
     },
@@ -131,6 +157,11 @@ def detect_backends(force: bool = False) -> list[dict]:
     for did, d in DEFINITIONS.items():
         exe = _which(d["command"][0])
         if not exe:
+            continue
+        # Both the ACP adapter and the agent it drives must resolve; an
+        # adapter without its CLI is not a usable harness on this host.
+        req = d.get("requires")
+        if req and not _which(req):
             continue
         argv = [exe] + list(d["command"][1:])
         out.append({
@@ -273,8 +304,49 @@ class LocalAcpTransport:
                 pass
 
 
+def _model_context_value(obj) -> int:
+    if not isinstance(obj, dict):
+        return 0
+    for src in (obj, obj.get("metadata") or {}, obj.get("_meta") or {}):
+        if not isinstance(src, dict):
+            continue
+        for key in ("contextWindow", "context_window", "contextSize",
+                    "context_size", "maxInputTokens", "max_input_tokens",
+                    "inputTokens", "input_tokens", "ctx-size", "ctx"):
+            try:
+                n = int(src.get(key) or 0)
+            except (TypeError, ValueError):
+                n = 0
+            if n > 0:
+                return n
+    return 0
+
+
 _MODEL_CACHE = {}
 _MODEL_TTL = 300.0
+
+
+def model_context(definition: str, model_id: str = "") -> int:
+    """Context window advertised by an ACP agent for one of its models."""
+    did = str(definition or "").strip()
+    cached = _MODEL_CACHE.get(did)
+    if not cached:
+        return 0
+    data = cached[1] if isinstance(cached, tuple) and len(cached) > 1 else {}
+    contexts = data.get("contexts") if isinstance(data, dict) else None
+    if not isinstance(contexts, dict) or not contexts:
+        return 0
+    mid = str(model_id or "").strip()
+    if mid and mid in contexts:
+        try:
+            return int(contexts[mid])
+        except (TypeError, ValueError):
+            return 0
+    # Auto/default: use the largest advertised context for a safe budget.
+    try:
+        return max(int(v) for v in contexts.values() if int(v) > 0)
+    except (TypeError, ValueError):
+        return 0
 
 
 async def probe_models(definition: str, force: bool = False) -> dict:
@@ -289,7 +361,7 @@ async def probe_models(definition: str, force: bool = False) -> dict:
     cached = _MODEL_CACHE.get(did)
     if cached and not force and now - cached[0] < _MODEL_TTL:
         return dict(cached[1])
-    out = {"models": [], "current": ""}
+    out = {"models": [], "current": "", "contexts": {}}
     found = next((b for b in detect_backends()
                   if b.get("definition") == did), None)
     if found:
@@ -299,23 +371,47 @@ async def probe_models(definition: str, force: bool = False) -> dict:
         try:
             acp = assistant_acp.AcpSession(transport.send)
             await transport.start(acp.handle_frame)
-            await acp.initialize()
-            res = await acp.new_session_full(os.path.expanduser("~"),
-                                             mcp_servers=[])
+            await asyncio.wait_for(acp.initialize(), timeout=20)
+            res = await asyncio.wait_for(
+                acp.new_session_full(os.path.expanduser("~"), mcp_servers=[]),
+                timeout=20)
             opts = res.get("configOptions") or []
             for opt in opts:
                 if not isinstance(opt, dict):
                     continue
                 if str(opt.get("id")) == "model" or str(opt.get("category")) == "model":
                     out["current"] = str(opt.get("currentValue") or "")
-                    out["models"] = [
-                        {"value": str(x.get("value")),
-                         "name": str(x.get("name") or x.get("value")),
-                         "description": str(x.get("description") or "")}
-                        for x in (opt.get("options") or [])
-                        if isinstance(x, dict) and x.get("value")
-                    ]
+                    out["models"] = []
+                    for x in (opt.get("options") or []):
+                        if not isinstance(x, dict) or not x.get("value"):
+                            continue
+                        val = str(x.get("value"))
+                        out["models"].append({
+                            "value": val,
+                            "name": str(x.get("name") or val),
+                            "description": str(x.get("description") or "")})
+                        ctx = _model_context_value(x)
+                        if ctx:
+                            out["contexts"][val] = ctx
                     break
+            if not out["models"]:
+                # Legacy ACP agents (Kiro v2) return a `models` object instead
+                # of `configOptions`.
+                legacy = res.get("models") if isinstance(res, dict) else None
+                if isinstance(legacy, dict):
+                    out["current"] = str(legacy.get("currentModelId") or "")
+                    out["models"] = []
+                    for x in (legacy.get("availableModels") or []):
+                        if not isinstance(x, dict) or not x.get("modelId"):
+                            continue
+                        val = str(x.get("modelId"))
+                        out["models"].append({
+                            "value": val,
+                            "name": str(x.get("name") or val),
+                            "description": str(x.get("description") or "")})
+                        ctx = _model_context_value(x)
+                        if ctx:
+                            out["contexts"][val] = ctx
         except Exception:
             pass
         finally:
