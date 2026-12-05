@@ -40,7 +40,7 @@ dataset.
 # retrieval only (no model; cheap; use this for ablations)
 .venv/bin/python scripts/memory_eval.py \
   --dataset longmemeval --path data/longmemeval_s_cleaned.json \
-  --limit 20 --questions 100 --k 8 --deep \
+  --limit 20 --questions 100 --k 8 --deep --graph --rerank \
   --out config/evals/lme.json
 
 # QA with the farm model; --owner is the Assistant identity hash
@@ -62,7 +62,11 @@ given. The eval owner is fresh per run (`eval-<id>`), and every case uses an
 
 - `--k` — retrieval budget.
 - `--deep` — add Lane 2 (raw episode scan) when the index misses.
-- Later: `--graph`, `--rerank`, `--extract` as those providers land.
+- `--graph` / `--hops` — add the temporal entity-graph lane (as-of recall).
+- `--rerank` — rerank fused candidates (ONNX cross-encoder if
+  `FARM_RERANK_MODEL` is set, else the lexical fallback).
+- Later: `--extract` for LLM fact extraction.
+- The report records `graph`, `hops`, and `rerank` in the config line.
 - Keep the dataset/judge/model fixed when comparing configurations.
 
 ## Gating and CI

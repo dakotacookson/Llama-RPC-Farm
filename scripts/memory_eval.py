@@ -38,6 +38,12 @@ def main():
     ap.add_argument("--k", type=int, default=8)
     ap.add_argument("--deep", action="store_true",
                     help="also scan raw episodes when the index misses")
+    ap.add_argument("--graph", action="store_true",
+                    help="add the temporal entity-graph lane (as-of recall)")
+    ap.add_argument("--hops", type=int, default=1,
+                    help="graph expansion hops (default 1)")
+    ap.add_argument("--rerank", action="store_true",
+                    help="rerank fused candidates (ONNX if installed, else lexical)")
     ap.add_argument("--answer", choices=["none", "model"], default="none",
                     help="retrieval-only, or answer with the farm model")
     ap.add_argument("--judge", choices=["f1", "model"], default="f1")
@@ -73,8 +79,10 @@ def main():
         judge_fn = lambda q, gold, pred: memory_eval.judge_with_model(  # noqa: E731
             args.owner, q, gold, pred)
 
-    result = memory_eval.run_eval(cases, k=args.k, deep=args.deep,
-                                  answer_fn=answer_fn, judge_fn=judge_fn)
+    result = memory_eval.run_eval(
+        cases, k=args.k, deep=args.deep, answer_fn=answer_fn,
+        judge_fn=judge_fn, graph=args.graph, hops=args.hops,
+        rerank=args.rerank)
     markdown = memory_eval.report_markdown(result)
     print(markdown)
 

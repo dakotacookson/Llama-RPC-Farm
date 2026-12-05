@@ -154,3 +154,29 @@ def test_deep_recall_scans_raw_episodes():
     out = mb.deep_recall("o", scopes=["run:r"], query="zebra")
     assert out and out[0]["kind"] == "note"
     assert mb.deep_recall("o", scopes=["run:r"], query="") == []
+
+
+def test_temporal_graph_as_of_and_supersede():
+    a = mb.remember("o", scope="org", kind="fact",
+                    text="the vault is on nas", origin="owner",
+                    subject="vault", predicate="is_on", object="nas",
+                    valid_from=1000)
+    b = mb.remember("o", scope="org", kind="fact",
+                    text="the vault is on synology", origin="owner",
+                    subject="vault", predicate="is_on", object="synology",
+                    valid_from=2000)
+    before = mb.graph_recall("o", query="vault", scopes=["org"], as_of=1500)
+    assert before and any("nas" in x["object"] for x in before)
+    assert all("synology" not in x["object"] for x in before)
+    after = mb.graph_recall("o", query="vault", scopes=["org"], as_of=2500)
+    assert after and any("synology" in x["object"] for x in after)
+    cur = mb.recall("o", scopes=["org"], query="vault", as_of=1500)
+    assert [x["id"] for x in cur] == [a["id"]]
+    now = mb.recall("o", scopes=["org"], query="vault", as_of=2500)
+    assert [x["id"] for x in now] == [b["id"]]
+    rebuilt = mb.rebuild_index("o")
+    assert rebuilt["indexed"] >= 2
+    again = mb.graph_recall("o", query="vault", scopes=["org"], as_of=2500)
+    assert again and any("synology" in x["object"] for x in again)
+    s = mb.stats("o")
+    assert s["entities"] >= 3 and s["edges"] >= 2

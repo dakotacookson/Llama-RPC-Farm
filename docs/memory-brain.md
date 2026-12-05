@@ -97,6 +97,32 @@ Two lanes, cheap first:
    raw episode files (scope-filtered) — the durable history, not just the
    derived index. A model-summarizer escalation can be layered on top.
 
+## Temporal entity graph (derived)
+
+`remember(..., subject=, predicate=, object=, valid_from=, valid_to=)` also
+writes a **bi-temporal edge** into the derived SQLite graph
+(`entities`, `entity_aliases`, `fact_edges`). A newer fact for the same
+subject+predicate closes the prior edge (`valid_to`, `superseded_by`) and the
+`mem` row, so:
+
+- `recall(..., as_of=T)` answers "what was true at T";
+- `graph_recall(owner, query, as_of=T, hops=N)` returns temporal/entity facts,
+  with 1–2 hop expansion over the edge graph;
+- `rebuild_index()` rebuilds the graph from the file store.
+
+The graph is **derived**, never the source of truth. Plain facts still work;
+structured fields are what populate the graph (the LLM extractor will supply
+them later).
+
+## Reranker (optional)
+
+`src/farm_addons/rerank.py` uses a tiny local cross-encoder when present:
+`FARM_RERANK_MODEL` → a directory with `model.onnx` + `tokenizer.json`
+(recommended `cross-encoder/ms-marco-MiniLM-L-6-v2`, ~90 MB). It is lazy, CPU,
+and optional; if absent it falls back to a deterministic lexical reranker.
+Retrieval can fuse FTS + deep + graph with Reciprocal Rank Fusion and rerank
+the top candidates. No model is vendored.
+
 ## Core blocks
 
 `core_set(owner, label, value)` writes an atomic file, copies the previous

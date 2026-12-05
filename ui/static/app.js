@@ -17104,6 +17104,79 @@ function _vizPalette() {
           "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
 }
 
+// ---- click-to-focus detail panel (shared by Points + Brain visualizers) ----
+let _vizExitFocus = null;
+let _vizFocusEscBound = false;
+let _vizFocusLastPicker = null;
+
+function _vizBindFocusKeys() {
+  if (_vizFocusEscBound) return;
+  _vizFocusEscBound = true;
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && _vizExitFocus) _vizExitFocus();
+  });
+  const exit = document.getElementById("memory-viz-focus-exit");
+  if (exit) exit.addEventListener("click", () => {
+    if (_vizExitFocus) _vizExitFocus();
+  });
+}
+
+function _vizHideFocus() {
+  _vizExitFocus = null;
+  _vizFocusLastPicker = null;
+  const p = document.getElementById("memory-viz-focus");
+  if (p) p.style.display = "none";
+}
+
+// neighbors: [{ label, coll, onPick }]; onPick/onExit are renderer callbacks.
+function _vizShowFocus({ label, coll, neighbors, onPick, onExit }) {
+  _vizBindFocusKeys();
+  const p = document.getElementById("memory-viz-focus");
+  if (!p) return;
+  p.style.display = "";
+  _vizExitFocus = onExit || null;
+  const title = document.getElementById("memory-viz-focus-title");
+  const meta = document.getElementById("memory-viz-focus-meta");
+  const list = document.getElementById("memory-viz-focus-list");
+  if (title) title.textContent = label || "(untitled)";
+  const n = neighbors.length;
+  if (meta) {
+    meta.textContent = (coll ? coll + " · " : "") +
+      (n ? n + " direct connection" + (n === 1 ? "" : "s") : "no direct connections");
+  }
+  if (!list) return;
+  if (!n) {
+    list.innerHTML = '<div class="hint">This point has no links. Click another node or zoom back out.</div>';
+    return;
+  }
+  const MAX = 80;
+  list.innerHTML = neighbors.slice(0, MAX).map((nb, i) =>
+    `<button class="small viz-focus-link" data-focus-idx="${i}" ` +
+    `style="display:flex; align-items:center; gap:8px; width:100%; text-align:left; ` +
+    `background:var(--raised); border:1px solid var(--border-soft); padding:5px 8px">` +
+    `<span style="width:8px; height:8px; border-radius:50%; background:var(--accent); flex:0 0 8px"></span>` +
+    `<span style="flex:1; overflow-wrap:anywhere">${escHtml(String(nb.label || "").slice(0, 120))}</span>` +
+    (nb.coll ? `<span class="hint" style="flex:0 0 auto">${escHtml(nb.coll)}</span>` : "") +
+    `</button>`).join("") +
+    (n > MAX ? `<div class="hint">+${n - MAX} more…</div>` : "");
+  list.querySelectorAll("[data-focus-idx]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const nb = neighbors[Number(btn.dataset.focusIdx)];
+      if (nb && nb.onPick) nb.onPick();
+    });
+  });
+}
+
+// Build index -> [neighbour indices] from an edge list.
+function _vizAdjacency(edges, N) {
+  const adj = new Map();
+  for (const [a, b] of edges) {
+    let la = adj.get(a); if (!la) { la = []; adj.set(a, la); } la.push(b);
+    let lb = adj.get(b); if (!lb) { lb = []; adj.set(b, lb); } lb.push(a);
+  }
+  return adj;
+}
+
 let _vizActivity = { ids: new Set(), colls: new Set(), at: 0, freshUntil: 0 };
 let _vizRev = 0;
 let _vizActivityTimer = null;
@@ -17390,11 +17463,16 @@ function renderCloud3D(canvasId, points, opts) {
       if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
     }
   }
+  const adj = _vizAdjacency(edges, N);
+  _vizHideFocus();
 
   const sxA = new Float32Array(N), syA = new Float32Array(N), dA = new Float32Array(N);
   const view = { yaw: 0.6, pitch: -0.22, zoom: 1, hover: null };
   const scale = Math.min(w, h) * 0.55;
   let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
+  let suppressClick = false;
+  let focusIdx = null, focusLast = null, focusAmt = 0, focusNeighbors = new Set();
+  const FOCUS_ZOOM = 3.2;
   let actCache = [], actRev = -1;
   const t0 = performance.now();
   const entrance = opts.entranceMs || 1400;
@@ -17412,6 +17490,8 @@ function renderCloud3D(canvasId, points, opts) {
     const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
     const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
     const dist = 3.2;
+    focusAmt += ((focusIdx != null ? 1 : 0) - focusAmt) * Math.min(1, (dt || 16) / 220);
+    const zEff = view.zoom * (1 + (FOCUS_ZOOM - 1) * focusAmt);
     for (let i = 0; i < N; i++) {
       const delay = Math.min(800, i * (800 / Math.max(1, N)));
       const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
@@ -17425,9 +17505,16 @@ function renderCloud3D(canvasId, points, opts) {
       const y1 = ay * cp - z1 * sp;
       const z2 = ay * sp + z1 * cp;
       const persp = dist / (dist + z2 * 0.6);
-      sxA[i] = w / 2 + x1 * scale * view.zoom * persp;
-      syA[i] = h / 2 - y1 * scale * view.zoom * persp;
+      sxA[i] = w / 2 + x1 * scale * zEff * persp;
+      syA[i] = h / 2 - y1 * scale * zEff * persp;
       dA[i] = z2;
+    }
+    // Keep the focused node centred while zoomed (fades back on exit).
+    if (focusLast != null && focusAmt > 0.001) {
+      const offx = (w / 2 - sxA[focusLast]) * focusAmt;
+      const offy = (h / 2 - syA[focusLast]) * focusAmt;
+      for (let i = 0; i < N; i++) { sxA[i] += offx; syA[i] += offy; }
+      if (focusIdx == null && focusAmt < 0.02) { focusAmt = 0; focusLast = null; }
     }
     ctx.clearRect(0, 0, w, h);
     const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
@@ -17489,6 +17576,48 @@ function renderCloud3D(canvasId, points, opts) {
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
+    // Focused subgraph: the clicked node plus its direct neighbours.
+    if (focusLast != null && focusAmt > 0.01) {
+      const fa = focusAmt;
+      ctx.globalCompositeOperation = "lighter";
+      ctx.strokeStyle = th.accent;
+      ctx.globalAlpha = 0.55 * fa;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      for (const [a, b] of edges) {
+        const aIn = a === focusLast || focusNeighbors.has(a);
+        const bIn = b === focusLast || focusNeighbors.has(b);
+        if (aIn && bIn) { ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]); }
+      }
+      ctx.stroke();
+      ctx.fillStyle = th.accent;
+      for (const j of focusNeighbors) {
+        ctx.globalAlpha = 0.85 * fa;
+        ctx.beginPath(); ctx.arc(sxA[j], syA[j], 2.4, 0, 6.2832); ctx.fill();
+      }
+      if (focusIdx != null) {
+        ctx.globalAlpha = 0.95 * fa;
+        ctx.strokeStyle = th.text; ctx.lineWidth = 1.6;
+        ctx.beginPath(); ctx.arc(sxA[focusIdx], syA[focusIdx], 7, 0, 6.2832); ctx.stroke();
+        ctx.fillStyle = th.accent;
+        ctx.beginPath(); ctx.arc(sxA[focusIdx], syA[focusIdx], 3, 0, 6.2832); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "source-over";
+      if (focusIdx != null) {
+        const txt = String(lab[focusIdx] || "").slice(0, 70);
+        ctx.font = "12px system-ui, sans-serif";
+        const tw = Math.min(430, ctx.measureText(txt).width + 18);
+        let bx = sxA[focusIdx] + 10, by = syA[focusIdx] + 10;
+        if (bx + tw > w) bx = w - tw - 8;
+        if (by > h - 30) by = h - 34;
+        ctx.fillStyle = _rgba(th.surface, 0.96);
+        ctx.strokeStyle = _rgba(th.accent, 0.7);
+        ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
+        ctx.fillStyle = th.text; ctx.textAlign = "left";
+        ctx.fillText(txt, bx + 9, by + 16);
+      }
+    }
     if (view.hover != null && view.hover < N) {
       const i = view.hover;
       ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
@@ -17508,25 +17637,50 @@ function renderCloud3D(canvasId, points, opts) {
     raf = _vizNext(canvas, frame);
   }
 
+  function pickNode(mx, my) {
+    let best = null, bd = 12 * 12;
+    for (let i = 0; i < N; i++) {
+      const dx = sxA[i] - mx, dy = syA[i] - my, d2 = dx * dx + dy * dy;
+      if (d2 < bd) { bd = d2; best = i; }
+    }
+    return best;
+  }
+  function focusOn(i) {
+    focusIdx = i; focusLast = i; auto = false;
+    const nb = (adj.get(i) || []);
+    focusNeighbors = new Set(nb);
+    _vizShowFocus({
+      label: lab[i] || idA[i], coll: collA[i],
+      neighbors: nb.map(j => ({
+        label: lab[j] || idA[j], coll: collA[j], onPick: () => focusOn(j),
+      })),
+      onExit: clearFocus,
+    });
+  }
+  function clearFocus() {
+    focusIdx = null;
+    _vizHideFocus();
+  }
   canvas.onmousedown = (e) => {
     drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
-    auto = false; canvas.style.cursor = "grabbing";
+    suppressClick = false; auto = false; canvas.style.cursor = "grabbing";
   };
   window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
   canvas.onmousemove = (e) => {
     if (drag) {
+      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) suppressClick = true;
       view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
       view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
       return;
     }
     const r = canvas.getBoundingClientRect();
-    const mx = e.clientX - r.left, my = e.clientY - r.top;
-    let best = null, bd = 11 * 11;
-    for (let i = 0; i < N; i++) {
-      const dx = sxA[i] - mx, dy = syA[i] - my, d2 = dx * dx + dy * dy;
-      if (d2 < bd) { bd = d2; best = i; }
-    }
-    view.hover = best;
+    view.hover = pickNode(e.clientX - r.left, e.clientY - r.top);
+  };
+  canvas.onclick = (e) => {
+    if (suppressClick) { suppressClick = false; return; }
+    const r = canvas.getBoundingClientRect();
+    const i = pickNode(e.clientX - r.left, e.clientY - r.top);
+    if (i == null) clearFocus(); else focusOn(i);
   };
   canvas.onwheel = (e) => {
     e.preventDefault();
@@ -18040,11 +18194,18 @@ function renderBrain3D(canvasId, points, opts) {
     collA[i] = points[i].coll || "";
     idIndex.set(idA[i], i);
   }
+  const edges = _brainEdges(points);
+  const adj = _vizAdjacency(edges, N);
+  _vizHideFocus();
 
   const sxP = new Float32Array(N), syP = new Float32Array(N), dzP = new Float32Array(N);
   const view = { yaw: 0.7, pitch: -0.18, zoom: 1, hover: null };
   const scale = Math.min(w, h) * 0.33;
   let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
+  let suppressClick = false;
+  let focusIdx = null, focusLast = null, focusAmt = 0, focusNeighbors = new Set();
+  let panX = 0, panY = 0;
+  const FOCUS_ZOOM = 3.4;
   let actCache = [], actRev = -1;
   const buckets = [[], [], []];
   const t0 = performance.now();
@@ -18063,6 +18224,9 @@ function renderBrain3D(canvasId, points, opts) {
     const shellIn = Math.min(1, elapsed / 700);
     const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
     const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
+    focusAmt += ((focusIdx != null ? 1 : 0) - focusAmt) * Math.min(1, (dt || 16) / 220);
+    const zEff = view.zoom * (1 + (FOCUS_ZOOM - 1) * focusAmt);
+    if (focusIdx == null && focusAmt < 0.02) { focusAmt = 0; }
 
     ctx.clearRect(0, 0, w, h);
     const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
@@ -18082,10 +18246,10 @@ function renderBrain3D(canvasId, points, opts) {
       const rby = b.y * cp - rbz * sp;
       const rbz2 = b.y * sp + rbz * cp;
       const pa = 3.0 / (3.0 + raz2 * 0.9), pb = 3.0 / (3.0 + rbz2 * 0.9);
-      const ax = w / 2 + rax * scale * view.zoom * pa;
-      const ay = h / 2 - ray * scale * view.zoom * pa;
-      const bx = w / 2 + rbx * scale * view.zoom * pb;
-      const by = h / 2 - rby * scale * view.zoom * pb;
+      const ax = w / 2 + panX + rax * scale * zEff * pa;
+      const ay = h / 2 + panY - ray * scale * zEff * pa;
+      const bx = w / 2 + panX + rbx * scale * zEff * pb;
+      const by = h / 2 + panY - rby * scale * zEff * pb;
       const d = (raz2 + rbz2) / 2;
       const bi = d < -0.25 ? 0 : d < 0.35 ? 1 : 2;
       buckets[bi].push(ax, ay, bx, by);
@@ -18116,12 +18280,30 @@ function renderBrain3D(canvasId, points, opts) {
       const y1 = py0 * cp - z1 * sp;
       const z2 = py0 * sp + z1 * cp;
       const persp = 3.0 / (3.0 + z2 * 0.9);
-      sxP[i] = w / 2 + x1 * scale * view.zoom * persp;
-      syP[i] = h / 2 - y1 * scale * view.zoom * persp;
+      sxP[i] = w / 2 + x1 * scale * zEff * persp;
+      syP[i] = h / 2 - y1 * scale * zEff * persp;
       dzP[i] = z2;
     }
+    if (focusLast != null && focusAmt > 0.001) {
+      panX = (w / 2 - sxP[focusLast]) * focusAmt;
+      panY = (h / 2 - syP[focusLast]) * focusAmt;
+      for (let i = 0; i < N; i++) { sxP[i] += panX; syP[i] += panY; }
+      if (focusIdx == null && focusAmt < 0.02) { panX = 0; panY = 0; focusLast = null; }
+    } else { panX = 0; panY = 0; }
 
     const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
+    // faint semantic edges (behind the points) so connections read in Brain mode
+    if (edges.length && ep > 0 && N <= 8000) {
+      const edgeStep = N > 3000 ? 2 : 1;
+      ctx.strokeStyle = _rgba(th.text2, 0.10 * ep);
+      ctx.lineWidth = 0.6;
+      ctx.beginPath();
+      for (let e = 0; e < edges.length; e += edgeStep) {
+        const a = edges[e][0], b = edges[e][1];
+        ctx.moveTo(sxP[a], syP[a]); ctx.lineTo(sxP[b], syP[b]);
+      }
+      ctx.stroke();
+    }
 
     const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
     const hotTarget = _vizActivityActive() ? 1 : 0;

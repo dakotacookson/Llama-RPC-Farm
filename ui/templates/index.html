@@ -2695,6 +2695,15 @@ technical | bugs, errors, login problems</textarea></label>
                 <canvas id="memory-viz-canvas" style="width:100%; height:100%; display:block"></canvas>
               </div>
               <div class="hint" id="memory-viz-meta" style="margin-top:6px">Select one or more collection layers, then Visualize.</div>
+              <div id="memory-viz-focus" class="card" style="display:none; margin-top:10px; padding:10px; border:1px solid var(--border-soft)">
+                <div style="display:flex; align-items:center; gap:8px">
+                  <i class="fa-solid fa-crosshairs" style="color:var(--accent)"></i>
+                  <b id="memory-viz-focus-title" style="flex:1; overflow-wrap:anywhere">Focus</b>
+                  <button class="small" id="memory-viz-focus-exit" title="Exit focus (Esc)" aria-label="Exit focus"><i class="fa-solid fa-xmark"></i></button>
+                </div>
+                <div id="memory-viz-focus-meta" class="hint" style="margin-top:4px"></div>
+                <div id="memory-viz-focus-list" style="margin-top:6px; display:flex; flex-direction:column; gap:3px"></div>
+              </div>
             </div>
             <aside id="memory-viz-sidebar" style="width:280px; flex:0 0 280px; border-left:1px solid var(--border-soft); padding-left:12px; max-height:72vh; overflow:auto">
               <div style="margin-bottom:10px">
@@ -2718,7 +2727,7 @@ technical | bugs, errors, login problems</textarea></label>
               <div id="memory-viz-legend" style="margin-top:10px"></div>
             </aside>
           </div>
-          <div class="hint" style="margin-top:6px">Nodes are sampled points; links connect each point to its nearest neighbours. Each collection is a colour layer; the Harness brain is a file-backed layer (core blocks + active records); select several to combine.</div>
+          <div class="hint" style="margin-top:6px">Nodes are sampled points; links connect each point to its nearest neighbours. Click any node to zoom in on it and see its direct connections; click a related node to follow the link, or press Esc / the ✕ button to zoom back out. Each collection is a colour layer; the Harness brain is a file-backed layer (core blocks + active records); select several to combine.</div>
         </div>
       </div>
     </section>

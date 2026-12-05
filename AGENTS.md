@@ -1005,3 +1005,21 @@ anything that runs shell commands:
   schema notes, commands, ablations, and the vendor-comparability caveat.
 - CI uses tiny synthetic cases only (`tests/test_memory_eval.py`), no model or
   network. Full runs are opt-in; `--answer model` needs `--owner`.
+
+## 2026-12-05 temporal graph, tiny reranker, eval ablations
+
+- **Bi-temporal entity graph (derived).** `memory_brain` gains `entities`,
+  `entity_aliases`, `fact_edges`, and `remember(subject=,predicate=,object=,
+  valid_from=,valid_to=)`. A newer fact for the same subject+predicate closes
+  the prior edge and `mem` row (`valid_to`, `superseded_by`). `recall(as_of=)`
+  filters by validity; `graph_recall(query, as_of=, hops=)` does entity seeding
+  + bounded hop expansion. `rebuild_index` rebuilds the graph; the files remain
+  canonical. (Entity resolution is exact canonical + alias table today; LLM
+  extraction will feed structured facts.)
+- **Optional tiny reranker.** `src/farm_addons/rerank.py`: ONNX cross-encoder at
+  `FARM_RERANK_MODEL` (`model.onnx` + `tokenizer.json`, e.g.
+  `ms-marco-MiniLM-L-6-v2`), lazy/CPU, lexical fallback; no model vendored.
+- **Eval ablations.** `src/memory_eval.py` / `scripts/memory_eval.py` add
+  `--graph`, `--hops`, `--rerank`; retrieval fuses FTS/deep/graph with RRF then
+  reranks. Reports record the config. Tests cover as-of graph, supersede,
+  rebuild, lexical rerank, and graph+rerank retrieval.

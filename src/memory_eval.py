@@ -284,15 +284,38 @@ def ingest(owner, case):
             created=ep.get("created"), unique=True)
 
 
-def retrieve(owner, scope, query, *, k=8, deep=False, now=None):
-    hits = memory_brain.recall(owner, scopes=[scope], query=query, k=k,
-                               now=now)
+def _rrf(lists, k=60):
+    scores, items = {}, {}
+    for rows in lists:
+        for rank, row in enumerate(rows):
+            key = row.get("id") or id(row)
+            scores[key] = scores.get(key, 0.0) + 1.0 / (k + rank + 1)
+            items.setdefault(key, row)
+    return [items[key] for key in sorted(scores, key=lambda x: -scores[x])]
+
+
+def retrieve(owner, scope, query, *, k=8, deep=False, now=None,
+             graph=False, hops=1, rerank=False, reranker=None):
+    base_k = k * 4 if (graph or rerank) else k
+    hits = memory_brain.recall(owner, scopes=[scope], query=query, k=base_k,
+                               now=now, as_of=now)
+    lanes = [hits]
     if deep:
-        seen = {h.get("id") for h in hits}
-        for hit in memory_brain.deep_recall(owner, scopes=[scope],
-                                            query=query, k=k, now=now):
-            if hit.get("id") not in seen:
-                hits.append(hit)
+        lanes.append(memory_brain.deep_recall(owner, scopes=[scope],
+                                              query=query, k=base_k, now=now))
+    if graph:
+        lanes.append(memory_brain.graph_recall(
+            owner, query=query, scopes=[scope], as_of=now, hops=hops,
+            k=base_k))
+    hits = _rrf(lanes) if len(lanes) > 1 else list(hits)
+    if rerank:
+        if reranker is None:
+            from farm_addons import rerank as _rerank
+            reranker = _rerank.rerank
+        pool = hits[:max(k * 4, 20)]
+        result = reranker(query, [h.get("text") or "" for h in pool])
+        order = result.get("order") if isinstance(result, dict) else result
+        hits = [pool[i] for i in (order or []) if 0 <= int(i) < len(pool)]
     return hits[:k]
 
 
@@ -337,7 +360,8 @@ def _summary(rows):
 
 
 def run_eval(cases, *, owner=None, k=8, deep=False, answer_fn=None,
-             judge_fn=None):
+             judge_fn=None, graph=False, hops=1, rerank=False,
+             reranker=None):
     owner = owner or ("eval-" + uuid.uuid4().hex[:12])
     rows = []
     for case in cases:
@@ -345,7 +369,8 @@ def run_eval(cases, *, owner=None, k=8, deep=False, answer_fn=None,
         for q in case.get("questions") or []:
             started = time.monotonic()
             hits = retrieve(owner, case["scope"], q["question"], k=k,
-                            deep=deep, now=q.get("now"))
+                            deep=deep, now=q.get("now"), graph=graph,
+                            hops=hops, rerank=rerank, reranker=reranker)
             sources = [str(h.get("source") or "") for h in hits]
             evidence = [str(e) for e in (q.get("evidence") or [])]
             recall = (1.0 if set(sources) & set(evidence)
@@ -370,6 +395,8 @@ def run_eval(cases, *, owner=None, k=8, deep=False, answer_fn=None,
     types = sorted({r["type"] for r in rows if r.get("type")})
     by_type = {t: _summary([r for r in rows if r["type"] == t]) for t in types}
     return {"owner": owner, "config": {"k": k, "deep": bool(deep),
+                                       "graph": bool(graph), "hops": hops,
+                                       "rerank": bool(rerank),
                                        "answer": bool(answer_fn),
                                        "judge": bool(judge_fn)},
             "summary": _summary(rows), "by_type": by_type, "rows": rows}
@@ -377,11 +404,14 @@ def run_eval(cases, *, owner=None, k=8, deep=False, answer_fn=None,
 
 def report_markdown(result):
     s = result["summary"]
-    cfg = result["config"]
+    cfg = {"k": 4, "deep": False, "graph": False, "hops": 1,
+           "rerank": False, "answer": False, "judge": False}
+    cfg.update(result.get("config") or {})
     lines = [
         "# Memory evaluation",
         "",
-        f"Config: k={cfg['k']} · deep={cfg['deep']} · "
+        f"Config: k={cfg['k']} · deep={cfg['deep']} · graph={cfg['graph']} · "
+        f"hops={cfg['hops']} · rerank={cfg['rerank']} · "
         f"answer={cfg['answer']} · judge={cfg['judge']}",
         "",
         "| Metric | Value |",

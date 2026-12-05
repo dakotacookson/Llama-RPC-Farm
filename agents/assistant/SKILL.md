@@ -13,6 +13,7 @@ files:
   - src/assistant_budget.py
   - src/assistant_decisions.py
   - src/assistant_learning.py
+  - src/memory_eval.py
   - src/farm_addons/rag.py
   - config/assistant/
   - ui/static/app.js

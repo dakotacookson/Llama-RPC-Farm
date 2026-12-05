@@ -114,3 +114,26 @@ def test_generic_and_report(tmp_path):
         "by_type": {},
     })
     assert "Recall@4" in md and "100.0%" in md
+
+
+def test_retrieve_graph_as_of_and_rerank(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    mb.remember("o", scope="eval:c", kind="fact",
+                text="the vault is on nas", origin="owner",
+                subject="vault", predicate="is_on", object="nas",
+                valid_from=1000, source="s1")
+    mb.remember("o", scope="eval:c", kind="fact",
+                text="the vault is on synology", origin="owner",
+                subject="vault", predicate="is_on", object="synology",
+                valid_from=2000, source="s2")
+    hits = ev.retrieve("o", "eval:c", "where is the vault", k=4, now=2500,
+                       graph=True)
+    sources = {h.get("source") for h in hits}
+    assert "s2" in sources
+    assert "s1" not in sources
+    reranked = ev.retrieve(
+        "o", "eval:c", "where is the vault", k=4, now=2500, graph=True,
+        rerank=True,
+        reranker=lambda q, t: {"order": list(reversed(range(len(t)))),
+                               "scores": [0.0] * len(t), "method": "fake"})
+    assert reranked and len(reranked) <= 4
