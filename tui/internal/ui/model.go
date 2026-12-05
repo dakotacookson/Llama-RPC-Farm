@@ -420,6 +420,18 @@ func MouseEnabled() bool {
 	return true
 }
 
+func (m *Model) assistantTitle() string {
+	name := strings.TrimSpace(m.settings.AssistantName)
+	if name == "" {
+		return "LRF Harness"
+	}
+	return name
+}
+
+func (m *Model) syncAssistantName() {
+	m.input.Placeholder = "Message " + m.assistantTitle() + "…  /help for commands"
+}
+
 func New(opts Options) *Model {
 	ta := textarea.New()
 	ta.Placeholder = "Message LRF Harness…  /help for commands"
@@ -788,6 +800,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.modelFlash = time.Now()
 		}
 		m.settings = msg.settings
+		m.syncAssistantName()
 		if m.opts.Model != "" {
 			m.settings.ChatModel = m.opts.Model
 		}
@@ -1742,6 +1755,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.settings.SystemPrompt = e.Input.Value()
 			case "assistant_name":
 				m.settings.AssistantName = val
+				m.syncAssistantName()
 			case "compact":
 				n, err := strconv.Atoi(val)
 				if err != nil || n < 50 || n > 100 {
@@ -6635,7 +6649,7 @@ func (m *Model) applyThemeCmd(t api.Theme) tea.Cmd {
 }
 
 func (m *Model) loginView() string {
-	title := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("LRF Harness") + "  " +
+	title := lipgloss.NewStyle().Foreground(accent).Bold(true).Render(m.assistantTitle()) + "  " +
 		lipgloss.NewStyle().Foreground(muted).Render(m.client.Base)
 	errLine := ""
 	if m.loginErr != "" {
@@ -7198,8 +7212,8 @@ func (m *Model) welcomeView() string {
 	} else if m.notice != "" {
 		notice = "\n\n" + lipgloss.NewStyle().Foreground(muted).MaxWidth(width+8).Render(m.notice)
 	}
-	title := lipgloss.NewStyle().Foreground(m.pulseColor()).Bold(true).Render("◆  LRF Harness")
-	subtitle := lipgloss.NewStyle().Foreground(muted).Render("terminal interface")
+	title := lipgloss.NewStyle().Foreground(m.pulseColor()).Bold(true).Render("◆  " + m.assistantTitle())
+	subtitle := lipgloss.NewStyle().Foreground(muted).Render("chat · agents · board · automations")
 	// On the brand-new-chat title page, render any command palette / picker
 	// ABOVE the title (not over the input box). Other chat pages keep the
 	// modal above the composer, never on the text form.
@@ -7210,8 +7224,8 @@ func (m *Model) welcomeView() string {
 	body := modalView + title + "\n" + subtitle + "\n" + shimmerLine(min(46, width), m.anim) + "\n\n" + box + "\n" + hints + "\n" + quick + "\n\n" + tip + notice
 	main := lipgloss.NewStyle().Width(m.width).Height(max(8, m.height-2)).
 		Align(lipgloss.Center, lipgloss.Center).Render(body)
-	left := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ LRF") +
-		lipgloss.NewStyle().Foreground(muted).Render("  Harness · "+m.currentMachineLabel()+" · connected · "+m.client.Base)
+	left := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ "+m.assistantTitle()) +
+		lipgloss.NewStyle().Foreground(muted).Render(" · "+m.currentMachineLabel()+" · connected · "+m.client.Base)
 	right := lipgloss.NewStyle().Foreground(muted).Render("terminal · " + m.themeFamily)
 	gap := m.width - 4 - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 1 {
@@ -7286,8 +7300,8 @@ func (m *Model) View() string {
 	if m.animOn {
 		diamond = lipgloss.NewStyle().Foreground(m.pulseColor()).Bold(true).Render("◆")
 	}
-	left := diamond + lipgloss.NewStyle().Foreground(accent).Bold(true).Render(" LRF") +
-		" " + lipgloss.NewStyle().Foreground(muted).Render("Harness · "+m.currentMachineLabel())
+	left := diamond + lipgloss.NewStyle().Foreground(accent).Bold(true).Render(" "+m.assistantTitle()) +
+		" " + lipgloss.NewStyle().Foreground(muted).Render("· "+m.currentMachineLabel())
 	title := ""
 	if m.chat.Title != "" {
 		title = lipgloss.NewStyle().Foreground(text).Render(truncate(m.chat.Title, 52))
