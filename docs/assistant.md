@@ -729,8 +729,8 @@ own tool loop. Starting with **Claude Code** (ACP), the agent runs on a
 connected machine that advertises it; the farm brokers the session and renders
 its text, thinking, tool calls, and approvals in the same transcript. Configure
 and inspect backends under **Harness Settings → Cloud Harnesses** (the model
-provider section is now **Cloud API**). Pick the backend per chat from the
-composer's **Harness** selector.
+provider section is now **Cloud API**). Pick the backend in **Settings → Models → Chat** (a *Cloud harnesses* group
+appears when a harness is connected and granted).
 
 A backend that cannot start refuses explicitly (`harness_offline`,
 `backend_not_granted`, `backend_auth_required`, `backend_unavailable`,

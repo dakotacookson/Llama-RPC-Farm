@@ -103,11 +103,12 @@ instance on the host.
 
 ## Selection, approvals, resume
 
-- **Per-chat picker.** The Harness composer has a **Harness** selector. It lists
-  the definitions your key is granted, marks unavailable ones with their refusal
-  code, and defaults to your saved backend. Each message sends the chosen
-  backend; the first external turn pins it on the chat record (`backend`).
-  Choosing `farm` pins the chat back to the native loop.
+- **Routing is the model picker.** The Harness **Settings → Models → Chat**
+  picker lists farm/cloud models plus a **Cloud harnesses** group with each
+  connected, granted harness (e.g. `Claude Code · Farm host`). Selecting one
+  routes the chat there; selecting a model routes to the farm loop. The choice
+  is saved as `harness_backend` and sent per turn (`backend`), and the chat
+  record keeps its backend.
 - **Approvals.** ACP `session/request_permission` becomes the normal Harness
   approval modal; the selected option is sent back as the ACP outcome, and a
   skip/cancel sends `cancelled`. The only auto-approval is **Full bypass**, which

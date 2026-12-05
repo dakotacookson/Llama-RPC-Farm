@@ -18819,8 +18819,20 @@ function _asstFillModelSelect(id, list, withNone) {
     parts.push(`<optgroup label="${escHtml(label)}">` +
       rows.map(r => opt(r.value, r.label)).join("") + "</optgroup>");
   }
+  if (id === "#asst-chat" && Array.isArray(_asstHarnessBackends)) {
+    const hs = _asstHarnessBackends.filter(d => d && d.available && d.id);
+    if (hs.length) {
+      parts.push('<optgroup label="Cloud harnesses">' +
+        hs.map(d => {
+          const label = (d.label || d.id)
+            + (d.host ? " · " + d.host : "")
+            + (d.experimental ? " (experimental)" : "");
+          return `<option value="harness:${escHtml(d.id)}">${escHtml(label)}</option>`;
+        }).join("") + "</optgroup>");
+    }
+  }
   sel.innerHTML = parts.join("") || '<option value="">(none)</option>';
-  if (cur && all.includes(cur)) sel.value = cur;
+  if (cur && (all.includes(cur) || String(cur).startsWith("harness:"))) sel.value = cur;
   else if (withNone) sel.value = "";
   else sel.value = all[0] || "";
 }
@@ -19816,6 +19828,10 @@ async function _asstUpdateContextBudget() {
   const model = $("#asst-chat")?.value || "";
   if (!model) {
     el.textContent = "Pick a chat model to see its context budget.";
+    return;
+  }
+  if (model.startsWith("harness:")) {
+    el.textContent = "Cloud harness — the agent manages its own model and context.";
     return;
   }
   if (model.startsWith("ollama:")) {
@@ -22229,11 +22245,6 @@ async function _asstSelectChat(id) {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
     _asst.activeChatMeta = c;
     _asst.chatId = c.id;
-    const _bsel = $("#asst-chat-backend");
-    if (_bsel) {
-      const _bv = String(c.backend || _asstBackendDefault || "farm");
-      if ([..._bsel.options].some(o => o.value === _bv)) _bsel.value = _bv;
-    }
     _asst.history = c.messages || [];
     _asst.pinnedDocs = c.pinned_docs || [];
     _asstRenderHistory();
@@ -22310,11 +22321,6 @@ async function _asstHandleRemoteChatDeleted(ids) {
 }
 
 async function _asstNewChat(silent = false) {
-  const _bsel = $("#asst-chat-backend");
-  if (_bsel) {
-    const _bv = String(_asstBackendDefault || "farm");
-    if ([..._bsel.options].some(o => o.value === _bv)) _bsel.value = _bv;
-  }
   _asst.chatId = null;
   _asst.activeChatMeta = null;
   _asst.history = [];
@@ -22826,14 +22832,19 @@ async function asstSend() {
   // Saving settings should never delay the visible send/thinking state; the
   // chat payload carries the current selections explicitly.
   _asstFlushSettings().catch(() => {});
-  const chatModel = $("#asst-chat")?.value || "";
+  const _chatSel = $("#asst-chat")?.value || "";
+  const _isHarness = _chatSel.startsWith("harness:");
+  const harnessBackend = _isHarness ? _chatSel.slice(8) : "farm";
+  const chatModel = _isHarness
+    ? (_asstLastFarmModel || ((_asst.cfg || {}).chat || [])[0] || "")
+    : _chatSel;
   const visionModel = $("#asst-vision")?.value || "";
   const audioModel = $("#asst-audio")?.value || "";
   const hasImages = !!(_asst.images || []).length;
   const hasDocs = !!(_asst.docs || []).length;
   const capability = hasImages ? "vision" : "chat";
   const model = hasImages ? (visionModel || chatModel) : chatModel;
-  if (!model) { toast("Pick a chat model", "bad"); return; }
+  if (!model && !_isHarness) { toast("Pick a chat model", "bad"); return; }
   if (!text && !hasImages && !hasDocs && !_asst.audio) {
     toast("Type a message, attach an image, or record audio", "bad");
     return;
@@ -22932,7 +22943,7 @@ async function asstSend() {
     model, capability,
     decision_model: $("#asst-decision")?.value || "",
     agent: $("#asst-agent")?.value || "",
-    backend: $("#asst-chat-backend")?.value || "",
+    backend: harnessBackend,
     messages: _asst.history
       .filter(m => m.role !== "assistant" || String(m.content || "").trim())
       .map(m => ({ role: m.role, content: m.content })),
@@ -23735,6 +23746,7 @@ function _asstRenderHarnessBackends() {
           { definition: b.dataset.hbUse });
         toast("Default cloud harness set", "ok");
         _asstLoadHarnessBackends(true);
+        _asstLoadBackendPicker();
       } catch (e) { toast(e.message || String(e), "bad"); }
     };
   });
@@ -23757,22 +23769,34 @@ async function _asstLoadHarnessBackends(force) {
     list.innerHTML = `<p class="status-bad">${escHtml(e.message || e)}</p>`;
   }
 }
-on("#asst-hb-refresh", "click", () => _asstLoadHarnessBackends(true));
+on("#asst-hb-refresh", "click", () => {
+  _asstLoadHarnessBackends(true);
+  _asstLoadBackendPicker();
+});
 
 let _asstBackendDefault = "farm";
+let _asstHarnessBackends = [];
+let _asstLastFarmModel = "";
 async function _asstLoadBackendPicker() {
-  const sel = $("#asst-chat-backend");
-  if (!sel) return;
   try {
     const r = await api("GET", "/api/assistant/harness-backends");
-    const defs = r.definitions || [];
     _asstBackendDefault = String(r.default || "farm");
-    sel.innerHTML = defs.map(d => {
-      const code = d.available ? "" : " · " + (d.code || "unavailable");
-      return `<option value="${escHtml(d.id)}">${escHtml(d.label || d.id)}${escHtml(code)}</option>`;
-    }).join("") || '<option value="farm">Farm</option>';
-    const cur = (_asst.activeChatMeta && _asst.activeChatMeta.backend) || _asstBackendDefault;
-    if ([...sel.options].some(o => o.value === cur)) sel.value = cur;
+    const hosts = r.instances || [];
+    _asstHarnessBackends = (r.definitions || [])
+      .filter(d => d && d.id && d.id !== "farm")
+      .map(d => {
+        const h = hosts.filter(i => i.definition === d.id)
+          .map(i => i.harness_name).filter(Boolean);
+        return Object.assign({}, d, { host: h.join(", ") });
+      });
+    _asstFillModelSelect("#asst-chat", (_asst.cfg || {}).chat || []);
+    const hb = String((_asst.cfg || {}).harness_backend || "");
+    const sel = $("#asst-chat");
+    if (hb && hb !== "farm" && sel
+        && [...sel.options].some(o => o.value === "harness:" + hb)) {
+      sel.value = "harness:" + hb;
+    }
+    _asstUpdateContextBudget();
   } catch (_) {}
 }
 
@@ -23793,8 +23817,11 @@ let _asstSaveTimer = null;
 
 function _asstCollectSettings() {
   const v = (id) => $(id)?.value;
+  const _selChat = v("#asst-chat") || "";
+  const _isH = _selChat.startsWith("harness:");
   return {
-    chat_model: v("#asst-chat") || "",
+    chat_model: _isH ? (_asstLastFarmModel || "") : _selChat,
+    harness_backend: _isH ? _selChat.slice(8) : "farm",
     agent_profile: v("#asst-agent") || "",
     vision_model: v("#asst-vision") || "",
     audio_model: v("#asst-audio") || "",
@@ -23843,6 +23870,13 @@ function _asstApplySettings(s) {
     if ([...el.options].some(o => o.value === val)) el.value = val;
   };
   setSel("#asst-chat", s.chat_model);
+  const _chatSel = $("#asst-chat");
+  if (s.harness_backend && s.harness_backend !== "farm" && _chatSel
+      && [..._chatSel.options].some(o => o.value === "harness:" + s.harness_backend)) {
+    _chatSel.value = "harness:" + s.harness_backend;
+  } else if (s.chat_model) {
+    _asstLastFarmModel = s.chat_model;
+  }
   _asst.agentProfile = s.agent_profile || "";
   setSel("#asst-agent", s.agent_profile);
   setSel("#asst-vision", s.vision_model);
@@ -24066,7 +24100,11 @@ async function _asstLoadSettings() {
  "#asst-collection"].forEach(sel => {
   on(sel, "change", () => {
     _asstScheduleSave(true);
-    if (sel === "#asst-chat") _asstUpdateContextBudget();
+    if (sel === "#asst-chat") {
+      const val = $(sel)?.value || "";
+      if (!val.startsWith("harness:")) _asstLastFarmModel = val;
+      _asstUpdateContextBudget();
+    }
   });
 });
 on("#asst-terminal-toggle", "change", () => { _asstUpdateContextSummary(); _asstScheduleSave(true); });
