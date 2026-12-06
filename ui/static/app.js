@@ -26633,6 +26633,24 @@ on("#asst-local-qdrant-install", "click", async () => {
   _asstLoadLocalQdrant();
 });
 
+on("#asst-local-models-download", "click", async () => {
+  const st = $("#asst-local-models-status");
+  const btn = $("#asst-local-models-download");
+  if (btn) btn.disabled = true;
+  try {
+    if (st) st.textContent = "Downloading embedding model (~23 MB)…";
+    await api("POST", "/api/assistant/brain/embed/download", {});
+    if (st) st.textContent = "Downloading reranker (~91 MB)…";
+    await api("POST", "/api/assistant/brain/rerank/download", { force: true });
+    if (st) st.textContent = "Local embedding and reranker ready.";
+    _asst.cfg = await api("GET", "/api/assistant/config");
+    _asstRenderConfig();
+    if (typeof _asstLoadBrain === "function") _asstLoadBrain();
+  } catch (e) {
+    if (st) st.textContent = "Download failed: " + (e.message || e);
+  } finally { if (btn) btn.disabled = false; }
+});
+
 on("#asst-local-diag-run", "click", async () => {
   const host = $("#asst-local-diag");
   const st = $("#asst-local-diag-status");

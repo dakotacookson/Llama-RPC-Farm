@@ -70,9 +70,13 @@ def _require_enabled():
         raise HTTPException(status_code=404, detail="not found")
 
 
-async def _bind_provider_identity(request: Request):
+async def _bind_provider_identity(request: Request = None):
     # async on purpose: the contextvar must be set in the endpoint's task so
     # memory/ingest calls deep inside a turn can resolve prov: models.
+    # WebSocket routes are also mounted on this router and have no Request;
+    # they do not need provider identity, so default it instead of failing.
+    if request is None:
+        return
     try:
         provider_route.bind(_owner(request), _store_key(request))
     except Exception:
