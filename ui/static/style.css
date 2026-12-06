@@ -3044,9 +3044,9 @@ main {
 .chat-msg > .md-block { margin: 0; }
 /* Streaming reply: the answer block stays mounted so these animations survive
    per-token updates (updates are RAF-coalesced). */
-.md-block.asst-streaming { animation: asstStreamPulse 2.2s ease-in-out infinite; }
+.md-block.asst-streaming { animation: none; contain: content; }
 .md-block.asst-thinking-host { background: transparent; border-color: transparent; padding: 0; }
-.asst-answer-in { animation: asstAnswerIn .22s ease-out; }
+.asst-answer-in { animation: none; }
 .asst-fade-in { animation: asstAnswerIn .2s ease-out; }
 @keyframes asstStreamPulse {
   0%, 100% { box-shadow: 0 0 0 0 transparent; }

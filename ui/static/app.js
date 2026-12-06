@@ -24816,6 +24816,7 @@ async function asstSend() {
       streamSkel = { trace, mem, reason, reasonBody, reasonMd, md };
       return streamSkel;
     };
+    let lastMdRender = 0, lastMdLen = 0;
     const doRender = () => {
       renderRaf = 0;
       const logEl = $("#asst-log");
@@ -24847,7 +24848,14 @@ async function asstSend() {
           s.md.classList.add("asst-answer-in");
         }
         s.md.classList.add("asst-streaming");
-        s.md.innerHTML = renderMarkdown(full);
+        const now = performance.now();
+        if (!s.md.dataset.answerStarted ||
+            now - lastMdRender >= 90 ||
+            full.length - lastMdLen >= 160) {
+          lastMdRender = now;
+          lastMdLen = full.length;
+          s.md.innerHTML = renderMarkdown(full);
+        }
         holder.classList.remove("thinking");
         holder.classList.add("answering");
       } else {
