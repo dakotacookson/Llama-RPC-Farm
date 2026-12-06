@@ -85,6 +85,9 @@ class FakeQdrant:
 
 @pytest.fixture
 def env(monkeypatch, tmp_path):
+    saved = {k: os.environ.get(k) for k in (
+        "FARM_MODE", "FARM_MEMORY_DIR", "LLAMA_FARM_DATA_DIR",
+        "FARM_ADDONS_CONFIG_DIR")}
     monkeypatch.delenv("FARM_MODE", raising=False)
     monkeypatch.delenv("FARM_MEMORY_DIR", raising=False)
     monkeypatch.setenv("FARM_MEMORY_REINDEX", "0")  # tests drive run_once
@@ -175,7 +178,11 @@ def env(monkeypatch, tmp_path):
     w.vault_farm = str(tmp_path / "farm" / "vault")
     w.use = use
     yield w
-    use("local")
+    for k, v in saved.items():
+        if v is None:
+            os.environ.pop(k, None)
+        else:
+            os.environ[k] = v
 
 
 def _notes(vault, owner):
