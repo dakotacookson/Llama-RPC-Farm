@@ -183,6 +183,14 @@ plus its admin access key. Once any login or key exists, bootstrap is
 restricted to an authenticated admin (unauthenticated callers get `401`).
 Later logins and keys are managed from the app.
 
+## Single sign-on
+
+Admins can add **Sign in with Google / Microsoft / GitHub / Okta /
+Authentik / Keycloak / any OIDC provider** under **Access → Single sign-on**.
+It is optional and additive: password logins and keys keep working. Each SSO
+user gets their own key in the access group you map them to. Setup, mapping
+rules and provider notes: [sso.md](sso.md).
+
 ## LAN, VPN, or public API
 
 - **LAN / Tailscale:** point clients at `http://<master-ip>:8090/v1` or

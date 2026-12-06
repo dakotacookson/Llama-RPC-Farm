@@ -335,8 +335,11 @@ The control plane is **default-deny**: every `/api` and `/ws` route (and
 root routes such as `/img-proxy`) requires a credential, including from
 loopback. Unauthenticated requests get `401` (websockets close with 1008).
 Only a small allowlist is public (`/`, `/static/*`, the favicon,
-`/api/auth/{me,login,logout,bootstrap}`, `/api/version`, `/api/app-version`)
-plus the first-run window before any access key exists. `/docs`, `/redoc`,
+`/api/auth/{me,login,logout,bootstrap}`, `/api/version`, `/api/app-version`,
+the single sign-on login trio `/api/auth/sso/{providers,<id>/start,<id>/callback}`)
+plus the first-run window before any access key exists. SSO admin routes
+(`/api/auth/sso/config`, `/api/auth/sso/<id>/test`) need an admin key; see
+[sso.md](sso.md). `/docs`, `/redoc`,
 and `/openapi.json` are disabled. Secrets never cross the API:
 agent tokens appear only as `agent_token_set`, the HF token as
 `hf_token_set`, and model configs as `private: true/false`-filtered.

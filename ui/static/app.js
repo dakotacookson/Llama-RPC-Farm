@@ -1026,8 +1026,170 @@ async function loadAccess() {
   await renderAccessKeys(kr.keys || []);
   loadAccessGroups();
   loadMyKey();
+  loadSsoConfig();
   accessLoaded = true;
 }
+
+// ---- Single sign-on admin (Access tab) --------------------------------
+// Config round-trips through /api/auth/sso/config (admin only). Client
+// secrets are write-only: the API reports client_secret_set, and a blank
+// secret field keeps the stored one.
+const SSO_PRESETS = {
+  google: { id: "google", label: "Google", type: "oidc", issuer: "https://accounts.google.com" },
+  microsoft: { id: "microsoft", label: "Microsoft", type: "oidc",
+    issuer: "https://login.microsoftonline.com/YOUR-TENANT-ID/v2.0",
+    require_verified_email: false },
+  github: { id: "github", label: "GitHub", type: "github" },
+  okta: { id: "okta", label: "Okta", type: "oidc", issuer: "https://YOUR-ORG.okta.com" },
+  authentik: { id: "authentik", label: "Authentik", type: "oidc",
+    issuer: "https://auth.example.com/application/o/llama-farm" },
+  keycloak: { id: "keycloak", label: "Keycloak", type: "oidc",
+    issuer: "https://keycloak.example.com/realms/YOUR-REALM" },
+  oidc: { id: "sso", label: "Single sign-on", type: "oidc", issuer: "" },
+};
+let _ssoCfg = null;
+
+async function loadSsoConfig() {
+  const card = $("#sso-card");
+  if (!card) return;
+  try {
+    _ssoCfg = await api("GET", "/api/auth/sso/config");
+  } catch (_) { card.hidden = true; return; }   // not admin
+  card.hidden = false;
+  _ssoRender();
+}
+
+function _ssoLines(v) { return (v || []).join("\n"); }
+function _ssoSplit(v) { return String(v || "").split(/[\s,]+/).map(s => s.trim()).filter(Boolean); }
+
+function _ssoRender() {
+  const c = _ssoCfg || { providers: [] };
+  $("#sso-enabled").checked = !!c.enabled;
+  $("#sso-public-url").value = c.public_url || "";
+  $("#sso-redirect-base").textContent = c.public_url || c.redirect_base || location.origin;
+  const groups = c.groups || [];
+  const host = $("#sso-providers");
+  if (!c.providers.length) {
+    host.innerHTML = '<p class="hint">No providers yet. Add one below, register the redirect URL with the provider, then paste its client ID and secret here.</p>';
+    return;
+  }
+  host.innerHTML = c.providers.map((p, i) => {
+    const gh = p.type === "github";
+    const opt = (v, sel) => `<option value="${escHtml(v)}"${v === sel ? " selected" : ""}>${escHtml(v || "(none: only mapped groups or admins)")}</option>`;
+    const gmap = Object.entries(p.group_map || {}).map(([k, v]) => `${k} = ${v}`).join("\n");
+    const base = c.public_url || c.redirect_base || location.origin;
+    return `<div class="sso-prov" data-sso-i="${i}">
+      <div class="row" style="align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:6px">
+        <b style="flex:1">${escHtml(p.label || p.id)} <span class="hint">${gh ? "GitHub" : "OpenID Connect"} · ${escHtml(p.id)}</span></b>
+        <label class="auto-refresh" style="margin:0"><input type="checkbox" data-f="enabled"${p.enabled ? " checked" : ""}> On</label>
+        <button class="small" data-sso-test="${escHtml(p.id)}"${p._new ? " disabled title=\"Save first\"" : ""}>Test</button>
+        <button class="small danger" data-sso-del="${i}">Remove</button>
+      </div>
+      <p class="hint" style="margin:0 0 6px">Redirect / callback URL: <code>${escHtml(base)}/api/auth/sso/${escHtml(p.id)}/callback</code></p>
+      <div class="sso-grid">
+        <label>ID (in the URL)<input data-f="id" value="${escHtml(p.id)}"${p._new ? "" : " readonly"}></label>
+        <label>Button label<input data-f="label" value="${escHtml(p.label || "")}"></label>
+        ${gh ? "" : `<label>Issuer URL<input data-f="issuer" value="${escHtml(p.issuer || "")}" placeholder="https://…"></label>`}
+        <label>Client ID<input data-f="client_id" value="${escHtml(p.client_id || "")}" autocomplete="off"></label>
+        <label>Client secret<input data-f="client_secret" type="password" autocomplete="new-password" placeholder="${p.client_secret_set ? "stored — leave blank to keep" : "paste secret"}"></label>
+        <label>Default access group<select data-f="default_group">${opt("", p.default_group)}${groups.map(g => opt(g, p.default_group)).join("")}</select></label>
+        <label>Allowed email domains<input data-f="allowed_domains" value="${escHtml((p.allowed_domains || []).join(", "))}" placeholder="example.com"></label>
+        <label>Allowed emails<input data-f="allowed_emails" value="${escHtml((p.allowed_emails || []).join(", "))}"></label>
+        <label>Admin emails<input data-f="admin_emails" value="${escHtml((p.admin_emails || []).join(", "))}"></label>
+        <label>${gh ? "Admin orgs/teams (org or org/team)" : "Admin provider groups"}<input data-f="admin_groups" value="${escHtml((p.admin_groups || []).join(", "))}"></label>
+        <label>Blocked emails<input data-f="blocked_emails" value="${escHtml((p.blocked_emails || []).join(", "))}"></label>
+        ${gh ? "" : `<label>Groups claim<input data-f="groups_claim" value="${escHtml(p.groups_claim || "groups")}"></label>`}
+        <label style="grid-column: 1 / -1">${gh ? "Org/team → access group" : "Provider group → access group"} (one per line: <code>${gh ? "my-org/my-team" : "provider-group"} = ${escHtml(groups[0] || "group-id")}</code>)<textarea data-f="group_map" rows="2">${escHtml(gmap)}</textarea></label>
+      </div>
+      <div class="row" style="gap:12px; flex-wrap:wrap; margin-top:6px">
+        <label class="auto-refresh" style="margin:0"><input type="checkbox" data-f="require_verified_email"${p.require_verified_email !== false ? " checked" : ""}> Require verified email</label>
+        <label class="auto-refresh" style="margin:0"><input type="checkbox" data-f="sync_on_login"${p.sync_on_login !== false ? " checked" : ""}> Update group/admin on every sign-in</label>
+        <label class="auto-refresh" style="margin:0"><input type="checkbox" data-f="allow_any"${p.allow_any ? " checked" : ""}> Allow any account from this provider</label>
+        ${gh ? "" : `<label class="auto-refresh" style="margin:0">Token auth <select data-f="token_auth">${["post", "basic"].map(v => `<option${v === (p.token_auth || "post") ? " selected" : ""}>${v}</option>`).join("")}</select></label>`}
+      </div>
+      <ul class="sso-checks" id="sso-checks-${escHtml(p.id)}" hidden></ul>
+    </div>`;
+  }).join("");
+  host.querySelectorAll("[data-sso-del]").forEach(b => b.onclick = () => {
+    _ssoCollect();
+    _ssoCfg.providers.splice(Number(b.dataset.ssoDel), 1);
+    _ssoRender();
+  });
+  host.querySelectorAll("[data-sso-test]").forEach(b => b.onclick = () => _ssoTest(b.dataset.ssoTest));
+}
+
+function _ssoCollect() {
+  const c = _ssoCfg;
+  c.enabled = $("#sso-enabled").checked;
+  c.public_url = $("#sso-public-url").value.trim();
+  document.querySelectorAll("#sso-providers [data-sso-i]").forEach(el => {
+    const p = c.providers[Number(el.dataset.ssoI)];
+    const f = (k) => el.querySelector(`[data-f="${k}"]`);
+    for (const k of ["id", "label", "issuer", "client_id", "default_group", "groups_claim", "token_auth"]) {
+      if (f(k)) p[k] = f(k).value.trim();
+    }
+    for (const k of ["allowed_domains", "allowed_emails", "admin_emails", "admin_groups", "blocked_emails"]) {
+      if (f(k)) p[k] = _ssoSplit(f(k).value);
+    }
+    for (const k of ["enabled", "require_verified_email", "sync_on_login", "allow_any"]) {
+      if (f(k)) p[k] = f(k).checked;
+    }
+    const sec = f("client_secret")?.value || "";
+    if (sec) p.client_secret = sec; else delete p.client_secret;
+    const gm = {};
+    for (const line of String(f("group_map")?.value || "").split("\n")) {
+      const i = line.indexOf("=");
+      if (i > 0) {
+        const k = line.slice(0, i).trim(), v = line.slice(i + 1).trim();
+        if (k && v) gm[k] = v;
+      }
+    }
+    p.group_map = gm;
+  });
+  return c;
+}
+
+async function _ssoTest(id) {
+  const ul = $("#sso-checks-" + id);
+  try {
+    const r = await api("POST", `/api/auth/sso/${encodeURIComponent(id)}/test`, {});
+    if (ul) {
+      ul.innerHTML = (r.checks || []).map(x => `<li>${escHtml(x)}</li>`).join("") +
+        `<li>Redirect URI: <code>${escHtml(r.redirect_uri)}</code></li>` +
+        (r.client_secret_set ? "" : "<li>No client secret stored.</li>");
+      ul.hidden = false;
+    }
+    toast(r.ok ? `${id}: provider reachable` : `${id}: check failed`, r.ok ? "ok" : "bad");
+  } catch (e) { toast(e.message || "test failed", "bad"); }
+}
+
+on("#sso-save", "click", async () => {
+  if (!_ssoCfg) return;
+  const c = _ssoCollect();
+  const body = { enabled: c.enabled, public_url: c.public_url,
+    providers: c.providers.map(p => { const o = Object.assign({}, p); delete o._new; delete o.client_secret_set; return o; }) };
+  try {
+    _ssoCfg = await api("POST", "/api/auth/sso/config", body);
+    _ssoRender();
+    toast("single sign-on saved", "ok");
+  } catch (e) { toast(e.message || "save failed", "bad"); }
+});
+
+document.addEventListener("click", (ev) => {
+  const b = ev.target.closest && ev.target.closest("[data-sso-add]");
+  if (!b || !_ssoCfg) return;
+  _ssoCollect();
+  const pre = Object.assign({ enabled: false, allowed_domains: [], allowed_emails: [],
+    admin_emails: [], admin_groups: [], blocked_emails: [], group_map: {},
+    default_group: (_ssoCfg.groups || [])[0] || "", require_verified_email: true,
+    sync_on_login: true, allow_any: false, groups_claim: "groups", token_auth: "post",
+    client_id: "", _new: true }, SSO_PRESETS[b.dataset.ssoAdd] || SSO_PRESETS.oidc);
+  let id = pre.id, n = 2;
+  while (_ssoCfg.providers.some(p => p.id === id)) id = `${pre.id}-${n++}`;
+  pre.id = id;
+  _ssoCfg.providers.push(pre);
+  _ssoRender();
+});
 
 let accessAllModels = [];
 let accessMcpServers = [];
@@ -6708,6 +6870,7 @@ function showLogin(force, setupMode) {
   if (go) go.style.display = setup ? "none" : "";
   if (sb) sb.style.display = setup ? "" : "none";
   m.classList.remove("hidden");
+  _loginRenderSso(setup);
   // MODALITY: while sign-in is up the user must not interact with
   // anything else — page inert for pointer AND keyboard
   document.body.classList.add("login-locked");
@@ -6728,6 +6891,55 @@ function showLogin(force, setupMode) {
   };
   m.addEventListener("keydown", m._trap);
 }
+// Single sign-on buttons under the password form (password login always
+// stays). Providers come from the public /api/auth/sso/providers list; a
+// failed SSO round trip lands on /?sso_error=<code>, shown here once.
+async function _loginRenderSso(setup) {
+  const box = $("#login-sso");
+  if (!box) return;
+  box.hidden = true;
+  box.innerHTML = "";
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get("sso_error");
+  let data = { providers: [], errors: {} };
+  try {
+    const r = await fetch("/api/auth/sso/providers", { credentials: "same-origin" });
+    if (r.ok) data = await r.json();
+  } catch (_) {}
+  if (code) {
+    const err = $("#login-err");
+    if (err) {
+      err.textContent = (data.errors || {})[code] || "Single sign-on failed.";
+      err.hidden = false;
+    }
+    params.delete("sso_error");
+    const qs = params.toString();
+    try {
+      history.replaceState(null, "", window.location.pathname + (qs ? "?" + qs : "") + window.location.hash);
+    } catch (_) {}
+  }
+  const provs = data.providers || [];
+  if (setup || !provs.length) return;
+  const icon = (p) => p.type === "github" ? "fa-brands fa-github"
+    : /google/i.test(p.id + p.label) ? "fa-brands fa-google"
+    : /microsoft|entra|azure/i.test(p.id + p.label) ? "fa-brands fa-microsoft"
+    : "fa-solid fa-key";
+  const companion = !!window.__FARM_COMPANION__ || document.body.classList.contains("companion");
+  if (companion) {
+    // Identity providers refuse embedded web views; sign in with SSO in a
+    // normal browser, then pair this app from User → Pair companion.
+    box.innerHTML = `<div class="login-sso-sep"><span>single sign-on</span></div>
+      <p class="hint" style="margin:0">This farm also supports ${provs.map(p => escHtml(p.label)).join(", ")}. Sign in with it in your web browser, then use <b>User → Pair companion</b> to connect this app.</p>`;
+    box.hidden = false;
+    return;
+  }
+  const next = encodeURIComponent(window.location.hash ? "/" + window.location.hash : "/");
+  box.innerHTML = `<div class="login-sso-sep"><span>or</span></div>` + provs.map(p =>
+    `<a class="button small login-sso-btn" href="/api/auth/sso/${encodeURIComponent(p.id)}/start?next=${next}"><i class="${icon(p)}"></i> Sign in with ${escHtml(p.label)}</a>`
+  ).join("");
+  box.hidden = false;
+}
+
 function _hideLoginModal() {
   const m = $("#login-modal");
   if (m) {
@@ -24816,6 +25028,7 @@ async function asstSend() {
       streamSkel = { trace, mem, reason, reasonBody, reasonMd, md };
       return streamSkel;
     };
+    let lastMdRender = 0, lastMdLen = 0;
     const doRender = () => {
       renderRaf = 0;
       const logEl = $("#asst-log");
@@ -24847,7 +25060,14 @@ async function asstSend() {
           s.md.classList.add("asst-answer-in");
         }
         s.md.classList.add("asst-streaming");
-        s.md.innerHTML = renderMarkdown(full);
+        const now = performance.now();
+        if (!s.md.dataset.answerStarted ||
+            now - lastMdRender >= 90 ||
+            full.length - lastMdLen >= 160) {
+          lastMdRender = now;
+          lastMdLen = full.length;
+          s.md.innerHTML = renderMarkdown(full);
+        }
         holder.classList.remove("thinking");
         holder.classList.add("answering");
       } else {

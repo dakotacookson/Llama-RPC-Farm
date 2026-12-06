@@ -53,6 +53,7 @@ app = FastAPI(title="Llama RPC Farm",
               docs_url=None, redoc_url=None, openapi_url=None)
 
 from routes.auth import router as auth_router
+from routes.sso import router as sso_router
 from routes.chat import router as chat_router
 from routes.flow import router as flow_router
 from routes.scanning import router as scanning_router
@@ -107,7 +108,8 @@ for _router in (flow_router, hf_router, hardware_router, files_router,
                 prompts_host_router,
                 addons_qdrant_router, addons_graph_router, skills_host_router,
                 terminal_router, assistant_router, assistant_board_router,
-                endpoints_router, addons_terminal_router, addons_plugins_router):
+                endpoints_router, addons_terminal_router, addons_plugins_router,
+                sso_router):
     app.include_router(_router)
 
 

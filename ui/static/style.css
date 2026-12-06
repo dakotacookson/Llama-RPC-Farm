@@ -675,6 +675,18 @@ body {
   border-top: 1px solid var(--border-soft);
   flex-shrink: 0;
 }
+/* Single sign-on buttons under the password form */
+.login-sso { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
+.login-sso-sep { display: flex; align-items: center; gap: 8px; color: var(--muted, var(--text)); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; opacity: .75; }
+.login-sso-sep::before, .login-sso-sep::after { content: ""; flex: 1; border-top: 1px solid var(--border-soft, var(--border)); }
+a.login-sso-btn { display: flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; padding: 8px 12px; font-size: 13px; }
+a.login-sso-btn:hover { background: var(--hover, var(--raised)); border-color: var(--accent); }
+.sso-prov { border: 1px solid var(--border-soft, var(--border)); border-radius: var(--r-sm); padding: 10px 12px; margin: 8px 0; }
+.sso-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 12px; }
+.sso-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
+.sso-grid input, .sso-grid select, .sso-grid textarea { width: 100%; box-sizing: border-box; }
+.sso-checks { margin: 6px 0 0; padding-left: 18px; font-size: 12px; }
+
 .login-chip-row {
   display: flex;
   align-items: center;
@@ -3044,9 +3056,9 @@ main {
 .chat-msg > .md-block { margin: 0; }
 /* Streaming reply: the answer block stays mounted so these animations survive
    per-token updates (updates are RAF-coalesced). */
-.md-block.asst-streaming { animation: asstStreamPulse 2.2s ease-in-out infinite; }
+.md-block.asst-streaming { animation: none; contain: content; }
 .md-block.asst-thinking-host { background: transparent; border-color: transparent; padding: 0; }
-.asst-answer-in { animation: asstAnswerIn .22s ease-out; }
+.asst-answer-in { animation: none; }
 .asst-fade-in { animation: asstAnswerIn .2s ease-out; }
 @keyframes asstStreamPulse {
   0%, 100% { box-shadow: 0 0 0 0 transparent; }
