@@ -38,13 +38,14 @@ def test_tool_calls_group_into_one_dropdown():
     assert 't?.output == null' in js
     assert 'const refreshToolRow' in js
     assert 'if (live.body)' in js
+    assert 'm.segments' in js
 
 
 def test_assistant_reasoning_is_visible():
     # Thinking/reasoning is shown by default so a long pre-tool pause is not a
     # blank "Thinking…" card (summarized Claude thinking streams here).
     js = _appjs()
-    assert 'el.open = true;' in js
+    assert 'el.open = false;' in js
     assert 'startReason()' in js
     assert 'live.reasonEntry.text' in js
 

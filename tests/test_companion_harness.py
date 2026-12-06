@@ -183,3 +183,13 @@ def test_stale_ws_does_not_receive_broadcasts():
         assert not seen
         ch.unregister_ws(owner, "rig")
     asyncio.run(run())
+
+
+def test_ws_ping_clears_transient_unresponsive_mark():
+    owner = "harness-recover"
+    ch.connect_ws(owner, "rig", "rig", "/work")
+    ch.mark_unresponsive(owner, "rig", "job timeout")
+    assert not ch.connected(owner, "rig")
+    ch.touch_ws(owner, "rig")
+    assert ch.connected(owner, "rig")
+    ch.disconnect_ws(owner, "rig")

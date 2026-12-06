@@ -355,6 +355,9 @@ def disconnect_ws(owner: str, harness_id: str) -> None:
 
 def touch_ws(owner: str, harness_id: str) -> None:
     h = _harness(owner, harness_id)
+    # A live ping proves the socket recovered; clear a transient
+    # "unresponsive" mark without waiting for a full reconnect.
+    _clear_degraded(h)
     h["last_poll"] = time.time()
 
 
@@ -364,6 +367,7 @@ async def next_ws_job(owner: str, harness_id: str, timeout: float = 20.0):
         job = await asyncio.wait_for(h["queue"].get(), timeout=max(1.0, timeout))
     except asyncio.TimeoutError:
         return None
+    _clear_degraded(h)
     h["last_poll"] = time.time()
     return job
 

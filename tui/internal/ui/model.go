@@ -952,6 +952,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.agents = incoming
+		if !m.busy && m.status == "sub-agents running…" && !m.anyRunningAgents() {
+			m.status = "ready"
+		}
 		m.refresh()
 		if m.agentsCh != nil && m.anyRunningAgents() && !m.spinning {
 			m.spinning = true
@@ -1008,6 +1011,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 			if !found {
 				m.agents = append([]map[string]any{msg.agent}, m.agents...)
+			}
+			if !m.busy && m.status == "sub-agents running…" && !m.anyRunningAgents() {
+				m.status = "ready"
 			}
 			m.refresh()
 			if m.agentsCh != nil && m.anyRunningAgents() && !m.spinning {
@@ -1226,7 +1232,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		} else if m.status != "stopped" {
 			m.streamRetry = 0
-			m.status = "ready"
+			if m.anyRunningAgents() {
+				m.status = "sub-agents running…"
+			} else {
+				m.status = "ready"
+			}
 			m.retryText = ""
 			m.persistOutbox("")
 		} else {
@@ -1234,6 +1244,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.persistOutbox("")
 		}
 		m.syncToolTrace()
+		if len(m.todos) > 0 {
+			allDone := true
+			for _, t := range m.todos {
+				if t.Status != "completed" && t.Status != "cancelled" {
+					allDone = false
+					break
+				}
+			}
+			if allDone {
+				m.todos = nil
+			}
+		}
 		m.refresh()
 		cmds = append(cmds, m.saveChatCmd(), m.loadChats())
 		if m.status != "stopped" && len(m.queue) > 0 {
@@ -1373,6 +1395,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if action == "created" || action == "deleted" ||
 				action == "saved" || action == "cleared" {
 				cmds = append(cmds, m.loadChats())
+				if action == "saved" && !m.busy &&
+					fmt.Sprint(msg.ev["chat_id"]) == m.chat.ID &&
+					m.chat.ID != "" {
+					cmds = append(cmds, m.loadChat(m.chat.ID))
+				}
 			}
 		}
 		if m.eventsCh != nil {
@@ -2485,6 +2512,9 @@ func (m *Model) handleStreamEvent(ev map[string]any) {
 		m.pendingQ = parseQuestion(a)
 		m.status = "question"
 	}
+	if _, ok := ev["agents_wait"]; ok {
+		m.status = "waiting for sub-agents…"
+	}
 	if _, ok := ev["reasoning_start"]; ok {
 		if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
 			msg := &m.chat.Messages[m.curIndex]
@@ -2929,6 +2959,11 @@ func (m *Model) handleSync(ev map[string]any) {
 		if n != nil {
 			m.notice = fmt.Sprint(n["summary"])
 		}
+	case "ask_user":
+		if a, ok := ev["ask_user"].(map[string]any); ok {
+			m.pendingQ = parseQuestion(a)
+			m.status = "question"
+		}
 	case "theme":
 		m.status = "theme changed"
 	case "artifacts":
@@ -3103,15 +3138,21 @@ func orderedSegments(segs []api.Segment) []api.Segment {
 
 func (m *Model) renderToolBlock(key string, tools []api.Tool, width int) string {
 	running, failed := false, false
+	failedCount := 0
+	lastFailed := false
 	for _, t := range tools {
 		if toolRunning(t) {
 			running = true
 		}
 		raw := strings.TrimSpace(t.Output)
-		if strings.HasPrefix(raw, "[error]") ||
-			(strings.HasPrefix(raw, "[exit ") && !strings.HasPrefix(raw, "[exit 0]")) {
-			failed = true
+		lastFailed = strings.HasPrefix(raw, "[error]") ||
+			(strings.HasPrefix(raw, "[exit ") && !strings.HasPrefix(raw, "[exit 0]"))
+		if lastFailed {
+			failedCount++
 		}
+	}
+	if failedCount > 0 && (failedCount == len(tools) || lastFailed) {
+		failed = true
 	}
 	// Auto-open once when a running group first appears so rows stream into
 	// it. After that, respect the user's open/closed choice; a newly arriving
@@ -3168,6 +3209,11 @@ func (m *Model) renderToolBlock(key string, tools []api.Tool, width int) string 
 		state = "error"
 		dot = lipgloss.NewStyle().Foreground(bad).Render("✕")
 		railCol = bad
+	} else if failedCount > 0 {
+		state = fmt.Sprintf("done · %d error", failedCount)
+		if failedCount > 1 {
+			state += "s"
+		}
 	}
 
 	titleCol := text

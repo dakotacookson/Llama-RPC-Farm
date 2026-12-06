@@ -22230,7 +22230,7 @@ function _asstReasoningBodyHtml(src) {
     .map(p => `<div class="asst-think-block md-block">${assistantMd(p)}</div>`)
     .join("");
 }
-function _asstReasoningHtml(src, open = true) {
+function _asstReasoningHtml(src, open = false) {
   const parts = _asstThinkParts(src);
   return parts.map((p, i) =>
     `<details class="chat-reasoning"${open ? " open" : ""}>` +
@@ -22267,6 +22267,9 @@ function _asstToolStateHtml(meta) {
   if (meta?.failed) {
     return '<i class="fa-solid fa-circle-xmark"></i> error';
   }
+  if (meta?.warn) {
+    return `<i class="fa-solid fa-circle-exclamation"></i> done · ${meta.warn} error${meta.warn === 1 ? "" : "s"}`;
+  }
   return '<i class="fa-solid fa-circle-check"></i> done';
 }
 
@@ -22293,8 +22296,11 @@ function _asstToolGroupHtml(tools, open = false) {
   const metas = (Array.isArray(tools) ? tools : []).map(_asstToolMeta);
   if (!metas.length) return "";
   const running = metas.some(m => m.running);
-  const failed = !running && metas.some(m => m.failed);
-  const state = { running, failed };
+  const failedCount = metas.filter(m => m.failed).length;
+  const failed = !running && failedCount > 0 &&
+    (failedCount === metas.length || metas[metas.length - 1].failed);
+  const state = { running, failed,
+                  warn: !running && !failed ? failedCount : 0 };
   return `<details class="asst-tool-batch ${running ? "running" : (failed ? "failed" : "done")} asst-trace-in"${open ? " open" : ""}>` +
     `<summary><span class="asst-tool-caret">▸</span>` +
     `<span class="asst-tool-batch-title">${metas.length} tool call${metas.length === 1 ? "" : "s"}</span>` +
@@ -22340,7 +22346,7 @@ function _asstSegmentsHtml(segments, opts = {}) {
     }
     flush();
     if (seg.type === "reasoning") {
-      html += _asstReasoningHtml(String(seg.text || ""), true);
+      html += _asstReasoningHtml(String(seg.text || ""));
       continue;
     }
     html += _asstAnswerHtml(String(seg.text || ""));
@@ -22363,7 +22369,7 @@ function _asstAddMessage(role, text, images, opts = {}) {
     div.innerHTML = (showText ? `<div>${escHtml(text).replace(/\n/g, "<br>")}</div>` : "") + imgsHtml;
   } else {
     const reasoning = String(opts.reasoning || "");
-    const reasonHtml = reasoning ? _asstReasoningHtml(reasoning, true) : "";
+    const reasonHtml = reasoning ? _asstReasoningHtml(reasoning) : "";
     const segs = Array.isArray(opts.segments) ? opts.segments : [];
     div.innerHTML = reasonHtml + (segs.length
       ? _asstSegmentsHtml(segs)
@@ -23174,7 +23180,7 @@ function _asstAutoTraceHtml(trace) {
   return (trace || []).map(ev => {
     if (!ev) return "";
     if (ev.kind === "reasoning") {
-      return `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(String(ev.text || ""))}</div></details>`;
+      return `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(String(ev.text || ""))}</div></details>`;
     }
     if (ev.kind === "tool") {
       return _asstToolTraceHtml([{ name: ev.name, args: ev.args, output: ev.output || "" }]);
@@ -23472,12 +23478,42 @@ async function _asstLoadTodos() {
   // Chat switched while this fetch was in flight; never overwrite the new
   // chat's tasks with the previous chat's response.
   if (cid !== (_asst.chatId || "")) return;
+  // Finished runs should not leave a stale checklist behind.
+  if (rows.length && rows.every(t => t.status === "completed" || t.status === "cancelled")) {
+    rows = [];
+  }
   _asstTodos = rows;
   _asstRenderTodos();
 }
 
 /* ---------------- Sub-agents panel ---------------- */
 let _asstAgentRows = [];
+let _asstChatAgentTimer = null;
+
+function _asstChatAgentsRunning() {
+  return (_asstAgentRows || []).some(a =>
+    !_asstAgentTerminal(a.status) &&
+    (!a.parent_chat || a.parent_chat === (_asst.chatId || "")));
+}
+
+function _asstWatchChatAgents() {
+  if (_asstChatAgentTimer) return;
+  const tick = async () => {
+    try { await _asstLoadAgents(true); } catch (_) {}
+    if (_asst.requestActive) return;
+    if (_asstChatAgentsRunning()) {
+      _asstSetStatus("sub-agents running…", "status-warn");
+      return;
+    }
+    if (_asstChatAgentTimer) {
+      clearInterval(_asstChatAgentTimer);
+      _asstChatAgentTimer = null;
+    }
+    _asstSetStatus("ready", "status-ok");
+  };
+  _asstChatAgentTimer = setInterval(tick, 2000);
+  tick();
+}
 let _asstAgentRoles = [];
 let _asstAgentRolesLoaded = false;
 let _asstAgentModels = {};
@@ -23846,19 +23882,8 @@ function _asstAgentsUpsert(a) {
   const i = _asstAgentRows.findIndex(x => x.id === a.id);
   if (i >= 0) _asstAgentRows[i] = Object.assign({}, _asstAgentRows[i], a);
   else _asstAgentRows.unshift(a);
-  if (_asstAgentTerminal(a.status) && _asstAgentVisible(a) &&
-      !a.automation_id && !_asstAgentReported.has(a.id)) {
-    const report = String(a.result || a.error || "").trim();
-    if (report) {
-      _asstAgentReported.add(a.id);
-      const who = a.name || a.id || "Sub-agent";
-      const label = a.status === "error" ? "failed" : "finished";
-      const msg = `**Sub-agent ${who} ${label}**\n\n${report}`;
-      _asstAddMessage("assistant", msg);
-      _asst.history.push({ role: "assistant", content: msg });
-      _asstSaveHistory();
-    }
-  }
+  // Late reports are appended server-side (survives a closed client) and
+  // arrive as a chats/saved event; never post a duplicate here.
   const cap = _asstAgentCap;
   const capEl = $("#asst-agents-cap");
   if (capEl && cap) {
@@ -23882,6 +23907,16 @@ function _asstAgentsEvent(ev) {
     _asstAgentRows = [...incoming, ...keep];
     _asstPatchAgents();
     _asstRenderAgentLive();
+    if (!_asst.requestActive) {
+      if (_asstChatAgentsRunning()) {
+        _asstSetStatus("sub-agents running…", "status-warn");
+        _asstWatchChatAgents();
+      } else if (_asstChatAgentTimer) {
+        clearInterval(_asstChatAgentTimer);
+        _asstChatAgentTimer = null;
+        _asstSetStatus("ready", "status-ok");
+      }
+    }
     return;
   }
   if (ev.type === "agent") {
@@ -24430,6 +24465,13 @@ async function _asstRestoreChatDesktop(c) {
 
 async function _asstSelectChat(id) {
   if (!id) return;
+  // Re-selecting the chat that is currently streaming must not reload the
+  // persisted (incomplete) transcript over the live DOM.
+  if (id === (_asst.chatId || "") &&
+      (_asst.busy || _asst.requestActive)) {
+    _asstRenderChatList();
+    return;
+  }
   try { if (window.__lrfBoardClose) window.__lrfBoardClose(); } catch (_) {}
   try {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
@@ -24634,6 +24676,8 @@ async function _asstSaveHistory() {
       role: m.role, content: m.content,
       ...(m.reasoning ? { reasoning: m.reasoning } : {}),
       ...(Array.isArray(m.tools) && m.tools.length ? { tools: m.tools } : {}),
+      ...(Array.isArray(m.segments) && m.segments.length
+        ? { segments: m.segments } : {}),
     })),
     pinned_docs: (_asst.pinnedDocs || []).map(d => d.doc_id),
     workspace: String((_asst.cfg || {}).desktop_agent_workspace || ""),
@@ -25289,7 +25333,7 @@ async function asstSend(opts = {}) {
       live.body = body;
       live.mem = mem;
     };
-    const toolHtml = () => _asstToolTraceHtml(toolTrace, { open: true });
+    const toolHtml = () => _asstToolTraceHtml(toolTrace, { open: false });
     const closeTools = () => { live.toolGroup = null; live.toolList = null; live.groupRows = []; };
     const closeAnswer = () => { live.answerEl = null; live.answerMd = null; live.answerEntry = null; };
     const closeReason = () => { live.reasonEl = null; live.reasonMd = null; live.reasonEntry = null; };
@@ -25297,7 +25341,7 @@ async function asstSend(opts = {}) {
       ensureBody(); closeTools(); closeAnswer();
       const el = document.createElement("details");
       el.className = "chat-reasoning asst-fade-in";
-      el.open = true;
+      el.open = false;
       el.innerHTML = '<summary>Thinking…</summary><div class="chat-reasoning-body"></div>';
       const body = el.querySelector(".chat-reasoning-body");
       const md = document.createElement("div");
@@ -25328,19 +25372,24 @@ async function asstSend(opts = {}) {
     const groupState = () => {
       const metas = live.groupRows.map(_asstToolMeta);
       const running = metas.some(m => m.running);
-      const failed = !running && metas.some(m => m.failed);
-      return { metas, running, failed };
+      const failedCount = metas.filter(m => m.failed).length;
+      const failed = !running && failedCount > 0 &&
+        (failedCount === metas.length ||
+         (metas.length > 0 && metas[metas.length - 1].failed));
+      return { metas, running, failed,
+               warn: !running && !failed ? failedCount : 0 };
     };
     const syncGroupHeader = () => {
       if (!live.toolGroup) return;
-      const { metas, running, failed } = groupState();
+      const { metas, running, failed, warn } = groupState();
       live.toolGroup.classList.toggle("running", running);
       live.toolGroup.classList.toggle("failed", failed);
       live.toolGroup.classList.toggle("done", !running && !failed);
       live.toolGroup._title.textContent =
         `${metas.length} tool call${metas.length === 1 ? "" : "s"}`;
       live.toolGroup._names.textContent = _asstToolGroupLabel(metas);
-      live.toolGroup._state.innerHTML = _asstToolStateHtml({ running, failed });
+      live.toolGroup._state.innerHTML =
+        _asstToolStateHtml({ running, failed, warn });
       const stateName = running ? "running" : (failed ? "failed" : "done");
       if (live.groupStateName === "running" && stateName === "done") {
         live.toolGroup.classList.add("asst-batch-done");
@@ -25353,7 +25402,7 @@ async function asstSend(opts = {}) {
       if (live.toolGroup) return;
       const el = document.createElement("details");
       el.className = "asst-tool-batch asst-trace-in";
-      el.open = true;
+      el.open = false;
       el.innerHTML = '<summary><span class="asst-tool-caret">▸</span>' +
         '<span class="asst-tool-batch-title"></span>' +
         '<span class="asst-tool-batch-names"></span>' +
@@ -25502,6 +25551,10 @@ async function asstSend(opts = {}) {
           const um = $("#usage-modal");
           if (um && !um.classList.contains("hidden")) _usageRenderDetail(_usageData);
         }
+        return;
+      }
+      if (ev.agents_wait) {
+        _asstSetStatus("waiting for sub-agents…", "status-warn");
         return;
       }
       if (ev.reasoning_start) {
@@ -25660,11 +25713,16 @@ async function asstSend(opts = {}) {
         ? { type: "reasoning", text: e.text }
         : { type: "text", text: e.text });
     if (!full && !reasoning) full = "The model returned no text. Retry the message or switch models.";
+    // Flush the last coalesced delta before tearing down the RAF handle. A
+    // pending frame used to be cancelled here, dropping the final paragraph.
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
+    doRender();
     // Keep the live, correctly-ordered DOM. Do not rebuild by type at the end.
     if (live.body) {
-      if (live.answerEntry && live.answerEntry.rawCarry) {
-        live.answerMd.appendChild(document.createTextNode(live.answerEntry.rawCarry));
+      // Re-render the last answer block from its full source so a dropped
+      // final animation frame can never hide the final report.
+      if (live.answerEntry && String(live.answerEntry.text || "").trim()) {
+        live.answerMd.innerHTML = assistantMd(live.answerEntry.text);
         live.answerEntry.rawCarry = "";
       }
       if (live.reasonEntry) {
@@ -25682,11 +25740,16 @@ async function asstSend(opts = {}) {
       const finalAnswer = full
         ? _asstAnswerHtml(full)
         : (reasoning ? '<p class="hint">No final text was returned.</p>' : _asstAnswerHtml(full));
-      holder.innerHTML = (reasoning ? _asstReasoningHtml(reasoning, true) : "") + memHtml() + (segments.length
+      holder.innerHTML = (reasoning ? _asstReasoningHtml(reasoning) : "") + memHtml() + (segments.length
           ? _asstSegmentsHtml(segments)
           : (toolHtml() + `<div class="chat-answer">${finalAnswer}</div>`));
     }
     renderMermaidIn(holder);
+    if (_asstTodos.length &&
+        _asstTodos.every(t => t.status === "completed" || t.status === "cancelled")) {
+      _asstTodos = [];
+      _asstRenderTodos();
+    }
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     let displayModel = model;
     if (usedModel) {
@@ -25730,7 +25793,13 @@ async function asstSend(opts = {}) {
     _asst.lastSend = null;
     _asst.lastFailed = null;
     _asst.streamRetry = 0;
-    _asstSetStatus("ready", "status-ok");
+    await _asstLoadAgents(true).catch(() => {});
+    if (_asstChatAgentsRunning()) {
+      _asstSetStatus("sub-agents running…", "status-warn");
+      _asstWatchChatAgents();
+    } else {
+      _asstSetStatus("ready", "status-ok");
+    }
   } catch (e) {
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     toolTrace.forEach((t) => {
@@ -25740,7 +25809,7 @@ async function asstSend(opts = {}) {
       /abort/i.test(String(e?.message || e));
     if (stopped) {
       holder.innerHTML = (reasoning
-        ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
         : "") + toolHtml() + memHtml() +
         `<div class="chat-answer">${_asstAnswerHtml(full || "_(stopped)_")}</div>`;
       renderMermaidIn(holder);

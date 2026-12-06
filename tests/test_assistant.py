@@ -567,7 +567,9 @@ def test_default_prompt_keeps_brevity_and_batching(monkeypatch):
     assert "Brevity contract" in out
     assert "Tool batching" in out
     assert "Tool schemas are injected separately" in out
-    assert "Never batch several steps into one update" in out
+    assert "combine a small batch of completed steps" in out
+    assert "Tool economy" in out
+    assert "Capability demonstrations" in out
     assert "source of truth" in out
     assert "never mark it completed" in out
     assert "Creating or updating the list is not a stopping point" in out

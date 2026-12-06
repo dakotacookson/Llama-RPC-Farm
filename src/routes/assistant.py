@@ -1307,11 +1307,12 @@ def _clean_messages(messages) -> list:
                 for seg in segs[:120]:
                     if not isinstance(seg, dict):
                         continue
-                    if str(seg.get("type") or "") == "text":
+                    typ = str(seg.get("type") or "")
+                    if typ in ("text", "reasoning"):
                         txt = str(seg.get("text") or "")[:200_000]
                         if txt:
-                            kept_segs.append({"type": "text", "text": txt})
-                    elif str(seg.get("type") or "") == "tool":
+                            kept_segs.append({"type": typ, "text": txt})
+                    elif typ == "tool":
                         args = seg.get("args")
                         if isinstance(args, (dict, list)):
                             try:
@@ -4445,6 +4446,21 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "at once, issue them in one tool round; keep dependent calls sequential. "
         "Tool schemas are injected separately, so do not restate signatures or "
         "invent tools or parameters.",
+        "Failure loop: if the same tool fails twice with the same cause, stop "
+        "retrying it; switch backend/path/strategy or report the blocker. Never "
+        "repeat an identical failed read or write more than once.",
+        "Capability demonstrations: when asked to smoke-test tools or "
+        "capabilities, use the shortest proof per item — usually one call. Skip "
+        "inventory/preflight, status re-checks, and duplicate confirmations; a "
+        "successful create, run, or select result is its own confirmation.",
+        "Tool economy: use the fewest calls that answer the request. Act "
+        "directly instead of pre-listing boards, machines, skills, jobs, or "
+        "files when the next create/select/action returns what you need. After "
+        "a successful create, update, or select, trust its result and do not "
+        "re-list or re-read the same state; repeat a read only after a mutation "
+        "or when correctness is genuinely uncertain. Never repeat an identical "
+        "successful call in one turn. Stop calling tools once the requested "
+        "result is available.",
         "Tool and delegation decision policy: clarify only when ambiguity "
         "materially changes the result; use `run_terminal` for real execution, "
         "scripts, builds, conversion, and bulk work; delegate only independent "
@@ -4486,18 +4502,17 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "workspace instead of asking for ids. Index code only for an explicit "
         "git root when asked.",
         "Todo discipline: for any task with 3+ steps, call `update_todos` before "
-        "the first action. After every completed step, call `update_todos` again "
-        "before starting the next step: mark the finished step completed and "
-        "exactly one next step in_progress. Never batch several steps into one "
-        "update; never start a new step while the previous is still in_progress; "
-        "never add the user's request itself as a todo item; and do not mark a "
-        "step completed before its verification. Creating or updating the list "
-        "is not a stopping point: if the user supplied actionable items, execute "
-        "them in order unless they explicitly asked for a plan only. If a test, "
-        "machine, or tool is blocked, keep the step in_progress or cancelled and "
-        "report the blocker; never mark it completed. If blocked, update the list "
-        "immediately. The visible list is the source of truth for progress. Skip "
-        "it for one-step tasks.",
+        "the first action. Update at meaningful milestones, not after every "
+        "trivial call: combine a small batch of completed steps into one update, "
+        "then mark exactly one next step in_progress. Never start a new step "
+        "while the previous is still in_progress; never add the user's request "
+        "itself as a todo item; and do not mark a step completed before its "
+        "verification. Creating or updating the list is not a stopping point: "
+        "if the user supplied actionable items, execute them in order unless "
+        "they explicitly asked for a plan only. If a test, machine, or tool is "
+        "blocked, keep the step in_progress or cancelled and report the blocker; "
+        "never mark it completed. The visible list is the source of truth for "
+        "progress. Skip it for one-step tasks.",
     ]
     code_mode = bool(getattr(c, "code_mode", False))
     if code_mode:
@@ -5248,9 +5263,73 @@ async def _software_team_start(owner: str, board: str, goal: str,
     return "\n".join(lines)
 
 
+_ASKED_BLOCKED: set = set()
+
+
+async def _recover_stale_reviews(owner: str, chat_id: str = "",
+                                 user: str = "") -> None:
+    """Retry failed reviews, then ask the user when a card is truly blocked."""
+    import assistant_board
+    try:
+        board = assistant_board.get_board(owner, chat_id, include_activity=0)
+    except Exception:
+        return
+    for card in board.get("cards") or []:
+        cid = str(card.get("id") or "")
+        status = str(card.get("status") or "")
+        if status == "review":
+            rid = str(card.get("reviewer_agent") or "")
+            rev = assistant_agents.get(rid) if rid else None
+            if rev and str(rev.get("status") or "") not in (
+                    "done", "error", "cancelled"):
+                continue
+            why = ("review agent was lost" if not rev
+                   else "review agent ended without a verdict")
+            try:
+                card = assistant_board.fail_card(
+                    owner, cid, rid, error=why + "; retrying.", decompose=True)
+                assistant_events.publish(owner, {
+                    "type": "board", "card_id": cid,
+                    "action": "card_failed"})
+                _alog("review_recovered card=%s reason=%s", cid, why)
+            except Exception:
+                continue
+            status = str(card.get("status") or "")
+        if status != "blocked" or cid in _ASKED_BLOCKED:
+            continue
+        _ASKED_BLOCKED.add(cid)
+        title = str(card.get("title") or "card")
+        err = str(card.get("error") or card.get("review_text") or "").strip()
+        ans = await _ask_user_via_events(owner, {
+            "title": "Blocked card needs direction",
+            "questions": [{
+                "header": "Blocked work",
+                "question": f'Card "{title}" is blocked after retries.'
+                            + (f"\n\nLast error: {err[:600]}" if err else "")
+                            + "\n\nHow should I proceed?",
+                "options": [
+                    {"label": "Retry card", "description": "Requeue it for another attempt."},
+                    {"label": "Cancel card", "description": "Stop working on this card."},
+                    {"label": "Leave blocked", "description": "Keep it blocked for now."},
+                ],
+            }],
+        }, user or owner)
+        low = ans.lower()
+        try:
+            if "retry" in low:
+                assistant_board.retry_card(owner, cid, updated_by="user")
+            elif "cancel" in low:
+                assistant_board.update_card(owner, cid, status="cancelled",
+                                            updated_by="user")
+        except Exception:
+            pass
+
+
 async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                               owner: str, chat_id: str) -> str:
     import assistant_board
+    await _recover_stale_reviews(
+        owner, chat_id, _login_name(request) if request is not None else "")
     try:
         if tool == "board_list_boards":
             boards = assistant_board.list_boards(owner)
@@ -5924,12 +6003,15 @@ async def _ask_user(args: dict, user: str, q) -> str:
     }}))
     _alog("ask_user id=%s questions=%d", qid, len(questions))
     try:
-        ans = await asyncio.wait_for(fut, timeout=900)
-    except asyncio.TimeoutError:
-        return ("[no answer] the user did not respond. Do not repeat the "
-                "same question unless it is still necessary.")
+        # Questions and review/approval prompts are human decisions: never
+        # expire them. They stay pending until the user answers or cancels.
+        ans = await fut
     finally:
         _ASK_PENDING.pop(qid, None)
+    return _ask_answer_text(questions, ans)
+
+
+def _ask_answer_text(questions: list, ans) -> str:
     answers = ans.get("answers") if isinstance(ans, dict) else None
     if not isinstance(answers, list):
         # legacy single-answer shape
@@ -5953,6 +6035,28 @@ async def _ask_user(args: dict, user: str, q) -> str:
     return "\n".join(lines)
 
 
+async def _ask_user_via_events(owner: str, args: dict, user: str) -> str:
+    """Sub-agent question that surfaces in the main chat, without a timeout."""
+    questions = _normalize_ask_questions(args)
+    if not questions:
+        return "[error] missing question"
+    qid = uuid.uuid4().hex
+    fut = asyncio.get_running_loop().create_future()
+    _ASK_PENDING[qid] = {"future": fut, "user": user, "created": time.time()}
+    assistant_events.publish(owner, {"type": "ask_user", "ask_user": {
+        "id": qid,
+        "title": str(args.get("title") or "").strip()[:120],
+        "questions": questions,
+    }})
+    _alog("ask_user_events owner=%s id=%s questions=%d",
+          owner, qid, len(questions))
+    try:
+        ans = await fut
+    finally:
+        _ASK_PENDING.pop(qid, None)
+    return _ask_answer_text(questions, ans)
+
+
 async def _ask_raw(args: dict, user: str, q):
     """Like _ask_user but returns the raw answer dict (used for ACP approvals)."""
     questions = _normalize_ask_questions(args)
@@ -5967,9 +6071,7 @@ async def _ask_raw(args: dict, user: str, q):
         "questions": questions,
     }}))
     try:
-        return await asyncio.wait_for(fut, timeout=900)
-    except asyncio.TimeoutError:
-        return None
+        return await fut
     finally:
         _ASK_PENDING.pop(qid, None)
 
@@ -6347,9 +6449,10 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             dispatch[name] = {"kind": "brain", "tool": name,
                               "model": c.embedding_model,
                               "collection": c.collection}
+    tools.append(_ASK_USER_TOOL)
+    dispatch["ask_user"] = {"kind": "ask_user" if not for_subagent
+                            else "ask_user_events"}
     if not for_subagent:
-        tools.append(_ASK_USER_TOOL)
-        dispatch["ask_user"] = {"kind": "ask_user"}
         for name, desc, props in _AUTOMATION_TOOLS:
             tools.append({"type": "function", "function": {
                 "name": name, "description": desc,
@@ -7627,6 +7730,58 @@ def _agent_report(a: dict) -> str:
     return head + "\n(still running)"
 
 
+def _append_chat_message(owner: str, key: str, chat_id: str, msg: dict) -> bool:
+    try:
+        data = _read_store(owner, key)
+        chat = _find_chat(data, chat_id)
+        if chat is None:
+            return False
+        msgs = list(chat.get("messages") or [])
+        msgs.append(msg)
+        chat["messages"] = _clean_messages(msgs)
+        chat["updated"] = time.time()
+        _write_store(owner, data, key)
+        return True
+    except Exception:
+        return False
+
+
+def _post_agent_report_if_needed(agent: dict, ctx: dict | None) -> None:
+    """Deliver a late sub-agent report into its parent chat."""
+    ctx = ctx if isinstance(ctx, dict) else {}
+    if not ctx.get("turn_done"):
+        return
+    aid = str(agent.get("id") or "")
+    owner = str(agent.get("owner") or "")
+    chat_id = str(agent.get("parent_chat") or "")
+    if not aid or not owner or not chat_id or agent.get("_report_posted"):
+        return
+    if aid in ctx.get("reported_ids", set()):
+        return
+    a = assistant_agents.get(aid) or agent
+    if str(a.get("status") or "") not in ("done", "error", "cancelled"):
+        return
+    report = _agent_report(a).strip()
+    if not report:
+        return
+    name = str(a.get("name") or aid)
+    label = "failed" if a.get("status") == "error" else "finished"
+    content = f"**Sub-agent {name} {label}**\n\n{report}"
+    key = str(a.get("store_key") or "")
+    if not _append_chat_message(owner, key, chat_id,
+                                {"role": "assistant", "content": content}):
+        return
+    a["_report_posted"] = True
+    agent["_report_posted"] = True
+    _persist_agent(owner, key, a)
+    try:
+        assistant_events.publish(owner, {
+            "type": "chats", "action": "saved", "chat_id": chat_id})
+    except Exception:
+        pass
+    _alog("agent_report_posted agent=%s chat=%s", aid, chat_id)
+
+
 def _board_nudge(agent: dict) -> str:
     return (
         "[coordination] You have not posted a plan to the shared run board. "
@@ -8119,6 +8274,9 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     text_out = await _handle_agent_bus_tool(
                         spec.get("tool"), args,
                         owner=agent.get("owner") or "", agent=agent)
+                elif spec.get("kind") == "ask_user_events":
+                    text_out = await _ask_user_via_events(
+                        agent.get("owner") or "", args, user)
                 elif spec.get("kind") == "board_verdict":
                     text_out = _handle_board_verdict(agent, args)
                 else:
@@ -8279,28 +8437,30 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
                         a["board_card_id"] = card["id"]
                     except Exception as e:  # noqa: BLE001
                         errors.append(f"board: {e}")
-            if a.get("board_card_id"):
-                assistant_agents.spawn(
-                    a, lambda ag, ctx=ctx: _run_harness_agent(
-                        ag, ctx, c, fwd, user, session, companion)
-                    if str(ag.get("model") or "").startswith("harness:")
-                    else _run_board_card_agent(
-                        ag, ctx, c, fwd, user, session, companion))
-            else:
-                assistant_agents.spawn(
-                    a, lambda ag, ctx=ctx: _run_harness_agent(
-                        ag, ctx, c, fwd, user, session, companion)
-                    if str(ag.get("model") or "").startswith("harness:")
-                    else _run_subagent(
-                        ag, ctx, c, fwd, user, session, companion))
+            async def _runner(ag, ctx=ctx, _card=bool(a.get("board_card_id"))):
+                try:
+                    if str(ag.get("model") or "").startswith("harness:"):
+                        await _run_harness_agent(
+                            ag, ctx, c, fwd, user, session, companion)
+                    elif _card:
+                        await _run_board_card_agent(
+                            ag, ctx, c, fwd, user, session, companion)
+                    else:
+                        await _run_subagent(
+                            ag, ctx, c, fwd, user, session, companion)
+                finally:
+                    _post_agent_report_if_needed(ag, ctx)
+            assistant_agents.spawn(a, _runner)
             created.append(a)
         if not created:
             extra = ("\n" + "\n".join(errors)) if errors else ""
             return "[error] no agents started" + extra
         ids = [a["id"] for a in created]
+        ctx.setdefault("spawned_ids", []).extend(ids)
         if args.get("wait"):
             timeout = float(args.get("timeout_seconds") or 300)
             res = await assistant_agents.wait(ids, timeout)
+            ctx.setdefault("reported_ids", set()).update(ids)
             extra = ("\n\n" + "\n".join(errors)) if errors else ""
             return "\n\n".join(_agent_report(a) for a in res) + extra
         lines = ["started %d sub-agent(s): %s" % (
@@ -8325,6 +8485,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
         ids = [str(x) for x in ids][:64]
         timeout = float(args.get("timeout_seconds") or 300)
         res = await assistant_agents.wait(ids, timeout)
+        ctx.setdefault("reported_ids", set()).update(ids)
         if not res:
             return "No matching sub-agents."
         return "\n\n".join(_agent_report(a) for a in res)
@@ -9019,6 +9180,41 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 await q.put(("event", {"reasoning_done": {
                     "id": reasoning_id}}))
                 if not calls:
+                    # Delegated work is not done just because the orchestrator
+                    # stopped talking. Wait for agents it spawned, append their
+                    # reports, and let the model fold them into the final answer.
+                    reported = ctx.get("reported_ids", set())
+                    pending = [i for i in ctx.get("spawned_ids", [])
+                               if i not in reported]
+                    chat_key = getattr(c, "chat_id", "") or ""
+                    if chat_key:
+                        try:
+                            for a in assistant_agents.list_for(
+                                    _owner(request)):
+                                aid = str(a.get("id") or "")
+                                if (aid and aid not in reported
+                                        and (a.get("parent_chat") or "")
+                                        == chat_key
+                                        and a.get("status") not in
+                                        ("done", "error", "cancelled")):
+                                    pending.append(aid)
+                        except Exception:
+                            pass
+                    pending = list(dict.fromkeys(pending))
+                    if pending:
+                        await q.put(("event", {"agents_wait": {
+                            "ids": pending}}))
+                        res = await assistant_agents.wait(pending, None)
+                        ctx.setdefault("reported_ids", set()).update(pending)
+                        reports = "\n\n".join(_agent_report(a) for a in res)
+                        convo.append({
+                            "role": "user",
+                            "content": "[sub-agent reports]\n" + reports +
+                                       "\n\nFold these results into your final "
+                                       "answer. Do not spawn duplicate agents and "
+                                       "do not ask the user to repeat the request.",
+                        })
+                        continue
                     final = "".join(content_parts)
                     if not final.strip() and empty_retries < 2:
                         empty_retries += 1
@@ -9194,6 +9390,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
             })
         except Exception:
             pass
+        ctx["turn_done"] = True
         await q.put(("done", (final, content_streamed)))
 
     async def _stream():

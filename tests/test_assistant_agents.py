@@ -59,7 +59,7 @@ def test_registry_spawn_runs_and_reports(monkeypatch):
     aa.purge_owner("owner-test")
 
 
-def test_subagent_tools_exclude_ask_and_spawn():
+def test_subagent_tools_exclude_spawn_but_can_ask():
     c = types.SimpleNamespace(terminal_enabled=False, collection="",
                               embedding_model="", mcp_servers=[])
     ctx = {"terminal_installed": False, "mcp": []}
@@ -69,7 +69,7 @@ def test_subagent_tools_exclude_ask_and_spawn():
     main = {t["function"]["name"] for t in main_tools}
     sub = {t["function"]["name"] for t in sub_tools}
     assert "ask_user" in main and "spawn_agents" in main
-    assert "ask_user" not in sub and "spawn_agents" not in sub
+    assert "ask_user" in sub and "spawn_agents" not in sub
 
 
 def test_agents_routes_registered():

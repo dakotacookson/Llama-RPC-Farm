@@ -211,3 +211,13 @@ def test_owner_token_recovers_key_for_auto_dispatch(monkeypatch):
     assert assistant_board_scheduler._owner_token(owner) == token
     assert assistant_board_scheduler._owner_token("console") == ""
     assert assistant_board_scheduler._owner_token("missing") is None
+
+
+def test_land_in_progress_card_when_lease_is_clear():
+    owner, chat = "owner-land", "chat-land"
+    card = assistant_board.create_card(owner, chat, "Ready to land",
+                                       status="in_progress")
+    out = asyncio.run(asst._handle_kanban_tool(
+        "board_land", {"id": card["id"]}, None, owner, chat))
+    assert "landed" in out
+    assert assistant_board.get_card(owner, card["id"])["status"] == "done"
