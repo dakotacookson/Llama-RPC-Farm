@@ -820,6 +820,49 @@ def admin_denial_for_path(path: str, rec: dict, method: str = "") -> str:
     return "admin"
 
 
+def _host_of(value: str) -> str:
+    v = str(value or "").strip().lower()
+    if "://" in v:
+        v = v.split("://", 1)[1]
+    return v.split("/", 1)[0]
+
+
+def cross_site_cookie_request(method: str, headers: dict,
+                              websocket: bool = False) -> bool:
+    """True when a browser sent the session COOKIE (no key header) on a
+    state-changing request or WebSocket from another origin.
+
+    SameSite=Lax already stops most cross-site cookie use; this is the
+    defence-in-depth check (older browsers, same-site sibling hosts, and
+    cross-site WebSocket hijacking, which SameSite does not cover for
+    top-level navigations). Requests without an Origin header (CLI tools,
+    the companion's native clients) and key-authenticated requests are
+    not affected: they carry no ambient credential."""
+    h = {str(k).lower(): v for k, v in (headers or {}).items()}
+    if not websocket and str(method or "").upper() not in _MUTATING_METHODS:
+        return False
+    if h.get("authorization") or h.get("x-api-key"):
+        return False
+    if "farm_session=" not in str(h.get("cookie") or ""):
+        return False
+    origin = str(h.get("origin") or "").strip()
+    if not origin:
+        return False
+    if origin.lower() == "null":
+        return True
+    allowed = {_host_of(h.get("host")), _host_of(h.get("x-forwarded-host"))}
+    allowed.discard("")
+    return _host_of(origin) not in allowed
+
+
+SECURITY_HEADERS = (
+    (b"x-content-type-options", b"nosniff"),
+    (b"referrer-policy", b"same-origin"),
+    (b"content-security-policy",
+     b"frame-ancestors 'self'; object-src 'none'; base-uri 'self'"),
+)
+
+
 def request_skills_allow(request):
     """Skill-slug allowlist for THIS request's key.
 

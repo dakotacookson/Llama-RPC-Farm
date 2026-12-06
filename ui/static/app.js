@@ -7693,7 +7693,7 @@ async function runScan(force = false) {
     }
     if (data.projectors.length) {
       const p = document.createElement("p");
-      p.innerHTML = `<small>Projectors (not models): ${data.projectors.map(x => x.name).join(", ")}</small>`;
+      p.innerHTML = `<small>Projectors (not models): ${escHtml(data.projectors.map(x => x.name).join(", "))}</small>`;
       box.appendChild(p);
     }
     if (scanIconPending.size) {
@@ -7704,7 +7704,7 @@ async function runScan(force = false) {
     // drop a highlight if its file vanished since (deleted/downloaded over)
     if (selectedScanPath && !data.models.some(m => m.base_path === selectedScanPath))
       selectedScanPath = null;
-  } catch (err) { box.innerHTML = `<p class="status-bad">${err.message}</p>`; }
+  } catch (err) { box.innerHTML = `<p class="status-bad">${escHtml(err.message)}</p>`; }
   } finally { runScan._running = false; }
 }
 runScan._running = false;
@@ -9407,9 +9407,9 @@ function openThemeBuilder(editId) {
   for (const t of THEME_TOKENS) {
     const row = document.createElement("label");
     row.className = "theme-token-row";
-    row.innerHTML = `<input type="color" value="${themeDraft.tokens[t.var]}" data-tok="${t.var}" aria-label="${t.label}">
+    row.innerHTML = `<input type="color" value="${escHtml(themeDraft.tokens[t.var])}" data-tok="${t.var}" aria-label="${t.label}">
       <span class="theme-token-name">${t.label}</span>
-      <code class="theme-token-hex" data-hex="${t.var}">${themeDraft.tokens[t.var]}</code>`;
+      <code class="theme-token-hex" data-hex="${t.var}">${escHtml(themeDraft.tokens[t.var])}</code>`;
     box.appendChild(row);
   }
   box.oninput = (e) => {
@@ -19526,12 +19526,14 @@ function _assistantMarkedRendererGet() {
 // sanitized HTML; falls back to the minimal chatMd parser if marked is absent.
 function renderMarkdown(src) {
   try {
-    if (window.marked) {
+    // Fail closed: marked output is raw HTML, so it is only used when
+    // DOMPurify is loaded; otherwise fall back to the escaping chatMd parser.
+    if (window.marked && window.DOMPurify) {
       const renderer = _assistantMarkedRendererGet();
       const opts = { breaks: true, gfm: true };
       if (renderer) opts.renderer = renderer;
       const html = window.marked.parse(String(src || ""), opts);
-      return window.DOMPurify ? window.DOMPurify.sanitize(html) : html;
+      return window.DOMPurify.sanitize(html);
     }
   } catch (_) {}
   return (typeof chatMd === "function") ? chatMd(src) : escHtml(src || "");

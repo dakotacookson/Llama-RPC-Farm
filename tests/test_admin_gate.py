@@ -117,3 +117,51 @@ def test_middleware_lets_non_admin_whoami(client):
     r = client.post("/api/views/whoami",
                     headers={"Authorization": f"Bearer {USER_KEY}"})
     assert r.status_code != 403
+
+
+# ---------------- cross-site cookie (CSRF / CSWSH) check ----------------
+
+def _h(**kw):
+    base = {"cookie": "farm_session=abc", "host": "farm.lan:8199"}
+    base.update({k.replace("_", "-"): v for k, v in kw.items()})
+    return base
+
+
+def test_cross_site_cookie_post_refused():
+    assert access.cross_site_cookie_request(
+        "POST", _h(origin="https://evil.example"))
+    assert access.cross_site_cookie_request("POST", _h(origin="null"))
+
+
+def test_cross_site_cookie_websocket_refused():
+    assert access.cross_site_cookie_request(
+        "GET", _h(origin="https://evil.example"), websocket=True)
+
+
+def test_same_origin_and_non_browser_allowed():
+    assert not access.cross_site_cookie_request(
+        "POST", _h(origin="https://farm.lan:8199"))
+    assert not access.cross_site_cookie_request("POST", _h())  # no Origin
+    assert not access.cross_site_cookie_request(
+        "GET", _h(origin="https://evil.example"))  # read, not WS
+    # behind a proxy that rewrites Host but forwards the public host
+    assert not access.cross_site_cookie_request(
+        "POST", _h(origin="https://farm.example.com",
+                   host="127.0.0.1:8199",
+                   x_forwarded_host="farm.example.com"))
+
+
+def test_key_authenticated_requests_ignore_origin():
+    h = _h(origin="https://evil.example")
+    h["authorization"] = "Bearer sk-x"
+    assert not access.cross_site_cookie_request("POST", h)
+    h = {"origin": "https://evil.example", "host": "farm.lan"}
+    assert not access.cross_site_cookie_request("POST", h)  # no cookie
+
+
+def test_security_headers_on_responses(client):
+    r = client.get("/api/version")
+    assert r.headers.get("x-content-type-options") == "nosniff"
+    assert "frame-ancestors 'self'" in r.headers.get(
+        "content-security-policy", "")
+    assert r.headers.get("referrer-policy") == "same-origin"
