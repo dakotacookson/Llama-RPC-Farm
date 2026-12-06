@@ -33,12 +33,12 @@ def test_chat_list_animates_in_and_local_first_delete():
 
 def test_streaming_uses_persistent_block_and_raf():
     js = _src(os.path.join("ui", "static", "app.js"))
-    assert "const ensureSkel" in js
+    assert "const ensureBody" in js
     assert "requestAnimationFrame(doRender)" in js
     assert "cancelAnimationFrame(renderRaf)" in js
     assert "asst-streaming" in js
     assert "asst-word-in" in js
-    assert "asst-thinking-host" in js
+    assert "const startReason" in js
 
 
 def test_streaming_and_chat_animation_css():

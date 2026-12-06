@@ -14,9 +14,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
 import ssl
 import sys
+import tempfile
 import time
+import uuid
 
 import httpx
 from mcp import ClientSession
@@ -28,6 +31,8 @@ KEY = os.environ.get("FARM_KEY") or (
     if os.path.exists("/tmp/lrf_key.txt") else "")
 HEADERS = {"Authorization": "Bearer " + KEY}
 RESULTS: list[dict] = []
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
 
 
 def record(name: str, ok: bool, detail: str = "") -> None:
@@ -50,12 +55,13 @@ async def mcp_call(s: ClientSession, name: str, args: dict) -> str:
 
 
 def chat_turn(prompt: str, backend: str, model: str, harness_model: str = "",
-              tools: bool = True) -> tuple[bool, str]:
+              tools: bool = True, harness_id: str = "") -> tuple[bool, str]:
     body = {
         "model": model,
         "capability": "chat",
         "backend": backend,
         "harness_model": harness_model,
+        "harness_id": harness_id,
         "tools_enabled": tools,
         "messages": [{"role": "user", "content": prompt}],
         "chat_id": "",
@@ -129,6 +135,113 @@ def ask_user_turn(backend: str, model: str) -> tuple[bool, str]:
     return asked and bool(final), f"asked={asked} final={final[:200]!r}"
 
 
+def _drop_note(saved: dict) -> None:
+    path = saved.get("absolute") or ""
+    try:
+        os.remove(path)
+    except OSError:
+        return
+    parent = os.path.dirname(path)
+    for _ in range(4):
+        try:
+            os.rmdir(parent)
+        except OSError:
+            break
+        parent = os.path.dirname(parent)
+
+
+def note_router_main(backend: str, model: str) -> None:
+    from farm_addons import memory_router
+    if not memory_router.notes_available():
+        record("router/main-notes", True, "SKIP: Obsidian vault not configured")
+        return
+    token = "MATRIX-" + uuid.uuid4().hex[:10]
+    saved = memory_router.save_note(
+        "matrix-router", "Router test code " + token,
+        "The router test code is " + token + ".", folder="Matrix")
+    try:
+        ok, detail = chat_turn(
+            "Use the search_memory tool to find the Router test code in my "
+            "notes. Reply with only the code.", backend, model)
+        record("router/main-notes", ok and token in detail, detail[:400])
+    finally:
+        _drop_note(saved)
+
+
+async def note_router_subagent(session) -> None:
+    from farm_addons import memory_router
+    if not memory_router.notes_available():
+        record("router/subagent-notes", True,
+               "SKIP: Obsidian vault not configured")
+        return
+    token = "MATRIX-" + uuid.uuid4().hex[:10]
+    saved = memory_router.save_note(
+        "matrix-router", "Router test code " + token,
+        "The router test code is " + token + ".", folder="Matrix")
+    try:
+        out = await mcp_call(session, "farm_spawn_agent", {
+            "task": ("Use the search_memory tool to find the Router test code "
+                     "in the notes. Reply with only the code."),
+            "agent": "developer", "name": "e2e-router-notes"})
+        aid = ""
+        try:
+            aid = str(json.loads(out).get("id") or "")
+        except Exception:
+            pass
+        if not aid:
+            record("router/subagent-notes", False, out[:400])
+            return
+        out = await mcp_call(session, "farm_wait_agent", {
+            "ids": [aid], "timeout_seconds": 180})
+        record("router/subagent-notes", token in out, out[:400])
+    finally:
+        _drop_note(saved)
+
+
+def memory_rank_check() -> None:
+    from farm_addons import memory_brain
+    token = "PIE-" + uuid.uuid4().hex[:8]
+    old = os.environ.get("FARM_MEMORY_DIR")
+    root = tempfile.mkdtemp(prefix="farm-matrix-mem-")
+    owner = "matrix-" + uuid.uuid4().hex[:12]
+    scope = "eval:" + owner
+    try:
+        os.environ["FARM_MEMORY_DIR"] = root
+        memory_brain.remember(
+            owner, scope=scope, kind="fact",
+            text=f"favorite pie code is {token}", origin="owner",
+            importance=10, unique=True)
+        memory_brain.remember(
+            owner, scope=scope, kind="fact",
+            text="matrix fake memory low importance", origin="owner",
+            importance=1, unique=True)
+        memory_brain.remember(
+            owner, scope=scope, kind="fact",
+            text="matrix fake memory medium importance", origin="owner",
+            importance=5, unique=True)
+        memory_brain.remember(
+            owner, scope=scope, kind="fact",
+            text="matrix fake memory high importance", origin="owner",
+            importance=10, unique=True)
+        token_hits = memory_brain.recall(
+            owner, scopes=[scope], query=token, k=4)
+        rank_hits = memory_brain.recall(
+            owner, scopes=[scope], query="matrix fake memory", k=4)
+        token_ok = bool(token_hits) and token in token_hits[0].get("text", "")
+        rank_ok = bool(rank_hits) and "high" in rank_hits[0].get("text", "")
+        record("memory/token-save-recall", token_ok,
+               f"owner={owner} token={token} hits={len(token_hits)}")
+        record("memory/importance-rank", rank_ok,
+               "order=" + " | ".join(h.get("text", "")[:40]
+                                     for h in rank_hits[:3]))
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+        if old is None:
+            os.environ.pop("FARM_MEMORY_DIR", None)
+        else:
+            os.environ["FARM_MEMORY_DIR"] = old
+
+
 async def suite() -> None:
     async with streamablehttp_client(BASE + "/mcp", headers=HEADERS,
                                      httpx_client_factory=_factory) as (r, w, _):
@@ -167,6 +280,12 @@ async def suite() -> None:
                 out = await mcp_call(s, "farm_board_update", {
                     "card_id": card_id, "status": "done"})
                 record("board/update", "done" in out or '"ok"' in out, out[:300])
+            if board_id:
+                out = await mcp_call(s, "farm_board_delete",
+                                     {"board_id": board_id})
+                record("board/delete",
+                       "deleted" in out.lower() and "false" not in out.lower(),
+                       out[:300])
 
             # Automation create/run/delete.
             out = await mcp_call(s, "farm_automation_create", {
@@ -215,6 +334,8 @@ async def suite() -> None:
                                      {"ids": [aid], "timeout_seconds": 120})
                 record("subagent/report", "READY" in out.upper(), out[:300])
 
+            await note_router_subagent(s)
+
             # Same sub-agent on llama.cpp via llama-swap (Qwen 3 4B config 1).
             out = await mcp_call(s, "farm_spawn_agent", {
                 "task": "Do not call any tools. Reply with the single word READY.",
@@ -242,9 +363,12 @@ async def suite() -> None:
                                      {"path": "Desktop", "limit": 50})
                 record("companion/desktop", "error" not in out.lower(), out[:300])
 
+    memory_rank_check()
+
     # Chat turns: Claude Code harness, Ollama Cloud, and llama.cpp/llama-swap.
     ok, detail = chat_turn("Reply with the single word READY.", "claude-code",
-                           "ollama:deepseek-v4.1-flash")
+                           "ollama:deepseek-v4.1-flash",
+                           harness_id="farm-host")
     record("chat/claude-harness", ok and "READY" in detail.upper(), detail[:300])
     ok, detail = chat_turn("Reply with the single word READY.", "farm",
                            "ollama:deepseek-v4.1-flash")
@@ -252,6 +376,8 @@ async def suite() -> None:
     ok, detail = chat_turn("Reply with the single word READY.", "farm",
                            "qwen3-5-4b-q4-0--config-1", tools=False)
     record("chat/llama-swap-qwen", ok and "READY" in detail.upper(), detail[:300])
+
+    note_router_main("farm", "ollama:deepseek-v4.1-flash")
 
     ok, detail = ask_user_turn("farm", "ollama:deepseek-v4.1-flash")
     record("ask_user/roundtrip", ok and "Blue" in detail, detail[:400])

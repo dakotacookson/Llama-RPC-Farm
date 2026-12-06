@@ -137,3 +137,47 @@ def test_retrieve_graph_as_of_and_rerank(monkeypatch, tmp_path):
         reranker=lambda q, t: {"order": list(reversed(range(len(t)))),
                                "scores": [0.0] * len(t), "method": "fake"})
     assert reranked and len(reranked) <= 4
+
+
+def test_rank_metrics():
+    sources = ["x", "s1", "s2", "s3"]
+    evidence = ["s1", "s3"]
+    assert ev.precision_at_k(sources, evidence, 4) == 0.5
+    assert ev.reciprocal_rank(sources, evidence) == 0.5
+    expected = ((1 / __import__("math").log2(3))
+                + (1 / __import__("math").log2(5))) / (
+                    1 + (1 / __import__("math").log2(3)))
+    assert abs(ev.ndcg_at_k(sources, evidence, 4) - expected) < 1e-9
+    assert ev.precision_at_k([], evidence) == 0.0
+    assert ev.reciprocal_rank([], evidence) == 0.0
+    assert ev.precision_at_k(sources, []) is None
+    assert ev.ndcg_at_k(sources, []) is None
+
+
+def test_run_eval_scorecard_and_reliability(monkeypatch, tmp_path):
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    now = time.time()
+    cases = [{
+        "id": "case1", "scope": "eval:case1",
+        "episodes": [{"text": "the vault is on nas", "created": now,
+                      "source": "s1"}],
+        "questions": [{"id": "q1", "question": "Where is the vault?",
+                       "answer": "nas", "type": "single",
+                       "evidence": ["s1"], "now": now + 1}],
+    }]
+    result = ev.run_eval(cases, k=4,
+                         answer_fn=lambda q, ctx: "nas" if "nas" in ctx else "?")
+    summary = result["summary"]
+    assert summary["precision_at_k"] == 1.0
+    assert summary["mrr"] == 1.0
+    assert summary["ndcg_at_k"] == 1.0
+    assert summary["hit_rate"] == 1.0
+    assert summary["retrieval_success_rate"] == 1.0
+    assert summary["answer_success_rate"] == 1.0
+    assert summary["write"]["success_rate"] == 1.0
+    assert summary["total_p95_ms"] is not None
+    assert result["scorecard"]["overall"] is not None
+    md = ev.report_markdown(result)
+    assert "## Scorecard" in md
+    assert "Reliability" in md
+    assert "Tokens / question" in md

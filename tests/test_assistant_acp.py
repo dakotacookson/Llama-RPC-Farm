@@ -324,6 +324,14 @@ def test_close_fails_pending_requests():
 
 def test_map_session_update_variants():
     assert map_session_update({
+        "sessionUpdate": "agent_message",
+        "content": {"type": "text", "text": "full message"},
+    })[0]["text"] == "full message"
+    assert map_session_update({
+        "sessionUpdate": "agent_thought",
+        "content": [{"type": "text", "text": "full thought"}],
+    })[0]["text"] == "full thought"
+    assert map_session_update({
         "sessionUpdate": "agent_message_chunk",
         "content": [{"type": "text", "text": "a"},
                     {"type": "text", "text": "b"}],

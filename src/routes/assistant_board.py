@@ -150,6 +150,10 @@ async def boards_delete(board_id: str, request: Request):
     _require_enabled()
     owner, _key, _user = _ctx(request)
     try:
+        assistant_agents.cancel_all(owner, board_id)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
         ok = assistant_board.delete_board(owner, board_id)
     except assistant_board.BoardError as e:
         _err(e)
@@ -399,7 +403,7 @@ async def board_update(card_id: str, request: Request):
                                            **fields)
     except assistant_board.BoardError as e:
         _err(e)
-    _publish(owner, card["chat_id"], card_id, "updated")
+    _publish(owner, card.get("chat_id") or "", card_id, "updated")
     return {"ok": True, "card": card}
 
 
@@ -423,7 +427,7 @@ async def board_claim(card_id: str, request: Request):
         card = assistant_board.claim_card(owner, card_id, str(b.get("agent_id") or ""))
     except assistant_board.BoardError as e:
         _err(e)
-    _publish(owner, card["chat_id"], card_id, "claimed")
+    _publish(owner, card.get("chat_id") or "", card_id, "claimed")
     return {"ok": True, "card": card}
 
 
@@ -450,7 +454,7 @@ async def board_release(card_id: str, request: Request):
                                             str(b.get("reason") or ""))
     except assistant_board.BoardError as e:
         _err(e)
-    _publish(owner, card["chat_id"], card_id, "released")
+    _publish(owner, card.get("chat_id") or "", card_id, "released")
     return {"ok": True, "card": card}
 
 
@@ -466,7 +470,7 @@ async def board_complete(card_id: str, request: Request):
             files=b.get("files") or [], review_required=bool(b.get("review_required")))
     except assistant_board.BoardError as e:
         _err(e)
-    _publish(owner, card["chat_id"], card_id, "completed")
+    _publish(owner, card.get("chat_id") or "", card_id, "completed")
     return {"ok": True, "card": card}
 
 
@@ -493,7 +497,7 @@ async def board_retry(card_id: str, request: Request):
         card = assistant_board.retry_card(owner, card_id, updated_by=user or "user")
     except assistant_board.BoardError as e:
         _err(e)
-    _publish(owner, card["chat_id"], card_id, "retried")
+    _publish(owner, card.get("chat_id") or "", card_id, "retried")
     return {"ok": True, "card": card}
 
 
@@ -532,7 +536,7 @@ async def board_land(card_id: str, request: Request):
         card = assistant_board.land_card(owner, card_id, actor=user or "user")
     except assistant_board.BoardError as e:
         _err(e)
-    _publish(owner, card["chat_id"], card_id, "landed")
+    _publish(owner, card.get("chat_id") or "", card_id, "landed")
     return {"ok": True, "card": card}
 
 

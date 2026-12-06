@@ -17,6 +17,10 @@ _WS_SENDERS: dict = {}
 _WS_CLOSERS: dict = {}
 
 CONNECTED_WINDOW = 8.0
+# The farm pings an idle WS every ~20s and the companion answers. Three missed
+# pings means the socket is half-open (common after sleep/VPN loss); treat it as
+# offline instead of trusting a stale ws_connected flag forever.
+WS_STALE_SECONDS = 65.0
 # How long a harness that stopped answering jobs is considered offline before
 # it may be selected again. A successful poll/WS registration clears it early.
 DEGRADED_SECONDS = 45.0
@@ -97,13 +101,33 @@ def _connected_at(h: dict) -> bool:
     if float(h.get("degraded_until") or 0) > now:
         return False
     if h.get("ws_connected"):
-        return True
+        return (now - float(h.get("last_poll") or 0)) < WS_STALE_SECONDS
     if float(h.get("polling_until") or 0) > now:
         return True
     return (now - float(h.get("last_poll") or 0)) < CONNECTED_WINDOW
 
 
+def _sweep_stale(owner: str) -> None:
+    """Close half-open WS channels so the companion's watchdog reconnects."""
+    st = _STATE.get(owner) or {}
+    now = time.time()
+    for hid, h in list((st.get("harnesses") or {}).items()):
+        if not h.get("ws_connected"):
+            continue
+        if now - float(h.get("last_poll") or 0) < WS_STALE_SECONDS:
+            continue
+        h["ws_connected"] = False
+        _WS_SENDERS.pop((owner, hid), None)
+        closer = _WS_CLOSERS.pop((owner, hid), None)
+        if closer is not None:
+            try:
+                closer()
+            except Exception:
+                pass
+
+
 def harnesses(owner: str, include_offline: bool = False) -> list:
+    _sweep_stale(owner)
     st = _STATE.get(owner) or {}
     out = []
     for hid, h in (st.get("harnesses") or {}).items():
@@ -186,6 +210,7 @@ def select(owner: str, harness_id: str) -> bool:
 
 
 def _active_harness(owner: str, harness_id: str | None = None):
+    _sweep_stale(owner)
     st = _owner_state(owner)
     if harness_id:
         h = st["harnesses"].get(str(harness_id))
@@ -211,6 +236,18 @@ def active(owner: str, harness_id: str | None = None):
 
 def connected(owner: str, harness_id: str | None = None) -> bool:
     return _active_harness(owner, harness_id) is not None
+
+
+async def wait_connected(owner: str, harness_id: str | None = None,
+                         timeout: float = 10.0) -> bool:
+    """Wait briefly for a reconnecting harness instead of failing instantly."""
+    deadline = time.time() + max(0.0, float(timeout))
+    while True:
+        if connected(owner, harness_id):
+            return True
+        if time.time() >= deadline:
+            return False
+        await asyncio.sleep(0.5)
 
 
 def set_workspace(owner: str, workspace, harness_id: str = DEFAULT_ID,
@@ -274,8 +311,12 @@ def unregister_ws(owner: str, harness_id: str) -> None:
 
 
 async def broadcast_event(owner: str, event: dict) -> None:
-    for (own, _hid), sender in list(_WS_SENDERS.items()):
+    st = _STATE.get(owner) or {}
+    for (own, hid), sender in list(_WS_SENDERS.items()):
         if own != owner:
+            continue
+        h = (st.get("harnesses") or {}).get(hid)
+        if not _connected_at(h):
             continue
         try:
             await sender({"type": "event", "event": event})
@@ -314,6 +355,9 @@ def disconnect_ws(owner: str, harness_id: str) -> None:
 
 def touch_ws(owner: str, harness_id: str) -> None:
     h = _harness(owner, harness_id)
+    # A live ping proves the socket recovered; clear a transient
+    # "unresponsive" mark without waiting for a full reconnect.
+    _clear_degraded(h)
     h["last_poll"] = time.time()
 
 
@@ -323,6 +367,7 @@ async def next_ws_job(owner: str, harness_id: str, timeout: float = 20.0):
         job = await asyncio.wait_for(h["queue"].get(), timeout=max(1.0, timeout))
     except asyncio.TimeoutError:
         return None
+    _clear_degraded(h)
     h["last_poll"] = time.time()
     return job
 
@@ -383,8 +428,9 @@ async def enqueue_job(owner: str, job: dict, timeout: int = 60,
     try:
         res = await asyncio.wait_for(fut, timeout=max(0.2, wait_s))
     except asyncio.TimeoutError:
+        mark_unresponsive(owner, hid, "job timed out; harness reset")
         return {"ok": False, "error": "Companion harness timed out",
-                "harness_id": hid}
+                "harness_id": hid, "retryable": True}
     finally:
         _RESULTS.pop(job_id, None)
         unregister_job_events(job_id)

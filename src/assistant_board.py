@@ -490,10 +490,39 @@ def list_boards(owner: str) -> list:
             c.close()
 
 
-def create_board(owner: str, name: str) -> dict:
+def ensure_board(owner: str, board_id: str, name: str = "Chat board") -> dict:
+    """Get or create the board owned by one chat id."""
+    bid = str(board_id or "").strip()[:120]
+    if not bid:
+        return create_board(owner, name)
+    with _LOCK:
+        c = _conn()
+        try:
+            row = c.execute("SELECT * FROM boards WHERE owner=? AND id=?",
+                            (str(owner or ""), bid)).fetchone()
+            if row is not None:
+                return {"id": str(row["id"]), "name": str(row["name"]),
+                        "created": row["created"], "updated": row["updated"]}
+            now = _now()
+            c.execute(
+                "INSERT INTO boards (id,owner,name,created,updated) "
+                "VALUES (?,?,?,?,?)", (bid, str(owner or ""), name, now, now))
+            _meta_set(c, str(owner or ""), bid, "settings",
+                      _dumps(dict(DEFAULT_SETTINGS, auto_dispatch=True)))
+            _activity(c, str(owner or ""), "board_created",
+                      actor_type="system", actor_id="chat",
+                      details={"board_id": bid, "name": name, "chat": True})
+            c.commit()
+            return {"id": bid, "name": name, "created": now,
+                    "updated": now, "cards": 0}
+        finally:
+            c.close()
+
+
+def create_board(owner: str, name: str, board_id: str = "") -> dict:
     owner = str(owner or "")
     name = str(name or "").strip()[:80] or "Board"
-    bid = uuid.uuid4().hex[:10]
+    bid = str(board_id or "").strip()[:120] or uuid.uuid4().hex[:10]
     now = _now()
     with _LOCK:
         c = _conn()
@@ -1138,13 +1167,13 @@ def apply_verdict(owner, card_id, verdict, *, text="", actor="",
                   evidence=None) -> dict:
     """Record the final review agent's verdict.
 
-    PASS moves the card to ``done`` (and propagates dependencies); FAIL moves
-    it to ``blocked`` with the findings so it can be retried. The agent verdict
-    is final — no human click is required for PASS.
+    PASS moves the card to ``done`` (and propagates dependencies). FAIL keeps
+    the review findings, then goes through the normal retry path: the card is
+    re-queued until ``max_attempts``, then blocked for user direction.
     """
     v = str(verdict or "").strip().lower()
     passed = v in ("pass", "passed", "approve", "approved", "ok", "yes", "true")
-    status = "done" if passed else "blocked"
+    status = "done" if passed else "review"
     with _LOCK:
         c = _conn()
         try:
@@ -1177,7 +1206,12 @@ def apply_verdict(owner, card_id, verdict, *, text="", actor="",
             result = _row_card(_get_row(c, owner, card_id))
         finally:
             c.close()
-    _episode(owner, result, "review_pass" if passed else "review_fail")
+    if not passed:
+        # Reuse the normal retry/decompose path so a failed review is not a
+        # dead-end. fail_card re-queues until max_attempts, then blocks.
+        return fail_card(owner, card_id, str(actor or ""),
+                         error=redact(text)[:2000], decompose=True)
+    _episode(owner, result, "review_pass")
     return result
 
 
@@ -1707,15 +1741,34 @@ def land_card(owner, card_id, actor="user") -> dict:
             row = _get_row(c, owner, card_id)
             if row is None:
                 raise BoardError("not_found", "card not found")
-            if row["status"] != "review":
-                raise BoardError("invalid", "card is not awaiting review")
+            if row["status"] == "done":
+                return _row_card(row)
+            status = str(row["status"] or "")
+            if status == "in_progress":
+                # Landing an in-progress card is allowed once no agent still
+                # holds its lease. If someone is actively working, refuse.
+                if float(row["lease_until"] or 0) > time.time():
+                    raise BoardError(
+                        "invalid", "card is still leased to an active agent; "
+                        "wait for it to finish, cancel it, or release the card")
+                settings = _settings_for(c, str(owner),
+                                          str(row["chat_id"] or ""))
+                if settings.get("review_required"):
+                    raise BoardError(
+                        "invalid", "review is required; request a review "
+                        "before landing this card")
+            elif status != "review":
+                raise BoardError(
+                    "invalid",
+                    f"card is {status}; use board_update to set status=done "
+                    "after verification")
             c.execute(
                 "UPDATE cards SET status='done', error='', updated_at=? "
                 "WHERE id=? AND owner=?",
                 (_now(), str(card_id), str(owner)))
             _activity(c, str(owner), "card_landed", card_id=str(card_id),
                       actor_type="user", actor_id=str(actor or ""),
-                      details={"review": True})
+                      details={"review": status == "review"})
             _propagate(c, str(owner))
             _check_epic(c, str(owner), row["parent_id"])
             c.commit()

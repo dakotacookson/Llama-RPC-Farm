@@ -87,9 +87,10 @@ def map_session_update(update):
     kind = update.get("sessionUpdate") or update.get("type")
     events = []
 
-    if kind in ("agent_message_chunk", "user_message_chunk"):
+    if kind in ("agent_message", "agent_message_chunk",
+                "user_message", "user_message_chunk"):
         # Only agent text is surfaced; user echoes carry no new information.
-        if kind == "user_message_chunk":
+        if kind in ("user_message", "user_message_chunk"):
             return [{"type": "unknown", "update": update}]
         text = _content_text(update.get("content"))
         if text:
@@ -98,7 +99,7 @@ def map_session_update(update):
             events.append({"type": "unknown", "update": update})
         return events
 
-    if kind == "agent_thought_chunk":
+    if kind in ("agent_thought", "agent_thought_chunk"):
         text = _content_text(update.get("content"))
         if text:
             events.append({"type": "thought", "text": text})
