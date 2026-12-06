@@ -26572,8 +26572,11 @@ async function _asstLoadLocalQdrant() {
     const q = await api("GET", "/api/addons/qdrant/status");
     const c = q.container || {};
     const docker = (q.docker || {}).available;
-    if (btn) btn.hidden = !docker || !!c.exists;
-    st.textContent = !docker ? "Docker is not installed, so vector memory is off. File memory still works."
+    if (btn) btn.hidden = !!q.external || !docker || !!c.exists;
+    st.textContent = q.external
+      ? (q.auth_required ? `Using existing Qdrant at ${q.detected_url} (API key required)`
+                         : `Using existing Qdrant at ${q.detected_url}`)
+      : !docker ? "Docker is not installed, so vector memory is off. File memory still works."
       : c.running ? `Running: ${c.name} on ${q.url}`
       : c.exists ? `${c.name} is stopped.` : "Not installed.";
   } catch (e) { st.textContent = "Unknown: " + (e.message || e); }

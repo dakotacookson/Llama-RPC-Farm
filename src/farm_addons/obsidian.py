@@ -102,11 +102,26 @@ def _binary() -> str:
         os.path.join(s["install_dir"], "squashfs-root", "obsidian"),
         os.path.join(s["install_dir"], "obsidian"),
     ]
+    if os.name == "nt":
+        home = os.path.expanduser("~")
+        for base in (os.environ.get("LOCALAPPDATA"),
+                     os.environ.get("PROGRAMFILES"),
+                     os.environ.get("PROGRAMFILES(X86)")):
+            if base:
+                cands.append(os.path.join(base, "Obsidian", "Obsidian.exe"))
+    elif sys.platform == "darwin":
+        cands.append("/Applications/Obsidian.app/Contents/MacOS/Obsidian")
+    else:
+        for d in (os.path.join(os.path.expanduser("~"), ".local", "bin"),
+                  "/usr/bin", "/usr/local/bin", "/opt"):
+            cands.append(os.path.join(d, "obsidian"))
     for c in cands:
         if os.path.exists(c):
             return c
     if s["appimage"] and os.path.exists(s["appimage"]):
         return s["appimage"]
+    if shutil.which("obsidian"):
+        return shutil.which("obsidian") or ""
     return ""
 
 

@@ -107,9 +107,6 @@ def env(monkeypatch, tmp_path):
             os.environ.pop("FARM_MODE", None)
 
     use("local")
-    import runtime_paths
-    monkeypatch.setattr(runtime_paths, "data_dir",
-                        lambda: os.environ["LLAMA_FARM_DATA_DIR"])
     from farm_addons import config, ingest, obsidian, qdrant
 
     def cur():

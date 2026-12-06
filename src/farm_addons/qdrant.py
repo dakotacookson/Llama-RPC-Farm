@@ -199,11 +199,39 @@ def container_state() -> dict:
             "status": st.get("Status") or "unknown"}
 
 
+def _probe(url: str, api_key: str = "") -> int:
+    """Status from an existing Qdrant at url (0 = no answer)."""
+    try:
+        req = urllib.request.Request(
+            str(url).rstrip("/") + "/collections",
+            headers={"api-key": api_key} if api_key else {})
+        with urllib.request.urlopen(req, timeout=2) as r:
+            return int(r.status)
+    except urllib.error.HTTPError as e:
+        return int(e.code)
+    except Exception:  # noqa: BLE001
+        return 0
+
+
 def status() -> dict:
     s = settings()
     d = docker_available()
     cs = container_state() if d else {
         "exists": False, "running": False, "status": "no-docker"}
+    # Hook into an existing Qdrant (a normal 6333 container/service, or the
+    # configured URL) instead of installing a second copy.
+    detected, code = "", 0
+    urls = [s["url"]]
+    if _standalone() and DEFAULT_HTTP_PORT not in (s["http_port"],):
+        urls.append(f"http://127.0.0.1:{DEFAULT_HTTP_PORT}")
+    for url in dict.fromkeys(u for u in urls if u):
+        code = _probe(url, s.get("api_key") or "")
+        if code in (200, 401, 403):
+            detected = url
+            break
+    if detected and detected != s["url"]:
+        save_settings({"url": detected})
+        s = settings()
     return {
         "docker": {"available": d, "bin": docker_bin(),
                    "install": None if d else install_hint()},
@@ -211,6 +239,10 @@ def status() -> dict:
                       "http_port": s["http_port"],
                       "grpc_port": s["grpc_port"], **cs},
         "url": s["url"],
+        "external": bool(detected and not cs.get("running")),
+        "detected_url": detected,
+        "detected_status": code,
+        "auth_required": code in (401, 403),
         "storage": storage_dir(),
         "bind_host": s.get("bind_host") or "127.0.0.1",
         "api_key_set": bool(s.get("api_key")),
@@ -219,6 +251,10 @@ def status() -> dict:
 
 
 def install() -> dict:
+    st = status()
+    if st.get("external"):
+        return {"ok": True, "already": True, "external": True,
+                "url": st.get("detected_url"), "status": "running"}
     if not docker_available():
         return {"ok": False, "docker": False,
                 "error": "Docker is not installed or not running.",
