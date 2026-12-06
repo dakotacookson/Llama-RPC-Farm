@@ -1108,3 +1108,27 @@ anything that runs shell commands:
   test keeps it equal to `release-signing-public.pem`).
 - **Push backups** skip unchanged files and the secrets sidecar, and keep the
   newest `FARM_SWAP_BACKUPS_KEEP` (10).
+
+## 2026-12-06 single sign-on (SSO)
+
+- `src/sso.py` + `src/routes/sso.py`: optional OIDC/GitHub sign-in that ends
+  in the SAME `farm_session` cookie as password login. Password login, keys,
+  farmctl, gateway and companion pairing are untouched; never make SSO a
+  replacement or add a switch that disables password login (lockout safety).
+- Config `settings.yaml: sso {enabled, public_url, providers[]}`; client
+  secrets only in the vault (`SSO_<ID>_CLIENT_SECRET_ENC`), reported as
+  `client_secret_set`. Admin UI: Access -> Single sign-on; `farmctl sso`.
+- Identity = (provider id, subject), stored as `access_keys.<tok>.sso`;
+  never key by email. `key_update` must keep the `sso` field or the next
+  sign-in mints a second key.
+- SSO login rows are `LOGIN_SSO_*` with password marker `sso$<id>`;
+  `verify_password` rejects it, local usernames normalizing to `SSO_*` are
+  refused, and change-password refuses SSO users.
+- Flow: PKCE S256 + one-time state bound to a `farm_sso_state` cookie
+  (path `/api/auth/sso/`) + nonce; ID tokens verified with PyJWT against
+  JWKS, asymmetric algs only, exact issuer, aud/azp, exp/iat. Public paths are
+  the regex `_PUBLIC_SSO_RE` in access.py (providers/start/callback only).
+- An enabled provider must restrict who may sign in (domains/emails/groups)
+  unless `allow_any` is set explicitly. Tests: `tests/test_sso.py` (fake
+  IdP with a real RSA key) and `tests/test_farmctl.py::test_sso_*`.
+

@@ -51,6 +51,11 @@ models, and one OpenAI- and Anthropic-compatible endpoint on top.
 
   ![Cluster dashboard: live per-machine GPU/VRAM/temp status](docs/img/dashboard-2026b.png)
 
+- **Share it with a team** — per-person access keys and groups, request
+  limits, and optional single sign-on (Google, Microsoft, GitHub, Okta,
+  Authentik, Keycloak or any OIDC provider) next to the built-in
+  username/password login.
+
 - **Farm Addons: MCP, Skills, Prompts, Plugins, Memory, Terminals** — host MCP
   servers behind one keyed endpoint; serve private Agent Skills and reusable
   prompts; publish a farm-managed desktop plugin catalog; run a RAG/memory stack
@@ -356,6 +361,7 @@ control over where every layer runs. More:
 | [docs/model-loading.md](docs/model-loading.md) | **How a model can load**: single machine, remote-local, RPC split, load-balanced replicas |
 | [docs/topologies.md](docs/topologies.md) | Single-box, RPC, peer-local, custom, MLX; recipes and anti-patterns |
 | [docs/access.md](docs/access.md) | Users, API keys, per-key model grants, gateway, client config |
+| [docs/sso.md](docs/sso.md) | Optional single sign-on (OIDC + GitHub) beside password login |
 | [docs/mcp-addons.md](docs/mcp-addons.md) | MCP host: one keyed `/mcp` endpoint, per-key server grants, client configs |
 | [docs/skills-addons.md](docs/skills-addons.md) | Skills host: catalog, export zip, scoped tokens, OpenCode sync |
 | [docs/memory-addons.md](docs/memory-addons.md) | Memory tab: Qdrant RAG, Obsidian graph, visualizer, per-key pools |

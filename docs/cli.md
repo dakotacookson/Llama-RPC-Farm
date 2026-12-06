@@ -241,3 +241,16 @@ API: `/api/models/{id}/tune/{estimate,defaults,start,status,cancel,seed,drift}`.
 ```
 
 Deleting a machine also removes its name/id from every machine group.
+
+## Single sign-on
+
+```bash
+./farmctl sso status                       # on/off + providers (admin key)
+./farmctl sso test --provider google       # discovery + signing keys + redirect URI
+./farmctl sso enable  [--provider google]  # whole feature, or one provider
+./farmctl sso disable [--provider google]
+```
+
+Provider settings and client secrets are edited in Access → Single sign-on;
+the CLI never sends or prints secrets. Password logins are unaffected by
+these toggles. See [sso.md](sso.md).

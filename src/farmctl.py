@@ -971,6 +971,49 @@ def cmd_groups(args, client):
     _emit(args, data)
     return 0
 
+def cmd_sso(args, client):
+    """Single sign-on status/test/toggle (admin key). Provider settings and
+    client secrets are edited in Access -> Single sign-on; password logins
+    are never affected by these actions."""
+    action = args.action
+    if action == "test":
+        if not args.provider:
+            raise FarmError("sso test requires --provider ID")
+        data = client.post("/api/auth/sso/" + _quote(args.provider)
+                           + "/test", {}, timeout=args.timeout)
+    elif action in ("status", "enable", "disable"):
+        data = client.get("/api/auth/sso/config", timeout=args.timeout)
+        if action != "status":
+            body = {"enabled": action == "enable",
+                    "public_url": data.get("public_url") or "",
+                    "providers": [{k: v for k, v in p.items()
+                                   if k != "client_secret_set"}
+                                  for p in data.get("providers") or []]}
+            if args.provider:
+                hit = [p for p in body["providers"]
+                       if p.get("id") == args.provider]
+                if not hit:
+                    raise FarmError(f"no SSO provider '{args.provider}'")
+                hit[0]["enabled"] = action == "enable"
+                body["enabled"] = bool(data.get("enabled")) or \
+                    action == "enable"
+            data = client.post("/api/auth/sso/config", body,
+                               timeout=args.timeout)
+    else:
+        raise FarmError(f"unknown sso action '{action}'")
+    if getattr(args, "json", False) or action == "test":
+        _emit(args, data)
+        return 0 if data.get("ok", True) else 1
+    print(f"single sign-on: {'on' if data.get('enabled') else 'off'}"
+          " (password login always on)")
+    for p in data.get("providers") or []:
+        print(f"  {p.get('id'):<14} {p.get('type'):<7} "
+              f"{'on ' if p.get('enabled') else 'off'} "
+              f"secret={'set' if p.get('client_secret_set') else 'unset'} "
+              f"{p.get('issuer') or ''}")
+    return 0
+
+
 def _board_card_path(card_id, suffix=""):
     return ("/api/assistant/board/cards/" + _quote(card_id) + suffix)
 
@@ -1347,6 +1390,14 @@ def build_parser():
     p.add_argument("action", choices=["list", "delete"])
     p.add_argument("--name", default="")
     p.set_defaults(func=cmd_groups)
+
+    p = sub.add_parser("sso", parents=[common],
+                       help="single sign-on status/test/enable/disable "
+                            "(admin key)")
+    p.add_argument("action", choices=["status", "test", "enable", "disable"])
+    p.add_argument("--provider", default="",
+                   help="provider id (test; or toggle just one provider)")
+    p.set_defaults(func=cmd_sso)
     return parser
 
 

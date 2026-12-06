@@ -1765,6 +1765,28 @@ technical | bugs, errors, login problems</textarea></label>
         <p class="hint" style="margin:6px 0 8px">Groups are additive grants. Edit a group with the same paginated editor as a key; assign group ids to keys in the key editor.</p>
         <div id="acc-groups"></div>
       </div>
+      <div class="card" id="sso-card" style="margin-top:12px" hidden>
+        <div class="row" style="align-items:center; gap:8px; flex-wrap:wrap">
+          <h3 style="margin:0; flex:1"><i class="fa-solid fa-id-badge"></i> Single sign-on</h3>
+          <label class="auto-refresh" style="margin:0"><input type="checkbox" id="sso-enabled"> Enabled</label>
+        </div>
+        <p class="hint" style="margin:6px 0 8px">Let people sign in with Google, Microsoft, GitHub, Okta, Authentik, Keycloak or any OpenID Connect provider. Username/password logins and access keys keep working; SSO is an extra button on the sign-in screen. Each SSO user gets their own access key in the access group you map them to, so set up the group's grants (including its models list) first.</p>
+        <label class="auto-refresh">Public farm URL (optional) <input type="text" id="sso-public-url" placeholder="https://farm.example.com"></label>
+        <p class="hint" style="margin:2px 0 8px">Providers send people back to <code id="sso-redirect-base"></code><code>/api/auth/sso/&lt;id&gt;/callback</code>. Set the public URL when the farm sits behind a proxy or is reached by several names.</p>
+        <div id="sso-providers"></div>
+        <div class="row" style="gap:6px; flex-wrap:wrap; margin-top:8px; align-items:center">
+          <span class="hint">Add provider:</span>
+          <button class="small" data-sso-add="google"><i class="fa-brands fa-google"></i> Google</button>
+          <button class="small" data-sso-add="microsoft"><i class="fa-brands fa-microsoft"></i> Microsoft</button>
+          <button class="small" data-sso-add="github"><i class="fa-brands fa-github"></i> GitHub</button>
+          <button class="small" data-sso-add="okta">Okta</button>
+          <button class="small" data-sso-add="authentik">Authentik</button>
+          <button class="small" data-sso-add="keycloak">Keycloak</button>
+          <button class="small" data-sso-add="oidc">Other OIDC</button>
+          <span style="flex:1"></span>
+          <button class="small" id="sso-save"><i class="fa-solid fa-floppy-disk"></i> Save single sign-on</button>
+        </div>
+      </div>
       <div class="card">
         <h3>Adopt key in this browser</h3>
         <p class="hint" style="margin:0 0 6px">Paste a key generated above (token shown ONCE at creation) to adopt it here — this browser's model pages, chat pickers and gateway calls will use it.</p>
@@ -1842,6 +1864,7 @@ technical | bugs, errors, login problems</textarea></label>
         <label class="auto-refresh">Username <input type="text" id="login-user" autocomplete="username"></label>
         <label class="auto-refresh">Password <input type="password" id="login-pass" autocomplete="current-password" onkeydown="if(event.key==='Enter')loginSubmit()"></label>
         <p class="status-bad" id="login-err" style="margin:6px 0 0" hidden></p>
+        <div id="login-sso" class="login-sso" hidden></div>
       </div>
       <div class="modal-footer" style="display:flex; gap:8px; padding:12px 14px; border-top:1px solid var(--border-soft)">
         <span style="flex:1"></span>
