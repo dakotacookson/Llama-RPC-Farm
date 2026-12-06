@@ -448,7 +448,22 @@ async def registry_stream(q: str = "", refresh: bool = False):
             yield emit({"event": "done", "fetched": len(results),
                         "next_cursor": cur})
         except Exception as e:
-            yield emit({"event": "error", "error": str(e)})
+            # offline: serve the last verified (or bundled) catalog
+            disk = None if results else registry.load_disk_catalog(
+                allow_stale=True)
+            if not disk:
+                yield emit({"event": "error", "error": str(e)})
+                return
+            res = disk.get("results") or []
+            for i in range(0, len(res), 2000):
+                yield emit({"event": "page", "pages": i // 2000 + 1,
+                            "fetched": min(i + 2000, len(res)),
+                            "items": res[i:i + 2000],
+                            "more": i + 2000 < len(res),
+                            "cached": True, "stale": True})
+            yield emit({"event": "done", "fetched": len(res),
+                        "next_cursor": disk.get("next_cursor") or "",
+                        "cached": True, "stale": True})
 
     return StreamingResponse(gen(), media_type="application/x-ndjson")
 
@@ -477,8 +492,19 @@ async def registry_search(q: str = "", limit: int = 50, cursor: str = "",
                         _CATALOG_CACHE.update(
                             {"key": key, "ts": now, "data": page})
                 if page is None:
-                    page = await registry.browse_all(q, max_items=cap,
-                                                     cursor=cursor or None)
+                    try:
+                        page = await registry.browse_all(
+                            q, max_items=cap, cursor=cursor or None)
+                    except Exception:
+                        disk = (registry.load_disk_catalog(allow_stale=True)
+                                if cap is None and not cursor else None)
+                        if not disk:
+                            raise
+                        # offline: last verified (or bundled) catalog
+                        return {"results": [_enrich(i) or i for i in
+                                            disk.get("results") or []],
+                                "next_cursor": disk.get("next_cursor") or "",
+                                "stale": True}
                     if cap is None and not cursor:
                         registry.save_disk_catalog({
                             "ts": time.time(),

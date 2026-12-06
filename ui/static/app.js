@@ -26472,7 +26472,7 @@ async function _asstLoadLocal() {
       } else if (id === "data") {
         $("#asst-local-backups")?.scrollIntoView({ behavior: "smooth", block: "center" });
       } else if (id === "catalogs") {
-        $("#asst-local-diag-run")?.click();
+        $("#asst-local-catalogs")?.scrollIntoView({ behavior: "smooth", block: "center" });
       } else {
         _asstSelectSection(id);
       }
@@ -26490,6 +26490,32 @@ async function _asstLoadLocal() {
   if (bs) bs.textContent = restore || (lr ? (lr.ok ? `Restored ${lr.restored}; previous data kept as ${lr.previous}.` : `Last restore failed: ${lr.error}`) : "");
   _asstLoadLocalBackups();
   _asstLoadLocalQdrant();
+  _asstRenderLocalCatalogs(cat);
+}
+
+const _ASST_CATALOG_LABEL = { "mcp-registry": "MCP Registry", skills: "Skills", plugins: "Plugins" };
+
+function _asstRenderLocalCatalogs(cat) {
+  const host = $("#asst-local-catalogs");
+  if (!host || !cat) return;
+  host.innerHTML = (cat.items || []).map(c => {
+    const st = c.ok ? "ok" : c.status === "tampered" ? "fail" : "warn";
+    const when = c.created ? new Date(c.created * 1000).toLocaleString() : "";
+    const detail = c.ok ? `updated ${when}` : c.status === "tampered"
+      ? "failed verification; not used" : c.bundled ? "bundled copy" : "fetched on first browse";
+    return `<div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin:4px 0">
+      <span class="serving-ind ${_ASST_LOCAL_PILL[st]}">${escHtml(c.ok ? "verified" : c.status)}</span>
+      <b style="font-size:12.5px">${escHtml(_ASST_CATALOG_LABEL[c.name] || c.name)}</b>
+      <span class="hint">${escHtml(detail)}</span>
+      ${c.can_rollback ? `<button type="button" class="small" data-catalog-rollback="${escHtml(c.name)}">Roll back</button>` : ""}
+    </div>`;
+  }).join("");
+  host.querySelectorAll("[data-catalog-rollback]").forEach(btn => btn.onclick = async () => {
+    const name = btn.dataset.catalogRollback;
+    if (!confirm(`Roll back the ${_ASST_CATALOG_LABEL[name] || name} catalog to the previous version?`)) return;
+    try { await api("POST", `/api/standalone/catalogs/${encodeURIComponent(name)}/rollback`, {}); toast("Catalog rolled back", "ok"); _asstLoadLocal(); }
+    catch (e) { toast("Rollback failed: " + (e.message || e), "bad"); }
+  });
 }
 
 async function _asstLoadLocalBackups() {

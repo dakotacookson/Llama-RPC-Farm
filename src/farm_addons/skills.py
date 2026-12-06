@@ -22,6 +22,8 @@ import time
 import zipfile
 
 import httpx
+
+import catalog_cache
 import yaml
 
 from . import builtin_skills
@@ -696,36 +698,45 @@ def _catalog_path() -> str:
     return os.path.join(config.config_dir(), "skills_catalog.json.gz")
 
 
-def load_disk_catalog():
+def _legacy_catalog():
+    """A pre-signing cache file, adopted once into catalog_cache."""
     path = _catalog_path()
     try:
+        mtime = os.stat(path).st_mtime
         with gzip.open(path, "rt", encoding="utf-8") as f:
             data = json.load(f)
     except Exception:
-        return None
+        return
+    if isinstance(data, list):
+        data = {"ts": 0.0, "items": data, "offset": len(data),
+                "complete": True}
+    if isinstance(data, dict) and isinstance(data.get("items"), list):
+        try:
+            catalog_cache.save("skills", data, "skills.sh", created=mtime)
+        except Exception:
+            return
+    try:
+        os.remove(path)
+    except Exception:
+        pass
+
+
+def load_disk_catalog(allow_stale=True):
+    if os.path.exists(_catalog_path()):
+        _legacy_catalog()
+    data, _info = catalog_cache.load("skills", None, allow_stale)
     if isinstance(data, dict) and isinstance(data.get("items"), list):
         return data
-    if isinstance(data, list):
-        return {"ts": 0.0, "items": data, "offset": len(data),
-                "complete": True}
     return None
 
 
 def save_disk_catalog(items, offset, complete):
-    path = _catalog_path()
-    tmp = path + ".tmp"
     try:
-        with gzip.open(tmp, "wt", encoding="utf-8") as f:
-            json.dump({"ts": time.time(), "items": items, "offset": offset,
-                       "complete": complete}, f, separators=(",", ":"),
-                      default=str)
-        os.replace(tmp, path)
+        catalog_cache.save("skills", {"ts": time.time(), "items": items,
+                                      "offset": offset, "complete": complete},
+                           "skills.sh")
         return True
     except Exception:
-        try:
-            os.remove(tmp)
-        except Exception:
-            pass
         return False
 
 

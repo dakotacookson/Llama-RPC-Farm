@@ -110,7 +110,54 @@ async def overview(request: Request):
         "restore_pending": standalone_backup.pending(),
         "last_restore": standalone.LAST_RESTORE,
         "sync": sync,
+        "catalogs": _catalog_summary(),
     }
+
+
+def _catalog_summary() -> dict:
+    import catalog_cache
+    st = catalog_cache.status()
+    good = [c for c in st if c["ok"] or c["bundled"]]
+    bad = [c["name"] for c in st if c["status"] == "tampered"]
+    return {"ok": not bad and bool(good), "items": st,
+            "status": "tampered" if bad else ("verified" if good else "not cached"),
+            "summary": f"{len(good)}/{len(st)} available offline"
+                       + (f" · {', '.join(bad)} failed verification" if bad else "")}
+
+
+@router.get("/catalogs")
+async def catalogs():
+    return await run_in_threadpool(_catalog_summary)
+
+
+@router.post("/catalogs/{name}/rollback")
+async def catalog_rollback(name: str):
+    import catalog_cache
+    if name not in catalog_cache.NAMES:
+        raise HTTPException(404, "no such catalog")
+    try:
+        out = catalog_cache.rollback(name)
+    except ValueError as e:
+        raise HTTPException(409, str(e))
+    _drop_memory_caches(name)
+    return out
+
+
+def _drop_memory_caches(name: str) -> None:
+    """In-process caches would keep serving the rolled-back generation."""
+    try:
+        if name == "plugins":
+            from farm_addons import plugins_catalog
+            plugins_catalog._CACHE.update({"ts": 0.0, "items": None})
+        elif name == "mcp-registry":
+            from routes import addons_mcp
+            addons_mcp._CATALOG_CACHE.update({"key": None, "ts": 0, "data": None})
+        elif name == "skills":
+            from farm_addons import skills
+            skills._CATALOG.update({"ts": 0.0, "items": None, "offset": 0,
+                                    "complete": False})
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _check(cid, label, status, detail="", fix=""):
