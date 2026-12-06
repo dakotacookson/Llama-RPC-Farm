@@ -1375,6 +1375,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.busy = false
 				m.chat = api.Chat{}
 				m.toolTrace = nil
+				m.todos = nil
 				m.curIndex = -1
 				m.agents = nil
 				m.err = ""
