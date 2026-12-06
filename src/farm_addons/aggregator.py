@@ -467,6 +467,19 @@ def _native_covered() -> set:
     }
 
 
+async def _safe_native_catalog(timeout: float = 8.0) -> dict:
+    """Native tool discovery must never hang an addons tool call.
+
+    In standalone the assistant context can touch local plugins/providers; if
+    one is slow or missing, return only the static native tools.
+    """
+    import asyncio
+    try:
+        return await asyncio.wait_for(_native_catalog(), timeout=timeout)
+    except Exception:  # noqa: BLE001
+        return {"tools": [], "map": {}, "dispatch": {}, "ctx": {}, "c": None}
+
+
 async def _native_catalog() -> dict:
     import time
     import hashlib
@@ -1185,7 +1198,7 @@ def build_server(manager) -> Server:
                 inputSchema={"type": "object", "properties": {}},
             ),
             *_NATIVE_TOOLS,
-            *(await _native_catalog()).get("tools", []),
+            *((await _safe_native_catalog()).get("tools") or []),
             types.Tool(
                 name="addons_search_tools",
                 description="Search tool names/descriptions across your allowed servers.",
@@ -1222,7 +1235,7 @@ def build_server(manager) -> Server:
                 "description": (t.description or "")[:200],
                 "destructive": tool_is_destructive(c.namespace, t),
             } for c in _visible() for t in _visible_tools(c)]
-            cat = await _native_catalog()
+            cat = await _safe_native_catalog()
             rows += [{"server": "native", "tool": t.name,
                       "description": (t.description or "")[:200],
                       "destructive": False}
@@ -1237,7 +1250,7 @@ def build_server(manager) -> Server:
                 "destructive": tool_is_destructive(c.namespace, t),
             } for c in _visible() for t in _visible_tools(c)
                 if q in t.name.lower() or q in (t.description or "").lower()]
-            cat = await _native_catalog()
+            cat = await _safe_native_catalog()
             rows += [{"server": "native", "tool": t.name,
                       "description": (t.description or "")[:200],
                       "destructive": False}
@@ -1247,7 +1260,7 @@ def build_server(manager) -> Server:
             return _text(rows)
 
         if name.startswith("farm_"):
-            cat = await _native_catalog()
+            cat = await _safe_native_catalog()
             native = (cat.get("map") or {}).get(name)
             if native:
                 return await _execute_native_mcp(cat, native, arguments)
