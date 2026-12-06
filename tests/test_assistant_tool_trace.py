@@ -1,8 +1,8 @@
-"""Assistant tool traces render as individual cards and start collapsed.
+"""Assistant tool traces group consecutive calls into one compact dropdown.
 
-Each tool call gets its own clickable card, and reasoning blocks start
-collapsed to match the terminal UI. No JS harness, so pin the greppable
-markup contract in app.js.
+The collapsed group shows the call count and repeated-name counts; expanding
+it shows one line per call. No JS harness, so pin the greppable markup contract
+in app.js.
 """
 import os
 
@@ -14,10 +14,30 @@ def _appjs():
         return f.read()
 
 
-def test_tool_cards_start_collapsed():
+def _css():
+    with open(os.path.join(HERE, "ui", "static", "style.css"), encoding="utf-8") as f:
+        return f.read()
+
+
+def test_tool_calls_group_into_one_dropdown():
     js = _appjs()
-    assert 'class="asst-tool-card asst-tool-trace-row' in js
-    assert 'asst-tool-card asst-tool-trace-row ${running' in js
+    assert 'class="asst-tool-batch ' in js
+    assert 'asst-tool-batch-title' in js
+    assert 'asst-tool-batch-names' in js
+    assert 'asst-tool-line ${' in js
+    assert ' ×${n}' in js
+    assert 'tool call${metas.length === 1 ? "" : "s"}' in js
+    assert 'asst-trace-in' in js
+    assert 'asst-row-in' in js
+    assert 'asst-batch-done' in js
+    assert 'asst-line-done' in js
+    assert 'asst-live-row' in js
+    assert 'status: "queued"' in js
+    assert 'row.status = "running"' in js
+    assert 'row.status = "completed"' in js
+    assert 't?.output == null' in js
+    assert 'const keepGroupsOpen' in js
+    assert 'openGroups: keepGroupsOpen' in js
 
 
 def test_assistant_reasoning_is_visible():
@@ -37,5 +57,16 @@ def test_tool_trace_is_incremental():
     assert "patchTrace(s);" in fn
     assert "s.trace.innerHTML = toolHtml()" not in fn
     assert "const patchTrace = (s) =>" in js
+    assert "host._rows" in js
     assert "rec.sig" in js
-    assert "asst-tool-trace-row asst-row-in" in js
+    assert "asst-tool-line asst-row-in" in js
+
+def test_tool_group_has_compact_polish():
+    css = _css()
+    assert "asstBatchSweep" in css
+    assert "asstBatchPulse" in css
+    assert "asstBatchDone" in css
+    assert "asstCheckPop" in css
+    assert ".asst-tool-line.asst-row-in" in css
+    assert "animation-delay:calc(var(--i, 0) * 22ms)" in css
+    assert "animation-delay:calc(var(--i, 0) * 70ms)" in css

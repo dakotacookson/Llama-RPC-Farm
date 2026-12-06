@@ -485,11 +485,26 @@ func TestCommandCategory(t *testing.T) {
 		"terminal": "Addons", "theme": "App", "mystery": "App",
 		"board": "Automation", "automations": "Automation",
 		"automation-create": "Automation",
+		"code":              "Tools", "workspace": "Tools", "index": "Tools",
 	}
 	for name, want := range cases {
 		if got := commandCategory(name); got != want {
 			t.Errorf("commandCategory(%q) = %q, want %q", name, got, want)
 		}
+	}
+}
+
+func TestCodeCommandsOpenModals(t *testing.T) {
+	m := New(Options{})
+	m.chat.ID = "chat-1"
+	_ = m.runCommand("workspace")
+	if m.settingsEdit == nil || m.settingsEdit.Field != "chat_workspace" {
+		t.Fatalf("workspace command did not open its form: %+v", m.settingsEdit)
+	}
+	m.settingsEdit = nil
+	_ = m.runCommand("index")
+	if m.settingsEdit == nil || m.settingsEdit.Field != "code_index" {
+		t.Fatalf("index command did not open its form: %+v", m.settingsEdit)
 	}
 }
 

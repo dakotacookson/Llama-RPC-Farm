@@ -2845,6 +2845,7 @@ technical | bugs, errors, login problems</textarea></label>
             <button type="button" data-asst-side="tools" role="tab" title="Tools"><i class="fa-solid fa-toolbox"></i><span class="asst-side-tab-label">Tools</span></button>
             <button type="button" data-asst-side="artifacts" role="tab" title="Artifacts"><i class="fa-solid fa-folder-open"></i><span class="asst-side-tab-label">Artifacts</span></button>
             <button type="button" data-asst-side="agents" role="tab" title="Sub-agents"><i class="fa-solid fa-diagram-project"></i><span class="asst-side-tab-label">Agents</span></button>
+            <button type="button" data-asst-side="tasks" role="tab" title="Tasks for this chat"><i class="fa-solid fa-list-check"></i><span class="asst-side-tab-label">Tasks</span><span id="asst-tasks-badge" class="badge" hidden>0</span></button>
             <button type="button" id="asst-side-auto-tab" data-asst-side="automations" role="tab" title="Automations and heartbeats"><i class="fa-solid fa-clock-rotate-left"></i><span class="asst-side-tab-label">Automations</span></button>
             <button type="button" id="asst-side-desktop-tab" data-asst-side="desktop" role="tab" title="Machine backend"><i class="fa-solid fa-desktop"></i><span class="asst-side-tab-label">Machine</span></button>
           </div>
@@ -2857,6 +2858,7 @@ technical | bugs, errors, login problems</textarea></label>
             </div>
             <input type="search" id="asst-chat-search" placeholder="Search chats…" autocomplete="off" class="asst-chat-search">
             <div id="asst-chat-list" class="asst-chat-list"><span class="hint">loading…</span></div>
+            <div id="asst-chat-pager" class="asst-pager"></div>
             <div id="asst-chat-bulk" class="asst-chat-bulk" hidden>
               <span id="asst-chat-bulk-count" class="hint">0 selected</span>
             </div>
@@ -2923,13 +2925,28 @@ technical | bugs, errors, login problems</textarea></label>
               <button type="button" class="asst-tool-act" id="asst-artifacts-refresh" title="Refresh artifacts"><i class="fa-solid fa-rotate"></i></button>
             </div>
             <p class="hint" style="margin:0">Artifacts live in <code>~/artifacts</code>. Ask the assistant to create or save files there.</p>
+            <input type="search" id="asst-artifacts-search" placeholder="Search artifacts…" autocomplete="off" class="asst-chat-search">
             <div class="asst-artifact-bulk" id="asst-artifacts-bulk" hidden>
               <span class="hint" id="asst-artifacts-selcount">0 selected</span>
             </div>
             <div id="asst-artifacts-list" class="asst-artifact-list"><span class="hint">Loading…</span></div>
+            <div id="asst-artifacts-pager" class="asst-pager"></div>
             <div class="asst-chat-foot asst-artifact-foot">
               <button type="button" class="small" id="asst-artifacts-download" title="Download selected" disabled><i class="fa-solid fa-download"></i> Download</button>
               <button type="button" class="small danger" id="asst-artifacts-delete" title="Delete selected" disabled><i class="fa-solid fa-trash"></i> Delete</button>
+            </div>
+          </div>
+          <div class="asst-side-pane" id="asst-side-tasks" role="tabpanel" hidden>
+            <div class="asst-side-toolbar">
+              <span class="hint" id="asst-tasks-chat">Tasks for this chat</span>
+              <button type="button" class="asst-tool-act" id="asst-tasks-refresh" title="Refresh tasks"><i class="fa-solid fa-rotate"></i></button>
+            </div>
+            <div id="asst-todos" class="asst-todos">
+              <div class="asst-todos-head">
+                <span class="asst-todos-title"><i class="fa-solid fa-list-check"></i> Tasks</span>
+                <span id="asst-todos-count" class="hint"></span>
+              </div>
+              <div id="asst-todos-list" class="asst-todos-list"></div>
             </div>
           </div>
           <div class="asst-side-pane" id="asst-side-automations" role="tabpanel" hidden>
@@ -2939,7 +2956,9 @@ technical | bugs, errors, login problems</textarea></label>
               <button type="button" class="asst-tool-act" id="asst-auto-new" title="New automation"><i class="fa-solid fa-plus"></i></button>
             </div>
             <p class="hint" style="margin:0 0 6px">Farm-owned schedules. Companion jobs require a connected desktop harness. Runs are scoped to this key.</p>
+            <input type="search" id="asst-auto-search" placeholder="Search automations…" autocomplete="off" class="asst-chat-search">
             <div id="asst-auto-list" class="hint">Loading…</div>
+            <div id="asst-auto-pager" class="asst-pager"></div>
             <div id="asst-auto-modal" class="modal hidden" aria-hidden="true">
               <div class="modal-backdrop" id="asst-auto-backdrop"></div>
               <div class="modal-dialog" style="max-width:620px">
@@ -3004,9 +3023,9 @@ technical | bugs, errors, login problems</textarea></label>
               <button type="button" class="asst-tool-act" id="asst-agents-chief" title="Chief of Staff"><i class="fa-solid fa-user-tie"></i></button>
             </div>
             <div class="asst-agents-context" id="asst-agents-context"></div>
-            <div class="asst-agents-slots" id="asst-agents-slots"></div>
-            <p class="hint" style="margin:0">Each slot is one inference slot for this model. Main is reserved for chat; sub-agent slots idle/running. Click an agent to watch it live.</p>
+            <input type="search" id="asst-agent-search" placeholder="Search agents…" autocomplete="off" class="asst-chat-search">
             <div id="asst-agents-list" class="asst-agent-list"><span class="hint">Loading…</span></div>
+            <div id="asst-agents-pager" class="asst-pager"></div>
             <div class="asst-chat-foot asst-agent-foot">
               <button type="button" class="small danger" id="asst-agent-delete" disabled><i class="fa-solid fa-trash"></i> Delete</button>
             </div>
@@ -3025,13 +3044,6 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="asst-agent-view-log" id="asst-agent-view-log"></div>
           </div>
           <div id="asst-log" class="asst-log" role="log" aria-live="polite" aria-relevant="additions text"></div>
-          <div id="asst-todos" class="asst-todos" hidden>
-            <div class="asst-todos-head">
-              <span class="asst-todos-title"><i class="fa-solid fa-list-check"></i> Tasks</span>
-              <span id="asst-todos-count" class="hint"></span>
-            </div>
-            <div id="asst-todos-list" class="asst-todos-list"></div>
-          </div>
           <div id="asst-agent-live" class="asst-agent-live" hidden></div>
           <div id="asst-attachments" class="asst-attachments"></div>
           <div id="asst-outbox" class="asst-outbox" hidden></div>
@@ -3180,6 +3192,10 @@ technical | bugs, errors, login problems</textarea></label>
                   <label>Assistant name <input id="asst-name" placeholder="e.g. Jenny" maxlength="80"></label>
                   <p class="hint" style="margin-top:2px">Your assistant's name for this account. It's added to the system prompt so the model knows what to call itself (e.g. “Your name is Jenny”).</p>
                   <label>Your additions to the system prompt <textarea id="asst-system" rows="4" placeholder="Optional extra instructions…"></textarea></label>
+                  <label class="asst-tool" style="margin:8px 0; border:1px solid var(--border-soft); border-radius:8px; padding:8px; background:var(--inset)">
+                    <input type="checkbox" id="asst-code-mode">
+                    <span class="asst-tool-body"><span class="asst-tool-name">Code mode</span><span class="asst-tool-desc">Use the dedicated coding/debugging system prompt: repo rules, root-cause debugging, minimal diff, tests, and machine/workspace switching.</span></span>
+                  </label>
                   <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
                     <button type="button" class="small" id="asst-system-expand"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> View full prompt &amp; expand</button>
                   </div>

@@ -60,6 +60,58 @@ def estimate_tokens(text) -> int:
     return (len(str(text or "")) + 3) // 4
 
 
+DEFAULT_LATENCY_BUDGET_MS = float(
+    os.environ.get("FARM_EVAL_LATENCY_BUDGET_MS", "2500") or 2500)
+DEFAULT_TOKEN_BUDGET = float(
+    os.environ.get("FARM_EVAL_TOKEN_BUDGET", "3000") or 3000)
+SCORECARD_WEIGHTS = {"relevance": 0.35, "accuracy": 0.35,
+                     "efficiency": 0.15, "reliability": 0.15}
+
+
+def precision_at_k(sources, evidence, k=None) -> float | None:
+    """Fraction of returned hits that are evidence, or None without evidence."""
+    evidence_set = {str(x) for x in (evidence or [])}
+    if not evidence_set:
+        return None
+    hits = [str(x) for x in (sources or [])]
+    if k is not None:
+        hits = hits[:max(0, int(k))]
+    if not hits:
+        return 0.0
+    return sum(1 for x in hits if x in evidence_set) / float(len(hits))
+
+
+def reciprocal_rank(sources, evidence) -> float | None:
+    """Rank of the first evidence hit; zero when none is retrieved."""
+    evidence_set = {str(x) for x in (evidence or [])}
+    if not evidence_set:
+        return None
+    for i, source in enumerate(sources or [], 1):
+        if str(source) in evidence_set:
+            return 1.0 / i
+    return 0.0
+
+
+def ndcg_at_k(sources, evidence, k=None) -> float | None:
+    """Binary-relevance nDCG over retrieved evidence hits."""
+    evidence_set = {str(x) for x in (evidence or [])}
+    if not evidence_set:
+        return None
+    hits = list(sources or [])
+    if k is not None:
+        hits = hits[:max(0, int(k))]
+        limit = max(0, int(k))
+    else:
+        limit = len(evidence_set)
+    relevant = min(len(evidence_set), limit)
+    if relevant <= 0:
+        return None
+    dcg = sum((1.0 / math.log2(i + 1)) for i, source in enumerate(hits, 1)
+              if str(source) in evidence_set)
+    idcg = sum((1.0 / math.log2(i + 1)) for i in range(1, relevant + 1))
+    return dcg / idcg if idcg else 0.0
+
+
 # --------------------------------------------------------------------------- dates
 
 _DATE_FORMATS = (
@@ -276,12 +328,29 @@ def load_dataset(kind, path, *, limit=None, max_questions=None):
 # --------------------------------------------------------------------------- run
 
 def ingest(owner, case):
+    stats = {"attempts": 0, "stored": 0, "duplicate": 0, "gated": 0,
+             "errors": 0, "ms": 0.0}
     for ep in case.get("episodes") or []:
-        memory_brain.remember(
-            owner, scope=case["scope"], kind="episode",
-            text=ep.get("text") or "", origin="owner", session="interactive",
-            importance=5, source=ep.get("source") or "",
-            created=ep.get("created"), unique=True)
+        stats["attempts"] += 1
+        started = time.monotonic()
+        try:
+            result = memory_brain.remember(
+                owner, scope=case["scope"], kind="episode",
+                text=ep.get("text") or "", origin="owner",
+                session="interactive", importance=5,
+                source=ep.get("source") or "", created=ep.get("created"),
+                unique=True)
+            if result.get("duplicate"):
+                stats["duplicate"] += 1
+            elif result.get("stored"):
+                stats["stored"] += 1
+            else:
+                stats["gated"] += 1
+        except Exception:  # noqa: BLE001 - reported as a reliability failure
+            stats["errors"] += 1
+        finally:
+            stats["ms"] += (time.monotonic() - started) * 1000.0
+    return stats
 
 
 def _rrf(lists, k=60):
@@ -345,18 +414,135 @@ def judge_with_model(owner, question, gold, pred):
     return 1.0 if str(text).strip().lower().startswith("y") else 0.0
 
 
-def _summary(rows):
+def _write_summary(stats):
+    attempts = int(stats.get("attempts") or 0)
+    stored = int(stats.get("stored") or 0)
+    duplicate = int(stats.get("duplicate") or 0)
+    gated = int(stats.get("gated") or 0)
+    errors = int(stats.get("errors") or 0)
+    successful = stored + duplicate
+    return {
+        "attempts": attempts,
+        "stored": stored,
+        "duplicate": duplicate,
+        "gated": gated,
+        "errors": errors,
+        "success_rate": (successful / attempts) if attempts else None,
+        "avg_ms": round(float(stats.get("ms") or 0.0) / attempts, 2)
+        if attempts else None,
+    }
+
+
+def _summary(rows, write=None):
     def avg(key, subset=None):
         vals = [r[key] for r in (subset if subset is not None else rows)
                 if r.get(key) is not None]
         return sum(vals) / len(vals) if vals else None
-    return {"n": len(rows),
-            "recall_at_k": avg("recall"),
-            "f1": avg("f1"),
-            "exact": avg("exact"),
-            "judged": avg("judged"),
-            "tokens": sum(int(r.get("tokens") or 0) for r in rows),
-            "latency_ms": avg("latency_ms")}
+
+    def total(key):
+        return sum(float(r.get(key) or 0) for r in rows)
+
+    n = len(rows)
+    total_tokens = total("tokens")
+    summary = {
+        "n": n,
+        "recall_at_k": avg("recall"),
+        "precision_at_k": avg("precision"),
+        "mrr": avg("mrr"),
+        "ndcg_at_k": avg("ndcg"),
+        "hit_rate": avg("hit_rate"),
+        "f1": avg("f1"),
+        "exact": avg("exact"),
+        "judged": avg("judged"),
+        "answer_rate": avg("answer_rate"),
+        "tokens": total_tokens,
+        "context_tokens": total("context_tokens"),
+        "answer_tokens": total("answer_tokens"),
+        "tokens_per_question": round(total_tokens / n, 2) if n else None,
+        "latency_ms": avg("latency_ms"),
+        "retrieval_ms": avg("retrieval_ms"),
+        "retrieval_p50_ms": _percentile([r.get("retrieval_ms") for r in rows],
+                                        0.50),
+        "retrieval_p95_ms": _percentile([r.get("retrieval_ms") for r in rows],
+                                        0.95),
+        "answer_ms": avg("answer_ms"),
+        "answer_p95_ms": _percentile([r.get("answer_ms") for r in rows],
+                                     0.95),
+        "total_p95_ms": _percentile([r.get("latency_ms") for r in rows],
+                                    0.95),
+        "retrieval_success_rate": avg("retrieval_ok"),
+        "answer_success_rate": avg("answer_ok"),
+        "judge_success_rate": avg("judge_ok"),
+        "errors": sum(1 for r in rows if r.get("error")),
+    }
+    if write is not None:
+        summary["write"] = _write_summary(write)
+    return summary
+
+
+def _weighted(parts):
+    available = [(float(value), float(weight)) for value, weight in parts
+                 if value is not None and float(weight) > 0]
+    if not available:
+        return None
+    total_weight = sum(weight for _value, weight in available)
+    return sum(value * weight for value, weight in available) / total_weight
+
+
+def scorecard(summary, *, latency_budget_ms=DEFAULT_LATENCY_BUDGET_MS,
+              token_budget=DEFAULT_TOKEN_BUDGET):
+    """Turn the raw eval summary into a directional, weighted scorecard.
+
+    Weights and budgets are explicit so comparisons use the same assumptions.
+    This is a decision aid, not an absolute quality guarantee.
+    """
+    relevance = _weighted([
+        (summary.get("recall_at_k"), 0.45),
+        (summary.get("ndcg_at_k"), 0.30),
+        (summary.get("precision_at_k"), 0.15),
+        (summary.get("mrr"), 0.10),
+    ])
+    accuracy = summary.get("judged")
+    if accuracy is None:
+        accuracy = summary.get("f1")
+    if accuracy is None:
+        accuracy = summary.get("exact")
+    latency = summary.get("total_p95_ms")
+    if latency is None:
+        latency = summary.get("latency_ms")
+    latency_score = None
+    if latency is not None:
+        latency_score = max(0.0, 1.0 - min(1.0, float(latency)
+                                          / float(latency_budget_ms)))
+    tokens = summary.get("tokens_per_question")
+    token_score = None
+    if tokens is not None:
+        token_score = max(0.0, 1.0 - min(1.0, float(tokens)
+                                        / float(token_budget)))
+    efficiency = _weighted([(latency_score, 0.5), (token_score, 0.5)])
+    write = summary.get("write") or {}
+    reliability = _weighted([
+        (summary.get("retrieval_success_rate"), 0.30),
+        (summary.get("answer_success_rate"), 0.25),
+        (summary.get("judge_success_rate"), 0.15),
+        (write.get("success_rate"), 0.30),
+    ])
+    overall = _weighted([
+        (relevance, SCORECARD_WEIGHTS["relevance"]),
+        (accuracy, SCORECARD_WEIGHTS["accuracy"]),
+        (efficiency, SCORECARD_WEIGHTS["efficiency"]),
+        (reliability, SCORECARD_WEIGHTS["reliability"]),
+    ])
+    return {
+        "relevance": relevance,
+        "accuracy": accuracy,
+        "efficiency": efficiency,
+        "reliability": reliability,
+        "overall": round(overall * 100.0, 1) if overall is not None else None,
+        "weights": dict(SCORECARD_WEIGHTS),
+        "budgets": {"latency_p95_ms": latency_budget_ms,
+                    "tokens_per_question": token_budget},
+    }
 
 
 def run_eval(cases, *, owner=None, k=8, deep=False, answer_fn=None,
@@ -364,42 +550,95 @@ def run_eval(cases, *, owner=None, k=8, deep=False, answer_fn=None,
              reranker=None):
     owner = owner or ("eval-" + uuid.uuid4().hex[:12])
     rows = []
+    write_total = {"attempts": 0, "stored": 0, "duplicate": 0, "gated": 0,
+                   "errors": 0, "ms": 0.0}
     for case in cases:
-        ingest(owner, case)
+        write_part = ingest(owner, case)
+        for key, value in write_part.items():
+            write_total[key] = write_total.get(key, 0) + value
         for q in case.get("questions") or []:
             started = time.monotonic()
-            hits = retrieve(owner, case["scope"], q["question"], k=k,
-                            deep=deep, now=q.get("now"), graph=graph,
-                            hops=hops, rerank=rerank, reranker=reranker)
+            retrieval_error = ""
+            retrieval_started = time.monotonic()
+            try:
+                hits = retrieve(owner, case["scope"], q["question"], k=k,
+                                deep=deep, now=q.get("now"), graph=graph,
+                                hops=hops, rerank=rerank, reranker=reranker)
+            except Exception as exc:  # noqa: BLE001 - recorded as a failure
+                hits = []
+                retrieval_error = str(exc)
+            retrieval_ms = (time.monotonic() - retrieval_started) * 1000.0
             sources = [str(h.get("source") or "") for h in hits]
             evidence = [str(e) for e in (q.get("evidence") or [])]
-            recall = (1.0 if set(sources) & set(evidence)
-                      else 0.0) if evidence else None
+            if retrieval_error:
+                recall = precision = rr = ndcg = None
+            else:
+                recall = (1.0 if set(sources) & set(evidence)
+                          else 0.0) if evidence else None
+                precision = precision_at_k(sources, evidence, k)
+                rr = reciprocal_rank(sources, evidence)
+                ndcg = ndcg_at_k(sources, evidence, k)
             context = "\n\n".join(
                 (str(h.get("text") or "")[:2000]) for h in hits)
-            answer = answer_fn(q["question"], context) if answer_fn else ""
-            f1 = token_f1(answer, q["answer"]) if answer_fn else None
-            exact = exact_match(answer, q["answer"]) if answer_fn else None
-            judged = (judge_fn(q["question"], q["answer"], answer)
-                      if (judge_fn and answer_fn) else None)
+            context_tokens = estimate_tokens(context)
+            answer_started = time.monotonic()
+            answer = ""
+            answer_error = ""
+            f1 = exact = judged = None
+            if answer_fn:
+                try:
+                    result = answer_fn(q["question"], context)
+                    answer = "" if result is None else str(result)
+                    f1 = token_f1(answer, q["answer"])
+                    exact = exact_match(answer, q["answer"])
+                except Exception as exc:  # noqa: BLE001
+                    answer_error = str(exc)
+            answer_ms = (time.monotonic() - answer_started) * 1000.0
+            judge_error = ""
+            if judge_fn and answer_fn and not answer_error:
+                try:
+                    judged = judge_fn(q["question"], q["answer"], answer)
+                except Exception as exc:  # noqa: BLE001
+                    judge_error = str(exc)
+            error = retrieval_error or answer_error or judge_error
+            total_ms = (time.monotonic() - started) * 1000.0
+            answer_ok = None
+            if answer_fn:
+                answer_ok = 0.0 if answer_error else 1.0
+            judge_ok = None
+            if judge_fn and answer_fn:
+                judge_ok = 0.0 if judge_error else 1.0
             rows.append({
                 "case": case["id"], "id": q["id"], "type": q.get("type"),
                 "question": q["question"], "answer": q["answer"],
                 "prediction": answer, "hits": len(hits),
                 "sources": sources[:k], "evidence": evidence,
-                "recall": recall, "f1": f1, "exact": exact,
-                "judged": judged,
-                "tokens": estimate_tokens(context) + estimate_tokens(answer),
-                "latency_ms": round((time.monotonic() - started) * 1000, 2),
+                "recall": recall, "precision": precision, "mrr": rr,
+                "ndcg": ndcg, "hit_rate": 1.0 if hits else 0.0,
+                "f1": f1, "exact": exact, "judged": judged,
+                "answer_rate": (1.0 if answer.strip() else 0.0)
+                if answer_fn else None,
+                "retrieval_ok": 0.0 if retrieval_error else 1.0,
+                "answer_ok": answer_ok, "judge_ok": judge_ok,
+                "context_tokens": context_tokens,
+                "answer_tokens": estimate_tokens(answer),
+                "tokens": context_tokens + estimate_tokens(answer),
+                "retrieval_ms": round(retrieval_ms, 2),
+                "answer_ms": round(answer_ms, 2),
+                "latency_ms": round(total_ms, 2),
+                "error": error,
             })
+    summary = _summary(rows, write_total)
     types = sorted({r["type"] for r in rows if r.get("type")})
-    by_type = {t: _summary([r for r in rows if r["type"] == t]) for t in types}
+    by_type = {t: _summary([r for r in rows if r["type"] == t])
+               for t in types}
     return {"owner": owner, "config": {"k": k, "deep": bool(deep),
                                        "graph": bool(graph), "hops": hops,
                                        "rerank": bool(rerank),
                                        "answer": bool(answer_fn),
                                        "judge": bool(judge_fn)},
-            "summary": _summary(rows), "by_type": by_type, "rows": rows}
+            "summary": summary, "scorecard": scorecard(summary),
+            "by_type": by_type, "rows": rows}
 
 
 def report_markdown(result):
@@ -407,6 +646,8 @@ def report_markdown(result):
     cfg = {"k": 4, "deep": False, "graph": False, "hops": 1,
            "rerank": False, "answer": False, "judge": False}
     cfg.update(result.get("config") or {})
+    score = result.get("scorecard") or scorecard(s)
+    write = s.get("write") or {}
     lines = [
         "# Memory evaluation",
         "",
@@ -414,27 +655,95 @@ def report_markdown(result):
         f"hops={cfg['hops']} · rerank={cfg['rerank']} · "
         f"answer={cfg['answer']} · judge={cfg['judge']}",
         "",
+        "## Scorecard",
+        "",
+        "| Dimension | Score | Main signal |",
+        "|---|---|---|",
+        f"| Relevance | {_pct(score.get('relevance'))} | recall, precision, MRR, nDCG |",
+        f"| Accuracy | {_pct(score.get('accuracy'))} | judge or token F1 |",
+        f"| Efficiency | {_pct(score.get('efficiency'))} | p95 latency and tokens |",
+        f"| Reliability | {_pct(score.get('reliability'))} | save/recall/answer success |",
+        f"| **Overall** | **{_points(score.get('overall'))}** | weighted directional |",
+        "",
+        f"Budgets: p95 ≤ {score['budgets']['latency_p95_ms']:.0f} ms · "
+        f"≤ {score['budgets']['tokens_per_question']:.0f} tokens/question. "
+        "Weights are explicit in the JSON result.",
+        "",
+        "## Relevance",
+        "",
         "| Metric | Value |",
         "|---|---|",
-        f"| Questions | {s['n']} |",
-        f"| Recall@{cfg['k']} | {_pct(s['recall_at_k'])} |",
-        f"| Token F1 | {_pct(s['f1'])} |",
-        f"| Exact match | {_pct(s['exact'])} |",
-        f"| Model judge | {_pct(s['judged'])} |",
-        f"| Est. tokens | {s['tokens']} |",
-        f"| Mean latency | {_ms(s['latency_ms'])} |",
+        f"| Questions | {s.get('n', 0)} |",
+        f"| Recall@{cfg['k']} | {_pct(s.get('recall_at_k'))} |",
+        f"| Precision@{cfg['k']} | {_pct(s.get('precision_at_k'))} |",
+        f"| MRR | {_pct(s.get('mrr'))} |",
+        f"| nDCG@{cfg['k']} | {_pct(s.get('ndcg_at_k'))} |",
+        f"| Hit rate | {_pct(s.get('hit_rate'))} |",
+        "",
+        "## Accuracy",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Token F1 | {_pct(s.get('f1'))} |",
+        f"| Exact match | {_pct(s.get('exact'))} |",
+        f"| Model judge | {_pct(s.get('judged'))} |",
+        f"| Answer rate | {_pct(s.get('answer_rate'))} |",
+        "",
+        "## Speed and efficiency",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Retrieval mean | {_ms(s.get('retrieval_ms'))} |",
+        f"| Retrieval p50 / p95 | {_ms(s.get('retrieval_p50_ms'))} / "
+        f"{_ms(s.get('retrieval_p95_ms'))} |",
+        f"| Answer mean / p95 | {_ms(s.get('answer_ms'))} / "
+        f"{_ms(s.get('answer_p95_ms'))} |",
+        f"| Total p95 | {_ms(s.get('total_p95_ms'))} |",
+        f"| Est. tokens | {s.get('tokens', 0)} |",
+        f"| Tokens / question | {_num(s.get('tokens_per_question'))} |",
+        "",
+        "## Reliability",
+        "",
+        "| Metric | Value |",
+        "|---|---|",
+        f"| Writes stored / duplicate / gated / error | "
+        f"{write.get('stored', 0)} / {write.get('duplicate', 0)} / "
+        f"{write.get('gated', 0)} / {write.get('errors', 0)} |",
+        f"| Write success | {_pct(write.get('success_rate'))} |",
+        f"| Retrieval success | {_pct(s.get('retrieval_success_rate'))} |",
+        f"| Answer success | {_pct(s.get('answer_success_rate'))} |",
+        f"| Judge success | {_pct(s.get('judge_success_rate'))} |",
+        f"| Row errors | {s.get('errors', 0)} |",
     ]
     if result.get("by_type"):
-        lines += ["", "## By type", "", "| Type | n | Recall | F1 |", "|---|---|---|---|"]
+        lines += ["", "## By type", "", "| Type | n | Recall | F1 |",
+                  "|---|---|---|---|"]
         for name, sub in result["by_type"].items():
-            lines.append(f"| {name} | {sub['n']} | {_pct(sub['recall_at_k'])} "
-                         f"| {_pct(sub['f1'])} |")
+            lines.append(f"| {name} | {sub['n']} | {_pct(sub.get('recall_at_k'))} "
+                         f"| {_pct(sub.get('f1'))} |")
     return "\n".join(lines) + "\n"
 
 
-def _pct(v):
-    return "—" if v is None else f"{100 * float(v):.1f}%"
+def _percentile(values, quantile):
+    ordered = sorted(float(v) for v in values if v is not None)
+    if not ordered:
+        return None
+    index = min(len(ordered) - 1,
+                max(0, int(math.ceil(quantile * len(ordered))) - 1))
+    return round(ordered[index], 2)
 
 
-def _ms(v):
-    return "—" if v is None else f"{float(v):.1f} ms"
+def _pct(value):
+    return "—" if value is None else f"{100 * float(value):.1f}%"
+
+
+def _ms(value):
+    return "—" if value is None else f"{float(value):.1f} ms"
+
+
+def _points(value):
+    return "—" if value is None else f"{float(value):.1f} / 100"
+
+
+def _num(value):
+    return "—" if value is None else f"{float(value):.1f}"

@@ -103,6 +103,7 @@ type Model struct {
 	err           string
 	errHint       string
 	retryText     string
+	streamRetry   int
 	toolTrace     []api.Tool
 	curIndex      int
 
@@ -144,6 +145,7 @@ type Model struct {
 	toolDetails      bool
 	thinkingOpen     map[int]bool
 	toolOpen         map[string]bool
+	toolSeen         map[string]bool
 	clickRegions     []clickRegion
 	frameLines       []string
 	mouseEnabled     bool
@@ -331,6 +333,9 @@ var localCommands = []commandSpec{
 	{"prompts", "List or select prompt commands", false},
 	{"terminal", "Choose terminal on or off", false},
 	{"machine", "Choose the terminal machine backend", false},
+	{"code", "Toggle code-focused mode", false},
+	{"workspace", "Show or set this chat's code workspace", false},
+	{"index", "Index a git workspace into the code lane", false},
 	{"collection", "Choose a memory collection", false},
 	{"memory", "Choose a memory action", false},
 	{"image", "Pick an image to attach", false},
@@ -370,6 +375,7 @@ type noticeMsg struct{ text string }
 type streamStartedMsg struct{ ch chan tea.Msg }
 type streamEventMsg struct{ ev map[string]any }
 type streamDoneMsg struct{ err error }
+type streamRetryMsg struct{}
 type revealTickMsg struct{}
 type thinkTickMsg struct{}
 type animTickMsg struct{}
@@ -384,6 +390,8 @@ type syncMsg struct{ ev map[string]any }
 type syncConnectedMsg struct{ ch chan tea.Msg }
 type syncClosedMsg struct{ ch chan tea.Msg }
 type eventsReconnectMsg struct{}
+type workspaceSetMsg struct{ workspace string }
+
 type commandDoneMsg struct {
 	text   string
 	err    error
@@ -408,7 +416,10 @@ type automationsPickerMsg struct {
 type listPickerMsg struct{ lp *listPicker }
 type providerPresetMsg struct{ preset map[string]any }
 type agentsDeletedMsg struct{ n int }
-type todosMsg struct{ todos []api.Todo }
+type todosMsg struct {
+	chatID string
+	todos  []api.Todo
+}
 type capacityMsg struct {
 	cap   api.Capacity
 	model string
@@ -509,6 +520,7 @@ func New(opts Options) *Model {
 		loginPass:      lp,
 		thinkingOpen:   map[int]bool{},
 		toolOpen:       map[string]bool{},
+		toolSeen:       map[string]bool{},
 		themes:         themes,
 		themeFamily:    family,
 		themeMode:      mode,
@@ -646,7 +658,7 @@ func (m *Model) loadTodos() tea.Cmd {
 		if err := m.client.Get(ctx, "/api/assistant/todos?chat_id="+urlQuery(chatID), &out); err != nil {
 			return errMsg{err}
 		}
-		return todosMsg{out.Todos}
+		return todosMsg{chatID: chatID, todos: out.Todos}
 	}
 }
 
@@ -707,6 +719,36 @@ func (m *Model) listenEvents() tea.Cmd {
 		ch <- syncClosedMsg{ch}
 	}()
 	return waitForStream(ch)
+}
+
+func streamRetryable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, api.ErrStreamTruncated) {
+		return true
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "connection") ||
+		strings.Contains(s, "unexpected eof") ||
+		strings.Contains(s, "timeout") ||
+		strings.Contains(s, "temporarily")
+}
+
+// streamRetryDelay covers a farm restart: 1.5s, 3s, 6s, 12s, 24s plus jitter.
+func streamRetryDelay(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	if attempt > 5 {
+		attempt = 5
+	}
+	base := time.Duration(1500*(1<<uint(attempt-1))) * time.Millisecond
+	if base > 30*time.Second {
+		base = 30 * time.Second
+	}
+	jitter := time.Duration(rand.Int63n(int64(base/4) + 1))
+	return base + jitter
 }
 
 // reconnectDelay returns a bounded, jittered delay for a reconnect attempt.
@@ -1014,8 +1056,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, m.listenAgents()
 
 	case todosMsg:
-		m.todos = msg.todos
-		m.refresh()
+		if msg.chatID == m.chat.ID {
+			m.todos = msg.todos
+			m.refresh()
+		}
 		return m, nil
 
 	case capacityMsg:
@@ -1116,6 +1160,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.usedModel = ""
 		m.curIndex = -1
 		m.agents = nil
+		m.todos = nil
 		m.refresh()
 		cmds = append(cmds, m.animCmd(), m.loadAgents(), m.listenAgents())
 		cmds = append(cmds, m.loadTodos(), m.loadCapacity(m.currentModel()))
@@ -1152,8 +1197,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.err = msg.err.Error()
 			m.errHint = errHintFor(msg.err)
 			m.status = "error"
-			// Offer a one-shot resend when nothing was streamed, so a dropped
-			// connection never silently loses the user's message.
+			if streamRetryable(msg.err) && m.streamRetry < 5 &&
+				strings.TrimSpace(m.retryText) != "" && len(m.toolTrace) == 0 {
+				m.streamRetry++
+				m.err, m.errHint = "", ""
+				m.status = fmt.Sprintf("reconnecting… %d/5", m.streamRetry)
+				m.persistOutbox(m.retryText)
+				m.refresh()
+				return m, tea.Tick(streamRetryDelay(m.streamRetry),
+					func(time.Time) tea.Msg { return streamRetryMsg{} })
+			}
+			// Keep a manual resend when the retry budget is exhausted or a
+			// tool call means replaying could duplicate side effects.
 			streamed := false
 			if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
 				cur := m.chat.Messages[m.curIndex]
@@ -1168,6 +1223,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.persistOutbox(m.retryText)
 			}
 		} else if m.status != "stopped" {
+			m.streamRetry = 0
 			m.status = "ready"
 			m.retryText = ""
 			m.persistOutbox("")
@@ -1257,6 +1313,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if t, _ := msg.ev["type"].(string); t == "board" && m.board != nil {
 			cmds = append(cmds, m.loadBoardCmd())
 		}
+		if t, _ := msg.ev["type"].(string); t == "todos" {
+			cid := fmt.Sprint(msg.ev["chat_id"])
+			if cid == "" || cid == "<nil>" || cid == m.chat.ID {
+				m.setTodosFrom(msg.ev["todos"])
+				m.refresh()
+			}
+		}
 		if t, _ := msg.ev["type"].(string); t == "chats" {
 			action, _ := msg.ev["action"].(string)
 			var ids []string
@@ -1305,7 +1368,8 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				}
 				m.chats = kept
 				cmds = append(cmds, m.newChatCmd(""))
-			} else if action == "created" || action == "deleted" {
+			} else if action == "created" || action == "deleted" ||
+				action == "saved" || action == "cleared" {
 				cmds = append(cmds, m.loadChats())
 			}
 		}
@@ -1360,6 +1424,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case artifactsMsg:
 		m.notice = fmt.Sprintf("artifacts (%d):\n%s", len(msg.items), strings.Join(msg.items, "\n"))
 
+	case workspaceSetMsg:
+		m.chat.Workspace = msg.workspace
+		return m, m.noticeCmd("workspace set to " + msg.workspace)
+	case streamRetryMsg:
+		if m.busy || m.status == "stopped" ||
+			strings.TrimSpace(m.retryText) == "" {
+			return m, nil
+		}
+		m.status = "reconnecting…"
+		m.refresh()
+		return m, m.retryLastCmd()
 	case commandDoneMsg:
 		if msg.err != nil {
 			m.err = msg.err.Error()
@@ -1368,6 +1443,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.reload {
 			cmds = append(cmds, m.loadChats(), m.loadConfig(), m.loadSettings())
+		}
+		if msg.text == "automation started" {
+			// Agent-target automations register as live agents; refresh now
+			// instead of waiting for the next stream snapshot.
+			cmds = append(cmds, m.loadAgents())
 		}
 		cmds = append(cmds, func() tea.Msg { return layoutMsg{} })
 
@@ -1821,6 +1901,28 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.settings.ContextCompactPct = n
 			case "agent_profile":
 				m.settings.AgentProfile = val
+			case "chat_workspace":
+				if val == "" {
+					e.Err = "workspace cannot be empty"
+					m.refresh()
+					return m, nil
+				}
+				m.settingsEdit = nil
+				return m, m.setWorkspaceCmd(val)
+			case "code_index":
+				parts := strings.Fields(val)
+				if len(parts) == 0 {
+					e.Err = "enter workspace [collection]"
+					m.refresh()
+					return m, nil
+				}
+				ws := parts[0]
+				coll := ""
+				if len(parts) > 1 {
+					coll = parts[1]
+				}
+				m.settingsEdit = nil
+				return m, m.indexCodeCmd(ws, coll)
 			default:
 				if strings.HasPrefix(e.Field, "board_comment:") {
 					id := strings.TrimPrefix(e.Field, "board_comment:")
@@ -2232,6 +2334,7 @@ func (m *Model) sendChat(text string) tea.Cmd {
 	if m.busy {
 		return nil
 	}
+	m.streamRetry = 0
 	if m.chat.ID == "" {
 		return func() tea.Msg {
 			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
@@ -2260,8 +2363,7 @@ func (m *Model) retryLastCmd() tea.Cmd {
 	text := m.retryText
 	if n := len(m.chat.Messages); n > 0 {
 		last := m.chat.Messages[n-1]
-		if last.Role == "assistant" && strings.TrimSpace(last.Content) == "" &&
-			strings.TrimSpace(last.Reasoning) == "" {
+		if last.Role == "assistant" {
 			m.chat.Messages = m.chat.Messages[:n-1]
 		}
 	}
@@ -2321,6 +2423,7 @@ func (m *Model) beginSend(text string) tea.Cmd {
 		"prompts":          m.settings.Prompts,
 		"terminal_enabled": m.settings.Terminal,
 		"collection":       m.settings.Collection,
+		"code_mode":        m.settings.CodeMode,
 		"embedding_model":  m.settings.EmbeddingModel,
 		"chat_id":          chatID,
 		"images":           images,
@@ -2347,6 +2450,23 @@ func (m *Model) beginSend(text string) tea.Cmd {
 			func(time.Time) tea.Msg { return thinkTickMsg{} }))
 }
 
+func (m *Model) setTodosFrom(raw any) {
+	list, ok := raw.([]any)
+	if !ok {
+		return
+	}
+	m.todos = nil
+	for _, r := range list {
+		if mm, ok := r.(map[string]any); ok {
+			m.todos = append(m.todos, api.Todo{
+				Content:  fmt.Sprint(mm["content"]),
+				Status:   fmt.Sprint(mm["status"]),
+				Priority: fmt.Sprint(mm["priority"]),
+			})
+		}
+	}
+}
+
 func (m *Model) handleStreamEvent(ev map[string]any) {
 	if v, ok := ev["error"]; ok && v != nil {
 		m.err = fmt.Sprint(v)
@@ -2355,19 +2475,16 @@ func (m *Model) handleStreamEvent(ev map[string]any) {
 		m.pendingQ = parseQuestion(a)
 		m.status = "question"
 	}
-	if t, ok := ev["todos"].(map[string]any); ok {
-		if raw, ok := t["todos"].([]any); ok {
-			m.todos = nil
-			for _, r := range raw {
-				if mm, ok := r.(map[string]any); ok {
-					m.todos = append(m.todos, api.Todo{
-						Content:  fmt.Sprint(mm["content"]),
-						Status:   fmt.Sprint(mm["status"]),
-						Priority: fmt.Sprint(mm["priority"]),
-					})
-				}
+	if _, ok := ev["reasoning_start"]; ok {
+		if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+			r := m.chat.Messages[m.curIndex].Reasoning
+			if strings.TrimSpace(r) != "" {
+				m.chat.Messages[m.curIndex].Reasoning += "\n\n<!-- thinking-block -->\n\n"
 			}
 		}
+	}
+	if t, ok := ev["todos"].(map[string]any); ok {
+		m.setTodosFrom(t["todos"])
 	}
 	if d, ok := ev["choices"].([]any); ok && len(d) > 0 {
 		ch, _ := d[0].(map[string]any)
@@ -2472,10 +2589,16 @@ func (m *Model) appendReasoning(s string) {
 
 func toolRunning(t api.Tool) bool {
 	st := strings.ToLower(strings.TrimSpace(t.Status))
-	if st != "" {
-		return st != "completed" && st != "failed" && st != "error"
+	if strings.TrimSpace(t.Output) != "" {
+		return false
 	}
-	return strings.TrimSpace(t.Output) == ""
+	if st == "running" {
+		return true
+	}
+	if st != "" {
+		return false
+	}
+	return true
 }
 
 func (m *Model) upsertTool(tc map[string]any, delta bool) {
@@ -2496,8 +2619,11 @@ func (m *Model) upsertTool(tc map[string]any, delta bool) {
 		match := false
 		if id != "" {
 			match = m.toolTrace[i].ID == id
-		} else {
-			match = m.toolTrace[i].Name == name && toolRunning(m.toolTrace[i])
+		} else if name != "" {
+			st := strings.ToLower(strings.TrimSpace(m.toolTrace[i].Status))
+			match = m.toolTrace[i].Name == name &&
+				strings.TrimSpace(m.toolTrace[i].Output) == "" &&
+				st != "completed" && st != "failed" && st != "error"
 		}
 		if !match {
 			continue
@@ -2510,6 +2636,21 @@ func (m *Model) upsertTool(tc map[string]any, delta bool) {
 		}
 		if status != "" {
 			m.toolTrace[i].Status = status
+		} else if !delta {
+			m.toolTrace[i].Status = "running"
+		}
+		if !delta {
+			// One live tool at a time per chat/agent. Keep everything else
+			// that has not finished visibly queued.
+			for j := range m.toolTrace {
+				if j == i || strings.TrimSpace(m.toolTrace[j].Output) != "" {
+					continue
+				}
+				st := strings.ToLower(strings.TrimSpace(m.toolTrace[j].Status))
+				if st != "completed" && st != "failed" && st != "error" {
+					m.toolTrace[j].Status = "queued"
+				}
+			}
 		}
 		if args != "" {
 			if delta {
@@ -2535,6 +2676,13 @@ func (m *Model) upsertTool(tc map[string]any, delta bool) {
 			}
 		}
 		return
+	}
+	if status == "" {
+		if delta {
+			status = "queued"
+		} else {
+			status = "running"
+		}
 	}
 	m.toolTrace = append(m.toolTrace, api.Tool{Name: name, Args: args, ID: id, Status: status})
 	if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
@@ -2801,6 +2949,27 @@ func withGuide(s string) string {
 }
 
 func (m *Model) renderThinkingBlock(idx int, msg api.Message, width int) string {
+	const thinkSep = "\n\n<!-- thinking-block -->\n\n"
+	if strings.Contains(msg.Reasoning, thinkSep) {
+		parts := strings.Split(msg.Reasoning, thinkSep)
+		out := make([]string, 0, len(parts))
+		for i, part := range parts {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			cp := msg
+			cp.Reasoning = part
+			mm := *m
+			if i < len(parts)-1 {
+				mm.busy = false
+			}
+			out = append(out, mm.renderThinkingBlock(idx, cp, width))
+		}
+		if len(out) > 0 {
+			return strings.Join(out, "\n\n")
+		}
+	}
 	open := m.thinkingOpen[idx]
 	arrow := "▸"
 	if open {
@@ -2904,64 +3073,115 @@ func (m *Model) renderToolCard(key string, t api.Tool, width int) string {
 }
 
 func orderedSegments(segs []api.Segment) []api.Segment {
-	lastText := -1
-	for i := len(segs) - 1; i >= 0; i-- {
-		if segs[i].Type != "tool" && strings.TrimSpace(segs[i].Text) != "" {
-			lastText = i
-			break
+	out := make([]api.Segment, 0, len(segs))
+	for _, seg := range segs {
+		if seg.Type == "tool" || strings.TrimSpace(seg.Text) != "" {
+			out = append(out, seg)
 		}
 	}
-	if lastText < 0 {
-		return segs
-	}
-	cut := len(segs)
-	for cut-1 > lastText && segs[cut-1].Type == "tool" {
-		cut--
-	}
-	if cut == len(segs) {
-		return segs
-	}
-	out := make([]api.Segment, 0, len(segs))
-	out = append(out, segs[:lastText]...)
-	out = append(out, segs[cut:]...)
-	out = append(out, segs[lastText:cut]...)
 	return out
 }
 
-func (m *Model) renderToolBlock(idx int, tools []api.Tool, width int) string {
-	names := make([]string, 0, 3)
-	seen := map[string]bool{}
+func (m *Model) renderToolBlock(key string, tools []api.Tool, width int) string {
+	running, failed := false, false
 	for _, t := range tools {
-		if !seen[t.Name] {
-			seen[t.Name] = true
-			names = append(names, t.Name)
+		if toolRunning(t) {
+			running = true
+		}
+		raw := strings.TrimSpace(t.Output)
+		if strings.HasPrefix(raw, "[error]") ||
+			(strings.HasPrefix(raw, "[exit ") && !strings.HasPrefix(raw, "[exit 0]")) {
+			failed = true
 		}
 	}
+	// Auto-open once when a running group first appears so rows stream into
+	// it. After that, respect the user's open/closed choice; a newly arriving
+	// row must never force a closed group back open.
+	if running && !m.toolSeen[key] {
+		if m.toolSeen == nil {
+			m.toolSeen = map[string]bool{}
+		}
+		m.toolSeen[key] = true
+		if m.toolOpen == nil {
+			m.toolOpen = map[string]bool{}
+		}
+		m.toolOpen[key] = true
+	}
+	open := m.toolDetails || m.toolOpen[key]
 	arrow := "▸"
-	if m.toolDetails {
+	if open {
 		arrow = "▾"
 	}
-	label := fmt.Sprintf("%s %d tool call%s", arrow, len(tools), plural(len(tools)))
-	if len(names) > 0 {
-		label += " · " + truncate(strings.Join(names, ", "), 34)
+	counts := make([]string, 0, 3)
+	seen := map[string]int{}
+	for _, t := range tools {
+		seen[t.Name]++
 	}
-	if !m.toolDetails {
-		label += " · ctrl+t"
-	}
-	var b strings.Builder
-	b.WriteString(lipgloss.NewStyle().Foreground(muted).Bold(true).Render(label) + "\n")
-	if m.toolDetails {
-		for i, t := range tools {
-			if i > 0 {
-				b.WriteString("\n")
+	for _, t := range tools {
+		if n := seen[t.Name]; n > 0 {
+			label := t.Name
+			if n > 1 {
+				label += fmt.Sprintf(" ×%d", n)
 			}
-			b.WriteString(renderToolCompact(t, width-2, m.anim))
+			counts = append(counts, label)
+			seen[t.Name] = 0
 		}
 	}
-	bg := mixHex(m.surfaceHex, m.themeBG, 0.35)
-	boxW := max(30, width)
-	box := lipgloss.NewStyle().Padding(1, 1).Width(boxW).Render(strings.TrimRight(b.String(), "\n"))
-	return paintBlock(box, bg, boxW)
+
+	stateCol := good
+	state := "done"
+	dot := lipgloss.NewStyle().Foreground(good).Render("✓")
+	railCol := lipgloss.Color(mixHex(string(good), m.themeBG, 0.25))
+	if running && m.animOn {
+		stateCol = m.pulseColor()
+		state = "running"
+		dot = lipgloss.NewStyle().Foreground(accent).Render(
+			agentSpinnerFrames[m.anim%len(agentSpinnerFrames)])
+		railCol = m.pulseColor()
+	} else if running {
+		stateCol = accent
+		state = "running"
+		dot = lipgloss.NewStyle().Foreground(accent).Render(
+			agentSpinnerFrames[m.anim%len(agentSpinnerFrames)])
+		railCol = accent
+	} else if failed {
+		stateCol = bad
+		state = "error"
+		dot = lipgloss.NewStyle().Foreground(bad).Render("✕")
+		railCol = bad
+	}
+
+	titleCol := text
+	if running {
+		titleCol = stateCol
+	}
+	title := lipgloss.NewStyle().Bold(true).Foreground(titleCol).Render(
+		fmt.Sprintf("%d tool call%s", len(tools), plural(len(tools))))
+	names := ""
+	if len(counts) > 0 {
+		names = truncate(strings.Join(counts, ", "), max(10, width-30))
+	}
+	head := arrow + " " + dot + " " + title
+	if names != "" {
+		head += "  " + lipgloss.NewStyle().Foreground(muted).Render(names)
+	}
+	head += "  " + lipgloss.NewStyle().Foreground(stateCol).Render(state)
+	if !open {
+		head += lipgloss.NewStyle().Foreground(muted).Render(" · click")
+	}
+	rail := lipgloss.NewStyle().Foreground(railCol).Render("▍")
+	bg := mixHex(m.surfaceHex, m.themeBG, 0.25)
+	if running && m.animOn {
+		bg = mixHex(m.surfaceHex, string(m.pulseColor()), 0.12)
+	}
+	out := paintBlock(rail+" "+lipgloss.NewStyle().Padding(0, 1).Render(head), bg, width)
+	if open {
+		rowBg := mixHex(m.surfaceHex, m.themeBG, 0.42)
+		for _, t := range tools {
+			out += "\n" + paintBlock(rail+" "+renderToolCompact(t, width-2, m.anim), rowBg, width)
+		}
+	}
+	return out
 }
 
 func plural(n int) string {
@@ -2973,11 +3193,16 @@ func plural(n int) string {
 
 func renderToolCompact(t api.Tool, width, frame int) string {
 	raw := strings.TrimSpace(t.Output)
-	running := raw == ""
+	running := toolRunning(t)
+	queued := strings.EqualFold(strings.TrimSpace(t.Status), "queued") ||
+		strings.EqualFold(strings.TrimSpace(t.Status), "pending")
 	failed := strings.HasPrefix(raw, "[error]") || (strings.HasPrefix(raw, "[exit ") && !strings.HasPrefix(raw, "[exit 0]"))
 	dot := lipgloss.NewStyle().Foreground(good).Render("✓")
 	state := lipgloss.NewStyle().Foreground(good).Render("done")
-	if running {
+	if queued {
+		dot = lipgloss.NewStyle().Foreground(muted).Render("·")
+		state = lipgloss.NewStyle().Foreground(muted).Render("queued")
+	} else if running {
 		dot = lipgloss.NewStyle().Foreground(accent).Render(agentSpinnerFrames[frame%len(agentSpinnerFrames)])
 		state = lipgloss.NewStyle().Foreground(accent).Render("running")
 	} else if failed {
@@ -2988,15 +3213,13 @@ func renderToolCompact(t api.Tool, width, frame int) string {
 		lipgloss.NewStyle().Foreground(accent).Render(toolIcon(t.Name)) + " " +
 		lipgloss.NewStyle().Foreground(text).Bold(true).Render(t.Name) +
 		"  " + state
-	args := summarizeToolArgs(t, max(20, width-24))
-	if args != "" {
-		line += "\n      " + lipgloss.NewStyle().Foreground(muted).Render(truncate(args, max(20, width-6)))
+	if args := summarizeToolArgs(t, max(10, width-36)); args != "" {
+		line += "  " + lipgloss.NewStyle().Foreground(muted).Render(truncate(args, max(10, width/3)))
 	}
-	out := summarizeToolOutput(t, max(20, width-10))
-	if out != "" {
-		line += "\n      " + lipgloss.NewStyle().Foreground(muted).Render("→ "+truncate(out, max(20, width-10)))
+	if out := summarizeToolOutput(t, max(10, width-24)); out != "" {
+		line += "  " + lipgloss.NewStyle().Foreground(muted).Render("→ "+truncate(out, max(10, width/3)))
 	}
-	return line + "\n"
+	return line
 }
 
 func (m *Model) syncToolTrace() {
@@ -3213,19 +3436,32 @@ func (m *Model) renderLog() string {
 			revealRemaining = m.revealPos
 		}
 		if len(msg.Segments) > 0 {
-			for si, seg := range orderedSegments(msg.Segments) {
+			segs := orderedSegments(msg.Segments)
+			for si := 0; si < len(segs); {
+				seg := segs[si]
 				if seg.Type == "tool" {
+					start := si
+					tools := make([]api.Tool, 0, 4)
+					for si < len(segs) && segs[si].Type == "tool" {
+						s := segs[si]
+						tools = append(tools, api.Tool{
+							Name: s.Name, Args: s.Args, Output: s.Output,
+							ID: s.ID, Status: s.Status})
+						si++
+					}
 					lineNo := strings.Count(b.String(), "\n")
-					key := fmt.Sprintf("%d:%d", idx, si)
-					tool := api.Tool{Name: seg.Name, Args: seg.Args, Output: seg.Output}
-					tb := m.renderToolCard(key, tool, m.viewport.Width-4)
+					key := fmt.Sprintf("%d:g%d", idx, start)
+					tb := m.renderToolBlock(key, tools, m.viewport.Width-4)
 					lines := strings.Count(tb, "\n") + 1
 					m.clickRegions = append(m.clickRegions, clickRegion{Start: lineNo, End: lineNo + lines - 1, Kind: "tool", Index: idx, ID: key})
-					b.WriteString(tb + "\n\n")
-				} else if strings.TrimSpace(seg.Text) != "" {
+					b.WriteString(tb + "\n")
+					continue
+				}
+				if strings.TrimSpace(seg.Text) != "" {
 					text := seg.Text
 					if revealRemaining >= 0 {
 						if revealRemaining <= 0 {
+							si++
 							continue
 						}
 						if len(text) > revealRemaining {
@@ -3235,15 +3471,16 @@ func (m *Model) renderLog() string {
 					}
 					b.WriteString(m.renderAssistantText(text) + "\n\n")
 				}
+				si++
 			}
 		} else {
-			for ti, tool := range msg.Tools {
+			if len(msg.Tools) > 0 {
 				lineNo := strings.Count(b.String(), "\n")
-				key := fmt.Sprintf("%d:%d", idx, ti)
-				tb := m.renderToolCard(key, tool, m.viewport.Width-4)
+				key := fmt.Sprintf("%d:g0", idx)
+				tb := m.renderToolBlock(key, msg.Tools, m.viewport.Width-4)
 				lines := strings.Count(tb, "\n") + 1
 				m.clickRegions = append(m.clickRegions, clickRegion{Start: lineNo, End: lineNo + lines - 1, Kind: "tool", Index: idx, ID: key})
-				b.WriteString(tb + "\n\n")
+				b.WriteString(tb + "\n")
 			}
 			if msg.Content != "" {
 				text := msg.Content
@@ -3393,7 +3630,7 @@ func commandCategory(name string) string {
 	case "model", "decision", "provider-catalog", "provider-remove",
 		"provider-setup", "provider-add", "provider-models", "agent-model":
 		return "Models"
-	case "skills", "mcp", "prompts", "tools":
+	case "skills", "mcp", "prompts", "tools", "code", "workspace", "index":
 		return "Tools"
 	case "terminal", "machine", "image", "attach", "artifacts",
 		"artifact-download", "artifact-delete", "memory", "collection":
@@ -4104,6 +4341,7 @@ func (m *Model) resetIdentityState() {
 	m.pendingDocs = nil
 	m.thinkingOpen = nil
 	m.toolOpen = nil
+	m.toolSeen = nil
 	m.cfgData = api.Config{}
 	m.settings = api.Settings{}
 	m.settingsEdit = nil
@@ -4269,6 +4507,7 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
 	add("agent_profile", "Agent profile", _orDash(s.AgentProfile))
+	add("code_mode", "Code mode", _onOff(s.CodeMode))
 	add("terminal", "Terminal tool", _onOff(s.Terminal))
 	add("machine", "Terminal machine", m.currentMachineLabel())
 	add("skills", "Skills", fmt.Sprintf("%d selected", len(s.Skills)))
@@ -4585,6 +4824,10 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 				items = append(items, pickerItem{ID: x.Slug, Label: x.Slug, Desc: x.Description, Selected: sel[x.Slug]})
 			}
 			return m.openSettingsValue("prompts", "Prompt commands", true, items)
+		case "code_mode":
+			m.settings.CodeMode = !m.settings.CodeMode
+			m.listPicker = m.buildSettingsPicker()
+			return m.saveSettingsCmd("settings updated")
 		case "terminal":
 			m.settings.Terminal = !m.settings.Terminal
 			m.listPicker = m.buildSettingsPicker()
@@ -4974,6 +5217,12 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 	case "machine":
 		if len(ids) > 0 {
 			return m.setMachineCmd(ids[0])
+		}
+		return nil
+	case "code-mode":
+		if len(ids) > 0 {
+			m.settings.CodeMode = ids[0] == "on"
+			return m.saveSettingsCmd("code mode " + _onOff(m.settings.CodeMode))
 		}
 		return nil
 	case "terminal":
@@ -5384,6 +5633,52 @@ func (m *Model) deleteChatCmd(id string) tea.Cmd {
 			return errMsg{err}
 		}
 		return commandDoneMsg{text: "deleted " + id, reload: true}
+	}
+}
+
+func (m *Model) setWorkspaceCmd(ws string) tea.Cmd {
+	ws = strings.TrimSpace(ws)
+	if m.chat.ID == "" {
+		return m.noticeCmd("start a chat before setting a workspace")
+	}
+	if ws == "" {
+		return m.noticeCmd("workspace cannot be empty")
+	}
+	harnessID := strings.TrimSpace(m.settings.DesktopHarness)
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		err := m.client.Post(ctx, "/api/assistant/chats/"+m.chat.ID,
+			map[string]any{
+				"messages":    m.chat.Messages,
+				"pinned_docs": m.chat.PinnedDocs,
+				"workspace":   ws,
+				"harness_id":  harnessID,
+			}, nil)
+		if err != nil {
+			return errMsg{err}
+		}
+		return workspaceSetMsg{workspace: ws}
+	}
+}
+
+func (m *Model) indexCodeCmd(ws, coll string) tea.Cmd {
+	ws = strings.TrimSpace(ws)
+	coll = strings.TrimSpace(coll)
+	if ws == "" {
+		return m.noticeCmd("workspace cannot be empty")
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 300*time.Second)
+		defer cancel()
+		var out map[string]any
+		err := m.client.Post(ctx, "/api/assistant/brain/code/index",
+			map[string]any{"workspace": ws, "collection": coll}, &out)
+		if err != nil {
+			return errMsg{err}
+		}
+		entry, _ := out["code_index"].(map[string]any)
+		return commandDoneMsg{text: fmt.Sprintf("indexed %s (%v files)", ws, entry["files"])}
 	}
 }
 
@@ -5909,6 +6204,37 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			}
 		}
 		return m.noticeCmd("unknown machine: " + arg)
+	case "code":
+		if arg == "" {
+			lp := &listPicker{Kind: "code-mode", Title: "Code mode"}
+			for _, v := range []string{"on", "off"} {
+				lp.Items = append(lp.Items, pickerItem{ID: v, Label: v,
+					Selected: (v == "on") == m.settings.CodeMode})
+			}
+			if !m.settings.CodeMode {
+				lp.Cursor = 1
+			}
+			return func() tea.Msg { return listPickerMsg{lp} }
+		}
+		m.settings.CodeMode = strings.EqualFold(arg, "on") ||
+			strings.EqualFold(arg, "true") || arg == "1"
+		return m.saveSettingsCmd(fmt.Sprintf("code mode %v", m.settings.CodeMode))
+	case "workspace":
+		if arg == "" {
+			return m.openSettingsEdit("chat_workspace", "Code workspace", m.chat.Workspace)
+		}
+		return m.setWorkspaceCmd(strings.TrimSpace(arg))
+	case "index":
+		if arg == "" {
+			return m.openSettingsEdit("code_index", "Index workspace [collection]", m.chat.Workspace)
+		}
+		parts := strings.Fields(arg)
+		ws := parts[0]
+		coll := ""
+		if len(parts) > 1 {
+			coll = parts[1]
+		}
+		return m.indexCodeCmd(ws, coll)
 	case "collection":
 		if len(fields) < 2 {
 			return m.openListPicker("collection")
@@ -6113,6 +6439,9 @@ const helpText = `Harness terminal commands:
   /prompts [a,b]          select prompt commands
   /terminal [on|off]      terminal tool (empty = picker)
   /machine [id]           choose terminal machine backend
+  /code [on|off]          code-focused mode (empty = picker)
+  /workspace [path]       set this chat's code workspace (empty = form)
+  /index [path] [coll]    index a farm-host git workspace (empty = form)
   /collection <name>      memory collection
   /settings               edit Harness settings (modal)
   /image [path]           attach image(s) (empty = picker)
@@ -7772,10 +8101,7 @@ func (m *Model) renderInfoPanel(h int) string {
 	if len(m.todos) == 0 {
 		b.WriteString(lipgloss.NewStyle().Foreground(muted).Render("no active todos") + "\n")
 	} else {
-		for i, t := range m.todos {
-			if i >= 8 {
-				break
-			}
+		for _, t := range m.todos {
 			mark := "○"
 			col := muted
 			switch t.Status {
@@ -7789,8 +8115,15 @@ func (m *Model) renderInfoPanel(h int) string {
 				mark = "✕"
 				col = muted
 			}
-			b.WriteString(lipgloss.NewStyle().Foreground(col).Render(mark+" ") +
-				lipgloss.NewStyle().Foreground(text).Render(truncate(t.Content, 26)) + "\n")
+			lines := wrapPlain(t.Content, 29)
+			for i, line := range lines {
+				if i == 0 {
+					b.WriteString(lipgloss.NewStyle().Foreground(col).Render(mark+" ") +
+						lipgloss.NewStyle().Foreground(text).Render(line) + "\n")
+				} else {
+					b.WriteString("  " + lipgloss.NewStyle().Foreground(text).Render(line) + "\n")
+				}
+			}
 		}
 	}
 	if len(m.agents) > 0 {
@@ -7834,6 +8167,48 @@ func (m *Model) renderInfoPanel(h int) string {
 		}
 	}
 	return b.String()
+}
+
+func wrapPlain(s string, width int) []string {
+	if width < 4 {
+		width = 4
+	}
+	words := strings.Fields(strings.TrimSpace(s))
+	if len(words) == 0 {
+		return []string{""}
+	}
+	out := []string{}
+	cur := ""
+	for _, word := range words {
+		for lipgloss.Width(word) > width {
+			r := []rune(word)
+			cut := 0
+			for cut < len(r) && lipgloss.Width(string(r[:cut+1])) <= width {
+				cut++
+			}
+			if cut == 0 {
+				cut = 1
+			}
+			if cur != "" {
+				out = append(out, cur)
+				cur = ""
+			}
+			out = append(out, string(r[:cut]))
+			word = string(r[cut:])
+		}
+		if cur == "" {
+			cur = word
+		} else if lipgloss.Width(cur)+1+lipgloss.Width(word) <= width {
+			cur += " " + word
+		} else {
+			out = append(out, cur)
+			cur = word
+		}
+	}
+	if cur != "" {
+		out = append(out, cur)
+	}
+	return out
 }
 
 func padANSI(s string, width int, pad string) string {

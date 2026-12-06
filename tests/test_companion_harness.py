@@ -157,3 +157,29 @@ def test_harness_list_exposes_online_alias():
     offline = {h["id"]: h for h in ch.harnesses(owner, include_offline=True)}
     assert offline["h2"]["connected"] is False
     assert offline["h2"]["online"] is False
+
+def test_stale_websocket_is_not_connected_forever():
+    import time
+    owner = "harness-stale-ws"
+    h = ch._harness(owner, "rig")
+    h["ws_connected"] = True
+    h["last_poll"] = time.time() - 5
+    assert ch.connected(owner)
+    h["last_poll"] = time.time() - (ch.WS_STALE_SECONDS + 5)
+    assert not ch.connected(owner)
+
+
+def test_stale_ws_does_not_receive_broadcasts():
+    async def run():
+        import time
+        owner = "harness-stale-broadcast"
+        seen = []
+        async def sender(msg): seen.append(msg)
+        ch.connect_ws(owner, "rig", "rig", "")
+        ch.register_ws(owner, "rig", sender)
+        h = ch._harness(owner, "rig")
+        h["last_poll"] = time.time() - (ch.WS_STALE_SECONDS + 5)
+        await ch.broadcast_event(owner, {"type": "session.idle"})
+        assert not seen
+        ch.unregister_ws(owner, "rig")
+    asyncio.run(run())

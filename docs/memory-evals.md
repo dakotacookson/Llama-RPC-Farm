@@ -1,6 +1,8 @@
 # Memory evaluations — LongMemEval, LoCoMo, and your own episodes
 
-The brain is measured by `src/memory_eval.py` + `scripts/memory_eval.py`. It
+The brain is measured by `src/memory_eval.py` + `scripts/memory_eval.py`.
+See `docs/memory-metrics.md` for the relevance/accuracy/efficiency/reliability
+scorecard and live telemetry. It
 ingests a real dataset into a **throw-away eval owner** using the production
 write/recall paths, then reports retrieval recall and QA quality. Datasets are
 not vendored; download them locally.

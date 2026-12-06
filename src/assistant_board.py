@@ -1707,8 +1707,13 @@ def land_card(owner, card_id, actor="user") -> dict:
             row = _get_row(c, owner, card_id)
             if row is None:
                 raise BoardError("not_found", "card not found")
+            if row["status"] == "done":
+                return _row_card(row)
             if row["status"] != "review":
-                raise BoardError("invalid", "card is not awaiting review")
+                raise BoardError(
+                    "invalid",
+                    f"card is {row['status']}; move it to review or use "
+                    "board_update to set status=done after verification")
             c.execute(
                 "UPDATE cards SET status='done', error='', updated_at=? "
                 "WHERE id=? AND owner=?",

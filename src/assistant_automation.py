@@ -377,7 +377,8 @@ _AUTOMATION_SYSTEM = (
 )
 
 
-async def _run_agent(job: dict, key: str) -> str:
+async def _run_agent(job: dict, key: str, agent_id: str = "") -> str:
+    import assistant_agents
     heartbeat = job.get("kind") == "heartbeat"
     if heartbeat:
         system, prompt = _heartbeat_prompt(job)
@@ -402,6 +403,8 @@ async def _run_agent(job: dict, key: str) -> str:
     trace = []          # ordered live trace: content / reasoning / tool rows
     final_text = ""
 
+    last_card = [0.0]
+
     def _push_text(kind, text):
         text = str(text or "")
         if not text:
@@ -410,6 +413,13 @@ async def _run_agent(job: dict, key: str) -> str:
             trace[-1]["text"] = (str(trace[-1].get("text") or "") + text)[-200000:]
         else:
             trace.append({"kind": kind, "text": text[-200000:]})
+        if agent_id:
+            assistant_agents.append_live(agent_id, text,
+                                         reasoning=(kind == "reasoning"))
+            now = time.time()
+            if now - last_card[0] >= 1.0:
+                last_card[0] = now
+                assistant_agents.set_status(agent_id, "running")
 
     def _tool_row(index, tid, name, args=None, output=None):
         row = None
@@ -431,6 +441,11 @@ async def _run_agent(job: dict, key: str) -> str:
             row["args"] = args
         if output is not None:
             row["output"] = str(output)
+        if agent_id:
+            assistant_agents.add_step(
+                agent_id, "tool_call" if output is None else "tool_result",
+                str(name or "tool"),
+                str(args if output is None else output or "")[:1000])
         return row
 
     _live_set(jid, trace=trace, output="")
@@ -550,21 +565,52 @@ async def run_job(job: dict) -> dict:
             text = (_terminal_output(res) or json.dumps(res, default=str))[:20000]
         elif target == "companion":
             import companion_harness
-            if not companion_harness.connected(job["owner"],
-                                               job.get("harness_id") or None):
-                if (job.get("offline_policy") or "skip") == "queue":
-                    return {"ok": False, "error": "companion offline (queued)"}
-                raise RuntimeError("companion offline")
+            hid = job.get("harness_id") or None
+            policy = job.get("offline_policy") or "skip"
+            if not companion_harness.connected(job["owner"], hid):
+                if policy == "queue":
+                    _live_set(jid, status="running",
+                              output="Waiting for the companion to reconnect…\n")
+                    if not await companion_harness.wait_connected(
+                            job["owner"], hid, 300.0):
+                        return {"ok": False,
+                                "error": "companion offline (queued; waiting timed out)"}
+                else:
+                    raise RuntimeError("companion offline")
             res = await companion_harness.enqueue(
                 job["owner"], job.get("command") or "",
                 job.get("workspace") or "", int(job.get("timeout") or 60),
-                harness_id=job.get("harness_id") or None)
+                harness_id=hid)
+            if not res.get("ok") and res.get("retryable") and policy == "queue":
+                _live_set(jid, status="running",
+                          output="Companion dropped the job; waiting to retry…\n")
+                if await companion_harness.wait_connected(job["owner"], hid, 180.0):
+                    res = await companion_harness.enqueue(
+                        job["owner"], job.get("command") or "",
+                        job.get("workspace") or "", int(job.get("timeout") or 60),
+                        harness_id=hid)
             if not res.get("ok"):
                 raise RuntimeError(str(res.get("error") or "harness failed"))
             text = str(res.get("output") or "")
         elif target == "agent":
+            import assistant_agents
             key = __import__("secrets_vault").decrypt_value(job["key_enc"])
-            text = await _run_agent(job, key)
+            agent = assistant_agents.create(
+                job["owner"], "", "Automation · " + str(job.get("name") or "task"),
+                str(job.get("model") or ""), str(job.get("prompt") or ""),
+                parent_chat="")
+            agent["automation_id"] = jid
+            aid = agent["id"]
+            assistant_agents.set_status(aid, "running", started=time.time())
+            try:
+                text = await _run_agent(job, key, agent_id=aid)
+                assistant_agents.set_result(aid, text)
+                assistant_agents.set_status(aid, "done", ended=time.time(),
+                                            result=text)
+            except Exception as e:
+                assistant_agents.set_status(aid, "error", ended=time.time(),
+                                            error=str(e)[:4000])
+                raise
         else:
             raise RuntimeError("unsupported target: " + target)
         outcome = ""

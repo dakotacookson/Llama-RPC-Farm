@@ -485,7 +485,7 @@ def _agent_tokens(a: dict) -> int:
 def _public(a: dict, detail: bool = False) -> dict:
     keys = ("id", "name", "model", "status", "task", "created", "updated",
             "started", "ended", "parent_chat", "run_id", "board_card_id",
-            "agent_profile")
+            "agent_profile", "automation_id")
     out = {k: a.get(k) for k in keys if k in a}
     out["context_budget"] = context_per_slot(a.get("model") or "")
     out["context_used"] = _agent_tokens(a)

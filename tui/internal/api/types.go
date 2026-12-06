@@ -122,6 +122,7 @@ type Settings struct {
 	ContextCompactPct int               `json:"context_compact_percent"`
 	AgentProfile      string            `json:"agent_profile"`
 	BypassPermissions bool              `json:"bypass_permissions"`
+	CodeMode          bool              `json:"code_mode"`
 	HarnessBackend    string            `json:"harness_backend"`
 	HarnessModel      string            `json:"harness_model"`
 	BoardUnifiedModel *bool             `json:"board_unified_model,omitempty"`

@@ -113,3 +113,34 @@ def test_spawn_agents_mirrors_role_to_board(monkeypatch):
     assert card["assignee_agent_id"] == "agent-role"
     assert card["status"] == "in_progress"
     assert spawned == ["agent-role"]
+
+
+def test_spawn_agents_without_board_runs_unmirrored(monkeypatch):
+    owner = "team-owner-no-board"
+    c = types.SimpleNamespace(model="chat-model", chat_id="chat-y", messages=[])
+    spawned = []
+
+    monkeypatch.setattr(asst, "_owner", lambda request: owner)
+    monkeypatch.setattr(asst, "_store_key", lambda request: "")
+    monkeypatch.setattr(asst, "_control_identity", lambda: True)
+    monkeypatch.setattr(asst, "_board_get", lambda o, ch: None)
+    monkeypatch.setattr(asst, "_resolve_agent_model",
+                        lambda override, default, o: (override or default, ""))
+    monkeypatch.setattr(asst, "_check_cloud_model", lambda model, o: None)
+    monkeypatch.setattr(asst.assistant_agents, "subagent_capacity", lambda m: 5)
+    monkeypatch.setattr(asst.assistant_agents, "active_ids", lambda o: [])
+    monkeypatch.setattr(asst.assistant_agents, "create",
+                        lambda o, k, name, model, task, parent_chat="": {
+                            "id": "agent-noboard", "name": name, "model": model,
+                            "task": task, "parent_chat": parent_chat})
+    monkeypatch.setattr(asst.assistant_agents, "spawn",
+                        lambda a, fn: spawned.append(a["id"]))
+    monkeypatch.setattr(asst.assistant_board, "current_board", lambda o: "")
+
+    out = asyncio.run(asst._handle_agent_tool(
+        "spawn_agents",
+        {"tasks": [{"task": "run without a board"}]},
+        {}, c, None, {}, "mcp", "session"))
+    assert "started 1 sub-agent" in out
+    assert "board:" not in out
+    assert spawned == ["agent-noboard"]

@@ -83,8 +83,8 @@ def test_agents_routes_registered():
 def test_frontend_agents_ui_contract():
     js = _src(os.path.join("ui", "static", "app.js"))
     for s in ("_asstOpenAgent", "_asstRenderAgents", "_asstLoadAgents",
-              "_asstRenderAgentSlots", "_asstFmtTokens", "_asstUpdateContextBudget",
-              "_asstPatchAgentCard",
+              "_asstPagerHtml", "_asstWirePager", "_asstFmtTokens",
+              "_asstUpdateContextBudget", "_asstPatchAgentCard",
               "/api/assistant/agents/stream", "spawn_agents"):
         assert s in js
     tpl = _src(os.path.join("ui", "templates", "index.html"))
@@ -92,7 +92,7 @@ def test_frontend_agents_ui_contract():
     css = _src(os.path.join("ui", "static", "style.css"))
     assert ".asst-agent-status" in css
     assert ".agent-modal" in css
-    assert ".asst-slot.active" in css
+    assert ".asst-pager" in css
     assert ".asst-agent-ctxbar" in css
     assert ".asst-ctx-budget" in css
 
@@ -169,13 +169,20 @@ def test_agent_public_includes_todo_counts(monkeypatch):
 
 def test_todo_ui_contract():
     js = _src(os.path.join("ui", "static", "app.js"))
-    for s in ("_asstRenderTodos", "_asstLoadTodos", "update_todos", "asst-todos"):
+    for s in ("_asstRenderTodos", "_asstLoadTodos", "update_todos",
+              "asst-todos", 'if (name === "tasks") _asstLoadTodos();',
+              '"/api/assistant/todos?chat_id="',
+              'if (cid !== (_asst.chatId || "")) return;'):
         assert s in js
     tpl = _src(os.path.join("ui", "templates", "index.html"))
     assert 'id="asst-todos"' in tpl
+    assert 'data-asst-side="tasks"' in tpl
+    assert 'id="asst-side-tasks"' in tpl
+    assert tpl.count('id="asst-todos"') == 1
     css = _src(os.path.join("ui", "static", "style.css"))
     assert ".asst-todo.completed" in css
     assert ".agent-todos" in css
+    assert "#asst-side-tasks .asst-todos" in css
 
 
 def test_purge_chat_removes_only_that_chats_agents(monkeypatch):
