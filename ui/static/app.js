@@ -26492,6 +26492,7 @@ async function _asstLoadLocal() {
   if (bs) bs.textContent = restore || (lr ? (lr.ok ? `Restored ${lr.restored}; previous data kept as ${lr.previous}.` : `Last restore failed: ${lr.error}`) : "");
   _asstLoadLocalBackups();
   _asstLoadLocalQdrant();
+  _asstLoadLocalObsidian();
   _asstRenderLocalCatalogs(cat);
 }
 
@@ -26547,6 +26548,22 @@ async function _asstLoadLocalBackups() {
   });
 }
 
+async function _asstLoadLocalObsidian() {
+  const st = $("#asst-local-obsidian-status");
+  const btn = $("#asst-local-obsidian-install");
+  if (!st) return;
+  try {
+    const o = await api("GET", "/api/addons/graph/obsidian/status");
+    const running = !!o.running;
+    const installed = !!(o.installed || o.binary || o.appimage);
+    const vault = o.vault_dir || "";
+    if (btn) btn.hidden = running || installed;
+    st.textContent = running ? ("Running" + (vault ? " · " + vault : ""))
+      : installed ? ("Installed" + (vault ? " · " + vault : "") + (o.vault ? "" : " · start it to use graph memory"))
+      : "Not installed. Memory notes work without it; install only for the graph UI.";
+  } catch (e) { st.textContent = "Unknown: " + (e.message || e); }
+}
+
 async function _asstLoadLocalQdrant() {
   const st = $("#asst-local-qdrant-status");
   const btn = $("#asst-local-qdrant-install");
@@ -26586,6 +26603,18 @@ on("#asst-local-reindex", "click", async () => {
       : `Indexed ${res.indexed || 0} document(s)`, res.qdrant === false ? "bad" : "ok");
     _asstRenderLocalIndex(r.status);
   } catch (e) { toast("Re-index failed: " + (e.message || e), "bad"); }
+});
+
+on("#asst-local-obsidian-install", "click", async () => {
+  if (!confirm("Install Obsidian?\n\nThis downloads the official Obsidian desktop app and its Local REST API plugin for this computer. It is optional; file memory and memory notes work without it.")) return;
+  const st = $("#asst-local-obsidian-status");
+  if (st) st.textContent = "Installing…";
+  try {
+    const r = await api("POST", "/api/addons/graph/obsidian/install", {});
+    if (r && r.ok === false) throw new Error(r.error || "install failed");
+    toast("Obsidian installed", "ok");
+  } catch (e) { toast("Obsidian install failed: " + (e.message || e), "bad"); }
+  _asstLoadLocalObsidian();
 });
 
 on("#asst-local-qdrant-install", "click", async () => {
