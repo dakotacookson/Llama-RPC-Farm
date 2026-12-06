@@ -11,6 +11,7 @@ def _blocked(owner, board):
     b.complete_card(owner, card["id"], "a1", summary="ready for review",
                     review_required=True)
     b.apply_verdict(owner, card["id"], "fail", text="boom")
+    b.update_card(owner, card["id"], status="blocked")
     return card
 
 
