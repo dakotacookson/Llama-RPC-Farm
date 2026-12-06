@@ -401,13 +401,71 @@ def list_web_logins():
             seen.add(k)
     return sorted(out)
 
+_SESSION_MAX_AGE = 30 * 24 * 3600
+_SESSION_HASH_PREFIX = "WEB_SESSION_H"
+
+
+def _session_env_key(sid):
+    """Vault entry name for a session id. The raw sid is the bearer
+    credential, so it is never stored: only SHA-256(sid). (Earlier builds
+    used WEB_SESSION_<raw sid>; anyone who could list the vault's variable
+    names could replay those cookies. Such entries no longer resolve and are
+    removed by purge_web_sessions.)"""
+    digest = hashlib.sha256(str(sid or "").encode()).hexdigest()[:48]
+    return f"{_SESSION_HASH_PREFIX}{digest}"
+
+
+def purge_web_sessions():
+    """Drop legacy raw-sid session entries and expired hashed ones in one
+    vault rewrite. Returns the number removed."""
+    import datetime as _dt
+    if not os.path.exists(ENV_PATH):
+        return 0
+    keep, removed = [], []
+    now = _dt.datetime.now()
+    for line in _read_env_lines():
+        s = line.strip()
+        key = s.split("=", 1)[0] if "=" in s else ""
+        if not key.startswith("WEB_SESSION_"):
+            keep.append(line)
+            continue
+        drop = not key.startswith(_SESSION_HASH_PREFIX)
+        if not drop:
+            val = decrypt_value(s.split("=", 1)[1].strip().strip('"\''))
+            try:
+                created = _dt.datetime.fromisoformat(val.split("|", 1)[1])
+                drop = (now - created).total_seconds() > _SESSION_MAX_AGE
+            except Exception:
+                drop = True
+        if drop:
+            removed.append(key)
+        else:
+            keep.append(line)
+    if removed:
+        tmp = ENV_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(keep)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, ENV_PATH)
+        for k in removed:
+            os.environ.pop(k, None)
+    return len(removed)
+
+
 def set_web_session(sid, user, ttl_hours=24*30):
     """Store an encrypted session record. Long-lived (30d) so browser
     restarts keep their identity; revocable by deleting the record."""
     import datetime as _dt
+    try:
+        purge_web_sessions()
+    except Exception:
+        pass
     blob = f"{user}|{(_dt.datetime.now().isoformat())}"
     enc = encrypt_value(blob)
-    set_env_value(f"WEB_SESSION_{sid}", enc)
+    set_env_value(_session_env_key(sid), enc)
     _ = ttl_hours  # expiry is enforced by record age via verify below
 
 def reload_env():
@@ -439,21 +497,25 @@ def get_web_session(sid):
     """Resolve sid -> user name; None for unknown/garbage."""
     import datetime as _dt, json as _json
     reload_env()
-    val = decrypt_value(os.environ.get(f"WEB_SESSION_{sid}") or "")
+    if not sid:
+        return None
+    key = _session_env_key(sid)
+    val = decrypt_value(os.environ.get(key) or "")
     if not val or "|" not in val:
         return None
     user, created = val.split("|", 1)
     try:
         age = _dt.datetime.now() - _dt.datetime.fromisoformat(created)
-        if age.total_seconds() > 30*24*3600:
-            delete_env_value(f"WEB_SESSION_{sid}")
+        if age.total_seconds() > _SESSION_MAX_AGE:
+            delete_env_value(key)
             return None
     except Exception:
         pass
     return user.strip()
 
 def delete_web_session(sid):
-    delete_env_value(f"WEB_SESSION_{sid}")
+    if sid:
+        delete_env_value(_session_env_key(sid))
 
 
 # ---------------- farm-wide agent token (one token for all agents) ---------

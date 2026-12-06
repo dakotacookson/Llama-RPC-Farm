@@ -110,3 +110,14 @@ def _isolate_access_settings(monkeypatch, tmp_path):
     isolated.write_text("{}\n", encoding="utf-8")
     monkeypatch.setenv("FARM_SETTINGS_FILE", str(isolated))
     monkeypatch.setattr(access, "_settings_path", lambda: str(isolated))
+
+@pytest.fixture(autouse=True)
+def _reset_login_throttle():
+    """The login throttle is process-global; one test's failed logins
+    must not lock out the next test's user."""
+    try:
+        import routes.auth as _auth
+        _auth._login_fail.clear()
+    except Exception:
+        pass
+    yield

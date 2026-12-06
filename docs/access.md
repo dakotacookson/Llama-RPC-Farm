@@ -161,9 +161,19 @@ git-ignored `config/settings.yaml` (never in git). Access keys are
 **plaintext in that file**, so the app keeps it owner-only (`0600`) and
 tightens an existing loose file at startup. Agent tokens and the HF token
 live only in the encrypted vault (see [secrets.md](secrets.md)).
-Passwords for web logins are one-way SHA-256+salt fingerprints; the vault
-never sends secrets to the browser, only `agent_token_set` / `hf_token_set`
-flags.
+Passwords for web logins are salted PBKDF2-SHA256 hashes (600k iterations;
+older SHA-256 rows upgrade on the next successful login); the vault never sends
+secrets to the browser, only `agent_token_set` / `hf_token_set` flags.
+
+Web sessions (`farm_session` cookie, 30 days) are stored in the vault under a
+SHA-256 of the session id, never the id itself. Each login also removes expired
+sessions and entries written by older builds (which used the raw id, so those
+browsers must sign in again).
+
+Failed logins are throttled per client IP (`FARM_LOGIN_MAX_PER_IP`, default 20)
+and per username (`FARM_LOGIN_MAX_PER_USER`, default 8) over a sliding window
+(`FARM_LOGIN_WINDOW_SECONDS`, default 900). Over the limit, login returns
+**429** with `Retry-After`, before the password is checked.
 
 ## First login
 
