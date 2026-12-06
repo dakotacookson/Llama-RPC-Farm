@@ -364,6 +364,27 @@ def test_map_session_update_variants():
         "sessionUpdate": "usage_update", "used": 5, "size": 20,
     }) == [{"type": "usage", "used": 5, "size": 20}]
 
+    quota = map_session_update({
+        "sessionUpdate": "usage_update", "used": 5, "size": 20,
+        "_meta": {
+            "_claude/model": "claude-sonnet-5",
+            "quota": {
+                "token_count": {"totalTokens": 123, "inputTokens": 100},
+                "model_usage": [{"model": "claude-sonnet-5",
+                                 "token_count": {"totalTokens": 123}}],
+            },
+            "rate_limits": {"five_hour": {"utilization": 42},
+                            "seven_day": {"utilization": 7}},
+            "_claude/rateLimit": {"rateLimitType": "five_hour",
+                                  "utilization": 42, "status": "allowed"},
+        },
+    })
+    assert quota[0]["model"] == "claude-sonnet-5"
+    assert quota[0]["quota"]["token_count"]["totalTokens"] == 123
+    assert quota[0]["quota"]["model_usage"][0]["model"] == "claude-sonnet-5"
+    assert quota[0]["rate_limits"]["five_hour"]["utilization"] == 42
+    assert quota[0]["rate_limit"]["rateLimitType"] == "five_hour"
+
     unknown = map_session_update({"sessionUpdate": "future_thing", "x": 1})
     assert unknown == [{"type": "unknown",
                         "update": {"sessionUpdate": "future_thing", "x": 1}}]
@@ -388,3 +409,38 @@ def test_on_event_supports_async_callbacks():
 
     asyncio.run(run())
     assert events == [{"type": "text", "text": "async"}]
+
+
+def test_prompt_result_quota_emits_usage_event():
+    async def run():
+        t = FakeTransport()
+        s = _session(t)
+        events = []
+        s._on_event = lambda event: events.append(event)
+
+        async def send(frame):
+            if frame.get("method") != "session/prompt":
+                return
+            await s.handle_frame({
+                "jsonrpc": "2.0", "id": frame["id"],
+                "result": {
+                    "stopReason": "end_turn",
+                    "_meta": {
+                        "_claude/model": "claude-sonnet-5",
+                        "quota": {
+                            "token_count": {"totalTokens": 321},
+                            "model_usage": [{"model": "claude-sonnet-5",
+                                             "token_count": {"totalTokens": 321}}],
+                        },
+                    },
+                },
+            })
+
+        s._send = send
+        assert await s.prompt("sess-1", "hi") is None
+        return events
+
+    events = asyncio.run(run())
+    usage = [e for e in events if e.get("type") == "usage"]
+    assert usage and usage[-1]["quota"]["token_count"]["totalTokens"] == 321
+    assert usage[-1]["model"] == "claude-sonnet-5"

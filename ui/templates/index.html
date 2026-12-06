@@ -1142,6 +1142,16 @@ technical | bugs, errors, login problems</textarea></label>
   <h2><i class="fa-solid fa-plug"></i> Client config</h2>
   <p class="hint">Copy/download endpoints and full setup configs for the systems this user can actually use.</p>
 
+  <div class="card" id="endpoints-usage-card" style="margin-bottom:12px">
+    <div class="row" style="align-items:center; gap:8px; flex-wrap:wrap">
+      <h3 style="margin:0"><i class="fa-solid fa-gauge-high"></i> Usage</h3>
+      <span id="endpoints-usage-updated" class="hint" style="margin-left:auto"></span>
+      <button type="button" class="small" id="endpoints-usage-open">Details</button>
+      <button type="button" class="small" id="endpoints-usage-refresh" title="Refresh usage"><i class="fa-solid fa-rotate"></i></button>
+    </div>
+    <div id="endpoints-usage-strip" class="usage-strip"><span class="hint">Loading…</span></div>
+  </div>
+
   <div class="row" style="align-items:center; margin-bottom:10px">
     <div class="seg-ctl" id="endpoints-subtabs" role="group" aria-label="Client config view">
       <button type="button" data-etab="single" class="active"><i class="fa-solid fa-layer-group"></i> Single systems</button>
@@ -3014,6 +3024,9 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="row asst-actions">
               <span id="asst-mode" class="hint"></span>
               <span class="hint" style="opacity:.65">Type / for commands</span>
+              <span class="usage-inline" id="asst-input-usage" title="Selected model usage" role="button" tabindex="0">
+                <i class="fa-solid fa-gauge-high"></i><span>Usage loading…</span>
+              </span>
               <span style="flex:1"></span>
             </div>
           </div>
@@ -3203,6 +3216,8 @@ technical | bugs, errors, login problems</textarea></label>
                             <span id="asst-cloud-hint" class="hint"></span>
                           </div>
                           <div id="asst-cloud-usage" class="hint" style="margin-top:8px"></div>
+                          <p class="hint" style="margin:12px 0 4px; font-weight:600">Loaded Cloud models</p>
+                          <div id="asst-cloud-models" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px"></div>
                         </div>
                         <div id="asst-provider-form">
                           <div class="field">
@@ -3215,6 +3230,9 @@ technical | bugs, errors, login problems</textarea></label>
                               <span id="asst-provider-hint" class="hint"></span>
                             </div>
                             <label>Models <textarea id="asst-provider-models" rows="3" placeholder="model-a, model-b"></textarea></label>
+                            <div id="asst-provider-usage" class="hint" style="margin-top:8px"></div>
+                            <p class="hint" style="margin:12px 0 4px; font-weight:600">Loaded models</p>
+                            <div id="asst-provider-model-cards" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px"></div>
                             <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap">
                               <button type="button" class="small" id="asst-provider-save"><i class="fa-solid fa-floppy-disk"></i> Save provider</button>
                               <button type="button" class="small danger" id="asst-provider-delete">Clear provider</button>
@@ -3266,6 +3284,22 @@ technical | bugs, errors, login problems</textarea></label>
     </section>
 
   </main>
+
+  <div id="usage-modal" class="modal hidden" aria-hidden="true">
+    <div class="modal-backdrop" id="usage-modal-backdrop"></div>
+    <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="usage-modal-title" style="max-width:760px; width:min(96vw,760px)">
+      <div class="modal-header">
+        <h3 id="usage-modal-title"><i class="fa-solid fa-gauge-high"></i> Usage and remaining</h3>
+        <button type="button" class="small" id="usage-modal-close" aria-label="Close">✕</button>
+      </div>
+      <div class="modal-body" id="usage-modal-body"><span class="hint">Loading…</span></div>
+      <div class="modal-footer">
+        <span class="hint" id="usage-modal-ts"></span>
+        <span style="flex:1"></span>
+        <button type="button" class="small" id="usage-modal-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
+      </div>
+    </div>
+  </div>
 
   <!-- File explorer modal (used for model_dir + llama_bin, local or per-machine remote) -->
   <div id="fs-modal" class="modal hidden" aria-hidden="true">

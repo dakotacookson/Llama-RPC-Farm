@@ -139,6 +139,55 @@ _NATIVE_TOOLS = [
                description="Cancel a running farm sub-agent by id.",
                inputSchema={"type": "object", "properties": {
                    "id": {"type": "string"}}, "required": ["id"]}),
+    types.Tool(
+        name="farm_ask_user",
+        description=("Ask the user a clarifying question and wait for their "
+                     "answer. Use this instead of asking in prose. Provide "
+                     "2-6 concrete options per question; free text is always "
+                     "available."),
+        inputSchema={
+            "type": "object",
+            "properties": {
+                "title": {"type": "string"},
+                "questions": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "question": {"type": "string"},
+                            "header": {"type": "string"},
+                            "options": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "label": {"type": "string"},
+                                        "description": {"type": "string"},
+                                    },
+                                    "required": ["label"],
+                                },
+                            },
+                            "allow_custom": {"type": "boolean"},
+                            "multi_select": {"type": "boolean"},
+                        },
+                        "required": ["question"],
+                    },
+                },
+                "question": {"type": "string"},
+                "options": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "label": {"type": "string"},
+                            "description": {"type": "string"},
+                        },
+                        "required": ["label"],
+                    },
+                },
+            },
+        },
+    ),
     types.Tool(name="farm_automation_list",
                description="List the farm scheduler's automations (cron/heartbeat/event).",
                inputSchema={"type": "object", "properties": {}}),
@@ -324,6 +373,27 @@ def _mcp_identity() -> str:
         return next(iter(keys), "")
     except Exception:
         return ""
+
+
+async def _farm_ask_tool(arguments: dict):
+    import asyncio, hashlib
+    import assistant_events
+    import routes.assistant as A
+    tok = _mcp_identity()
+    owner = (hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+             if tok else "console")
+    q: asyncio.Queue = asyncio.Queue()
+    task = asyncio.create_task(A._ask_user(arguments or {}, "", q))
+    try:
+        _, payload = await q.get()
+        assistant_events.publish(owner, {
+            "type": "ask_user", **payload})
+        return await task
+    except Exception as e:  # noqa: BLE001
+        return _error("ask_user failed: " + str(e), "farm_error")
+    finally:
+        if not task.done():
+            task.cancel()
 
 
 async def _farm_agent_tool(name: str, arguments: dict):
@@ -723,6 +793,8 @@ async def call_farm_tool(name: str, arguments: dict):
     Harness so companion/machine jobs run on the main event loop (cross-loop
     asyncio futures were hanging the companion tools)."""
     arguments = arguments or {}
+    if name == "farm_ask_user":
+        return await _farm_ask_tool(arguments)
     if name in ("farm_spawn_agent", "farm_agent_status",
                 "farm_wait_agent", "farm_agent_cancel"):
         return await _farm_agent_tool(name, arguments)
@@ -758,7 +830,9 @@ def build_server(manager) -> Server:
                         "Windows path, use farm_companion_* for the selected "
                         "machine; your own Bash/Read run on the Linux farm host. "
                         "For long-running commands use farm_companion_run with "
-                        "background:true, then poll farm_companion_job."))
+                        "background:true, then poll farm_companion_job. "
+                        "For any question to the user, call farm_ask_user and "
+                        "wait; never ask questions in prose."))
 
     def _visible():
         return manager.connections_allowed()

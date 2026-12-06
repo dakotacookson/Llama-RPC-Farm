@@ -8312,3 +8312,25 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
 .kb-comment-add textarea { flex:1; min-height:44px; padding:7px 9px; border:1px solid var(--border-soft); border-radius:8px; background:var(--inset); color:var(--text); font:inherit; resize:vertical; }
 .kb-attach-row { display:flex; align-items:center; gap:6px; padding:6px 8px; border:1px solid var(--border-soft); border-radius:8px; background:var(--inset); }
 .kb-attach-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
+
+/* Usage at a glance (Harness + Client config) */
+.usage-strip { display:flex; flex-wrap:wrap; gap:8px; align-items:stretch; margin:0 0 12px; }
+.usage-strip[hidden] { display:none; }
+.usage-pill { display:flex; flex-direction:column; gap:2px; min-width:132px; padding:8px 10px; border:1px solid var(--border-soft); border-radius:10px; background:var(--inset); }
+.usage-pill .usage-label { font-size:10.5px; letter-spacing:.04em; text-transform:uppercase; color:var(--muted); }
+.usage-pill .usage-value { font-size:13px; font-weight:650; color:var(--text); white-space:nowrap; }
+.usage-pill.usage-warn .usage-value { color:var(--warn); }
+.usage-pill.usage-bad .usage-value { color:var(--bad); }
+.usage-pill.usage-click { cursor:pointer; }
+.usage-pill.usage-click:hover { border-color:var(--accent); }
+.usage-modal-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:8px; }
+.usage-modal-row { padding:9px 10px; border:1px solid var(--border-soft); border-radius:9px; background:var(--inset); }
+.usage-modal-row h4 { margin:0 0 5px; font-size:12.5px; display:flex; align-items:center; gap:6px; }
+.usage-kv { display:flex; justify-content:space-between; gap:10px; font-size:11.5px; color:var(--text-2); padding:1px 0; }
+.usage-kv b { color:var(--text); font-weight:600; }
+.usage-modal-note { font-size:11.5px; color:var(--muted); margin-top:5px; overflow-wrap:anywhere; }
+.usage-inline { display:flex; align-items:center; gap:6px; margin:0 0 0 4px; font-size:11.5px; color:var(--muted); white-space:nowrap; min-width:0; max-width:100%; }
+.usage-inline span { overflow:hidden; text-overflow:ellipsis; }
+.usage-inline i { color:var(--accent); }
+.usage-inline[role="button"] { cursor:pointer; }
+.usage-inline[role="button"]:hover { color:var(--text-2); }

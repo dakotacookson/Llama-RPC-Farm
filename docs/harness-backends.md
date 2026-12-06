@@ -162,10 +162,12 @@ permission modes. Gating ensures a key only sees harnesses an admin granted.
 
 `backend_session_new` asks the host to include the **Farm Addons MCP endpoint**
 (the plain addon surface, `http://<farm>:8198/mcp`, Bearer = the host's own
-access key) in ACP `session/new` as an HTTP MCP server named `farm`, plus the
-user's selected MCP upstreams as additional ACP `mcpServers` entries. That gives
-the external agent the same aggregated MCP tools the Harness sees, scoped to the
-key's grants. The key stays on the host and is never written to farm config.
+access key) in ACP `session/new` as an HTTP MCP server named `farm`. The farm
+endpoint already aggregates the farm's MCP upstreams (context7, SearXNG,
+Playwright, and any others), so the agent must not launch those upstreams
+itself as separate stdio servers. That gives the external agent the same
+aggregated MCP tools the Harness sees, scoped to the key's grants. The key stays
+on the host and is never written to farm config.
 
 On a new session the prompt also carries:
 

@@ -533,7 +533,7 @@ document.querySelectorAll("nav button").forEach((btn) => {
       downloadsTimer = null;
     }
     if (btn.dataset.tab === "chat") loadChat();
-    if (btn.dataset.tab === "assistant") { loadAssistant(); _asstLoadBackendPicker(); }
+    if (btn.dataset.tab === "assistant") { loadAssistant(); _asstLoadBackendPicker(); loadUsageSummary(); }
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
     if (btn.dataset.tab === "addons-prompts") loadAddonsPrompts();
@@ -9758,9 +9758,424 @@ function _endpointsRender() {
   });
 }
 
+let _usageData = null;
+let _usagePromise = null;
+let _usageModalAll = false;
+
+function _usageUsd(n, digits) {
+  if (n == null || Number.isNaN(Number(n))) return "—";
+  return "$" + Number(n).toFixed(digits == null ? 2 : digits);
+}
+
+function _usagePill(label, value, cls, title) {
+  return `<div class="usage-pill ${cls || ""}"${title ? ` title="${escHtml(title)}"` : ""}>` +
+    `<span class="usage-label">${escHtml(label)}</span>` +
+    `<span class="usage-value">${escHtml(value)}</span></div>`;
+}
+
+function _usageProviderPills(data, detail) {
+  const out = [];
+  const providers = data?.providers || [];
+  for (const p of providers) {
+    if (p.id === "ollama" && p.status === "ok") {
+      const b = p.balance || {};
+      const avail = (Number(b.included_usd) || 0) + (Number(b.purchased_usd) || 0);
+      const note = [
+        b.included_usd != null ? `included ${_usageUsd(b.included_usd)} / ${_usageUsd(b.allowance_usd)}` : "",
+        b.purchased_usd != null ? `purchased ${_usageUsd(b.purchased_usd)}` : "",
+        p.usage_24h?.requests != null ? `24h ${p.usage_24h.requests} req · ${_usageUsd(p.usage_24h.usd, 4)}` : "",
+      ].filter(Boolean).join(" · ");
+      out.push({label: "Ollama", value: _usageUsd(avail), cls: avail <= 0 ? "usage-bad" : "", title: note});
+    } else if (p.id === "openrouter" && p.status === "ok") {
+      const left = p.limit_remaining;
+      const value = left != null ? `${_usageUsd(left)} left` : `${_usageUsd(p.usage)} used`;
+      const note = [
+        p.limit != null ? `key limit ${_usageUsd(p.limit)}` : "no key cap",
+        p.usage != null ? `used ${_usageUsd(p.usage)}` : "",
+      ].filter(Boolean).join(" · ");
+      out.push({label: "OpenRouter", value, cls: left != null && left <= 0 ? "usage-bad" : "", title: note});
+    } else if (p.id === "deepseek" && p.status === "ok") {
+      const b = (p.balances || [])[0];
+      if (b) {
+        out.push({label: "DeepSeek", value: `${b.total == null ? "—" : b.total} ${b.currency || ""}`.trim(),
+                  cls: b.total != null && b.total <= 0 ? "usage-bad" : "",
+                  title: `granted ${b.granted ?? "—"} · topped up ${b.topped_up ?? "—"}`});
+      }
+    }
+  }
+  if (detail) {
+    const bad = providers.filter(p => p.status !== "ok");
+    if (bad.length) out.push({label: "Other providers", value: `${bad.length} not exposed`, cls: "usage-warn",
+                              title: bad.map(p => p.name).join(", ")});
+  }
+  return out;
+}
+
+function _asstSelectedHarness() {
+  const val = String($("#asst-chat")?.value || "");
+  const m = val.match(/^harness:([^:]+)(?::(.+))?$/);
+  if (m) return {id: m[1], model: m[2] || ""};
+  if (typeof _asstHarnessBackend !== "undefined" &&
+      _asstHarnessBackend && _asstHarnessBackend !== "farm") {
+    return {id: _asstHarnessBackend, model: String(_asstHarnessModel || "")};
+  }
+  return null;
+}
+
+function _usageSelectedModel() {
+  const h = _asstSelectedHarness();
+  if (h) return {harness: h.id, model: h.model};
+  const model = String($("#asst-chat")?.value || (_asst.cfg || {}).chat_model || "");
+  return {harness: "", model};
+}
+
+function _usageProviderText(p) {
+  const name = p.name || p.id || "Provider";
+  if (p.status === "not_configured") return `${name}: not configured`;
+  if (p.status === "error") return `${name}: usage unavailable (${p.message || p.reason || "error"})`;
+  if (p.id === "ollama") {
+    const b = p.balance || {}, u = p.usage_24h || {};
+    const avail = (Number(b.included_usd) || 0) + (Number(b.purchased_usd) || 0);
+    return `Ollama: ${_usageUsd(avail)} available · 24h ${_usageUsd(u.usd, 4)}`;
+  }
+  if (p.id === "openrouter") {
+    if (p.limit_remaining != null) {
+      return `OpenRouter: ${_usageUsd(p.limit_remaining)} left · ${_usageUsd(p.usage)} used`;
+    }
+    return `OpenRouter: ${_usageUsd(p.usage)} used · account balance needs a management key`;
+  }
+  if (p.id === "deepseek") {
+    const b = (p.balances || [])[0];
+    return b ? `DeepSeek: ${b.total ?? "—"} ${b.currency || ""} total`.trim()
+             : "DeepSeek: balance not returned";
+  }
+  return `${name}: ${p.message || "usage not exposed"}`;
+}
+
+function _usageHarnessLabel(id) {
+  const d = (_asstHarnessBackends || []).find(x => x && x.id === id);
+  if (d && d.label) return d.label;
+  return String(id || "Harness").replace(/-/g, " ").replace(/\b\w/g, c => c.toUpperCase());
+}
+
+function _usageRateLabel(type) {
+  const t = String(type || "");
+  if (t === "five_hour") return "5h";
+  if (t === "seven_day") return "week";
+  if (t === "seven_day_opus") return "week Opus";
+  if (t === "seven_day_sonnet") return "week Sonnet";
+  if (t === "overage" || t === "seven_day_overage_included") return "extra";
+  return t.replace(/_/g, " ") || "rate";
+}
+
+function _usageEpoch(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const d = new Date(n < 1e12 ? n * 1000 : n);
+  return Number.isNaN(d.getTime()) ? "" : d.toLocaleString();
+}
+
+function _usageHarnessBits(hu) {
+  const bits = [];
+  const tokens = hu.quota && hu.quota.token_count
+    ? Number(hu.quota.token_count.totalTokens) : 0;
+  if (tokens > 0) bits.push(_asstFmtTokens(tokens) + " tokens");
+  const used = Number(hu.used), size = Number(hu.size);
+  if (used >= 0 && size > 0) bits.push(Math.round(used / size * 100) + "% ctx");
+  const r = hu.rate_limits || {};
+  const pct = (w) => (w && w.utilization != null) ? Number(w.utilization) : null;
+  const five = pct(r.five_hour);
+  const week = pct(r.seven_day);
+  if (five != null) bits.push(`5h ${five}%`);
+  if (week != null) bits.push(`week ${week}%`);
+  const extra = r.extra_usage ? pct(r.extra_usage) : null;
+  if (extra != null) bits.push(`extra ${extra}%`);
+  const one = hu.rate_limit;
+  if (one && one.utilization != null) {
+    const name = _usageRateLabel(one.rateLimitType);
+    bits.push(`${name} ${Number(one.utilization)}%`);
+  }
+  return bits;
+}
+
+function _usageSelectedText() {
+  const sel = _usageSelectedModel();
+  if (sel.harness) {
+    const label = _usageHarnessLabel(sel.harness);
+    const hu = _asstHarnessUsage[sel.harness];
+    if (!hu) return `${label}: usage appears after the first turn`;
+    const bits = _usageHarnessBits(hu);
+    return bits.length ? `${label}: ${bits.join(" · ")}`
+                       : `${label}: usage reported`;
+  }
+  const model = sel.model;
+  if (String(model).startsWith("harness:")) {
+    return "Cloud harness: usage appears after the first turn";
+  }
+  const d = _usageData;
+  if (!d) return "Usage loading…";
+  if (d.error) return "Usage unavailable";
+  let pid = "";
+  if (String(model).startsWith("ollama:")) pid = "ollama";
+  else if (String(model).startsWith("prov:")) pid = String(model).split(":")[1] || "";
+  if (pid) {
+    const p = (d.providers || []).find(x => x.id === pid);
+    if (p) return _usageProviderText(p);
+    return `${pid}: usage not exposed`;
+  }
+  const w = d.farm?.windows?.day;
+  if (!w) return "Usage unavailable";
+  return w.limit > 0
+    ? `Farm key: ${Math.max(0, w.remaining)} of ${w.limit} requests left today`
+    : `Farm key: ${w.used} requests today`;
+}
+
+function _usageRenderSelected() {
+  const text = _usageSelectedText();
+  const el = $("#asst-input-usage");
+  if (!el) return;
+  const span = el.querySelector("span");
+  if (span) span.textContent = text;
+  el.title = text;
+}
+
+function _usageRender() {
+  const data = _usageData;
+  const strips = [$("#endpoints-usage-strip")];
+  const updated = $("#endpoints-usage-updated");
+  const ts = data?.generated_at ? new Date(data.generated_at * 1000).toLocaleTimeString() : "";
+  if (updated) updated.textContent = ts ? `Updated ${ts}` : "";
+  const stamp = $("#usage-modal-ts");
+  if (stamp) stamp.textContent = ts ? `Updated ${ts}` : "";
+  if (!data) {
+    strips.forEach(el => { if (el) { el.innerHTML = '<span class="hint">Loading usage…</span>'; el.hidden = false; } });
+    _usageRenderSelected();
+    return;
+  }
+  if (data.error) {
+    strips.forEach(el => { if (el) { el.innerHTML = `<span class="status-bad">${escHtml(data.error)}</span>`; el.hidden = false; } });
+    _usageRenderSelected();
+    return;
+  }
+  const pills = [];
+  const w = data.farm?.windows?.day;
+  if (w) {
+    const value = w.limit > 0 ? `${Math.max(0, w.remaining)} / ${w.limit}` : `${w.used} used`;
+    const cls = w.limit > 0 && w.remaining <= 0 ? "usage-bad" : (w.limit > 0 && w.remaining <= w.limit * 0.1 ? "usage-warn" : "");
+    pills.push({label: "Farm today", value, cls, title: `${w.used} of ${w.limit || "unlimited"} requests · resets in ${_fmtReset(w.reset_in)}`});
+  }
+  const a = data.assistant;
+  if (a) {
+    const value = a.limit > 0 ? `${_asstFmtTokens(a.used)} / ${_asstFmtTokens(a.limit)} tokens` : `${_asstFmtTokens(a.used)} tokens`;
+    const cls = a.limit > 0 && a.remaining <= 0 ? "usage-bad" : (a.limit > 0 && a.remaining <= a.limit * 0.1 ? "usage-warn" : "");
+    pills.push({label: "Harness today", value, cls, title: `${a.calls} calls · ${a.remaining == null ? "unlimited" : _asstFmtTokens(a.remaining) + " left"}`});
+  }
+  pills.push(..._usageProviderPills(data, true));
+  const html = pills.map(p => _usagePill(p.label, p.value, p.cls, p.title)).join("");
+  strips.forEach(el => { if (el) { el.innerHTML = html || '<span class="hint">No usage sources configured.</span>'; el.hidden = false; } });
+  _usageRenderDetail(data);
+  const pmodal = $("#asst-provider-modal");
+  if (pmodal && !pmodal.classList.contains("hidden") &&
+      $("#asst-ollama-admin")?.hidden) {
+    _asstRenderProviderUsage($("#asst-provider-id")?.value || "");
+  }
+  _usageRenderSelected();
+}
+
+function _usageDetailRow(title, rows, note) {
+  const body = rows.map(([k, v]) => `<div class="usage-kv"><span>${escHtml(k)}</span><b>${escHtml(v)}</b></div>`).join("");
+  return `<div class="usage-modal-row"><h4>${escHtml(title)}</h4>${body}${note ? `<div class="usage-modal-note">${escHtml(note)}</div>` : ""}</div>`;
+}
+
+function _usageWhen(value) {
+  if (!value) return "";
+  const d = new Date(value);
+  return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString();
+}
+
+function _usageProviderDetailRow(p) {
+  if (p.id === "ollama" && p.status === "ok") {
+    const b = p.balance || {}, u = p.usage_24h || {};
+    return _usageDetailRow("Ollama Cloud", [
+      ["Included", `${_usageUsd(b.included_usd)} / ${_usageUsd(b.allowance_usd)}`],
+      ["Purchased", _usageUsd(b.purchased_usd)],
+      ["24h spend", `${_usageUsd(u.usd, 4)} · ${u.requests ?? "—"} req`],
+      ["24h tokens", `${_asstFmtTokens(u.input_tokens || 0)} in / ${_asstFmtTokens(u.output_tokens || 0)} out`],
+    ], b.period_until ? `Included period ends ${b.period_until}` : "");
+  }
+  if (p.id === "openrouter" && p.status === "ok") {
+    return _usageDetailRow("OpenRouter", [
+      ["Key limit", p.limit == null ? "none" : _usageUsd(p.limit)],
+      ["Remaining", p.limit_remaining == null ? "not exposed" : _usageUsd(p.limit_remaining)],
+      ["Usage", p.usage == null ? "—" : _usageUsd(p.usage)],
+    ], p.limit_remaining == null ? "Account balance needs an OpenRouter management key." : "");
+  }
+  if (p.id === "deepseek" && p.status === "ok") {
+    const balances = p.balances || [];
+    const kv = balances.length ? balances.map(b => [
+      `Balance ${b.currency || ""}`.trim(),
+      `${b.total ?? "—"} total · ${b.granted ?? "—"} granted · ${b.topped_up ?? "—"} topped up`,
+    ]) : [["Balance", "not returned"]];
+    return _usageDetailRow("DeepSeek", kv, p.is_available ? "Available" : "Balance may be insufficient");
+  }
+  return _usageDetailRow(p.name || p.id || "Provider", [
+    ["Status", p.status || "unknown"],
+    ["Reason", p.reason || "—"],
+  ], p.message || "");
+}
+
+function _usageHarnessDetail(sel) {
+  const label = _usageHarnessLabel(sel.harness);
+  const hu = _asstHarnessUsage[sel.harness];
+  if (!hu) {
+    return `<div class="usage-modal-row"><h4>${escHtml(label)}</h4>` +
+      `<div class="usage-modal-note">No ACP usage yet. It appears after the first turn.</div></div>`;
+  }
+  const rows = [];
+  const q = hu.quota || {};
+  const tc = q.token_count || {};
+  const kv = [];
+  if (tc.totalTokens != null) kv.push(["Tokens this turn", _asstFmtTokens(tc.totalTokens)]);
+  if (tc.inputTokens != null) kv.push(["Input", _asstFmtTokens(tc.inputTokens)]);
+  if (tc.cachedInputTokens != null) kv.push(["Cached input", _asstFmtTokens(tc.cachedInputTokens)]);
+  if (tc.outputTokens != null) kv.push(["Output", _asstFmtTokens(tc.outputTokens)]);
+  const used = Number(hu.used), size = Number(hu.size);
+  if (used >= 0 && size > 0) {
+    kv.push(["Context", `${_asstFmtTokens(used)} / ${_asstFmtTokens(size)} (${Math.round(used / size * 100)}%)`]);
+  }
+  if (hu.model) kv.push(["Model", hu.model]);
+  if (kv.length) rows.push(_usageDetailRow(label, kv, "Measured by the ACP agent"));
+  const r = hu.rate_limits || {};
+  const limits = [];
+  const addLimit = (name, w) => {
+    if (!w || w.utilization == null) return;
+    const reset = w.resets_at ? ` · resets ${_usageWhen(w.resets_at)}` : "";
+    limits.push([name, `${Number(w.utilization)}% used${reset}`]);
+  };
+  addLimit("5-hour", r.five_hour);
+  addLimit("Weekly · all models", r.seven_day);
+  for (const w of (r.model_scoped || [])) addLimit(`Weekly · ${w.display_name || "model"}`, w);
+  if (!(r.model_scoped || []).length) {
+    addLimit("Weekly · Opus", r.seven_day_opus);
+    addLimit("Weekly · Sonnet", r.seven_day_sonnet);
+  }
+  addLimit("Weekly · OAuth apps", r.seven_day_oauth_apps);
+  addLimit("Extra usage", r.extra_usage);
+  const one = hu.rate_limit;
+  if (one && one.utilization != null) {
+    const reset = _usageEpoch(one.resetsAt);
+    limits.push([_usageRateLabel(one.rateLimitType),
+      `${Number(one.utilization)}% used${reset ? " · resets " + reset : ""}`]);
+  }
+  if (limits.length) {
+    rows.push(_usageDetailRow("Rate limits", limits,
+      "Reported by the ACP adapter when available"));
+  }
+  const models = (q.model_usage || []).filter(x => x && x.model).map(x => [
+    x.model, _asstFmtTokens((x.token_count || {}).totalTokens || 0) + " tokens",
+  ]);
+  if (models.length) rows.push(_usageDetailRow("Models this turn", models));
+  if (!rows.length) {
+    rows.push(_usageDetailRow(label, [["Status", "usage reported"]],
+      "The agent did not include token or limit details in this update."));
+  }
+  return `<div class="usage-modal-grid">${rows.join("")}</div>`;
+}
+
+function _usageRenderDetail(data) {
+  const body = $("#usage-modal-body");
+  if (!body) return;
+  const title = $("#usage-modal-title");
+  const sel = _usageSelectedModel();
+  const all = _usageModalAll;
+  if (!all && sel.harness) {
+    if (title) title.innerHTML = '<i class="fa-solid fa-gauge-high"></i> ' +
+      escHtml(_usageHarnessLabel(sel.harness)) + " usage";
+    body.innerHTML = _usageHarnessDetail(sel);
+    return;
+  }
+  if (!all && String(sel.model).startsWith("prov:")) {
+    const pid = String(sel.model).split(":")[1] || "";
+    const p = ((data && data.providers) || []).find(x => x.id === pid);
+    if (title) title.innerHTML = '<i class="fa-solid fa-gauge-high"></i> ' +
+      escHtml(p ? (p.name || pid) : pid) + " usage";
+    body.innerHTML = p
+      ? `<div class="usage-modal-grid">${_usageProviderDetailRow(p)}</div>`
+      : `<p class="hint">No usage data for ${escHtml(pid || "this provider")} yet.</p>`;
+    return;
+  }
+  if (!data) { body.innerHTML = '<span class="hint">Loading…</span>'; return; }
+  if (data.error) { body.innerHTML = `<p class="status-bad">${escHtml(data.error)}</p>`; return; }
+  if (title) title.innerHTML = '<i class="fa-solid fa-gauge-high"></i> ' +
+    (all ? "All usage" : "Farm usage");
+  const rows = [];
+  const farm = data.farm || {};
+  if (farm.windows) {
+    const kv = [];
+    for (const period of ["day", "week", "month"]) {
+      const w = farm.windows[period];
+      if (!w) continue;
+      const left = w.limit > 0 ? `${Math.max(0, w.remaining)} left` : "unlimited";
+      kv.push([period, `${w.used}${w.limit > 0 ? " / " + w.limit : ""} · ${left} · ${_fmtReset(w.reset_in)}`]);
+    }
+    rows.push(_usageDetailRow("Farm requests", kv, `Identity: ${farm.identity || data.key_name || "—"}`));
+  }
+  const a = data.assistant || {};
+  rows.push(_usageDetailRow("Harness tokens today", [
+    ["Used", _asstFmtTokens(a.used || 0)],
+    ["Limit", a.limit > 0 ? _asstFmtTokens(a.limit) : "unlimited"],
+    ["Remaining", a.limit > 0 ? _asstFmtTokens(a.remaining || 0) : "unlimited"],
+    ["Calls", String(a.calls || 0)],
+  ]));
+  if (all) {
+    for (const p of data.providers || []) rows.push(_usageProviderDetailRow(p));
+  }
+  body.innerHTML = `<div class="usage-modal-grid">${rows.join("")}</div>`;
+}
+
+function _usageOpen(all) {
+  _usageModalAll = !!all;
+  _usageRenderDetail(_usageData);
+  const m = $("#usage-modal");
+  if (!m) return;
+  m.classList.remove("hidden");
+  m.setAttribute("aria-hidden", "false");
+}
+
+async function loadUsageSummary(force) {
+  if (_usagePromise && !force) return _usagePromise;
+  _usagePromise = (async () => {
+    try {
+      _usageData = await api("GET", "/api/assistant/usage/summary" + (force ? "?refresh=1" : ""));
+    } catch (e) {
+      _usageData = {error: (e && e.message) || String(e)};
+    } finally {
+      _usagePromise = null;
+      _usageRender();
+    }
+  })();
+  return _usagePromise;
+}
+
+on("#asst-input-usage", "click", () => _usageOpen(false));
+on("#asst-input-usage", "keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") { e.preventDefault(); _usageOpen(false); }
+});
+on("#asst-chat", "change", _usageRenderSelected);
+on("#endpoints-usage-open", "click", () => _usageOpen(true));
+on("#endpoints-usage-refresh", "click", () => loadUsageSummary(true));
+on("#usage-modal-close", "click", () => {
+  const m = $("#usage-modal"); if (m) { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }
+});
+on("#usage-modal-backdrop", "click", () => {
+  const m = $("#usage-modal"); if (m) { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }
+});
+on("#usage-modal-refresh", "click", async () => { await loadUsageSummary(true); _usageOpen(_usageModalAll); });
+
 async function loadEndpoints() {
   const host = $("#endpoints-list");
   if (host) host.innerHTML = '<span class="hint">loading…</span>';
+  loadUsageSummary();
   try {
     _endpointsData = await api("GET", "/api/endpoints");
     _endpointsRender();
@@ -19500,6 +19915,18 @@ on("#term-run", "click", async () => {
 });
 
 /* ---------------- Assistant (per-user multi-modal chat) ---------------- */
+const _asstHarnessUsage = (() => {
+  try {
+    const v = JSON.parse(localStorage.getItem("asst-harness-usage-v1") || "{}");
+    return v && typeof v === "object" ? v : {};
+  } catch (_) { return {}; }
+})();
+
+function _asstSaveHarnessUsage() {
+  try {
+    localStorage.setItem("asst-harness-usage-v1", JSON.stringify(_asstHarnessUsage));
+  } catch (_) {}
+}
 const _asst = { cfg: null, history: [], images: [], audio: null, docs: [],
   busy: false, loaded: false, streaming: false,
   rec: null, recChunks: [], recStream: null, recording: false, ensured: false,
@@ -19840,6 +20267,7 @@ function _asstRefreshModelSelects() {
     _modelPickerAttach($(id), title);
   });
   try { _asstRenderAgentModels(); } catch (_) {}
+  try { _usageRenderSelected(); } catch (_) {}
 }
 
 function _asstModelSig(c) {
@@ -19915,6 +20343,7 @@ function _asstRenderConfig() {
   const conc = $("#asst-cloud-concurrency");
   if (conc && c.cloud_concurrency) conc.value = c.cloud_concurrency;
   if (admin) _asstRenderCloudAdmin(!!c.cloud_configured);
+  _asstRenderCloudModelCards();
   _asstLoadProviders().catch(() => {});
 }
 
@@ -20395,6 +20824,46 @@ function _asstRenderProviderCards() {
   });
 }
 
+function _asstRenderModelCards(hostSel, models, contexts, emptyText) {
+  const host = $(hostSel);
+  if (!host) return;
+  host.innerHTML = (models || []).length ? models.map(name => {
+    const ctx = Number((contexts || {})[name]) || 0;
+    return `<div class="server-chip" style="cursor:default">` +
+      `<b>${escHtml(name)}</b>` +
+      `<span class="chip-sub">${ctx ? _asstFmtTokens(ctx) + " ctx" : "model"}</span>` +
+      `</div>`;
+  }).join("") : `<span class="hint">${escHtml(emptyText || "No models loaded yet.")}</span>`;
+}
+
+function _asstRenderCloudModelCards() {
+  const c = _asst.cfg || {};
+  const models = (c.chat || [])
+    .filter(m => String(m).startsWith("ollama:"))
+    .map(m => String(m).slice("ollama:".length));
+  _asstRenderModelCards("#asst-cloud-models", models,
+    c.cloud_contexts || {}, "No Cloud models loaded yet.");
+}
+
+function _asstRenderProviderModelCards(pid) {
+  const models = _asstProviderModels($("#asst-provider-models")?.value);
+  _asstRenderModelCards("#asst-provider-model-cards", models,
+    _asst.providerModelDetails || {}, "No models loaded yet.");
+}
+
+function _asstRenderProviderUsage(pid) {
+  const host = $("#asst-provider-usage");
+  if (!host || !pid) return;
+  if (!_usageData) {
+    host.textContent = "Loading usage…";
+    loadUsageSummary();
+    return;
+  }
+  const p = (_usageData.providers || []).find(x => x.id === pid);
+  host.textContent = p ? _usageProviderText(p)
+                       : "Usage not available for this provider.";
+}
+
 function _asstOpenProviderModal() {
   const m = $("#asst-provider-modal");
   if (!m) return;
@@ -20422,6 +20891,7 @@ function _asstOpenProviderCard(id) {
     if (modalTitle) modalTitle.innerHTML = '<i class="fa-solid fa-cloud"></i> Ollama Cloud';
     $("#asst-ollama-admin").hidden = false;
     $("#asst-provider-form").hidden = true;
+    _asstRenderCloudModelCards();
     _asstOpenProviderModal();
     return;
   }
@@ -20448,6 +20918,8 @@ function _asstOpenProviderCard(id) {
   const detected = Object.keys(_asst.providerModelDetails).length;
   if (hint) hint.textContent = ((saved && saved.api_key_set) ? "Saved key kept unless you enter a new one. " : "") +
     (detected ? detected + " model context size(s) saved." : (source.note || ""));
+  _asstRenderProviderUsage(source.id);
+  _asstRenderProviderModelCards(source.id);
   _asstOpenProviderModal();
 }
 
@@ -20460,6 +20932,8 @@ function _asstProviderReset() {
     const el = $("#" + id); if (el) el.value = "";
   }
   _asst.providerModelDetails = {};
+  _asstRenderModelCards("#asst-provider-model-cards", [], {}, "No models loaded yet.");
+  const usage = $("#asst-provider-usage"); if (usage) usage.textContent = "";
   const hint = $("#asst-provider-hint"); if (hint) hint.textContent = "";
 }
 
@@ -20477,6 +20951,7 @@ async function _asstDiscoverProviderModels() {
       if (d && d.id && d.context) _asst.providerModelDetails[d.id] = d.context;
     }
     $("#asst-provider-models").value = models.join(", ");
+    _asstRenderProviderModelCards($("#asst-provider-id")?.value || "");
     const detected = Object.keys(_asst.providerModelDetails).length;
     if (hint) hint.textContent = "Found " + models.length + " model(s)" +
       (detected ? " · " + detected + " context size(s) detected" : " · using provider default context");
@@ -20572,6 +21047,9 @@ async function _asstLoadPermissions() {
   } catch (_) {}
 }
 
+on("#asst-provider-models", "input", () => {
+  _asstRenderProviderModelCards($("#asst-provider-id")?.value || "");
+});
 on("#asst-provider-save", "click", _asstSaveProvider);
 on("#asst-provider-discover", "click", _asstDiscoverProviderModels);
 on("#asst-provider-reset", "click", _asstProviderReset);
@@ -23691,6 +24169,7 @@ async function loadAssistant() {
     await chatsP;
     _asstLoadBackendPicker();
     _asstLoadNotifications();
+    loadUsageSummary();
     _asstStartSettingsStream();
     if (!_asst.harnessTimer) {
       _asst.harnessTimer = setInterval(_asstRefreshHarnessState, 5000);
@@ -24008,10 +24487,18 @@ async function asstSend() {
   // chat payload carries the current selections explicitly.
   _asstFlushSettings().catch(() => {});
   const _chatSel = $("#asst-chat")?.value || "";
-  const _savedBackend = String(_asstHarnessBackend || "");
+  let _savedBackend = String(_asstHarnessBackend || "");
+  let _savedHarnessModel = String(_asstHarnessModel || "");
+  const _pickedHarness = _chatSel.match(/^harness:([^:]+)(?::(.+))?$/);
+  if (_pickedHarness) {
+    _savedBackend = _pickedHarness[1];
+    _savedHarnessModel = _pickedHarness[2] || "";
+    _asstHarnessBackend = _savedBackend;
+    _asstHarnessModel = _savedHarnessModel;
+  }
   const _isHarness = !!(_savedBackend && _savedBackend !== "farm");
   const harnessBackend = _isHarness ? _savedBackend : "";
-  const harnessModel = _isHarness ? String(_asstHarnessModel || "") : "";
+  const harnessModel = _isHarness ? _savedHarnessModel : "";
   const chatModel = _isHarness
     ? (_asstLastFarmModel || ((_asst.cfg || {}).chat || [])[0] || "")
     : _chatSel;
@@ -24365,6 +24852,25 @@ async function asstSend() {
       if (ev.error) throw new Error(ev.error);
       if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
       if (ev.model_info) { usedModel = String(ev.model_info.id || ""); return; }
+      if (ev.usage) {
+        const picked = _asstSelectedHarness();
+        const backend = String(ev.usage.backend || "")
+          || (picked ? picked.id : String(_asstHarnessBackend || ""));
+        if (backend && backend !== "farm") {
+          const prev = _asstHarnessUsage[backend] || {};
+          _asstHarnessUsage[backend] = Object.assign({}, prev, ev.usage, {
+            backend,
+            model: usedModel || String(ev.usage.model || "")
+              || String(prev.model || "") || (picked ? picked.model : ""),
+            ts: Date.now(),
+          });
+          _asstSaveHarnessUsage();
+          _usageRenderSelected();
+          const um = $("#usage-modal");
+          if (um && !um.classList.contains("hidden")) _usageRenderDetail(_usageData);
+        }
+        return;
+      }
       if (ev.todos) {
         const cid = ev.todos.chat_id || "";
         if (!cid || cid === (_asst.chatId || "")) {
@@ -25505,6 +26011,10 @@ function _asstStartSettingsStream() {
               _asstSelectChat(msg.chat_id);
             }
           }
+          return;
+        }
+        if (msg.type === "ask_user" && msg.ask_user) {
+          _asstShowQuestion(msg.ask_user);
           return;
         }
         if (msg.type === "artifacts") {
