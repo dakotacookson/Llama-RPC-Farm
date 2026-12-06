@@ -527,11 +527,24 @@ def _update_app_binary():
                 src = None
                 wheel_url = info.get("wheel_url")
                 if wheel_url:
+                    wpath = os.path.join(tmp, "app.whl")
                     try:
-                        wpath = os.path.join(tmp, "app.whl")
                         with urllib.request.urlopen(wheel_url, timeout=180) as r, \
                                 open(wpath, "wb") as out:
                             shutil.copyfileobj(r, out)
+                        fetched = True
+                    except Exception:
+                        fetched = False   # older release without a wheel
+                    if fetched:
+                        # A published wheel MUST match the signed release
+                        # checksums; a mismatch aborts (no archive fallback).
+                        import release_verify
+                        release_verify.verify_file(
+                            version, os.path.basename(wheel_url), wpath,
+                            repo=_AGENT_REPO)
+                    try:
+                        if not fetched:
+                            raise RuntimeError("no wheel")
                         wroot = os.path.join(tmp, "wheel")
                         with zipfile.ZipFile(wpath) as zf:
                             for name in zf.namelist():
@@ -664,6 +677,9 @@ def _update_agent_remote(machine):
             import urllib.request
             with urllib.request.urlopen(wheel_url, timeout=120) as r:
                 blob = r.read()
+            import release_verify
+            release_verify.verify_bytes(
+                version, os.path.basename(wheel_url), blob, repo=_AGENT_REPO)
             res = agent_client.agent_update(machine, blob, version or "")
         except Exception as e:
             return {"ok": False, "machine": name,
@@ -703,7 +719,16 @@ def _update_agent_remote(machine):
         return {"ok": False, "machine": name, "frozen": True,
                 "detail": f"no published standalone agent asset ({asset})"}
     try:
-        res = agent_client.agent_update_binary(machine, url, version or "")
+        # The agent downloads the binary itself; it checks this sha256
+        # (taken from the signed release checksums) before replacing itself.
+        import release_verify
+        sha = release_verify.expected_sha256(version, asset, repo=_AGENT_REPO)
+    except Exception as e:
+        return {"ok": False, "machine": name, "frozen": True,
+                "detail": str(e)}
+    try:
+        res = agent_client.agent_update_binary(machine, url, version or "",
+                                               sha256=sha)
     except Exception as e:
         return {"ok": False, "machine": name, "frozen": True,
                 "detail": f"could not download {asset}: {e}"}

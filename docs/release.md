@@ -82,6 +82,18 @@ Because the publish step is gated on `needs: [linux, macos, windows]` and
 the workflow serializes on the `rolling-main` concurrency group, a failed
 build leaves the previous release untouched — no partial releases.
 
+## Update verification
+
+Every self-update download is checked against the release's
+`SHA256SUMS.txt`, and that file must carry a valid Ed25519 signature
+(`SHA256SUMS.sig`) from the release key built into the app
+(`src/release_verify.py`, same key as `release-signing-public.pem`). The app
+wheel and agent wheel are hashed by the farm before use; for standalone agent
+binaries the farm sends the signed sha256 to `/agent/update-binary`, and the
+agent checks it before replacing itself. A missing or invalid signature, an
+unlisted asset, or a hash mismatch aborts the update. A published wheel that
+fails verification never falls back to the source archive.
+
 ## App source updates
 
 Source installs download the app source wheel from the newest release and
