@@ -7178,13 +7178,16 @@ function _hostDepRow(d) {
   </div>`;
 }
 
+let _hostDepsCache = {};
 async function loadHostDepsPanel(sel) {
   const box = typeof sel === "string" ? $(sel) : sel;
   if (!box) return;
   try {
     const data = await api("GET", "/api/host-deps");
     const deps = (data && data.deps) || [];
+    _hostDepsCache = Object.fromEntries(deps.map(d => [d.id, d]));
     box.innerHTML = deps.map(_hostDepRow).join("") || '<p class="hint" style="margin:0">No dependencies.</p>';
+    if (sel === "#asst-local-host-deps" && _asst.cfg) _asstRenderDesktopState(_asst.cfg);
   } catch (e) {
     box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(_friendlyError(e))}</p>`;
   }
@@ -20731,7 +20734,7 @@ function _asstRenderMachineChip(c) {
   const home = _isStandalone() ? "This computer" : "Farm";
   let label = home;
   if (target === "sandbox") {
-    label = home + " · Open Terminal";
+    label = _isStandalone() ? "Docker sandbox · Open Terminal" : home + " · Open Terminal";
   } else if (target === "farm") {
     label = _isStandalone() ? "This computer" : "Farm native";
   } else {
@@ -20750,11 +20753,21 @@ function _asstRenderDesktopState(c) {
   if (desktop) desktop.hidden = false;
   const host = $("#asst-harness-cards");
   if (_isStandalone()) {
-    if (host) host.innerHTML = `<div class="asst-harness-card sel" data-harness-id="local" role="button" tabindex="0">
-      <div class="hn"><span class="asst-harness-dot live"></span>This computer</div>
-      <div class="hd">local shell · ${escHtml(c.workspace || "home")}</div></div>`;
+    const localSel = target !== "sandbox";
+    const sandboxSel = target === "sandbox";
+    const docker = _hostDepsCache.docker || {};
+    const dockerReady = !!docker.ready;
+    if (host) host.innerHTML = `
+      <div class="asst-harness-card${localSel ? " sel" : ""}" data-harness-id="local" role="button" tabindex="0">
+        <div class="hn"><span class="asst-harness-dot live"></span>This computer</div>
+        <div class="hd">local shell · ${escHtml(c.workspace || "home")}</div></div>
+      <div class="asst-harness-card${sandboxSel ? " sel" : ""}${dockerReady ? "" : " dim"}" data-harness-id="sandbox" role="button" tabindex="0">
+        <div class="hn"><span class="asst-harness-dot ${dockerReady ? "live" : ""}"></span>Docker sandbox</div>
+        <div class="hd">${dockerReady ? "Open Terminal · Linux bash" : "Docker required · install in Local settings"}</div></div>`;
     const hint = $("#asst-desktop-agent-hint");
-    if (hint) hint.textContent = "Commands run locally on this computer. There is no farm, companion, or Docker sandbox in local mode.";
+    if (hint) hint.textContent = sandboxSel
+      ? "Commands run in the local Docker sandbox. Install/start Docker in Harness Settings → Local if this fails."
+      : "Commands run locally on this computer. Choose Docker sandbox for an isolated Linux shell; there is no farm or companion in local mode.";
     ["#asst-git-status", "#asst-git-diff", "#asst-fs-root"].forEach(x => {
       const b = $(x); if (b) b.disabled = true;
     });
@@ -20814,10 +20827,14 @@ function _asstRenderDesktopState(c) {
 async function _asstSelectHarness(id) {
   const cfg = _asst.cfg || (_asst.cfg = {});
   if (_isStandalone()) {
-    cfg.terminal_target = "farm";
+    const target = id === "sandbox" ? "sandbox" : "farm";
+    cfg.terminal_target = target;
+    cfg.desktop_agent_selected = "none";
+    cfg.desktop_agent_connected = false;
     _asstRenderDesktopState(cfg);
-    try { await api("POST", "/api/assistant/terminal-target", { target: "farm" }); } catch (_) {}
-    toast("Using this computer", "ok");
+    _asstScheduleSave(true);
+    try { await api("POST", "/api/assistant/terminal-target", { target }); } catch (_) {}
+    toast(target === "sandbox" ? "Using Docker sandbox" : "Using this computer", "ok");
     return;
   }
   try {
