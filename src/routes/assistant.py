@@ -6350,6 +6350,51 @@ async def _desktop_zip_tree(owner: str, path: str) -> bytes:
     return buf.getvalue()
 
 
+async def _execute_dispatch_tool(name, args, spec, *, request, owner,
+                                  key, user, session, ctx, c, fwd=None,
+                                  q=None, companion=False,
+                                  agent_rules=None) -> str:
+    kind = spec.get("kind")
+    if kind == "todos":
+        todos = _normalize_todos(args)
+        chat_id = getattr(c, "chat_id", "") or ""
+        _set_master_todos(owner, key, chat_id, todos)
+        return _todo_summary(todos)
+    if kind == "board":
+        return await _handle_board_tool(
+            spec.get("tool"), args, owner,
+            getattr(c, "chat_id", "") or "", user, session)
+    if kind == "kanban":
+        return await _handle_kanban_tool(
+            spec.get("tool"), args, request, owner,
+            str(args.get("chat_id") or getattr(c, "chat_id", "") or ""))
+    if kind == "agents":
+        return await _handle_agent_tool(
+            spec.get("tool"), args, ctx or {}, c, request, fwd or {},
+            user, session, companion=companion)
+    if kind == "agent_bus":
+        return await _handle_agent_bus_tool(
+            spec.get("tool"), args, owner=owner, agent=None,
+            scope=str(getattr(c, "chat_id", "") or ""),
+            from_name="orchestrator")
+    if kind == "automation":
+        return await _handle_automation_tool(
+            spec.get("tool"), args, request,
+            str(getattr(c, "model", "") or ""))
+    if kind == "decision":
+        return await _handle_decision_tool(
+            args, str(spec.get("model") or ""), request)
+    if kind == "board_verdict":
+        return "[error] board_verdict requires a review agent"
+    if kind == "ask_user":
+        return await _ask_user(args, user, q) if q is not None else (
+            "[error] ask_user is unavailable here")
+    return await _execute_tool_text(
+        name, args, spec, user, session, "",
+        owner=owner, companion=companion, permission_q=q,
+        store_key=key, agent_rules=agent_rules)
+
+
 async def _execute_tool_text(name, args, spec, user, session,
                              terminal_err="", owner="", companion=False,
                              permission_q=None, store_key="",
