@@ -26501,7 +26501,10 @@ function _asstLocalStatus(on, text) {
 function _asstOpenAddons() {
   const m = $("#asst-addons-modal");
   if (!m) return;
-  m.classList.remove("hidden");
+  // Settings is mounted inline inside #asst-main; mount Addons there too so it
+  // stacks above Settings instead of sitting behind its full-screen backdrop.
+  _asstMountModal(m);
+  m.classList.remove("hidden", "modal-closing");
   m.setAttribute("aria-hidden", "false");
 }
 function _asstCloseAddons() {
@@ -26510,6 +26513,13 @@ function _asstCloseAddons() {
   m.classList.add("hidden");
   m.setAttribute("aria-hidden", "true");
 }
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" &&
+      !$("#asst-addons-modal")?.classList.contains("hidden")) {
+    e.stopImmediatePropagation();
+    _asstCloseAddons();
+  }
+}, true);
 on("#asst-addons-close", "click", _asstCloseAddons);
 on("#asst-addons-backdrop", "click", _asstCloseAddons);
 document.querySelectorAll("[data-addon-goto]").forEach(b => {

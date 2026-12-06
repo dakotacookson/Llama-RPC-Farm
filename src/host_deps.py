@@ -107,9 +107,6 @@ def _which(*names):
     for name in names:
         if not name:
             continue
-        path = shutil.which(name)
-        if path:
-            return path
         if os.name == "nt":
             for tmpl in _WINDOWS_PATHS.get(name.lower(), ()):
                 try:
@@ -118,6 +115,9 @@ def _which(*names):
                     continue
                 if os.path.isfile(cand):
                     return cand
+        path = shutil.which(name)
+        if path and os.path.isfile(path):
+            return path
     return None
 
 
@@ -285,7 +285,15 @@ def _detect(dep_id: str) -> dict:
     if dep_id == "pipx":
         binary = _which("pipx")
         rc, out = (_run([binary, "--version"]) if binary else (1, ""))
-        return {"present": bool(binary), "ready": bool(binary),
+        if binary and rc != 0:
+            # Windows launcher can fail from a non-interactive process while
+            # `python -m pipx` still works; probe that before declaring it bad.
+            py = _which("py", "python")
+            if py:
+                rc2, out2 = _run([py, "-m", "pipx", "--version"])
+                if rc2 == 0:
+                    rc, out = rc2, out2
+        return {"present": bool(binary), "ready": rc == 0,
                 "path": binary, "version": out or None if rc == 0 else None}
 
     if dep_id == "git":
