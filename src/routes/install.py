@@ -613,7 +613,61 @@ def _update_app_binary():
         return {"ok": True, "source": True, "version": version,
                 "restarting": True,
                 "detail": f"source updated to release {version}; restarting"}
+    # Packaged (frozen) build: replace our own executable with the release
+    # binary for this platform. This branch was lost when the source-wheel
+    # path was added (the function ended after the line below and returned
+    # None, so packaged installs could never update).
     info = _app_release_info()
+    url = info.get("url")
+    version = info.get("version")
+    asset = info.get("asset")
+    if not url or not asset or not version:
+        return {"ok": False, "detail": "no published farm-app binary for "
+                                       "this platform"}
+    exe = os.path.abspath(sys.executable)
+    dest_dir = os.path.dirname(exe)
+    tmp = None
+    try:
+        import urllib.request
+        import release_verify
+        fd, tmp = tempfile.mkstemp(prefix=".farm-update-", dir=dest_dir)
+        os.close(fd)
+        with urllib.request.urlopen(url, timeout=180) as r, \
+                open(tmp, "wb") as out:
+            shutil.copyfileobj(r, out)
+        size = os.path.getsize(tmp)
+        if size < 1024 * 1024 or size > 500 * 1024 * 1024:
+            raise RuntimeError(f"unexpected app size: {size} bytes")
+        # Must match the Ed25519-signed release checksums before it can
+        # replace the running binary.
+        release_verify.verify_file(version, asset, tmp, repo=_AGENT_REPO)
+        if os.name != "nt":
+            os.chmod(tmp, 0o755)
+        backup = exe + ".old"
+        try:
+            # keep the previous binary for a manual rollback (on Windows a
+            # running exe can be renamed but not overwritten)
+            if os.name == "nt":
+                os.replace(exe, backup)
+            else:
+                shutil.copy2(exe, backup)
+        except OSError:
+            pass
+        os.replace(tmp, exe)
+        tmp = None
+    except Exception as e:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except Exception:
+                pass
+        return {"ok": False, "detail": f"app update failed: {e}"}
+    threading.Thread(target=_restart_app_binary, daemon=True).start()
+    return {"ok": True, "version": version, "asset": asset,
+            "restarting": True,
+            "detail": f"updated to release {version}; restarting"}
+
+
 @router.get("/api/app-version")
 async def app_version_info():
     return await run_in_threadpool(_app_version_payload)
