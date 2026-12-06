@@ -3057,8 +3057,14 @@ main {
 /* Streaming reply: the answer block stays mounted so these animations survive
    per-token updates (updates are RAF-coalesced). */
 .md-block.asst-streaming { animation: none; contain: content; }
+.md-block.asst-stream-raw { white-space: pre-wrap; overflow-wrap: anywhere; }
+.asst-word-in { display:inline; animation: asstWordIn .38s cubic-bezier(.2,.8,.2,1) both; }
 .md-block.asst-thinking-host { background: transparent; border-color: transparent; padding: 0; }
 .asst-answer-in { animation: none; }
+@keyframes asstWordIn {
+  from { opacity: 0; transform: translateY(3px); filter: blur(2px); }
+  to { opacity: 1; transform: none; filter: blur(0); }
+}
 .asst-fade-in { animation: asstAnswerIn .2s ease-out; }
 @keyframes asstStreamPulse {
   0%, 100% { box-shadow: 0 0 0 0 transparent; }
@@ -7106,8 +7112,9 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
 /* Assistant tool trace */
 .asst-tool-trace { margin-bottom:8px; border:1px solid var(--border-soft); border-radius:9px; background:var(--inset); font-size:.82em; }
 @keyframes asstRowIn { from { opacity:0; transform:translateY(-3px); } to { opacity:1; transform:none; } }
-.asst-tool-trace-row.asst-row-in { animation: asstRowIn .22s ease-out; }
-@media (prefers-reduced-motion: reduce) { .asst-tool-trace-row.asst-row-in { animation:none; } }
+.asst-tool-trace-row.asst-row-in { animation: asstRowIn .28s cubic-bezier(.2,.8,.2,1); }
+.asst-tool-card { animation: asstRowIn .28s cubic-bezier(.2,.8,.2,1) both; }
+.asst-tool-trace-row.done .asst-tool-body { animation: asstBodyIn .3s ease-out; }
 .asst-tool-trace > summary { cursor:pointer; padding:6px 9px; color:var(--muted); font-weight:600; }
 .asst-tool-trace > summary:hover { color:var(--text); }
 .asst-tool-trace-row {
@@ -7129,6 +7136,7 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
 .asst-tool-trace-row.done { animation: asstToolDone .28s ease-out; }
 .asst-tool-trace-row.failed { animation: asstToolFail .34s ease-out; }
 @keyframes asstToolDone { 0% { box-shadow:0 0 0 2px var(--ok-dim); } 100% { box-shadow:0 0 0 0 transparent; } }
+@keyframes asstBodyIn { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
 @keyframes asstToolFail { 0%,100% { transform:none; } 25% { transform:translateX(-2px); } 50% { transform:translateX(2px); } 75% { transform:translateX(-1px); } }
 .asst-tool-trace-row code { font-size:.92em; color:var(--accent); overflow-wrap:anywhere; }
 .asst-tool-cards { display:flex; flex-direction:column; gap:8px; }
@@ -7179,8 +7187,8 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
 }
 @media (prefers-reduced-motion: reduce) {
   .asst-side-pane:not([hidden]), .modal:not(.hidden) .modal-backdrop,
-  .modal:not(.hidden) .modal-dialog, .asst-artifact, .asst-agent,
-  .asst-harness-card, .asst-chip, .asst-tool-trace[open] > div,
+  .modal:not(.hidden) .modal-dialog,
+  .asst-chip, .asst-tool-trace[open] > div,
   #asst-stop-btn:not([hidden]) { animation: none !important; }
 }
 .asst-tool-trace.asst-trace-in {

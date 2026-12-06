@@ -25028,7 +25028,32 @@ async function asstSend() {
       streamSkel = { trace, mem, reason, reasonBody, reasonMd, md };
       return streamSkel;
     };
-    let lastMdRender = 0, lastMdLen = 0;
+    const appendStreamWords = (s, text) => {
+      if (text.length < (s.rawRendered || 0)) {
+        s.rawRendered = 0;
+        s.rawCarry = "";
+        s.md.innerHTML = "";
+      }
+      if (text.length === (s.rawRendered || 0)) return;
+      let chunk = (s.rawCarry || "") + text.slice(s.rawRendered || 0);
+      s.rawRendered = text.length;
+      const cut = Math.max(chunk.lastIndexOf(" "), chunk.lastIndexOf("\n"));
+      if (cut < 0 && chunk.length < 80) { s.rawCarry = chunk; return; }
+      const emit = cut >= 0 ? chunk.slice(0, cut + 1) : chunk;
+      s.rawCarry = cut >= 0 ? chunk.slice(cut + 1) : "";
+      let wordIndex = 0;
+      for (const part of (emit.match(/\s+|\S+/g) || [])) {
+        if (/^\s+$/.test(part)) {
+          s.md.appendChild(document.createTextNode(part));
+        } else {
+          const span = document.createElement("span");
+          span.className = "asst-word-in";
+          span.style.animationDelay = Math.min(wordIndex++ * 12, 180) + "ms";
+          span.textContent = part;
+          s.md.appendChild(span);
+        }
+      }
+    };
     const doRender = () => {
       renderRaf = 0;
       const logEl = $("#asst-log");
@@ -25057,17 +25082,13 @@ async function asstSend() {
         delete s.md.dataset.thinkingShown;
         if (!s.md.dataset.answerStarted) {
           s.md.dataset.answerStarted = "1";
-          s.md.classList.add("asst-answer-in");
+          s.md.classList.add("asst-stream-raw");
+          s.md.innerHTML = "";
+          s.rawRendered = 0;
+          s.rawCarry = "";
         }
         s.md.classList.add("asst-streaming");
-        const now = performance.now();
-        if (!s.md.dataset.answerStarted ||
-            now - lastMdRender >= 90 ||
-            full.length - lastMdLen >= 160) {
-          lastMdRender = now;
-          lastMdLen = full.length;
-          s.md.innerHTML = renderMarkdown(full);
-        }
+        appendStreamWords(s, full);
         holder.classList.remove("thinking");
         holder.classList.add("answering");
       } else {
