@@ -50,6 +50,8 @@ GUI through commands and a chat-first interface:
 
 - chats: `/new`, `/open`, `/delete`, `/fork`, `/archive`, `/import`, `/export`, `/search`
 - models/settings: `/model` (provider picker first, then that provider's model list), `/decision`, `/settings` (includes **Assistant name**), `/config`
+  - The provider picker shows **Local**, **Ollama Cloud**, every configured provider, and every **unconfigured provider preset** from the catalog. Selecting an unconfigured preset opens its setup form.
+  - Cloud harness rows show available ACP harnesses; unavailable ones are listed with their install/login hint so it is clear what is missing rather than silently hiding them.
 - providers: `/provider-catalog` (choose a preset, then configure it in a modal), `/provider-remove`
 - tools: `/skills`, `/mcp`, `/prompts`, `/terminal`
 - memory: `/collection`, `/memory status|extract|download|ensure|create|clear|delete`

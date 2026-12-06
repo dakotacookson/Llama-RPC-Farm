@@ -21954,8 +21954,28 @@ function _asstToolDisplay(t) {
            output: t.output == null ? null : String(t.output) };
 }
 
+function _asstOrderSegments(segments) {
+  const segs = (segments || []).filter(Boolean);
+  let lastText = -1;
+  for (let i = segs.length - 1; i >= 0; i--) {
+    if (segs[i].type !== "tool" && String(segs[i].text || "").trim()) {
+      lastText = i;
+      break;
+    }
+  }
+  if (lastText < 0) return segs;
+  let cut = segs.length;
+  while (cut - 1 > lastText && segs[cut - 1].type === "tool") cut--;
+  if (cut === segs.length) return segs;
+  return [
+    ...segs.slice(0, lastText),
+    ...segs.slice(cut),
+    ...segs.slice(lastText, cut),
+  ];
+}
+
 function _asstSegmentsHtml(segments) {
-  return (segments || []).map(seg => {
+  return _asstOrderSegments(segments).map(seg => {
     if (!seg) return "";
     if (seg.type === "tool") {
       // Live segments keep the mutable tool row under `row`; persisted
@@ -26755,7 +26775,7 @@ document.addEventListener("click", function (e) {
       <ul><li><code>docs_list</code> — list installed pages with slug, title, description, size.</li>
       <li><code>docs_search</code> — keyword search, returning slug, line, score, and a snippet.</li>
       <li><code>docs_read</code> — read a page by slug, optionally one section heading.</li></ul>
-      <div class="docs-note">Docs are read-only and ship inside the installed app. Ask the Harness things like “search the docs for webhook setup” or “read the Harness backends page”.</div>` },
+      <div class="docs-note">Use these only for questions about Llama RPC Farm itself — pages, setup, config, API, Harness, addons, releases, or how to change this farm. For upstream llama.cpp, model releases, general programming, or library docs, ask the Harness to use web search or an MCP docs server instead.</div>` },
     { id: "harness-memory", cat: "Harness", title: "Memory (RAG)", icon: "fa-brain", gate: "assistant", search: "memory qdrant collection rag obsidian documents recall ingest",
       body: `<p>Memory is tool-driven: the model calls <code>search_memory</code> when it needs stored context. Pick a collection, upload docs from the composer; the farm manages Qdrant and shows an Obsidian graph.</p>` },
     { id: "harness-terminal", cat: "Harness", title: "Terminal & artifacts", icon: "fa-terminal", gate: "assistant", search: "terminal sandbox open terminal companion harness artifacts download zip",
@@ -26841,7 +26861,8 @@ document.addEventListener("click", function (e) {
       body: `<p><code>farmctl</code> drives the same API headlessly: <code>status</code>, <code>start</code>, <code>launch --model</code>, <code>tune</code>, <code>assistant</code>, <code>ask</code>, <code>terminal</code>, <code>addons</code>, <code>deps</code>, <code>doctor</code>.</p>` },
     { id: "tui", cat: "Help", title: "Terminal UI (lrf)", icon: "fa-keyboard", gate: null, search: "tui lrf harness commands session model search settings export mouse copy retry reconnect outbox interrupted",
       body: `<p>The <code>lrf</code>/<code>harness</code> TUI shares the Harness. Commands include <code>/session</code>, <code>/model</code>, <code>/search</code>, <code>/settings</code> (including <b>Assistant name</b>), <code>/export</code>, and <code>/retry</code>. Mouse capture is on by default: the wheel scrolls and clicking tool/thinking/agent cards expands them. For terminal-native selection/copy use <code>LRF_MOUSE=0</code> (or hold Shift while dragging in most terminals). Ctrl/Cmd+K opens commands.</p>
-      <ul><li>Memory maintenance: <code>/memory status</code>, <code>/memory extract</code>, <code>/memory download</code>, plus ensure/create/clear/delete.</li>
+      <ul><li><code>/model</code> shows Local, Ollama Cloud, all configured providers, and every unconfigured provider preset; picking one opens its setup. Unavailable cloud harnesses are listed with their install/login hint.</li>
+      <li>Memory maintenance: <code>/memory status</code>, <code>/memory extract</code>, <code>/memory download</code>, plus ensure/create/clear/delete.</li>
       <li>Provider balances and the selected-provider usage strip are web-only for now; use the web Usage card.</li>
       <li>Live sync and the agent side panel reconnect automatically with capped backoff after a farm restart or network blip.</li>
       <li>If a desktop companion stops answering, it is marked offline and deselected instead of blocking the turn; it reconnects and re-registers on its own.</li>
