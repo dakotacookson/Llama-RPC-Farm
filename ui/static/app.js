@@ -26415,11 +26415,180 @@ function _asstSelectSection(sec) {
     p.hidden = p.dataset.asstPanel !== sec;
   });
   if (sec === "memory") { try { _asstLoadBrain(); } catch (_) {} }
+  if (sec === "local") { try { _asstLoadLocal(); } catch (_) {} }
   if (sec === "agents") {
     if (!_asstAgentRolesLoaded) { try { _asstLoadAgentRoles(); } catch (_) {} }
     else { try { _asstRenderAgentModels(); } catch (_) {} }
   }
 }
+
+/* Harness Settings → Local (standalone only; SPEC-COMPANION-STANDALONE-MODE-001 phase 6) */
+let _asstLocalDiag = null;
+const _ASST_LOCAL_PILL = { ok: "status-ok", warn: "status-warn", fail: "status-bad" };
+
+function _asstLocalCard(id, title, sub, status, on) {
+  return `<button type="button" class="server-chip asst-provider-card${on ? " connected" : ""}" data-local-card="${escHtml(id)}">
+      <b>${escHtml(title)}</b>
+      <span class="chip-sub">${escHtml(sub)}</span>
+      ${status}
+    </button>`;
+}
+
+function _asstLocalStatus(on, text) {
+  return on ? `<span class="asst-provider-status on"><span class="pulse"></span> ${escHtml(text)}</span>`
+            : `<span class="asst-provider-status">${escHtml(text)}</span>`;
+}
+
+async function _asstLoadLocal() {
+  const host = $("#asst-local-cards");
+  if (!host) return;
+  let o;
+  try { o = await api("GET", "/api/standalone/overview"); }
+  catch (e) { host.innerHTML = `<span class="hint">Could not load: ${escHtml(e.message || e)}</span>`; return; }
+  const a = o.addons || {};
+  const perm = o.permissions || {};
+  const provs = o.providers || [];
+  const cat = o.catalogs || null;
+  host.innerHTML = [
+    _asstLocalCard("cloud", "Model providers", provs.map(p => p.name || p.id).join(", ") || "none yet",
+      _asstLocalStatus(o.chat_models > 0, o.chat_models > 0 ? o.chat_models + " chat model(s)" : "add a provider"), o.chat_models > 0),
+    _asstLocalCard("memory", "Memory", o.memory.qdrant ? "file + vector" : "file memory",
+      _asstLocalStatus(true, (o.embedding_models || []).length ? "embeddings ready" : "no embedding model"), true),
+    _asstLocalCard("addons", "Addons", `${a.skills || 0} skills · ${a.mcp || 0} MCP · ${a.prompts || 0} prompts · ${a.plugins || 0} plugins`,
+      _asstLocalStatus(true, "open addons"), true),
+    ...(cat ? [_asstLocalCard("catalogs", "Catalogs", cat.summary || "",
+      _asstLocalStatus(!!cat.ok, cat.ok ? "verified" : (cat.status || "not cached")), !!cat.ok)] : []),
+    _asstLocalCard("desktop", "Permissions", perm.bypass ? "bypass on" : "asks before risky tools",
+      _asstLocalStatus(!perm.bypass, `${perm.rules || 0} saved rule(s)`), !perm.bypass),
+    _asstLocalCard("data", "Data", o.data_dir || "",
+      _asstLocalStatus(true, `${o.backups || 0} backup(s)`), true),
+  ].join("");
+  host.querySelectorAll("[data-local-card]").forEach(b => {
+    b.onclick = () => {
+      const id = b.dataset.localCard;
+      if (id === "addons") {
+        _asstCloseSettings();
+        document.querySelector('button[data-tab="addons-mcp"]')?.click();
+      } else if (id === "data") {
+        $("#asst-local-backups")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      } else if (id === "catalogs") {
+        $("#asst-local-diag-run")?.click();
+      } else {
+        _asstSelectSection(id);
+      }
+    };
+  });
+  const sync = o.sync || {};
+  const ss = $("#asst-local-sync-status");
+  if (ss) ss.textContent = sync.paired
+    ? `Synced with ${sync.farm || "your farm"}${sync.last ? " · last " + new Date(sync.last * 1000).toLocaleString() : ""}${sync.pending ? " · " + sync.pending + " change(s) waiting" : ""}.`
+    : "Not connected to a farm. When you connect, this profile's data (including saved provider keys) goes to your farm account, and stays in sync after that.";
+  const restore = o.restore_pending
+    ? `Restore of ${o.restore_pending} is staged: restart the app to apply it.` : "";
+  const lr = o.last_restore;
+  const bs = $("#asst-local-backup-status");
+  if (bs) bs.textContent = restore || (lr ? (lr.ok ? `Restored ${lr.restored}; previous data kept as ${lr.previous}.` : `Last restore failed: ${lr.error}`) : "");
+  _asstLoadLocalBackups();
+  _asstLoadLocalQdrant();
+}
+
+async function _asstLoadLocalBackups() {
+  const host = $("#asst-local-backups");
+  if (!host) return;
+  let r;
+  try { r = await api("GET", "/api/standalone/backups"); } catch (_) { return; }
+  const rows = r.backups || [];
+  host.innerHTML = rows.length ? rows.map(b => `<div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin:4px 0">
+      <b style="font-size:12.5px">${escHtml(b.name)}</b>
+      <span class="hint">${escHtml(new Date(b.created).toLocaleString())} · ${_fmtBytes ? _fmtBytes(b.bytes) : b.bytes + " B"}</span>
+      <a class="small" href="/api/standalone/backups/${encodeURIComponent(b.name)}" download>Download</a>
+      <button type="button" class="small" data-backup-restore="${escHtml(b.name)}">Restore</button>
+      <button type="button" class="small danger" data-backup-delete="${escHtml(b.name)}">Delete</button>
+    </div>`).join("") : '<span class="hint">No backups yet.</span>';
+  host.querySelectorAll("[data-backup-restore]").forEach(btn => btn.onclick = async () => {
+    const name = btn.dataset.backupRestore;
+    if (!confirm(`Restore ${name}?\n\nIt is applied the next time the app starts. Your current data is kept as a backup first.`)) return;
+    try { await api("POST", `/api/standalone/backups/${encodeURIComponent(name)}/restore`, {}); toast("Restore staged: restart the app to apply it", "ok"); _asstLoadLocal(); }
+    catch (e) { toast("Restore failed: " + (e.message || e), "bad"); }
+  });
+  host.querySelectorAll("[data-backup-delete]").forEach(btn => btn.onclick = async () => {
+    const name = btn.dataset.backupDelete;
+    if (!confirm(`Delete ${name}? This cannot be undone.`)) return;
+    try { await api("DELETE", `/api/standalone/backups/${encodeURIComponent(name)}`); _asstLoadLocalBackups(); }
+    catch (e) { toast("Delete failed: " + (e.message || e), "bad"); }
+  });
+}
+
+async function _asstLoadLocalQdrant() {
+  const st = $("#asst-local-qdrant-status");
+  const btn = $("#asst-local-qdrant-install");
+  if (!st) return;
+  try {
+    const q = await api("GET", "/api/addons/qdrant/status");
+    const c = q.container || {};
+    const docker = (q.docker || {}).available;
+    if (btn) btn.hidden = !docker || !!c.exists;
+    st.textContent = !docker ? "Docker is not installed, so vector memory is off. File memory still works."
+      : c.running ? `Running: ${c.name} on ${q.url}`
+      : c.exists ? `${c.name} is stopped.` : "Not installed.";
+  } catch (e) { st.textContent = "Unknown: " + (e.message || e); }
+}
+
+on("#asst-local-qdrant-install", "click", async () => {
+  // Docker installs need explicit consent (spec §8).
+  if (!confirm("Install Qdrant?\n\nThis downloads the qdrant/qdrant Docker image and starts a container named llama-farm-standalone-qdrant on 127.0.0.1:6433. It stays on this computer and is separate from any farm.")) return;
+  const st = $("#asst-local-qdrant-status");
+  if (st) st.textContent = "Installing…";
+  try {
+    const r = await api("POST", "/api/addons/qdrant/install", {});
+    if (r && r.ok === false) throw new Error(r.error || "install failed");
+    toast("Qdrant installed", "ok");
+  } catch (e) { toast("Qdrant install failed: " + (e.message || e), "bad"); }
+  _asstLoadLocalQdrant();
+});
+
+on("#asst-local-diag-run", "click", async () => {
+  const host = $("#asst-local-diag");
+  const st = $("#asst-local-diag-status");
+  if (st) st.textContent = "Checking…";
+  try {
+    _asstLocalDiag = await api("GET", "/api/standalone/diagnostics");
+  } catch (e) { if (st) st.textContent = "Diagnostics failed: " + (e.message || e); return; }
+  const d = _asstLocalDiag;
+  if (st) st.textContent = d.status === "ok" ? "All good." : d.status === "warn" ? "Working, with optional items." : "Needs attention.";
+  if (host) host.innerHTML = (d.checks || []).map(c => `<div style="margin:6px 0">
+      <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+        <span class="serving-ind ${_ASST_LOCAL_PILL[c.status] || ""}">${escHtml(c.status)}</span>
+        <b style="font-size:12.5px">${escHtml(c.label)}</b>
+        <span class="hint">${escHtml(c.detail || "")}</span>
+      </div>
+      ${c.fix ? `<div class="hint" style="margin:2px 0 0 4px">${escHtml(c.fix)}</div>` : ""}
+    </div>`).join("");
+});
+
+on("#asst-local-diag-copy", "click", async () => {
+  if (!_asstLocalDiag) { $("#asst-local-diag-run")?.click(); return; }
+  const d = _asstLocalDiag;
+  const text = ["Local Harness diagnostics", new Date(d.generated * 1000).toISOString(), ""]
+    .concat((d.checks || []).map(c => `[${c.status}] ${c.label}: ${c.detail || ""}${c.fix ? "\n    fix: " + c.fix : ""}`)).join("\n");
+  try { await navigator.clipboard.writeText(text); toast("Diagnostics copied", "ok"); }
+  catch (_) { toast("Copy failed", "bad"); }
+});
+
+on("#asst-local-backup", "click", async () => {
+  const st = $("#asst-local-backup-status");
+  if (st) st.textContent = "Backing up…";
+  try {
+    const b = await api("POST", "/api/standalone/backups", {});
+    if (st) st.textContent = `Saved ${b.name}.`;
+    _asstLoadLocalBackups();
+  } catch (e) { if (st) st.textContent = "Backup failed: " + (e.message || e); }
+});
+
+on("#asst-local-connect", "click", () => {
+  if (_asstDesktopCompanion()) { location.href = "llamafarm-companion://login"; return; }
+  toast("Use /login in the terminal Harness, or open the desktop app's Connect to a farm.", "info");
+});
 
 let _asstHb = null;
 

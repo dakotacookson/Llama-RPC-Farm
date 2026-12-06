@@ -100,6 +100,7 @@ from routes.assistant_board import router as assistant_board_router
 from routes.endpoints import router as endpoints_router
 from routes.addons_terminal import router as addons_terminal_router
 from routes.addons_plugins import router as addons_plugins_router
+from routes.standalone_api import router as standalone_api_router
 
 for _router in (flow_router, hf_router, hardware_router, files_router,
                 readiness_router, swap_router, ui_state_router,
@@ -115,7 +116,7 @@ for _router in (flow_router, hf_router, hardware_router, files_router,
                 addons_qdrant_router, addons_graph_router, skills_host_router,
                 terminal_router, assistant_router, assistant_board_router,
                 endpoints_router, addons_terminal_router, addons_plugins_router,
-                sso_router):
+                sso_router, standalone_api_router):
     app.include_router(_router)
 
 

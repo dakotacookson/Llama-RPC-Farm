@@ -217,6 +217,7 @@ def prepare_env() -> None:
     env = os.environ
     env.setdefault("LLAMA_FARM_DATA_DIR", default_data_dir())
     os.makedirs(env["LLAMA_FARM_DATA_DIR"], exist_ok=True)
+    _apply_pending_restore(env["LLAMA_FARM_DATA_DIR"])
     port = env.get("FARM_UI_PORT")
     if not _valid_port(port):
         port = str(_free_port())
@@ -379,6 +380,36 @@ def _data_dir() -> str:
 
 def runtime_path(data_dir: str | None = None) -> str:
     return os.path.join(data_dir or _data_dir(), RUNTIME_FILE)
+
+
+LAST_RESTORE: dict | None = None
+
+
+def _apply_pending_restore(data_dir: str) -> None:
+    """A restore staged in Settings → Local is applied here, before any
+    module opens profile files, and only while no other sidecar runs."""
+    global LAST_RESTORE
+    import standalone_backup
+    if not standalone_backup.pending(data_dir):
+        return
+    if not acquire_lock(data_dir):
+        return  # another sidecar serves this profile; restore next start
+    try:
+        LAST_RESTORE = standalone_backup.apply_pending_restore(data_dir)
+    except Exception as e:  # noqa: BLE001
+        LAST_RESTORE = {"ok": False, "error": str(e)[:300]}
+    finally:
+        release_lock()
+
+
+def release_lock() -> None:
+    global _LOCK_HANDLE
+    fh, _LOCK_HANDLE = _LOCK_HANDLE, None
+    if fh is not None:
+        try:
+            fh.close()  # closing drops flock / msvcrt locks
+        except OSError:
+            pass
 
 
 def acquire_lock(data_dir: str | None = None) -> bool:

@@ -1,0 +1,276 @@
+"""Standalone-only API behind Harness Settings → Local (phase 6).
+
+Overview, diagnostics with actionable fixes, and local data backups. Every
+route is absent (404) on a farm.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+import shutil
+import time
+
+import httpx
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
+from fastapi.responses import FileResponse
+
+import standalone
+import standalone_backup
+
+
+def _require_standalone():
+    if not standalone.enabled():
+        raise HTTPException(404, "not found")
+
+
+router = APIRouter(prefix="/api/standalone",
+                   dependencies=[Depends(_require_standalone)])
+
+
+def _A():
+    from routes import assistant
+    return assistant
+
+
+def _ident(request: Request):
+    A = _A()
+    return A._owner(request), A._store_key(request)
+
+
+def _data_dir() -> str:
+    return os.environ.get("LLAMA_FARM_DATA_DIR") or ""
+
+
+def _counts() -> dict:
+    out = {}
+    try:
+        from farm_addons import skills
+        out["skills"] = len(skills.list_skills())
+    except Exception:  # noqa: BLE001
+        out["skills"] = 0
+    try:
+        from farm_addons.manager import manager
+        out["mcp"] = len(manager.connections_allowed())
+    except Exception:  # noqa: BLE001
+        out["mcp"] = 0
+    try:
+        from farm_addons import prompts
+        out["prompts"] = len(prompts.list_prompts())
+    except Exception:  # noqa: BLE001
+        out["prompts"] = 0
+    try:
+        from farm_addons import plugins_store
+        out["plugins"] = len(plugins_store.list_plugins())
+    except Exception:  # noqa: BLE001
+        out["plugins"] = 0
+    return out
+
+
+def _permissions(owner: str, key: str) -> dict:
+    A = _A()
+    try:
+        s = A._load_settings(owner, key)
+    except Exception:  # noqa: BLE001
+        s = {}
+    try:
+        rules = len(A._load_permissions(owner, key))
+    except Exception:  # noqa: BLE001
+        rules = 0
+    return {"bypass": bool(s.get("bypass_permissions")),
+            "terminal": bool(s.get("terminal_enabled") or s.get("terminal")),
+            "rules": rules}
+
+
+@router.get("/overview")
+async def overview(request: Request):
+    owner, key = _ident(request)
+    A = _A()
+    providers = A._public_providers(owner, key)
+    ctx = await A.assistant_config(request)
+    try:
+        sync = __import__("standalone_sync").status(owner, key)
+    except Exception:  # noqa: BLE001
+        sync = {"paired": False}
+    return {
+        "profile": standalone.profile_info(),
+        "url": standalone.base_url(),
+        "data_dir": _data_dir(),
+        "version": standalone._version(),
+        "providers": [{"id": p.get("id"), "name": p.get("name"),
+                       "models": len(p.get("models") or [])}
+                      for p in providers],
+        "chat_models": len(ctx.get("chat") or []),
+        "embedding_models": ctx.get("embedding") or [],
+        "memory": {"qdrant": bool(ctx.get("memory_available")),
+                   "reason": ctx.get("memory_reason") or ""},
+        "addons": await run_in_threadpool(_counts),
+        "permissions": _permissions(owner, key),
+        "backups": len(standalone_backup.list_backups()),
+        "restore_pending": standalone_backup.pending(),
+        "last_restore": standalone.LAST_RESTORE,
+        "sync": sync,
+    }
+
+
+def _check(cid, label, status, detail="", fix=""):
+    return {"id": cid, "label": label, "status": status,
+            "detail": detail, "fix": fix}
+
+
+async def _provider_check(client, p) -> dict:
+    A = _A()
+    urls = A._openai_models_urls(p.get("base_url") or "")
+    headers = {"accept": "application/json"}
+    if p.get("api_key"):
+        headers["authorization"] = "Bearer " + p["api_key"]
+    label = f"Provider {p.get('name') or p.get('id')}"
+    last = "no models URL"
+    for url in urls:
+        try:
+            r = await client.get(url, headers=headers)
+        except Exception as e:  # noqa: BLE001
+            last = f"{type(e).__name__}: {e}"[:200]
+            continue
+        if r.status_code == 200:
+            return _check("provider:" + str(p.get("id")), label, "ok",
+                          f"reachable at {p.get('base_url')}")
+        last = f"HTTP {r.status_code}"
+        if r.status_code in (401, 403):
+            return _check("provider:" + str(p.get("id")), label, "fail",
+                          f"{p.get('base_url')} rejected the key ({last})",
+                          "Enter a valid API key in Harness Settings → Providers.")
+    return _check("provider:" + str(p.get("id")), label, "fail",
+                  f"{p.get('base_url')}: {last}",
+                  "Start the server or fix the base URL in Harness Settings → "
+                  "Providers.")
+
+
+def _local_checks(owner: str) -> list:
+    out = []
+    root = _data_dir()
+    writable = bool(root) and os.access(root, os.W_OK)
+    out.append(_check("data_dir", "Profile folder", "ok" if writable else "fail",
+                      root, "" if writable else
+                      "Make the profile folder writable or set LLAMA_FARM_DATA_DIR."))
+    try:
+        free = shutil.disk_usage(root).free
+        gb = free / 1e9
+        out.append(_check("disk", "Free disk space", "ok" if gb >= 1 else "warn",
+                          f"{gb:.1f} GB free", "" if gb >= 1 else
+                          "Free some space; memory and backups need room."))
+    except OSError:
+        pass
+    try:
+        from farm_addons import memory_brain
+        st = memory_brain.stats(owner)
+        out.append(_check("brain", "File memory (always on)", "ok",
+                          f"{st.get('records', st.get('total', 0))} records"))
+    except Exception as e:  # noqa: BLE001
+        out.append(_check("brain", "File memory (always on)", "fail", str(e)[:200]))
+    try:
+        from farm_addons import local_embed
+        le = local_embed.status()
+        out.append(_check("local_embed", "On-device embeddings",
+                          "ok" if le["available"] else "warn",
+                          le["model"] if le["available"] else "not downloaded",
+                          "" if le["available"] else
+                          "Optional: Harness Settings → Memory → Download local "
+                          "embedding model, for document memory without a provider."))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from farm_addons import rerank
+        mode = "onnx" if rerank.available() else "lexical"
+        out.append(_check("rerank", "Recall reranker", "ok",
+                          "ONNX model" if mode == "onnx" else "lexical fallback"))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from farm_addons import qdrant
+        st = qdrant.status()
+        dock = (st.get("docker") or {}).get("available")
+        c = st.get("container") or {}
+        if c.get("running"):
+            out.append(_check("qdrant", "Vector memory (Qdrant)", "ok",
+                              f"{c.get('name')} on {st.get('url')}"))
+        else:
+            out.append(_check(
+                "qdrant", "Vector memory (Qdrant)", "warn",
+                ("Docker not found" if not dock else
+                 f"{c.get('name')} is {'stopped' if c.get('exists') else 'not installed'}"),
+                "Optional. File memory works without it; document collections "
+                "need it. Install from Harness Settings → Local (uses Docker)."))
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+@router.get("/diagnostics")
+async def diagnostics(request: Request):
+    owner, key = _ident(request)
+    A = _A()
+    checks = [_check("sidecar", "Local Harness", "ok",
+                     f"{standalone._version() or 'dev'} at {standalone.base_url()}")]
+    providers = A._load_providers(owner, key)
+    if not providers:
+        checks.append(_check("providers", "Model provider", "fail",
+                             "none configured",
+                             "Add an OpenAI-compatible provider in Harness "
+                             "Settings → Providers."))
+    else:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(5.0)) as client:
+            checks += await asyncio.gather(
+                *[_provider_check(client, p) for p in providers])
+    checks += await run_in_threadpool(_local_checks, owner)
+    worst = ("fail" if any(c["status"] == "fail" for c in checks) else
+             "warn" if any(c["status"] == "warn" for c in checks) else "ok")
+    return {"status": worst, "checks": checks, "generated": int(time.time())}
+
+
+@router.get("/backups")
+async def list_backups():
+    return {"backups": standalone_backup.list_backups(),
+            "restore_pending": standalone_backup.pending()}
+
+
+@router.post("/backups")
+async def create_backup():
+    try:
+        return await run_in_threadpool(standalone_backup.create)
+    except OSError as e:
+        raise HTTPException(500, f"backup failed: {e}")
+
+
+@router.get("/backups/{name}")
+async def download_backup(name: str):
+    try:
+        p = standalone_backup.path_of(name)
+    except (ValueError, FileNotFoundError):
+        raise HTTPException(404, "no such backup")
+    return FileResponse(p, media_type="application/zip", filename=name)
+
+
+@router.delete("/backups/{name}")
+async def delete_backup(name: str):
+    try:
+        standalone_backup.delete(name)
+    except (ValueError, FileNotFoundError):
+        raise HTTPException(404, "no such backup")
+    return {"ok": True}
+
+
+@router.post("/backups/{name}/restore")
+async def restore_backup(name: str):
+    try:
+        return standalone_backup.stage_restore(name)
+    except FileNotFoundError:
+        raise HTTPException(404, "no such backup")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@router.delete("/restore")
+async def cancel_restore():
+    standalone_backup.cancel_restore()
+    return {"ok": True}

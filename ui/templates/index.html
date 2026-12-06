@@ -3091,6 +3091,7 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="asst-settings-grid">
               <nav class="asst-settings-nav">
                 <button type="button" class="hw-chip active" data-asst-sec="welcome"><i class="fa-solid fa-house"></i> Welcome</button>
+                {% if standalone %}<button type="button" class="hw-chip" data-asst-sec="local"><i class="fa-solid fa-laptop"></i> Local</button>{% endif %}
                 <button type="button" class="hw-chip" data-asst-sec="models"><i class="fa-solid fa-microchip"></i> Models</button>
                 <button type="button" class="hw-chip" data-asst-sec="agents"><i class="fa-solid fa-robot"></i> Agent models</button>
                 <button type="button" class="hw-chip" data-asst-sec="context"><i class="fa-solid fa-puzzle-piece"></i> Context</button>
@@ -3105,6 +3106,7 @@ technical | bugs, errors, login problems</textarea></label>
                   <h3>Harness settings</h3>
                   <p class="hint">Pick a section on the left. <b>Models</b> and <b>Cloud harnesses</b> choose what answers your chats; Context, Memory, Generation, and Machine tune tools and behaviour.</p>
                   <div class="row" style="gap:6px; flex-wrap:wrap; margin-top:8px">
+                    {% if standalone %}<button type="button" class="small" data-asst-goto="local">Local</button>{% endif %}
                     <button type="button" class="small" data-asst-goto="models">Models</button>
                     <button type="button" class="small" data-asst-goto="context">Context</button>
                     <button type="button" class="small" data-asst-goto="memory">Memory</button>
@@ -3149,6 +3151,42 @@ technical | bugs, errors, login problems</textarea></label>
                   <p class="hint">Budget comes from the selected chat model's configured <code>ctx-size</code>, split across its parallel slots. Older turns are compacted when the estimated prompt exceeds this percentage. <b>Summarize</b> condenses old turns into a rolling summary with the active model; <b>Truncate</b> drops them behind a marker.</p>
                   <div id="asst-context-budget" class="asst-ctx-budget hint">Loading context budget…</div>
                 </div>
+                {% if standalone %}
+                <div class="asst-sec" data-asst-panel="local" hidden>
+                  <h3>Local Harness</h3>
+                  <p class="hint">This Harness runs on this computer with its own private profile. Machines, model serving, and user access come with a farm: connect one any time.</p>
+                  <div id="asst-local-cards" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:10px"><span class="hint">Loading…</span></div>
+
+                  <h3 style="margin-top:16px">Diagnostics</h3>
+                  <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+                    <button type="button" class="small" id="asst-local-diag-run"><i class="fa-solid fa-stethoscope"></i> Run diagnostics</button>
+                    <button type="button" class="small" id="asst-local-diag-copy"><i class="fa-solid fa-copy"></i> Copy report</button>
+                    <span id="asst-local-diag-status" class="hint"></span>
+                  </div>
+                  <div id="asst-local-diag" style="margin-top:8px"></div>
+
+                  <h3 style="margin-top:16px">Vector memory</h3>
+                  <p class="hint">File memory is always on. Document collections also need Qdrant, which runs in Docker on this computer, separate from any farm.</p>
+                  <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+                    <button type="button" class="small" id="asst-local-qdrant-install"><i class="fa-brands fa-docker"></i> Install Qdrant</button>
+                    <span id="asst-local-qdrant-status" class="hint"></span>
+                  </div>
+
+                  <h3 style="margin-top:16px">Data &amp; backups</h3>
+                  <p class="hint">Backups keep chats, memory, boards, automations, and settings from this profile. Keys stay encrypted to this computer.</p>
+                  <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+                    <button type="button" class="small" id="asst-local-backup"><i class="fa-solid fa-box-archive"></i> Back up now</button>
+                    <span id="asst-local-backup-status" class="hint"></span>
+                  </div>
+                  <div id="asst-local-backups" style="margin-top:8px"></div>
+
+                  <h3 style="margin-top:16px">Sync</h3>
+                  <p class="hint" id="asst-local-sync-status">Not connected to a farm.</p>
+                  <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+                    <button type="button" class="small" id="asst-local-connect"><i class="fa-solid fa-link"></i> Connect to a farm</button>
+                  </div>
+                </div>
+                {% endif %}
                 <div class="asst-sec" data-asst-panel="memory" hidden>
                   <h3>Memory</h3>
                   <div id="asst-memory-status" class="hint" style="margin-bottom:8px">checking…</div>
