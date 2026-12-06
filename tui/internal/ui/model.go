@@ -84,23 +84,27 @@ type Model struct {
 	input    textarea.Model
 	viewport viewport.Model
 
-	busy         bool
-	follow       bool
-	genStart     time.Time
-	modelFlash   time.Time
-	toasts       []toastItem
-	exportLink   string
-	exportPath   string
-	status       string
-	backend      string
-	harnessModel string
-	usedModel    string
-	notice       string
-	err          string
-	errHint      string
-	retryText    string
-	toolTrace    []api.Tool
-	curIndex     int
+	busy          bool
+	follow        bool
+	revealActive  bool
+	revealTicking bool
+	revealMsg     int
+	revealPos     int
+	genStart      time.Time
+	modelFlash    time.Time
+	toasts        []toastItem
+	exportLink    string
+	exportPath    string
+	status        string
+	backend       string
+	harnessModel  string
+	usedModel     string
+	notice        string
+	err           string
+	errHint       string
+	retryText     string
+	toolTrace     []api.Tool
+	curIndex      int
 
 	sidebar       bool
 	sidebarCursor int
@@ -366,6 +370,7 @@ type noticeMsg struct{ text string }
 type streamStartedMsg struct{ ch chan tea.Msg }
 type streamEventMsg struct{ ev map[string]any }
 type streamDoneMsg struct{ err error }
+type revealTickMsg struct{}
 type thinkTickMsg struct{}
 type animTickMsg struct{}
 type agentDetailMsg struct {
@@ -1121,12 +1126,25 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case streamEventMsg:
 		m.handleStreamEvent(msg.ev)
-		if m.streamCh != nil {
-			return m, waitForStream(m.streamCh)
+		if m.revealActive && !m.revealTicking {
+			m.revealTicking = true
+			cmds = append(cmds, m.revealTickCmd())
 		}
+		if m.streamCh != nil {
+			cmds = append(cmds, waitForStream(m.streamCh))
+		}
+		if len(cmds) > 0 {
+			return m, tea.Batch(cmds...)
+		}
+		return m, nil
 
 	case streamDoneMsg:
 		m.busy = false
+		m.revealActive = false
+		m.revealTicking = false
+		if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+			m.revealPos = len(m.chat.Messages[m.curIndex].Content)
+		}
 		m.genStart = time.Time{}
 		m.streamCh = nil
 		m.streamCancel = nil
@@ -1164,6 +1182,30 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			text := m.queue[0]
 			m.queue = m.queue[1:]
 			cmds = append(cmds, m.sendChat(text))
+		}
+
+	case revealTickMsg:
+		if m.revealActive && m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+			s := m.chat.Messages[m.curIndex].Content
+			step := 1
+			backlog := len(s) - m.revealPos
+			if backlog > 160 {
+				step = 4
+			} else if backlog > 60 {
+				step = 2
+			}
+			for i := 0; i < step; i++ {
+				m.revealPos = nextRevealPos(s, m.revealPos)
+			}
+			if m.revealPos >= len(s) {
+				m.revealActive = false
+				m.revealTicking = false
+			} else {
+				cmds = append(cmds, m.revealTickCmd())
+			}
+			m.refresh()
+		} else {
+			m.revealTicking = false
 		}
 
 	case animTickMsg:
@@ -2258,6 +2300,10 @@ func (m *Model) beginSend(text string) tea.Cmd {
 	m.chat.Messages = append(m.chat.Messages, api.Message{Role: "assistant"})
 	m.busy = true
 	m.follow = true
+	m.revealActive = false
+	m.revealTicking = false
+	m.revealMsg = m.curIndex
+	m.revealPos = 0
 	m.genStart = time.Now()
 	m.thinkPhrase = 0
 	m.status = "generating…"
@@ -2378,11 +2424,37 @@ func (m *Model) handleStreamEvent(ev map[string]any) {
 	m.refresh()
 }
 
+func nextRevealPos(s string, pos int) int {
+	if pos >= len(s) {
+		return len(s)
+	}
+	i := pos
+	for i < len(s) && s[i] > ' ' {
+		i++
+	}
+	for i < len(s) && s[i] <= ' ' {
+		i++
+	}
+	if i == pos {
+		i++
+	}
+	return i
+}
+
+func (m *Model) revealTickCmd() tea.Cmd {
+	return tea.Tick(24*time.Millisecond, func(time.Time) tea.Msg { return revealTickMsg{} })
+}
+
 func (m *Model) appendAssistant(s string) {
 	if m.curIndex < 0 || m.curIndex >= len(m.chat.Messages) {
 		return
 	}
 	msg := &m.chat.Messages[m.curIndex]
+	if m.revealMsg != m.curIndex || m.revealPos > len(msg.Content) {
+		m.revealMsg = m.curIndex
+		m.revealPos = 0
+	}
+	m.revealActive = true
 	msg.Content += s
 	msg.Tools = append([]api.Tool(nil), m.toolTrace...)
 	if n := len(msg.Segments); n > 0 && msg.Segments[n-1].Type == "text" {
@@ -3136,6 +3208,10 @@ func (m *Model) renderLog() string {
 			}
 			b.WriteString(tb + "\n\n")
 		}
+		revealRemaining := -1
+		if m.revealActive && idx == m.revealMsg {
+			revealRemaining = m.revealPos
+		}
 		if len(msg.Segments) > 0 {
 			for si, seg := range orderedSegments(msg.Segments) {
 				if seg.Type == "tool" {
@@ -3147,7 +3223,17 @@ func (m *Model) renderLog() string {
 					m.clickRegions = append(m.clickRegions, clickRegion{Start: lineNo, End: lineNo + lines - 1, Kind: "tool", Index: idx, ID: key})
 					b.WriteString(tb + "\n\n")
 				} else if strings.TrimSpace(seg.Text) != "" {
-					b.WriteString(m.renderAssistantText(seg.Text) + "\n\n")
+					text := seg.Text
+					if revealRemaining >= 0 {
+						if revealRemaining <= 0 {
+							continue
+						}
+						if len(text) > revealRemaining {
+							text = text[:revealRemaining]
+						}
+						revealRemaining -= len(text)
+					}
+					b.WriteString(m.renderAssistantText(text) + "\n\n")
 				}
 			}
 		} else {
@@ -3160,7 +3246,13 @@ func (m *Model) renderLog() string {
 				b.WriteString(tb + "\n\n")
 			}
 			if msg.Content != "" {
-				b.WriteString(m.renderAssistantText(msg.Content) + "\n\n")
+				text := msg.Content
+				if revealRemaining >= 0 && len(text) > revealRemaining {
+					text = text[:max(0, revealRemaining)]
+				}
+				if strings.TrimSpace(text) != "" {
+					b.WriteString(m.renderAssistantText(text) + "\n\n")
+				}
 			}
 		}
 	}
