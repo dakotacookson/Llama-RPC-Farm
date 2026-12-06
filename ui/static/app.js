@@ -20737,6 +20737,17 @@ function _asstRenderDesktopState(c) {
   const desktop = $("#asst-desktop-agent");
   if (desktop) desktop.hidden = false;
   const host = $("#asst-harness-cards");
+  if (_isStandalone()) {
+    if (host) host.innerHTML = `<div class="asst-harness-card sel" data-harness-id="local" role="button" tabindex="0">
+      <div class="hn"><span class="asst-harness-dot live"></span>This computer</div>
+      <div class="hd">local shell · ${escHtml(c.workspace || "home")}</div></div>`;
+    const hint = $("#asst-desktop-agent-hint");
+    if (hint) hint.textContent = "Commands run locally on this computer. There is no farm, companion, or Docker sandbox in local mode.";
+    ["#asst-git-status", "#asst-git-diff", "#asst-fs-root"].forEach(x => {
+      const b = $(x); if (b) b.disabled = true;
+    });
+    return;
+  }
   const list = c.desktop_agent_harnesses || [];
   const sel = c.desktop_agent_selected || "";
   const target = c.terminal_target || "sandbox";
@@ -20790,6 +20801,13 @@ function _asstRenderDesktopState(c) {
 
 async function _asstSelectHarness(id) {
   const cfg = _asst.cfg || (_asst.cfg = {});
+  if (_isStandalone()) {
+    cfg.terminal_target = "farm";
+    _asstRenderDesktopState(cfg);
+    try { await api("POST", "/api/assistant/terminal-target", { target: "farm" }); } catch (_) {}
+    toast("Using this computer", "ok");
+    return;
+  }
   try {
     // Paint the selection immediately; backend sync is not on the critical path.
     if (id === "farm-native") {
@@ -26450,6 +26468,29 @@ function _asstLocalStatus(on, text) {
             : `<span class="asst-provider-status">${escHtml(text)}</span>`;
 }
 
+function _asstOpenAddons() {
+  const m = $("#asst-addons-modal");
+  if (!m) return;
+  m.classList.remove("hidden");
+  m.setAttribute("aria-hidden", "false");
+}
+function _asstCloseAddons() {
+  const m = $("#asst-addons-modal");
+  if (!m) return;
+  m.classList.add("hidden");
+  m.setAttribute("aria-hidden", "true");
+}
+on("#asst-addons-close", "click", _asstCloseAddons);
+on("#asst-addons-backdrop", "click", _asstCloseAddons);
+document.querySelectorAll("[data-addon-goto]").forEach(b => {
+  b.addEventListener("click", () => {
+    const tab = b.dataset.addonGoto;
+    _asstCloseAddons();
+    _asstCloseSettings();
+    document.querySelector(`button[data-tab="${tab}"]`)?.click();
+  });
+});
+
 async function _asstLoadLocal() {
   const host = $("#asst-local-cards");
   if (!host) return;
@@ -26478,8 +26519,7 @@ async function _asstLoadLocal() {
     b.onclick = () => {
       const id = b.dataset.localCard;
       if (id === "addons") {
-        _asstCloseSettings();
-        document.querySelector('button[data-tab="addons-mcp"]')?.click();
+        _asstOpenAddons();
       } else if (id === "data") {
         $("#asst-local-backups")?.scrollIntoView({ behavior: "smooth", block: "center" });
       } else if (id === "catalogs") {

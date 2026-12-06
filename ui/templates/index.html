@@ -2224,6 +2224,27 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
       </div>
 
+      <div id="asst-addons-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="asst-addons-backdrop"></div>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="asst-addons-title">
+          <div class="modal-head">
+            <h3 id="asst-addons-title"><i class="fa-solid fa-puzzle-piece"></i> Addons</h3>
+            <button class="small" id="asst-addons-close" aria-label="Back"><i class="fa-solid fa-arrow-left"></i> Back</button>
+          </div>
+          <div class="modal-body">
+            <p class="hint">These work locally and sync with your farm when connected.</p>
+            <div class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px">
+              <button class="server-chip" data-addon-goto="addons-rag"><b>Memory</b><span class="chip-sub">brain, Qdrant, Obsidian</span></button>
+              <button class="server-chip" data-addon-goto="addons-skills"><b>Skills</b><span class="chip-sub">reusable instructions</span></button>
+              <button class="server-chip" data-addon-goto="addons-mcp"><b>MCP servers</b><span class="chip-sub">tools and integrations</span></button>
+              <button class="server-chip" data-addon-goto="addons-prompts"><b>Prompts</b><span class="chip-sub">templates and commands</span></button>
+              <button class="server-chip" data-addon-goto="addons-agents"><b>Agents</b><span class="chip-sub">custom sub-agent roles</span></button>
+              <button class="server-chip" data-addon-goto="addons-plugins"><b>Plugins</b><span class="chip-sub">desktop plugin tools</span></button>
+              <button class="server-chip" data-addon-goto="addons-terminal"><b>Terminals</b><span class="chip-sub">sandbox and local shell</span></button>
+            </div>
+          </div>
+        </div>
+      </div>
       <div id="addons-logs-modal" class="modal hidden" aria-hidden="true">
         <div class="modal-backdrop" id="addons-logs-backdrop"></div>
         <div class="modal-dialog" role="dialog" aria-modal="true" style="max-width:900px; width:min(96vw,900px)">
