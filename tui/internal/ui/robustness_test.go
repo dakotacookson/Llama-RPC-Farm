@@ -222,3 +222,16 @@ func TestToolWithOutputIsNotRunning(t *testing.T) {
 		t.Fatal("tool with output must not render as running")
 	}
 }
+
+func TestStreamEventsDropOutOfOrderSeq(t *testing.T) {
+	m := New(Options{})
+	m.handleStreamEvent(map[string]any{"seq": float64(5)})
+	m.handleStreamEvent(map[string]any{"seq": float64(4), "error": "stale"})
+	if m.err != "" {
+		t.Fatalf("stale event applied: %q", m.err)
+	}
+	m.handleStreamEvent(map[string]any{"seq": float64(6)})
+	if m.lastSeq != 6 {
+		t.Fatalf("lastSeq = %d, want 6", m.lastSeq)
+	}
+}

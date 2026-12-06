@@ -25212,6 +25212,7 @@ async function asstSend(opts = {}) {
 
   _asstSetStatus("generating…", "status-warn");
   let full = "", reasoning = "", usedModel = "";
+  let lastSeq = 0;
   let streamSkel = null, renderRaf = 0;
   let recalled = [], toolTrace = [];
   const t0 = performance.now();
@@ -25235,15 +25236,21 @@ async function asstSend(opts = {}) {
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = "";
-    let segments = [];
-    let segText = "";
-    const flushTextSegment = () => {
-      if (segText.trim()) segments.push({ type: "text", text: segText });
-      segText = "";
+    // One ordered timeline is the source of truth for the final transcript.
+    // Tool rows may still be patched in place while streaming, but their
+    // position is fixed here by the server-assigned event order.
+    let timeline = [], tlText = null;
+    const pushTextDelta = (t) => {
+      if (!t) return;
+      if (!tlText) {
+        tlText = { kind: "text", text: "" };
+        timeline.push(tlText);
+      }
+      tlText.text += t;
     };
     const pushToolSegment = (row) => {
-      flushTextSegment();
-      segments.push({ type: "tool", row });
+      tlText = null;
+      timeline.push({ kind: "tool", row });
     };
     let lastMemSig = "", lastReasonSig = "";
     const memSig = () => recalled.map(h =>
@@ -25469,6 +25476,10 @@ async function asstSend(opts = {}) {
       if (!payload) return;
       if (payload === "[DONE]") { sawDone = true; return; }
       let ev; try { ev = JSON.parse(payload); } catch (_) { return; }
+      if (typeof ev.seq === "number") {
+        if (ev.seq <= lastSeq) return;
+        lastSeq = ev.seq;
+      }
       if (ev.error) throw new Error(ev.error);
       if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
       if (ev.model_info) { usedModel = String(ev.model_info.id || ""); return; }
@@ -25603,7 +25614,7 @@ async function asstSend(opts = {}) {
         cc = cc.map(x => (x && typeof x === "object") ? (x.text || "") : String(x)).join("");
       }
       if (rd) reasoning += rd;
-      if (cc) { full += cc; segText += cc; }
+      if (cc) { full += cc; pushTextDelta(cc); }
       if (cc || rd) render();
     };
     for (;;) {
@@ -25618,12 +25629,14 @@ async function asstSend(opts = {}) {
     if (!sawDone && !_asst.stopRequested) {
       throw new Error("response interrupted — the connection dropped before completion");
     }
-    flushTextSegment();
     // The SSE turn is over, so no tool can still be running. Close any row
     // whose result event was lost or never emitted.
     toolTrace.forEach((t) => {
       if (t.output == null) t.output = "[finished — no output returned]";
     });
+    const segments = timeline.map(e => e.kind === "tool"
+      ? { type: "tool", row: e.row }
+      : { type: "text", text: e.text });
     if (!full && !reasoning) full = "The model returned no text. Retry the message or switch models.";
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     // Preserve whatever the user chose while the group was live. Never force

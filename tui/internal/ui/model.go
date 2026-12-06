@@ -106,6 +106,7 @@ type Model struct {
 	streamRetry   int
 	toolTrace     []api.Tool
 	curIndex      int
+	lastSeq       int64
 
 	sidebar       bool
 	sidebarCursor int
@@ -1157,6 +1158,7 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 		m.toolTrace = nil
+		m.lastSeq = 0
 		m.usedModel = ""
 		m.curIndex = -1
 		m.agents = nil
@@ -2390,6 +2392,7 @@ func (m *Model) beginSend(text string) tea.Cmd {
 	m.notice = ""
 	m.retryText = text
 	m.toolTrace = nil
+	m.lastSeq = 0
 	images := append([]string{}, m.pendingImages...)
 	if text == "" && (len(images) > 0 || len(m.pendingDocs) > 0) {
 		text = "[attachment]"
@@ -2468,6 +2471,13 @@ func (m *Model) setTodosFrom(raw any) {
 }
 
 func (m *Model) handleStreamEvent(ev map[string]any) {
+	if v, ok := ev["seq"].(float64); ok {
+		seq := int64(v)
+		if seq <= m.lastSeq {
+			return
+		}
+		m.lastSeq = seq
+	}
 	if v, ok := ev["error"]; ok && v != nil {
 		m.err = fmt.Sprint(v)
 	}
