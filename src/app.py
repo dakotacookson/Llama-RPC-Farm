@@ -565,40 +565,50 @@ for _mpath in ("/mcp", "/mcp/"):
 
 @app.on_event("startup")
 async def _start_farm_addons():
+    def _step(name):
+        print(f"[startup] {name}", flush=True)
+    _step("farm-addons")
     try:
         import farm_addons
         await farm_addons.startup()
     except Exception as e:
-        print(f"[farm-addons] startup failed: {e}")
+        print(f"[farm-addons] startup failed: {e}", flush=True)
+    _step("standalone-sync")
     try:  # standalone: background sync with a paired farm (no-op otherwise)
         import standalone_sync
         standalone_sync.start()
     except Exception as e:
-        print(f"[standalone-sync] startup failed: {e}")
+        print(f"[standalone-sync] startup failed: {e}", flush=True)
+    _step("memory-reindex")
     try:  # synced memory waiting for (re)embedding
         import memory_reindex
         memory_reindex.start_if_needed()
     except Exception as e:
-        print(f"[memory-reindex] startup failed: {e}")
+        print(f"[memory-reindex] startup failed: {e}", flush=True)
+    _step("plain-http")
     try:
         await _plain_cfg.start()
     except Exception as e:
-        print(f"[farm-addons-http] startup failed: {e}")
+        print(f"[farm-addons-http] startup failed: {e}", flush=True)
+    _step("automation")
     try:
         import assistant_automation
         await assistant_automation.start()
     except Exception as e:
-        print(f"[automation] startup failed: {e}")
+        print(f"[automation] startup failed: {e}", flush=True)
+    _step("board-scheduler")
     try:
         import assistant_board_scheduler
         assistant_board_scheduler.start()
     except Exception as e:
-        print(f"[board-scheduler] startup failed: {e}")
+        print(f"[board-scheduler] startup failed: {e}", flush=True)
+    _step("chief")
     try:
         import assistant_chief
         assistant_chief.start()
     except Exception as e:
-        print(f"[chief] startup failed: {e}")
+        print(f"[chief] startup failed: {e}", flush=True)
+    _step("done")
 
 
 @app.on_event("shutdown")
