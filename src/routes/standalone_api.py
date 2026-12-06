@@ -271,9 +271,75 @@ async def diagnostics(request: Request):
             checks += await asyncio.gather(
                 *[_provider_check(client, p) for p in providers])
     checks += await run_in_threadpool(_local_checks, owner)
+    try:
+        import secrets_vault
+        secrets_vault._get_fernet()
+        where = secrets_vault.VAULT_KEY_STORE or "file"
+        checks.append(_check(
+            "vault", "Secret storage", "ok" if "keychain" in where or
+            where in ("secret-service", "dpapi-file") else "warn",
+            {"macos-keychain": "macOS Keychain", "secret-service": "system keyring",
+             "dpapi-file": "Windows data protection"}.get(where, "key file (0600)"),
+            "" if "keychain" in where or where in ("secret-service", "dpapi-file")
+            else "No system keyring found; saved keys are encrypted with a key "
+                 "file only you can read. Install a keyring (e.g. gnome-keyring) "
+                 "to use it."))
+    except Exception:  # noqa: BLE001
+        pass
     worst = ("fail" if any(c["status"] == "fail" for c in checks) else
              "warn" if any(c["status"] == "warn" for c in checks) else "ok")
     return {"status": worst, "checks": checks, "generated": int(time.time())}
+
+
+_REDACT = [
+    (r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]{8,}", r"\1[redacted]"),
+    (r"\b(sk|lf|local|farm)-[A-Za-z0-9_-]{12,}", r"\1-[redacted]"),
+    (r"(?i)(\"?(?:api_key|key|token|password|secret)\"?\s*[:=]\s*\"?)[^\s\",]{6,}",
+     r"\1[redacted]"),
+]
+
+
+def redact(text: str) -> str:
+    import re
+    for pat, rep in _REDACT:
+        text = re.sub(pat, rep, text)
+    for secret in (standalone.launch_token(), standalone.profile_key()):
+        if secret:
+            text = text.replace(secret, "[redacted]")
+    return text
+
+
+@router.get("/diagnostics/bundle")
+async def diagnostics_bundle(request: Request):
+    """A zip to attach to a bug report: diagnostics, versions, redacted log
+    tail. No profile data, no secrets."""
+    import io
+    import json
+    import platform
+    import zipfile
+    from fastapi.responses import Response
+    diag = await diagnostics(request)
+    ov = await overview(request)
+    ov.pop("data_dir", None)
+    info = {"version": standalone._version(), "python": platform.python_version(),
+            "os": platform.platform(), "device": standalone.profile_info().get("device"),
+            "generated": int(time.time())}
+    log = ""
+    try:
+        with open(os.path.join(_data_dir(), "sidecar.log"), encoding="utf-8",
+                  errors="replace") as f:
+            log = f.read()[-200_000:]
+    except OSError:
+        pass
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("info.json", json.dumps(info, indent=1))
+        z.writestr("diagnostics.json", redact(json.dumps(diag, indent=1)))
+        z.writestr("overview.json", redact(json.dumps(ov, indent=1, default=str)))
+        z.writestr("sidecar.log", redact(log))
+    name = f"local-harness-diagnostics-{time.strftime('%Y%m%d-%H%M%S')}.zip"
+    return Response(buf.getvalue(), media_type="application/zip",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
 
 
 @router.get("/backups")
