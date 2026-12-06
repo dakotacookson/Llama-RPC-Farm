@@ -73,14 +73,111 @@ def _get_salt_hex():
     return s
 
 
+# ---------------- vault key file ----------------
+# The Fernet key used to live in .env next to the ciphertext, so any copy of
+# .env (backup, support bundle, synced folder) carried both. It now lives in a
+# per-install 0600 file in the user's config directory, outside the project.
+# The file name is tied to this vault's path, so several installs for one OS
+# user never share or overwrite each other's key. A legacy FARM_SECRET_KEY in
+# .env is moved there once (written and read back before .env is touched).
+# A real FARM_SECRET_KEY environment variable (not from .env) still wins, for
+# deployments that inject the key from a secret manager.
+
+def _config_home():
+    override = (os.environ.get("FARM_VAULT_KEY_DIR") or "").strip()
+    if override:
+        return override
+    if os.name == "nt":
+        root = os.environ.get("APPDATA") or os.path.expanduser("~")
+    elif os.uname().sysname == "Darwin":
+        root = os.path.expanduser("~/Library/Application Support")
+    else:
+        root = (os.environ.get("XDG_CONFIG_HOME")
+                or os.path.expanduser("~/.config"))
+    return os.path.join(root, "llama-farm")
+
+
+def vault_key_path():
+    tag = hashlib.sha256(
+        os.path.abspath(ENV_PATH).encode("utf-8")).hexdigest()[:16]
+    return os.path.join(_config_home(), f"vault-{tag}.key")
+
+
+def _read_key_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _write_key_file(path, key):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(key + "\n")
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    if _read_key_file(path) != key:
+        raise RuntimeError(f"vault key file did not read back: {path}")
+
+
+def _env_file_value(name):
+    prefix = f"{name}="
+    for line in _read_env_lines():
+        s = line.strip()
+        if s.startswith(prefix):
+            return s[len(prefix):].strip().strip('"').strip("'")
+    return ""
+
+
+def _vault_key():
+    in_file = _env_file_value("FARM_SECRET_KEY")
+    env_key = (os.environ.get("FARM_SECRET_KEY") or "").strip()
+    if env_key and env_key != in_file:
+        return env_key          # injected by the process environment
+    path = vault_key_path()
+    file_key = _read_key_file(path)
+    if in_file:
+        if file_key and file_key != in_file:
+            # never overwrite a different key: keep using .env's, loudly
+            import logging
+            logging.getLogger("secrets_vault").warning(
+                "vault key in %s differs from .env; leaving .env key in place",
+                path)
+            return in_file
+        if not file_key:
+            _write_key_file(path, in_file)
+        delete_env_value("FARM_SECRET_KEY")
+        return in_file
+    if file_key:
+        return file_key
+    key = Fernet.generate_key().decode()
+    _write_key_file(path, key)
+    return key
+
+
+_FERNET_CACHE = {}
+
+
 def _get_fernet():
     if Fernet is None:
         raise RuntimeError("cryptography package is required (pip install -r requirements.txt)")
-    key = (os.environ.get("FARM_SECRET_KEY") or "").strip()
-    if not key:
-        key = Fernet.generate_key().decode()
-        set_env_value("FARM_SECRET_KEY", key)
-    return Fernet(key.encode())
+    # keyed on everything that selects the key, so tests that repoint the
+    # vault or set an env key never see a stale Fernet
+    ck = (os.path.abspath(ENV_PATH), os.environ.get("FARM_SECRET_KEY") or "",
+          vault_key_path())
+    f = _FERNET_CACHE.get(ck)
+    if f is None or (ck[1] == "" and not os.path.exists(ck[2])):
+        f = Fernet(_vault_key().encode())
+        _FERNET_CACHE.clear()
+        _FERNET_CACHE[(ck[0], os.environ.get("FARM_SECRET_KEY") or "",
+                       ck[2])] = f
+    return f
 
 
 # ---------------- password hashing (verification only) ----------------

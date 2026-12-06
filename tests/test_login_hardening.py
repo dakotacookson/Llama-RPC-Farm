@@ -67,3 +67,48 @@ def test_purge_drops_legacy_and_expired(tmp_path, monkeypatch):
     assert "legacyrawsid" not in text
     assert secrets_vault.get_web_session("keep-me") == "alice"
     assert "WEB_SESSION_legacyrawsid" not in os.environ
+
+
+# ---------------- vault key file ----------------
+
+def test_new_vault_key_lives_outside_env(tmp_path, monkeypatch):
+    _vault(tmp_path, monkeypatch)
+    monkeypatch.setenv("FARM_VAULT_KEY_DIR", str(tmp_path / "keys"))
+    enc = secrets_vault.encrypt_value("hello")
+    env_text = (tmp_path / "v.env").read_text() if (tmp_path / "v.env").exists() else ""
+    assert "FARM_SECRET_KEY" not in env_text
+    kp = secrets_vault.vault_key_path()
+    assert kp.startswith(str(tmp_path / "keys"))
+    assert oct(os.stat(kp).st_mode & 0o777) == "0o600"
+    assert secrets_vault.decrypt_value(enc) == "hello"
+
+
+def test_legacy_env_key_is_migrated(tmp_path, monkeypatch):
+    from cryptography.fernet import Fernet
+    _vault(tmp_path, monkeypatch)
+    monkeypatch.setenv("FARM_VAULT_KEY_DIR", str(tmp_path / "keys"))
+    key = Fernet.generate_key().decode()
+    enc = Fernet(key.encode()).encrypt(b"secret").decode()
+    (tmp_path / "v.env").write_text(f"FARM_SECRET_KEY={key}\nX_ENC={enc}\n")
+    monkeypatch.setenv("FARM_SECRET_KEY", key)   # as load_dotenv would
+    assert secrets_vault.decrypt_value(enc) == "secret"
+    assert "FARM_SECRET_KEY" not in (tmp_path / "v.env").read_text()
+    assert open(secrets_vault.vault_key_path()).read().strip() == key
+    assert "FARM_SECRET_KEY" not in os.environ
+    assert secrets_vault.decrypt_value(enc) == "secret"
+
+
+def test_conflicting_key_file_never_overwritten(tmp_path, monkeypatch):
+    from cryptography.fernet import Fernet
+    _vault(tmp_path, monkeypatch)
+    monkeypatch.setenv("FARM_VAULT_KEY_DIR", str(tmp_path / "keys"))
+    other = Fernet.generate_key().decode()
+    os.makedirs(tmp_path / "keys")
+    with open(secrets_vault.vault_key_path(), "w") as f:
+        f.write(other)
+    key = Fernet.generate_key().decode()
+    (tmp_path / "v.env").write_text(f"FARM_SECRET_KEY={key}\n")
+    enc = Fernet(key.encode()).encrypt(b"s").decode()
+    assert secrets_vault.decrypt_value(enc) == "s"
+    assert open(secrets_vault.vault_key_path()).read().strip() == other
+    assert "FARM_SECRET_KEY" in (tmp_path / "v.env").read_text()

@@ -21,6 +21,9 @@ os.environ["FARM_ROTATE_SHARED_AGENT_TOKENS"] = "0"
 # IP-heal re-push must never write swap files from a unit test; the
 # dedicated test re-enables it and stubs the push.
 os.environ["FARM_IP_REPUSH_DISABLE"] = "1"
+# Vault key files go to a throw-away dir, never the developer's ~/.config.
+import tempfile as _tempfile
+os.environ["FARM_VAULT_KEY_DIR"] = _tempfile.mkdtemp(prefix="farm-vault-key-")
 
 
 class _FakeMachines:
