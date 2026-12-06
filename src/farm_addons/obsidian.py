@@ -9,6 +9,8 @@ import os
 import shutil
 import ssl
 import subprocess
+
+from subprocess_hidden import hidden_kwargs
 import sys
 import time
 import urllib.error
@@ -260,7 +262,7 @@ def install() -> dict:
         return {"ok": False, "error": f"download failed: {e}"}
     os.chmod(dest, 0o755)
     try:
-        subprocess.run([dest, "--appimage-extract"], cwd=s["install_dir"],
+        subprocess.run([dest, "--appimage-extract"], cwd=s["install_dir"], **hidden_kwargs(),
                        capture_output=True, timeout=180)
     except Exception as e:
         return {"ok": False, "error": f"extract failed: {e}", "appimage": dest}
@@ -317,7 +319,7 @@ def start() -> dict:
             cmd = ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24"] + cmd
     try:
         with open(log, "ab") as f:
-            subprocess.Popen(cmd, stdout=f, stderr=f, start_new_session=True,
+            subprocess.Popen(cmd, stdout=f, stderr=f, start_new_session=True, **hidden_kwargs(),
                              env=env)
     except Exception as e:
         return {"ok": False, "error": str(e)}
@@ -362,7 +364,7 @@ def stop() -> dict:
         return {"ok": False, "error": "not installed"}
     try:
         if os.name == "nt":
-            subprocess.run(["taskkill", "/IM", "obsidian.exe", "/F"],
+            subprocess.run(["taskkill", "/IM", "obsidian.exe", "/F"], **hidden_kwargs(),
                            capture_output=True, timeout=10)
         elif sys.platform == "darwin":
             subprocess.run(["killall", "Obsidian"], capture_output=True,

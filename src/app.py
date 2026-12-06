@@ -6,6 +6,8 @@ import os
 import re
 import shutil
 import subprocess
+
+from subprocess_hidden import hidden_kwargs
 import sys
 import tempfile
 import time
@@ -217,7 +219,7 @@ def _terminate_pid(pid):
     pid = int(pid)
     if os.name == "nt":
         try:
-            subprocess.run(["taskkill", "/PID", str(pid), "/F"],
+            subprocess.run(["taskkill", "/PID", str(pid), "/F"], **hidden_kwargs(),
                            capture_output=True, timeout=10)
         except Exception:
             pass

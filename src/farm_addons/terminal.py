@@ -10,6 +10,8 @@ import os
 import re
 import shutil
 import subprocess
+
+from subprocess_hidden import hidden_kwargs
 import sys
 import urllib.error
 import urllib.request
@@ -156,7 +158,8 @@ def _run(args, timeout=600) -> dict:
                 "install": install_hint()}
     try:
         r = subprocess.run([b] + list(args), capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout)
+                           encoding="utf-8", errors="replace", timeout=timeout,
+                           **hidden_kwargs())
         return {"ok": r.returncode == 0, "code": r.returncode,
                 "out": (r.stdout or "").strip(), "err": (r.stderr or "").strip()}
     except Exception as e:
