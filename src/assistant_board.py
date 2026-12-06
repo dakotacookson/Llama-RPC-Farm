@@ -490,10 +490,39 @@ def list_boards(owner: str) -> list:
             c.close()
 
 
-def create_board(owner: str, name: str) -> dict:
+def ensure_board(owner: str, board_id: str, name: str = "Chat board") -> dict:
+    """Get or create the board owned by one chat id."""
+    bid = str(board_id or "").strip()[:120]
+    if not bid:
+        return create_board(owner, name)
+    with _LOCK:
+        c = _conn()
+        try:
+            row = c.execute("SELECT * FROM boards WHERE owner=? AND id=?",
+                            (str(owner or ""), bid)).fetchone()
+            if row is not None:
+                return {"id": str(row["id"]), "name": str(row["name"]),
+                        "created": row["created"], "updated": row["updated"]}
+            now = _now()
+            c.execute(
+                "INSERT INTO boards (id,owner,name,created,updated) "
+                "VALUES (?,?,?,?,?)", (bid, str(owner or ""), name, now, now))
+            _meta_set(c, str(owner or ""), bid, "settings",
+                      _dumps(dict(DEFAULT_SETTINGS, auto_dispatch=True)))
+            _activity(c, str(owner or ""), "board_created",
+                      actor_type="system", actor_id="chat",
+                      details={"board_id": bid, "name": name, "chat": True})
+            c.commit()
+            return {"id": bid, "name": name, "created": now,
+                    "updated": now, "cards": 0}
+        finally:
+            c.close()
+
+
+def create_board(owner: str, name: str, board_id: str = "") -> dict:
     owner = str(owner or "")
     name = str(name or "").strip()[:80] or "Board"
-    bid = uuid.uuid4().hex[:10]
+    bid = str(board_id or "").strip()[:120] or uuid.uuid4().hex[:10]
     now = _now()
     with _LOCK:
         c = _conn()

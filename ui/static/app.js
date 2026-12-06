@@ -22371,9 +22371,11 @@ function _asstAddMessage(role, text, images, opts = {}) {
     const reasoning = String(opts.reasoning || "");
     const reasonHtml = reasoning ? _asstReasoningHtml(reasoning) : "";
     const segs = Array.isArray(opts.segments) ? opts.segments : [];
+    // Legacy messages may only have the flat tools list. It is a duplicate
+    // summary of completed calls; ordered segments are the source of truth.
     div.innerHTML = reasonHtml + (segs.length
       ? _asstSegmentsHtml(segs)
-      : (_asstToolTraceHtml(opts.tools) + _asstAnswerHtml(text)));
+      : _asstAnswerHtml(text));
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "asst-msg-copy";
@@ -23533,7 +23535,8 @@ function _asstAgentTerminal(st) {
 
 function _asstAgentVisible(a) {
   if (!a) return false;
-  if (a.board_card_id || a.automation_id) return true;
+  // Chat surfaces show only agents owned by this chat. Board-card workers and
+  // automation runs belong to their own panes, not the finished chat.
   if (!_asst.chatId) return false;
   return a.parent_chat === _asst.chatId;
 }
@@ -24467,8 +24470,8 @@ async function _asstSelectChat(id) {
   if (!id) return;
   // Re-selecting the chat that is currently streaming must not reload the
   // persisted (incomplete) transcript over the live DOM.
-  if (id === (_asst.chatId || "") &&
-      (_asst.busy || _asst.requestActive)) {
+  if (_asst.busy || _asst.requestActive) {
+    toast("Finish or stop the current response before switching chats", "warn");
     _asstRenderChatList();
     return;
   }
@@ -24675,9 +24678,9 @@ async function _asstSaveHistory() {
     messages: _asst.history.map(m => ({
       role: m.role, content: m.content,
       ...(m.reasoning ? { reasoning: m.reasoning } : {}),
-      ...(Array.isArray(m.tools) && m.tools.length ? { tools: m.tools } : {}),
       ...(Array.isArray(m.segments) && m.segments.length
-        ? { segments: m.segments } : {}),
+        ? { segments: m.segments }
+        : (Array.isArray(m.tools) && m.tools.length ? { tools: m.tools } : {})),
     })),
     pinned_docs: (_asst.pinnedDocs || []).map(d => d.doc_id),
     workspace: String((_asst.cfg || {}).desktop_agent_workspace || ""),
@@ -25363,7 +25366,7 @@ async function asstSend(opts = {}) {
       wrap.appendChild(md);
       live.body.appendChild(wrap);
       live.answerEl = wrap; live.answerMd = md;
-      const entry = { kind: "text", text: "", md,
+      const entry = { kind: "text", text: "", md, el: wrap,
                       rawRendered: 0, rawCarry: "" };
       timeline.push(entry);
       live.answerEntry = entry;
@@ -25507,7 +25510,20 @@ async function asstSend(opts = {}) {
         live.reasonMd.innerHTML = _asstReasoningBodyHtml(live.reasonEntry.text);
       }
       if (live.answerEntry) {
-        appendStreamWords(live.answerEntry, live.answerEntry.text);
+        // Render markdown while streaming, not only at the end. Reparse on a
+        // small length/time threshold so headings, lists, and paragraphs are
+        // readable mid-stream without parsing on every animation frame.
+        const entry = live.answerEntry;
+        const txt = String(entry.text || "");
+        const nowMs = performance.now();
+        if (txt.length !== entry.mdLen &&
+            (!entry.mdAt || txt.length - (entry.mdLen || 0) >= 24 ||
+             nowMs - entry.mdAt > 120)) {
+          entry.md.innerHTML = assistantMd(txt);
+          entry.mdLen = txt.length;
+          entry.mdAt = nowMs;
+          entry.rawCarry = "";
+        }
         holder.classList.remove("thinking");
         holder.classList.add("answering");
       } else if (live.reasonEntry) {
@@ -25717,33 +25733,19 @@ async function asstSend(opts = {}) {
     // pending frame used to be cancelled here, dropping the final paragraph.
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     doRender();
-    // Keep the live, correctly-ordered DOM. Do not rebuild by type at the end.
-    if (live.body) {
-      // Re-render the last answer block from its full source so a dropped
-      // final animation frame can never hide the final report.
-      if (live.answerEntry && String(live.answerEntry.text || "").trim()) {
-        live.answerMd.innerHTML = assistantMd(live.answerEntry.text);
-        live.answerEntry.rawCarry = "";
-      }
-      if (live.reasonEntry) {
-        live.reasonMd.innerHTML = _asstReasoningBodyHtml(live.reasonEntry.text);
-      }
-      if (!full && !reasoning) {
-        const hint = document.createElement("p");
-        hint.className = "hint";
-        hint.textContent = "The model returned no text. Retry the message or switch models.";
-        live.body.appendChild(hint);
-      }
-      holder.classList.remove("thinking");
-      holder.classList.add("answering");
-    } else {
-      const finalAnswer = full
-        ? _asstAnswerHtml(full)
-        : (reasoning ? '<p class="hint">No final text was returned.</p>' : _asstAnswerHtml(full));
-      holder.innerHTML = (reasoning ? _asstReasoningHtml(reasoning) : "") + memHtml() + (segments.length
-          ? _asstSegmentsHtml(segments)
-          : (toolHtml() + `<div class="chat-answer">${finalAnswer}</div>`));
-    }
+    // The persisted segments are the canonical transcript. Rebuild the final
+    // live DOM from them so it is byte-for-byte the same view a refresh shows;
+    // this also prevents any live-only duplicate/legacy tool blocks.
+    const finalAnswer = full
+      ? _asstAnswerHtml(full)
+      : (reasoning ? '<p class="hint">No final text was returned.</p>'
+                   : _asstAnswerHtml(full));
+    holder.innerHTML = memHtml() + (segments.length
+      ? _asstSegmentsHtml(segments)
+      : ((reasoning ? _asstReasoningHtml(reasoning) : "") +
+         `<div class="chat-answer">${finalAnswer}</div>`));
+    holder.classList.remove("thinking");
+    holder.classList.add("answering");
     renderMermaidIn(holder);
     if (_asstTodos.length &&
         _asstTodos.every(t => t.status === "completed" || t.status === "cancelled")) {
@@ -25810,8 +25812,9 @@ async function asstSend(opts = {}) {
     if (stopped) {
       holder.innerHTML = (reasoning
         ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
-        : "") + toolHtml() + memHtml() +
-        `<div class="chat-answer">${_asstAnswerHtml(full || "_(stopped)_")}</div>`;
+        : "") + memHtml() + (segments.length
+          ? _asstSegmentsHtml(segments)
+          : `<div class="chat-answer">${_asstAnswerHtml(full || "_(stopped)_")}</div>`);
       renderMermaidIn(holder);
       if (full || reasoning) {
         _asst.history.push({ role: "assistant", content: full,

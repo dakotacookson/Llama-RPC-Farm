@@ -1862,6 +1862,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.chatPickerExport = false
 				return m, m.exportChatCmd(id, "")
 			}
+			if m.busy {
+				return m, m.noticeCmd("finish or stop the current response before switching chats")
+			}
 			if m.chatAvailable(m.chats[m.chatCursor]) {
 				m.chatPicker = false
 				return m, m.loadChat(id)
@@ -1890,6 +1893,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			rows := m.searchRows()
 			if m.searchCursor >= 0 && m.searchCursor < len(rows) {
 				c := rows[m.searchCursor]
+				if m.busy {
+					return m, m.noticeCmd("finish or stop the current response before switching chats")
+				}
 				if !m.chatAvailable(c) {
 					return m, m.noticeCmd("session's machine backend is unavailable — cannot open")
 				}
@@ -3154,19 +3160,8 @@ func (m *Model) renderToolBlock(key string, tools []api.Tool, width int) string 
 	if failedCount > 0 && (failedCount == len(tools) || lastFailed) {
 		failed = true
 	}
-	// Auto-open once when a running group first appears so rows stream into
-	// it. After that, respect the user's open/closed choice; a newly arriving
-	// row must never force a closed group back open.
-	if running && !m.toolSeen[key] {
-		if m.toolSeen == nil {
-			m.toolSeen = map[string]bool{}
-		}
-		m.toolSeen[key] = true
-		if m.toolOpen == nil {
-			m.toolOpen = map[string]bool{}
-		}
-		m.toolOpen[key] = true
-	}
+	// Tool groups are collapsed by default, matching the GUI. Clicking the
+	// group header toggles it; a running group is never forced open.
 	open := m.toolDetails || m.toolOpen[key]
 	arrow := "▸"
 	if open {
@@ -3551,14 +3546,8 @@ func (m *Model) renderLog() string {
 				si++
 			}
 		} else {
-			if len(msg.Tools) > 0 {
-				lineNo := strings.Count(b.String(), "\n")
-				key := fmt.Sprintf("%d:g0", idx)
-				tb := m.renderToolBlock(key, msg.Tools, m.viewport.Width-4)
-				lines := strings.Count(tb, "\n") + 1
-				m.clickRegions = append(m.clickRegions, clickRegion{Start: lineNo, End: lineNo + lines - 1, Kind: "tool", Index: idx, ID: key})
-				b.WriteString(tb + "\n")
-			}
+			// Legacy messages without ordered segments still render their text;
+			// the flat Tools list is no longer shown (parity with the GUI).
 			if msg.Content != "" {
 				text := msg.Content
 				if revealRemaining >= 0 && len(text) > revealRemaining {
@@ -3570,9 +3559,19 @@ func (m *Model) renderLog() string {
 			}
 		}
 	}
-	if len(m.agents) > 0 {
+	liveAgents := make([]map[string]any, 0, len(m.agents))
+	for _, a := range m.agents {
+		if fmt.Sprint(a["parent_chat"]) != m.chat.ID {
+			continue
+		}
+		st := fmt.Sprint(a["status"])
+		if st == "running" || st == "queued" || st == "cancelling" {
+			liveAgents = append(liveAgents, a)
+		}
+	}
+	if len(liveAgents) > 0 {
 		b.WriteString("\n" + lipgloss.NewStyle().Foreground(muted).Bold(true).Render("Sub-agents") + "\n")
-		for i, a := range m.agents {
+		for i, a := range liveAgents {
 			if i >= 6 {
 				break
 			}

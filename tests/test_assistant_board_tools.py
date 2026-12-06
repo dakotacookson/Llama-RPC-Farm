@@ -77,17 +77,15 @@ def test_boards_scope_tools_and_owner_global():
     async def run(tool, args, chat="chat-A"):
         return await asst._handle_kanban_tool(tool, args, None, owner, chat)
 
-    first = assistant_board.create_board(owner, "Work")
-    assistant_board.set_current_board(owner, first["id"])
     asyncio.run(run("board_create", {"cards": [{"title": "Card A"}]}))
     out = asyncio.run(run("board_list", {}))
-    assert first["id"] in out and "Card A" in out
+    # Main-chat boards are chat-owned: the chat id is the board id.
+    assert "chat-A" in out and "Card A" in out
 
-    second = assistant_board.create_board(owner, "Personal")
-    assistant_board.set_current_board(owner, second["id"])
-    asyncio.run(run("board_create", {"cards": [{"title": "Card B"}]}))
-    out = asyncio.run(run("board_list", {}))
-    assert second["id"] in out and "Card B" in out and "Card A" not in out
+    asyncio.run(run("board_create", {"cards": [{"title": "Card B"}]},
+                   "chat-B"))
+    out = asyncio.run(run("board_list", {}, "chat-B"))
+    assert "chat-B" in out and "Card B" in out and "Card A" not in out
     out = asyncio.run(run("board_list", {"board_id": "all"}))
     assert "Card A" in out and "Card B" in out
 
@@ -104,10 +102,6 @@ def test_boards_scope_tools_and_owner_global():
         "board_read", {"include_contract": True}, owner, "", "u", "s"))
     assert "global contract" in out
 
-    assistant_board.set_current_board(owner, first["id"])
-    out = asyncio.run(asst._handle_board_tool(
-        "board_read", {"include_contract": True}, owner, "", "u", "s"))
-    assert "global note" not in out and "global contract" not in out
     out = asyncio.run(run("board_list", {}))
     assert "Card A" in out and "Card B" not in out
 

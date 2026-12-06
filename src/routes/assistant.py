@@ -1327,6 +1327,9 @@ def _clean_messages(messages) -> list:
                         })
                 if kept_segs:
                     item["segments"] = kept_segs
+                    # Once an ordered timeline exists, the flat tools list is
+                    # legacy duplication and must not be rendered or exported.
+                    item.pop("tools", None)
         clean.append(item)
     return clean
 
@@ -1611,8 +1614,14 @@ def _clean_workspace(value) -> str:
 
 
 def _chat_view(c: dict, active: str = "") -> dict:
+    msgs = _clean_messages(c.get("messages") or [])
+    # The ordered segments are the transcript. Never expose the legacy flat
+    # tools list to clients or exports.
+    for m in msgs:
+        if isinstance(m, dict):
+            m.pop("tools", None)
     return {"id": c["id"], "title": c.get("title") or "New chat",
-            "messages": c.get("messages") or [],
+            "messages": msgs,
             "pinned_docs": c.get("pinned_docs") or [],
             "workspace": _clean_workspace(c.get("workspace")),
             "harness_id": _clean_harness_id(c.get("harness_id")),
@@ -1696,8 +1705,18 @@ def _get_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
     chat = _find_chat(data, chat_id)
     if chat is None:
         return None
+    # Permanent cleanup: ordered segments supersede the legacy flat tools
+    # list. Drop the duplicate from old stores instead of only hiding it.
+    changed = False
+    for m in (chat.get("messages") or []):
+        if isinstance(m, dict) and m.get("segments") and m.get("tools"):
+            m.pop("tools", None)
+            changed = True
     data["active_chat"] = chat_id
-    _write_store(owner, data, key)
+    if changed:
+        _write_store(owner, data, key)
+    else:
+        _write_store(owner, data, key)
     return _chat_view(chat, chat_id)
 
 
@@ -4433,6 +4452,13 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "Progress updates: before the first tool call, say in one sentence what "
         "you are about to do. After that, update only on a finding, direction "
         "change, or blocker; do not narrate every call.",
+        "Answer formatting: make results easy to scan. Use short paragraphs "
+        "and bullet lists, one item per line, with a blank line between "
+        "sections. Do not pack multiple numbered results into one bold "
+        "paragraph. Prefer `##` section headings plus `-` bullets for "
+        "multi-item answers; keep code and raw tool output in code blocks. "
+        "Never use Markdown tables for ordinary results unless the user "
+        "explicitly asks for a table; prefer headings, paragraphs, and bullets.",
         "Truthful reporting: if a test fails, include the command and relevant "
         "output; if you skipped a step, say so; if the work is done and verified, "
         "state it plainly. Never claim a test passed or a step ran when it did not.",
@@ -5263,6 +5289,25 @@ async def _software_team_start(owner: str, board: str, goal: str,
     return "\n".join(lines)
 
 
+def _cancel_card_agents(owner: str, card: dict) -> None:
+    """Stop every worker attached to a card that reached a terminal state."""
+    aid = str(card.get("assignee_agent_id") or "")
+    if aid:
+        try:
+            assistant_agents.cancel(aid)
+        except Exception:
+            pass
+    cid = str(card.get("id") or "")
+    if not cid:
+        return
+    for a in list(assistant_agents.list_for(owner)):
+        if str(a.get("board_card_id") or "") == cid:
+            try:
+                assistant_agents.cancel(a["id"])
+            except Exception:
+                pass
+
+
 _ASKED_BLOCKED: set = set()
 
 
@@ -5279,7 +5324,10 @@ async def _recover_stale_reviews(owner: str, chat_id: str = "",
         status = str(card.get("status") or "")
         if status == "review":
             rid = str(card.get("reviewer_agent") or "")
-            rev = assistant_agents.get(rid) if rid else None
+            if not rid:
+                # Manual review with no assigned reviewer is valid.
+                continue
+            rev = assistant_agents.get(rid)
             if rev and str(rev.get("status") or "") not in (
                     "done", "error", "cancelled"):
                 continue
@@ -5328,6 +5376,18 @@ async def _recover_stale_reviews(owner: str, chat_id: str = "",
 async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                               owner: str, chat_id: str) -> str:
     import assistant_board
+    # Each main chat owns exactly one board, keyed by chat id. Everything on
+    # that board (including auto-dispatched cards) belongs to this chat.
+    default_board = ""
+    if chat_id:
+        try:
+            default_board = assistant_board.ensure_board(
+                owner, chat_id, "Chat board")["id"]
+            assistant_board.set_current_board(owner, default_board)
+        except Exception:
+            default_board = chat_id
+    else:
+        default_board = assistant_board.current_board(owner)
     await _recover_stale_reviews(
         owner, chat_id, _login_name(request) if request is not None else "")
     try:
@@ -5343,9 +5403,11 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                     + (" · current" if b["id"] == cur else ""))
             return "\n".join(lines)
         if tool == "board_new":
-            name = str(args.get("name") or "").strip()
-            if not name:
-                return "[error] board_new needs a name"
+            name = str(args.get("name") or "").strip() or "Chat board"
+            if chat_id:
+                board = assistant_board.ensure_board(owner, chat_id, name)
+                return (f"chat board {board['id']} ({board['name']}) — "
+                        "this chat owns it")
             board = assistant_board.create_board(owner, name)
             if args.get("select", True) is not False:
                 assistant_board.set_current_board(owner, board["id"])
@@ -5353,8 +5415,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                     + (" and selected it" if args.get("select", True) is not False
                        else ""))
         if tool == "board_create":
-            board = str(args.get("board_id") or "") or \
-                assistant_board.current_board(owner)
+            board = str(args.get("board_id") or "") or default_board
             if not board:
                 return ("[error] no board selected — create or select a board "
                         "in Agents → Board first")
@@ -5375,6 +5436,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                         mapped.append(created[d]["id"])
                     elif isinstance(d, str) and d:
                         mapped.append(d)
+                want_status = str(item.get("status") or "backlog")
                 c = assistant_board.create_card(
                     owner, str(item.get("board_id") or board),
                     str(item.get("title") or ""), str(item.get("body") or ""),
@@ -5386,7 +5448,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                     workspace_path=str(item.get("workspace_path") or ""),
                     depends_on=mapped,
                     parent_id=str(item.get("parent_id") or ""),
-                    status=str(item.get("status") or "backlog"),
+                    status=want_status,
                     created_by_type="agent", created_by="harness")
                 created.append(c)
             if not created:
@@ -5394,8 +5456,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
             return "created " + ", ".join(
                 f"{c['id']} ({c['title']})" for c in created)
         if tool == "board_contract":
-            bid = str(args.get("board_id") or "") or \
-                assistant_board.current_board(owner)
+            bid = str(args.get("board_id") or "") or default_board
             if not bid:
                 return ("[error] no board selected — create or select a board "
                         "in Agents → Board first")
@@ -5405,8 +5466,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
         if tool == "software_team":
             if not _control_identity():
                 return "[error] software_team is developer-only"
-            board = str(args.get("board_id") or "") or \
-                assistant_board.current_board(owner)
+            board = str(args.get("board_id") or "") or default_board
             if not board:
                 return ("[error] no board selected — create or select a board "
                         "in Agents → Board first")
@@ -5418,7 +5478,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
             if scope == "all":
                 scope = ""
             elif not scope:
-                scope = assistant_board.current_board(owner) or ""
+                scope = default_board or ""
             board = assistant_board.get_board(owner, scope, include_activity=0)
             lines = [f"scope: {scope or 'all boards'} · "
                      f"{len(board.get('cards') or [])} card(s)"]
@@ -5439,6 +5499,8 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                 fields["agent_profile"] = args.get("agent")
             c = assistant_board.update_card(owner, str(args.get("id") or ""),
                                             updated_by="harness", **fields)
+            if str(c.get("status") or "") in ("cancelled", "done", "blocked"):
+                _cancel_card_agents(owner, c)
             return f"updated {c['id']} → {c['status']}"
         if tool == "board_dispatch":
             c = assistant_board.get_card(owner, str(args.get("id") or ""))
@@ -5460,6 +5522,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
         if tool == "board_land":
             c = assistant_board.land_card(owner, str(args.get("id") or ""),
                                           actor="harness")
+            _cancel_card_agents(owner, c)
             return f"landed {c['id']}"
     except assistant_board.BoardError as e:
         return f"[error] {e.code}: {e}"
@@ -6158,6 +6221,10 @@ _KANBAN_TOOLS = [
                          "description": "Board id; defaults to the selected board"},
             "contract": {"type": "string",
                          "description": "Optional shared contract for this board"},
+            "dispatch": {"type": "boolean",
+                         "description": "Opt in to auto-dispatch ready cards. "
+                                        "Default false: ready cards are created "
+                                        "in backlog and start no workers."},
             "cards": {"type": "array", "items": {"type": "object", "properties": {
                 "title": {"type": "string"},
                 "body": {"type": "string"},
@@ -7634,6 +7701,25 @@ def _tool_args_retryable(name: str, result: str) -> bool:
     return False
 
 
+def _tool_failed(result: str) -> bool:
+    msg = str(result or "").strip()
+    low = msg.lower()
+    if msg.startswith("[error]"):
+        return True
+    if msg.startswith("[exit ") and not msg.startswith("[exit 0]"):
+        return True
+    return "traceback (most recent call last)" in low
+
+
+def _tool_failure_nudge(name: str, result: str) -> str:
+    return ("[retry] `" + name + "` failed: " + str(result or "")[:700] +
+            "\nStop and re-check before retrying: re-read the user's request, "
+            "confirm the selected machine/backend, and double-check the path, "
+            "command, and arguments. Then make a corrected call. Do not repeat "
+            "the identical call; if the same cause persists, switch backend/path "
+            "or use ask_user instead of looping.")
+
+
 def _tool_args_retry_nudge(name: str, result: str) -> str:
     if name == "automation_create":
         return ("[retry] `automation_create` was rejected: " +
@@ -8294,6 +8380,10 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     convo.append({"role": "user",
                                   "content": _tool_args_retry_nudge(
                                       name, text_out)})
+                elif _tool_failed(text_out):
+                    convo.append({"role": "user",
+                                  "content": _tool_failure_nudge(
+                                      name, text_out)})
             if (agent.get("board_dir") and not agent.get("_plan_posted")
                     and rounds == 0):
                 convo.append({"role": "user", "content": _board_nudge(agent)})
@@ -8421,8 +8511,16 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
             if args.get("track_on_board", True) is not False:
                 # Board tracking is optional. No board means run the agent
                 # unmirrored; never block delegation or create an ad-hoc board.
-                board = str(args.get("board_id") or "") or \
-                    assistant_board.current_board(owner)
+                chat_board = getattr(c, "chat_id", "") or ""
+                board = str(args.get("board_id") or "")
+                if not board and chat_board:
+                    try:
+                        board = assistant_board.ensure_board(
+                            owner, chat_board, "Chat board")["id"]
+                    except Exception:
+                        board = chat_board
+                if not board:
+                    board = assistant_board.current_board(owner)
                 if board:
                     try:
                         card = assistant_board.create_card(
@@ -9313,52 +9411,60 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     _alog("tool_call name=%s arg_keys=%s", name,
                           ",".join(sorted(args.keys()))[:200])
                     spec = dispatch.get(name) or {}
-                    if spec.get("kind") == "ask_user":
-                        ask_used = True
-                        text = await _ask_user(args, user, q)
-                    elif spec.get("kind") == "todos":
-                        todos = _normalize_todos(args)
-                        chat_id = getattr(c, "chat_id", "") or ""
-                        _set_master_todos(_owner(request), _store_key(request),
-                                          chat_id, todos)
-                        await q.put(("event", {"todos": {
-                            "chat_id": chat_id, "todos": todos}}))
-                        text = _todo_summary(todos)
-                    elif spec.get("kind") == "board":
-                        text = await _handle_board_tool(
-                            spec.get("tool"), args, _owner(request),
-                            "", user, session)
-                    elif spec.get("kind") == "kanban":
-                        text = await _handle_kanban_tool(
-                            spec.get("tool"), args, request, _owner(request),
-                            str(args.get("chat_id") or
-                                getattr(c, "chat_id", "") or ""))
-                    elif spec.get("kind") == "agents":
-                        text = await _handle_agent_tool(
-                            spec.get("tool"), args, ctx or {}, c, request,
-                            fwd, user, session, companion=companion)
-                    elif spec.get("kind") == "agent_bus":
-                        _run = _board_get(_owner(request),
-                                          getattr(c, "chat_id", "") or "") or {}
-                        text = await _handle_agent_bus_tool(
-                            spec.get("tool"), args, owner=_owner(request),
-                            agent=None,
-                            scope=str(_run.get("run_id")
-                                      or getattr(c, "chat_id", "") or ""),
-                            from_name="orchestrator")
-                    elif spec.get("kind") == "automation":
-                        text = await _handle_automation_tool(
-                            spec.get("tool"), args, request,
-                            str(getattr(c, "model", "") or ""))
-                    elif spec.get("kind") == "decision":
-                        text = await _handle_decision_tool(
-                            args, str(spec.get("model") or ""), request)
-                    else:
-                        text = await _execute_tool_text(
-                            name, args, spec, user, session, terminal_err,
-                            owner=_owner(request), companion=companion,
-                            permission_q=q, store_key=_store_key(request),
-                            agent_rules=agent_rules, request=request)
+                    try:
+                        if spec.get("kind") == "ask_user":
+                            ask_used = True
+                            text = await _ask_user(args, user, q)
+                        elif spec.get("kind") == "todos":
+                            todos = _normalize_todos(args)
+                            chat_id = getattr(c, "chat_id", "") or ""
+                            _set_master_todos(_owner(request), _store_key(request),
+                                              chat_id, todos)
+                            await q.put(("event", {"todos": {
+                                "chat_id": chat_id, "todos": todos}}))
+                            text = _todo_summary(todos)
+                        elif spec.get("kind") == "board":
+                            text = await _handle_board_tool(
+                                spec.get("tool"), args, _owner(request),
+                                "", user, session)
+                        elif spec.get("kind") == "kanban":
+                            text = await _handle_kanban_tool(
+                                spec.get("tool"), args, request, _owner(request),
+                                str(args.get("chat_id") or
+                                    getattr(c, "chat_id", "") or ""))
+                        elif spec.get("kind") == "agents":
+                            text = await _handle_agent_tool(
+                                spec.get("tool"), args, ctx or {}, c, request,
+                                fwd, user, session, companion=companion)
+                        elif spec.get("kind") == "agent_bus":
+                            _run = _board_get(_owner(request),
+                                              getattr(c, "chat_id", "") or "") or {}
+                            text = await _handle_agent_bus_tool(
+                                spec.get("tool"), args, owner=_owner(request),
+                                agent=None,
+                                scope=str(_run.get("run_id")
+                                          or getattr(c, "chat_id", "") or ""),
+                                from_name="orchestrator")
+                        elif spec.get("kind") == "automation":
+                            text = await _handle_automation_tool(
+                                spec.get("tool"), args, request,
+                                str(getattr(c, "model", "") or ""))
+                        elif spec.get("kind") == "decision":
+                            text = await _handle_decision_tool(
+                                args, str(spec.get("model") or ""), request)
+                        else:
+                            text = await _execute_tool_text(
+                                name, args, spec, user, session, terminal_err,
+                                owner=_owner(request), companion=companion,
+                                permission_q=q, store_key=_store_key(request),
+                                agent_rules=agent_rules, request=request)
+                    except Exception as e:  # noqa: BLE001
+                        import traceback
+                        _alog("tool_exception name=%s error=%s trace=%s",
+                              name, type(e).__name__ + ": " + str(e),
+                              traceback.format_exc()[-2000:])
+                        text = (f"[error] {name} raised "
+                                f"{type(e).__name__}: {e or '(no message)'}")
                     _alog("tool_result name=%s chars=%d",
                           name, len(text or ""))
                     if str(text or "").startswith("[error]"):
@@ -9374,6 +9480,10 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         fmt_retries += 1
                         convo.append({"role": "user",
                                       "content": _tool_args_retry_nudge(
+                                          name, text)})
+                    elif _tool_failed(text):
+                        convo.append({"role": "user",
+                                      "content": _tool_failure_nudge(
                                           name, text)})
                 if loop_paused:
                     break
@@ -9436,7 +9546,17 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
             try:
                 task.result()
             except Exception as e:  # noqa: BLE001
-                final = f"Tool loop failed: {e}"
+                import traceback
+                detail = type(e).__name__ + ": " + (str(e) or "(no message)")
+                _alog("stream_task_failed error=%s trace=%s", detail,
+                      traceback.format_exc()[-4000:])
+                final = f"Tool loop failed: {detail}"
+                # A failed turn must not leave its workers running.
+                try:
+                    assistant_agents.cancel_all(
+                        _owner(request), getattr(c, "chat_id", "") or None)
+                except Exception:
+                    pass
                 content_streamed = False
         if hits:
             yield "data: " + json.dumps(
@@ -11642,6 +11762,11 @@ def _persisted_agents(owner: str, key: str) -> list:
 def _purge_chat_records(owner: str, key: str, chat_id: str) -> None:
     """Drop persisted agent transcripts + master todos for a deleted/cleared
     chat so its run cards cannot reappear."""
+    if chat_id:
+        try:
+            assistant_board.delete_board(owner, chat_id)
+        except Exception:
+            pass
     try:
         data = _read_store(owner, key)
         arr = data.get("agents")
@@ -11721,6 +11846,18 @@ async def assistant_agents_list(request: Request, model: str = "",
     for a in list(assistant_agents.list_for(owner)):
         if _board_agent_stale(owner, a):
             assistant_agents.remove(owner, a["id"])
+            continue
+        # A finished/cancelled board card must not leave its worker running.
+        cid = str(a.get("board_card_id") or "")
+        if cid and str(a.get("status") or "") not in (
+                "done", "error", "cancelled"):
+            try:
+                card = assistant_board.get_card(owner, cid) or {}
+            except Exception:
+                card = {}
+            if str(card.get("status") or "") in (
+                    "done", "blocked", "cancelled"):
+                assistant_agents.cancel(a["id"])
     merged = {a.get("id"): a for a in _persisted_agents(owner, key)
               if a.get("id") and not _board_agent_stale(owner, a)}
     for a in assistant_agents.list_for(owner):
