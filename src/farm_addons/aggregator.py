@@ -1218,10 +1218,15 @@ def build_server(manager) -> Server:
         if name == "addons_list_tools":
             rows = [{
                 "server": c.namespace,
-                "tool": t.name,
+                "tool": f"{c.namespace}__{t.name}",
                 "description": (t.description or "")[:200],
                 "destructive": tool_is_destructive(c.namespace, t),
             } for c in _visible() for t in _visible_tools(c)]
+            cat = await _native_catalog()
+            rows += [{"server": "native", "tool": t.name,
+                      "description": (t.description or "")[:200],
+                      "destructive": False}
+                     for t in _NATIVE_TOOLS + list(cat.get("tools") or [])]
             return _text(rows)
         if name == "addons_search_tools":
             q = str(arguments.get("query") or "").lower()
@@ -1232,6 +1237,13 @@ def build_server(manager) -> Server:
                 "destructive": tool_is_destructive(c.namespace, t),
             } for c in _visible() for t in _visible_tools(c)
                 if q in t.name.lower() or q in (t.description or "").lower()]
+            cat = await _native_catalog()
+            rows += [{"server": "native", "tool": t.name,
+                      "description": (t.description or "")[:200],
+                      "destructive": False}
+                     for t in _NATIVE_TOOLS + list(cat.get("tools") or [])
+                     if q in t.name.lower()
+                     or q in (t.description or "").lower()]
             return _text(rows)
 
         if name.startswith("farm_"):
