@@ -26657,6 +26657,24 @@ document.addEventListener("click", function (e) {
 
   const DOCS = [
     /* ---------------- Basics ---------------- */
+    { id: "start-here", cat: "Basics", title: "Start here", icon: "fa-map-signs", gate: null, search: "start here quickstart tasks add machine add model connect client harness memory troubleshoot",
+      body: `<p>Pick the job you are trying to do. Each step opens a short page; the full docs are also searchable by the Harness.</p>
+      <div class="docs-task-grid">
+        <button type="button" class="docs-task" data-doc-go="machines"><b>Add a machine</b><span>IP, agent token, detect, install engines.</span></button>
+        <button type="button" class="docs-task" data-doc-go="models"><b>Add or serve a model</b><span>Scan, add, place, tune, launch.</span></button>
+        <button type="button" class="docs-task" data-doc-go="client-config"><b>Connect a client</b><span>OpenAI/Anthropic endpoint, key, model.</span></button>
+        <button type="button" class="docs-task" data-doc-go="harness"><b>Use the Harness</b><span>Chat, tools, vision, documents, agents.</span></button>
+        <button type="button" class="docs-task" data-doc-go="usage"><b>Check usage/limits</b><span>Farm quota, tokens, provider balances.</span></button>
+        <button type="button" class="docs-task" data-doc-go="troubleshooting"><b>Fix a problem</b><span>Offline, swap down, 401, interrupted, slow.</span></button>
+      </div>
+      <h4>First run, in order</h4>
+      <ol><li><b>Machines</b>: add this host and any peers, then detect hardware.</li>
+      <li><b>Storage</b>: choose shared or sync and point at your model store.</li>
+      <li><b>Engines</b>: install llama.cpp/RPC (and llama-swap on the swap host).</li>
+      <li><b>Models</b>: scan or download a GGUF, add it, place devices, tune.</li>
+      <li><b>Access</b>: create a key, grant models and surfaces.</li>
+      <li><b>Client config</b>: copy the endpoint/key into your client. Open the Harness for the built-in chat.</li></ol>
+      <div class="docs-note">Only see part of the app? Your access key controls the pages and tools. Ask an admin for the missing grant.</div>` },
     { id: "overview", cat: "Basics", title: "Overview", icon: "fa-compass", gate: null, search: "start intro endpoints openai anthropic gateway",
       body: `<p>Llama RPC Farm runs stock llama.cpp across one or more machines and puts a single OpenAI- and Anthropic-compatible endpoint in front of them.</p>
       <ul><li>Clients point at the <b>gateway</b> on port <code>8090</code> with an access key.</li>
@@ -26727,20 +26745,37 @@ document.addEventListener("click", function (e) {
       <ul><li>Pick the chat model in Settings → Models; set an <b>Assistant name</b> in Settings → Generation. The name is injected into the system prompt so the model introduces itself correctly.</li>
       <li><b>+</b> queues images (vision) or documents (memory). The mic transcribes into the box (no auto-send).</li>
       <li>Type <code>/</code> for commands (e.g. <code>/model</code>, <code>/session</code>).</li>
+      <li>The selected model/provider usage appears next to <b>Type / for commands</b>; click it for detail.</li>
       <li>Live sync reconnects automatically. If a reply is cut off, the error card offers <b>Retry</b> (and <b>Details</b>); a finished turn is saved server-side.</li></ul>` },
     { id: "harness-tools", cat: "Harness", title: "Skills, MCP & plugins", icon: "fa-puzzle-piece", gate: "assistant", search: "skills mcp servers prompts plugins tools permissions grants selection",
-      body: `<p>Only checked Skills and MCP servers are offered to the model. Skills are scoped to your key; MCP servers expose tools; Prompts become slash commands; Plugins add desktop tools/hooks (farm-managed).</p>` },
+      body: `<p>Only checked Skills and MCP servers are offered to the native model. Skills are scoped to your key; MCP servers expose tools; Prompts become slash commands; Plugins add desktop tools/hooks (farm-managed).</p>
+      <div class="docs-note">Cloud harnesses receive the farm MCP endpoint, which mirrors the native tools as <code>farm_&lt;name&gt;</code> and exposes all MCP upstreams allowed by the key. Per-chat MCP selection is not yet applied to ACP sessions.</div>` },
+    { id: "docs-tools", cat: "Harness", title: "Docs tools", icon: "fa-book-open", gate: "assistant", search: "docs documentation read search list help tool farm_docs_list farm_docs_search farm_docs_read",
+      body: `<p>The Harness can read its own documentation. Three read-only tools are available to native models, cloud provider models, ACP cloud harnesses (as <code>farm_docs_*</code>), and sub-agents:</p>
+      <ul><li><code>docs_list</code> — list installed pages with slug, title, description, size.</li>
+      <li><code>docs_search</code> — keyword search, returning slug, line, score, and a snippet.</li>
+      <li><code>docs_read</code> — read a page by slug, optionally one section heading.</li></ul>
+      <div class="docs-note">Docs are read-only and ship inside the installed app. Ask the Harness things like “search the docs for webhook setup” or “read the Harness backends page”.</div>` },
     { id: "harness-memory", cat: "Harness", title: "Memory (RAG)", icon: "fa-brain", gate: "assistant", search: "memory qdrant collection rag obsidian documents recall ingest",
       body: `<p>Memory is tool-driven: the model calls <code>search_memory</code> when it needs stored context. Pick a collection, upload docs from the composer; the farm manages Qdrant and shows an Obsidian graph.</p>` },
     { id: "harness-terminal", cat: "Harness", title: "Terminal & artifacts", icon: "fa-terminal", gate: "assistant", search: "terminal sandbox open terminal companion harness artifacts download zip",
       body: `<p>The model can run terminal commands in the farm's Open Terminal sandbox or on a connected companion you trust. Files saved to the artifacts folder appear in the Artifacts tab (download/ZIP/delete).</p>
       <div class="docs-note">Sandbox is per-user workspace separation, not a hard security boundary.</div>` },
     { id: "harness-agents", cat: "Harness", title: "Sub-agents & todos", icon: "fa-sitemap", gate: "assistant", search: "agents sub-agents todos tasks capacity reports profiles",
-      body: `<p>Independent subtasks run as background sub-agents with their own context and tool loop. The Agents panel shows status/slots/context; completed runs return a report. Todos show the live checklist.</p><p>The same panel has an <b>Agents / Board</b> switch: Board opens the Harness-authored Kanban board (claims, deps, epics, auto-dispatch).</p>` },
+      body: `<p>Independent subtasks run as background sub-agents with their own context and tool loop. The Agents panel shows status/slots/context; completed runs return a report. Todos show the live checklist.</p><p>The same panel has an <b>Agents / Board</b> switch: Board opens the Harness-authored Kanban board (claims, deps, epics, auto-dispatch).</p><p>Cloud harnesses ask through <code>farm_ask_user</code>, which opens the normal question modal.</p>` },
     { id: "automations", cat: "Harness", title: "Automations", icon: "fa-clock-rotate-left", gate: "assistant", search: "automations cron once event heartbeat scheduled tasks runs history",
       body: `<p>Schedule tasks or heartbeats (cron, one-time, or event triggers). Each run has a history you can open, and results can notify you.</p>` },
-    { id: "cloud", cat: "Harness", title: "Cloud providers", icon: "fa-cloud", gate: "assistant", search: "cloud ollama openrouter openai deepseek qwen gemini opencode anthropic provider keys",
-      body: `<p>Admins can configure cloud providers per key: Ollama Cloud, OpenRouter, OpenAI, DeepSeek, Qwen, Gemini, OpenCode, and Anthropic via a farm-managed bridge. Cloud models are granted per access key; keys stay in the vault.</p>` },
+    { id: "usage", cat: "Harness", title: "Usage & limits", icon: "fa-gauge-high", gate: "assistant", search: "usage limits remaining quota balance credits ollama openrouter deepseek tokens budget provider unsupported",
+      body: `<p>At-a-glance usage combines farm request quotas, today's Harness token budget, Ollama Cloud, and provider balances. The selected provider's line sits next to <code>Type / for commands</code>; Client config has a compact Usage card; click either for detail.</p>
+      <ul><li><b>Farm</b>: day/week/month requests used, limit, remaining, reset.</li>
+      <li><b>Harness</b>: tokens used today vs the daily cap.</li>
+      <li><b>Ollama Cloud</b>: included/purchased balance and 24h spend (admin).</li>
+      <li><b>OpenRouter</b>: per-key remaining/usage. <b>DeepSeek</b>: total/granted/topped-up.</li>
+      <li><b>OpenAI / Anthropic</b>: spend only, with an Admin API key. <b>Gemini / Qwen / OpenCode</b>: not exposed; shown explicitly.</li></ul>
+      <div class="docs-note">Summary is cached 60s; the detail modal has Refresh. ACP harness usage appears after the first turn when the adapter emits it.</div>` },
+    { id: "cloud", cat: "Harness", title: "Cloud providers", icon: "fa-cloud", gate: "assistant", search: "cloud ollama openrouter openai deepseek qwen gemini opencode anthropic provider keys usage balance remaining",
+      body: `<p>Admins can configure cloud providers per key: Ollama Cloud, OpenRouter, OpenAI, DeepSeek, Qwen, Gemini, OpenCode, and Anthropic via a farm-managed bridge. Cloud models are granted per access key; keys stay in the vault.</p>
+      <p>Each provider modal now shows a usage line and cards for the loaded models. Ollama/OpenRouter/DeepSeek expose balances; OpenAI/Anthropic need an Admin key; Gemini/Qwen/OpenCode are marked not exposed.</p>` },
     { id: "companions", cat: "Harness", title: "Companions & TUI", icon: "fa-mobile-screen", gate: null, search: "android desktop companion tui lrf harness terminal pairing qr",
       body: `<p>Thin Harness clients: an Electron desktop app, an Android app, and the <code>lrf</code>/<code>harness</code> terminal UI. Connect with your farm login or a one-time pairing QR/deep link; the desktop companion can act as the Harness terminal.</p>` },
     /* ---------------- Access ---------------- */
@@ -26750,11 +26785,12 @@ document.addEventListener("click", function (e) {
       <li>Surface gates control which pages/tools a key can open.</li></ul>
       <div class="docs-tip">Changes apply on the next request — no restart.</div>` },
     { id: "client-config", cat: "Access", title: "Client config", icon: "fa-plug", gate: "client-config", search: "client config endpoint copy openai anthropic key connect",
-      body: `<p>Ready-to-copy connection snippets for your key — every system it can actually use (models, MCP, Skills, Terminal, Harness) with per-system config text and an all-in-one setup.</p>` },
+      body: `<p>Ready-to-copy connection snippets for your key — every system it can actually use (models, MCP, Skills, Terminal, Harness) with per-system config text and an all-in-one setup.</p>
+      <p>The Usage card shows farm quota, Harness tokens, and provider balances; <b>Details</b> expands all sources.</p>` },
     { id: "user-page", cat: "Access", title: "Your account", icon: "fa-id-badge", gate: "user", search: "user account api key url copy companion pairing usage logout",
       body: `<p>Your identity, API key and gateway URL (with a switcher to copy key, URL, or both), companion pairing QR, and your usage stats over time.</p>` },
     { id: "addons-mcp", cat: "Addons", title: "MCP host", icon: "fa-server", gate: "addons-mcp", search: "mcp model context protocol host servers tools registry grants",
-      body: `<p>Host MCP servers behind one keyed endpoint; grant servers per key. The Harness can call their tools.</p>` },
+      body: `<p>Host MCP servers behind one keyed endpoint; grant servers per key. The Harness can call their tools.</p><p>ACP cloud harnesses use the same endpoint, including native tools mirrored as <code>farm_&lt;name&gt;</code> and <code>farm_ask_user</code>. Per-key MCP grants apply; per-chat MCP selection does not yet scope ACP sessions.</p>` },
     { id: "addons-skills", cat: "Addons", title: "Skills host", icon: "fa-graduation-cap", gate: "addons-skills", search: "skills host catalog export zip scoped tokens opencode sync",
       body: `<p>Serve private Agent Skills from a catalog; export zips, use derived-token URLs, and sync with OpenCode. Skills are scoped per access key.</p>` },
     { id: "addons-prompts", cat: "Addons", title: "Prompt library", icon: "fa-scroll", gate: "addons-prompts", search: "prompts library catalog promptmd slash commands host",
@@ -26787,7 +26823,8 @@ document.addEventListener("click", function (e) {
     { id: "distribution", cat: "Admin", title: "Distribution", icon: "fa-box-open", gate: "admin", search: "docker ghcr homebrew winget proxmox unraid casaos install release",
       body: `<p>Install via release packages, Docker compose profiles, GHCR images, Homebrew, winget, or Proxmox/Unraid/CasaOS. Apple Metal cannot run in a Linux container; use the native macOS app.</p>` },
     { id: "staging", cat: "Admin", title: "Staging & releases", icon: "fa-code-branch", gate: "admin", search: "staging release promote prerelease stage version signature checksum",
-      body: `<p>Pushes to <code>staging</code> build a <code>stage-*</code> prerelease; promote via PR to <code>main</code>. Releases include signed <code>SHA256SUMS.txt</code>; verify before installing.</p>` },
+      body: `<p>Pushes to <code>staging</code> build a <code>stage-*</code> prerelease; auto-promote waits for all checks, groups duplicate check runs, then opens/reuses the staging → main PR and enables auto-merge. Direct pushes to main are blocked; <code>PROMOTE_TOKEN</code> is required.</p>
+      <p>Releases include signed <code>SHA256SUMS.txt</code>; verify before installing. macOS jobs are skipped unless Apple secrets exist — <code>ALLOW_UNSIGNED_MACOS=1</code> produces a deliberate unsigned build.</p>` },
     { id: "admin-security", cat: "Admin", title: "Security model", icon: "fa-shield", gate: "admin", search: "security lan vpn token auth default deny ipgate middleware grants rpc unauthenticated",
       body: `<p>Control plane is default-deny (valid key or session cookie for /api and /ws, loopback included). RPC is unauthenticated by design — keep it on a trusted LAN/VPN or use the mTLS wrapper.</p>` },
     /* ---------------- Help ---------------- */
@@ -26804,7 +26841,9 @@ document.addEventListener("click", function (e) {
       body: `<p><code>farmctl</code> drives the same API headlessly: <code>status</code>, <code>start</code>, <code>launch --model</code>, <code>tune</code>, <code>assistant</code>, <code>ask</code>, <code>terminal</code>, <code>addons</code>, <code>deps</code>, <code>doctor</code>.</p>` },
     { id: "tui", cat: "Help", title: "Terminal UI (lrf)", icon: "fa-keyboard", gate: null, search: "tui lrf harness commands session model search settings export mouse copy retry reconnect outbox interrupted",
       body: `<p>The <code>lrf</code>/<code>harness</code> TUI shares the Harness. Commands include <code>/session</code>, <code>/model</code>, <code>/search</code>, <code>/settings</code> (including <b>Assistant name</b>), <code>/export</code>, and <code>/retry</code>. Mouse capture is on by default: the wheel scrolls and clicking tool/thinking/agent cards expands them. For terminal-native selection/copy use <code>LRF_MOUSE=0</code> (or hold Shift while dragging in most terminals). Ctrl/Cmd+K opens commands.</p>
-      <ul><li>Live sync and the agent side panel reconnect automatically with capped backoff after a farm restart or network blip.</li>
+      <ul><li>Memory maintenance: <code>/memory status</code>, <code>/memory extract</code>, <code>/memory download</code>, plus ensure/create/clear/delete.</li>
+      <li>Provider balances and the selected-provider usage strip are web-only for now; use the web Usage card.</li>
+      <li>Live sync and the agent side panel reconnect automatically with capped backoff after a farm restart or network blip.</li>
       <li>If a desktop companion stops answering, it is marked offline and deselected instead of blocking the turn; it reconnects and re-registers on its own.</li>
       <li>Transient reads retry; if a reply is cut off before any text, the message is kept in a local outbox and <code>/retry</code> works even after relaunching.</li></ul>` },
     { id: "license", cat: "Help", title: "License", icon: "fa-scale-balanced", gate: null, search: "license agpl mit llama.cpp llama-swap",
@@ -26833,7 +26872,35 @@ document.addEventListener("click", function (e) {
       b.onclick = () => { cur = b.dataset.doc; localStorage.setItem("farm-docs-topic", cur); render(); };
     });
     const d = list.find((x) => x.id === cur) || list[0];
-    content.innerHTML = `<h3><i class="fa-solid ${d.icon}" style="color:var(--accent)"></i> ${escHtml(d.title)}</h3>` + d.body;
+    const related = DOCS.filter((x) => gateOK(x.gate) && x.cat === d.cat && x.id !== d.id).slice(0, 6);
+    const relatedHtml = related.length
+      ? `<div class="docs-related"><b>Related</b> ${related.map((x) =>
+          `<button type="button" class="docs-related-link" data-doc-go="${x.id}">${escHtml(x.title)}</button>`).join("")}</div>`
+      : "";
+    const ask = tabVis("assistant")
+      ? `<button type="button" class="docs-ask" data-ask-doc="${d.id}"><i class="fa-solid fa-wand-magic-sparkles"></i> Ask the Harness about this</button>`
+      : "";
+    content.innerHTML = `<h3><i class="fa-solid ${d.icon}" style="color:var(--accent)"></i> ${escHtml(d.title)}</h3>` +
+      d.body + `<div class="docs-footer">${ask}${relatedHtml}</div>`;
+    content.querySelectorAll("[data-doc-go]").forEach((b) => {
+      b.onclick = () => { cur = b.dataset.docGo; localStorage.setItem("farm-docs-topic", cur); render(); };
+    });
+    content.querySelectorAll("[data-ask-doc]").forEach((b) => {
+      b.onclick = () => askHarnessAbout(b.dataset.askDoc, d);
+    });
+  }
+  function askHarnessAbout(id, d) {
+    closeDocs();
+    const tab = document.querySelector('nav button[data-tab="assistant"]');
+    if (!tab || tab.hidden) { toast("Your key does not have the Harness surface", "warn"); return; }
+    tab.click();
+    setTimeout(() => {
+      const input = document.querySelector("#asst-input");
+      if (!input) { toast("Open the Harness to ask", "warn"); return; }
+      input.value = `Use docs_search and docs_read to explain the "${d.title}" help topic (slug: ${id}). Focus on what I should do next.`;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+      input.focus();
+    }, 350);
   }
   function openDocs() {
     if (!$("#login-modal")?.classList.contains("hidden")) return;

@@ -7,19 +7,29 @@ Frontend is vanilla JS; all state lives in `config/*.yaml`.
 In the running app, press `?` (or the **Help** button) for access-aware
 help, and `Ctrl`/`⌘` + `K` for the command palette.
 
+## Start here
+
+- **New install:** [quickstart.md](quickstart.md) → [setup.md](setup.md) → [access.md](access.md) → client config in the app.
+- **Add a machine:** [peer-agent.md](peer-agent.md) → [machines](api.md#machines) → [cross-platform.md](cross-platform.md).
+- **Add/serve a model:** [model-loading.md](model-loading.md) → [models-and-variants.md](models-and-variants.md) → [tuner.md](tuner.md).
+- **Use the Harness:** [assistant.md](assistant.md) → [cloud-providers.md](cloud-providers.md) → [harness-backends.md](harness-backends.md).
+- **Memory:** [memory-brain.md](memory-brain.md) → [memory-addons.md](memory-addons.md) → [memory-evals.md](memory-evals.md).
+- **Fix a problem:** [faq.md](faq.md) → [development.md](development.md) → **Help → Troubleshooting** in the app.
+- **Inside the app:** press `?` for task-based Help; every topic links to related pages and can ask the Harness to search these docs.
+
 ## Reading order
 
 | Doc | What it covers |
 |-----|----------------|
 | [quickstart.md](quickstart.md) | One-command solo demo, Docker, starter recipes, endpoints |
-| [assistant.md](assistant.md) | Harness tab: per-user chat, assistant name, tools/memory/terminal, cloud provider catalog, per-model contexts, ordered chat sync, live-sync reconnect and interrupted-turn recovery |
-| [cloud-providers.md](cloud-providers.md) | Provider presets, discovery, per-model contexts, Anthropic bridge, provider endpoints |
+| [assistant.md](assistant.md) | Harness tab: per-user chat, tools/memory/terminal, cloud providers, usage-at-a-glance, ACP harnesses/tool parity, per-model contexts, sync and recovery |
+| [cloud-providers.md](cloud-providers.md) | Provider presets, discovery, usage/remaining matrix, per-model contexts, Anthropic bridge, endpoints |
 | [prompts-addons.md](prompts-addons.md) | Prompt store, ownership, create/import/lifecycle tools, HTTP endpoints |
 | [plugins-addons.md](plugins-addons.md) | Farm-managed desktop plugin catalog, runtime shims, per-key default-deny |
-| [harness-terminal.md](harness-terminal.md) | LRF TUI (`harness`/`lrf`): login, provider/model picker, machine header, stop controls, `/retry`, auto-reconnect, local outbox, parity with the web Harness |
+| [harness-terminal.md](harness-terminal.md) | LRF TUI (`harness`/`lrf`): login, models/providers, memory commands, machine header, `/retry`, reconnect/outbox, parity notes |
 | [litellm-proxy.md](litellm-proxy.md) | Trial LiteLLM cloud gateway and the farm-managed Anthropic bridge |
 | [setup.md](setup.md) | Full setup & installation guide: prerequisites, vault, machines, stores, llama.cpp build, llama-swap, gateway, client config, troubleshooting |
-| [staging.md](staging.md) | Staging branch, downloaded test builds, and manual promotion to main |
+| [staging.md](staging.md) | Staging builds, auto-promote/manual PR promotion, unsigned macOS note |
 
 | [raspberry-pi.md](raspberry-pi.md) | Raspberry Pi / Linux arm64: Bookworm vs Trixie install routes, agent, CPU-only RPC peers |
 | [jetson.md](jetson.md) | NVIDIA Jetson/Tegra: GPU support by JetPack generation, CPU-only RPC on JetPack 4 (Nano/TX) |
@@ -46,7 +56,7 @@ help, and `Ctrl`/`⌘` + `K` for the command palette.
 | [memory-brain.md](memory-brain.md) | Harness long-term memory: file-first store, tiers, provenance/promotion gate, scopes, recall lanes, core blocks, compaction contract |
 | [chief-of-staff.md](chief-of-staff.md) | Chief of Staff: deterministic oversight, escalations, private directives/standing orders, scheduler tick |
 | [terminals.md](terminals.md) | All terminal surfaces: admin Agent PTY (Linux/macOS only) and per-user Open Terminal sandbox (Docker; platform limits), security, artifacts |
-| [mcp-addons.md](mcp-addons.md) | MCP host: one keyed `/mcp` endpoint, registry install, runtime detection, Docker dependencies, per-key server grants, client configs |
+| [mcp-addons.md](mcp-addons.md) | MCP host: keyed `/mcp` endpoint, registry/runtime, per-key grants, native-tool mirror and ACP cloud-harness caveats, client configs |
 | [skills-addons.md](skills-addons.md) | Skills host: central catalog, private ownership, file/import flow, per-key scopes, derived-token URLs |
 | [prompts-addons.md](prompts-addons.md) | Prompt library: private ownership, import/export, client catalog |
 | [plugins-addons.md](plugins-addons.md) | Desktop plugin catalog, local execution, compatibility shims, grants |

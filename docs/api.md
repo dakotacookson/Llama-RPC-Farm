@@ -250,7 +250,7 @@ the caller's auth.
 | `GET /api/addons/terminal/artifacts/download?path=` | Download an artifact |
 | `POST /api/addons/terminal/artifacts/zip` | Zip selected artifacts (`{"paths": [...]}`) into one download |
 | `DELETE /api/addons/terminal/artifacts?path=` | Delete an artifact |
-| `POST /api/assistant/answer` | Resolve a pending `ask_user` form (`{"question_id", "answers": [{"selected", "custom"}]}`; legacy single `selected`/`custom` still accepted) |
+| `POST /api/assistant/answer` | Resolve a pending `ask_user` or cloud-harness `farm_ask_user` form (`{"question_id", "answers": [{"selected", "custom"}]}`; legacy single `selected`/`custom` still accepted) |
 | `GET /api/addons/terminal/client-config` | Sandbox client setup text |
 | `GET /api/addons/compatibility` | Addon support matrix for host OS/arch (Docker and ARM gates) |
 
@@ -278,6 +278,10 @@ dependencies on the machine running the app. See `docs/host-dependencies.md`.
 | `GET/POST/DELETE /api/assistant/chats/{id}` | Open / save / delete one chat |
 | `POST /api/assistant/chats/{id}/clear` | Clear one chat's messages |
 | `GET/POST /api/assistant/settings` | Per-user models, skills, MCP servers, terminal preference, assistant name |
+| `GET /api/assistant/usage/summary` | Farm quota, Harness daily tokens, Ollama/OpenRouter/DeepSeek usage, explicit unsupported rows; 60s cache (`?refresh=1`) |
+| `GET /api/assistant/harness-backends` | ACP definitions, instances, availability/refusal reasons |
+| `GET /api/assistant/harness-backends/models?definition=` | ACP model list for one definition |
+| `POST /api/assistant/harness-backends/select` | Select the default ACP definition |
 | `POST /api/assistant/system-prompt` | Preview the assembled dynamic system prompt for current capabilities + extra instructions |
 | `GET /api/assistant/sessions/search?q=` | Search this owner's saved chats; returns chat ids, titles, and snippets |
 | `GET /api/addons/prompts` | Installed prompt templates allowed for this key |

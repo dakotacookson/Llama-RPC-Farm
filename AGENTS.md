@@ -857,6 +857,39 @@ anything that runs shell commands:
   the chat body and shown as `⇄ <id>` in the header. Chat JSON now carries
   `backend`.
 
+## 2026-12-06 ACP native-tool parity, usage, Ask User
+
+- `farm_addons/aggregator.py` now builds a native-tool catalog from
+  `routes.assistant._assistant_tool_specs` and exposes missing native tools to
+  MCP/ACP as `farm_<name>`; the catalog is cached ~30s per token. Native
+  `mcp_*` tools are skipped because upstream MCP tools/resources/prompts are
+  already served by the farm endpoint.
+- `routes.assistant._execute_dispatch_tool` is the shared dispatcher for native
+  tools (board/kanban/agents/automation/decision/todos/ask_user plus the
+  `_execute_tool_text` kinds). The MCP bridge calls it with a synthetic request
+  and a question queue; FS/terminal/plugin/authoring approvals publish through
+  the Harness settings SSE and resolve via `/api/assistant/answer`.
+- `farm_ask_user` is an explicit MCP tool; cloud harnesses must use it instead
+  of asking in prose. `farm_board_verdict` is explicit.
+- Docs tools: native specs always include `docs_list`, `docs_search`, and
+  `docs_read` (kind `docs`) from `src/help_docs.py`. ACP mirrors them as
+  `farm_docs_*`. `asset_dir()/docs` is bundled by `packaging/app.spec` and the
+  source wheel, so packaged installs can read the same docs.
+- `GET /api/assistant/usage/summary` (60s cache; `?refresh=1`) returns farm
+  request windows, Harness daily tokens, admin Ollama balance/24h, and
+  OpenRouter/DeepSeek balances; unsupported providers return `not_exposed`.
+  The web Harness shows selected-provider usage inline and the provider modal
+  shows usage + loaded-model cards; the TUI does not yet show provider balances.
+- ACP `usage_update` metadata is forwarded as `usage` SSE: `used`/`size`,
+  `_meta.quota`, `_claude/rateLimit`, `cost`, and Kiro metadata. The selected
+  harness usage line appears after the first turn; the modal is selected-context
+  only (harness/provider/farm), while Client config Details shows all sources.
+- Staging promotion: auto-promote waits for all checks, groups duplicate check
+  runs, ignores intentional cancelled/skipped duplicates, then opens/reuses the
+  staging→main PR and enables auto-merge. `PROMOTE_TOKEN` is required.
+  `ALLOW_UNSIGNED_MACOS=1` runs unsigned macOS jobs; remove it before signed
+  production Mac releases.
+
 ## 2026-12-05 farm-hosted ACP backend
 
 - `src/harness_local.py` detects ACP agents on the master and advertises a

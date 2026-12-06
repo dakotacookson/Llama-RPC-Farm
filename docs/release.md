@@ -160,7 +160,9 @@ Builds are signed and notarized when the repository has the signing secrets.
 If the macOS secrets are missing the macOS build job is skipped and the rest of
 the release still publishes; no unsigned, Gatekeeper-blocked `.pkg` is uploaded.
 Set the repository variable `ALLOW_UNSIGNED_MACOS=1` only for a deliberate
-unsigned test build.
+unsigned build. With it set, the macOS jobs run and upload unsigned `.pkg`
+files instead of being skipped; remove the variable before publishing a
+production Mac release once the Apple secrets are configured.
 
 ### macOS (removes Gatekeeper warnings)
 

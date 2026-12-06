@@ -18,7 +18,30 @@ only their own credentials; providers and models are scoped to their access key.
 
 Each card opens a modal for API key, models, verify/discover, save, and clear.
 Fixed IDs and internal bridge URLs are hidden. New providers require an API key;
-existing ones keep the saved key when the field is blank.
+existing ones keep the saved key when the field is blank. Provider modals also
+show a usage line and cards for the currently loaded models.
+
+## Usage and remaining
+
+`GET /api/assistant/usage/summary` aggregates usage for the Harness at a glance:
+farm day/week/month request windows, today's Harness token budget, Ollama Cloud
+(admin), and provider balances where the provider exposes them. The response is
+cached for 60 seconds; `?refresh=1` bypasses the cache.
+
+| Provider | What is available | Auth |
+|---|---|---|
+| Ollama Cloud | included + purchased balance, 24h spend/requests/tokens | farm-managed admin key |
+| OpenRouter | per-key `limit_remaining`, limit, usage | normal provider key |
+| DeepSeek | total, granted, topped-up balance | normal provider key |
+| OpenAI | usage/cost reports | organization **Admin** API key only |
+| Anthropic | usage/cost reports | **Admin** API key only |
+| Gemini | no remaining-quota API | — |
+| Qwen / DashScope | no simple balance on the DashScope key | — |
+| OpenCode Cloud | no public usage API | — |
+
+Unsupported providers still get an explicit `not_exposed` row rather than being
+silently omitted. The Harness shows the selected provider's usage inline and
+Client config shows a compact Usage card; Ollama is only returned to admins.
 
 ## Discovery and contexts
 
@@ -53,6 +76,7 @@ Configuration: `FARM_PROVIDER_BRIDGE_PORT`, `FARM_PROVIDER_BRIDGE_URL`.
 - `POST /api/assistant/cloud/models` (admin Ollama key)
 - `DELETE /api/assistant/cloud/models`
 - `GET  /api/assistant/cloud/status`
+- `GET  /api/assistant/usage/summary`
 
 ## Security
 
