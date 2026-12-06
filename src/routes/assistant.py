@@ -7485,23 +7485,28 @@ async def _execute_tool_text(name, args, spec, user, session,
         import json as _json
         try:
             if spec.get("op") == "list":
+                local = standalone.enabled()
                 rows = [
-                    {"id": "sandbox", "name": "Open Terminal",
+                    {"id": "sandbox",
+                     "name": "Docker sandbox" if local else "Open Terminal",
                      "platform": "linux", "connected": True,
                      "selected": _terminal_target(owner, store_key) == "sandbox"},
-                    {"id": "farm", "name": "Farm native",
-                     "platform": "linux", "connected": bool(_control_identity()),
+                    {"id": "farm",
+                     "name": "This computer" if local else "Farm native",
+                     "platform": platform.system().lower(),
+                     "connected": True if local else bool(_control_identity()),
                      "selected": _terminal_target(owner, store_key) == "farm"},
                 ]
-                for h in companion_harness.harnesses(owner, include_offline=True):
-                    rows.append({
-                        "id": h.get("id") or "",
-                        "name": h.get("name") or h.get("id") or "",
-                        "platform": h.get("platform") or "",
-                        "workspace": h.get("workspace") or "",
-                        "connected": bool(h.get("connected")),
-                        "selected": h.get("id") == (companion_harness.selected(owner) or ""),
-                    })
+                if not local:
+                    for h in companion_harness.harnesses(owner, include_offline=True):
+                        rows.append({
+                            "id": h.get("id") or "",
+                            "name": h.get("name") or h.get("id") or "",
+                            "platform": h.get("platform") or "",
+                            "workspace": h.get("workspace") or "",
+                            "connected": bool(h.get("connected")),
+                            "selected": h.get("id") == (companion_harness.selected(owner) or ""),
+                        })
                 return _json.dumps({"terminal_target": _terminal_target(owner, store_key),
                                     "selected": companion_harness.selected(owner) or "none",
                                     "machines": rows}, indent=2)[:12000]
