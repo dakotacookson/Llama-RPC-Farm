@@ -76,3 +76,28 @@ def test_rpc_tls_http_routes_are_reset_per_plan():
     assert ("10.0.0.5", 52010) in rpc_tls._HTTP_ROUTES
     rpc_tls.reset_http_routes()
     assert rpc_tls._HTTP_ROUTES == set()
+
+
+# ---------------- swap push backup hygiene ----------------
+
+def test_backup_skips_unchanged_sidecar_and_prunes(tmp_path, monkeypatch):
+    import swap_manager
+    monkeypatch.setattr(swap_manager.local_node, "is_local", lambda h: True)
+    cfgp = tmp_path / "config.yaml"
+    cfgp.write_text("a: 1\n")
+    host = {"name": "m"}
+    # unchanged content -> no backup
+    assert swap_manager._backup_host_file(host, str(cfgp), "1", "a: 1\n") is None
+    # secrets sidecar never backed up
+    side = tmp_path / swap_manager.SIDECAR_NAME
+    side.write_text("AGENT_TOKEN_X=secret\n")
+    assert swap_manager._backup_host_file(host, str(side), "1", "new") is None
+    # changed content -> backup, pruned to keep N
+    monkeypatch.setattr(swap_manager, "_BACKUPS_KEEP", 3)
+    for i in range(6):
+        assert swap_manager._backup_host_file(
+            host, str(cfgp), f"2026010{i}-000000", f"b: {i}\n")
+    baks = sorted(p.name for p in tmp_path.iterdir() if ".bak-" in p.name)
+    assert baks == ["config.yaml.bak-20260103-000000",
+                    "config.yaml.bak-20260104-000000",
+                    "config.yaml.bak-20260105-000000"]

@@ -1966,11 +1966,38 @@ def _ensure_host_dir(host, path):
     agent_client.file_mkdir(host, path)
 
 
-def _backup_host_file(host, path, stamp):
+_BACKUPS_KEEP = int(os.environ.get("FARM_SWAP_BACKUPS_KEEP", "10"))
+
+
+def _prune_local_backups(path, keep=None):
+    """Keep only the newest `keep` <path>.bak-<stamp> copies (stamps sort
+    chronologically). Every push used to add one per file, forever."""
+    keep = _BACKUPS_KEEP if keep is None else keep
+    d, base = os.path.split(path)
+    try:
+        olds = sorted(n for n in os.listdir(d or ".")
+                      if n.startswith(base + ".bak-"))
+    except OSError:
+        return
+    for n in olds[:-keep] if keep > 0 else olds:
+        try:
+            os.remove(os.path.join(d, n))
+        except OSError:
+            pass
+
+
+def _backup_host_file(host, path, stamp, new_content=None):
     """Copy an existing host-side file to <path>.bak-<stamp> before it is
     overwritten (DEC-13, T2-G4). Returns the backup path, or None when the
     source doesn't exist. Never raises — backup is best-effort, the write
-    itself is the hard gate."""
+    itself is the hard gate.
+
+    Skips the secrets sidecar (it is regenerated from the vault, and copies
+    would only multiply agent tokens on disk) and, locally, files whose
+    content is not changing; local backups are pruned to the newest
+    FARM_SWAP_BACKUPS_KEEP (default 10)."""
+    if os.path.basename(path) == SIDECAR_NAME:
+        return None
     if not local_node.is_local(host):
         try:
             res = agent_client.file_backup(host, path, stamp)
@@ -1980,12 +2007,20 @@ def _backup_host_file(host, path, stamp):
     bak = f"{path}.bak-{stamp}"
     if not os.path.exists(path):
         return None
+    if new_content is not None:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                if f.read() == new_content:
+                    return None
+        except (OSError, UnicodeDecodeError):
+            pass
     import shutil
     try:
         shutil.copy2(path, bak)
-        return bak
     except OSError:
         return None
+    _prune_local_backups(path)
+    return bak
 
 
 def push_scripts():
@@ -2021,9 +2056,10 @@ def push_scripts():
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     backups = []
     # back up the config + every script we are about to overwrite
-    for dest in [abs_config] + [f"{scripts_dir}/{fname}"
-                                for fname in gen["_scripts"]]:
-        bak = _backup_host_file(host, dest, stamp)
+    for dest, content in ([(abs_config, gen["yaml"])]
+                          + [(f"{scripts_dir}/{fname}", body)
+                             for fname, body in gen["_scripts"].items()]):
+        bak = _backup_host_file(host, dest, stamp, new_content=content)
         if bak:
             backups.append(bak)
     _write_host(host, abs_config, gen["yaml"])
