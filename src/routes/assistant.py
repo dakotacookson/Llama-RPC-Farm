@@ -10266,6 +10266,50 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             done = await prompt_task
             if not done.get("ok"):
                 yield _sse({"error": str(done.get("error") or "backend turn failed")})
+            # Older companion builds do not stream job_event frames; they
+            # return the collected ACP events in the job result. Replay those
+            # so text/tool output is not lost.
+            if not full_parts:
+                data0 = done.get("data") or {}
+                for item in (data0.get("events") or []):
+                    frame = (item.get("event")
+                             if isinstance(item, dict) else item) or {}
+                    if not isinstance(frame, dict):
+                        continue
+                    typ = frame.get("type")
+                    if typ == "text":
+                        txt = str(frame.get("text") or "")
+                        if txt:
+                            full_parts.append(txt)
+                            yield _sse({"choices": [{"delta": {
+                                "content": txt}}]})
+                        continue
+                    if frame.get("method") != "session/update":
+                        continue
+                    upd = (frame.get("params") or {}).get("update") or {}
+                    for out in assistant_acp.map_session_update(upd):
+                        if out.get("type") == "text":
+                            txt = str(out.get("text") or "")
+                            if txt:
+                                full_parts.append(txt)
+                                yield _sse({"choices": [{"delta": {
+                                    "content": txt}}]})
+                        elif out.get("type") == "thought":
+                            txt = str(out.get("text") or "")
+                            if txt:
+                                reason_parts.append(txt)
+                                yield _sse({"choices": [{"delta": {
+                                    "reasoning_content": txt}}]})
+                if not full_parts:
+                    resp = data0.get("response")
+                    if isinstance(resp, dict):
+                        for field in ("text", "content", "message"):
+                            val = resp.get(field)
+                            if isinstance(val, str) and val.strip():
+                                full_parts.append(val)
+                                yield _sse({"choices": [{"delta": {
+                                    "content": val}}]})
+                                break
             try:
                 response = ((done.get("data") or {}).get("response") or {})
                 meta = response.get("_meta") if isinstance(response, dict) else None
