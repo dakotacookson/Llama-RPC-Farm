@@ -6151,8 +6151,25 @@ func (m *Model) runCommand(line string) tea.Cmd {
 				}
 			}
 			models := preset["models"]
-			if models == nil {
-				models = []any{}
+			if l, _ := models.([]any); len(l) == 0 {
+				// Local presets (Ollama, LM Studio) list no models: ask the
+				// server what this base serves; it drops a provider with none.
+				var disc struct {
+					Models []string `json:"models"`
+				}
+				if err := m.client.Post(ctx, "/api/assistant/providers/discover",
+					map[string]any{"base_url": fmt.Sprint(preset["base_url"]), "api_key": key},
+					&disc); err != nil {
+					return errMsg{fmt.Errorf("could not list models at %v: %w", preset["base_url"], err)}
+				}
+				if len(disc.Models) == 0 {
+					return noticeMsg{fmt.Sprintf("no models found at %v — is it running?", preset["base_url"])}
+				}
+				found := make([]any, 0, len(disc.Models))
+				for _, mm := range disc.Models {
+					found = append(found, mm)
+				}
+				models = found
 			}
 			next = append(next, map[string]any{
 				"id": id, "name": fmt.Sprint(preset["name"]),
@@ -7412,7 +7429,7 @@ func (m *Model) openProviderForm(existing map[string]any) {
 		{Label: "Name", Input: newFormInput("OpenRouter")},
 		{Label: "Base URL", Input: newFormInput("https://...")},
 		{Label: "API key", Input: newFormInput("sk-...")},
-		{Label: "Models (comma separated)", Input: newFormInput("model-a, model-b")},
+		{Label: "Models (comma separated, blank = discover)", Input: newFormInput("model-a, model-b")},
 	}
 	fields[0].Input.SetValue(editID)
 	fields[1].Input.SetValue(name)
@@ -7489,8 +7506,8 @@ func (m *Model) submitProviderForm() tea.Cmd {
 			models = append(models, x)
 		}
 	}
-	if id == "" || base == "" || len(models) == 0 {
-		f.Err = "provider ID, base URL, and models are required"
+	if id == "" || base == "" {
+		f.Err = "provider ID and base URL are required"
 		m.refresh()
 		return nil
 	}
@@ -7498,6 +7515,21 @@ func (m *Model) submitProviderForm() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
+		if len(models) == 0 {
+			// Blank models: discover what the base serves (local Ollama /
+			// LM Studio presets ship without a model list).
+			var disc struct {
+				Models []string `json:"models"`
+			}
+			if err := m.client.Post(ctx, "/api/assistant/providers/discover",
+				map[string]any{"base_url": base, "api_key": key}, &disc); err != nil {
+				return errMsg{fmt.Errorf("could not list models at %s: %w", base, err)}
+			}
+			if len(disc.Models) == 0 {
+				return noticeMsg{"no models found at " + base + " — is it running?"}
+			}
+			models = disc.Models
+		}
 		var out struct {
 			Providers []map[string]any `json:"providers"`
 		}
@@ -7505,15 +7537,23 @@ func (m *Model) submitProviderForm() tea.Cmd {
 			return errMsg{err}
 		}
 		next := make([]map[string]any, 0, len(out.Providers)+1)
+		entry := map[string]any{
+			"id": id, "name": name, "base_url": base, "api_key": key,
+			"models": models,
+		}
 		for _, p := range out.Providers {
 			if fmt.Sprint(p["id"]) != id {
 				next = append(next, p)
+				continue
+			}
+			// keep the GUI-set roles (embedding/vision) when editing here
+			for _, k := range []string{"embedding_models", "vision_models"} {
+				if v, ok := p[k]; ok {
+					entry[k] = v
+				}
 			}
 		}
-		next = append(next, map[string]any{
-			"id": id, "name": name, "base_url": base, "api_key": key,
-			"models": models,
-		})
+		next = append(next, entry)
 		if err := m.client.Put(ctx, "/api/assistant/providers",
 			map[string]any{"providers": next}, nil); err != nil {
 			return errMsg{err}

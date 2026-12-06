@@ -19,6 +19,8 @@ from urllib.parse import urlparse
 
 import httpx
 
+import provider_route
+
 from . import config, qdrant
 
 DEFAULT_UPSTREAM = os.environ.get("FARM_RAG_UPSTREAM", "http://127.0.0.1:8080")
@@ -71,10 +73,16 @@ async def _embed_batch(client, model: str, chunk: list,
     document ingest.
     """
     last = None
+    # prov:<provider>:<model> embeds at that provider (standalone has no
+    # llama-swap); everything else keeps the farm upstream.
+    url, headers, name = _upstream() + "/v1/embeddings", None, model
+    t = provider_route.target(model, "/v1/embeddings")
+    if t:
+        url, headers, name = t
     for attempt in range(attempts):
         try:
-            r = await client.post(_upstream() + "/v1/embeddings",
-                                  json={"model": model, "input": chunk})
+            r = await client.post(url, json={"model": name, "input": chunk},
+                                  headers=headers)
             if r.status_code >= 500:
                 last = RuntimeError(
                     f"embedding upstream {r.status_code}: "

@@ -46,6 +46,8 @@ import farm_native
 import harness_backends
 import harness_local
 import model_retry
+import provider_route
+import standalone
 import runtime_paths
 import secrets_vault
 import settings_store
@@ -68,7 +70,21 @@ def _require_enabled():
         raise HTTPException(status_code=404, detail="not found")
 
 
-router = APIRouter(dependencies=[Depends(_require_enabled)])
+async def _bind_provider_identity(request: Request):
+    # async on purpose: the contextvar must be set in the endpoint's task so
+    # memory/ingest calls deep inside a turn can resolve prov: models.
+    try:
+        provider_route.bind(_owner(request), _store_key(request))
+    except Exception:
+        pass
+
+
+router = APIRouter(dependencies=[Depends(_require_enabled),
+                                 Depends(_bind_provider_identity)])
+
+# Standalone has no llama-swap: tell the user how to get a model instead.
+NO_PROVIDER_MSG = ("No model provider is set up. Add an OpenAI-compatible "
+                   "provider in Harness Settings → Providers.")
 
 _ASSISTANT_LOG = os.path.join(runtime_paths.data_dir(), "config",
                               "assistant", "assistant.log")
@@ -870,7 +886,14 @@ def _save_providers(owner: str, key: str, vals: list) -> None:
             contexts = {m: contexts[m] for m in models if m in contexts}
         if not pid or not base.startswith(("http://", "https://")) or not models:
             continue
+        roles = {}
+        for role in ("embedding_models", "vision_models"):
+            picked = [str(m)[:120] for m in (p.get(role) or [])
+                      if str(m)[:120] in models]
+            if picked:
+                roles[role] = picked
         clean.append({
+            **roles,
             "id": pid,
             "name": str(p.get("name") or pid)[:120],
             "base_url": base[:500],
@@ -978,6 +1001,14 @@ _PROVIDER_CATALOG = [
      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai", "auth": "bearer",
      "models": ["gemini-2.5-flash", "gemini-2.5-pro"],
      "docs": "https://ai.google.dev/gemini-api/docs/openai"},
+    {"id": "ollama-local", "name": "Ollama (this computer)",
+     "base_url": "http://127.0.0.1:11434/v1", "auth": "none", "models": [],
+     "docs": "https://github.com/ollama/ollama/blob/main/docs/openai.md",
+     "note": "OpenAI-compatible Ollama running locally. No key needed."},
+    {"id": "lmstudio", "name": "LM Studio",
+     "base_url": "http://127.0.0.1:1234/v1", "auth": "none", "models": [],
+     "docs": "https://lmstudio.ai/docs/app/api/endpoints/openai",
+     "note": "LM Studio's local server. No key needed."},
     {"id": "opencode", "name": "OpenCode Cloud",
      "base_url": "https://opencode.ai/inference/v1", "auth": "bearer",
      "models": ["kimi-k2.5"], "docs": "https://opencode.ai/docs"},
@@ -1013,14 +1044,31 @@ def _provider_model_details(p: dict) -> tuple[list[str], dict]:
 
 
 def _merge_provider_models(ctx: dict, providers) -> None:
+    """Provider models join the pickers by role: embedding models go only to
+    the embedding list, vision models to vision (and chat), the rest to chat."""
     chat = ctx.setdefault("chat", [])
     for p in (providers or []):
         pid = str(p.get("id") or "")
         models, _ = _provider_model_details(p)
+        emb = set(p.get("embedding_models") or [])
+        vis = set(p.get("vision_models") or [])
         for m in models:
             mid = "prov:" + pid + ":" + str(m)
+            if m in emb:
+                lst = ctx.setdefault("embedding", [])
+                if mid not in lst:
+                    lst.append(mid)
+                continue
+            if m in vis:
+                lst = ctx.setdefault("vision", [])
+                if mid not in lst:
+                    lst.append(mid)
             if mid not in chat:
                 chat.append(mid)
+
+
+provider_route.set_resolver(
+    lambda owner, key, model: _provider_for_model(owner, key, model))
 
 
 _PLUGIN_TOOLS_CACHE: dict = {}
@@ -2211,11 +2259,15 @@ async def _memory_route_fallback(query: str, available: list, model: str,
         "chat_template_kwargs": {"enable_thinking": False},
     }
     try:
+        if provider_route.is_provider_model(model):
+            # provider models are not llama.cpp: drop the Qwen template hint
+            body.pop("chat_template_kwargs", None)
+        url, headers, body = _model_target(model, "/v1/chat/completions",
+                                           request, body)
         async with httpx.AsyncClient(
                 timeout=httpx.Timeout(connect=5.0, read=10.0,
                                       write=10.0, pool=5.0)) as client:
-            r = await client.post(_gateway_url("/v1/chat/completions"),
-                                  json=body, headers=_gateway_headers(request))
+            r = await client.post(url, json=body, headers=headers)
         if r.status_code != 200:
             return {}
         data = r.json() if isinstance(r.json(), dict) else {}
@@ -3121,8 +3173,8 @@ def _context(request: Request) -> dict:
 
     try:
         _merge_provider_models(
-            {"chat": chat}, _load_providers(_owner(request),
-                                            _store_key(request)))
+            {"chat": chat, "embedding": emb, "vision": vision},
+            _load_providers(_owner(request), _store_key(request)))
     except Exception:
         pass
     # Ollama Cloud models are admin-configured and granted per user exactly
@@ -3712,6 +3764,41 @@ class ChatIn(pydantic.BaseModel):
     tools_enabled: bool = True
 
 
+def _model_target(model: str, path: str, request: Request, payload: dict):
+    """(url, headers, payload) for one model call: a prov: model goes to its
+    provider with the bare model name, anything else to the gateway."""
+    try:
+        t = provider_route.target(model, path)
+    except provider_route.ProviderUnavailable as e:
+        raise HTTPException(404, str(e))
+    if t:
+        url, headers, name = t
+        return url, headers, dict(payload, model=name)
+    return _gateway_url(path), _gateway_headers(request), payload
+
+
+def _no_model_server_msg() -> str:
+    return (NO_PROVIDER_MSG if standalone.enabled()
+            else "swap not running — Launch All first")
+
+
+def _provider_error_text(model: str, err: Exception, request: Request) -> str:
+    """A readable reason when a provider model cannot be reached."""
+    if not provider_route.is_provider_model(model):
+        return ""
+    if not isinstance(err, (httpx.TransportError, httpx.TimeoutException)):
+        return ""
+    prov = _provider_for_model(_owner(request), _store_key(request), model)
+    if not prov:
+        return ("The provider for " + model + " is no longer configured. "
+                "Pick another model or fix it in Harness Settings → Providers.")
+    what = "timed out" if isinstance(err, httpx.TimeoutException) else \
+        "could not be reached"
+    return (f"Provider {provider_route.describe(prov)} {what}. Check that it "
+            "is running and reachable, or fix it in Harness Settings → "
+            "Providers.")
+
+
 def _check_model(mid: str) -> None:
     if not mid:
         raise HTTPException(400, "model is required")
@@ -3805,7 +3892,7 @@ async def assistant_warm(w: WarmIn, request: Request):
                 "already_ready": cloud, "cloud": True}
     st = swap_manager.status()
     if not st.get("running"):
-        raise HTTPException(503, "swap not running — Launch All first")
+        raise HTTPException(503, _no_model_server_msg())
     for mid in models:
         _check_model(mid)
     ready = _swap_running_models()
@@ -9550,7 +9637,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 detail = type(e).__name__ + ": " + (str(e) or "(no message)")
                 _alog("stream_task_failed error=%s trace=%s", detail,
                       traceback.format_exc()[-4000:])
-                final = f"Tool loop failed: {detail}"
+                final = (_provider_error_text(c.model, e, request)
+                         or f"Tool loop failed: {detail}")
                 # A failed turn must not leave its workers running.
                 try:
                     assistant_agents.cancel_all(
@@ -10495,7 +10583,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         _check_model(c.model)
         st = swap_manager.status()
         if not st.get("running"):
-            raise HTTPException(503, "swap not running — Launch All first")
+            raise HTTPException(503, _no_model_server_msg())
 
     _alog("chat_start user=%s model=%s capability=%s msgs=%d images=%d "
           "skills=%d mcp=%d terminal=%s collection=%s",
@@ -10863,10 +10951,10 @@ async def _complete(model: str, messages: list, system: str,
                "messages": ([{"role": "system", "content": system}]
                             if system else []) + messages}
     timeout = httpx.Timeout(connect=10.0, read=3600.0, write=60.0, pool=60.0)
+    url, headers, payload = _model_target(model, "/v1/chat/completions",
+                                          request, payload)
     async with httpx.AsyncClient(timeout=timeout) as client:
-        r = await client.post(_gateway_url("/v1/chat/completions"),
-                              json=payload,
-                              headers=_gateway_headers(request))
+        r = await client.post(url, json=payload, headers=headers)
         if r.status_code != 200:
             try:
                 msg = (r.json().get("error") or {}).get("message")
@@ -10946,7 +11034,7 @@ async def assistant_decide_chat(d: DecideChatIn, request: Request):
     _check_model(d.decision_model)
     st = swap_manager.status()
     if not st.get("running"):
-        raise HTTPException(503, "swap not running — Launch All first")
+        raise HTTPException(503, _no_model_server_msg())
     try:
         prepared = await _prepare_decision(
             d.chat_model, d.messages, d.system_prompt, request)

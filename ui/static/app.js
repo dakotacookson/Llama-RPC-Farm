@@ -20627,6 +20627,10 @@ function _asstModelPollStart() {
 
 function _asstRenderConfig() {
   const c = _asst.cfg || {};
+  // the standalone empty state depends on whether any chat model exists
+  if (!(_asst.history || []).length && document.body.dataset.farmMode === "standalone") {
+    try { _asstRenderHistory(); } catch (_) {}
+  }
   _asst.farmPlugins = Array.isArray(c.installed_plugins) ? c.installed_plugins : [];
   _asstFillModelSelect("#asst-chat", c.chat);
   _asstFillModelSelect("#asst-extract-model", c.chat, true);
@@ -21242,6 +21246,8 @@ function _asstOpenProviderCard(id) {
   }
   $("#asst-provider-key").value = "";
   $("#asst-provider-models").value = (source.models || []).map(m => typeof m === "string" ? m : (m.id || "")).filter(Boolean).join(", ");
+  if ($("#asst-provider-emb")) $("#asst-provider-emb").value = ((saved && saved.embedding_models) || []).join(", ");
+  if ($("#asst-provider-vision")) $("#asst-provider-vision").value = ((saved && saved.vision_models) || []).join(", ");
   _asst.providerModelDetails = Object.assign({}, (saved && saved.model_contexts) || {});
   const hint = $("#asst-provider-hint");
   const detected = Object.keys(_asst.providerModelDetails).length;
@@ -21257,7 +21263,7 @@ function _asstProviderModels(v) {
 }
 
 function _asstProviderReset() {
-  for (const id of ["asst-provider-id", "asst-provider-name", "asst-provider-url", "asst-provider-key", "asst-provider-models"]) {
+  for (const id of ["asst-provider-id", "asst-provider-name", "asst-provider-url", "asst-provider-key", "asst-provider-models", "asst-provider-emb", "asst-provider-vision"]) {
     const el = $("#" + id); if (el) el.value = "";
   }
   _asst.providerModelDetails = {};
@@ -21301,7 +21307,10 @@ async function _asstSaveProvider() {
     return;
   }
   const saved = (_asst.providers || []).find(p => p.id === id);
-  if (!api_key && !(saved && saved.api_key_set)) {
+  const presetAuth = ((_asst.providerCatalog || []).find(p => p.id === id) || {}).auth;
+  // Local servers (Ollama, LM Studio) and other loopback bases need no key.
+  const keyless = presetAuth === "none" || /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/i.test(base_url);
+  if (!api_key && !(saved && saved.api_key_set) && !keyless) {
     toast("API key is required for a new provider", "bad");
     return;
   }
@@ -21313,7 +21322,10 @@ async function _asstSaveProvider() {
   });
   const preset = (_asst.providerCatalog || []).find(p => p.id === id);
   const baseEntry = saved || preset || {};
+  const inModels = (v) => _asstProviderModels(v).filter(m => models.includes(m));
   const entry = { id, name, base_url, api_key, models, model_details,
+    embedding_models: inModels($("#asst-provider-emb")?.value),
+    vision_models: inModels($("#asst-provider-vision")?.value),
     kind: baseEntry.kind || "openai", internal: !!baseEntry.internal };
   const next = (_asst.providers || []).filter(p => p.id !== id).concat(entry);
   try {
@@ -22432,6 +22444,23 @@ function _asstRenderHistory() {
   const log = $("#asst-log");
   if (!log) return;
   log.innerHTML = "";
+  const _c = _asst.cfg || {};
+  if (!_asst.history.length && _asst.cfg && document.body.dataset.farmMode === "standalone" &&
+      !(_c.chat || []).length) {
+    // Standalone with no provider: say so and open Providers (spec §6).
+    log.innerHTML = `<div class="asst-empty">
+      <h3>Connect a model provider</h3>
+      <p class="hint">This Harness runs on your computer. Add an OpenAI-compatible provider (OpenAI, OpenRouter, Ollama, LM Studio, …) to start chatting.</p>
+      <div class="asst-suggestions">
+        <button type="button" class="asst-suggestion" data-open-providers>Open model providers</button>
+      </div>
+    </div>`;
+    log.querySelector("[data-open-providers]")?.addEventListener("click", () => {
+      _asstOpenSettings();
+      _asstSelectSection("cloud");
+    });
+    return;
+  }
   if (!_asst.history.length) {
     log.innerHTML = `<div class="asst-empty">
       <h3>How can I help?</h3>
