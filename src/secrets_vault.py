@@ -2,7 +2,7 @@
 
 Design (per user request):
 - ONE git-ignored `.env` at the project root holds everything sensitive:
-  FARM_SECRET_KEY, FARM_SALT, HF_TOKEN_ENC, MACHINE_<ID>_PASSWORD_ENC.
+  FARM_SALT, HF_TOKEN_ENC, MACHINE_<ID>_AGENT_TOKEN_ENC (vault key: vault_key_path()).
 - YAML configs keep only non-secret fields. Machine `password` and
   `settings.yaml:hf_token` are migrated to the vault and cleared.
 - At rest nothing sensitive is plaintext: values in `.env` are Fernet
@@ -73,14 +73,111 @@ def _get_salt_hex():
     return s
 
 
+# ---------------- vault key file ----------------
+# The Fernet key used to live in .env next to the ciphertext, so any copy of
+# .env (backup, support bundle, synced folder) carried both. It now lives in a
+# per-install 0600 file in the user's config directory, outside the project.
+# The file name is tied to this vault's path, so several installs for one OS
+# user never share or overwrite each other's key. A legacy FARM_SECRET_KEY in
+# .env is moved there once (written and read back before .env is touched).
+# A real FARM_SECRET_KEY environment variable (not from .env) still wins, for
+# deployments that inject the key from a secret manager.
+
+def _config_home():
+    override = (os.environ.get("FARM_VAULT_KEY_DIR") or "").strip()
+    if override:
+        return override
+    if os.name == "nt":
+        root = os.environ.get("APPDATA") or os.path.expanduser("~")
+    elif os.uname().sysname == "Darwin":
+        root = os.path.expanduser("~/Library/Application Support")
+    else:
+        root = (os.environ.get("XDG_CONFIG_HOME")
+                or os.path.expanduser("~/.config"))
+    return os.path.join(root, "llama-farm")
+
+
+def vault_key_path():
+    tag = hashlib.sha256(
+        os.path.abspath(ENV_PATH).encode("utf-8")).hexdigest()[:16]
+    return os.path.join(_config_home(), f"vault-{tag}.key")
+
+
+def _read_key_file(path):
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
+def _write_key_file(path, key):
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    tmp = path + ".tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(key + "\n")
+    os.replace(tmp, path)
+    try:
+        os.chmod(path, 0o600)
+    except OSError:
+        pass
+    if _read_key_file(path) != key:
+        raise RuntimeError(f"vault key file did not read back: {path}")
+
+
+def _env_file_value(name):
+    prefix = f"{name}="
+    for line in _read_env_lines():
+        s = line.strip()
+        if s.startswith(prefix):
+            return s[len(prefix):].strip().strip('"').strip("'")
+    return ""
+
+
+def _vault_key():
+    in_file = _env_file_value("FARM_SECRET_KEY")
+    env_key = (os.environ.get("FARM_SECRET_KEY") or "").strip()
+    if env_key and env_key != in_file:
+        return env_key          # injected by the process environment
+    path = vault_key_path()
+    file_key = _read_key_file(path)
+    if in_file:
+        if file_key and file_key != in_file:
+            # never overwrite a different key: keep using .env's, loudly
+            import logging
+            logging.getLogger("secrets_vault").warning(
+                "vault key in %s differs from .env; leaving .env key in place",
+                path)
+            return in_file
+        if not file_key:
+            _write_key_file(path, in_file)
+        delete_env_value("FARM_SECRET_KEY")
+        return in_file
+    if file_key:
+        return file_key
+    key = Fernet.generate_key().decode()
+    _write_key_file(path, key)
+    return key
+
+
+_FERNET_CACHE = {}
+
+
 def _get_fernet():
     if Fernet is None:
         raise RuntimeError("cryptography package is required (pip install -r requirements.txt)")
-    key = (os.environ.get("FARM_SECRET_KEY") or "").strip()
-    if not key:
-        key = Fernet.generate_key().decode()
-        set_env_value("FARM_SECRET_KEY", key)
-    return Fernet(key.encode())
+    # keyed on everything that selects the key, so tests that repoint the
+    # vault or set an env key never see a stale Fernet
+    ck = (os.path.abspath(ENV_PATH), os.environ.get("FARM_SECRET_KEY") or "",
+          vault_key_path())
+    f = _FERNET_CACHE.get(ck)
+    if f is None or (ck[1] == "" and not os.path.exists(ck[2])):
+        f = Fernet(_vault_key().encode())
+        _FERNET_CACHE.clear()
+        _FERNET_CACHE[(ck[0], os.environ.get("FARM_SECRET_KEY") or "",
+                       ck[2])] = f
+    return f
 
 
 # ---------------- password hashing (verification only) ----------------
@@ -203,42 +300,29 @@ def delete_env_value(key):
 
 
 # ---------------- machine passwords ----------------
-def set_machine_password(machine_id, plain):
-    """Encrypt + store a legacy machine credential in .env. Empty clears it."""
-    key = machine_env_key(machine_id)
-    if plain:
-        set_env_value(key, encrypt_value(plain))
-    else:
-        delete_env_value(key)
+def purge_legacy_machine_passwords():
+    """Delete MACHINE_<ID>_PASSWORD_ENC entries. They held SSH logins for the
+    retired shell transport; nothing reads them, so keeping them only keeps
+    credentials at rest. Returns the number removed."""
+    if not os.path.exists(ENV_PATH):
+        return 0
+    pat = re.compile(r"^MACHINE_[A-Z0-9_]+_PASSWORD_ENC=")
+    lines = _read_env_lines()
+    keep = [l for l in lines if not pat.match(l.strip())]
+    removed = len(lines) - len(keep)
+    if removed:
+        tmp = ENV_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(keep)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, ENV_PATH)
+    for k in [k for k in os.environ if re.match(r"^MACHINE_[A-Z0-9_]+_PASSWORD_ENC$", k)]:
+        os.environ.pop(k, None)
+    return removed
 
-
-def get_machine_password(machine):
-    """Resolve a machine dict's password: vault first, legacy YAML fallback.
-
-    Returns plaintext ONLY in memory for immediate use (legacy fields, script
-    gen). Never writes it back to YAML.
-    """
-    mid = (machine or {}).get("id") or (machine or {}).get("name") or ""
-    enc = os.environ.get(machine_env_key(mid), "")
-    if enc:
-        return decrypt_value(enc)
-    # legacy: plaintext still sitting in machines.yaml pre-migration
-    return (machine or {}).get("password") or ""
-
-
-def machine_password_set(machine):
-    """True when this machine has a readable password in the vault."""
-    mid = (machine or {}).get("id") or (machine or {}).get("name") or ""
-    enc = (os.environ.get(machine_env_key(mid)) or "").strip()
-    if not enc:
-        return False
-    try:
-        return bool(decrypt_value(enc))
-    except Exception:
-        return False
-
-
-# ---------------- peer-agent tokens ----------------
 def machine_agent_env_key(machine_id):
     return f"MACHINE_{_safe_id(machine_id)}_AGENT_TOKEN_ENC"
 
@@ -401,13 +485,71 @@ def list_web_logins():
             seen.add(k)
     return sorted(out)
 
+_SESSION_MAX_AGE = 30 * 24 * 3600
+_SESSION_HASH_PREFIX = "WEB_SESSION_H"
+
+
+def _session_env_key(sid):
+    """Vault entry name for a session id. The raw sid is the bearer
+    credential, so it is never stored: only SHA-256(sid). (Earlier builds
+    used WEB_SESSION_<raw sid>; anyone who could list the vault's variable
+    names could replay those cookies. Such entries no longer resolve and are
+    removed by purge_web_sessions.)"""
+    digest = hashlib.sha256(str(sid or "").encode()).hexdigest()[:48]
+    return f"{_SESSION_HASH_PREFIX}{digest}"
+
+
+def purge_web_sessions():
+    """Drop legacy raw-sid session entries and expired hashed ones in one
+    vault rewrite. Returns the number removed."""
+    import datetime as _dt
+    if not os.path.exists(ENV_PATH):
+        return 0
+    keep, removed = [], []
+    now = _dt.datetime.now()
+    for line in _read_env_lines():
+        s = line.strip()
+        key = s.split("=", 1)[0] if "=" in s else ""
+        if not key.startswith("WEB_SESSION_"):
+            keep.append(line)
+            continue
+        drop = not key.startswith(_SESSION_HASH_PREFIX)
+        if not drop:
+            val = decrypt_value(s.split("=", 1)[1].strip().strip('"\''))
+            try:
+                created = _dt.datetime.fromisoformat(val.split("|", 1)[1])
+                drop = (now - created).total_seconds() > _SESSION_MAX_AGE
+            except Exception:
+                drop = True
+        if drop:
+            removed.append(key)
+        else:
+            keep.append(line)
+    if removed:
+        tmp = ENV_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(keep)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, ENV_PATH)
+        for k in removed:
+            os.environ.pop(k, None)
+    return len(removed)
+
+
 def set_web_session(sid, user, ttl_hours=24*30):
     """Store an encrypted session record. Long-lived (30d) so browser
     restarts keep their identity; revocable by deleting the record."""
     import datetime as _dt
+    try:
+        purge_web_sessions()
+    except Exception:
+        pass
     blob = f"{user}|{(_dt.datetime.now().isoformat())}"
     enc = encrypt_value(blob)
-    set_env_value(f"WEB_SESSION_{sid}", enc)
+    set_env_value(_session_env_key(sid), enc)
     _ = ttl_hours  # expiry is enforced by record age via verify below
 
 def reload_env():
@@ -439,21 +581,25 @@ def get_web_session(sid):
     """Resolve sid -> user name; None for unknown/garbage."""
     import datetime as _dt, json as _json
     reload_env()
-    val = decrypt_value(os.environ.get(f"WEB_SESSION_{sid}") or "")
+    if not sid:
+        return None
+    key = _session_env_key(sid)
+    val = decrypt_value(os.environ.get(key) or "")
     if not val or "|" not in val:
         return None
     user, created = val.split("|", 1)
     try:
         age = _dt.datetime.now() - _dt.datetime.fromisoformat(created)
-        if age.total_seconds() > 30*24*3600:
-            delete_env_value(f"WEB_SESSION_{sid}")
+        if age.total_seconds() > _SESSION_MAX_AGE:
+            delete_env_value(key)
             return None
     except Exception:
         pass
     return user.strip()
 
 def delete_web_session(sid):
-    delete_env_value(f"WEB_SESSION_{sid}")
+    if sid:
+        delete_env_value(_session_env_key(sid))
 
 
 # ---------------- farm-wide agent token (one token for all agents) ---------

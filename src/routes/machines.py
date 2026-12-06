@@ -131,6 +131,7 @@ class MachineIn(pydantic.BaseModel):
     agent_tls: bool | None = None      # None = preserve; true = HTTPS/mTLS agent
     agent_tls_port: int | None = None
     agent_token: str = ""       # write-only; stored in the vault, never YAML
+    pairing_code: str = ""      # one-time code shown on an unpaired peer
     role: str = "peer"
     os: str = "linux"
     gpu_vendor: str = "nvidia"   # nvidia | amd | cpu
@@ -232,10 +233,8 @@ async def list_machines():
         m = strip_secret_keys(dict(m))
         try:
             import secrets_vault as _vault
-            m["password_set"] = bool(_vault.machine_password_set(m))
             m["agent_token_set"] = bool(_vault.machine_agent_token_set(m))
         except Exception:
-            m["password_set"] = False
             m["agent_token_set"] = False
         out.append(m)
     return out
@@ -318,6 +317,7 @@ async def add_machine(m: MachineIn):
         payload["engine_mode"] = payload.get("engine_mode") or "auto"
         payload["engine_backend"] = payload.get("engine_backend") or "auto"
         requested_token = (payload.pop("agent_token", "") or "").strip()
+        pairing_code = (payload.pop("pairing_code", "") or "").strip()
         import uuid
         payload.setdefault("id", uuid.uuid4().hex[:8])
         _validate_machine_swap_config(payload)
@@ -325,7 +325,8 @@ async def add_machine(m: MachineIn):
         if not local_node.is_local(payload):
             import secrets_vault as _vault
             try:
-                tok = _auto_agent_token(payload, requested_token)
+                tok = _auto_agent_token(payload, requested_token,
+                                        pairing_code=pairing_code)
             except ValueError as e:
                 raise HTTPException(status_code=400, detail=str(e)) from e
             if tok:
@@ -350,8 +351,6 @@ async def add_machine(m: MachineIn):
         saved = dict(saved)
         saved["agent_token_set"] = bool(
             __import__("secrets_vault").machine_agent_token_set(saved))
-        saved["password_set"] = bool(
-            __import__("secrets_vault").machine_password_set(saved))
         saved.pop("password", None)
         await apply_swap_config(f"machine add {saved.get('name')}")
         return saved
@@ -382,11 +381,29 @@ async def update_machine(name: str, m: MachineIn):
         if new_name and new_name != old_name and cfg.machines.get(new_name):
             raise ValueError(f"machine '{new_name}' already exists")
         agent_token = payload.pop("agent_token", "")
+        pairing_code = (payload.pop("pairing_code", "") or "").strip()
         if agent_token:
             import secrets_vault as _vault
             target = cfg.machines.get(name) or {}
             _vault.set_machine_agent_token(target.get("id") or name,
                                            agent_token)
+        elif pairing_code:
+            # Pair an existing machine whose agent was (re)installed and is
+            # waiting with a fresh code.
+            import secrets_vault as _vault
+            target = dict(cfg.machines.get(name) or {})
+            merged = {**target, **payload}
+            if not local_node.is_local(merged):
+                try:
+                    tok = _auto_agent_token(merged, "",
+                                            pairing_code=pairing_code)
+                except ValueError as e:
+                    raise HTTPException(status_code=400,
+                                        detail=str(e)) from e
+                if tok:
+                    _vault.set_machine_agent_token(
+                        target.get("id") or name, tok)
+                    agent_token = tok
         _validate_machine_swap_config(payload)
         _validate_machine_connection(payload)
         detail = _agent_guard(payload)
@@ -401,8 +418,6 @@ async def update_machine(name: str, m: MachineIn):
             except Exception as exc:
                 print(f"[machines] rename references failed: {exc}")
         saved = dict(saved)
-        saved["password_set"] = bool(
-            __import__("secrets_vault").machine_password_set(saved))
         saved.pop("password", None)
         saved["agent_token_set"] = bool(agent_token) or bool(
             __import__("secrets_vault").machine_agent_token_set(saved))

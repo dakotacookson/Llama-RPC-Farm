@@ -3,7 +3,7 @@
 single encrypted .env vault (Fernet, key in .env).
 
 Moves:
-  config/machines.yaml[*].password  -> .env MACHINE_<ID>_PASSWORD_ENC
+  config/machines.yaml[*].password  -> discarded (retired SSH transport)
   config/settings.yaml:hf_token     -> .env HF_TOKEN_ENC
 
 Then clears the YAML fields so nothing sensitive stays in configs.
@@ -31,9 +31,9 @@ def main():
         for m in machines:
             pw = (m.get("password") or "")
             if pw and not str(pw).startswith("env:"):
-                mid = m.get("id") or m.get("name")
-                vault.set_machine_password(mid, pw)
-                m["password"] = ""  # cleared: vault is the source of truth
+                # SSH-era login: the agent transport never uses it, so it is
+                # discarded rather than moved into the vault.
+                m["password"] = ""
                 moved_machines += 1
         tmp = mpath + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:

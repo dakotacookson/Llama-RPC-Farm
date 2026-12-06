@@ -82,6 +82,18 @@ Because the publish step is gated on `needs: [linux, macos, windows]` and
 the workflow serializes on the `rolling-main` concurrency group, a failed
 build leaves the previous release untouched — no partial releases.
 
+## Update verification
+
+Every self-update download is checked against the release's
+`SHA256SUMS.txt`, and that file must carry a valid Ed25519 signature
+(`SHA256SUMS.sig`) from the release key built into the app
+(`src/release_verify.py`, same key as `release-signing-public.pem`). The app
+wheel and agent wheel are hashed by the farm before use; for standalone agent
+binaries the farm sends the signed sha256 to `/agent/update-binary`, and the
+agent checks it before replacing itself. A missing or invalid signature, an
+unlisted asset, or a hash mismatch aborts the update. A published wheel that
+fails verification never falls back to the source archive.
+
 ## App source updates
 
 Source installs download the app source wheel from the newest release and
@@ -135,7 +147,8 @@ the previous tag comparison until they are updated once.
 Packaged binaries self-register a login service (systemd user unit,
 launchd LaunchAgent, or Windows Scheduled Task) and the Windows agent adds
 inbound rules for TCP 8198 + UDP 8199. Unpaired agents open a short
-pairing window and are enrolled by the app with a unique per-machine token
+pairing window (with a one-time code shown on the peer and entered in the
+farm's Add machine form) and are enrolled by the app with a unique per-machine token
 (stored only in the encrypted vault; no Settings override). Legacy shared
 tokens rotate via `POST /api/machines/rotate-agent-tokens`.
 Opt out with

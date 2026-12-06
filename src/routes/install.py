@@ -527,11 +527,24 @@ def _update_app_binary():
                 src = None
                 wheel_url = info.get("wheel_url")
                 if wheel_url:
+                    wpath = os.path.join(tmp, "app.whl")
                     try:
-                        wpath = os.path.join(tmp, "app.whl")
                         with urllib.request.urlopen(wheel_url, timeout=180) as r, \
                                 open(wpath, "wb") as out:
                             shutil.copyfileobj(r, out)
+                        fetched = True
+                    except Exception:
+                        fetched = False   # older release without a wheel
+                    if fetched:
+                        # A published wheel MUST match the signed release
+                        # checksums; a mismatch aborts (no archive fallback).
+                        import release_verify
+                        release_verify.verify_file(
+                            version, os.path.basename(wheel_url), wpath,
+                            repo=_AGENT_REPO)
+                    try:
+                        if not fetched:
+                            raise RuntimeError("no wheel")
                         wroot = os.path.join(tmp, "wheel")
                         with zipfile.ZipFile(wpath) as zf:
                             for name in zf.namelist():
@@ -600,7 +613,61 @@ def _update_app_binary():
         return {"ok": True, "source": True, "version": version,
                 "restarting": True,
                 "detail": f"source updated to release {version}; restarting"}
+    # Packaged (frozen) build: replace our own executable with the release
+    # binary for this platform. This branch was lost when the source-wheel
+    # path was added (the function ended after the line below and returned
+    # None, so packaged installs could never update).
     info = _app_release_info()
+    url = info.get("url")
+    version = info.get("version")
+    asset = info.get("asset")
+    if not url or not asset or not version:
+        return {"ok": False, "detail": "no published farm-app binary for "
+                                       "this platform"}
+    exe = os.path.abspath(sys.executable)
+    dest_dir = os.path.dirname(exe)
+    tmp = None
+    try:
+        import urllib.request
+        import release_verify
+        fd, tmp = tempfile.mkstemp(prefix=".farm-update-", dir=dest_dir)
+        os.close(fd)
+        with urllib.request.urlopen(url, timeout=180) as r, \
+                open(tmp, "wb") as out:
+            shutil.copyfileobj(r, out)
+        size = os.path.getsize(tmp)
+        if size < 1024 * 1024 or size > 500 * 1024 * 1024:
+            raise RuntimeError(f"unexpected app size: {size} bytes")
+        # Must match the Ed25519-signed release checksums before it can
+        # replace the running binary.
+        release_verify.verify_file(version, asset, tmp, repo=_AGENT_REPO)
+        if os.name != "nt":
+            os.chmod(tmp, 0o755)
+        backup = exe + ".old"
+        try:
+            # keep the previous binary for a manual rollback (on Windows a
+            # running exe can be renamed but not overwritten)
+            if os.name == "nt":
+                os.replace(exe, backup)
+            else:
+                shutil.copy2(exe, backup)
+        except OSError:
+            pass
+        os.replace(tmp, exe)
+        tmp = None
+    except Exception as e:
+        if tmp:
+            try:
+                os.unlink(tmp)
+            except Exception:
+                pass
+        return {"ok": False, "detail": f"app update failed: {e}"}
+    threading.Thread(target=_restart_app_binary, daemon=True).start()
+    return {"ok": True, "version": version, "asset": asset,
+            "restarting": True,
+            "detail": f"updated to release {version}; restarting"}
+
+
 @router.get("/api/app-version")
 async def app_version_info():
     return await run_in_threadpool(_app_version_payload)
@@ -664,6 +731,9 @@ def _update_agent_remote(machine):
             import urllib.request
             with urllib.request.urlopen(wheel_url, timeout=120) as r:
                 blob = r.read()
+            import release_verify
+            release_verify.verify_bytes(
+                version, os.path.basename(wheel_url), blob, repo=_AGENT_REPO)
             res = agent_client.agent_update(machine, blob, version or "")
         except Exception as e:
             return {"ok": False, "machine": name,
@@ -703,7 +773,16 @@ def _update_agent_remote(machine):
         return {"ok": False, "machine": name, "frozen": True,
                 "detail": f"no published standalone agent asset ({asset})"}
     try:
-        res = agent_client.agent_update_binary(machine, url, version or "")
+        # The agent downloads the binary itself; it checks this sha256
+        # (taken from the signed release checksums) before replacing itself.
+        import release_verify
+        sha = release_verify.expected_sha256(version, asset, repo=_AGENT_REPO)
+    except Exception as e:
+        return {"ok": False, "machine": name, "frozen": True,
+                "detail": str(e)}
+    try:
+        res = agent_client.agent_update_binary(machine, url, version or "",
+                                               sha256=sha)
     except Exception as e:
         return {"ok": False, "machine": name, "frozen": True,
                 "detail": f"could not download {asset}: {e}"}

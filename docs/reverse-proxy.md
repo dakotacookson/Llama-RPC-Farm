@@ -25,6 +25,9 @@ A complete sample is in `deploy/nginx/llama-rpc-farm.conf`.
 
 Key rules:
 
+- `proxy_set_header Host $host` (or `X-Forwarded-Host $host`): the farm
+  refuses cookie-authenticated writes and WebSockets whose `Origin` does not
+  match the forwarded host (cross-site request protection)
 - `proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for`
 - `proxy_set_header X-Forwarded-Proto $scheme`
 - `proxy_buffering off` for the gateway (SSE / long generations)

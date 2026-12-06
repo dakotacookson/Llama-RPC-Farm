@@ -368,6 +368,12 @@ def seed_local_master():
         cfg.migrate_machine_secrets()
     except Exception:
         pass
+    # SSH-era machine logins are never used; remove them from the vault.
+    try:
+        import secrets_vault as _sv
+        _sv.purge_legacy_machine_passwords()
+    except Exception:
+        pass
     local_node.ensure_local_master()
     try:
         from machine_tokens import (
@@ -609,6 +615,38 @@ async def _deny_feature(scope, receive, send, feature: str):
     await resp(scope, receive, send)
 
 
+def _with_security_headers(send):
+    async def wrapped(message):
+        if message.get("type") == "http.response.start":
+            hdrs = list(message.get("headers") or [])
+            have = {k.lower() for k, _ in hdrs}
+            for k, v in access.SECURITY_HEADERS:
+                if k not in have:
+                    hdrs.append((k, v))
+            message = {**message, "headers": hdrs}
+        await send(message)
+    return wrapped
+
+
+async def _deny_cross_site(scope, receive, send):
+    if scope.get("type") == "websocket":
+        await send({"type": "websocket.close", "code": 1008})
+        return
+    resp = JSONResponse(
+        {"detail": "cross-site request with a session cookie refused"},
+        status_code=403)
+    await resp(scope, receive, send)
+
+
+async def _deny_admin(scope, receive, send):
+    if scope.get("type") == "websocket":
+        await send({"type": "websocket.close", "code": 1008})
+        return
+    resp = JSONResponse(
+        {"detail": "this action needs an admin access key"}, status_code=403)
+    await resp(scope, receive, send)
+
+
 async def _deny_unauthenticated(scope, receive, send):
     """401 for HTTP, close(1008) for websockets."""
     if scope.get("type") == "websocket":
@@ -629,10 +667,12 @@ class IpGateMiddleware:
         for k, v in (scope.get("headers") or []):
             name = (k.decode("latin-1") if isinstance(k, bytes) else k).lower()
             if name in ("authorization", "x-api-key", "x-farm-session",
-                        "cookie"):
+                        "cookie", "origin", "host", "x-forwarded-host"):
                 auth_hdrs[name] = (v.decode("latin-1")
                                    if isinstance(v, bytes) else v)
-        access.set_request_auth(auth_hdrs)
+        access.set_request_auth({k: v for k, v in auth_hdrs.items()
+                                 if k not in ("origin", "host",
+                                              "x-forwarded-host")})
         authed = access.restrict_if_foreign(scope)
         try:
             # Strict auth: every /api and /ws path needs a real credential
@@ -651,6 +691,19 @@ class IpGateMiddleware:
             if denied:
                 await _deny_feature(scope, receive, send, denied)
                 return
+            if access.admin_denial_for_path(
+                    scope.get("path", ""), access.current_key_record() or {},
+                    scope.get("method", "")):
+                await _deny_admin(scope, receive, send)
+                return
+            if scope.get("type") in ("http", "websocket") and \
+                    access.cross_site_cookie_request(
+                        scope.get("method", ""), auth_hdrs,
+                        websocket=scope.get("type") == "websocket"):
+                await _deny_cross_site(scope, receive, send)
+                return
+            if scope.get("type") == "http":
+                send = _with_security_headers(send)
             await self.app(scope, receive, send)
         finally:
             # request-local hygiene: in production each request is a

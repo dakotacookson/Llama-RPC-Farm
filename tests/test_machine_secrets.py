@@ -11,9 +11,6 @@ import routes.machines as machines_routes
 def _hermetic_vault(monkeypatch):
     """Vault side effects must not touch the developer's real .env."""
     import secrets_vault
-    monkeypatch.setattr(secrets_vault, "get_machine_password", lambda m: "")
-    monkeypatch.setattr(secrets_vault, "set_machine_password",
-                        lambda mid, pw: None)
     monkeypatch.setattr(secrets_vault, "machine_agent_token_stored",
                         lambda m: False)
     monkeypatch.setattr(secrets_vault, "set_machine_agent_token",
@@ -111,49 +108,35 @@ def test_migration_does_not_mistake_farm_token_for_stored_token(
     assert "_agent_token" not in _read_store(store)[0]
 
 
-def test_migration_vaults_legacy_plaintext_password(tmp_path, monkeypatch):
-    import secrets_vault
+def test_migration_discards_legacy_plaintext_password(tmp_path, monkeypatch):
     store = _write_store(tmp_path, monkeypatch, [
         {"name": "m1", "id": "m1", "password": "plaintext"},
     ])
-    writes = []
-    monkeypatch.setattr(secrets_vault, "set_machine_password",
-                        lambda mid, pw: writes.append((mid, pw)))
-
     config_loader.migrate_machine_secrets()
-
-    assert writes == [("m1", "plaintext")]
     assert _read_store(store)[0]["password"] == ""
 
 
-def test_save_does_not_reencrypt_unchanged_password(monkeypatch):
-    import secrets_vault
-    writes = []
-    monkeypatch.setattr(secrets_vault, "get_machine_password",
-                        lambda m: "same-secret")
-    monkeypatch.setattr(secrets_vault, "set_machine_password",
-                        lambda mid, pw: writes.append((mid, pw)))
-
-    out = config_loader._strip_machine_secret(
-        {"name": "m1", "id": "m1", "password": "same-secret"})
-
-    assert writes == []  # already in the vault: no .env rewrite
-    assert out["password"] == ""
-
-
-def test_update_with_new_password_vaults_once(tmp_path, monkeypatch):
-    import secrets_vault
+def test_update_with_password_never_stores_it(tmp_path, monkeypatch):
     store = _write_store(tmp_path, monkeypatch, [
         {"name": "m1", "id": "m1", "password": "", "username": "u"},
     ])
-    writes = []
-    monkeypatch.setattr(secrets_vault, "set_machine_password",
-                        lambda mid, pw: writes.append((mid, pw)))
-
     config_loader.machines.update("m1", {"password": "new-secret"})
-
-    assert writes == [("m1", "new-secret")]
     assert _read_store(store)[0]["password"] == ""
+
+
+def test_purge_legacy_machine_passwords(tmp_path, monkeypatch):
+    import os
+    import secrets_vault
+    env = tmp_path / "v.env"
+    env.write_text("MACHINE_A_PASSWORD_ENC=x\n"
+                   "MACHINE_A_AGENT_TOKEN_ENC=y\nHF_TOKEN_ENC=z\n")
+    monkeypatch.setattr(secrets_vault, "ENV_PATH", str(env))
+    monkeypatch.setenv("MACHINE_A_PASSWORD_ENC", "x")
+    assert secrets_vault.purge_legacy_machine_passwords() == 1
+    text = env.read_text()
+    assert "PASSWORD_ENC" not in text
+    assert "MACHINE_A_AGENT_TOKEN_ENC=y" in text and "HF_TOKEN_ENC=z" in text
+    assert "MACHINE_A_PASSWORD_ENC" not in os.environ
 
 
 class _FakeMachines:
@@ -183,8 +166,6 @@ def test_machines_endpoint_never_echoes_agent_token(monkeypatch):
     # Hermetic: the vault/env on the test machine must not decide the flags.
     monkeypatch.setattr(secrets_vault, "machine_agent_token_set",
                         lambda machine: True)
-    monkeypatch.setattr(secrets_vault, "machine_password_set",
-                        lambda machine: True)
     monkeypatch.setattr(app_module.cfg, "machines", _FakeMachines([
         {"name": "m1", "_agent_token": "super-secret", "password": "pw"},
     ]))
@@ -193,4 +174,4 @@ def test_machines_endpoint_never_echoes_agent_token(monkeypatch):
     assert "_agent_token" not in rows[0]
     assert "password" not in rows[0]
     assert rows[0]["agent_token_set"] is True
-    assert rows[0]["password_set"] is True
+    assert "password_set" not in rows[0]

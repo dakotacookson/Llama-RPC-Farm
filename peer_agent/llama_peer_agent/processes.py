@@ -429,7 +429,7 @@ def validate_llama_start(port, args, env, state_key, llama_bin=None):
 
 
 def start_llama(config: AgentConfig, port: int, args: list, env: dict,
-                state_key=None, llama_bin=None) -> dict:
+                state_key=None, llama_bin=None, secure=False) -> dict:
     port, args, env, state_key = validate_llama_start(
         port, args, env, state_key, llama_bin)
     existing = [p for p in list_llama_processes() if p["port"] == port]
@@ -469,7 +469,11 @@ def start_llama(config: AgentConfig, port: int, args: list, env: dict,
                          "or install llama.cpp"}
     log_path = _llama_log_path(config, port)
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [bin_path] + args + ["--host", "0.0.0.0", "--port", str(port)]
+    # Secure mode: the farm reaches this server through the mTLS tunnel
+    # (which targets 127.0.0.1), so it must not also listen on the LAN
+    # without authentication.
+    host = "127.0.0.1" if secure else "0.0.0.0"
+    cmd = [bin_path] + args + ["--host", host, "--port", str(port)]
     full_env = dict(os.environ)
     full_env.update(env)
     full_env.setdefault("GGML_SCHED_DEBUG", "3")
@@ -565,6 +569,13 @@ def ensure_rpc(config: AgentConfig, port: int, devices: list,
                env: dict, secure: bool = False) -> dict:
     port, devices, env = validate_ensure(port, devices, env)
     want = ",".join(devices) if devices else "default"
+    # Secure mode: the peer's mTLS tunnel forwards to 127.0.0.1, so the raw
+    # (unauthenticated) ggml-rpc port must not listen on the LAN. The bind
+    # is part of the reuse key so a server started before secure mode was
+    # switched on is restarted on loopback instead of being reused.
+    host = "127.0.0.1" if secure else "0.0.0.0"
+    if secure:
+        want += "@loopback"
     if _port_open(port) and _read_state(config, port) == want:
         secure_info = {}
         if secure:
@@ -588,7 +599,7 @@ def ensure_rpc(config: AgentConfig, port: int, devices: list,
 
     log_path = _log_path(config, port)
     log_path.parent.mkdir(parents=True, exist_ok=True)
-    args = [bin_path, "-H", "0.0.0.0", "-p", str(port),
+    args = [bin_path, "-H", host, "-p", str(port),
             "-t", str(os.cpu_count() or 4)]
     if devices:
         args += ["--device", ",".join(devices)]

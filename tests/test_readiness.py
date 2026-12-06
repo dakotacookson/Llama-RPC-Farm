@@ -121,7 +121,8 @@ def test_auto_agent_token_pairs_fresh_agent_with_unique_token(monkeypatch):
             return {"ok": True}
         raise ac.AgentError("agent HTTP 401")
 
-    def pair(machine, token, timeout=8):
+    def pair(machine, token, timeout=8, code=""):
+        assert code == "ABCD-EFGH"
         state["paired"] = True
         state["token"] = token
         return {"ok": True}
@@ -136,7 +137,8 @@ def test_auto_agent_token_pairs_fresh_agent_with_unique_token(monkeypatch):
     monkeypatch.setattr(secrets_vault, "set_machine_agent_token",
                         lambda mid, tok: stored.append((mid, tok)))
     tok = mt._auto_agent_token(
-        {"id": "fresh", "name": "fresh", "ip": "10.0.0.178"})
+        {"id": "fresh", "name": "fresh", "ip": "10.0.0.178"},
+        pairing_code="ABCD-EFGH")
     assert tok and tok != "farm-tok"
     assert state["paired"] is True
     assert stored == [("fresh", tok)]
