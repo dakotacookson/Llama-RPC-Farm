@@ -105,7 +105,7 @@ def test_spawn_agents_mirrors_role_to_board(monkeypatch):
         {"tasks": [{"task": "verify the login flow", "agent": "tester"}]},
         {}, c, None, {}, "user", "session"))
     assert "started 1 sub-agent" in out
-    cards = assistant_board.get_board(owner, board["id"])["cards"]
+    cards = assistant_board.get_board(owner, "chat-x")["cards"]
     assert len(cards) == 1
     card = cards[0]
     assert card["agent_profile"] == "qe"

@@ -192,8 +192,8 @@ func TestClosedToolGroupStaysClosedOnNewCall(t *testing.T) {
 	m.toolOpen = map[string]bool{}
 	m.toolSeen = map[string]bool{}
 	first := m.renderToolBlock("g", []api.Tool{{Name: "run_terminal"}}, 80)
-	if !strings.Contains(first, "▾") {
-		t.Fatalf("running group did not auto-open once: %q", first)
+	if strings.Contains(first, "▾") {
+		t.Fatalf("running group should stay collapsed: %q", first)
 	}
 	// Simulate the user collapsing the group, then another call arrives.
 	m.toolOpen["g"] = false

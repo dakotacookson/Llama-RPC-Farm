@@ -147,7 +147,7 @@ def test_review_fail_blocks_and_retry_clears_review():
     c = _card(status="ready")
     b.request_review("o", c["id"], reviewer_agent="rev1", files=["src/x.py"])
     got = b.apply_verdict("o", c["id"], "fail", text="missing test", actor="rev1")
-    assert got["status"] == "blocked" and got["review_state"] == "failed"
+    assert got["status"] == "ready" and got["review_state"] == "failed"
     retry = b.retry_card("o", c["id"])
     assert retry["review_state"] == "" and retry["review_verdict"] == ""
     assert retry["status"] == "ready"

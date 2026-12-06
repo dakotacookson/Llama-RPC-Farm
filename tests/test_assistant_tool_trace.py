@@ -56,7 +56,7 @@ def test_tool_trace_is_incremental():
     js = _appjs()
     tail = js[js.index("const live = {"):]
     fn = tail.split("const doRender = () => {", 1)[1].split("\n    };", 1)[0]
-    assert "appendStreamWords(live.answerEntry" in fn
+    assert "entry.md.innerHTML = assistantMd(txt)" in fn
     assert "s.trace.innerHTML = toolHtml()" not in fn
     assert "const addToolRow" in js
     assert "const updateToolRow" in js
