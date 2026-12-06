@@ -3177,6 +3177,15 @@ def _context(request: Request) -> dict:
             _load_providers(_owner(request), _store_key(request)))
     except Exception:
         pass
+    try:
+        # standalone: the on-device embedder, once downloaded, is offered
+        # first so document memory works offline (phase 5)
+        from farm_addons import local_embed
+        if standalone.enabled() and local_embed.available() and \
+                local_embed.MODEL_ID not in emb:
+            emb.insert(0, local_embed.MODEL_ID)
+    except Exception:
+        pass
     # Ollama Cloud models are admin-configured and granted per user exactly
     # like farm models. They are only exposed to the Assistant/companion
     # chat picker, never to other farm features.
@@ -12478,7 +12487,9 @@ async def brain_status(request: Request):
                           "rerank": bool(settings.get("memory_rerank")),
                           "rerank_mode": rerank_mode,
                           "rerank_dir": rerank_dir,
-                          "can_download": admin},
+                          "can_download": admin,
+                          **({"local_embed": _local_embed_status()}
+                             if standalone.enabled() else {})},
             "extraction": extraction,
             "metrics": memory_metrics.snapshot(owner)}
 
@@ -12543,6 +12554,25 @@ async def rerank_download(request: Request, k: RerankDownloadIn | None = None):
         return await rerank.download(force=bool(k and k.force))
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, str(e)[:300])
+
+
+def _local_embed_status() -> dict:
+    from farm_addons import local_embed
+    return local_embed.status()
+
+
+@router.post("/api/assistant/brain/embed/download")
+async def local_embed_download(request: Request, k: RerankDownloadIn | None = None):
+    """Standalone: download the on-device embedding model (phase 5)."""
+    if not standalone.enabled():
+        raise HTTPException(404, "not available on a farm")
+    from farm_addons import local_embed
+    try:
+        out = await local_embed.download(force=bool(k and k.force))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e)[:300])
+    _ASSISTANT_CONFIG_CACHE.clear()
+    return out
 
 
 @router.post("/api/assistant/brain/extract")

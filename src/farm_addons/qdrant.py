@@ -33,9 +33,40 @@ def _rag() -> dict:
         return {}
 
 
+# Standalone must never share the farm's Qdrant (same Docker daemon, same
+# default name/ports): its collections would mix with farm users' memory.
+STANDALONE_CONTAINER = "llama-farm-standalone-qdrant"
+STANDALONE_HTTP_PORT = 6433
+STANDALONE_GRPC_PORT = 6434
+
+
+def _standalone() -> bool:
+    try:
+        import standalone
+        return standalone.enabled()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def settings() -> dict:
     rag = _rag()
     q = rag.get("qdrant") if isinstance(rag.get("qdrant"), dict) else {}
+    if _standalone():
+        # The seeded addons.yaml spells out the farm defaults, so a farm
+        # value counts as unset here; an explicitly different one is kept.
+        q = dict(q)
+        rag = dict(rag)
+        if str(q.get("container") or DEFAULT_CONTAINER) == DEFAULT_CONTAINER:
+            q["container"] = STANDALONE_CONTAINER
+        if int(q.get("http_port") or DEFAULT_HTTP_PORT) == DEFAULT_HTTP_PORT:
+            q["http_port"] = STANDALONE_HTTP_PORT
+        if int(q.get("grpc_port") or DEFAULT_GRPC_PORT) == DEFAULT_GRPC_PORT:
+            q["grpc_port"] = STANDALONE_GRPC_PORT
+        farm_url = f"http://127.0.0.1:{DEFAULT_HTTP_PORT}"
+        for holder, k in ((q, "url"), (rag, "qdrant_url")):
+            if str(holder.get(k) or "").rstrip("/") in (farm_url,
+                                                        "http://localhost:6333"):
+                holder.pop(k, None)
     http_port = int(q.get("http_port") or DEFAULT_HTTP_PORT)
     url = str(q.get("url") or rag.get("qdrant_url")
               or f"http://127.0.0.1:{http_port}").rstrip("/")

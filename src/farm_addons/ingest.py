@@ -21,6 +21,8 @@ import httpx
 
 import provider_route
 
+from . import local_embed
+
 from . import config, qdrant
 
 DEFAULT_UPSTREAM = os.environ.get("FARM_RAG_UPSTREAM", "http://127.0.0.1:8080")
@@ -72,6 +74,9 @@ async def _embed_batch(client, model: str, chunk: list,
     weights can take minutes. Retry transient failures instead of failing
     document ingest.
     """
+    if model == local_embed.MODEL_ID:
+        # on-device embedder (standalone): no network, no retries needed
+        return await asyncio.to_thread(local_embed.embed, chunk)
     last = None
     # prov:<provider>:<model> embeds at that provider (standalone has no
     # llama-swap); everything else keeps the farm upstream.

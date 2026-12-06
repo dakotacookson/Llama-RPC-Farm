@@ -22010,6 +22010,12 @@ async function _asstLoadBrain() {
         ? '<i class="fa-solid fa-rotate"></i> Re-download ONNX'
         : '<i class="fa-solid fa-download"></i> Download ONNX model';
     }
+    const edl = $("#asst-embed-download");
+    if (edl) {
+      // standalone only: the server sends local_embed there and nowhere else
+      const le = retrieval.local_embed;
+      edl.hidden = !le || !!le.available;
+    }
     const rstatus = $("#asst-rerank-status");
     if (rstatus) {
       const rmode = retrieval.rerank_mode === "onnx" ? "ONNX" : "lexical fallback";
@@ -26311,6 +26317,21 @@ on("#asst-rerank-download", "click", async () => {
     if (msg) msg.textContent = r.available
       ? `Reranker ready (${r.dir})`
       : "Download finished, but the model did not load.";
+    _asstLoadBrain();
+  } catch (e) {
+    if (msg) msg.textContent = "Download failed: " + (e.message || e);
+  }
+});
+on("#asst-embed-download", "click", async () => {
+  const msg = $("#asst-brain-msg");
+  if (msg) msg.textContent = "Downloading local embedding model (~23 MB)…";
+  try {
+    const r = await api("POST", "/api/assistant/brain/embed/download", {});
+    if (msg) msg.textContent = r.available
+      ? "Local embeddings ready: pick " + r.model + " as the embedding model."
+      : "Download finished, but the model did not load.";
+    _asst.cfg = await api("GET", "/api/assistant/config");
+    _asstRenderConfig();
     _asstLoadBrain();
   } catch (e) {
     if (msg) msg.textContent = "Download failed: " + (e.message || e);

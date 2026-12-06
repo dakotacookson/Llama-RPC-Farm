@@ -30,8 +30,28 @@ def _cfg() -> dict:
         return {}
 
 
+# Standalone must not run commands in the farm's Open Terminal sandbox.
+STANDALONE_CONTAINER = "llama-farm-standalone-terminal"
+STANDALONE_PORT = 8110
+
+
+def _standalone() -> bool:
+    try:
+        import standalone
+        return standalone.enabled()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def settings() -> dict:
     t = _cfg()
+    if _standalone():
+        # seeded farm defaults count as unset (see qdrant.settings)
+        t = dict(t)
+        if str(t.get("container") or DEFAULT_CONTAINER) == DEFAULT_CONTAINER:
+            t["container"] = STANDALONE_CONTAINER
+        if int(t.get("port") or DEFAULT_PORT) == DEFAULT_PORT:
+            t["port"] = STANDALONE_PORT
     default_storage = os.path.join(data_dir(), "generated", "terminal",
                                    "open-terminal")
     extra = t.get("extra_args") or []
