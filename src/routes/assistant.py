@@ -1474,6 +1474,11 @@ def _write_store(owner: str, data: dict, key: str = "") -> None:
     path = _history_path(owner)
     d = dict(data or {})
     d["updated"] = time.time()
+    try:  # write-time stamps for record-level sync (sync_core)
+        import sync_core
+        sync_core.stamp_store(d, d["updated"])
+    except Exception:
+        pass
     try:
         plain = json.dumps(d, separators=(",", ":")).encode("utf-8")
         nonce = secrets.token_bytes(12)

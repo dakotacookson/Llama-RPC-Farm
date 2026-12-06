@@ -199,6 +199,14 @@ def _ensure_schema(c: sqlite3.Connection) -> None:
         );
         """
     )
+    try:  # deletes leave tombstones for sync (sync_core)
+        import sync_core
+        c.executescript(sync_core.TOMBSTONE_SQL
+                        + sync_core.tombstone_trigger("boards", "board")
+                        + sync_core.tombstone_trigger("cards", "card")
+                        + sync_core.tombstone_trigger("card_comments", "comment"))
+    except Exception:
+        pass
     try:
         cols = {r[1] for r in c.execute("PRAGMA table_info(cards)").fetchall()}
         if "agent_profile" not in cols:

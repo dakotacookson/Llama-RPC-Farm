@@ -3186,9 +3186,19 @@ technical | bugs, errors, login problems</textarea></label>
 
                   <h3 style="margin-top:16px">Sync</h3>
                   <p class="hint" id="asst-local-sync-status">Not connected to a farm.</p>
-                  <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
-                    <button type="button" class="small" id="asst-local-connect"><i class="fa-solid fa-link"></i> Connect to a farm</button>
+                  <div id="asst-local-pair">
+                    <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+                      <input id="asst-local-pair-url" type="url" placeholder="https://farm.local:8000" autocomplete="off" style="flex:1; min-width:200px">
+                      <input id="asst-local-pair-key" type="password" placeholder="Your farm API key" autocomplete="off" style="flex:1; min-width:200px">
+                      <button type="button" class="small primary" id="asst-local-connect"><i class="fa-solid fa-link"></i> Connect and sync</button>
+                    </div>
                   </div>
+                  <div id="asst-local-paired" class="row" style="gap:8px; align-items:center; flex-wrap:wrap" hidden>
+                    <button type="button" class="small" id="asst-local-sync-now"><i class="fa-solid fa-rotate"></i> Sync now</button>
+                    <button type="button" class="small" id="asst-local-conflicts-btn"><i class="fa-solid fa-code-compare"></i> Conflicts</button>
+                    <button type="button" class="small danger" id="asst-local-unpair">Disconnect</button>
+                  </div>
+                  <div id="asst-local-conflicts" style="margin-top:8px"></div>
                 </div>
                 {% endif %}
                 <div class="asst-sec" data-asst-panel="memory" hidden>

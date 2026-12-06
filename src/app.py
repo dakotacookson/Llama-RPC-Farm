@@ -101,6 +101,7 @@ from routes.endpoints import router as endpoints_router
 from routes.addons_terminal import router as addons_terminal_router
 from routes.addons_plugins import router as addons_plugins_router
 from routes.standalone_api import router as standalone_api_router
+from routes.sync_api import router as sync_api_router
 
 for _router in (flow_router, hf_router, hardware_router, files_router,
                 readiness_router, swap_router, ui_state_router,
@@ -116,7 +117,7 @@ for _router in (flow_router, hf_router, hardware_router, files_router,
                 addons_qdrant_router, addons_graph_router, skills_host_router,
                 terminal_router, assistant_router, assistant_board_router,
                 endpoints_router, addons_terminal_router, addons_plugins_router,
-                sso_router, standalone_api_router):
+                sso_router, standalone_api_router, sync_api_router):
     app.include_router(_router)
 
 
@@ -569,6 +570,11 @@ async def _start_farm_addons():
         await farm_addons.startup()
     except Exception as e:
         print(f"[farm-addons] startup failed: {e}")
+    try:  # standalone: background sync with a paired farm (no-op otherwise)
+        import standalone_sync
+        standalone_sync.start()
+    except Exception as e:
+        print(f"[standalone-sync] startup failed: {e}")
     try:
         await _plain_cfg.start()
     except Exception as e:

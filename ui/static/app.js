@@ -26478,11 +26478,7 @@ async function _asstLoadLocal() {
       }
     };
   });
-  const sync = o.sync || {};
-  const ss = $("#asst-local-sync-status");
-  if (ss) ss.textContent = sync.paired
-    ? `Synced with ${sync.farm || "your farm"}${sync.last ? " · last " + new Date(sync.last * 1000).toLocaleString() : ""}${sync.pending ? " · " + sync.pending + " change(s) waiting" : ""}.`
-    : "Not connected to a farm. When you connect, this profile's data (including saved provider keys) goes to your farm account, and stays in sync after that.";
+  _asstRenderLocalSync(o.sync || {});
   const restore = o.restore_pending
     ? `Restore of ${o.restore_pending} is staged: restart the app to apply it.` : "";
   const lr = o.last_restore;
@@ -26611,9 +26607,81 @@ on("#asst-local-backup", "click", async () => {
   } catch (e) { if (st) st.textContent = "Backup failed: " + (e.message || e); }
 });
 
-on("#asst-local-connect", "click", () => {
-  if (_asstDesktopCompanion()) { location.href = "llamafarm-companion://login"; return; }
-  toast("Use /login in the terminal Harness, or open the desktop app's Connect to a farm.", "info");
+function _asstRenderLocalSync(sync) {
+  const ss = $("#asst-local-sync-status");
+  const pair = $("#asst-local-pair");
+  const paired = $("#asst-local-paired");
+  if (pair) pair.hidden = !!sync.paired;
+  if (paired) paired.hidden = !sync.paired;
+  if (!ss) return;
+  if (!sync.paired) {
+    ss.textContent = "Not connected to a farm. When you connect, this profile's data (including saved provider keys) goes to your farm account and stays in sync. You keep working locally, online or offline.";
+    return;
+  }
+  const st = sync.last_stats || {};
+  const parts = [`Syncing with ${sync.farm || "your farm"}`];
+  if (sync.last) parts.push("last " + new Date(sync.last * 1000).toLocaleString());
+  if (sync.pending) parts.push(`${sync.pending} change(s) waiting`);
+  if (st.conflicts) parts.push(`${st.conflicts} conflict(s) last time`);
+  ss.textContent = parts.join(" · ") + "." +
+    (sync.last_error ? ` Offline or unreachable (${sync.last_error}); changes are kept and go up when the farm is back.` : "");
+}
+
+on("#asst-local-connect", "click", async () => {
+  const url = ($("#asst-local-pair-url")?.value || "").trim();
+  const key = ($("#asst-local-pair-key")?.value || "").trim();
+  if (!url || !key) { toast("Enter the farm URL and your API key", "bad"); return; }
+  if (!confirm(`Connect to ${url}?\n\nThis profile's chats, memory, boards, automations, and settings (including saved provider keys) are copied to your farm account. Where both sides changed the same thing, the newest change wins and the other is kept as a conflict copy.`)) return;
+  const btn = $("#asst-local-connect");
+  if (btn) btn.disabled = true;
+  try {
+    const st = await api("POST", "/api/standalone/sync/pair", { url, key });
+    $("#asst-local-pair-key").value = "";
+    toast("Connected; syncing in the background", "ok");
+    _asstRenderLocalSync(st);
+  } catch (e) { toast("Could not connect: " + (e.message || e), "bad"); }
+  finally { if (btn) btn.disabled = false; }
+});
+
+on("#asst-local-sync-now", "click", async () => {
+  const ss = $("#asst-local-sync-status");
+  if (ss) ss.textContent = "Syncing…";
+  try {
+    const r = await api("POST", "/api/standalone/sync/now", {});
+    const s = r.stats || {};
+    toast(`Synced: ${s.pushed || 0} up, ${s.pulled || 0} down${s.conflicts ? ", " + s.conflicts + " conflict(s)" : ""}`, "ok");
+    _asstRenderLocalSync(r.status || {});
+  } catch (e) {
+    toast("Sync failed: " + (e.message || e), "bad");
+    try { _asstRenderLocalSync(await api("GET", "/api/standalone/sync")); } catch (_) {}
+  }
+});
+
+on("#asst-local-unpair", "click", async () => {
+  if (!confirm("Disconnect from the farm?\n\nNothing is deleted on either side. Reconnecting later syncs again.")) return;
+  try { _asstRenderLocalSync(await api("DELETE", "/api/standalone/sync")); }
+  catch (e) { toast("Disconnect failed: " + (e.message || e), "bad"); }
+});
+
+on("#asst-local-conflicts-btn", "click", async () => {
+  const host = $("#asst-local-conflicts");
+  if (!host) return;
+  if (host.dataset.open === "1") { host.innerHTML = ""; host.dataset.open = ""; return; }
+  let r;
+  try { r = await api("GET", "/api/standalone/sync/conflicts"); } catch (e) { toast(e.message || e, "bad"); return; }
+  const rows = r.conflicts || [];
+  host.dataset.open = "1";
+  host.innerHTML = rows.length ? rows.slice(0, 50).map((c, i) => `<div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin:4px 0">
+      <span class="serving-ind status-warn">${escHtml(c.side === "local" ? "this computer" : "farm")}</span>
+      <b style="font-size:12.5px">${escHtml(c.key)}</b>
+      <span class="hint">${escHtml(c.reason || "")} · ${escHtml(new Date((c.at || 0) * 1000).toLocaleString())}</span>
+      <button type="button" class="small" data-conflict-copy="${i}">Copy kept version</button>
+    </div>`).join("") : '<span class="hint">No conflicts.</span>';
+  host.querySelectorAll("[data-conflict-copy]").forEach(b => b.onclick = async () => {
+    const c = rows[+b.dataset.conflictCopy];
+    try { await navigator.clipboard.writeText(JSON.stringify(c.data, null, 2)); toast("Copied", "ok"); }
+    catch (_) { toast("Copy failed", "bad"); }
+  });
 });
 
 let _asstHb = null;

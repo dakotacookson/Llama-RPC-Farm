@@ -98,7 +98,9 @@ def _conn():
                       ("max_tokens", "INTEGER DEFAULT 0"),
                       ("last_outcome", "TEXT DEFAULT ''"),
                       ("trigger_type", "TEXT DEFAULT 'cron'"),
-                      ("trigger_event", "TEXT DEFAULT ''")):
+                      ("trigger_event", "TEXT DEFAULT ''"),
+                      ("updated", "REAL DEFAULT 0"),
+                      ("runs_on", "TEXT DEFAULT ''")):
         try: c.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
         except Exception: pass
     try: c.execute("ALTER TABLE runs ADD COLUMN outcome TEXT DEFAULT ''")
@@ -108,12 +110,30 @@ def _conn():
         started REAL, finished REAL, status TEXT, output TEXT, error TEXT,
         outcome TEXT DEFAULT ''
     )""")
+    try:  # deletes leave tombstones for sync (sync_core)
+        import sync_core
+        c.executescript(sync_core.TOMBSTONE_SQL
+                        + sync_core.tombstone_trigger("jobs", "job"))
+    except Exception:
+        pass
     c.commit()
     return c
 
 
+def runs_on(job: dict) -> str:
+    """The one device that runs this job. Jobs made before sync existed
+    belong to the side that holds them."""
+    import sync_core
+    return str(job.get("runs_on") or "") or sync_core.device_id()
+
+
 def _row(r):
     return dict(r) if r else None
+
+
+def _this_device() -> str:
+    import sync_core
+    return sync_core.device_id()
 
 
 def next_run(cron: str, after: float | None = None) -> float:
@@ -169,7 +189,7 @@ def save_job(owner: str, data: dict, job_id: str = "") -> dict:
             c.execute("""UPDATE jobs SET name=?,cron=?,kind=?,target=?,command=?,
                 prompt=?,model=?,harness_id=?,workspace=?,offline_policy=?,
                 timeout=?,enabled=?,next_run=?,max_rounds=?,max_tokens=?,
-                trigger_type=?,trigger_event=?
+                trigger_type=?,trigger_event=?,updated=?
                 WHERE id=? AND owner=?""", (
                 str(data.get("name") or "Automation")[:120], cron,
                 str(data.get("kind") or "task"), str(data.get("target") or "sandbox"),
@@ -180,13 +200,14 @@ def save_job(owner: str, data: dict, job_id: str = "") -> dict:
                 1 if data.get("enabled", True) else 0, nr,
                 max(0, min(100, int(data.get("max_rounds") or 0))),
                 max(0, min(200000, int(data.get("max_tokens") or 0))),
-                trigger_type, trigger_event, jid, owner))
+                trigger_type, trigger_event, now, jid, owner))
         else:
             c.execute("""INSERT INTO jobs
                 (id,owner,key_enc,name,cron,kind,target,command,prompt,model,
                  harness_id,workspace,offline_policy,timeout,enabled,next_run,
-                 max_rounds,max_tokens,trigger_type,trigger_event,base,user,created)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                 max_rounds,max_tokens,trigger_type,trigger_event,base,user,created,
+                 updated,runs_on)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 jid, owner, str(data.get("key_enc") or ""),
                 str(data.get("name") or "Automation")[:120], cron,
                 str(data.get("kind") or "task"), str(data.get("target") or "sandbox"),
@@ -198,7 +219,8 @@ def save_job(owner: str, data: dict, job_id: str = "") -> dict:
                 max(0, min(100, int(data.get("max_rounds") or 0))),
                 max(0, min(200000, int(data.get("max_tokens") or 0))),
                 trigger_type, trigger_event,
-                str(data.get("base") or ""), str(data.get("user") or ""), now))
+                str(data.get("base") or ""), str(data.get("user") or ""), now,
+                now, str(data.get("runs_on") or "") or _this_device()))
         c.commit()
         return get_job(owner, jid)
     finally:
@@ -228,8 +250,8 @@ def delete_job(owner: str, job_id: str) -> bool:
 def set_enabled(owner: str, job_id: str, enabled: bool) -> dict | None:
     c = _conn()
     try:
-        c.execute("UPDATE jobs SET enabled=? WHERE id=? AND owner=?",
-                  (1 if enabled else 0, job_id, owner))
+        c.execute("UPDATE jobs SET enabled=?,updated=? WHERE id=? AND owner=?",
+                  (1 if enabled else 0, time.time(), job_id, owner))
         c.commit()
         return get_job(owner, job_id)
     finally:
@@ -260,7 +282,8 @@ def _record(job: dict, started: float, status: str, output: str,
                 (next_run(job["cron"]) if job.get("trigger_type", "cron") == "cron" else 0),
                 job["id"]))
         if job.get("trigger_type") == "once":
-            c.execute("UPDATE jobs SET enabled=0,next_run=0 WHERE id=?", (job["id"],))
+            c.execute("UPDATE jobs SET enabled=0,next_run=0,updated=? WHERE id=?",
+                      (time.time(), job["id"]))
         c.commit()
     finally:
         c.close()

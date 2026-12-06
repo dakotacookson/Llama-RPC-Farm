@@ -89,7 +89,8 @@ async def overview(request: Request):
     providers = A._public_providers(owner, key)
     ctx = await A.assistant_config(request)
     try:
-        sync = __import__("standalone_sync").status(owner, key)
+        import standalone_sync
+        sync = await run_in_threadpool(standalone_sync.status)
     except Exception:  # noqa: BLE001
         sync = {"paired": False}
     return {
@@ -321,3 +322,63 @@ async def restore_backup(name: str):
 async def cancel_restore():
     standalone_backup.cancel_restore()
     return {"ok": True}
+
+
+# ------------------------------------------------------------------ sync
+
+@router.get("/sync")
+async def sync_status():
+    import standalone_sync
+    return await run_in_threadpool(standalone_sync.status)
+
+
+@router.post("/sync/pair")
+async def sync_pair(request: Request):
+    """Pair this profile with a farm account and keep working locally.
+    Sent by the companion / TUI after the user signs in from local mode."""
+    import standalone_sync
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(400, "expected JSON")
+    try:
+        return await run_in_threadpool(
+            standalone_sync.pair, body.get("url"), body.get("key"),
+            body.get("pin") or "")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except standalone_sync.PinMismatch as e:
+        raise HTTPException(495, str(e))
+    except (httpx.HTTPError, RuntimeError, OSError) as e:
+        raise HTTPException(502, f"could not reach the farm: {e}")
+
+
+@router.post("/sync/now")
+async def sync_now():
+    import standalone_sync
+    try:
+        stats = await run_in_threadpool(standalone_sync.sync_once)
+    except RuntimeError as e:
+        raise HTTPException(409, str(e))
+    except Exception as e:  # noqa: BLE001
+        standalone_sync._update_state(last_error=f"{type(e).__name__}: {e}"[:300])
+        raise HTTPException(502, f"sync failed: {e}")
+    return {"ok": True, "stats": stats,
+            "status": await run_in_threadpool(standalone_sync.status)}
+
+
+@router.delete("/sync")
+async def sync_unpair():
+    import standalone_sync
+    return standalone_sync.unpair()
+
+
+@router.get("/sync/conflicts")
+async def sync_conflicts(request: Request):
+    import sync_core
+    owner, key = _ident(request)
+    rows = await run_in_threadpool(sync_core.conflicts,
+                                   sync_core.Ident(owner, key))
+    return {"conflicts": rows}
