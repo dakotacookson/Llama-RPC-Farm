@@ -1066,3 +1066,14 @@ anything that runs shell commands:
   /api/assistant/brain` reports `extraction.model`, `retrieval.rerank_dir`, and
   `retrieval.can_download`.
 - Tests cover the setting, model override, loader reset, and UI markers.
+
+## 2026-12-05 TUI memory parity
+
+- `/memory status|extract|download` in the TUI; `memoryActionCmd` reads
+  `GET /api/assistant/brain`, runs `POST /brain/extract`, and fetches the
+  optional reranker (`POST /brain/rerank/download`).
+- Settings modal gains **Temporal graph recall**, **Rerank recall**, and an
+  **Extraction model** picker (Same as chat or a chat model), persisted through
+  the existing `/api/assistant/settings` save path. `/help` updated.
+- Board bulk select/delete remains web-only; the TUI keeps single-card/board
+  delete.
