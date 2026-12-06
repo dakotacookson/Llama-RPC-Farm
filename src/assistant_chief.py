@@ -300,6 +300,11 @@ def tick(owner):
         assistant_learning.auto_scan(owner)
     except Exception:  # noqa: BLE001
         pass
+    try:
+        from farm_addons import memory_extract
+        memory_extract.extract(owner)
+    except Exception:  # noqa: BLE001
+        pass
     _save_state(owner, state)
     try:
         review(owner)
@@ -324,7 +329,7 @@ def _owner_token(owner):
     return None
 
 
-def _target(owner):
+def _target(owner, model=None):
     """Resolve the review model to a real endpoint (gateway/cloud/provider).
 
     Returns {model, base, headers} or None. Mirrors the sub-agent resolution
@@ -336,7 +341,7 @@ def _target(owner):
     try:
         from routes import assistant as A
         settings = A._load_settings(owner, token)
-        model = str(settings.get("chat_model") or "").strip()
+        model = str(model or settings.get("chat_model") or "").strip()
         if not model:
             return None
         if model.startswith("ollama:"):
@@ -465,6 +470,11 @@ async def _loop():
             try:
                 import assistant_learning
                 await asyncio.to_thread(assistant_learning.sweep_all)
+            except Exception:  # noqa: BLE001
+                pass
+            try:
+                from farm_addons import memory_extract
+                await asyncio.to_thread(memory_extract.sweep_all)
             except Exception:  # noqa: BLE001
                 pass
             last_learn = time.time()

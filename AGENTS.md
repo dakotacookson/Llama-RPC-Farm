@@ -1023,3 +1023,57 @@ anything that runs shell commands:
   `--graph`, `--hops`, `--rerank`; retrieval fuses FTS/deep/graph with RRF then
   reranks. Reports record the config. Tests cover as-of graph, supersede,
   rebuild, lexical rerank, and graph+rerank retrieval.
+
+## 2026-12-05 brain end-to-end: scope recall, extraction, ONNX
+
+- **Board/run episodes are recallable.** Main-chat `search_memory` now includes
+  `board:*` and `run:*` scopes; `memory_brain` supports exact + `prefix:*` scope
+  filters across recall, deep recall, active records, and `graph_recall`.
+- **Structured `save_memory`.** Optional `subject`, `predicate`, `object`,
+  `valid_from`, `valid_to`; ISO/epoch parsing; writes graph edges.
+- **Fact extraction.** `farm_addons/memory_extract.py` turns trusted episodes
+  (origin owner/agent) into structured facts at `org:<owner>` with
+  `origin=agent, session=consolidation` (system-only promotion path),
+  confidence gate, dedupe/supersede, budget. Triggered hourly by the chief tick
+  + an Assistant-owner sweep; manual via Settings → Memory, `brain_extract`,
+  or `POST /api/assistant/brain/extract`.
+- **ONNX reranker is live.** `onnxruntime` + `tokenizers` in requirements; the
+  default `config/farm_addons/rerank` (Xenova ms-marco-MiniLM-L-6-v2 ONNX)
+  auto-detects; `rerank_mode` reports onnx. Lexical fallback remains.
+- **Smoke test:** `scripts/brain_smoke.py` proves as-of/supersede, board/run
+  recall, rerank, extraction, and eval in one command.
+
+## 2026-12-05 as-of recall from chat
+
+- `search_memory` accepts optional `as_of` (ISO/epoch); `_recall` uses it for
+  both the index (`recall(as_of=)`) and the temporal graph
+  (`graph_recall(as_of=)`), so chat can answer “what was true then”.
+- Prompt guidance tells the model to pass `as_of` for historical questions.
+  Test covers old vs current facts on the same subject/predicate.
+
+## 2026-12-05 first-run asset fetch + extraction model
+
+- **No bundled weights.** The ONNX reranker is fetched on demand: Settings →
+  Memory → **Download ONNX model** (admin only) or
+  `POST /api/assistant/brain/rerank/download` (`{force:true}` to refresh).
+  `rerank.download()` streams the Xenova ONNX + tokenizer into
+  `config/farm_addons/rerank`, validates size, and resets the loader.
+  `onnxruntime`/`tokenizers` remain the only added runtime deps; upstream model
+  licensing applies.
+- **Extraction model.** New `extract_model` setting + **Extraction model**
+  picker in Settings → Memory (default Same as chat); `memory_extract` resolves
+  it via `assistant_chief._target(owner, model=...)`. `GET
+  /api/assistant/brain` reports `extraction.model`, `retrieval.rerank_dir`, and
+  `retrieval.can_download`.
+- Tests cover the setting, model override, loader reset, and UI markers.
+
+## 2026-12-05 TUI memory parity
+
+- `/memory status|extract|download` in the TUI; `memoryActionCmd` reads
+  `GET /api/assistant/brain`, runs `POST /brain/extract`, and fetches the
+  optional reranker (`POST /brain/rerank/download`).
+- Settings modal gains **Temporal graph recall**, **Rerank recall**, and an
+  **Extraction model** picker (Same as chat or a chat model), persisted through
+  the existing `/api/assistant/settings` save path. `/help` updated.
+- Board bulk select/delete remains web-only; the TUI keeps single-card/board
+  delete.

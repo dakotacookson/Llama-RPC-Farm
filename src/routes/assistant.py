@@ -197,7 +197,7 @@ _SETTINGS_KEYS = {
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
-    "memory_graph", "memory_rerank",
+    "memory_graph", "memory_rerank", "extract_model",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -3244,8 +3244,31 @@ def _format_memory_hits(hits: list) -> str:
     return "\n".join(lines)[:12000]
 
 
+def _memory_ts(value):
+    """Parse an epoch or ISO date/time into a float, else None."""
+    if value in (None, ""):
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        pass
+    raw = str(value).strip().replace("Z", "+00:00")
+    try:
+        from datetime import datetime
+        return datetime.fromisoformat(raw).timestamp()
+    except ValueError:
+        pass
+    try:
+        from datetime import datetime
+        return datetime.strptime(raw[:10], "%Y-%m-%d").timestamp()
+    except ValueError:
+        return None
+
+
 async def _save_memory(collection: str, model: str, content: str,
-                      title: str = "", owner: str = "") -> str:
+                      title: str = "", owner: str = "",
+                      subject: str = "", predicate: str = "", object: str = "",
+                      valid_from=None, valid_to=None) -> str:
     text = str(content or "").strip()
     if not text:
         return "[error] memory content is empty"
@@ -3260,7 +3283,11 @@ async def _save_memory(collection: str, model: str, content: str,
             res = memory_brain.remember(
                 owner, scope="private:" + str(owner), kind="fact",
                 text=body, origin="owner", session="interactive",
-                importance=7, source="assistant-memory")
+                importance=7, source="assistant-memory",
+                subject=str(subject or ""), predicate=str(predicate or ""),
+                object=str(object or ""),
+                valid_from=_memory_ts(valid_from),
+                valid_to=_memory_ts(valid_to))
             if res.get("stored"):
                 note = " (duplicate)" if res.get("duplicate") else ""
                 return f"Saved memory ({res['id']}){note} to the brain."
@@ -3324,18 +3351,23 @@ def _rrf(lists, k=60):
 async def _recall(collection: str, model: str, query: str, k: int,
                   owner: str = "", scopes=None, legacy: bool = True,
                   deep: bool = False, graph: bool = False, hops: int = 1,
-                  rerank: bool = False) -> list:
+                  rerank: bool = False, as_of=None) -> list:
     if not query:
         return []
     k = max(1, min(int(k or 4), 12))
     pool_k = k * 4 if (graph or rerank) else k
+    try:
+        query_as_of = float(as_of) if as_of else time.time()
+    except (TypeError, ValueError):
+        query_as_of = time.time()
     lanes = []
     if owner:
         try:
             from farm_addons import memory_brain
             brain = []
             for r in memory_brain.recall(owner, scopes=scopes, query=query,
-                                         k=pool_k, as_of=time.time()):
+                                         k=pool_k, now=query_as_of,
+                                         as_of=query_as_of):
                 brain.append({
                     "source": (r.get("source")
                                or "memory:" + str(r.get("kind") or "")),
@@ -3355,7 +3387,8 @@ async def _recall(collection: str, model: str, query: str, k: int,
                 deep_hits = []
                 seen = {h.get("doc_id") for h in brain}
                 for r in memory_brain.deep_recall(
-                        owner, scopes=scopes, query=query, k=pool_k):
+                        owner, scopes=scopes, query=query, k=pool_k,
+                        now=query_as_of):
                     if r.get("id") in seen:
                         continue
                     deep_hits.append({
@@ -3376,7 +3409,7 @@ async def _recall(collection: str, model: str, query: str, k: int,
             if graph:
                 graph_hits = []
                 for r in memory_brain.graph_recall(
-                        owner, query=query, scopes=scopes, as_of=time.time(),
+                        owner, query=query, scopes=scopes, as_of=query_as_of,
                         hops=hops, k=pool_k):
                     graph_hits.append({
                         "source": (r.get("source") or "graph:fact"),
@@ -4334,7 +4367,12 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             f"collection '{c.collection}'. Call it only when the request "
             "actually needs stored documents or prior context; do not assume "
             "memory contains anything. Use `save_memory` only when the user "
-            "explicitly asks you to remember a durable fact or preference.")
+            "explicitly asks you to remember a durable fact or preference. "
+            "For a relational or time-bound fact, pass subject/predicate/object "
+            "and, when known, valid_from/valid_to in ISO form; that feeds the "
+            "temporal graph and lets later questions ask what was true then. "
+            "For a historical/as-of question, pass `as_of` (ISO date) to "
+            "`search_memory`.")
         try:
             turns = sum(1 for m in (getattr(c, "messages", None) or [])
                         if getattr(m, "role", "") == "user")
@@ -5797,6 +5835,13 @@ _BRAIN_TOOLS = [
             "limit": {"type": "integer"}}, "required": ["collection"]}}},
      "brain_import"),
     ({"type": "function", "function": {
+        "name": "brain_extract",
+        "description": ("Run the background fact extractor now: turns recent "
+                        "episodes into structured facts for the temporal "
+                        "graph. Needs a chat model; budget-gated."),
+        "parameters": {"type": "object", "properties": {
+            "limit": {"type": "integer"}}}}}, "brain_extract"),
+    ({"type": "function", "function": {
         "name": "brain_budget",
         "description": ("Set the daily token budget for the swarm (0 = "
                         "unlimited). Pass model to set a per-model cap."),
@@ -6649,8 +6694,13 @@ async def _execute_tool_text(name, args, spec, user, session,
                               spec.get("allowed_scopes")):
             return "[error] memory write is not granted for this key"
         try:
-            text = await _save_memory(spec["collection"], spec["model"],
-                                      content, title, owner=owner)
+            text = await _save_memory(
+                spec["collection"], spec["model"], content, title,
+                owner=owner, subject=str(args.get("subject") or ""),
+                predicate=str(args.get("predicate") or ""),
+                object=str(args.get("object") or ""),
+                valid_from=args.get("valid_from"),
+                valid_to=args.get("valid_to"))
             _alog("memory_saved collection=%s chars=%d",
                   spec["collection"], len(content))
             return text
@@ -6665,7 +6715,8 @@ async def _execute_tool_text(name, args, spec, user, session,
         n = max(1, min(n, 12))
         if not query:
             return "[error] missing memory query"
-        base = (["private:" + str(owner), "org:" + str(owner)]
+        base = (["private:" + str(owner), "org:" + str(owner),
+                 "board:*", "run:*"]
                 if spec.get("private") else
                 ["org:" + str(owner), "team:" + str(owner)])
         allowed = spec.get("allowed_scopes")
@@ -6683,7 +6734,8 @@ async def _execute_tool_text(name, args, spec, user, session,
                 legacy=bool(spec.get("legacy", True)),
                 deep=bool(spec.get("deep")),
                 graph=bool(mem_settings.get("memory_graph")),
-                rerank=bool(mem_settings.get("memory_rerank")))
+                rerank=bool(mem_settings.get("memory_rerank")),
+                as_of=_memory_ts(args.get("as_of")))
             _alog("memory_tool collection=%s hits=%d scopes=%s",
                   spec["collection"], len(mh), ",".join(scopes))
             return _format_memory_hits(mh)
@@ -6723,6 +6775,10 @@ async def _execute_tool_text(name, args, spec, user, session,
     if kind == "brain":
         from farm_addons import memory_backends
         tool = spec.get("tool")
+        if tool == "brain_extract":
+            from farm_addons import memory_extract
+            return json.dumps(memory_extract.extract(
+                owner, force=True, limit=int(args.get("limit") or 0) or None))
         if tool == "brain_budget":
             import assistant_budget
             return json.dumps({"limit": assistant_budget.set_limit(
@@ -11076,16 +11132,27 @@ async def brain_status(request: Request):
     import assistant_learning
     owner = _owner(request)
     settings = _load_settings(owner, _store_key(request))
+    rerank_dir = ""
     try:
         from farm_addons import rerank as rerank_mod
         rerank_mode = "onnx" if rerank_mod.available() else "lexical"
+        rerank_dir = rerank_mod.model_dir()
     except Exception:  # noqa: BLE001
         rerank_mode = "lexical"
     try:
+        from farm_addons import memory_extract
+        extraction = memory_extract.status(owner)
+    except Exception:  # noqa: BLE001
+        extraction = {}
+    extraction["model"] = str(settings.get("extract_model")
+                              or settings.get("chat_model") or "")
+    try:
         rec = access.current_key_record() or {}
         allowed = rec.get("memory_scopes")
+        admin = bool(rec.get("admin")) or bool(access.is_admin(None))
     except Exception:  # noqa: BLE001
         allowed = None
+        admin = False
     base = ["private:" + owner, "org:" + owner]
     scopes = [s for s in base if _scope_allowed(s, allowed)]
     return {"memory": memory_brain.stats(owner),
@@ -11097,7 +11164,10 @@ async def brain_status(request: Request):
             "embedding_model": str(settings.get("embedding_model") or ""),
             "retrieval": {"graph": bool(settings.get("memory_graph")),
                           "rerank": bool(settings.get("memory_rerank")),
-                          "rerank_mode": rerank_mode}}
+                          "rerank_mode": rerank_mode,
+                          "rerank_dir": rerank_dir,
+                          "can_download": admin},
+            "extraction": extraction}
 
 
 @router.post("/api/assistant/brain/sync")
@@ -11112,6 +11182,34 @@ async def brain_sync(k: BrainSyncIn, request: Request):
     return await memory_backends.qdrant_sync(
         owner, collection=collection, model=model, scopes=k.scopes,
         limit=k.limit)
+
+
+class RerankDownloadIn(pydantic.BaseModel):
+    force: bool = False
+
+
+@router.post("/api/assistant/brain/rerank/download")
+async def rerank_download(request: Request, k: RerankDownloadIn | None = None):
+    """Admin: download the optional ONNX cross-encoder into the model dir."""
+    tok = (access.request_key(request)
+           or access.request_token_from_scope(request.scope) or "")
+    rec = access.key_record(tok) if tok else None
+    admin = (bool((rec or {}).get("admin")) or bool(access.is_admin(None))
+             or bool(access.first_run()))
+    if not admin:
+        raise HTTPException(403, "admin only")
+    from farm_addons import rerank
+    try:
+        return await rerank.download(force=bool(k and k.force))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, str(e)[:300])
+
+
+@router.post("/api/assistant/brain/extract")
+async def brain_extract(request: Request):
+    """Run the background fact extractor now (episodes -> structured facts)."""
+    from farm_addons import memory_extract
+    return memory_extract.extract(_owner(request), force=True)
 
 
 @router.post("/api/assistant/brain/import")

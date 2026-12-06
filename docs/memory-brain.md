@@ -108,6 +108,8 @@ subject+predicate closes the prior edge (`valid_to`, `superseded_by`) and the
 - `recall(..., as_of=T)` answers "what was true at T";
 - `graph_recall(owner, query, as_of=T, hops=N)` returns temporal/entity facts,
   with 1–2 hop expansion over the edge graph;
+- `search_memory` accepts an optional `as_of` (ISO date/time) so chat can ask
+  “what was true then”, not only “now”;
 - `rebuild_index()` rebuilds the graph from the file store.
 
 The graph is **derived**, never the source of truth. Plain facts still work;
@@ -127,17 +129,14 @@ the top candidates. No model is vendored.
 
 - **Per user:** Harness → Settings → Memory → **rerank recall** (and
   **temporal graph** for the as-of entity lane). The pane shows
-  `reranker: ONNX`, `reranker: lexical fallback`, or `reranker: off`.
-- **Server (admin):** install the optional runtime and point at the model:
-
-  ```bash
-  .venv/bin/pip install onnxruntime tokenizers
-  optimum-cli export onnx --model cross-encoder/ms-marco-MiniLM-L-6-v2 \
-    config/farm_addons/rerank     # leaves model.onnx + tokenizer.json
-  # config/runtime.env
-  FARM_RERANK_MODEL=/home/…/config/farm_addons/rerank
-  ./restart.sh --ui
-  ```
+  `reranker: ONNX`, `reranker: lexical fallback`, or `reranker: off · ready`.
+- **Server (admin), no bundled weights:** `onnxruntime` and `tokenizers` are in
+  `requirements.txt`, but the model is fetched on demand. In **Settings →
+  Memory**, click **Download ONNX model** (admin only), or
+  `POST /api/assistant/brain/rerank/download` (`{force:true}` to refresh). It
+  downloads the pre-exported `Xenova/ms-marco-MiniLM-L-6-v2` ONNX (~91 MB) into
+  `config/farm_addons/rerank` and reloads; upstream licensing applies. Or drop
+  in `model.onnx` + `tokenizer.json` yourself / set `FARM_RERANK_MODEL`.
 
   No model? The lexical fallback keeps the toggle working with zero extra
   footprint. Rerank is applied to `search_memory` candidates after RRF; it is
@@ -146,6 +145,23 @@ the top candidates. No model is vendored.
   `{"settings":{"memory_rerank":true,"memory_graph":true}}`;
   `GET /api/assistant/brain` returns `retrieval.rerank_mode`.
 - **Evals:** `scripts/memory_eval.py --rerank --graph` measures the lanes.
+
+## Fact extraction (episodes → structured facts)
+
+A background pass turns trusted episodes (board/run/sub-agent history) into
+structured facts so the temporal graph works from normal chat:
+
+- Runs hourly from the Chief tick (plus a sweep over Assistant owners); also
+  **Settings → Memory → Extract facts**, tool `brain_extract`, or
+  `POST /api/assistant/brain/extract`. The **Extraction model** picker in
+  Settings → Memory chooses the model (default: Same as chat).
+- Reads only `origin in {owner, agent}` episodes; writes `origin=agent`,
+  `session=consolidation` facts at `org:<owner>` through the same gate,
+  dedupe/supersede, and budget. Untrusted/system content is never read.
+- The model returns strict JSON (`subject/predicate/object/statement/
+  confidence/valid_from/valid_to/evidence`); confidence below 0.55 is dropped.
+- `save_memory` also accepts optional `subject`, `predicate`, `object`,
+  `valid_from`, `valid_to` for explicit temporal facts.
 
 ## Core blocks
 

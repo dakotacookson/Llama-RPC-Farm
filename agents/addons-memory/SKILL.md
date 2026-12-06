@@ -7,6 +7,7 @@ files:
   - src/farm_addons/memory_brain.py
   - src/farm_addons/memory_backends.py
   - src/farm_addons/rerank.py
+  - src/farm_addons/memory_extract.py
   - src/farm_addons/obsidian.py
   - src/farm_addons/obsidian_watch.py
   - src/farm_addons/rag.py

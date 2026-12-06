@@ -4145,6 +4145,9 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("embedding", "Embedding model", _orDash(s.EmbeddingModel))
 	add("decision", "Decision model", _orDash(s.DecisionModel))
 	add("collection", "Memory collection", _orDash(s.Collection))
+	add("memory_graph", "Temporal graph recall", _onOff(s.MemoryGraph))
+	add("memory_rerank", "Rerank recall", _onOff(s.MemoryRerank))
+	add("extract_model", "Extraction model", _orDash(s.ExtractModel))
 	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
 	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
@@ -4419,6 +4422,22 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			return m.openSettingsValue("decision", "Decision model", false, _optionItems(m.cfgData.Decision, m.settings.DecisionModel, true))
 		case "collection":
 			return m.openSettingsValue("collection", "Memory collection", false, _optionItems(m.cfgData.Collections, m.settings.Collection, true))
+		case "memory_graph":
+			m.settings.MemoryGraph = !m.settings.MemoryGraph
+			m.listPicker = m.buildSettingsPicker()
+			return m.saveSettingsCmd("temporal graph recall " + _onOff(m.settings.MemoryGraph))
+		case "memory_rerank":
+			m.settings.MemoryRerank = !m.settings.MemoryRerank
+			m.listPicker = m.buildSettingsPicker()
+			return m.saveSettingsCmd("rerank recall " + _onOff(m.settings.MemoryRerank))
+		case "extract_model":
+			items := []pickerItem{{ID: "", Label: "(Same as chat)",
+				Desc: "inherit the chat model", Selected: m.settings.ExtractModel == ""}}
+			for _, id := range m.cfgData.Chat {
+				items = append(items, pickerItem{ID: id, Label: id,
+					Selected: m.settings.ExtractModel == id})
+			}
+			return m.openSettingsValue("extract_model", "Extraction model", false, items)
 		case "skills":
 			var items []pickerItem
 			sel := map[string]bool{}
@@ -4492,6 +4511,8 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			m.settings.DecisionModel = first
 		case "collection":
 			m.settings.Collection = first
+		case "extract_model":
+			m.settings.ExtractModel = first
 		case "skills":
 			m.settings.Skills = ids
 		case "mcp":
@@ -5834,7 +5855,8 @@ func (m *Model) runCommand(line string) tea.Cmd {
 	case "memory":
 		if len(fields) < 2 {
 			lp := &listPicker{Kind: "memory-action", Title: "Memory action"}
-			for _, a := range []string{"ensure", "create", "clear", "delete"} {
+			for _, a := range []string{"status", "extract", "download",
+				"ensure", "create", "clear", "delete"} {
 				lp.Items = append(lp.Items, pickerItem{ID: a, Label: a, Desc: "run memory " + a})
 			}
 			return func() tea.Msg { return listPickerMsg{lp} }
@@ -5933,7 +5955,7 @@ const helpText = `Harness terminal commands:
   /automations            automations
   /automation-run [id] /automation-toggle [id] /automation-delete [id]
   /automation-create [json]  empty = form
-  /memory [ensure|create|clear|delete] [name]
+  /memory [status|extract|download|ensure|create|clear|delete] [name]
   /fork [index]           fork active chat
   /archive [true|false]
   /import [path]          import chat JSON (empty = file picker)
@@ -6238,8 +6260,43 @@ func (m *Model) agentCancelCmd(id string) tea.Cmd {
 
 func (m *Model) memoryActionCmd(action, name string) tea.Cmd {
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
 		defer cancel()
+		switch action {
+		case "status":
+			var out struct {
+				Memory     map[string]any `json:"memory"`
+				Retrieval  map[string]any `json:"retrieval"`
+				Extraction map[string]any `json:"extraction"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/brain", &out); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: fmt.Sprintf(
+				"brain: %v active · %v episodes · %v entities\n"+
+					"recall: graph=%v rerank=%v (%v) · extraction pending=%v",
+				out.Memory["active"], out.Memory["episodes"],
+				out.Memory["entities"], out.Retrieval["graph"],
+				out.Retrieval["rerank"], out.Retrieval["rerank_mode"],
+				out.Extraction["pending"])}
+		case "extract":
+			var out map[string]any
+			if err := m.client.Post(ctx, "/api/assistant/brain/extract",
+				map[string]any{}, &out); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: fmt.Sprintf(
+				"extracted %v fact(s) from %v episode(s)",
+				out["facts"], out["episodes"])}
+		case "download":
+			var out map[string]any
+			if err := m.client.Post(ctx, "/api/assistant/brain/rerank/download",
+				map[string]any{"force": false}, &out); err != nil {
+				return errMsg{err}
+			}
+			return commandDoneMsg{text: fmt.Sprintf("reranker: %v (%v)",
+				out["available"], out["dir"])}
+		}
 		path := "/api/assistant/memory/" + action
 		body := map[string]any{}
 		if name != "" {

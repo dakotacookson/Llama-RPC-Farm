@@ -107,6 +107,9 @@ type Settings struct {
 	EmbeddingModel    string            `json:"embedding_model"`
 	DecisionModel     string            `json:"decision_model"`
 	Collection        string            `json:"collection"`
+	MemoryGraph       bool              `json:"memory_graph"`
+	MemoryRerank      bool              `json:"memory_rerank"`
+	ExtractModel      string            `json:"extract_model"`
 	SystemPrompt      string            `json:"system_prompt"`
 	AssistantName     string            `json:"assistant_name"`
 	Skills            []string          `json:"skills"`

@@ -26,6 +26,8 @@ Direct dependencies:
 | uvicorn, starlette, jinja2, httpx, websockets, numpy, pypdf, python-dotenv, qrcode | BSD-3-Clause |
 | huggingface_hub, hf_xet, openai, cryptography | Apache-2.0 (cryptography is Apache-2.0 OR BSD-3-Clause) |
 | `markitdown[all]` extras | mammoth BSD-2-Clause; pdfminer.six / python-pptx / pydub MIT; pandas / lxml BSD-3-Clause; SpeechRecognition / olefile / xlrd BSD; magika Apache-2.0 |
+| `onnxruntime` | MIT |
+| `tokenizers` | Apache-2.0 |
 | pytest, pyfakefs | MIT / Apache-2.0 (development/test only) |
 
 Transitive dependencies are permissive (MIT, BSD, Apache-2.0, PSF) except two
@@ -87,6 +89,16 @@ this project's license or the licenses above. Each model has its own terms
 (community licenses, Apache-2.0, MIT, etc.) that may restrict commercial use,
 redistribution, or require registration. The farm grants no rights to any model;
 you must comply with each model's license.
+
+## Optional local reranker (fetched at runtime, never vendored)
+
+The optional ONNX cross-encoder (`Xenova/ms-marco-MiniLM-L-6-v2`, a conversion of
+`cross-encoder/ms-marco-MiniLM-L-6-v2`, **Apache-2.0**) is **not distributed with
+this repo**. The farm stores only the download URL; an admin fetches the
+weights into `config/farm_addons/rerank` at runtime (Settings → Memory →
+Download ONNX model, or the download API). No model files are tracked in git.
+Users are responsible for the current upstream model-card terms; without the
+model, the deterministic lexical reranker is used.
 
 ## Attribution notices to keep
 

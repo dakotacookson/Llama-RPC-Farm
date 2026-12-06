@@ -3106,16 +3106,22 @@ technical | bugs, errors, login problems</textarea></label>
                     <div id="asst-brain-status" class="hint">brain: checking…</div>
                     <div id="asst-brain-budget" class="hint" style="margin-top:4px"></div>
                     <div id="asst-brain-scopes" class="hint" style="margin-top:4px"></div>
+                    <label>Extraction model
+                      <select id="asst-extract-model"><option value="">Same as chat</option></select>
+                    </label>
                     <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
                       <label class="hw-chip" title="Add temporal/entity-graph facts to recall"><input type="checkbox" id="asst-memory-graph"><span class="chip-name">temporal graph</span></label>
                       <label class="hw-chip" title="Rerank fused recall locally (ONNX if configured, else lexical)"><input type="checkbox" id="asst-memory-rerank"><span class="chip-name">rerank recall</span></label>
                       <span id="asst-rerank-status" class="hint"></span>
+                      <button type="button" class="small" id="asst-rerank-download" hidden><i class="fa-solid fa-download"></i> Download ONNX model</button>
                     </div>
                     <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center">
                       <input id="asst-budget-limit" type="number" min="0" placeholder="daily token cap (0 = ∞)" style="width:190px">
                       <button class="small" id="asst-budget-save">Set budget</button>
                       <button class="small" id="asst-brain-sync"><i class="fa-solid fa-rotate"></i> Rebuild Qdrant index</button>
                       <button class="small" id="asst-brain-import"><i class="fa-solid fa-file-import"></i> Import legacy</button>
+                      <button class="small" id="asst-brain-extract"><i class="fa-solid fa-wand-magic-sparkles"></i> Extract facts</button>
+                      <span id="asst-extract-status" class="hint"></span>
                     </div>
                     <div id="asst-brain-msg" class="hint" style="margin-top:6px"></div>
                   </div>

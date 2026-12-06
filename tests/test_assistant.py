@@ -1166,3 +1166,77 @@ def test_recall_graph_lane_excludes_superseded(monkeypatch, tmp_path):
     texts = [h["text"] for h in out]
     assert any("synology" in t for t in texts)
     assert all("on nas" not in t for t in texts)
+
+
+def test_recall_includes_board_and_run_scopes(monkeypatch, tmp_path):
+    import asyncio, time
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    from farm_addons import memory_brain as mb
+    mb.remember("o", scope="board:b1", kind="episode",
+                text="board says the vault is on nas", origin="agent",
+                session="run", source="s1", created=time.time(),
+                unique=True)
+    mb.remember("o", scope="run:r1", kind="note",
+                text="run says deploy the gateway", origin="agent",
+                session="run", created=time.time())
+    out = asyncio.run(assistant._recall(
+        "", "", "vault", 4, owner="o",
+        scopes=["private:o", "org:o", "board:*", "run:*"], legacy=False))
+    assert any("vault" in h["text"] for h in out)
+    out2 = asyncio.run(assistant._recall(
+        "", "", "gateway", 4, owner="o",
+        scopes=["private:o", "org:o", "board:*", "run:*"], legacy=False))
+    assert any("gateway" in h["text"] for h in out2)
+
+
+def test_save_memory_structured_feeds_graph(monkeypatch, tmp_path):
+    import asyncio, time
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    out = asyncio.run(assistant._save_memory(
+        "", "", "the vault is on nas", "Vault", owner="o",
+        subject="vault", predicate="is_on", object="nas",
+        valid_from="2024-01-01"))
+    assert "brain" in out
+    from farm_addons import memory_brain as mb
+    hits = mb.graph_recall("o", query="vault", scopes=["private:o"],
+                           as_of=time.time() + 10)
+    assert hits and any(x["object"] == "nas" for x in hits)
+
+
+def test_recall_as_of_historical_fact(monkeypatch, tmp_path):
+    import asyncio, time
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    from farm_addons import memory_brain as mb
+    now = time.time()
+    mb.remember("o", scope="org:o", kind="fact",
+                text="the vault is on nas", origin="owner",
+                subject="vault", predicate="is_on", object="nas",
+                valid_from=now - 100)
+    mb.remember("o", scope="org:o", kind="fact",
+                text="the vault is on synology", origin="owner",
+                subject="vault", predicate="is_on", object="synology",
+                valid_from=now - 50)
+    old = asyncio.run(assistant._recall(
+        "", "", "vault", 4, owner="o", scopes=["org:o"], legacy=False,
+        graph=True, as_of=now - 75))
+    cur = asyncio.run(assistant._recall(
+        "", "", "vault", 4, owner="o", scopes=["org:o"], legacy=False,
+        graph=True, as_of=now))
+    assert any("on nas" in h["text"] for h in old)
+    assert any("synology" in h["text"] for h in cur)
+    assert all("synology" not in h["text"] for h in old)
+
+
+def test_extract_model_setting_key():
+    assert "extract_model" in assistant._SETTINGS_KEYS
+
+
+def test_review_target_model_override(monkeypatch):
+    import assistant_chief as ch
+    import routes.assistant as A
+    monkeypatch.setattr(ch, "_owner_token", lambda o: "tok")
+    monkeypatch.setattr(A, "_load_settings",
+                        lambda o, k: {"chat_model": "chat"})
+    monkeypatch.setattr(A, "_gateway_url", lambda base: "http://gw")
+    t = ch._target("o", model="extract")
+    assert t["model"] == "extract" and t["base"] == "http://gw"
