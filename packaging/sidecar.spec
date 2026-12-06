@@ -41,6 +41,23 @@ a = Analysis(
     excludes=["hf_xet", "litellm_enterprise", "tkinter", "PyInstaller"],
     noarchive=False,
 )
+# Windows: do not ship an older VC++ runtime collected from a wheel. Mixing
+# PyInstaller's MSVCP140 (14.29) with newer native modules crashes with
+# 0xC0000005 when numpy/onnxruntime loads. Use the build host's system copies.
+if os.name == "nt":
+    _sys32 = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32")
+    _vc = {"msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll",
+           "vcruntime140.dll", "vcruntime140_1.dll"}
+    _fixed = []
+    for _dest, _src, _typ in a.binaries:
+        _name = os.path.basename(_dest).lower()
+        _sysdll = os.path.join(_sys32, os.path.basename(_dest))
+        if _name in _vc and os.path.exists(_sysdll):
+            _fixed.append((_dest, _sysdll, _typ))
+        else:
+            _fixed.append((_dest, _src, _typ))
+    a.binaries = _fixed
+
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, [], exclude_binaries=True, name="llama-farm",
           console=True, icon=os.path.join(ROOT, "packaging", "icon.ico")
