@@ -2,7 +2,7 @@
 
 Design (per user request):
 - ONE git-ignored `.env` at the project root holds everything sensitive:
-  FARM_SECRET_KEY, FARM_SALT, HF_TOKEN_ENC, MACHINE_<ID>_PASSWORD_ENC.
+  FARM_SALT, HF_TOKEN_ENC, MACHINE_<ID>_AGENT_TOKEN_ENC (vault key: vault_key_path()).
 - YAML configs keep only non-secret fields. Machine `password` and
   `settings.yaml:hf_token` are migrated to the vault and cleared.
 - At rest nothing sensitive is plaintext: values in `.env` are Fernet
@@ -300,42 +300,29 @@ def delete_env_value(key):
 
 
 # ---------------- machine passwords ----------------
-def set_machine_password(machine_id, plain):
-    """Encrypt + store a legacy machine credential in .env. Empty clears it."""
-    key = machine_env_key(machine_id)
-    if plain:
-        set_env_value(key, encrypt_value(plain))
-    else:
-        delete_env_value(key)
+def purge_legacy_machine_passwords():
+    """Delete MACHINE_<ID>_PASSWORD_ENC entries. They held SSH logins for the
+    retired shell transport; nothing reads them, so keeping them only keeps
+    credentials at rest. Returns the number removed."""
+    if not os.path.exists(ENV_PATH):
+        return 0
+    pat = re.compile(r"^MACHINE_[A-Z0-9_]+_PASSWORD_ENC=")
+    lines = _read_env_lines()
+    keep = [l for l in lines if not pat.match(l.strip())]
+    removed = len(lines) - len(keep)
+    if removed:
+        tmp = ENV_PATH + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.writelines(keep)
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp, ENV_PATH)
+    for k in [k for k in os.environ if re.match(r"^MACHINE_[A-Z0-9_]+_PASSWORD_ENC$", k)]:
+        os.environ.pop(k, None)
+    return removed
 
-
-def get_machine_password(machine):
-    """Resolve a machine dict's password: vault first, legacy YAML fallback.
-
-    Returns plaintext ONLY in memory for immediate use (legacy fields, script
-    gen). Never writes it back to YAML.
-    """
-    mid = (machine or {}).get("id") or (machine or {}).get("name") or ""
-    enc = os.environ.get(machine_env_key(mid), "")
-    if enc:
-        return decrypt_value(enc)
-    # legacy: plaintext still sitting in machines.yaml pre-migration
-    return (machine or {}).get("password") or ""
-
-
-def machine_password_set(machine):
-    """True when this machine has a readable password in the vault."""
-    mid = (machine or {}).get("id") or (machine or {}).get("name") or ""
-    enc = (os.environ.get(machine_env_key(mid)) or "").strip()
-    if not enc:
-        return False
-    try:
-        return bool(decrypt_value(enc))
-    except Exception:
-        return False
-
-
-# ---------------- peer-agent tokens ----------------
 def machine_agent_env_key(machine_id):
     return f"MACHINE_{_safe_id(machine_id)}_AGENT_TOKEN_ENC"
 

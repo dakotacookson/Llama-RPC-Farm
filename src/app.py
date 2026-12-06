@@ -368,6 +368,12 @@ def seed_local_master():
         cfg.migrate_machine_secrets()
     except Exception:
         pass
+    # SSH-era machine logins are never used; remove them from the vault.
+    try:
+        import secrets_vault as _sv
+        _sv.purge_legacy_machine_passwords()
+    except Exception:
+        pass
     local_node.ensure_local_master()
     try:
         from machine_tokens import (

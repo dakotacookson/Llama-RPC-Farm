@@ -45,7 +45,8 @@ cp .env.example .env
 .venv/bin/python scripts/migrate_secrets_to_env.py
 ```
 
-Machine records no longer carry login passwords; only the agent token is
+Machine records no longer carry login passwords (legacy `MACHINE_<ID>_PASSWORD_ENC`
+entries are deleted at startup); only the agent token is
 stored (encrypted in `.env`).
 
 ## Launch paths (agent-only)

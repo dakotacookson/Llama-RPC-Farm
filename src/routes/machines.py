@@ -232,10 +232,8 @@ async def list_machines():
         m = strip_secret_keys(dict(m))
         try:
             import secrets_vault as _vault
-            m["password_set"] = bool(_vault.machine_password_set(m))
             m["agent_token_set"] = bool(_vault.machine_agent_token_set(m))
         except Exception:
-            m["password_set"] = False
             m["agent_token_set"] = False
         out.append(m)
     return out
@@ -350,8 +348,6 @@ async def add_machine(m: MachineIn):
         saved = dict(saved)
         saved["agent_token_set"] = bool(
             __import__("secrets_vault").machine_agent_token_set(saved))
-        saved["password_set"] = bool(
-            __import__("secrets_vault").machine_password_set(saved))
         saved.pop("password", None)
         await apply_swap_config(f"machine add {saved.get('name')}")
         return saved
@@ -401,8 +397,6 @@ async def update_machine(name: str, m: MachineIn):
             except Exception as exc:
                 print(f"[machines] rename references failed: {exc}")
         saved = dict(saved)
-        saved["password_set"] = bool(
-            __import__("secrets_vault").machine_password_set(saved))
         saved.pop("password", None)
         saved["agent_token_set"] = bool(agent_token) or bool(
             __import__("secrets_vault").machine_agent_token_set(saved))

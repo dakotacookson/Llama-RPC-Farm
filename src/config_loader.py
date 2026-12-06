@@ -353,9 +353,9 @@ def _read_safe_machine(m):
 def _strip_machine_secret(item):
     """Write-boundary scrub: vault secrets, then return a YAML-safe copy.
 
-    Called for every item on save, so it must be idempotent: a password that
-    already matches the vault is not re-encrypted (that used to rewrite
-    .env once per machine on every save). A legacy/transient token is
+    Called for every item on save, so it must be idempotent. A legacy
+    machine password (retired SSH transport) is discarded. A legacy/transient
+    token is
     vaulted when this machine has no per-machine entry yet, then dropped.
     If the vault is unavailable the secret is kept in place rather than
     silently lost.
@@ -382,25 +382,15 @@ def _strip_machine_secret(item):
                 pass
         kept[key] = token
 
-    password = str(item.pop("password", "") or "")
-    if password and not password.startswith("env:"):
-        vaulted = False
-        if _vault is not None and mid:
-            try:
-                if _vault.get_machine_password({"id": mid}) == password:
-                    vaulted = True
-                else:
-                    _vault.set_machine_password(mid, password)
-                    vaulted = True
-            except Exception:
-                pass
-        if not vaulted:
-            kept["password"] = password
+    # Machine login passwords belong to the retired SSH transport: peers are
+    # reached only through the agent. A legacy plaintext password is dropped,
+    # never stored (not in YAML, not in the vault).
+    item.pop("password", None)
 
     safe = strip_secret_keys(item)
     for key in _MACHINE_DERIVED_FIELDS:
         safe.pop(key, None)
-    safe["password"] = kept.pop("password", "")
+    safe["password"] = ""
     safe.update(kept)
     return safe
 
