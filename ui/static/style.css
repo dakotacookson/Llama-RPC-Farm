@@ -8334,3 +8334,16 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
 .usage-inline i { color:var(--accent); }
 .usage-inline[role="button"] { cursor:pointer; }
 .usage-inline[role="button"]:hover { color:var(--text-2); }
+
+/* Help: task landing, related links, ask-the-Harness */
+.docs-task-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:8px; margin:10px 0 14px; }
+.docs-task { display:flex; flex-direction:column; gap:3px; text-align:left; padding:10px 12px; border:1px solid var(--border-soft); border-radius:10px; background:var(--inset); color:var(--text); font:inherit; cursor:pointer; }
+.docs-task:hover { border-color:var(--accent); background:var(--hover); }
+.docs-task b { font-size:.92em; }
+.docs-task span { color:var(--muted); font-size:.84em; line-height:1.35; }
+.docs-footer { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:18px; padding-top:12px; border-top:1px solid var(--border-soft); }
+.docs-ask { display:inline-flex; gap:6px; align-items:center; border:1px solid var(--accent); color:var(--accent); background:var(--accent-dim); border-radius:8px; padding:6px 10px; font:inherit; cursor:pointer; }
+.docs-ask:hover { filter:brightness(1.08); }
+.docs-related { display:flex; flex-wrap:wrap; gap:5px; align-items:center; color:var(--muted); font-size:.85em; }
+.docs-related-link { border:0; background:none; color:var(--accent); cursor:pointer; font:inherit; padding:2px 4px; }
+.docs-related-link:hover { text-decoration:underline; }

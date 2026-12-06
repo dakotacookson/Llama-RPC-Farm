@@ -5874,9 +5874,52 @@ _BRAIN_TOOLS = [
 ]
 
 
+_DOCS_LIST_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "docs_list",
+        "description": ("List the farm's documentation. Use this when you need "
+                        "to know what the farm can do, how a feature works, or "
+                        "where to find setup/API details."),
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+_DOCS_SEARCH_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "docs_search",
+        "description": ("Search the farm's documentation by keyword. Returns "
+                        "matching document slugs, line numbers, and snippets; "
+                        "call docs_read for the full doc or section."),
+        "parameters": {"type": "object", "properties": {
+            "q": {"type": "string"},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 20}},
+            "required": ["q"]},
+    },
+}
+_DOCS_READ_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "docs_read",
+        "description": ("Read a farm documentation page by slug, optionally "
+                        "one section heading. Use docs_list/docs_search first "
+                        "if you do not know the slug."),
+        "parameters": {"type": "object", "properties": {
+            "slug": {"type": "string"},
+            "section": {"type": "string"}},
+            "required": ["slug"]},
+    },
+}
+
+
 def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                           companion=False, farm_native=False, review_card=""):
     tools, dispatch = [], {}
+    for spec, name in ((_DOCS_LIST_TOOL, "docs_list"),
+                       (_DOCS_SEARCH_TOOL, "docs_search"),
+                       (_DOCS_READ_TOOL, "docs_read")):
+        tools.append(spec)
+        dispatch[name] = {"kind": "docs", "op": name}
     # Final-review agents submit a verdict instead of using the interactive
     # board tools. Offered only when this agent is bound to a review card.
     if review_card:
@@ -6415,6 +6458,12 @@ async def _execute_tool_text(name, args, spec, user, session,
             agent_rules=agent_rules)
         if denied:
             return denied
+    if kind == "docs":
+        try:
+            import help_docs
+            return help_docs.handle(str(spec.get("op") or name), args)
+        except Exception as e:  # noqa: BLE001
+            return f"[error] docs lookup failed: {e}"
     if kind == "session_search":
         try:
             rows = _search_sessions(owner, store_key, str(args.get("q") or ""),

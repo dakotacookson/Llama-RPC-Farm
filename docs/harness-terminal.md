@@ -52,7 +52,7 @@ GUI through commands and a chat-first interface:
 - models/settings: `/model` (provider picker first, then that provider's model list), `/decision`, `/settings` (includes **Assistant name**), `/config`
 - providers: `/provider-catalog` (choose a preset, then configure it in a modal), `/provider-remove`
 - tools: `/skills`, `/mcp`, `/prompts`, `/terminal`
-- memory: `/collection`, `/memory ensure|create|clear|delete`
+- memory: `/collection`, `/memory status|extract|download|ensure|create|clear|delete`
 - artifacts/agents: `/artifacts`, `/artifact-download`, `/artifact-delete`; sub-agents appear in the live side panel
 - `/backend [id]` shows or sets this chat's external agent harness (Cloud Harnesses); the header shows a `⇄ <backend>` badge when non-farm.
 - Kanban: `/board` opens a **board picker modal** (choose a board, create one,
@@ -65,6 +65,10 @@ GUI through commands and a chat-first interface:
 - stop: `/stop` or `esc`/`ctrl+x`
 - recovery: `/retry` resends a message whose turn was interrupted
 - `/reload` resynchronizes from the farm
+
+The TUI exposes memory maintenance but does not yet show provider balances or
+the selected-provider usage strip; use the web Harness or Client config Usage
+card for at-a-glance farm/provider usage.
 
 Live sync reconnects automatically with capped backoff if the farm restarts or
 the network drops. Transient reads retry (429/5xx/timeouts, honoring
