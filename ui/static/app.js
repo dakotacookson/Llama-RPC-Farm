@@ -21666,6 +21666,12 @@ async function _asstUpdateContextBudget() {
     el.textContent = "Pick a chat model to see its context budget.";
     return;
   }
+  // Standalone has no farm model fleet; the provider endpoint owns the
+  // context window. Do not call the farm-only capacity route.
+  if (_isStandalone()) {
+    el.textContent = "Local provider — context is managed by the configured endpoint.";
+    return;
+  }
   if (model.startsWith("harness:")) {
     el.textContent = "Cloud harness — the agent manages its own model and context.";
     return;
