@@ -420,6 +420,18 @@ async def cancel_restore():
 
 # ------------------------------------------------------------------ sync
 
+@router.get("/laya")
+async def laya_status():
+    from farm_addons import local_laya
+    return await run_in_threadpool(local_laya.status)
+
+
+@router.post("/laya/install")
+async def laya_install():
+    from farm_addons import local_laya
+    return await run_in_threadpool(local_laya.install)
+
+
 @router.get("/sync")
 async def sync_status():
     import standalone_sync

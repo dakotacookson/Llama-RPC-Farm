@@ -20592,6 +20592,10 @@ function _asstRefreshModelSelects() {
       dsel.insertAdjacentHTML("beforeend",
         '<option value="__chat__">Use current chat model (local fallback)</option>');
     }
+    if (dsel && ![...dsel.options].some(o => o.value === "local:laya")) {
+      dsel.insertAdjacentHTML("beforeend",
+        '<option value="local:laya">Local Laya (install in Local settings)</option>');
+    }
     if (dsel && !dsel.value) dsel.value = "__chat__";
   }
   _asstFillModelSelect("#asst-extract-model", c.chat, true);
@@ -26547,6 +26551,7 @@ async function _asstLoadLocal() {
   _asstLoadLocalBackups();
   _asstLoadLocalQdrant();
   _asstLoadLocalObsidian();
+  _asstLoadLocalLaya();
   try { loadHostDepsPanel("#asst-local-host-deps"); } catch (_) {}
   _asstRenderLocalCatalogs(cat);
 }
@@ -26602,6 +26607,32 @@ async function _asstLoadLocalBackups() {
     catch (e) { toast("Delete failed: " + (e.message || e), "bad"); }
   });
 }
+
+async function _asstLoadLocalLaya() {
+  const st = $("#asst-local-laya-status");
+  const btn = $("#asst-local-laya-install");
+  if (!st) return;
+  try {
+    const r = await api("GET", "/api/standalone/laya");
+    if (btn) btn.hidden = !!r.installed;
+    st.textContent = r.installed
+      ? "Installed · choose Local Laya under Settings → Models → Decision"
+      : "Optional: isolated Laya venv + checkpoint (~several GB).";
+  } catch (e) { st.textContent = "Unknown: " + (e.message || e); }
+}
+on("#asst-local-laya-install", "click", async () => {
+  if (!confirm("Install Local Laya?\n\nCreates an isolated Python venv, installs laya + torch, and downloads its checkpoint on first decision. This is several GB and may take a while.")) return;
+  const st = $("#asst-local-laya-status");
+  const btn = $("#asst-local-laya-install");
+  if (btn) btn.disabled = true;
+  if (st) st.textContent = "Installing laya + torch… this can take several minutes.";
+  try {
+    const r = await api("POST", "/api/standalone/laya/install", {});
+    if (!r.ok) throw new Error(r.error || "install failed");
+    toast("Local Laya installed", "ok");
+  } catch (e) { toast("Local Laya install failed: " + (e.message || e), "bad"); }
+  finally { if (btn) btn.disabled = false; _asstLoadLocalLaya(); }
+});
 
 async function _asstLoadLocalObsidian() {
   const st = $("#asst-local-obsidian-status");

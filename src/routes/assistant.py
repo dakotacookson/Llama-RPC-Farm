@@ -2320,6 +2320,32 @@ async def _handle_decision_tool(args: dict, model: str, request: Request) -> str
         return ("[error] ask_decision needs state, question, and at least two "
                 "options; fall back to your own reasoning")
     options = options[:8]
+    if str(model or "") == "local:laya":
+        try:
+            from farm_addons import local_laya
+            out = await asyncio.to_thread(local_laya.predict, state, question,
+                                          options)
+        except Exception as e:  # noqa: BLE001
+            return ("[error] local Laya unavailable: " + str(e)[:400] +
+                    "; fall back to the chat model or heuristics")
+        probs = out.get("probabilities") or {}
+        try:
+            confidence = float(out.get("confidence") or 0.0)
+        except Exception:  # noqa: BLE001
+            confidence = 0.0
+        payload = {
+            "choice": out.get("choice"),
+            "confidence": round(confidence, 4),
+            "probabilities": {str(k): round(float(v), 4)
+                              for k, v in probs.items()
+                              if isinstance(v, (int, float))},
+            "inconclusive": confidence < 0.5,
+            "guidance": ("Decision is uncertain; fall back to the active chat/"
+                         "automation model." if confidence < 0.5 else
+                         "Use this as the first-pass result unless an explicit "
+                         "user instruction says otherwise."),
+        }
+        return json.dumps(payload, ensure_ascii=False)[:12000]
     # Laya/TypeSafe uses the dedicated /v1/systemone route, not chat
     # completions. This mirrors the Decision test tab: the gateway carries
     # key scoping + usage accounting; llama-swap routes by the body model.
