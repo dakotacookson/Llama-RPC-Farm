@@ -507,3 +507,37 @@ def test_deps_install_dry_run_and_failure(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "dry-run: no changes made" in out
     assert "node: FAILED" in out
+
+
+SSO_CFG = {"enabled": False, "public_url": "", "redirect_base": "x",
+           "groups": ["users"],
+           "providers": [{"id": "google", "type": "oidc", "enabled": False,
+                          "issuer": "https://accounts.google.com",
+                          "client_secret_set": True}]}
+
+
+def test_sso_status_and_toggle(monkeypatch, capsys):
+    calls = []
+    req, calls = _fake({("GET", "/api/auth/sso/config"): SSO_CFG,
+                        ("POST", "/api/auth/sso/config"):
+                            dict(SSO_CFG, enabled=True)}, calls)
+    monkeypatch.setattr(farmctl.Client, "request", req)
+    assert farmctl.main(["sso", "status"]) == 0
+    out = capsys.readouterr().out
+    assert "single sign-on: off" in out and "google" in out
+    assert farmctl.main(["sso", "enable", "--provider", "google"]) == 0
+    body = calls[-1]["body"]
+    assert calls[-1]["path"] == "/api/auth/sso/config"
+    assert body["enabled"] is True and body["providers"][0]["enabled"]
+    # secrets are never round-tripped through the CLI
+    assert "client_secret_set" not in body["providers"][0]
+    assert "client_secret" not in body["providers"][0]
+
+
+def test_sso_test_requires_provider(monkeypatch, capsys):
+    req, calls = _fake({("POST", "/api/auth/sso/google/test"):
+                        {"ok": False, "checks": ["x"]}})
+    monkeypatch.setattr(farmctl.Client, "request", req)
+    assert farmctl.main(["sso", "test"]) == 1
+    assert farmctl.main(["sso", "test", "--provider", "google"]) == 1
+    assert calls[-1]["method"] == "POST"

@@ -36,6 +36,7 @@ help, and `Ctrl`/`⌘` + `K` for the command palette.
 | [topologies.md](topologies.md) | Single-box, RPC, peer-local, custom, MLX; deployment recipes and anti-patterns |
 | [examples.md](examples.md) | Minimal worked examples and step-by-step smoke tests |
 | [access.md](access.md) | Users, API keys, per-key model grants + request limits, gateway, client config |
+| [sso.md](sso.md) | Single sign-on: Google, Microsoft, GitHub, Okta, Authentik, Keycloak, any OIDC provider |
 | [benchmarks.md](benchmarks.md) | Real measured runs, how to reproduce them, and a template for submitting yours |
 | [testing.md](testing.md) | In-app test bench and the development/e2e test suite |
 | [faq.md](faq.md) | RPC speed, matching GPUs, Windows/macOS, security, common questions |
