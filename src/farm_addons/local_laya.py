@@ -76,9 +76,8 @@ def _bootstrap() -> list:
     return []
 
 
-def installed() -> bool:
-    py = _venv_python()
-    if not os.path.isfile(py):
+def _has_laya(py: str) -> bool:
+    if not py or not os.path.isfile(py):
         return False
     try:
         r = subprocess.run([py, "-c", "import laya"], capture_output=True,
@@ -88,43 +87,96 @@ def installed() -> bool:
         return False
 
 
+def _system_python() -> str:
+    boot = _bootstrap()
+    return boot[0] if boot else ""
+
+
+def _python() -> str:
+    venv = _venv_python()
+    if _has_laya(venv):
+        return venv
+    syspy = _system_python()
+    return syspy if _has_laya(syspy) else ""
+
+
+def installed() -> bool:
+    return bool(_python())
+
+
 def status() -> dict:
     return {"model": MODEL_ID, "installed": installed(),
             "dir": base_dir(), "error": _ERR}
 
 
-def install() -> dict:
-    global _ERR
-    boot = _bootstrap()
-    if not boot:
-        return {"ok": False, "error": "no system Python found; install Python 3.10+ first"}
-    os.makedirs(base_dir(), exist_ok=True)
-    if not os.path.isfile(_venv_python()):
-        r = subprocess.run(boot + ["-m", "venv", venv_dir()],
-                           capture_output=True, text=True, timeout=180)
-        if r.returncode != 0:
-            return {"ok": False, "error": (r.stderr or r.stdout or "venv failed")[-800:]}
-    py = _venv_python()
-    r = subprocess.run([py, "-m", "pip", "install", "--disable-pip-version-check",
-                        "-q", "laya"],
-                       capture_output=True, text=True, timeout=1800)
-    if r.returncode != 0:
-        _ERR = (r.stderr or r.stdout or "pip install failed")[-800:]
-        return {"ok": False, "error": _ERR}
+def _write_worker() -> str:
     worker = os.path.join(base_dir(), "worker.py")
+    os.makedirs(base_dir(), exist_ok=True)
     with open(worker, "w", encoding="utf-8") as f:
         f.write(_WORKER)
+    return worker
+
+
+def install_events():
+    """NDJSON-ready install progress, including an existing system Laya."""
+    global _ERR
+    os.makedirs(base_dir(), exist_ok=True)
+    existing = _python()
+    if existing:
+        _write_worker()
+        yield {"event": "log", "message": f"Laya already installed: {existing}"}
+        yield {"event": "done", "ok": True, "already": True, "status": status()}
+        return
+    boot = _bootstrap()
+    if not boot:
+        msg = "no system Python found; install Python 3.10+ first"
+        _ERR = msg
+        yield {"event": "log", "message": msg}
+        yield {"event": "done", "ok": False, "error": msg, "status": status()}
+        return
+    py = _venv_python()
+    if not os.path.isfile(py):
+        yield {"event": "log", "message": "Creating isolated venv…"}
+        proc = subprocess.Popen(boot + ["-m", "venv", venv_dir()],
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                text=True, bufsize=1)
+        for line in proc.stdout:
+            yield {"event": "log", "message": line.rstrip()}
+        if proc.wait() != 0 or not os.path.isfile(py):
+            _ERR = "venv creation failed"
+            yield {"event": "done", "ok": False, "error": _ERR, "status": status()}
+            return
+    yield {"event": "log", "message": "Installing laya + torch + transformers…"}
+    proc = subprocess.Popen([py, "-m", "pip", "install",
+                             "--disable-pip-version-check", "laya"],
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            text=True, bufsize=1)
+    for line in proc.stdout:
+        yield {"event": "log", "message": line.rstrip()}
+    if proc.wait() != 0:
+        _ERR = "pip install failed"
+        yield {"event": "done", "ok": False, "error": _ERR, "status": status()}
+        return
+    _write_worker()
     _ERR = ""
-    return {"ok": True, "status": status()}
+    yield {"event": "log", "message": "Local Laya installed; checkpoint downloads on first decision."}
+    yield {"event": "done", "ok": True, "status": status()}
+
+
+def install() -> dict:
+    last = {}
+    for item in install_events():
+        last = item
+    return last if last.get("event") == "done" else {"ok": False, "error": "install failed"}
 
 
 def _ensure_worker():
     global _PROC
     if _PROC is not None and _PROC.poll() is None:
         return _PROC
-    py = _venv_python()
+    py = _python()
     worker = os.path.join(base_dir(), "worker.py")
-    if not os.path.isfile(py) or not os.path.isfile(worker):
+    if not py or not os.path.isfile(worker):
         raise RuntimeError("local Laya is not installed (Harness Settings → Local)")
     _PROC = subprocess.Popen([py, worker], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,

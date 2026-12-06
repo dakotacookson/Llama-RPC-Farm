@@ -26623,15 +26623,42 @@ async function _asstLoadLocalLaya() {
 on("#asst-local-laya-install", "click", async () => {
   if (!confirm("Install Local Laya?\n\nCreates an isolated Python venv, installs laya + torch, and downloads its checkpoint on first decision. This is several GB and may take a while.")) return;
   const st = $("#asst-local-laya-status");
+  const log = $("#asst-local-laya-log");
   const btn = $("#asst-local-laya-install");
   if (btn) btn.disabled = true;
+  if (log) { log.style.display = "block"; log.textContent = ""; }
+  const add = (m) => {
+    if (!log) return;
+    log.textContent += m + "\n";
+    log.scrollTop = log.scrollHeight;
+  };
   if (st) st.textContent = "Installing laya + torch… this can take several minutes.";
   try {
-    const r = await api("POST", "/api/standalone/laya/install", {});
-    if (!r.ok) throw new Error(r.error || "install failed");
-    toast("Local Laya installed", "ok");
-  } catch (e) { toast("Local Laya install failed: " + (e.message || e), "bad"); }
-  finally { if (btn) btn.disabled = false; _asstLoadLocalLaya(); }
+    const headers = {};
+    if (_accessKey) headers.Authorization = `Bearer ${_accessKey}`;
+    const resp = await fetch("/api/standalone/laya/install/stream", {headers});
+    if (!resp.ok) throw new Error(await resp.text() || resp.statusText);
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "", final = null;
+    while (true) {
+      const {done, value} = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, {stream: true});
+      const lines = buf.split("\n"); buf = lines.pop();
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let ev; try { ev = JSON.parse(line); } catch { add(line); continue; }
+        if (ev.event === "log") add(ev.message || "")
+        else if (ev.event === "done") final = ev;
+      }
+    }
+    if (!final || !final.ok) throw new Error((final && final.error) || "install failed");
+    toast(final.already ? "Local Laya already detected" : "Local Laya installed", "ok");
+  } catch (e) {
+    add("ERROR: " + (e.message || e));
+    toast("Local Laya install failed: " + (e.message || e), "bad");
+  } finally { if (btn) btn.disabled = false; _asstLoadLocalLaya(); }
 });
 
 async function _asstLoadLocalObsidian() {

@@ -432,6 +432,19 @@ async def laya_install():
     return await run_in_threadpool(local_laya.install)
 
 
+@router.get("/laya/install/stream")
+async def laya_install_stream():
+    import json
+    from fastapi.responses import StreamingResponse
+    from farm_addons import local_laya
+
+    def generate():
+        for item in local_laya.install_events():
+            yield json.dumps(item) + "\n"
+
+    return StreamingResponse(generate(), media_type="application/x-ndjson")
+
+
 @router.get("/sync")
 async def sync_status():
     import standalone_sync
