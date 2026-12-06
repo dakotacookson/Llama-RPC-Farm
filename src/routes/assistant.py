@@ -3581,6 +3581,15 @@ async def _recall(collection: str, model: str, query: str, k: int,
                                       model=model, workspace=workspace)
     fallback_model = (os.environ.get("FARM_MEMORY_FALLBACK_MODEL")
                       or "qwen3-5-4b-q4-0--config-1").strip()
+    try:
+        import standalone as _standalone
+        if _standalone.enabled() and request is not None:
+            _s = _load_settings(_owner(request), _store_key(request))
+            fallback_model = (str(_s.get("decision_model") or "").strip()
+                              or str(_s.get("chat_model") or "").strip()
+                              or fallback_model)
+    except Exception:  # noqa: BLE001
+        pass
 
     async def _decide_memory(q, available):
         if not (request and (decision_model or fallback_model)):
