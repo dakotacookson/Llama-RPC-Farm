@@ -26539,6 +26539,7 @@ async function _asstLoadLocal() {
   _asstLoadLocalBackups();
   _asstLoadLocalQdrant();
   _asstLoadLocalObsidian();
+  try { loadHostDepsPanel("#asst-local-host-deps"); } catch (_) {}
   _asstRenderLocalCatalogs(cat);
 }
 
