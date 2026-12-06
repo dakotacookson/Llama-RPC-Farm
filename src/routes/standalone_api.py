@@ -352,6 +352,9 @@ async def sync_pair(request: Request):
     except standalone_sync.PinMismatch as e:
         raise HTTPException(495, str(e))
     except (httpx.HTTPError, RuntimeError, OSError) as e:
+        if "fingerprint changed" in str(e):  # wrapped by httpx
+            raise HTTPException(495, "the farm's certificate does not match the "
+                                "pinned fingerprint; nothing was sent")
         raise HTTPException(502, f"could not reach the farm: {e}")
 
 

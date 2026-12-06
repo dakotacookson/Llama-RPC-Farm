@@ -128,7 +128,7 @@
     </nav>
     <div id="login-chip" class="login-chip" style="display:none"></div>
     <div class="sidebar-footer">
-      <div class="sidebar-hint"><i class="fa-solid fa-circle-nodes"></i><span>Cluster control</span></div>
+      {% if not standalone %}<div class="sidebar-hint"><i class="fa-solid fa-circle-nodes"></i><span>Cluster control</span></div>{% endif %}
     </div>
   </aside>
   <button id="sidebar-toggle" aria-label="Collapse sidebar" aria-expanded="true" title="Collapse"><i class="fa-solid fa-angles-left"></i></button>

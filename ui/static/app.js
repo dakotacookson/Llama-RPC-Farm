@@ -20716,15 +20716,16 @@ function _asstRenderMachineChip(c) {
   const chip = $("#asst-machine-chip");
   if (!chip) return;
   const target = (c && c.terminal_target) || "sandbox";
-  let label = "Farm";
+  const home = _isStandalone() ? "This computer" : "Farm";
+  let label = home;
   if (target === "sandbox") {
-    label = "Farm · Open Terminal";
+    label = home + " · Open Terminal";
   } else if (target === "farm") {
-    label = "Farm native";
+    label = _isStandalone() ? "This computer" : "Farm native";
   } else {
     const hid = String((c && c.desktop_agent_selected) || "");
     const h = ((c && c.desktop_agent_harnesses) || []).find(x => x.id === hid);
-    label = (h && (h.name || h.host)) || hid || "Farm";
+    label = (h && (h.name || h.host)) || hid || home;
   }
   const text = chip.querySelector("span");
   if (text) text.textContent = label;
@@ -24407,8 +24408,12 @@ function _asstAnimateChatOut(id) {
   });
 }
 
+function _isStandalone() {
+  return document.body && document.body.dataset.farmMode === "standalone";
+}
+
 function _asstChatBackend(c) {
-  let name = "Farm";
+  let name = _isStandalone() ? "This computer" : "Farm";
   const hid = String(c.harness_id || "");
   if (hid && hid !== "none") {
     const h = ((_asst.cfg || {}).desktop_agent_harnesses || []).find(x => x.id === hid);

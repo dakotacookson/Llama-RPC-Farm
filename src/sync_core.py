@@ -617,7 +617,7 @@ def serve(ident, req: dict) -> dict:
             if e and e.get("h") == (ch.get("h") or "") and bool(e.get("del")) == deleted:
                 acks.append({"k": k, "ok": True})
                 continue
-            if e and float(e.get("u") or 0) > u:
+            if e and float(e.get("u") or 0) >= u:  # ties go to the farm (§9.1)
                 acks.append({"k": k, "ok": False, "conflict": True})
                 forced.add(k)
                 continue

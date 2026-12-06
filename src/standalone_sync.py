@@ -148,8 +148,12 @@ def pair(url: str, key: str, pin: str = "") -> dict:
         raise RuntimeError("this farm does not support sync yet; update it")
     r.raise_for_status()
     prev = load_state()
-    fresh = prev.get("farm_url") != url
+    prev = prev.get("left") or prev
+    key_fp = hashlib.sha256(key.encode()).hexdigest()[:16]
+    # a different farm or a different user there: adopt from scratch (§9.1)
+    fresh = prev.get("farm_url") != url or prev.get("key_fp") != key_fp
     s = {"farm_url": url, "key_enc": secrets_vault.encrypt_value(key),
+         "key_fp": key_fp,
          "pin": pin or "", "paired_at": time.time(),
          "farm_label": url.split("://", 1)[1]}
     if not fresh:
@@ -164,10 +168,12 @@ def pair(url: str, key: str, pin: str = "") -> dict:
 
 
 def unpair() -> dict:
-    try:
-        os.unlink(_path())
-    except FileNotFoundError:
-        pass
+    """Leave the farm: the profile stays usable locally and keeps the sync
+    index, so logging in again as the same user resumes; a different user
+    re-adopts (see pair)."""
+    s = load_state()
+    keep = {k: s[k] for k in ("farm_url", "key_fp") if k in s}
+    _save_state({"left": keep} if keep else {})
     return status()
 
 
