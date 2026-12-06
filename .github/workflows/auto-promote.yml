@@ -21,6 +21,7 @@ permissions:
 jobs:
   auto-promote-merge:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -64,15 +65,34 @@ jobs:
           # Let all push/PR check runs register before deciding anything.
           sleep 45
           pending=1
+          failed=0
           for i in $(seq 1 90); do
             json=$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?per_page=100")
-            # Exclude this workflow's own check so we don't wait on ourselves.
-            total=$(echo "$json" | jq '[.check_runs[] | select((.name // "") != "auto-promote-merge" and (.name // "") != "auto-promote")] | length')
-            done=$(echo "$json" | jq '[.check_runs[] | select((.name // "") != "auto-promote-merge" and (.name // "") != "auto-promote") | select(.status == "completed")] | length')
-            pending=$(echo "$json" | jq '[.check_runs[] | select((.name // "") != "auto-promote-merge" and (.name // "") != "auto-promote") | select(.status != "completed")] | length')
-            failed=$(echo "$json" | jq '[.check_runs[] | select((.name // "") != "auto-promote-merge" and (.name // "") != "auto-promote") | select(.status == "completed") | select(.conclusion == "failure" or .conclusion == "cancelled" or .conclusion == "timed_out" or .conclusion == "action_required")] | length')
-            echo "attempt $i: $done/$total completed, pending=$pending failed=$failed"
+            summary=$(echo "$json" | jq -c '
+              [.check_runs[]
+               | select((.name // "") != "auto-promote-merge" and (.name // "") != "auto-promote")]
+              | sort_by(.name)
+              | group_by(.name)
+              | map({
+                  name: .[0].name,
+                  pending: any(.[]; .status != "completed"),
+                  failed: any(.[]; (.conclusion == "failure"
+                                    or .conclusion == "timed_out"
+                                    or .conclusion == "action_required"))
+                })
+              | {
+                  total: length,
+                  pending: (map(select((.failed | not) and .pending)) | length),
+                  failed: (map(select(.failed)) | length),
+                  failed_names: [ .[] | select(.failed) | .name ]
+                }')
+            total=$(echo "$summary" | jq -r '.total')
+            pending=$(echo "$summary" | jq -r '.pending')
+            failed=$(echo "$summary" | jq -r '.failed')
+            done=$((total - pending - failed))
+            echo "attempt $i: $done/$total check names settled, pending=$pending failed=$failed"
             if [ "$failed" -gt 0 ]; then
+              echo "$summary" | jq -r '.failed_names[]' | sed 's/^/  failed: /'
               echo "::error::One or more checks failed; not promoting."
               exit 1
             fi
@@ -92,4 +112,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
         run: |
-          gh pr merge "${{ steps.pr.outputs.number }}" --repo "$GITHUB_REPOSITORY" --auto --merge
+          set -euo pipefail
+          num="${{ steps.pr.outputs.number }}"
+          head=$(gh pr view "$num" --repo "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
+          if [ "$head" != "$GITHUB_SHA" ]; then
+            echo "PR head moved to $head; leaving promotion to the newer run."
+            exit 0
+          fi
+          gh pr merge "$num" --repo "$GITHUB_REPOSITORY" --auto --merge

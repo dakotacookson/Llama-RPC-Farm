@@ -50,6 +50,7 @@ import runtime_paths
 import secrets_vault
 import settings_store
 import swap_manager
+import usage_summary
 from settings_store import (_dump_settings_yaml_preserving,
                             _load_settings_yaml_preserving)
 from web_shared import (_access_filter_models, _gateway_headers,
@@ -2827,21 +2828,14 @@ def _cloud_balance_summary(data: dict) -> dict:
     return out
 
 
-@router.get("/api/assistant/cloud/status")
-async def assistant_cloud_status(request: Request):
-    """Admin: account balance + last-24h usage for the vault Ollama key.
-
-    Cached for a minute because Ollama caps these endpoints at 10 req/min.
-    """
-    if not _control_identity():
-        raise HTTPException(404, "not found")
-    _migrate_legacy_cloud(_owner(request))
-    api_key = secrets_vault.get_ollama_api_key(_owner(request))
+async def _cloud_status_data(owner: str, *, force: bool = False) -> dict:
+    _migrate_legacy_cloud(owner)
+    api_key = secrets_vault.get_ollama_api_key(owner)
     if not api_key:
         return {"configured": False}
     now = time.time()
-    if (now - float(_CLOUD_STATUS.get("ts") or 0)
-            < _CLOUD_STATUS_TTL):
+    if (not force and (now - float(_CLOUD_STATUS.get("ts") or 0)
+                      < _CLOUD_STATUS_TTL)):
         return _CLOUD_STATUS["data"]
     headers = {"Authorization": f"Bearer {api_key}"}
     try:
@@ -2876,6 +2870,34 @@ async def assistant_cloud_status(request: Request):
         data["usage_24h"] = {}
     _CLOUD_STATUS.update(ts=now, data=data)
     return data
+
+
+@router.get("/api/assistant/cloud/status")
+async def assistant_cloud_status(request: Request):
+    """Admin: account balance + last-24h usage for the vault Ollama key.
+
+    Cached for a minute because Ollama caps these endpoints at 10 req/min.
+    """
+    if not _control_identity():
+        raise HTTPException(404, "not found")
+    return await _cloud_status_data(_owner(request))
+
+
+@router.get("/api/assistant/usage/summary")
+async def assistant_usage_summary(request: Request, refresh: bool = False):
+    owner = _owner(request)
+    key = _store_key(request)
+    rec = access.current_key_record() or {}
+    name = (access.key_display_name() or access.session_user()
+            or "console")
+    admin = _control_identity()
+
+    async def cloud():
+        return await _cloud_status_data(owner, force=bool(refresh))
+
+    return await usage_summary.build(
+        owner, name, rec.get("limits") or {}, _load_providers(owner, key),
+        include_cloud=admin, cloud_loader=cloud, force=bool(refresh))
 
 
 # ---------------- capability config / context ----------------
@@ -6996,53 +7018,6 @@ def _handle_board_verdict(agent: dict, args: dict) -> str:
             f"{card.get('status')}.")
 
 
-def _acp_user_mcp_servers(settings: dict) -> list:
-    """Selected Farm Addons MCP upstreams as ACP ``mcpServers`` entries.
-
-    The farm MCP endpoint is added separately by each transport. This mirrors
-    the Harness tool selection so external agents see the same MCP tools.
-    """
-    try:
-        selected = settings.get("mcp_servers")
-    except Exception:
-        selected = None
-    sel = set(str(x) for x in selected) if isinstance(selected, list) else None
-    out = []
-    try:
-        conns = (mcp_manager.connections_allowed() if sel is None
-                 else [mcp_manager.get_by_namespace(n) for n in sel])
-    except Exception:
-        return out
-    for conn in conns:
-        if conn is None or str(getattr(conn, "status", "")) != "connected":
-            continue
-        launch = getattr(conn, "launch", None) or {}
-        name = str(getattr(conn, "namespace", "") or "")
-        if not name:
-            continue
-        transport = str(launch.get("transport") or "stdio").lower()
-        if transport in ("http", "streamable-http", "streamable_http"):
-            url = str(launch.get("url") or "")
-            if url:
-                out.append({"type": "http", "name": name, "url": url,
-                            "headers": list(launch.get("headers") or [])})
-        elif transport == "sse":
-            url = str(launch.get("url") or "")
-            if url:
-                out.append({"type": "sse", "name": name, "url": url,
-                            "headers": list(launch.get("headers") or [])})
-        else:
-            command = str(launch.get("command") or "")
-            if not command:
-                continue
-            env = [{"name": str(k), "value": str(v)}
-                   for k, v in (launch.get("env") or {}).items()]
-            out.append({"type": "stdio", "name": name,
-                        "command": command,
-                        "args": [str(a) for a in (launch.get("args") or [])],
-                        "env": env})
-    return out
-
 
 def _acp_images(images) -> list:
     """Convert data-URL / raw base64 images to ACP image content blocks."""
@@ -7141,7 +7116,7 @@ async def _run_harness_agent(agent: dict, ctx: dict, c, fwd: dict,
     try:
         await transport.start(acp.handle_frame)
         await acp.initialize()
-        mcp = harness_local.farm_mcp_server(key) + _acp_user_mcp_servers(settings)
+        mcp = harness_local.farm_mcp_server(key)
         sid = await acp.new_session(cwd, mcp_servers=mcp)
         if harness_model:
             try:
@@ -8630,7 +8605,9 @@ def _farm_delegation_policy() -> str:
         "farm_automation_run / farm_automation_toggle / farm_automation_delete. "
         "Do NOT use CronCreate, CronList, ScheduleWakeup, /loop, or /schedule.\n"
         "- Machines: farm_machine_list / farm_machine_select, and "
-        "farm_companion_* to read/run on the selected companion.\n\n")
+        "farm_companion_* to read/run on the selected companion.\n"
+        "- Questions: farm_ask_user. Never ask the user a question in prose; "
+        "call farm_ask_user with concrete options and wait for the answer.\n\n")
 
 
 def _farm_skills_context(request, *, budget=24000) -> str:
@@ -8711,8 +8688,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 # Cookie-aware identity: the web Harness uses a session
                 # cookie, so request_key() alone is empty and the MCP server
                 # was silently omitted. _store_key resolves the cookie.
-                mcp = harness_local.farm_mcp_server(
-                    _store_key(request) or "") + _acp_user_mcp_servers(settings)
+                mcp = harness_local.farm_mcp_server(_store_key(request) or "")
                 sid = await acp.new_session(cwd, mcp_servers=mcp)
             except Exception:
                 await transport.close()
@@ -8837,9 +8813,17 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                     "arguments": ev.get("arguments"),
                     "status": ev.get("status") or "",
                     "output": ev.get("output")}})
-            elif typ == "usage" and ev.get("model") and not used_model:
-                used_model = str(ev.get("model"))
-                yield _sse({"model_info": {"id": used_model}})
+            elif typ == "usage":
+                if ev.get("model") and not used_model:
+                    used_model = str(ev.get("model"))
+                    yield _sse({"model_info": {"id": used_model}})
+                payload = {k: ev.get(k) for k in
+                           ("used", "size", "model", "quota", "rate_limits",
+                            "rate_limit")
+                           if ev.get(k) is not None}
+                if payload:
+                    payload["backend"] = backend_id
+                    yield _sse({"usage": payload})
         await prompt_task
         full = "".join(full_parts) or "(The harness finished without text output.)"
         reasoning = "".join(reason_parts)
@@ -8968,8 +8952,7 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                         "kind": "backend_session_new",
                         "session_key": session_key,
                         "args": {"definition": backend_id, "cwd": ws,
-                                 "mcp_farm": True,
-                                 "mcpServers": _acp_user_mcp_servers(settings)},
+                                 "mcp_farm": True},
                     }, timeout=100, harness_id=hid))
                 while True:
                     try:
@@ -9123,12 +9106,37 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                                 "arguments": out.get("arguments"),
                                 "status": out.get("status") or "",
                                 "output": out.get("output")}})
-                        elif typ == "usage" and out.get("model") and not used_model:
-                            used_model = str(out.get("model"))
-                            yield _sse({"model_info": {"id": used_model}})
+                        elif typ == "usage":
+                            if out.get("model") and not used_model:
+                                used_model = str(out.get("model"))
+                                yield _sse({"model_info": {"id": used_model}})
+                            payload = {k: out.get(k) for k in
+                                       ("used", "size", "model", "quota",
+                                        "rate_limits", "rate_limit")
+                                       if out.get(k) is not None}
+                            if payload:
+                                payload["backend"] = backend_id
+                                yield _sse({"usage": payload})
             done = await prompt_task
             if not done.get("ok"):
                 yield _sse({"error": str(done.get("error") or "backend turn failed")})
+            try:
+                response = ((done.get("data") or {}).get("response") or {})
+                meta = response.get("_meta") if isinstance(response, dict) else None
+                if isinstance(meta, dict):
+                    for out in assistant_acp.map_session_update({
+                        "sessionUpdate": "usage_update",
+                        "used": None, "size": None, "_meta": meta,
+                    }):
+                        payload = {k: out.get(k) for k in
+                                   ("used", "size", "model", "quota",
+                                    "rate_limits", "rate_limit")
+                                   if out.get(k) is not None}
+                        if payload:
+                            payload["backend"] = backend_id
+                            yield _sse({"usage": payload})
+            except Exception:
+                pass
             full = "".join(full_parts)
             reasoning = "".join(reason_parts)
             if not full:

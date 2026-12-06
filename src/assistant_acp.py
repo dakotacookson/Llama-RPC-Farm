@@ -138,6 +138,77 @@ def map_session_update(update):
         model = meta.get("_claude/model") or meta.get("model")
         if model:
             ev["model"] = model
+        quota = meta.get("quota")
+        if isinstance(quota, dict):
+            count = quota.get("token_count")
+            counts = {}
+            if isinstance(count, dict):
+                for key in ("totalTokens", "inputTokens", "cachedInputTokens",
+                            "cachedWriteTokens", "outputTokens",
+                            "reasoningOutputTokens"):
+                    if count.get(key) is not None:
+                        counts[key] = count.get(key)
+            rows = []
+            for row in (quota.get("model_usage") or []):
+                if not isinstance(row, dict):
+                    continue
+                name = str(row.get("model") or "").strip()[:160]
+                if not name:
+                    continue
+                one = row.get("token_count")
+                rows.append({
+                    "model": name,
+                    "token_count": one if isinstance(one, dict) else {},
+                })
+                if len(rows) >= 20:
+                    break
+            ev["quota"] = {"token_count": counts, "model_usage": rows}
+        limits = meta.get("rate_limits")
+        if isinstance(limits, dict):
+            ev["rate_limits"] = limits
+        limit = (meta.get("_claude/rateLimit") or meta.get("rate_limit"))
+        if isinstance(limit, dict):
+            ev["rate_limit"] = limit
+        cost = update.get("cost")
+        if isinstance(cost, dict):
+            ev["cost"] = {
+                "amount": cost.get("amount"),
+                "currency": cost.get("currency"),
+            }
+        kiro = meta.get("kiro") if isinstance(meta.get("kiro"), dict) else meta
+        if isinstance(kiro, dict):
+            info = {}
+            pct = kiro.get("contextUsagePercentage")
+            if pct is None:
+                pct = kiro.get("context_usage_percentage")
+            if pct is not None:
+                info["context_usage_percentage"] = pct
+            duration = kiro.get("turnDurationMs")
+            if duration is None:
+                duration = kiro.get("turn_duration_ms")
+            if duration is not None:
+                info["turn_duration_ms"] = duration
+            model = kiro.get("modelId") or kiro.get("model")
+            if model:
+                info["model"] = str(model)[:160]
+            metering = kiro.get("meteringUsage")
+            if metering is None:
+                metering = kiro.get("metering_usage")
+            if isinstance(metering, list):
+                rows = []
+                for item in metering[:10]:
+                    if not isinstance(item, dict):
+                        continue
+                    rows.append({
+                        "value": item.get("value"),
+                        "unit": str(item.get("unit") or "")[:40],
+                        "unit_plural": str(item.get("unitPlural")
+                                         or item.get("unit_plural") or "")[:40],
+                    })
+                if rows:
+                    info["metering_usage"] = rows
+            if info:
+                ev["kiro"] = info
         events.append(ev)
         return events
 
@@ -254,7 +325,15 @@ class AcpSession:
         params = {"sessionId": session_id, "prompt": content}
         if idempotency_key:
             params["_meta"] = {"idempotencyKey": idempotency_key}
-        await self._request("session/prompt", params)
+        result = await self._request("session/prompt", params)
+        if isinstance(result, dict):
+            meta = result.get("_meta")
+            if isinstance(meta, dict):
+                for event in map_session_update({
+                    "sessionUpdate": "usage_update",
+                    "used": None, "size": None, "_meta": meta,
+                }):
+                    await self._emit(event)
 
     async def cancel(self, session_id):
         """Ask the agent to cancel a running turn; resolves on response/failure."""

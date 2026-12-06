@@ -15,22 +15,34 @@ jobs:
         with:
           fetch-depth: 0
       - name: Open or update staging promotion PR
+        id: pr
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
         run: |
           set -euo pipefail
           git fetch origin main staging
           if [ "$(git rev-parse origin/main)" = "$(git rev-parse origin/staging)" ]; then
             echo "staging already matches main; nothing to promote."
+            echo "number=" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          gh pr create --base main --head staging \
-            --title "Promote staging to main" \
-            --body "Manual promotion from \`staging\` after testing downloaded stage artifacts." \
-            || gh pr edit staging --title "Promote staging to main"
-      - name: Merge promotion PR
+          num=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head staging \
+            --state open --json number --jq '.[0].number // empty')
+          if [ -z "$num" ]; then
+            gh pr create --repo "$GITHUB_REPOSITORY" --base main --head staging \
+              --title "Promote staging to main" \
+              --body "Manual promotion from \`staging\` after testing downloaded stage artifacts."
+            num=$(gh pr list --repo "$GITHUB_REPOSITORY" --base main --head staging \
+              --state open --json number --jq '.[0].number')
+          else
+            gh pr edit "$num" --repo "$GITHUB_REPOSITORY" \
+              --title "Promote staging to main"
+          fi
+          echo "number=$num" >> "$GITHUB_OUTPUT"
+      - name: Queue promotion PR merge
+        if: steps.pr.outputs.number != ''
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.PROMOTE_TOKEN }}
         run: |
           set -euo pipefail
-          gh pr merge staging --merge --admin
+          gh pr merge "${{ steps.pr.outputs.number }}" --repo "$GITHUB_REPOSITORY" --merge --auto
