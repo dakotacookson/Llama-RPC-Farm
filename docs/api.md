@@ -327,6 +327,29 @@ dependencies on the machine running the app. See `docs/host-dependencies.md`.
 | `GET /api/endpoints` | Per-user dynamic endpoint directory + all-in-one client config |
 | `GET /api/addons/qdrant/client-config`, `/api/addons/terminal/client-config`, `/api/addons/graph/{provider}/client-config` | Per-system copy/download client setup |
 
+## Standalone (local Harness) and sync
+
+See [standalone.md](standalone.md). `/api/standalone/*` exists only on a
+standalone sidecar (404 on a farm); `/api/assistant/sync*` only on a farm.
+
+| Method + Path | Purpose |
+|---|---|
+| `GET /api/standalone/overview` | Profile, providers, memory, addons, catalogs, permissions, backups, sync status |
+| `GET /api/standalone/diagnostics` | Checks with status `ok`/`warn`/`fail` and a fix for each |
+| `GET /api/standalone/diagnostics/bundle` | Redacted zip for bug reports |
+| `GET/POST /api/standalone/backups` | List / create profile backups |
+| `GET/DELETE /api/standalone/backups/{name}` | Download / delete a backup |
+| `POST /api/standalone/backups/{name}/restore` | Stage a restore for the next start; `DELETE /api/standalone/restore` cancels |
+| `GET /api/standalone/catalogs` | Verification state of each cached catalog |
+| `POST /api/standalone/catalogs/{name}/rollback` | Make the previous verified generation current |
+| `GET /api/standalone/sync` | Pairing and sync status (pending changes, last result, last error) |
+| `POST /api/standalone/sync/pair` | `{url, key, pin}`: verify and pair with a farm account (495 on pin mismatch) |
+| `POST /api/standalone/sync/now` | Sync now; returns pushed/pulled/conflict counts |
+| `DELETE /api/standalone/sync` | Disconnect (keeps all data) |
+| `GET /api/standalone/sync/conflicts` | Losing versions kept by sync |
+| `POST /api/assistant/sync` | Farm: one sync round `{v:1, device, cursor, now, changes[]}` → `{acks, pull, cursor, more, now}` |
+| `GET /api/assistant/sync/conflicts` | Farm: losing versions kept on the farm side |
+
 ## Auth model
 
 Identity is the farm access key (`Authorization: Bearer` / `X-Api-Key`)

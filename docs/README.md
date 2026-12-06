@@ -13,6 +13,7 @@ help, and `Ctrl`/`⌘` + `K` for the command palette.
 - **Add a machine:** [peer-agent.md](peer-agent.md) → [machines](api.md#machines) → [cross-platform.md](cross-platform.md).
 - **Add/serve a model:** [model-loading.md](model-loading.md) → [models-and-variants.md](models-and-variants.md) → [tuner.md](tuner.md).
 - **Use the Harness:** [assistant.md](assistant.md) → [cloud-providers.md](cloud-providers.md) → [harness-backends.md](harness-backends.md).
+- **No farm (local Harness, sync later):** [standalone.md](standalone.md).
 - **Memory:** [memory-brain.md](memory-brain.md) → [memory-addons.md](memory-addons.md) → [memory-evals.md](memory-evals.md).
 - **Fix a problem:** [faq.md](faq.md) → [development.md](development.md) → **Help → Troubleshooting** in the app.
 - **Inside the app:** press `?` for task-based Help; every topic links to related pages and can ask the Harness to search these docs.
@@ -23,6 +24,7 @@ help, and `Ctrl`/`⌘` + `K` for the command palette.
 |-----|----------------|
 | [quickstart.md](quickstart.md) | One-command solo demo, Docker, starter recipes, endpoints |
 | [assistant.md](assistant.md) | Harness tab: per-user chat, tools/memory/terminal, cloud providers, usage-at-a-glance, ACP harnesses/tool parity, per-model contexts, sync and recovery |
+| [standalone.md](standalone.md) | Local Harness without a farm: sidecar, Settings → Local, backups, signed catalogs, sync with a farm, packaging |
 | [cloud-providers.md](cloud-providers.md) | Provider presets, discovery, usage/remaining matrix, per-model contexts, Anthropic bridge, endpoints |
 | [prompts-addons.md](prompts-addons.md) | Prompt store, ownership, create/import/lifecycle tools, HTTP endpoints |
 | [plugins-addons.md](plugins-addons.md) | Farm-managed desktop plugin catalog, runtime shims, per-key default-deny |

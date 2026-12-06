@@ -1165,3 +1165,20 @@ anything that runs shell commands:
   unless `allow_any` is set explicitly. Tests: `tests/test_sso.py` (fake
   IdP with a real RSA key) and `tests/test_farmctl.py::test_sso_*`.
 
+## 2026-12-06 standalone mode + sync (feat/companion-standalone-mode)
+
+- `FARM_MODE=standalone` = the local Harness sidecar (see docs/standalone.md).
+  Capability registry in `src/standalone.py`; server-only routes 404 and their
+  tabs are hidden (CSS gotcha: `.nav-sec`/`.fs-item` display rules beat
+  `[hidden]`, use `[hidden]{display:none!important}` or style.display).
+- Sync: `src/sync_core.py` (both sides), `src/standalone_sync.py` (sidecar
+  worker), `src/routes/sync_api.py` (farm). Write-time stamps come from
+  `_write_store` (`stamp_store`) and SQLite delete triggers
+  (`sync_tombstones`). A new synced domain needs native `updated` timestamps
+  and tombstones, or it will not converge.
+- `runs_on` on jobs and cards: schedulers must filter on it
+  (`assistant_board._HERE_SQL`, `assistant_automation._schedule`). Never
+  reset or dispatch rows from another device.
+- Packaging: `packaging/sidecar.spec`, `license_inventory.py` (release gate),
+  `build_catalogs.py`. Sync E2E: `FARM_E2E=1 pytest tests/test_sync_matrix_e2e.py`.
+
