@@ -2,6 +2,9 @@ package ui
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"errors"
 	"strings"
 	"testing"
@@ -175,5 +178,89 @@ func TestStandaloneCommandsRegistered(t *testing.T) {
 	}
 	if !strings.Contains(helpText, "/login") || !strings.Contains(helpText, "/local") {
 		t.Fatal("helpText should document /login and /local")
+	}
+}
+
+func TestLoginInLocalModePairsTheSidecarAndStaysLocal(t *testing.T) {
+	farm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/auth/login":
+			http.SetCookie(w, &http.Cookie{Name: "farm_session", Value: "s1", Path: "/"})
+			w.Write([]byte(`{"ok":true}`))
+		case "/api/auth/my-key":
+			w.Write([]byte(`{"key":"farm-user-key"}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer farm.Close()
+	var paired map[string]string
+	var auth string
+	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/standalone/sync/pair" {
+			http.NotFound(w, r)
+			return
+		}
+		auth = r.Header.Get("Authorization")
+		_ = json.NewDecoder(r.Body).Decode(&paired)
+		w.Write([]byte(`{"paired":true}`))
+	}))
+	defer local.Close()
+
+	m := New(Options{URL: local.URL, Key: "launch-tok", Local: true})
+	m.runCommand("login")
+	if !m.loginKeepLocal {
+		t.Fatal("keep-local must default on in local mode")
+	}
+	if !strings.Contains(m.loginView(), "[x] Keep working on this computer and sync") {
+		t.Fatal("login view should show the keep-local choice")
+	}
+	m.loginURL.SetValue(farm.URL)
+	m.loginUser.SetValue("alice")
+	m.loginPass.SetValue("pw")
+	_, cmd := m.handleKey(key("enter"))
+	msg := cmd()
+	p, ok := msg.(syncPairedMsg)
+	if !ok {
+		t.Fatalf("expected syncPairedMsg, got %#v", msg)
+	}
+	if auth != "Bearer launch-tok" || paired["url"] != farm.URL || paired["key"] != "farm-user-key" {
+		t.Fatalf("pair request auth=%q body=%v", auth, paired)
+	}
+	m.Update(p)
+	if !m.local || m.loginNeeded || m.client.Base != local.URL {
+		t.Fatal("pairing must keep this session on the local Harness")
+	}
+	if !strings.Contains(m.status, "syncing with") {
+		t.Fatalf("status = %q", m.status)
+	}
+}
+
+func TestCtrlTSwitchesLoginToTheFarm(t *testing.T) {
+	m := New(Options{URL: "http://127.0.0.1:5", Local: true})
+	m.runCommand("login")
+	m.handleKey(key("ctrl+t"))
+	if m.loginKeepLocal {
+		t.Fatal("ctrl+t should turn keep-local off")
+	}
+	if strings.Contains(m.loginView(), "stay in sync") {
+		t.Fatal("explanation is shown only while keep-local is on")
+	}
+}
+
+func TestSyncCommandReportsResults(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"ok":true,"stats":{"pushed":3,"pulled":2,"conflicts":1}}`))
+	}))
+	defer srv.Close()
+	m := New(Options{URL: srv.URL, Key: "t", Local: true})
+	msg := m.runCommand("sync")()
+	d, ok := msg.(syncDoneMsg)
+	if !ok || d.text != "synced: 3 up, 2 down, 1 conflict(s) kept as copies" {
+		t.Fatalf("got %#v", msg)
+	}
+	m2 := New(Options{URL: "https://farm.example"})
+	if n, ok := m2.runCommand("sync")().(noticeMsg); !ok || !strings.Contains(n.text, "local Harness") {
+		t.Fatalf("got %#v", n)
 	}
 }

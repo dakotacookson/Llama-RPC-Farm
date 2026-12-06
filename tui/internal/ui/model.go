@@ -192,6 +192,9 @@ type Model struct {
 	// choice, so Esc returns instead of quitting.
 	loginOptional bool
 	local         bool
+	// loginKeepLocal: in local mode, signing in pairs the local Harness
+	// with the farm and stays local (spec §9.1); ctrl+t switches instead
+	loginKeepLocal bool
 	loginURL      textinput.Model
 	loginUser     textinput.Model
 	loginPass     textinput.Model
@@ -369,6 +372,7 @@ var localCommands = []commandSpec{
 	{"reload", "Reload everything from the farm", false},
 	{"login", "Connect to a farm (sign in)", false},
 	{"local", "Use the local Harness on this computer (no farm)", false},
+	{"sync", "Sync the local Harness with its farm now", false},
 	{"help", "Show all commands", false},
 	{"quit", "Exit the terminal", false},
 }
@@ -831,6 +835,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.opts.FirstRun = false
 		m.status = "signed in"
 		cmds = append(cmds, m.loadChats(), m.loadConfig(), m.loadSettings(), m.animCmd())
+
+	case syncPairedMsg:
+		// still local; the sidecar now syncs with the farm in the background
+		m.loginNeeded = false
+		m.loginOptional = false
+		m.loginBusy = false
+		m.loginErr = ""
+		m.loginPass.SetValue("")
+		m.status = "syncing with " + msg.farm
+		m.refresh()
+
+	case syncDoneMsg:
+		m.status = msg.text
+		m.refresh()
 
 	case localReadyMsg:
 		// Switched to the local Harness: a different identity, same rules
@@ -2401,12 +2419,20 @@ func (m *Model) handleLoginKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.loginFocus = (m.loginFocus + 2) % 3
 		m.loginFocusInputs()
 		return m, nil
+	case "ctrl+t":
+		if m.local {
+			m.loginKeepLocal = !m.loginKeepLocal
+		}
+		return m, nil
 	case "enter":
 		if m.loginBusy {
 			return m, nil
 		}
 		m.loginBusy = true
 		m.loginErr = ""
+		if m.local && m.loginKeepLocal {
+			return m, m.pairCmd()
+		}
 		return m, m.loginCmd()
 	case "esc":
 		if m.loginOptional && !m.loginBusy {
@@ -2465,6 +2491,7 @@ func (m *Model) openLogin() tea.Cmd {
 	if m.local {
 		// the sidecar URL is per-launch; never offer it as the farm URL
 		m.loginURL.SetValue("")
+		m.loginKeepLocal = true
 	}
 	m.loginFocus = 0
 	if strings.TrimSpace(m.loginURL.Value()) != "" {
@@ -2473,6 +2500,70 @@ func (m *Model) openLogin() tea.Cmd {
 	m.loginFocusInputs()
 	m.refresh()
 	return textinput.Blink
+}
+
+type syncPairedMsg struct{ farm string }
+type syncDoneMsg struct{ text string }
+
+// pairCmd signs in to the farm with a separate client and pairs the local
+// Harness with that account; this session stays on the local Harness.
+func (m *Model) pairCmd() tea.Cmd {
+	base := normalizeFarmURL(m.loginURL.Value())
+	user, pass := m.loginUser.Value(), m.loginPass.Value()
+	local := m.client
+	return func() tea.Msg {
+		if base == "" {
+			return errMsg{errors.New("farm URL is required")}
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
+		defer cancel()
+		farm := api.New(base, "")
+		if err := farm.Login(ctx, user, pass); err != nil {
+			return errMsg{err}
+		}
+		key, err := farm.MyKey(ctx)
+		if err != nil || key == "" {
+			return errMsg{errors.New("sync needs an API key, and the farm did not issue one")}
+		}
+		var out map[string]any
+		if err := local.Post(ctx, "/api/standalone/sync/pair", map[string]string{
+			"url": base, "key": key, "pin": farm.TLSPin()}, &out); err != nil {
+			return errMsg{fmt.Errorf("pairing failed: %w", err)}
+		}
+		host := base
+		if u, err := url.Parse(base); err == nil && u.Host != "" {
+			host = u.Host
+		}
+		return syncPairedMsg{farm: host}
+	}
+}
+
+// syncNowCmd asks the local Harness to sync with its farm now.
+func (m *Model) syncNowCmd() tea.Cmd {
+	local := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+		defer cancel()
+		var out struct {
+			Stats struct {
+				Pushed    int `json:"pushed"`
+				Pulled    int `json:"pulled"`
+				Conflicts int `json:"conflicts"`
+			} `json:"stats"`
+		}
+		if err := local.Post(ctx, "/api/standalone/sync/now", map[string]any{}, &out); err != nil {
+			if strings.Contains(err.Error(), "not paired") {
+				return syncDoneMsg{"not connected to a farm: use /login to connect and sync"}
+			}
+			return errMsg{fmt.Errorf("sync failed (changes are kept): %w", err)}
+		}
+		s := out.Stats
+		text := fmt.Sprintf("synced: %d up, %d down", s.Pushed, s.Pulled)
+		if s.Conflicts > 0 {
+			text += fmt.Sprintf(", %d conflict(s) kept as copies", s.Conflicts)
+		}
+		return syncDoneMsg{text}
+	}
 }
 
 // startLocalCmd attaches to (or starts) the local Harness sidecar.
@@ -5937,6 +6028,11 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			return m.noticeCmd("already using the local Harness")
 		}
 		return m.startLocalCmd()
+	case "sync":
+		if !m.local {
+			return m.noticeCmd("/sync is for the local Harness; a farm session is always live")
+		}
+		return m.syncNowCmd()
 	case "queue":
 		parts := strings.Fields(arg)
 		if len(parts) == 0 || parts[0] == "list" {
@@ -8011,11 +8107,24 @@ func (m *Model) loginView() string {
 	if m.loginErr != "" {
 		errLine = "\n" + lipgloss.NewStyle().Foreground(bad).Render(m.loginErr) + "\n"
 	}
+	keep, keys := "", "tab switch · enter connect · esc quit"
+	if m.local {
+		box := "[ ]"
+		if m.loginKeepLocal {
+			box = "[x]"
+		}
+		keep = "\n" + box + " Keep working on this computer and sync\n"
+		if m.loginKeepLocal {
+			keep += lipgloss.NewStyle().Foreground(muted).Render(
+				"Local chats, memory, boards, automations and provider keys go to\nyour farm account and stay in sync, online or offline.") + "\n"
+		}
+		keys = "tab switch · ctrl+t keep local · enter connect · esc back"
+	}
 	body := "\nConnect to the farm\n\n" +
 		"Farm URL\n" + m.loginURL.View() + "\n\n" +
 		"Username\n" + m.loginUser.View() + "\n\n" +
-		"Password\n" + m.loginPass.View() + "\n" + errLine + "\n" +
-		lipgloss.NewStyle().Foreground(muted).Render("tab switch · enter connect · esc quit")
+		"Password\n" + m.loginPass.View() + "\n" + keep + errLine + "\n" +
+		lipgloss.NewStyle().Foreground(muted).Render(keys)
 	if m.loginBusy {
 		body += "\n\n" + lipgloss.NewStyle().Foreground(warn).Render("signing in…")
 	}
