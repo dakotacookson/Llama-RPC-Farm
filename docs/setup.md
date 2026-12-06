@@ -192,7 +192,9 @@ login service (systemd user unit on Linux, LaunchAgent on macOS, Scheduled
 Task on Windows) so they come back after reboot/login, and the Windows agent
 adds inbound firewall rules for TCP 8198 + UDP 8199. An agent with no token
 starts in a short **pairing window** (10 minutes) unless you pre-seed a
-token; set `PEER_AGENT_PAIRING=0` after enrollment or
+token. During the window it shows a one-time **pairing code** in its log and
+in `llama-peer-agent-pairing-code.txt` in its home folder; enter that code in
+the farm's Add machine form (**Pairing code**). Set `PEER_AGENT_PAIRING=0` after enrollment or
 `PEER_AGENT_PAIRING_WINDOW=<seconds>` to change it. Legacy agents sharing
 the old farm token can be migrated with
 `POST /api/machines/rotate-agent-tokens`. Opt out of auto-start

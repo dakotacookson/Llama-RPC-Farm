@@ -50,6 +50,115 @@ def _pairing_window() -> int:
         return max(30, int(os.environ.get("PEER_AGENT_PAIRING_WINDOW") or 600))
     except ValueError:
         return 600
+
+
+# ---- pairing code ------------------------------------------------------
+# An unpaired agent used to accept the FIRST /pair it received, so anyone on
+# the LAN who asked before the farm owned the peer. The window now also
+# needs a one-time code that only someone who can see this machine knows:
+# it is printed to the agent log and written to a file the user can open
+# (PEER_AGENT_PAIRING_CODE_FILE, default ~/llama-peer-agent-pairing-code.txt).
+# Wrong codes are limited; too many closes the window until restart.
+# PEER_AGENT_PAIR_FROM (comma-separated IPs) optionally limits who may pair.
+_PAIRING_CODE = ""
+_PAIRING_FAILS = 0
+_PAIRING_MAX_FAILS = 5
+_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"   # no 0/O/1/I
+
+
+def _new_pairing_code() -> str:
+    import secrets as _secrets
+    raw = "".join(_secrets.choice(_CODE_ALPHABET) for _ in range(8))
+    return raw[:4] + "-" + raw[4:]
+
+
+def _normalize_code(code) -> str:
+    return "".join(c for c in str(code or "").upper() if c.isalnum())
+
+
+def pairing_code_file() -> str:
+    p = (os.environ.get("PEER_AGENT_PAIRING_CODE_FILE") or "").strip()
+    return os.path.expanduser(p) if p else os.path.join(
+        os.path.expanduser("~"), "llama-peer-agent-pairing-code.txt")
+
+
+def _write_code_file(code: str, deadline: float) -> None:
+    path = pairing_code_file()
+    until = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(deadline))
+    text = ("Llama RPC Farm peer agent pairing code\n\n"
+            f"    {code}\n\n"
+            "Enter this code on the farm (Machines -> Add machine ->\n"
+            f"Pairing code). It is valid until {until} and works once.\n"
+            "Restart the agent to get a new code.\n")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+    except OSError as e:
+        log.warning("could not write pairing code file %s: %s", path, e)
+
+
+def _remove_code_file() -> None:
+    try:
+        os.unlink(pairing_code_file())
+    except OSError:
+        pass
+
+
+def _open_pairing() -> None:
+    global _PAIRING_DEADLINE, _PAIRING_CODE, _PAIRING_FAILS
+    _PAIRING_DEADLINE = time.time() + _pairing_window()
+    _PAIRING_CODE = _new_pairing_code()
+    _PAIRING_FAILS = 0
+    _write_code_file(_PAIRING_CODE, _PAIRING_DEADLINE)
+    log.warning("no token — PAIRING MODE open for %ss. Pairing code: %s "
+                "(also in %s)", _pairing_window(), _PAIRING_CODE,
+                pairing_code_file())
+    # remove the code file when the window lapses unused
+    t = threading.Timer(_pairing_window() + 1, _expire_pairing)
+    t.daemon = True
+    t.start()
+
+
+def _close_pairing() -> None:
+    global _PAIRING_DEADLINE, _PAIRING_CODE
+    _PAIRING_DEADLINE = 0.0
+    _PAIRING_CODE = ""
+    _remove_code_file()
+
+
+def _expire_pairing() -> None:
+    if not _pairing_open():
+        _close_pairing()
+
+
+def _pair_source_allowed(ip: str) -> bool:
+    allow = [s.strip() for s in
+             (os.environ.get("PEER_AGENT_PAIR_FROM") or "").split(",")
+             if s.strip()]
+    return not allow or ip in allow
+
+
+def check_pairing_code(code) -> str:
+    """'' when the code is right, else an error message. Counts failures
+    and closes the window after _PAIRING_MAX_FAILS wrong codes."""
+    global _PAIRING_FAILS
+    want = _normalize_code(_PAIRING_CODE)
+    got = _normalize_code(code)
+    if want and got and hmac.compare_digest(want, got):
+        return ""
+    if not got:
+        # Not a guess: background callers retry pairing without a code.
+        # Only wrong codes count toward the limit.
+        return "pairing code required (shown on the peer: agent log or " \
+               "the pairing-code file in its home folder)"
+    _PAIRING_FAILS += 1
+    if _PAIRING_FAILS >= _PAIRING_MAX_FAILS:
+        _close_pairing()
+        log.warning("pairing closed after %s wrong codes; restart the agent "
+                    "to pair again", _PAIRING_FAILS)
+        return "too many wrong pairing codes; restart the agent to pair again"
+    return "wrong pairing code"
 log = logging.getLogger("llama_peer_agent")
 
 
@@ -163,6 +272,9 @@ class AgentHandler(BaseHTTPRequestHandler):
                 "arch": platform.machine(),
                 "cpu_only": bool(tegra_gpu_unsupported_reason()),
                 "gpu_unsupported": tegra_gpu_unsupported_reason(),
+                # unpaired and waiting for a code (the code itself is never
+                # exposed over the network)
+                "pairing": _pairing_open(),
             }
         if path == "/version":
             import sys as _sys
@@ -274,6 +386,11 @@ class AgentHandler(BaseHTTPRequestHandler):
                 return 400, {"error": "already paired"}
             if not _pairing_open():
                 return 400, {"error": "pairing window closed"}
+            if not _pair_source_allowed(self.client_address[0]):
+                return 403, {"error": "pairing not allowed from this address"}
+            err = check_pairing_code(body.get("code"))
+            if err:
+                return 403, {"error": err}
             tok = str(body.get("token") or "").strip()
             if len(tok) < 16:
                 return 400, {"error": "token must be at least 16 chars"}
@@ -284,7 +401,7 @@ class AgentHandler(BaseHTTPRequestHandler):
                 return 500, {"error": f"could not persist token: {e}"}
             config.token = ""
             config.token_hash = token_digest(tok)
-            _PAIRING_DEADLINE = 0.0
+            _close_pairing()
             log.warning("paired successfully; token digest persisted")
             return 200, {"ok": True, "paired": True}
         if path == "/token/rotate":
@@ -729,9 +846,7 @@ def create_server(config: AgentConfig) -> AgentHTTPServer:
     if not (config.token or "").strip() and not config.token_hash:
         if not _pairing_enabled():
             raise ValueError("PEER_AGENT_TOKEN is required")
-        _PAIRING_DEADLINE = time.time() + _pairing_window()
-        log.warning("no token — PAIRING MODE open for %ss",
-                    _pairing_window())
+        _open_pairing()
     if not 0 <= int(config.port) <= 65535:
         raise ValueError("port must be in 0..65535 (0 = ephemeral)")
     return AgentHTTPServer((config.host, int(config.port)),

@@ -301,6 +301,7 @@
           <label id="m-transport-label" hidden>Connection <input id="m-transport" value="agent"></label>
           <label id="m-agent-port-label">Agent port <input id="m-agent-port" type="number" value="8198" min="1" max="65535"></label>
           <label id="m-agent-token-label">Agent token <input id="m-agent-token" type="password" autocomplete="new-password"><small id="m-agent-token-hint" class="hint"></small></label>
+          <label id="m-pairing-code-label">Pairing code <input id="m-pairing-code" autocomplete="off" spellcheck="false" placeholder="ABCD-EFGH" maxlength="12"><small class="hint">A new, unpaired peer agent shows a one-time code in its log and in <code>llama-peer-agent-pairing-code.txt</code> in its home folder. Leave blank if you entered a token.</small></label>
           <label>Role
             <select id="m-role">
               <option value="peer">peer</option>

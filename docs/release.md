@@ -147,7 +147,8 @@ the previous tag comparison until they are updated once.
 Packaged binaries self-register a login service (systemd user unit,
 launchd LaunchAgent, or Windows Scheduled Task) and the Windows agent adds
 inbound rules for TCP 8198 + UDP 8199. Unpaired agents open a short
-pairing window and are enrolled by the app with a unique per-machine token
+pairing window (with a one-time code shown on the peer and entered in the
+farm's Add machine form) and are enrolled by the app with a unique per-machine token
 (stored only in the encrypted vault; no Settings override). Legacy shared
 tokens rotate via `POST /api/machines/rotate-agent-tokens`.
 Opt out with

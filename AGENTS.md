@@ -247,8 +247,9 @@ install.bat           # Windows equivalent (cmd.exe)
   Linux installs should enable linger; Windows uses a boot Scheduled Task
   (`LlamaPeerAgent`); macOS uses the `.pkg` launchd agent.
   Packaged binaries self-register at next login; an agent with no token
-  opens a short pairing window and the app auto-enrolls it with a unique
-  per-machine token. A legacy farm token is adopted only for old agents and
+  opens a short pairing window and the app enrolls it with a unique
+  per-machine token once the user enters the one-time pairing code the
+  agent shows (log + `~/llama-peer-agent-pairing-code.txt`). A legacy farm token is adopted only for old agents and
   rotated by `POST /api/machines/rotate-agent-tokens`. Windows agent adds
   TCP 8198/UDP 8199 firewall rules.
 - Secrets NEVER go in YAML or generated scripts: HF token + agent tokens

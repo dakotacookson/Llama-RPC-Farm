@@ -3194,7 +3194,7 @@ function syncTransportFields() {
     const el = $("#" + id);
     if (el) el.style.display = "none";
   }
-  for (const id of ["m-agent-port-label", "m-agent-token-label"]) {
+  for (const id of ["m-agent-port-label", "m-agent-token-label", "m-pairing-code-label"]) {
     const el = $("#" + id);
     if (el) el.style.display = "";
   }
@@ -3206,7 +3206,7 @@ function syncTransportFields() {
 
 function syncRoleFields() {
   const master = ($("#m-role")?.value || "peer") === "master";
-  for (const id of ["m-agent-port-label", "m-agent-token-label"]) {
+  for (const id of ["m-agent-port-label", "m-agent-token-label", "m-pairing-code-label"]) {
     const el = $("#" + id);
     if (el) el.style.display = master ? "none" : "";
   }
@@ -3239,6 +3239,8 @@ function machineFormLoad(m, isEdit) {
   $("#m-username").value = "";
   $("#m-password").value = "";
   $("#m-agent-token").value = ""; // write-only: stored in the vault
+  const pc = $("#m-pairing-code");
+  if (pc) pc.value = "";          // one-time; never stored
   const atHint = $("#m-agent-token-hint");
   if (atHint) atHint.textContent = (editing && m.agent_token_set)
     ? "Token saved in vault — leave blank to keep, type to replace."
@@ -3391,7 +3393,7 @@ async function showHostFingerprint() {
   const tokHint = ($("#m-agent-token-hint")?.textContent || "");
   const savedToken = editing && /leave blank to keep/i.test(tokHint);
   if (!tok && !savedToken) {
-    box.innerHTML = '<span class="hint"><i class="fa-solid fa-plug"></i> Agent discovered — enter its token to verify. Tokens are never broadcast by discovery.</span>';
+    box.innerHTML = '<span class="hint"><i class="fa-solid fa-plug"></i> Agent discovered — enter the pairing code shown on that machine (agent log, or llama-peer-agent-pairing-code.txt in its home folder), or its token. Tokens are never broadcast by discovery.</span>';
     return;
   }
   box.innerHTML = '<span class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Checking peer agent…</span>';
@@ -3418,6 +3420,7 @@ function machineFormRead() {
     transport: "agent",
     agent_port: parseInt($("#m-agent-port").value, 10) || 8198,
     agent_token: $("#m-agent-token").value,
+    pairing_code: ($("#m-pairing-code")?.value || "").trim(),
     role: $("#m-role").value,
     os: $("#m-os").value,
     gpu_vendor: $("#m-gpu-vendor").value,
