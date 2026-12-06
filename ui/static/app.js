@@ -23432,7 +23432,19 @@ function _asstRenderTodos() {
   const count = $("#asst-todos-count");
   const badge = $("#asst-tasks-badge");
   const label = $("#asst-tasks-chat");
+  const tab = document.querySelector('[data-asst-side="tasks"]');
+  const pane = $("#asst-side-tasks");
   if (!box || !list) return;
+  // Tasks are chat-owned. No chat means no task list and no Tasks tab.
+  if (!_asst.chatId) {
+    _asstTodos = [];
+    if (tab) tab.hidden = true;
+    if (pane) pane.hidden = true;
+    if (badge) { badge.hidden = true; badge.textContent = ""; }
+    if (count) count.textContent = "";
+    return;
+  }
+  if (tab) tab.hidden = false;
   const todos = _asstTodos || [];
   const title = String(_asst.activeChatMeta?.title || "").trim();
   if (label) label.textContent = title ? "Tasks · " + title : "Tasks for this chat";
