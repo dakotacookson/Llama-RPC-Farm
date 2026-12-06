@@ -406,6 +406,12 @@ class BoardsDomain(_SqlDomain):
         import assistant_board
         return assistant_board._conn()
 
+    def _row_out(self, kind, row, ident):
+        out = super()._row_out(kind, row, ident)
+        if kind == "card":  # claim owner travels with the card
+            out["runs_on"] = out.get("runs_on") or device_id()
+        return out
+
     def apply_many(self, ident, items):
         import assistant_board
         with assistant_board._LOCK:

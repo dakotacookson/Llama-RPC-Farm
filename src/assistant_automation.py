@@ -105,6 +105,8 @@ def _conn():
         except Exception: pass
     try: c.execute("ALTER TABLE runs ADD COLUMN outcome TEXT DEFAULT ''")
     except Exception: pass
+    try: c.execute("ALTER TABLE runs ADD COLUMN idem TEXT DEFAULT ''")
+    except Exception: pass
     c.execute("""CREATE TABLE IF NOT EXISTS runs (
         id TEXT PRIMARY KEY, job_id TEXT NOT NULL, owner TEXT NOT NULL,
         started REAL, finished REAL, status TEXT, output TEXT, error TEXT,
@@ -189,7 +191,8 @@ def save_job(owner: str, data: dict, job_id: str = "") -> dict:
             c.execute("""UPDATE jobs SET name=?,cron=?,kind=?,target=?,command=?,
                 prompt=?,model=?,harness_id=?,workspace=?,offline_policy=?,
                 timeout=?,enabled=?,next_run=?,max_rounds=?,max_tokens=?,
-                trigger_type=?,trigger_event=?,updated=?
+                trigger_type=?,trigger_event=?,updated=?,
+                runs_on=COALESCE(NULLIF(?, ''), runs_on)
                 WHERE id=? AND owner=?""", (
                 str(data.get("name") or "Automation")[:120], cron,
                 str(data.get("kind") or "task"), str(data.get("target") or "sandbox"),
@@ -200,7 +203,8 @@ def save_job(owner: str, data: dict, job_id: str = "") -> dict:
                 1 if data.get("enabled", True) else 0, nr,
                 max(0, min(100, int(data.get("max_rounds") or 0))),
                 max(0, min(200000, int(data.get("max_tokens") or 0))),
-                trigger_type, trigger_event, now, jid, owner))
+                trigger_type, trigger_event, now, str(data.get("runs_on") or ""),
+                jid, owner))
         else:
             c.execute("""INSERT INTO jobs
                 (id,owner,key_enc,name,cron,kind,target,command,prompt,model,
@@ -263,11 +267,11 @@ def _record(job: dict, started: float, status: str, output: str,
     c = _conn()
     try:
         c.execute("""INSERT INTO runs
-            (id,job_id,owner,started,finished,status,output,error,outcome)
-            VALUES (?,?,?,?,?,?,?,?,?)""", (
+            (id,job_id,owner,started,finished,status,output,error,outcome,idem)
+            VALUES (?,?,?,?,?,?,?,?,?,?)""", (
             uuid.uuid4().hex, job["id"], job["owner"], started, time.time(),
             status, str(output or "")[:50000], str(error or "")[:4000],
-            str(outcome or "")[:40]))
+            str(outcome or "")[:40], str(job.get("_idem") or "")))
         if state is not None:
             c.execute("""UPDATE jobs SET last_run=?,last_status=?,last_output=?,
                 last_outcome=?,state_json=?,next_run=? WHERE id=?""", (
@@ -691,10 +695,45 @@ def start_now(owner: str, job_id: str) -> dict:
     return {"ok": True, "started": True, "job_id": jid, "running": True}
 
 
+def slot_key(job: dict) -> str:
+    """Idempotency key of a scheduled run: one per job per due time. The
+    runs ledger syncs, so a slot that ran on another device (or before a
+    sync replay) is never run again here."""
+    if job.get("trigger_type", "cron") not in ("cron", "once"):
+        return ""
+    return f"{job.get('id')}:{int(float(job.get('next_run') or 0))}"
+
+
+def _slot_done(job: dict, idem: str) -> bool:
+    if not idem:
+        return False
+    c = _conn()
+    try:
+        hit = c.execute("SELECT 1 FROM runs WHERE job_id=? AND idem=? LIMIT 1",
+                        (job["id"], idem)).fetchone()
+        if hit:  # skip it and move on to the next slot
+            slot = float(job.get("next_run") or 0)
+            nr = (next_run(job["cron"], after=max(time.time(), slot))
+                  if job.get("trigger_type", "cron") == "cron" else 0)
+            c.execute("UPDATE jobs SET next_run=? WHERE id=?", (nr, job["id"]))
+            if job.get("trigger_type") == "once":
+                c.execute("UPDATE jobs SET enabled=0 WHERE id=?", (job["id"],))
+            c.commit()
+        return bool(hit)
+    finally:
+        c.close()
+
+
 def _schedule(job: dict):
     jid = str(job.get("id") or "")
     if not jid or jid in _SCHEDULED or jid in _RUNNING:
         return
+    if runs_on(job) != _this_device():
+        return  # synced from a device that runs it
+    idem = slot_key(job)
+    if _slot_done(job, idem):
+        return
+    job = dict(job, _idem=idem)
     _SCHEDULED.add(jid)
 
     async def _wrapped():

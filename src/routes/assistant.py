@@ -2154,10 +2154,16 @@ class AutomationIn(pydantic.BaseModel):
     max_rounds: int = 0
     max_tokens: int = 0
     enabled: bool = True
+    runs_on: str = ""  # "here" | "farm" | a device id; empty keeps it
 
 
 async def _automation_payload(k: AutomationIn, request: Request) -> dict:
     data = k.model_dump()
+    ro = str(data.get("runs_on") or "").strip()[:120]
+    if ro == "here":
+        import sync_core
+        ro = sync_core.device_id()
+    data["runs_on"] = ro
     if (data.get("target") in ("companion", "sandbox") and
             str(data.get("prompt") or "").strip() and
             not str(data.get("command") or "").strip()):
@@ -2357,6 +2363,12 @@ async def _handle_decision_tool(args: dict, model: str, request: Request) -> str
 
 def _automation_public(j: dict) -> dict:
     out = {k: v for k, v in j.items() if k not in ("key_enc",)}
+    try:
+        import sync_core
+        out["runs_on"] = automation.runs_on(j)
+        out["runs_here"] = out["runs_on"] == sync_core.device_id()
+    except Exception:
+        pass
     try:
         out["running"] = automation.is_running(j.get("id"))
     except Exception:

@@ -218,6 +218,9 @@ def _ensure_schema(c: sqlite3.Connection) -> None:
         if "workspace_path" not in cols:
             c.execute("ALTER TABLE cards ADD COLUMN "
                       "workspace_path TEXT NOT NULL DEFAULT ''")
+        if "runs_on" not in cols:  # which device dispatches it (sync)
+            c.execute("ALTER TABLE cards ADD COLUMN "
+                      "runs_on TEXT NOT NULL DEFAULT ''")
         for col in ("review_state", "review_verdict", "review_text",
                     "diff_text", "reviewer_agent"):
             if col not in cols:
@@ -251,6 +254,16 @@ def _dumps(v) -> str:
         return json.dumps(v, ensure_ascii=False, default=str)
     except Exception:
         return "[]"
+
+
+def _here() -> str:
+    """This device's id (cards synced from another device are not
+    dispatched, reclaimed or resumed here)."""
+    import sync_core
+    return sync_core.device_id()
+
+
+_HERE_SQL = "(runs_on='' OR runs_on=?)"
 
 
 def _row_card(row) -> dict:
@@ -1038,10 +1051,10 @@ def claim_card(owner, card_id, agent_id="", ttl=None) -> dict:
             now = _now()
             cur = c.execute(
                 "UPDATE cards SET status='in_progress', assignee_agent_id=?, "
-                "lease_until=?, heartbeat_at=?, updated_at=? "
+                "lease_until=?, heartbeat_at=?, updated_at=?, runs_on=? "
                 "WHERE id=? AND owner=? AND status IN ('backlog','ready','blocked') "
                 "AND (assignee_agent_id='' OR lease_until<?)",
-                (str(agent_id or ""), now + ttl, now, now,
+                (str(agent_id or ""), now + ttl, now, now, _here(),
                  str(card_id), str(owner), now))
             if cur.rowcount == 0:
                 c.rollback()
@@ -1600,8 +1613,8 @@ def reclaim_stale(owner) -> list:
         try:
             rows = c.execute(
                 "SELECT * FROM cards WHERE owner=? AND status='in_progress' "
-                "AND lease_until>0 AND lease_until<?",
-                (str(owner), now)).fetchall()
+                f"AND lease_until>0 AND lease_until<? AND {_HERE_SQL}",
+                (str(owner), now, _here())).fetchall()
             for r in rows:
                 st = _gated_status(c, str(owner), _row_card(r), "ready")
                 c.execute(
@@ -1671,12 +1684,12 @@ def ready_cards(owner, chat_id="", limit=8) -> list:
         try:
             if chat_id:
                 rows = c.execute(
-                    "SELECT * FROM cards WHERE owner=? AND chat_id=? AND status='ready'",
-                    (owner, chat_id)).fetchall()
+                    "SELECT * FROM cards WHERE owner=? AND chat_id=? AND status='ready' "
+                    f"AND {_HERE_SQL}", (owner, chat_id, _here())).fetchall()
             else:
                 rows = c.execute(
-                    "SELECT * FROM cards WHERE owner=? AND status='ready'",
-                    (owner,)).fetchall()
+                    f"SELECT * FROM cards WHERE owner=? AND status='ready' AND {_HERE_SQL}",
+                    (owner, _here())).fetchall()
             cards = [_row_card(r) for r in rows]
             cards = [x for x in cards if _deps_done(c, owner, x)]
             cards.sort(key=lambda x: (-(x.get("priority") or 0),
@@ -1700,7 +1713,8 @@ def resume_in_progress() -> int:
         c = _conn()
         try:
             rows = c.execute(
-                "SELECT * FROM cards WHERE status='in_progress'").fetchall()
+                f"SELECT * FROM cards WHERE status='in_progress' AND {_HERE_SQL}",
+                (_here(),)).fetchall()
             for r in rows:
                 card = _row_card(r)
                 st = _gated_status(c, str(card["owner"]), card, "ready")
