@@ -1208,11 +1208,19 @@ _PUBLIC_API_PATHS = {
 }
 
 
+# Single sign-on: the login-screen provider list, and the redirect pair a
+# signed-out browser must reach (each validates its own one-time state).
+_PUBLIC_SSO_RE = _re.compile(
+    r"^/api/auth/sso/(providers|[a-z0-9][a-z0-9-]{0,31}/(start|callback))$")
+
+
 def path_needs_auth(path: str) -> bool:
     """Default-deny: True unless the path is in the public allowlist."""
     if not path:
         return False
     if path in _PUBLIC_PATHS or path in _PUBLIC_API_PATHS:
+        return False
+    if _PUBLIC_SSO_RE.match(path):
         return False
     if path.startswith(_PUBLIC_PREFIXES):
         return False

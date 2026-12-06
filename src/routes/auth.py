@@ -297,6 +297,10 @@ async def auth_change_password(p: ChangePasswordIn, request: Request):
         raise HTTPException(404, "not found")
     import secrets_vault as _vault
     target = (p.username or "").strip() or access.session_user()
+    import sso as _sso
+    if _sso.is_sso_login(target):
+        raise HTTPException(400, "single sign-on users have no farm "
+                                 "password; manage them at the provider")
     if not target:
         raise HTTPException(400, "no target user — pass username")
     if not p.new or len(p.new) < 8:
@@ -427,8 +431,10 @@ async def users_list(request: Request):
         if rec.get("key"):
             mapped = _vault.decrypt_value(rec["key"])
         krec = access.key_record(mapped) if mapped else None
+        import sso as _sso
         out.append({
             "name": name,
+            "sso": _sso.is_sso_login(name),
             "admin": bool(rec.get("admin")),
             "key": (krec or {}).get("name") or None,
             "unrestricted": bool((krec or {}).get(
@@ -453,6 +459,10 @@ async def users_upsert(u: UserUpsertIn, request: Request):
     name = (u.username or "").strip()
     if not name:
         raise HTTPException(400, "username required")
+    import sso as _sso
+    if _sso.is_sso_login(name):
+        raise HTTPException(400, "usernames starting with 'sso-' are "
+                                 "reserved for single sign-on")
     rec = _vault.get_web_login(name)
     pwd = u.password
     if not rec and not pwd:

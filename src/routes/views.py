@@ -276,6 +276,10 @@ async def key_update(token_masked: str, k: KeyIn, r: Request):
             new_ent["groups"] = [g.strip() for g in k.groups if g.strip()]
         elif "groups" in ent:
             new_ent["groups"] = ent.get("groups")
+        if isinstance(ent.get("sso"), dict):
+            # single sign-on identity link: dropping it would make the
+            # user's next SSO sign-in mint a second key
+            new_ent["sso"] = ent["sso"]
         if k.terminal is not None:
             new_ent["terminal"] = bool(k.terminal)
         elif "terminal" in ent:

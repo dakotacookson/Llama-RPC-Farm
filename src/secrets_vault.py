@@ -217,6 +217,8 @@ def verify_password(plain, stored):
     import hmac as _hmac
     try:
         stored = (stored or "")
+        if stored.startswith("sso$"):
+            return False  # single sign-on login: no password exists
         if stored.startswith(f"{_PBKDF2_PREFIX}$"):
             _, iters_s, salt_hex, digest = stored.split("$", 3)
             iters = max(1, min(int(iters_s), 5_000_000))
