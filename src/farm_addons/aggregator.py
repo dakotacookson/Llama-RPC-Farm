@@ -238,6 +238,14 @@ _NATIVE_TOOLS = [
                    "agent": {"type": "string"},
                    "board_id": {"type": "string"}},
                    "required": ["title"]}),
+    types.Tool(name="farm_board_verdict",
+               description=("Record the final PASS/FAIL review verdict for a "
+                            "Kanban card."),
+               inputSchema={"type": "object", "properties": {
+                   "card_id": {"type": "string"},
+                   "verdict": {"type": "string", "enum": ["pass", "fail"]},
+                   "text": {"type": "string"}},
+                   "required": ["card_id", "verdict", "text"]}),
     types.Tool(name="farm_board_cards",
                description="List cards on a farm Kanban board.",
                inputSchema={"type": "object", "properties": {
@@ -373,6 +381,172 @@ def _mcp_identity() -> str:
         return next(iter(keys), "")
     except Exception:
         return ""
+
+
+_NATIVE_CATALOG: dict = {}
+
+
+def _mcp_request(tok: str):
+    from starlette.requests import Request
+    headers = []
+    if tok:
+        headers.append((b"authorization", ("Bearer " + tok).encode()))
+    return Request({
+        "type": "http", "method": "POST", "path": "/mcp",
+        "query_string": b"", "scheme": "https", "headers": headers,
+        "server": ("127.0.0.1", 8198), "client": ("127.0.0.1", 1),
+    })
+
+
+def _native_covered() -> set:
+    return {
+        "ask_user", "automation_list", "automation_create",
+        "automation_run", "automation_toggle", "automation_delete",
+        "spawn_agents", "wait_agents", "cancel_agent",
+        "skill_list", "skill",
+        "board_list", "board_new", "board_create", "board_update",
+        "board_cards",
+    }
+
+
+async def _native_catalog() -> dict:
+    import time
+    import hashlib
+    import types as pytypes
+    import routes.assistant as A
+    tok = _mcp_identity()
+    now = time.time()
+    cached = _NATIVE_CATALOG.get(tok)
+    if cached and now - float(cached.get("ts") or 0) < 30:
+        return cached
+    owner = (hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+             if tok else "console")
+    req = _mcp_request(tok)
+    try:
+        settings = A._load_settings(owner, tok)
+    except Exception:
+        settings = {}
+    try:
+        ctx = await A._context(req)
+    except Exception:
+        ctx = {}
+    ctx["terminal_installed"] = True
+    ctx["desktop_agent_connected"] = True
+    ctx.setdefault("desktop_agent_workspace", "workspace")
+    try:
+        plugin_cat = await A._desktop_plugin_catalog(owner)
+        ctx["desktop_plugin_tools"] = plugin_cat.get("tools") or []
+    except Exception:
+        pass
+    c = pytypes.SimpleNamespace(
+        chat_id="", model=str(settings.get("chat_model") or ""),
+        decision_model=str(settings.get("decision_model") or ""),
+        embedding_model=str(settings.get("embedding_model") or ""),
+        collection=str(settings.get("collection") or ""),
+        terminal_enabled=True, plugin_tools=None, skills=None,
+        prompts=None, mcp_servers=None, image="", images=[],
+    )
+    try:
+        connected = bool(ctx.get("desktop_agent_connected"))
+    except Exception:
+        connected = False
+    try:
+        tools, dispatch = A._assistant_tool_specs(
+            ctx, c, companion=connected)
+    except Exception:
+        tools, dispatch = [], {}
+    covered = _native_covered()
+    existing = {t.name for t in _NATIVE_TOOLS}
+    mcp_tools, name_map = [], {}
+    for item in tools:
+        if not isinstance(item, dict):
+            continue
+        fn = item.get("function") or {}
+        native = str(fn.get("name") or "").strip()
+        if (not native or native in covered or native.startswith("mcp_")
+                or native.startswith("mcp__")):
+            continue
+        mcp_name = "farm_" + native
+        if mcp_name in existing or mcp_name in name_map:
+            continue
+        schema = fn.get("parameters")
+        if not isinstance(schema, dict):
+            schema = {"type": "object", "properties": {}}
+        mcp_tools.append(types.Tool(
+            name=mcp_name,
+            description=str(fn.get("description") or native)[:1024],
+            inputSchema=schema,
+        ))
+        name_map[mcp_name] = native
+    data = {
+        "ts": now, "tools": mcp_tools, "map": name_map,
+        "dispatch": dispatch, "request": req, "owner": owner,
+        "key": tok, "user": str((A.access.key_record(tok) or {}).get("name")
+                                or "user") if tok else "user",
+        "ctx": ctx, "c": c, "companion": connected,
+    }
+    _NATIVE_CATALOG[tok] = data
+    return data
+
+
+async def _execute_native_mcp(cat: dict, native: str, arguments: dict):
+    import asyncio
+    import assistant_events
+    import routes.assistant as A
+    spec = (cat.get("dispatch") or {}).get(native) or {}
+    if not spec:
+        return _error("unknown native farm tool " + native, "unknown_tool")
+    q: asyncio.Queue = asyncio.Queue()
+    owner = cat.get("owner") or ""
+
+    async def relay():
+        while True:
+            kind, payload = await q.get()
+            if kind == "event" and isinstance(payload, dict):
+                assistant_events.publish(owner, {"type": "ask_user", **payload})
+
+    task = asyncio.create_task(relay())
+    try:
+        return await A._execute_dispatch_tool(
+            native, arguments or {}, spec,
+            request=cat.get("request"), owner=owner,
+            key=cat.get("key") or "", user=cat.get("user") or "user",
+            session="mcp", ctx=cat.get("ctx") or {}, c=cat.get("c"),
+            fwd={}, q=q, companion=bool(cat.get("companion")),
+        )
+    except Exception as e:  # noqa: BLE001
+        return _error("farm native tool failed: " + str(e), "farm_error")
+    finally:
+        task.cancel()
+
+
+async def _farm_board_verdict(arguments: dict):
+    import hashlib
+    import assistant_board
+    import assistant_events
+    tok = _mcp_identity()
+    owner = (hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+             if tok else "console")
+    cid = str(arguments.get("card_id") or "").strip()
+    verdict = str(arguments.get("verdict") or "").strip().lower()
+    text = str(arguments.get("text") or "")
+    if not cid or verdict not in ("pass", "fail", "passed", "failed"):
+        return _error("card_id and verdict pass|fail are required",
+                      "bad_request")
+    try:
+        card = assistant_board.apply_verdict(
+            owner, cid, verdict, text=text, actor="mcp")
+    except Exception as e:  # noqa: BLE001
+        return _error("board verdict failed: " + str(e), "farm_error")
+    try:
+        assistant_events.publish(owner, {
+            "type": "board", "chat_id": card.get("chat_id") or "",
+            "card_id": cid, "action": "review_verdict"})
+    except Exception:
+        pass
+    return _text({"ok": True, "card_id": cid,
+                  "verdict": card.get("review_verdict"),
+                  "status": card.get("status")})
 
 
 async def _farm_ask_tool(arguments: dict):
@@ -795,6 +969,8 @@ async def call_farm_tool(name: str, arguments: dict):
     arguments = arguments or {}
     if name == "farm_ask_user":
         return await _farm_ask_tool(arguments)
+    if name == "farm_board_verdict":
+        return await _farm_board_verdict(arguments)
     if name in ("farm_spawn_agent", "farm_agent_status",
                 "farm_wait_agent", "farm_agent_cancel"):
         return await _farm_agent_tool(name, arguments)
@@ -832,7 +1008,10 @@ def build_server(manager) -> Server:
                         "For long-running commands use farm_companion_run with "
                         "background:true, then poll farm_companion_job. "
                         "For any question to the user, call farm_ask_user and "
-                        "wait; never ask questions in prose."))
+                        "wait; never ask questions in prose. Native Harness "
+                        "tools are mirrored as farm_<name> (memory, board, "
+                        "chief, learning, brain, authoring, FS/LSP/git, "
+                        "terminal, plugins); call them directly."))
 
     def _visible():
         return manager.connections_allowed()
@@ -851,6 +1030,7 @@ def build_server(manager) -> Server:
                 inputSchema={"type": "object", "properties": {}},
             ),
             *_NATIVE_TOOLS,
+            *(await _native_catalog()).get("tools", []),
             types.Tool(
                 name="addons_search_tools",
                 description="Search tool names/descriptions across your allowed servers.",
@@ -900,6 +1080,10 @@ def build_server(manager) -> Server:
             return _text(rows)
 
         if name.startswith("farm_"):
+            cat = await _native_catalog()
+            native = (cat.get("map") or {}).get(name)
+            if native:
+                return await _execute_native_mcp(cat, native, arguments)
             return await call_farm_tool(name, arguments)
 
         namespace, sep, tool = name.partition("__")
