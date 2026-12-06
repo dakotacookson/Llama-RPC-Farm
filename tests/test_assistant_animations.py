@@ -37,7 +37,7 @@ def test_streaming_uses_persistent_block_and_raf():
     assert "requestAnimationFrame(doRender)" in js
     assert "cancelAnimationFrame(renderRaf)" in js
     assert "asst-streaming" in js
-    assert "asst-answer-in" in js
+    assert "asst-word-in" in js
     assert "asst-thinking-host" in js
 
 
