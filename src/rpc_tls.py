@@ -365,6 +365,26 @@ _LOCAL_PROXIES = {}
 _LOCAL_LOCK = threading.Lock()
 
 
+# Extra tunnel routes for remote-local llama-server HTTP ports (52000-52499).
+# Filled by swap_manager.launch_plan(); None = no plan has run in this
+# process yet, so refresh_local_proxies() builds one to recover the routes.
+_HTTP_ROUTES = None
+
+
+def reset_http_routes():
+    global _HTTP_ROUTES
+    with _LOCAL_LOCK:
+        _HTTP_ROUTES = set()
+
+
+def add_http_route(peer_ip, port):
+    global _HTTP_ROUTES
+    with _LOCAL_LOCK:
+        if _HTTP_ROUTES is None:
+            _HTTP_ROUTES = set()
+        _HTTP_ROUTES.add(local_proxy_key(peer_ip, port))
+
+
 def local_proxy_key(peer_ip, rpc_port):
     return (str(peer_ip), int(rpc_port))
 
@@ -447,7 +467,14 @@ def refresh_local_proxies():
                             wanted[local_proxy_key(p["ip"], port)] = True
     except Exception as e:
         return {"enabled": True, "error": str(e), "proxies": []}
+    if _HTTP_ROUTES is None:
+        try:
+            swap_manager.launch_plan()
+        except Exception:
+            pass
     with _LOCAL_LOCK:
+        for k in (_HTTP_ROUTES or ()):
+            wanted[k] = True
         stale = [k for k in _LOCAL_PROXIES if k not in wanted]
     for ip, port in stale:
         stop_local_proxy(ip, port)

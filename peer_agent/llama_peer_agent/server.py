@@ -461,13 +461,14 @@ class AgentHandler(BaseHTTPRequestHandler):
                     body.get("port"), body.get("args") or [],
                     body.get("env") or {}, body.get("state_key"),
                     body.get("llama_bin"))
+                kw = {"secure": True} if body.get("secure") else {}
                 if body.get("llama_bin"):
                     result = processes.start_llama(
                         config, port, args, env, state,
-                        body.get("llama_bin"))
+                        body.get("llama_bin"), **kw)
                 else:
                     result = processes.start_llama(
-                        config, port, args, env, state)
+                        config, port, args, env, state, **kw)
             except processes.AgentProcessError as e:
                 return 400, {"error": str(e)}
             ok = bool(result.get("running") or result.get("loading")
