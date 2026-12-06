@@ -2831,6 +2831,31 @@ func (m *Model) renderToolCard(key string, t api.Tool, width int) string {
 	return withGuide(paintBlock(box, mixHex(m.surfaceHex, m.themeBG, 0.30), lipgloss.Width(box)))
 }
 
+func orderedSegments(segs []api.Segment) []api.Segment {
+	lastText := -1
+	for i := len(segs) - 1; i >= 0; i-- {
+		if segs[i].Type != "tool" && strings.TrimSpace(segs[i].Text) != "" {
+			lastText = i
+			break
+		}
+	}
+	if lastText < 0 {
+		return segs
+	}
+	cut := len(segs)
+	for cut-1 > lastText && segs[cut-1].Type == "tool" {
+		cut--
+	}
+	if cut == len(segs) {
+		return segs
+	}
+	out := make([]api.Segment, 0, len(segs))
+	out = append(out, segs[:lastText]...)
+	out = append(out, segs[cut:]...)
+	out = append(out, segs[lastText:cut]...)
+	return out
+}
+
 func (m *Model) renderToolBlock(idx int, tools []api.Tool, width int) string {
 	names := make([]string, 0, 3)
 	seen := map[string]bool{}
@@ -3112,7 +3137,7 @@ func (m *Model) renderLog() string {
 			b.WriteString(tb + "\n\n")
 		}
 		if len(msg.Segments) > 0 {
-			for si, seg := range msg.Segments {
+			for si, seg := range orderedSegments(msg.Segments) {
 				if seg.Type == "tool" {
 					lineNo := strings.Count(b.String(), "\n")
 					key := fmt.Sprintf("%d:%d", idx, si)
@@ -4708,6 +4733,29 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 				}
 				return listPickerMsg{lp: hlp}
 			}
+		} else if strings.HasPrefix(choice, "catalog:") {
+			id := strings.TrimPrefix(choice, "catalog:")
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				var out struct {
+					Providers []map[string]any `json:"providers"`
+				}
+				if err := m.client.Get(ctx, "/api/assistant/providers/catalog", &out); err != nil {
+					return errMsg{err}
+				}
+				for _, p := range out.Providers {
+					if fmt.Sprint(p["id"]) == id {
+						return providerPresetMsg{preset: p}
+					}
+				}
+				return errMsg{fmt.Errorf("provider preset not found: %s", id)}
+			}
+		} else if strings.HasPrefix(choice, "harness-unavailable:") {
+			id := strings.TrimPrefix(choice, "harness-unavailable:")
+			return func() tea.Msg {
+				return noticeMsg{"Cloud harness " + id + " is not available. Install and sign in on a connected host, then refresh (Settings → Cloud Harnesses)."}
+			}
 		} else if strings.HasPrefix(choice, "prov:") {
 			pid := strings.TrimPrefix(choice, "prov:")
 			lp.Title = pid + " models"
@@ -5627,19 +5675,31 @@ func (m *Model) runCommand(line string) tea.Cmd {
 				lp.Items = append(lp.Items, pickerItem{ID: "ollama", Label: "Ollama Cloud", Desc: "Farm-managed cloud models", Selected: active == "ollama"})
 				var hbs struct {
 					Definitions []struct {
-						ID        string `json:"id"`
-						Label     string `json:"label"`
-						Available bool   `json:"available"`
+						ID          string `json:"id"`
+						Label       string `json:"label"`
+						Available   bool   `json:"available"`
+						InstallHint string `json:"install_hint"`
 					} `json:"definitions"`
 				}
 				if err := m.client.Get(ctx, "/api/assistant/harness-backends", &hbs); err == nil {
 					for _, d := range hbs.Definitions {
-						if !d.Available || d.ID == "" || d.ID == "farm" {
+						if d.ID == "" || d.ID == "farm" {
 							continue
 						}
 						label := d.Label
 						if label == "" {
 							label = d.ID
+						}
+						if !d.Available {
+							desc := d.InstallHint
+							if desc == "" {
+								desc = "not available — install/login"
+							}
+							lp.Items = append(lp.Items, pickerItem{
+								ID: "harness-unavailable:" + d.ID, Label: label,
+								Desc: desc,
+							})
+							continue
 						}
 						lp.Items = append(lp.Items, pickerItem{
 							ID: "harness:" + d.ID, Label: label,
@@ -5679,6 +5739,26 @@ func (m *Model) runCommand(line string) tea.Cmd {
 						name = pid
 					}
 					lp.Items = append(lp.Items, pickerItem{ID: "prov:" + pid, Label: name, Desc: pid, Selected: active == "prov:"+pid})
+				}
+				var cat struct {
+					Providers []map[string]any `json:"providers"`
+				}
+				if err := m.client.Get(ctx, "/api/assistant/providers/catalog", &cat); err == nil {
+					for _, p := range cat.Providers {
+						pid := fmt.Sprint(p["id"])
+						if pid == "" || pid == "ollama" || seen[pid] {
+							continue
+						}
+						seen[pid] = true
+						name := fmt.Sprint(p["name"])
+						if name == "" {
+							name = pid
+						}
+						lp.Items = append(lp.Items, pickerItem{
+							ID: "catalog:" + pid, Label: name,
+							Desc: "not configured — press enter to set up",
+						})
+					}
 				}
 				return listPickerMsg{lp: lp}
 			}

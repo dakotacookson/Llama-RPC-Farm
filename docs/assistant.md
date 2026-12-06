@@ -715,9 +715,12 @@ Every Harness surface gets three read-only documentation tools:
 
 They are available to native/farm models, cloud provider models, ACP cloud
 harnesses (mirrored as `farm_docs_list`, `farm_docs_search`, `farm_docs_read`),
-and sub-agents. Use them before answering questions about the farm, or when the
-user asks how a feature works. Docs are read-only and come from the installed
-`docs/` tree.
+and sub-agents. Use them only for questions about **Llama RPC Farm itself** —
+pages, setup, config, API, Harness, addons, releases, or how to change/operate
+this farm. Do **not** use them for upstream llama.cpp, model releases/news,
+general programming, library docs, or web research; use web search/fetch or an
+MCP docs server (e.g. context7) for those. Docs are read-only and come from the
+installed `docs/` tree.
 
 ## Endpoints
 

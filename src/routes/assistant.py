@@ -4300,6 +4300,14 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "finishes, fails, or the loop detector stops it. A timeout only "
         "applies to sandbox/companion command execution. Recommend Run now "
         "before enabling an automation.",
+        "Documentation tool scope: docs_list/docs_search/docs_read are for "
+        "questions about Llama RPC Farm itself — this app's pages, setup, "
+        "configuration, HTTP API, Harness, addons, releases, or how to change "
+        "or operate this farm. Do NOT use them for upstream llama.cpp, model "
+        "releases or model news, general programming, library/API docs, or web "
+        "research; use web search/fetch or an MCP docs server (for example "
+        "context7) for those. A request to check upstream llama.cpp or a model "
+        "release is not a farm-docs request.",
         "Tool and delegation decision policy: (1) clarify below 0.5 "
         "confidence; (2) use `run_terminal` for real execution, scripts, bulk "
         "work, builds, conversion, or many files; (3) delegate only independent "
@@ -5878,9 +5886,11 @@ _DOCS_LIST_TOOL = {
     "type": "function",
     "function": {
         "name": "docs_list",
-        "description": ("List the farm's documentation. Use this when you need "
-                        "to know what the farm can do, how a feature works, or "
-                        "where to find setup/API details."),
+        "description": ("List this app's documentation. Use only for questions "
+                        "about Llama RPC Farm itself: its pages, setup, config, "
+                        "API, Harness, addons, or how to change this farm. Do "
+                        "not use for upstream projects, model releases, general "
+                        "programming, library docs, or news."),
         "parameters": {"type": "object", "properties": {}},
     },
 }
@@ -5888,9 +5898,13 @@ _DOCS_SEARCH_TOOL = {
     "type": "function",
     "function": {
         "name": "docs_search",
-        "description": ("Search the farm's documentation by keyword. Returns "
-                        "matching document slugs, line numbers, and snippets; "
-                        "call docs_read for the full doc or section."),
+        "description": ("Search this app's documentation by keyword. Use only "
+                        "for questions about Llama RPC Farm itself. Returns "
+                        "matching slugs, lines, and snippets; call docs_read for "
+                        "the full doc. Do NOT use for upstream llama.cpp, model "
+                        "releases, general programming, library docs, or web "
+                        "research; use web search/fetch or the relevant MCP "
+                        "docs server for those."),
         "parameters": {"type": "object", "properties": {
             "q": {"type": "string"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 20}},
@@ -5901,9 +5915,11 @@ _DOCS_READ_TOOL = {
     "type": "function",
     "function": {
         "name": "docs_read",
-        "description": ("Read a farm documentation page by slug, optionally "
-                        "one section heading. Use docs_list/docs_search first "
-                        "if you do not know the slug."),
+        "description": ("Read a page of this app's documentation by slug, "
+                        "optionally one section heading. Use only for Llama RPC "
+                        "Farm itself; use docs_list/docs_search first if you do "
+                        "not know the slug. Do not use for upstream projects, "
+                        "model releases, or general programming."),
         "parameters": {"type": "object", "properties": {
             "slug": {"type": "string"},
             "section": {"type": "string"}},
