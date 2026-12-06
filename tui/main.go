@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -27,7 +28,14 @@ type fileConfig struct {
 	PinSHA256 string            `json:"pin_sha256,omitempty"`
 	AllowHTTP bool              `json:"allow_http,omitempty"`
 	Cookies   []api.SavedCookie `json:"cookies,omitempty"`
+	// Mode "local" = use the standalone sidecar on this machine; "" = farm.
+	Mode string `json:"mode,omitempty"`
 }
+
+// localActive is true while the TUI talks to the standalone sidecar. Its
+// URL/launch token are per-launch, so they must never overwrite the saved
+// farm connection (harness.json URL/key, shared auth, companion config).
+var localActive bool
 
 func configPath() string {
 	dir, err := os.UserConfigDir()
@@ -158,6 +166,11 @@ func loadFileConfig() fileConfig {
 }
 
 func saveFileConfig(c fileConfig) {
+	if localActive {
+		old := loadFileConfig()
+		c.URL, c.Key, c.PinSHA256, c.Cookies = old.URL, old.Key, old.PinSHA256, old.Cookies
+		c.Mode = "local"
+	}
 	p := configPath()
 	_ = os.MkdirAll(filepath.Dir(p), 0o700)
 	b, _ := json.MarshalIndent(c, "", "  ")
@@ -192,9 +205,42 @@ func main() {
 	save := flag.Bool("save", false, "save URL/key/model to user config")
 	help := flag.Bool("help", false, "show help")
 	check := flag.Bool("check", false, "check server connectivity and print TLS/auth details")
+	localFlag := flag.Bool("local", false, "use the local Harness on this computer (no farm, no login)")
 	flag.Parse()
+	explicitFarm := false
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "url" || f.Name == "key" || f.Name == "user" {
+			explicitFarm = true
+		}
+	})
+	for _, k := range []string{"FARMCTL_URL", "FARM_URL", "FARMCTL_KEY", "FARM_API_KEY"} {
+		if os.Getenv(k) != "" {
+			explicitFarm = true
+		}
+	}
+	// Nothing configured anywhere (no flag/env/companion/shared/saved URL):
+	// first run asks Use locally | Connect to a farm.
+	configured := explicitFarm || companionURL != "" || shared.URL != "" || c.URL != ""
+	wantLocal := *localFlag || (c.Mode == "local" && !explicitFarm)
+	firstRun := !configured && !wantLocal && !*help && !*check
+	if wantLocal && !*help && !*check {
+		fmt.Println("starting the local Harness…")
+		ctx, cancel := context.WithTimeout(context.Background(), sidecarStartWait+10*time.Second)
+		lu, lk, err := attachStandalone(ctx)
+		cancel()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "harness:", err)
+			os.Exit(1)
+		}
+		*url, *key, *pin = lu, lk, ""
+		localActive = true
+		if c.Mode != "local" {
+			c.Mode = "local"
+			saveFileConfig(c)
+		}
+	}
 
-	if !*allowHTTP {
+	if !*allowHTTP && !localActive {
 		if u, err := neturl.Parse(*url); err == nil && strings.EqualFold(u.Scheme, "http") {
 			h := strings.ToLower(u.Hostname())
 			if h == "127.0.0.1" || h == "localhost" || h == "::1" {
@@ -224,6 +270,17 @@ func main() {
 		saveCompanionURL(currentURL)
 	}
 	tuiModel := ui.New(ui.Options{
+		Local: localActive, FirstRun: firstRun,
+		StartLocal: func(ctx context.Context) (string, string, error) {
+			lu, lk, err := attachStandalone(ctx)
+			if err == nil {
+				localActive = true
+				c = loadFileConfig()
+				c.Mode = "local"
+				saveFileConfig(c)
+			}
+			return lu, lk, err
+		},
 		URL: *url, Key: *key, Chat: *chat, Model: *model, User: *user, Pass: *pass,
 		Cookies: c.Cookies, PinSHA256: *pin, AllowHTTP: *allowHTTP,
 		Theme: c.Theme, ThemeMode: c.ThemeMode,
@@ -252,6 +309,9 @@ func main() {
 		LoadOutbox: loadOutbox,
 		SaveOutbox: saveOutbox,
 		SaveAuth: func(base, k, p string) {
+			// a successful farm sign-in leaves local mode
+			localActive = false
+			c.Mode = ""
 			currentURL = base
 			*key = k
 			if p != "" {

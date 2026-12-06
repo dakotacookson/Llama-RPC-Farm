@@ -990,7 +990,7 @@ async function loadAccess() {
   } else who.textContent = "whoami failed";
   // reveal the tab for trusted consoles AND admin keys
   const btn = $("#tab-btn-access");
-  if (btn) btn.hidden = !(w && (w.trusted || w.admin));
+  if (btn) btn.hidden = !(w && (w.trusted || w.admin)) || _capabilityHidden("access");
   const kr = await api("GET", "/api/views").catch(() => ({ keys: [] }));
   accessAllModels = await api("GET", "/api/models?full=1").catch(() => []);
   accessMcpServers = (await api("GET", "/api/addons/mcp/servers")
@@ -6604,9 +6604,22 @@ function manifestHasSection(secId) {
 function manifestHiddenPanels() {
   return engineManifest().hidden_panels || [];
 }
+/* Mode capability gate (SPEC-COMPANION-STANDALONE-MODE-001): the server
+   reports {capabilities:{id:bool}, capability_tabs:{id:[tab]}} inside
+   `features`. A tab owned by an unavailable capability is absent — on a farm
+   every capability is on, so this never hides anything there. */
+function _capabilityHidden(tab, feats) {
+  const f = feats || (window.__me && window.__me.features);
+  const caps = f && f.capabilities;
+  const tabs = f && f.capability_tabs;
+  if (!caps || !tabs) return false;
+  return Object.keys(tabs).some(cap =>
+    caps[cap] === false && (tabs[cap] || []).includes(tab));
+}
 function _featureTabAllowed(tab) {
   const f = window.__me && window.__me.features;
   if (!f) return true;
+  if (_capabilityHidden(tab, f)) return false;
   if (tab === "assistant") return !!f.assistant;
   const addon = {
     "addons-mcp": "mcp", "addons-skills": "skills",
@@ -7663,7 +7676,7 @@ async function accessGateCheck() {
     const btn = $("#tab-btn-access");
     // admins keep the Access tab even when strict mode scopes their
     // model visibility (visibility ≠ control of access itself)
-    const tabOk = !!(w.trusted || w.admin);
+    const tabOk = !!(w.trusted || w.admin) && !_capabilityHidden("access");
     if (btn) btn.hidden = !tabOk;
     if (!tabOk) {
       const sec = $("#tab-access");
@@ -20009,6 +20022,9 @@ function _applyFeatureTabs(me) {
   hideCard("#addons-skills-reg-q", catalog.skills !== false);
   hideCard("#addons-prompts-cat-q", catalog.prompts !== false);
   hideCard("#addons-plugins-reg-q", catalog.plugins !== false);
+  document.querySelectorAll("nav button[data-tab]").forEach(b => {
+    if (_capabilityHidden(b.dataset.tab, f)) b.hidden = true;
+  });
   _applyNavSectionVisibility();
 }
 
@@ -20017,9 +20033,10 @@ function _applyAdminTabs(me) {
   const b = $("#tab-btn-terminal");
   const allowCode = !me?.features?.surfaces ||
     me.features.surfaces.code_terminals !== false;
-  if (b) b.hidden = !(_adminTabs && allowCode);
+  if (b) b.hidden = !(_adminTabs && allowCode) ||
+    _capabilityHidden("terminal", me?.features);
   const sg = $("#tab-btn-setup-guide");
-  if (sg) sg.hidden = !_adminTabs;
+  if (sg) sg.hidden = !_adminTabs || _capabilityHidden("setup-guide", me?.features);
   const defaults = $("#settings-defaults-card");
   if (defaults) defaults.hidden = !_adminTabs;
   _applyNavSectionVisibility();
@@ -21432,6 +21449,14 @@ async function _asstLoadAgentProfiles() {
   } catch (_) {}
 }
 
+/* The desktop companion (Electron) loads the farm view with ?companion=1 and
+   intercepts llamafarm-companion:// navigations in its main process; that is
+   how /login and /local reach the app shell from the sandboxed page. Android
+   has no such handler, so the commands are desktop-only. */
+function _asstDesktopCompanion() {
+  return !!window.__FARM_COMPANION__ && /Electron\//.test(navigator.userAgent || "");
+}
+
 async function _asstLoadCommands() {
   try {
     const r = await api("GET", "/api/assistant/commands");
@@ -21448,6 +21473,16 @@ async function _asstLoadCommands() {
     } catch (_) {}
     if (!rows.some(c => c.name === "back")) {
       rows.unshift({ name: "back", description: "Return from a sub-agent to the main chat" });
+    }
+    if (_asstDesktopCompanion()) {
+      const standaloneMode = ((window.__me || {}).mode) === "standalone";
+      if (!rows.some(c => c.name === "login")) {
+        rows.push({ name: "login", description: standaloneMode
+          ? "Connect to a farm" : "Connect to a different farm" });
+      }
+      if (!standaloneMode && !rows.some(c => c.name === "local")) {
+        rows.push({ name: "local", description: "Use this computer locally (no farm)" });
+      }
     }
     if (!rows.some(c => c.name === "new")) {
       rows.unshift({ name: "new", description: "Start a new chat" });
@@ -25067,6 +25102,11 @@ async function asstSend(opts = {}) {
     _asstAgentClose();
     return;
   }
+  if ((text === "/login" || text === "/local") && _asstDesktopCompanion()) {
+    if (input) { input.value = ""; _asstAutoGrow(); }
+    location.href = "llamafarm-companion://" + text.slice(1);
+    return;
+  }
   if (text === "/new" || text === "/chat") {
     if (input) { input.value = ""; _asstAutoGrow(); }
     await _asstNewChat();
@@ -27179,19 +27219,29 @@ setTimeout(_asstNotifPollStart, 1500);
     else toast(url, "info");
   }
   async function refreshStatusStrip() {
+    // Standalone (local Harness): no machines or llama-swap to report; the
+    // chips are hidden server-side and their endpoints are absent.
+    const standaloneMode = document.body.dataset.farmMode === "standalone";
+    if (standaloneMode) {
+      // .fs-item's display rule beats the [hidden] attribute
+      ["#fs-health", "#fs-machines", "#fs-swap"].forEach((id) => {
+        const el = $(id);
+        if (el) el.style.display = "none";
+      });
+    }
     try {
       const [st, sw, ver] = await Promise.all([
-        api("GET", "/api/stats?light=true").catch(() => null),
-        api("GET", "/api/swap/status").catch(() => null),
+        standaloneMode ? null : api("GET", "/api/stats?light=true").catch(() => null),
+        standaloneMode ? null : api("GET", "/api/swap/status").catch(() => null),
         api("GET", "/api/app-version").catch(() => null),
       ]);
       let online = 0, total = 0;
       if (st && Array.isArray(st.data)) { total = st.data.length; online = st.data.filter((d) => d.status === "online").length; }
-      const eh = $("#fs-health");
+      const eh = standaloneMode ? null : $("#fs-health");
       if (eh) eh.innerHTML = `<span class="status-dot ${online === total && total > 0 ? "on" : total && online ? "on" : "off"}"></span><span>${total ? (online === total ? "healthy" : online + "/" + total + " online") : "no machines"}</span>`;
-      const em = $("#fs-machines");
+      const em = standaloneMode ? null : $("#fs-machines");
       if (em) em.textContent = `${online}/${total} machine${total === 1 ? "" : "s"}`;
-      const es = $("#fs-swap");
+      const es = standaloneMode ? null : $("#fs-swap");
       if (es) es.innerHTML = `<span class="status-dot ${sw && sw.running ? "on" : "off"}"></span>swap ${sw && sw.running ? "up" : "down"}`;
       const ev = $("#fs-version");
       if (ev && ver) { const v = ver.version || ver.app_version || ver.app || ""; if (v) ev.textContent = "v" + String(v); }

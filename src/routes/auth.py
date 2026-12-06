@@ -64,10 +64,15 @@ async def auth_me(request: Request, response: Response):
             setup_required = False
         if setup_state.force_enabled():
             setup_required = True
+    import standalone
+    feats = access.features_for_request(request)
     return {"name": name, "user": user, "admin": admin, "scoped": scoped,
+            "mode": standalone.mode(),
+            "capabilities": feats.get("capabilities") or {},
+            "profile": standalone.profile_info(),
             "models": sorted(access.view_allow() or []),
             "logged_in": bool(user) or bool(tok),
-            "features": access.features_for_request(request),
+            "features": feats,
             "trust_via": "session-cookie" if user else
                          ("key" if tok else
                           ("loopback" if is_console else "unauthenticated")),

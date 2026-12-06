@@ -425,6 +425,7 @@ def _mcp_identity() -> str:
         tok = str(h.get("authorization") or h.get("x-api-key") or "").strip()
         if tok.lower().startswith("bearer "):
             tok = tok[7:].strip()
+        tok = access._resolve_alias(tok)
         if tok and access.key_record(tok):
             return tok
     except Exception:

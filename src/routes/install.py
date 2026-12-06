@@ -670,7 +670,11 @@ def _update_app_binary():
 
 @router.get("/api/app-version")
 async def app_version_info():
-    return await run_in_threadpool(_app_version_payload)
+    out = await run_in_threadpool(_app_version_payload)
+    import standalone
+    if isinstance(out, dict):
+        out["mode"] = standalone.mode()
+    return out
 
 
 @router.post("/api/app/update")

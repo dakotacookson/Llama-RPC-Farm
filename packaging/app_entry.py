@@ -14,6 +14,13 @@ import selfservice  # noqa: E402
 
 
 def main():
+    import standalone
+    if standalone.enabled():
+        # Local Harness sidecar: never install a service; lock + loopback.
+        ensure_runtime_layout()
+        import app as _app_mod
+        _app_mod._run_standalone()
+        return
     selfservice.maybe_auto_install()
     ensure_runtime_layout()
     host = (os.environ.get("LLAMA_FARM_HOST") or "0.0.0.0").strip()

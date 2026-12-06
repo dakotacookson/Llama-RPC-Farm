@@ -67,6 +67,12 @@ type Options struct {
 	SaveAuth    func(string, string, string)
 	LoadOutbox  func() string
 	SaveOutbox  func(string)
+	// Standalone (SPEC-COMPANION-STANDALONE-MODE-001): Local = attached to the
+	// local Harness sidecar; FirstRun = nothing configured, ask Use locally |
+	// Connect to a farm; StartLocal attaches to (or starts) the sidecar.
+	Local      bool
+	FirstRun   bool
+	StartLocal func(context.Context) (string, string, error)
 }
 
 type Model struct {
@@ -182,12 +188,16 @@ type Model struct {
 	settingsEdit     *settingsEdit
 
 	loginNeeded bool
-	loginURL    textinput.Model
-	loginUser   textinput.Model
-	loginPass   textinput.Model
-	loginFocus  int
-	loginBusy   bool
-	loginErr    string
+	// loginOptional: the login screen was opened by /login or the first-run
+	// choice, so Esc returns instead of quitting.
+	loginOptional bool
+	local         bool
+	loginURL      textinput.Model
+	loginUser     textinput.Model
+	loginPass     textinput.Model
+	loginFocus    int
+	loginBusy     bool
+	loginErr      string
 
 	thinkPhrase int
 
@@ -357,6 +367,8 @@ var localCommands = []commandSpec{
 	{"queue", "Show, remove, or clear queued messages", false},
 	{"retry", "Resend the last message if it was interrupted", false},
 	{"reload", "Reload everything from the farm", false},
+	{"login", "Connect to a farm (sign in)", false},
+	{"local", "Use the local Harness on this computer (no farm)", false},
 	{"help", "Show all commands", false},
 	{"quit", "Exit the terminal", false},
 }
@@ -372,6 +384,7 @@ type chatThenSendMsg struct {
 }
 type errMsg struct{ err error }
 type loginMsg struct{}
+type localReadyMsg struct{ url, token string }
 type noticeMsg struct{ text string }
 type streamStartedMsg struct{ ch chan tea.Msg }
 type streamEventMsg struct{ ev map[string]any }
@@ -528,6 +541,11 @@ func New(opts Options) *Model {
 		mouseEnabled:   MouseEnabled(),
 	}
 	m.applyTheme(family, mode)
+	m.local = opts.Local
+	if opts.FirstRun {
+		m.status = "welcome"
+		m.listPicker = startModePicker()
+	}
 	if opts.LoadOutbox != nil {
 		m.retryText = strings.TrimSpace(opts.LoadOutbox())
 	}
@@ -543,6 +561,10 @@ func (m *Model) persistOutbox(text string) {
 }
 
 func (m *Model) Init() tea.Cmd {
+	if m.opts.FirstRun {
+		// nothing to talk to yet: the start-mode picker decides
+		return m.animCmd()
+	}
 	if m.opts.User != "" {
 		user, pass := m.opts.User, m.opts.Pass
 		return func() tea.Msg {
@@ -802,9 +824,31 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// another user's session.
 		m.resetIdentityState()
 		m.loginNeeded = false
+		m.loginOptional = false
 		m.loginBusy = false
 		m.loginErr = ""
+		m.local = false
+		m.opts.FirstRun = false
 		m.status = "signed in"
+		cmds = append(cmds, m.loadChats(), m.loadConfig(), m.loadSettings(), m.animCmd())
+
+	case localReadyMsg:
+		// Switched to the local Harness: a different identity, same rules
+		// as a sign-in — never carry the previous session's state across.
+		m.resetIdentityState()
+		m.client.Base = msg.url
+		m.client.Key = msg.token
+		m.client.SetTLSPin("")
+		m.client.LoadCookies(nil)
+		m.opts.URL = msg.url
+		m.local = true
+		m.loginNeeded = false
+		m.loginOptional = false
+		m.loginBusy = false
+		m.loginErr = ""
+		m.opts.FirstRun = false
+		m.status = "local"
+		m.notice = "using the local Harness on this computer"
 		cmds = append(cmds, m.loadChats(), m.loadConfig(), m.loadSettings(), m.animCmd())
 
 	case layoutMsg:
@@ -1679,6 +1723,9 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
+	if m.loginNeeded {
+		return m.handleLoginKey(msg)
+	}
 	if m.providerForm != nil {
 		f := m.providerForm
 		switch k {
@@ -2338,6 +2385,112 @@ func (m *Model) loginCmd() tea.Cmd {
 			m.opts.SaveSession(m.client.SaveCookies())
 		}
 		return loginMsg{}
+	}
+}
+
+// handleLoginKey drives the login screen. It was dropped by 466e047 ("remove
+// phantom agent modal"), which left a login screen that could not take
+// input; /login and the first-run choice depend on it.
+func (m *Model) handleLoginKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
+	switch k := msg.String(); k {
+	case "tab", "down":
+		m.loginFocus = (m.loginFocus + 1) % 3
+		m.loginFocusInputs()
+		return m, nil
+	case "shift+tab", "up":
+		m.loginFocus = (m.loginFocus + 2) % 3
+		m.loginFocusInputs()
+		return m, nil
+	case "enter":
+		if m.loginBusy {
+			return m, nil
+		}
+		m.loginBusy = true
+		m.loginErr = ""
+		return m, m.loginCmd()
+	case "esc":
+		if m.loginOptional && !m.loginBusy {
+			m.loginNeeded = false
+			m.loginOptional = false
+			m.loginErr = ""
+			if m.opts.FirstRun {
+				m.listPicker = startModePicker()
+			}
+			m.refresh()
+			return m, nil
+		}
+		return m, tea.Quit
+	}
+	var cmd tea.Cmd
+	switch m.loginFocus {
+	case 0:
+		m.loginURL, cmd = m.loginURL.Update(msg)
+	case 1:
+		m.loginUser, cmd = m.loginUser.Update(msg)
+	default:
+		m.loginPass, cmd = m.loginPass.Update(msg)
+	}
+	return m, cmd
+}
+
+// connectionLabel is the footer's connection state: "local" for the
+// standalone sidecar (its URL is per-launch noise), else the farm URL.
+func (m *Model) connectionLabel() string {
+	if m.local {
+		return "local · this computer"
+	}
+	if m.opts.FirstRun {
+		return "not connected"
+	}
+	return "connected · " + m.client.Base
+}
+
+// startModePicker is the first-run choice (spec §4.3), in the same
+// listPicker modal every other choice uses.
+func startModePicker() *listPicker {
+	return &listPicker{Kind: "start-mode", Title: "Welcome to the Harness",
+		Meta: "Choose how to start. /login and /local switch later.",
+		Items: []pickerItem{
+			{ID: "local", Label: "Use locally", Desc: "Run the Harness on this computer — no farm, no login"},
+			{ID: "connect", Label: "Connect to a farm", Desc: "Sign in to a Llama RPC Farm"},
+		}}
+}
+
+// openLogin shows the existing login screen on demand (/login, first run).
+func (m *Model) openLogin() tea.Cmd {
+	m.loginNeeded = true
+	m.loginOptional = true
+	m.loginBusy = false
+	m.loginErr = ""
+	if m.local {
+		// the sidecar URL is per-launch; never offer it as the farm URL
+		m.loginURL.SetValue("")
+	}
+	m.loginFocus = 0
+	if strings.TrimSpace(m.loginURL.Value()) != "" {
+		m.loginFocus = 1
+	}
+	m.loginFocusInputs()
+	m.refresh()
+	return textinput.Blink
+}
+
+// startLocalCmd attaches to (or starts) the local Harness sidecar.
+func (m *Model) startLocalCmd() tea.Cmd {
+	if m.opts.StartLocal == nil {
+		return m.noticeCmd("local Harness is not available in this build")
+	}
+	m.status = "starting local Harness…"
+	m.refresh()
+	start := m.opts.StartLocal
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+		defer cancel()
+		u, tok, err := start(ctx)
+		if err != nil {
+			return errMsg{err}
+		}
+		return localReadyMsg{url: u, token: tok}
 	}
 }
 
@@ -4744,6 +4897,14 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 		}
 	}
 	switch lp.Kind {
+	case "start-mode":
+		if len(ids) == 0 {
+			return nil
+		}
+		if ids[0] == "local" {
+			return m.startLocalCmd()
+		}
+		return m.openLogin()
 	case "boards", "boards-empty":
 		if len(ids) == 0 {
 			return nil
@@ -5769,6 +5930,13 @@ func (m *Model) runCommand(line string) tea.Cmd {
 	switch cmd {
 	case "help", "?":
 		return func() tea.Msg { return noticeMsg{helpText} }
+	case "login":
+		return m.openLogin()
+	case "local":
+		if m.local {
+			return m.noticeCmd("already using the local Harness")
+		}
+		return m.startLocalCmd()
 	case "queue":
 		parts := strings.Fields(arg)
 		if len(parts) == 0 || parts[0] == "list" {
@@ -6544,6 +6712,8 @@ const helpText = `Harness terminal commands:
   /queue [clear|remove N] queued messages (ctrl+q picker · esc removes last)
   /retry                  resend the last message if it was interrupted
   /reload                 reload from farm
+  /login                  connect to a farm (sign in)
+  /local                  use the local Harness on this computer (no farm)
   /quit                   exit
 
 Keys: enter send · shift+enter newline · esc/ctrl+x stop · ctrl+n new chat
@@ -8417,7 +8587,7 @@ func (m *Model) welcomeView() string {
 	main := lipgloss.NewStyle().Width(m.width).Height(max(8, m.height-2)).
 		Align(lipgloss.Center, lipgloss.Center).Render(body)
 	left := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ "+m.assistantTitle()) +
-		lipgloss.NewStyle().Foreground(muted).Render(" · "+m.currentMachineLabel()+" · connected · "+m.client.Base)
+		lipgloss.NewStyle().Foreground(muted).Render(" · "+m.currentMachineLabel()+" · "+m.connectionLabel())
 	right := lipgloss.NewStyle().Foreground(muted).Render("terminal · " + m.themeFamily)
 	gap := m.width - 4 - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 1 {
@@ -8494,6 +8664,9 @@ func (m *Model) View() string {
 	}
 	left := diamond + lipgloss.NewStyle().Foreground(accent).Bold(true).Render(" "+m.assistantTitle()) +
 		" " + lipgloss.NewStyle().Foreground(muted).Render("· "+m.currentMachineLabel())
+	if m.local {
+		left += " " + lipgloss.NewStyle().Foreground(muted).Render("· local")
+	}
 	title := ""
 	if m.chat.Title != "" {
 		title = lipgloss.NewStyle().Foreground(text).Render(truncate(m.chat.Title, 52))

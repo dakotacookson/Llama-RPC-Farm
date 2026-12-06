@@ -20,9 +20,11 @@
        the initial tab is chosen so the dashboard never flashes first. */
     html.companion-boot body { visibility: hidden !important; }
   </style>
+  {% if not standalone %}
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;650;700&family=JetBrains+Mono:wght@400;500&display=swap">
+  {% endif %}
   <link rel="stylesheet" href="/static/vendor/fontawesome/css/all.min.css?v={{ asset_v }}">
   <link rel="stylesheet" href="/static/style.css?v={{ asset_v }}">
   <link rel="stylesheet" href="/static/vendor/xterm/xterm.css?v={{ asset_v }}">
@@ -30,7 +32,7 @@
   <link rel="icon" type="image/png" sizes="16x16" href="/static/favicon-16.png?v={{ asset_v }}">
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png?v={{ asset_v }}">
 </head>
-<body{% if companion %} class="companion"{% endif %}>
+<body{% if companion %} class="companion"{% endif %}{% if standalone %} data-farm-mode="standalone"{% endif %}>
   <canvas id="bg-waves" aria-hidden="true"></canvas>
   <aside id="sidebar" aria-label="Primary">
     <div class="sidebar-brand">
@@ -136,9 +138,9 @@
       <button type="button" class="fs-main" id="fs-palette" title="Command palette (Ctrl/Cmd+K)">
         <i class="fa-solid fa-magnifying-glass"></i><span>Search or run a command…</span><kbd>⌘K</kbd>
       </button>
-      <span class="fs-item" id="fs-health"><span class="status-dot off"></span><span>checking…</span></span>
-      <span class="fs-item" id="fs-machines">— machines</span>
-      <span class="fs-item" id="fs-swap">swap …</span>
+      <span class="fs-item" id="fs-health"{% if standalone %} hidden{% endif %}><span class="status-dot off"></span><span>checking…</span></span>
+      <span class="fs-item" id="fs-machines"{% if standalone %} hidden{% endif %}>— machines</span>
+      <span class="fs-item" id="fs-swap"{% if standalone %} hidden{% endif %}>swap …</span>
       <span class="fs-item" id="fs-version" title="Farm version"></span>
       <span class="fs-spacer"></span>
       <button type="button" class="small" id="fs-help" title="Help &amp; documentation (?)" aria-label="Help and documentation"><i class="fa-solid fa-circle-question"></i> Help</button>

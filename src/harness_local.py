@@ -207,11 +207,21 @@ def child_env(exe: str) -> dict:
     return env
 
 
-def farm_mcp_server(key: str, port: str = "8198") -> list:
-    """The Farm Addons MCP endpoint as an ACP HTTP MCP server (local only)."""
+def farm_mcp_server(key: str, port: str = "") -> list:
+    """The Farm Addons MCP endpoint as an ACP HTTP MCP server (local only).
+
+    Defaults to the plain addon listener's ACTUAL port: a standalone sidecar
+    binds a random one, so a hard-coded 8198 would hand the agent a dead
+    (or another farm's) endpoint."""
     key = str(key or "").strip()
     if not key:
         return []
+    if not port:
+        try:
+            from farm_addons import plain_http
+            port = str(plain_http.port())
+        except Exception:
+            port = "8198"
     return [{
         "type": "http",
         "name": "farm",
