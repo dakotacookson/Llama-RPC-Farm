@@ -20753,6 +20753,7 @@ function _asstRenderDesktopState(c) {
   if (desktop) desktop.hidden = false;
   const host = $("#asst-harness-cards");
   if (_isStandalone()) {
+    const target = c.terminal_target || "farm";
     const localSel = target !== "sandbox";
     const sandboxSel = target === "sandbox";
     const docker = _hostDepsCache.docker || {};
