@@ -310,10 +310,11 @@ def test_tls_pin_is_checked_before_the_key_is_sent(tmp_path):
         with S._client(url, pin, got) as c:
             assert c.post(url, json={}, headers={"Authorization": "Bearer ok"}).status_code == 200
         assert seen == ["Bearer ok"] and got["pin"] == pin
-        got = {}  # trust on first use records the fingerprint
-        with S._client(url, "", got) as c:
-            c.post(url, json={})
-        assert got["pin"] == pin
+        # no pin: a self-signed cert must fail normal verification
+        with S._client(url, "", {}) as c:
+            with pytest.raises((httpx.ConnectError, ssl_error())):
+                c.post(url, json={}, headers={"Authorization": "Bearer nope"})
+        assert seen == ["Bearer ok"]
     finally:
         srv.shutdown()
 

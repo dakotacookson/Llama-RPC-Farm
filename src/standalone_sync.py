@@ -83,11 +83,14 @@ class PinMismatch(ssl.SSLError):
 
 def _pinned_context(pin: str, seen: dict) -> ssl.SSLContext:
     """Check the farm certificate's SHA-256 inside the handshake, before any
-    request bytes (the API key) are sent. Empty pin = trust on first use."""
-    ctx = ssl.create_default_context()
-    ctx.check_hostname = False
-    ctx.verify_mode = ssl.CERT_NONE
+    request bytes (the API key) are sent. Without a pin the certificate must
+    pass normal CA + hostname verification (a self-signed farm is paired with
+    the pin the user confirmed in the companion or TUI)."""
     want = (pin or "").strip().lower().replace(":", "")
+    ctx = ssl.create_default_context()
+    if want:
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
 
     def check(obj):
         der = obj.getpeercert(binary_form=True) or b""
@@ -147,7 +150,7 @@ def pair(url: str, key: str, pin: str = "") -> dict:
     prev = load_state()
     fresh = prev.get("farm_url") != url
     s = {"farm_url": url, "key_enc": secrets_vault.encrypt_value(key),
-         "pin": pin or seen.get("pin", ""), "paired_at": time.time(),
+         "pin": pin or "", "paired_at": time.time(),
          "farm_label": url.split("://", 1)[1]}
     if not fresh:
         s.update({k: prev[k] for k in ("last", "last_stats") if k in prev})
@@ -189,8 +192,7 @@ def sync_once() -> dict:
             return r.json()
         stats = sync_core.run_client(ident, post)
     _update_state(last=time.time(), last_stats=stats, last_error="",
-                  failures=0, **({"pin": seen["pin"]} if seen.get("pin")
-                                 and not s.get("pin") else {}))
+                  failures=0)
     return stats
 
 
