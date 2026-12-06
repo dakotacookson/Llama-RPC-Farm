@@ -564,13 +564,22 @@ async def _execute_native_mcp(cat: dict, native: str, arguments: dict):
 
     task = asyncio.create_task(relay())
     try:
-        return await A._execute_dispatch_tool(
+        result = await A._execute_dispatch_tool(
             native, arguments or {}, spec,
             request=cat.get("request"), owner=owner,
             key=cat.get("key") or "", user=cat.get("user") or "user",
             session="mcp", ctx=cat.get("ctx") or {}, c=cat.get("c"),
             fwd={}, q=q, companion=bool(cat.get("companion")),
         )
+        # Native dispatch returns plain text for tools like update_todos and
+        # ask_user. MCP requires CallToolResult.content to be a list of
+        # content blocks; a bare string is split into one block per character
+        # by some clients.
+        if isinstance(result, str):
+            return _text(result)
+        if isinstance(result, (dict, list)):
+            return _text(result)
+        return result
     except Exception as e:  # noqa: BLE001
         return _error("farm native tool failed: " + str(e), "farm_error")
     finally:
