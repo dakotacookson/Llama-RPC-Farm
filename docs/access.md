@@ -161,9 +161,19 @@ git-ignored `config/settings.yaml` (never in git). Access keys are
 **plaintext in that file**, so the app keeps it owner-only (`0600`) and
 tightens an existing loose file at startup. Agent tokens and the HF token
 live only in the encrypted vault (see [secrets.md](secrets.md)).
-Passwords for web logins are one-way SHA-256+salt fingerprints; the vault
-never sends secrets to the browser, only `agent_token_set` / `hf_token_set`
-flags.
+Passwords for web logins are salted PBKDF2-SHA256 hashes (600k iterations;
+older SHA-256 rows upgrade on the next successful login); the vault never sends
+secrets to the browser, only `agent_token_set` / `hf_token_set` flags.
+
+Web sessions (`farm_session` cookie, 30 days) are stored in the vault under a
+SHA-256 of the session id, never the id itself. Each login also removes expired
+sessions and entries written by older builds (which used the raw id, so those
+browsers must sign in again).
+
+Failed logins are throttled per client IP (`FARM_LOGIN_MAX_PER_IP`, default 20)
+and per username (`FARM_LOGIN_MAX_PER_USER`, default 8) over a sliding window
+(`FARM_LOGIN_WINDOW_SECONDS`, default 900). Over the limit, login returns
+**429** with `Retry-After`, before the password is checked.
 
 ## First login
 
@@ -270,6 +280,33 @@ access_keys:
   `machines`, and `groups`. Missing legacy fields mean all surfaces are enabled.
 - Missing legacy fields mean all surfaces are enabled. New keys should set them
   explicitly.
+
+## Admin-only changes (default-deny for writes)
+
+A surface grant lets a non-admin key **use** that part of the farm; it never
+makes the key an operator. After the surface check, `IpGateMiddleware` applies
+`access.admin_denial_for_path`: a non-admin key may send `POST`/`PUT`/`PATCH`/
+`DELETE` only to
+
+- its own user routes: `/api/assistant/*`, `/api/addons/*` (each addon keeps
+  its own admin checks), `/api/auth/*`, `/api/companion/pair*`,
+  `/api/views/whoami`, UI state (`/api/accordion`, `/api/flow/layout`,
+  `/api/themes/custom*`, `/api/onboarding/mark`) and the cached
+  `/api/models/icons/resolve` lookup;
+- the listed operations of a granted surface: `tests` (chat/vision/audio/
+  embeddings/decision, model test), `serve` (launch/stop, swap load/evict/
+  push/stop, serve groups, pin/swap-disable, stats interval),
+  `code_terminals` (close a session), `groups` (create/edit/delete), and
+  `machines` probes only (`/api/discover`, `/api/machines/probe`,
+  `/detect-all`, `/agent-check`, `/{name}/detect`).
+
+Every other write returns **403 "this action needs an admin access key"**,
+including new routes by default. That covers restart, app/agent/engine
+updates and installs, downloads, settings, `start-all`/`rpc/stop-all`,
+`/api/swap/settings`, adding/editing/deleting machines, and agent-token
+rotation (credential and trust operations stay admin-only even with the
+`machines` surface). The file browser (`/api/fs/*`) is admin-only for reads
+too, because it lists arbitrary directories on the master and peers.
 
 ## Prompt grants
 

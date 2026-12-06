@@ -67,7 +67,10 @@ contract; `validate_llama_start`/`validate_ensure` are the validators
   migrates legacy plaintext (`config.py:37-97`). Never write the token.
 - **Pairing is a short window.** Unpaired agents open
   `PEER_AGENT_PAIRING_WINDOW` (default 600s); only `/health`, `/version`, and
-  open-window `/pair` skip auth (`server.py:39-52`, `684-689`, `726-733`).
+  open-window `/pair` skip auth. `/pair` also needs the one-time code
+  (`check_pairing_code`; log + `pairing_code_file()`, 0600). Missing codes are
+  not counted; 5 wrong codes close the window. Never return the code over
+  the network (`/health` only reports `pairing`).
 - **Files are root-confined, symlink-safe, and streamed safely.** Paths
   resolve under home/`model_roots`/`file_roots` (`files.py:19-48`); writes are
   temp+replace (`files.py:56-88`); uploads enforce Content-Length

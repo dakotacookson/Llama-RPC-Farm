@@ -195,9 +195,14 @@ def rotate_token(machine, token, new_token, timeout=8.0) -> dict:
     return res
 
 
-def pair(machine, token, timeout=8.0) -> dict:
-    """Enroll an unpaired agent (its /pair window) with a unique token."""
-    data = json.dumps({"token": token}, separators=(",", ":")).encode()
+def pair(machine, token, timeout=8.0, code="") -> dict:
+    """Enroll an unpaired agent (its /pair window) with a unique token.
+
+    `code` is the one-time pairing code the agent shows locally (log +
+    ~/llama-peer-agent-pairing-code.txt); current agents refuse /pair
+    without it."""
+    data = json.dumps({"token": token, "code": str(code or "").strip()},
+                      separators=(",", ":")).encode()
     req = urllib.request.Request(
         _base(machine) + "/pair", data=data, method="POST",
         headers={"Content-Type": "application/json",

@@ -41,7 +41,16 @@ The master proxy sends the target RPC port inside the TLS connection; the
 peer tunnel routes only to `50052`, `51000–51499`, or `52000–52499`.
 
 **Only one port per peer needs forwarding: TCP 5399.** Dynamic per-model
-RPC ports are never exposed.
+RPC ports are never exposed: with mTLS on, the agent starts `ggml-rpc-server`
+with `-H 127.0.0.1`, and a server that was started on `0.0.0.0` before the
+switch is restarted on loopback at its next `/rpc/ensure`.
+
+Remote-local models (llama-server running natively on a peer) use the same
+tunnel when llama-swap runs on the master: the agent binds llama-server to
+`127.0.0.1:<52000–52499 port>` and llama-swap proxies to the master's
+`127.0.0.1:<port>`, which the master forwards through 5399. Older agents that
+ignore the `secure` flag still bind `0.0.0.0` but are reached through the
+tunnel; update them to close the LAN port.
 
 ## Enable / disable
 

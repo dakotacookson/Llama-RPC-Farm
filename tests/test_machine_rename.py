@@ -86,7 +86,6 @@ def test_update_machine_cascades_rename(monkeypatch):
     monkeypatch.setattr(machines_routes.cfg, "rename_machine_references",
                         lambda old, new: calls.append((old, new)))
     import secrets_vault
-    monkeypatch.setattr(secrets_vault, "machine_password_set", lambda m: False)
     monkeypatch.setattr(secrets_vault, "machine_agent_token_set", lambda m: False)
 
     m = machines_routes.MachineIn(name="newbox", ip="10.0.0.9")

@@ -7,10 +7,29 @@ YAML, generated scripts, API responses, or git.
 
 | Key | Meaning |
 |---|---|
-| `FARM_SECRET_KEY` + `FARM_SALT` | Vault key material (auto-generated on first run) |
+| `FARM_SALT` | Legacy password-hash salt (auto-generated) |
 | `HF_TOKEN_ENC` | Hugging Face token, Fernet-encrypted |
 | `MACHINE_<ID>_AGENT_TOKEN_ENC` | Per-machine peer-agent token, Fernet-encrypted (id uppercased, non-alnum → `_`) |
 | `AGENT_TOKEN_ENC` | Legacy farm-wide token, used only to adopt pre-migration agents; new peers get per-machine tokens |
+
+**The vault key is not in `.env`.** It lives in a per-install `0600` file in
+the OS user's config directory, so a copy of `.env` alone holds only
+ciphertext:
+
+| OS | Key file |
+|---|---|
+| Linux | `$XDG_CONFIG_HOME/llama-farm/vault-<id>.key` (default `~/.config/...`) |
+| macOS | `~/Library/Application Support/llama-farm/vault-<id>.key` |
+| Windows | `%APPDATA%\llama-farm\vault-<id>.key` |
+
+`<id>` is derived from the `.env` path, so several installs for one user keep
+separate keys. `FARM_VAULT_KEY_DIR` overrides the directory, and a
+`FARM_SECRET_KEY` set in the real process environment (for example from a
+secret manager) takes precedence. An existing `FARM_SECRET_KEY=` line in
+`.env` is moved to the key file on first use; it is written and read back
+before `.env` is changed, and an existing key file with a different key is
+never overwritten. **Back up the key file together with `.env`, separately
+from it.** Without the key, the encrypted values cannot be recovered.
 
 Crypto (`src/secrets_vault.py`): SHA-256+salt fingerprints
 (`hash_password`/`verify_password`) for verification-only cases; Fernet
@@ -26,7 +45,8 @@ cp .env.example .env
 .venv/bin/python scripts/migrate_secrets_to_env.py
 ```
 
-Machine records no longer carry login passwords; only the agent token is
+Machine records no longer carry login passwords (legacy `MACHINE_<ID>_PASSWORD_ENC`
+entries are deleted at startup); only the agent token is
 stored (encrypted in `.env`).
 
 ## Launch paths (agent-only)

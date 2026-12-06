@@ -698,8 +698,10 @@ def _agent_curl_array(machine, name="AGENT_CURL", flags="-fsS"):
     return f"{name}=({_agent_curl_prefix(machine, flags)})"
 
 
-def _agent_llama_start_script(scripts_dir, machine, port, payload_name):
+def _agent_llama_start_script(scripts_dir, machine, port, payload_name,
+                              probe_host=None):
     var = _agent_token_var(machine.get("name"))
+    probe_host = probe_host or machine.get("ip")
     base = _agent_base(machine)
     return f"""#!/bin/bash
 set -uo pipefail
@@ -719,7 +721,7 @@ if printf '%s' "$_resp" | grep -q '"error"'; then
 fi
 _up=0
 for _i in $(seq 1 2400); do
-  if curl -s -o /dev/null --max-time 2 "http://{machine.get('ip')}:{int(port)}/"; then
+  if curl -s -o /dev/null --max-time 2 "http://{probe_host}:{int(port)}/"; then
     _up=1; break
   fi
   if [ $((_i % 20)) -eq 0 ]; then
@@ -911,6 +913,11 @@ def launch_plan(config_path=None, host_name=None):
     # registry accumulated across pushes and every model's port drifted
     # +1 per push (orphaning live servers / regenerating the config).
     rpc_manager.reset_local_ports()
+    try:
+        import rpc_tls
+        rpc_tls.reset_http_routes()
+    except Exception:
+        pass
     # Engine toggle (ARD §2): one read per generate() call. A bad engine
     # value raises here (startup error, never silent fallback); a missing
     # engine_registry module (partial checkout) keeps llama_cpp behavior.
@@ -1125,11 +1132,29 @@ def launch_plan(config_path=None, host_name=None):
             if agent_client.should_use_agent(peer_m):
                 payload = rpc_manager.remote_local_agent_payload(
                     deploy_model, peer_m, remote_port, state_key=_sg_key)
+                # Secure RPC: the peer binds llama-server to loopback and
+                # llama-swap reaches it through the per-peer mTLS tunnel
+                # (master proxy on 127.0.0.1:<port>), never plain LAN HTTP.
+                # Only when llama-swap runs on this master: the tunnel's
+                # client end listens on the master's loopback.
+                secure = rpc_manager._rpc_secure_enabled()
+                try:
+                    import local_node
+                    swap_here = local_node.is_local(host)
+                except Exception:
+                    swap_here = False
+                proxy_host = remote_ip
+                if secure and swap_here and remote_ip:
+                    payload["secure"] = True
+                    proxy_host = "127.0.0.1"
+                    import rpc_tls
+                    rpc_tls.add_http_route(remote_ip, remote_port)
                 payload_name = f"agent-{mid_for_key}.json"
                 scripts[payload_name] = json.dumps(payload) + "\n"
                 script_name = f"start-{mid_for_key}.sh"
                 scripts[script_name] = _agent_llama_start_script(
-                    scripts_dir, peer_m, remote_port, payload_name)
+                    scripts_dir, peer_m, remote_port, payload_name,
+                    probe_host=proxy_host)
                 stop_name = f"stop-{mid_for_key}.sh"
                 scripts[stop_name] = _agent_llama_stop_script(
                     scripts_dir, peer_m, remote_port, _sg_key)
@@ -1138,7 +1163,7 @@ def launch_plan(config_path=None, host_name=None):
                     "cmd": (
                         f"/bin/bash -c 'source \"{scripts_dir}/swap-secrets.env\" "
                         f"2>/dev/null; exec /bin/bash \"{scripts_dir}/{script_name}\"'"),
-                    "proxy": f"http://{remote_ip}:{remote_port}",
+                    "proxy": f"http://{proxy_host}:{remote_port}",
                     "cmdStop": f'/bin/bash "{scripts_dir}/{stop_name}"',
                     "checkEndpoint": "/health",
                     "ttl": max(0, int(deploy_model.get("ttl") or 0)),
@@ -1941,11 +1966,38 @@ def _ensure_host_dir(host, path):
     agent_client.file_mkdir(host, path)
 
 
-def _backup_host_file(host, path, stamp):
+_BACKUPS_KEEP = int(os.environ.get("FARM_SWAP_BACKUPS_KEEP", "10"))
+
+
+def _prune_local_backups(path, keep=None):
+    """Keep only the newest `keep` <path>.bak-<stamp> copies (stamps sort
+    chronologically). Every push used to add one per file, forever."""
+    keep = _BACKUPS_KEEP if keep is None else keep
+    d, base = os.path.split(path)
+    try:
+        olds = sorted(n for n in os.listdir(d or ".")
+                      if n.startswith(base + ".bak-"))
+    except OSError:
+        return
+    for n in olds[:-keep] if keep > 0 else olds:
+        try:
+            os.remove(os.path.join(d, n))
+        except OSError:
+            pass
+
+
+def _backup_host_file(host, path, stamp, new_content=None):
     """Copy an existing host-side file to <path>.bak-<stamp> before it is
     overwritten (DEC-13, T2-G4). Returns the backup path, or None when the
     source doesn't exist. Never raises — backup is best-effort, the write
-    itself is the hard gate."""
+    itself is the hard gate.
+
+    Skips the secrets sidecar (it is regenerated from the vault, and copies
+    would only multiply agent tokens on disk) and, locally, files whose
+    content is not changing; local backups are pruned to the newest
+    FARM_SWAP_BACKUPS_KEEP (default 10)."""
+    if os.path.basename(path) == SIDECAR_NAME:
+        return None
     if not local_node.is_local(host):
         try:
             res = agent_client.file_backup(host, path, stamp)
@@ -1955,12 +2007,20 @@ def _backup_host_file(host, path, stamp):
     bak = f"{path}.bak-{stamp}"
     if not os.path.exists(path):
         return None
+    if new_content is not None:
+        try:
+            with open(path, "r", encoding="utf-8") as f:
+                if f.read() == new_content:
+                    return None
+        except (OSError, UnicodeDecodeError):
+            pass
     import shutil
     try:
         shutil.copy2(path, bak)
-        return bak
     except OSError:
         return None
+    _prune_local_backups(path)
+    return bak
 
 
 def push_scripts():
@@ -1996,9 +2056,10 @@ def push_scripts():
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     backups = []
     # back up the config + every script we are about to overwrite
-    for dest in [abs_config] + [f"{scripts_dir}/{fname}"
-                                for fname in gen["_scripts"]]:
-        bak = _backup_host_file(host, dest, stamp)
+    for dest, content in ([(abs_config, gen["yaml"])]
+                          + [(f"{scripts_dir}/{fname}", body)
+                             for fname, body in gen["_scripts"].items()]):
+        bak = _backup_host_file(host, dest, stamp, new_content=content)
         if bak:
             backups.append(bak)
     _write_host(host, abs_config, gen["yaml"])

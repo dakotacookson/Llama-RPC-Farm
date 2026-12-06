@@ -227,6 +227,15 @@ remote-shell call site.
   token cannot authenticate to other peers.
 - Pairing is a short window (default 600 s); set `PEER_AGENT_PAIRING=0`
   after enrollment. Never reuse the fleet token for new enrollments.
+- Pairing needs a **one-time code** shown only on the peer: it is printed in
+  the agent log and written to `~/llama-peer-agent-pairing-code.txt` (0600;
+  `PEER_AGENT_PAIRING_CODE_FILE` overrides the path). Enter it in Machines →
+  Add machine → **Pairing code**. Five wrong codes close the window until the
+  agent restarts; requests with no code are refused but not counted. The file
+  is deleted when pairing succeeds or the window closes. `/health` reports
+  `pairing: true` but never the code. `PEER_AGENT_PAIR_FROM=<ip>[,<ip>]`
+  optionally limits which addresses may pair. A pre-seeded token (the
+  pairing command) skips this.
 - IP allowlist optional (CIDR list from `config/settings.yaml`).
 - Request body size limits, strict JSON schema, path allowlist for logs.
 - No secrets in responses; no shell interpolation of user strings.

@@ -177,6 +177,56 @@ def _resolve_identity(token: str):
     return None, None
 
 
+# ---- login throttle --------------------------------------------------
+# In-memory sliding window of FAILED logins, per client IP and per
+# username. Over the limit -> 429 with Retry-After, before the password is
+# even checked (so a locked-out guess cannot succeed). A success clears the
+# username's counter. Restart resets it; that is acceptable for an online
+# guessing brake (PBKDF2 already makes each guess slow).
+import threading as _threading
+import time as _time
+
+_LOGIN_WINDOW = int(os.environ.get("FARM_LOGIN_WINDOW_SECONDS", "900"))
+_LOGIN_MAX_PER_IP = int(os.environ.get("FARM_LOGIN_MAX_PER_IP", "20"))
+_LOGIN_MAX_PER_USER = int(os.environ.get("FARM_LOGIN_MAX_PER_USER", "8"))
+_login_fail = {}
+_login_lock = _threading.Lock()
+
+
+def _login_recent(key, now):
+    ts = [t for t in _login_fail.get(key, ()) if now - t < _LOGIN_WINDOW]
+    if ts:
+        _login_fail[key] = ts
+    else:
+        _login_fail.pop(key, None)
+    return ts
+
+
+def _login_retry_after(ip, user, now=None):
+    """Seconds to wait, or 0 when another attempt is allowed."""
+    now = now or _time.time()
+    with _login_lock:
+        wait = 0
+        for key, cap in ((("ip", ip), _LOGIN_MAX_PER_IP),
+                         (("user", user.lower()), _LOGIN_MAX_PER_USER)):
+            ts = _login_recent(key, now)
+            if len(ts) >= cap:
+                wait = max(wait, int(_LOGIN_WINDOW - (now - ts[0])) + 1)
+        return wait
+
+
+def _login_failed(ip, user, now=None):
+    now = now or _time.time()
+    with _login_lock:
+        for key in (("ip", ip), ("user", user.lower())):
+            _login_fail.setdefault(key, []).append(now)
+
+
+def _login_succeeded(user):
+    with _login_lock:
+        _login_fail.pop(("user", user.lower()), None)
+
+
 class LoginIn(pydantic.BaseModel):
     username: str
     password: str
@@ -188,10 +238,20 @@ async def auth_login(l: LoginIn, request: Request, response: Response):
     session cookie that maps to the login's access key — identity for
     the whole UI on the next request. Restart-safe by design."""
     import secrets_vault as _vault
+    from starlette.concurrency import run_in_threadpool
     user = (l.username or "").strip()
+    ip = access.request_ip(request) or ""
+    wait = _login_retry_after(ip, user)
+    if wait:
+        raise HTTPException(429, "too many failed logins; try again later",
+                            headers={"Retry-After": str(wait)})
     rec = _vault.get_web_login(user)
-    if not rec or not _vault.verify_password(l.password or "", rec["hash"]):
+    ok = bool(rec) and await run_in_threadpool(
+        _vault.verify_password, l.password or "", rec["hash"])
+    if not ok:
+        _login_failed(ip, user)
         raise HTTPException(401, "invalid username or password")
+    _login_succeeded(user)
     # transparent hash upgrade: legacy SHA-256 rows re-hash to PBKDF2 on
     # successful login — write ONLY the _PASS field (set_web_login with a
     # None key token would leave the mapping untouched, but touching only
