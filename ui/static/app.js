@@ -20153,7 +20153,102 @@ const _asst = { cfg: null, history: [], images: [], audio: null, docs: [],
   drawerPushed: false,
   chatId: null, chatList: [], chatFilter: "", abort: null,
   deletedChatIds: new Set(),
-  stopRequested: false, requestActive: false };
+  stopRequested: false, requestActive: false,
+  streamRetry: 0, retryTimer: null };
+
+const _asstListState = {
+  chats: { page: 1, size: 8, max: 8 },
+  artifacts: { page: 1, size: 8, max: 20 },
+  agents: { page: 1, size: 3, max: 3 },
+  automations: { page: 1, size: 4, max: 5 },
+  notifications: { page: 1, size: 6, max: 6 },
+};
+const _asstListQuery = { artifacts: "", agents: "", automations: "", notifications: "" };
+
+function _asstPageInfo(kind, total) {
+  const st = _asstListState[kind] || { page: 1, size: 20 };
+  const pages = Math.max(1, Math.ceil(total / st.size));
+  st.page = Math.max(1, Math.min(st.page, pages));
+  const start = (st.page - 1) * st.size;
+  return { page: st.page, pages, start, end: Math.min(total, start + st.size), size: st.size, total };
+}
+
+function _asstPagerHtml(kind, total, label) {
+  const info = _asstPageInfo(kind, total);
+  if (info.pages <= 1) return "";
+  const dis = (b) => b ? "disabled" : "";
+  const bits = [
+    `<button type="button" class="small" data-asst-page-kind="${kind}" data-asst-page="1" ${dis(info.page <= 1)} title="First page">First</button>`,
+    `<button type="button" class="small" data-asst-page-kind="${kind}" data-asst-page="${info.page - 1}" ${dis(info.page <= 1)} title="Previous page">‹</button>`,
+    `<span class="asst-pager-label">Page ${info.page} / ${info.pages}</span>`,
+    `<button type="button" class="small" data-asst-page-kind="${kind}" data-asst-page="${info.page + 1}" ${dis(info.page >= info.pages)} title="Next page">›</button>`,
+    `<button type="button" class="small" data-asst-page-kind="${kind}" data-asst-page="${info.pages}" ${dis(info.page >= info.pages)} title="Last page">Last</button>`,
+    `<span class="hint asst-pager-range">${label || `${info.start + 1}–${info.end} of ${info.total}`}</span>`,
+  ];
+  return bits.join("");
+}
+
+function _asstPagerHost(hostId) {
+  const sel = String(hostId || "");
+  if (!sel) return null;
+  return $(sel.startsWith("#") || sel.startsWith(".") || sel.includes("[")
+    ? sel : "#" + sel);
+}
+
+function _asstWirePager(hostId, kind, total, rerender) {
+  const host = _asstPagerHost(hostId);
+  if (!host) return;
+  host.querySelectorAll("[data-asst-page]").forEach((b) => {
+    b.onclick = () => {
+      const n = Number(b.dataset.asstPage);
+      const info = _asstPageInfo(kind, total);
+      if (!n || n < 1 || n > info.pages) return;
+      _asstListState[kind].page = n;
+      rerender();
+    };
+  });
+}
+
+function _asstBindWheelPager(hostId, kind, total, rerender) {
+  const host = _asstPagerHost(hostId);
+  if (!host) return;
+  host._asstWheel = { kind, total, rerender };
+  if (host._asstWheelBound) return;
+  host._asstWheelBound = true;
+  host.addEventListener("wheel", (e) => {
+    const st = host._asstWheel;
+    if (!st || Math.abs(e.deltaY) < 1) return;
+    const info = _asstPageInfo(st.kind, st.total);
+    if (info.pages <= 1) return;
+    if (e.deltaY > 0 && info.page < info.pages) {
+      e.preventDefault();
+      _asstListState[st.kind].page = info.page + 1;
+      st.rerender();
+    } else if (e.deltaY < 0 && info.page > 1) {
+      e.preventDefault();
+      _asstListState[st.kind].page = info.page - 1;
+      st.rerender();
+    }
+  }, { passive: false });
+}
+
+function _asstFitRendered(kind, host, total, rerender, step = 1) {
+  const st = _asstListState[kind];
+  if (!st || !host || !total || host.clientHeight <= 0) return;
+  if (host.scrollHeight <= host.clientHeight + 2) {
+    st.manual = true;
+    return;
+  }
+  if (st.size <= step) return;
+  st.size = Math.max(1, st.size - step);
+  st.page = Math.min(st.page, Math.max(1, Math.ceil(total / st.size)));
+  st.manual = true;
+  requestAnimationFrame(rerender);
+}
+
+function _asstMatches(text, q) {
+  return !q || String(text || "").toLowerCase().includes(q);
+}
 
 let _assistantMarkedRenderer = null;
 function _assistantMarkedRendererGet() {
@@ -22125,35 +22220,97 @@ function _asstAnswerHtml(src) {
     : `<div class="asst-plain">${escHtml(t).replace(/\n/g, "<br>")}</div>`;
 }
 
-function _asstToolTraceHtml(tools) {
-  const list = Array.isArray(tools) ? tools : [];
-  if (!list.length) return "";
-  return list.map(t => {
-    const name = String(t?.name || "tool");
-    let args = t?.args;
-    if (args && typeof args === "object") {
-      try { args = JSON.stringify(args); } catch (_) { args = String(args); }
-    }
-    args = String(args || "").trim();
-    const _st = String(t?.status || "").toLowerCase();
-    const running = _st
-      ? !["completed", "failed", "error"].includes(_st)
-      : t?.output == null;
-    const output = (t?.output == null) ? "" : String(t.output);
-    const failed = /^\[error\]|^\[exit [1-9]/i.test(output.trim());
-    const state = running
-      ? '<i class="fa-solid fa-circle-notch fa-spin"></i> running'
-      : (failed ? '<i class="fa-solid fa-circle-xmark"></i> error'
-                : '<i class="fa-solid fa-circle-check"></i> done');
-    return `<details class="asst-tool-card asst-tool-trace-row ${running ? "running" : failed ? "failed" : "done"}">` +
-      `<summary><span class="asst-tool-name">${escHtml(name)}</span>` +
-      (args ? `<code>${escHtml(args)}</code>` : "") +
-      `<span class="asst-tool-state">${state}</span></summary>` +
-      `<div class="asst-tool-body">${running
-        ? '<div class="hint asst-tool-running">running…</div>'
-        : (output ? `<pre>${escHtml(output.slice(0, 4000))}</pre>` : "")}</div>` +
-      `</details>`;
-  }).join("");
+const _ASST_THINK_SEP = "\n\n<!-- thinking-block -->\n\n";
+function _asstThinkParts(src) {
+  return String(src || "").split(_ASST_THINK_SEP)
+    .map(x => x.trim()).filter(Boolean);
+}
+function _asstReasoningBodyHtml(src) {
+  return _asstThinkParts(src)
+    .map(p => `<div class="asst-think-block md-block">${assistantMd(p)}</div>`)
+    .join("");
+}
+function _asstReasoningHtml(src, open = false) {
+  const parts = _asstThinkParts(src);
+  return parts.map((p, i) =>
+    `<details class="chat-reasoning"${open ? " open" : ""}>` +
+    `<summary>Thinking${parts.length > 1 ? " " + (i + 1) : ""}…</summary>` +
+    `<div class="chat-reasoning-body">${assistantMd(p)}</div></details>`
+  ).join("");
+}
+
+function _asstToolMeta(t) {
+  const name = String(t?.name || "tool");
+  let args = t?.rawArgs ?? t?.args;
+  if (args && typeof args === "object") {
+    try { args = JSON.stringify(args); } catch (_) { args = String(args); }
+  }
+  args = String(args || "").trim();
+  const st = String(t?.status || "").toLowerCase();
+  const queued = st === "queued" || st === "pending";
+  const output = (t?.output == null) ? "" : String(t.output);
+  const running = !queued && t?.output == null &&
+    (!st || !["completed", "failed", "error"].includes(st));
+  const failed = !running && /^\[error\]|^\[exit [1-9]/i.test(output.trim());
+  return { name, args, output, running, queued, failed,
+           status: queued ? "queued"
+             : (running ? "running" : (failed ? "failed" : "done")) };
+}
+
+function _asstToolStateHtml(meta) {
+  if (meta?.queued) {
+    return '<i class="fa-regular fa-clock"></i> queued';
+  }
+  if (meta?.running) {
+    return '<i class="fa-solid fa-circle-notch fa-spin"></i> running';
+  }
+  if (meta?.failed) {
+    return '<i class="fa-solid fa-circle-xmark"></i> error';
+  }
+  if (meta?.warn) {
+    return `<i class="fa-solid fa-circle-exclamation"></i> done · ${meta.warn} error${meta.warn === 1 ? "" : "s"}`;
+  }
+  return '<i class="fa-solid fa-circle-check"></i> done';
+}
+
+function _asstToolGroupLabel(metas) {
+  const counts = new Map();
+  for (const m of metas) counts.set(m.name, (counts.get(m.name) || 0) + 1);
+  return [...counts.entries()].map(([name, n]) =>
+    name + (n > 1 ? ` ×${n}` : "")).join(", ");
+}
+
+function _asstToolRowHtml(t, i = 0) {
+  const m = _asstToolMeta(t);
+  const body = m.running
+    ? '<div class="hint asst-tool-running">running…</div>'
+    : (m.output ? `<pre>${escHtml(m.output.slice(0, 4000))}</pre>` : "");
+  return `<details class="asst-tool-line ${m.status} asst-row-in" style="--i:${i}">` +
+    `<summary><span class="asst-tool-name">${escHtml(m.name)}</span>` +
+    (m.args ? `<code>${escHtml(m.args)}</code>` : "") +
+    `<span class="asst-tool-state">${_asstToolStateHtml(m)}</span></summary>` +
+    `<div class="asst-tool-body">${body}</div></details>`;
+}
+
+function _asstToolGroupHtml(tools, open = false) {
+  const metas = (Array.isArray(tools) ? tools : []).map(_asstToolMeta);
+  if (!metas.length) return "";
+  const running = metas.some(m => m.running);
+  const failedCount = metas.filter(m => m.failed).length;
+  const failed = !running && failedCount > 0 &&
+    (failedCount === metas.length || metas[metas.length - 1].failed);
+  const state = { running, failed,
+                  warn: !running && !failed ? failedCount : 0 };
+  return `<details class="asst-tool-batch ${running ? "running" : (failed ? "failed" : "done")} asst-trace-in"${open ? " open" : ""}>` +
+    `<summary><span class="asst-tool-caret">▸</span>` +
+    `<span class="asst-tool-batch-title">${metas.length} tool call${metas.length === 1 ? "" : "s"}</span>` +
+    `<span class="asst-tool-batch-names">${escHtml(_asstToolGroupLabel(metas))}</span>` +
+    `<span class="asst-tool-batch-state">${_asstToolStateHtml(state)}</span></summary>` +
+    `<div class="asst-tool-batch-list">${metas.map(_asstToolRowHtml).join("")}</div></details>`;
+}
+
+function _asstToolTraceHtml(tools, opts = {}) {
+  return _asstToolGroupHtml(tools, !!opts.open);
 }
 
 function _asstToolDisplay(t) {
@@ -22167,37 +22324,35 @@ function _asstToolDisplay(t) {
 }
 
 function _asstOrderSegments(segments) {
-  const segs = (segments || []).filter(Boolean);
-  let lastText = -1;
-  for (let i = segs.length - 1; i >= 0; i--) {
-    if (segs[i].type !== "tool" && String(segs[i].text || "").trim()) {
-      lastText = i;
-      break;
-    }
-  }
-  if (lastText < 0) return segs;
-  let cut = segs.length;
-  while (cut - 1 > lastText && segs[cut - 1].type === "tool") cut--;
-  if (cut === segs.length) return segs;
-  return [
-    ...segs.slice(0, lastText),
-    ...segs.slice(cut),
-    ...segs.slice(lastText, cut),
-  ];
+  return (segments || []).filter(seg =>
+    seg && (seg.type === "tool" || String(seg.text || "").trim()));
 }
 
-function _asstSegmentsHtml(segments) {
-  return _asstOrderSegments(segments).map(seg => {
-    if (!seg) return "";
+function _asstSegmentsHtml(segments, opts = {}) {
+  let html = "";
+  let group = [];
+  const flush = () => {
+    if (!group.length) return;
+    html += _asstToolGroupHtml(group, !!opts.openGroups);
+    group = [];
+  };
+  for (const seg of _asstOrderSegments(segments)) {
+    if (!seg) continue;
     if (seg.type === "tool") {
       // Live segments keep the mutable tool row under `row`; persisted
-      // segments are already flattened. Passing the wrapper here made the
-      // final live rebuild read `{type,row}` as the tool, so every tool
-      // showed name "tool" with empty output ("running") until a refresh.
-      return _asstToolTraceHtml([_asstToolDisplay(seg.row || seg)]);
+      // segments are already flattened.
+      group.push(seg.row || seg);
+      continue;
     }
-    return _asstAnswerHtml(String(seg.text || ""));
-  }).join("");
+    flush();
+    if (seg.type === "reasoning") {
+      html += _asstReasoningHtml(String(seg.text || ""));
+      continue;
+    }
+    html += _asstAnswerHtml(String(seg.text || ""));
+  }
+  flush();
+  return html;
 }
 
 function _asstAddMessage(role, text, images, opts = {}) {
@@ -22214,13 +22369,13 @@ function _asstAddMessage(role, text, images, opts = {}) {
     div.innerHTML = (showText ? `<div>${escHtml(text).replace(/\n/g, "<br>")}</div>` : "") + imgsHtml;
   } else {
     const reasoning = String(opts.reasoning || "");
-    const reasonHtml = reasoning
-      ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
-      : "";
+    const reasonHtml = reasoning ? _asstReasoningHtml(reasoning) : "";
     const segs = Array.isArray(opts.segments) ? opts.segments : [];
+    // Legacy messages may only have the flat tools list. It is a duplicate
+    // summary of completed calls; ordered segments are the source of truth.
     div.innerHTML = reasonHtml + (segs.length
       ? _asstSegmentsHtml(segs)
-      : (_asstToolTraceHtml(opts.tools) + _asstAnswerHtml(text)));
+      : _asstAnswerHtml(text));
     const copy = document.createElement("button");
     copy.type = "button";
     copy.className = "asst-msg-copy";
@@ -22292,10 +22447,16 @@ function _asstSideTab(name) {
   if (desktop) desktop.hidden = name !== "desktop";
   const autos = $("#asst-side-automations");
   if (autos) autos.hidden = name !== "automations";
+  const tasks = $("#asst-side-tasks");
+  if (tasks) tasks.hidden = name !== "tasks";
+  if (_asstListState[name]) _asstListState[name].manual = false;
+  if (name === "chats") _asstRenderChatList();
   if (name === "artifacts") _asstLoadArtifacts();
+  if (name === "tasks") _asstLoadTodos();
   if (name === "automations") { _asstLoadAutomations(); _asstAutoPollStart(); }
   else { _asstAutoPollStop(); }
   if (name === "agents") {
+    if (_asstAgentRows.length) _asstRenderAgents();
     _asstLoadAgents();
     _asstAgentsEnsureStream();
     _asstAgentsPollStart();
@@ -22304,6 +22465,21 @@ function _asstSideTab(name) {
   }
   try { localStorage.setItem("asst-side-tab", name); } catch (_) {}
 }
+
+let _asstListResizeTimer = null;
+window.addEventListener("resize", () => {
+  if (_asstListResizeTimer) clearTimeout(_asstListResizeTimer);
+  _asstListResizeTimer = setTimeout(() => {
+    _asstListResizeTimer = null;
+    Object.values(_asstListState).forEach(st => { st.manual = false; });
+    const active = document.querySelector("[data-asst-side].active")?.dataset.asstSide || "";
+    if (active === "chats") _asstRenderChatList();
+    if (active === "artifacts") _asstRenderArtifacts();
+    if (active === "agents") _asstRenderAgents();
+    if (active === "automations") _asstRenderAutomations();
+    if ($("#asst-notif-modal")) _asstRenderNotifications();
+  }, 120);
+});
 
 function _asstSideStorageKey() {
   return window.matchMedia("(max-width:720px)").matches
@@ -22377,7 +22553,7 @@ function _asstInitSide() {
     const saved = localStorage.getItem(_asstSideStorageKey());
     if (android && saved !== null) collapsed = saved === "1";
   } catch (_) {}
-  _asstSideTab(["chats", "tools", "artifacts", "agents", "automations", "desktop"].includes(tab) ? tab : "chats");
+  _asstSideTab(["chats", "tools", "artifacts", "agents", "tasks", "automations", "desktop"].includes(tab) ? tab : "chats");
   _asstSetSideCollapsed(collapsed);
   _asstSyncMobileChrome();
 }
@@ -22549,20 +22725,45 @@ async function _asstLoadArtifacts() {
     const lists = await Promise.all(sources.map(([src, url]) =>
       api("GET", url).then(r => (r.artifacts || []).map(a =>
         Object.assign({}, a, { source: src, key: src + ":" + a.path }))).catch(() => [])));
-    const rows = lists.flat();
-    _asstArtifactRows = rows;
-    _asstArtifactSource = new Map(rows.map(a => [a.key || a.path, a.source || "terminal"]));
-    const live = new Set(rows.map(a => a.key || a.path));
+    _asstArtifactRows = lists.flat();
+    _asstArtifactSource = new Map(_asstArtifactRows.map(a => [a.key || a.path, a.source || "terminal"]));
+    const live = new Set(_asstArtifactRows.map(a => a.key || a.path));
     [..._asstArtifactSel].forEach(p => { if (!live.has(p)) _asstArtifactSel.delete(p); });
-    if (!rows.length) {
-      host.innerHTML = '<span class="hint">No artifacts yet. Ask the assistant to save a file under <code>artifacts/</code>.</span>';
-      _asstArtifactUpdateBulk();
-      return;
-    }
-    host.innerHTML = rows.map(a => {
-      const key = a.key || a.path;
-      const sel = _asstArtifactSel.has(key);
-      return `
+    _asstRenderArtifacts();
+  } catch (e) {
+    host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
+  }
+}
+
+let _asstArtifactListSig = "";
+
+function _asstRenderArtifacts() {
+  const host = $("#asst-artifacts-list");
+  if (!host) return;
+  const q = String(_asstListQuery.artifacts || "").toLowerCase();
+  const allRows = (_asstArtifactRows || []).filter(a =>
+    _asstMatches([a.path, a.source].join(" "), q));
+  const pager = $("#asst-artifacts-pager");
+  if (!allRows.length) {
+    host.innerHTML = q
+      ? '<span class="hint">No matching artifacts.</span>'
+      : '<span class="hint">No artifacts yet. Ask the assistant to save a file under <code>artifacts/</code>.</span>';
+    if (pager) pager.innerHTML = "";
+    _asstArtifactListSig = "";
+    _asstArtifactUpdateBulk();
+    return;
+  }
+  const info = _asstPageInfo("artifacts", allRows.length);
+  const rows = allRows.slice(info.start, info.end);
+  const sig = JSON.stringify([q, info.page, info.size,
+    [..._asstArtifactSel], rows.map(a =>
+      [a.key || a.path, a.size, a.modified, a.source])]);
+  if (sig === _asstArtifactListSig && host.children.length) return;
+  _asstArtifactListSig = sig;
+  host.innerHTML = rows.map(a => {
+    const key = a.key || a.path;
+    const sel = _asstArtifactSel.has(key);
+    return `
       <div class="asst-artifact selectable${sel ? " selected" : ""}" data-artifact-row="${escHtml(key)}" role="checkbox" aria-checked="${sel ? "true" : "false"}" tabindex="0">
         <div class="asst-artifact-main">
           <div class="asst-artifact-name">${escHtml(a.path)}</div>
@@ -22573,41 +22774,42 @@ async function _asstLoadArtifacts() {
           <button type="button" class="del" data-artifact-del="${escHtml(key)}" title="Delete"><i class="fa-solid fa-trash"></i></button>
         </div>
       </div>`;
-    }).join("");
-    host.querySelectorAll("[data-artifact-row]").forEach(row => {
-      row.addEventListener("click", (ev) => {
-        if (ev.target.closest(".asst-artifact-actions")) return;
-        const key = row.dataset.artifactRow;
-        const item = _asstArtifactRows.find(a => (a.key || a.path) === key);
-        if (!_asstArtifactSelectMode) {
-          if (item) _asstDownloadArtifact(item);
-          return;
-        }
-        _asstArtifactToggle(key);
-      });
-      row.addEventListener("keydown", (ev) => {
-        if (ev.key === "Enter" || ev.key === " ") {
-          ev.preventDefault();
-          _asstArtifactToggle(row.dataset.artifactRow);
-        }
-      });
-    });
-    host.querySelectorAll("[data-artifact-dl]").forEach(b => {
-      b.addEventListener("click", () => {
-        const item = _asstArtifactRows.find(a => (a.key || a.path) === b.dataset.artifactDl);
+  }).join("");
+  host.querySelectorAll("[data-artifact-row]").forEach(row => {
+    row.addEventListener("click", (ev) => {
+      if (ev.target.closest(".asst-artifact-actions")) return;
+      const key = row.dataset.artifactRow;
+      const item = _asstArtifactRows.find(a => (a.key || a.path) === key);
+      if (!_asstArtifactSelectMode) {
         if (item) _asstDownloadArtifact(item);
-      });
+        return;
+      }
+      _asstArtifactToggle(key);
     });
-    host.querySelectorAll("[data-artifact-del]").forEach(b => {
-      b.addEventListener("click", () => {
-        const item = _asstArtifactRows.find(a => (a.key || a.path) === b.dataset.artifactDel);
-        if (item) _asstDeleteArtifacts([item]);
-      });
+    row.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter" || ev.key === " ") {
+        ev.preventDefault();
+        _asstArtifactToggle(row.dataset.artifactRow);
+      }
     });
-    _asstArtifactUpdateBulk();
-  } catch (e) {
-    host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
-  }
+  });
+  host.querySelectorAll("[data-artifact-dl]").forEach(b => {
+    b.addEventListener("click", () => {
+      const item = _asstArtifactRows.find(a => (a.key || a.path) === b.dataset.artifactDl);
+      if (item) _asstDownloadArtifact(item);
+    });
+  });
+  host.querySelectorAll("[data-artifact-del]").forEach(b => {
+    b.addEventListener("click", () => {
+      const item = _asstArtifactRows.find(a => (a.key || a.path) === b.dataset.artifactDel);
+      if (item) _asstDeleteArtifacts([item]);
+    });
+  });
+  _asstArtifactUpdateBulk();
+  if (pager) pager.innerHTML = _asstPagerHtml("artifacts", allRows.length);
+  _asstWirePager("asst-artifacts-pager", "artifacts", allRows.length, _asstRenderArtifacts);
+  _asstBindWheelPager("asst-artifacts-list", "artifacts", allRows.length, _asstRenderArtifacts);
+  _asstFitRendered("artifacts", host, allRows.length, _asstRenderArtifacts, 1);
 }
 
 async function _asstDownloadArtifact(item) {
@@ -22795,11 +22997,20 @@ function _asstRenderNotifications() {
   if (!m) return;
   const host = m.querySelector(".asst-notif-list");
   if (!host) return;
-  if (!_asstNotifications.length) {
-    host.innerHTML = '<div class="hint">No notifications.</div>';
+  const q = String(_asstListQuery.notifications || "").toLowerCase();
+  const allRows = (_asstNotifications || []).filter(n =>
+    _asstMatches([n.name, n.summary, n.status, n.outcome].join(" "), q));
+  const pager = m.querySelector("#asst-notif-pager");
+  if (!allRows.length) {
+    host.innerHTML = q
+      ? '<div class="hint">No matching notifications.</div>'
+      : '<div class="hint">No notifications.</div>';
+    if (pager) pager.innerHTML = "";
     return;
   }
-  host.innerHTML = _asstNotifications.map(n => `
+  const info = _asstPageInfo("notifications", allRows.length);
+  const rows = allRows.slice(info.start, info.end);
+  host.innerHTML = rows.map(n => `
     <div class="notif-card" data-notif="${escHtml(n.id)}">
       <div class="notif-main">
         <button type="button" class="notif-name notif-run-title" data-notif-run="${escHtml(n.id)}" title="Open the full result">${escHtml(n.name || "Automation")}</button>
@@ -22828,6 +23039,13 @@ function _asstRenderNotifications() {
       _asstRenderNotifications();
     } catch (e) { toast(e.message || e, "bad"); }
   });
+  if (pager) pager.innerHTML = _asstPagerHtml("notifications", allRows.length);
+  _asstWirePager("#asst-notif-pager", "notifications", allRows.length,
+                 _asstRenderNotifications);
+  _asstBindWheelPager("#asst-notif-modal .asst-notif-list", "notifications",
+                     allRows.length, _asstRenderNotifications);
+  _asstFitRendered("notifications", host, allRows.length,
+                   _asstRenderNotifications, 1);
 }
 
 async function _asstOpenNotifications() {
@@ -22841,7 +23059,11 @@ async function _asstOpenNotifications() {
       <div class="modal-header"><h3><i class="fa-solid fa-bell"></i> Notifications</h3>
         <div style="display:flex;gap:6px"><button type="button" class="small" id="asst-notif-clear">Clear all</button>
         <button type="button" class="small" data-notif-close><i class="fa-solid fa-xmark"></i></button></div></div>
-      <div class="modal-body"><div class="asst-notif-list notif-list"></div></div>
+      <div class="modal-body">
+        <input type="search" id="asst-notif-search" placeholder="Search notifications…" autocomplete="off" class="asst-chat-search">
+        <div class="asst-notif-list notif-list"></div>
+        <div id="asst-notif-pager" class="asst-pager"></div>
+      </div>
     </div>`;
   _asstMountModal(back);
   back.querySelectorAll("[data-notif-close]").forEach(el =>
@@ -22854,6 +23076,16 @@ async function _asstOpenNotifications() {
       _asstRenderNotifications();
     } catch (e) { toast(e.message || e, "bad"); }
   };
+  const nsearch = back.querySelector("#asst-notif-search");
+  if (nsearch) {
+    nsearch.value = _asstListQuery.notifications || "";
+    nsearch.oninput = () => {
+      _asstListQuery.notifications = nsearch.value.trim();
+      _asstListState.notifications.page = 1;
+      _asstListState.notifications.manual = false;
+      _asstRenderNotifications();
+    };
+  }
   _asstRenderNotifications();
 }
 
@@ -22950,7 +23182,7 @@ function _asstAutoTraceHtml(trace) {
   return (trace || []).map(ev => {
     if (!ev) return "";
     if (ev.kind === "reasoning") {
-      return `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(String(ev.text || ""))}</div></details>`;
+      return `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(String(ev.text || ""))}</div></details>`;
     }
     if (ev.kind === "tool") {
       return _asstToolTraceHtml([{ name: ev.name, args: ev.args, output: ev.output || "" }]);
@@ -23066,17 +23298,28 @@ async function _asstOpenAutomationHistory(jobId, jobName) {
 function _asstRenderAutomations() {
   const host = $("#asst-auto-list");
   if (!host) return;
-  if (!_asstAutoJobs.length) {
-    host.innerHTML = '<span class="hint">No automations yet. Create one to run a task or heartbeat on a schedule.</span>';
+  const q = String(_asstListQuery.automations || "").toLowerCase();
+  const allRows = (_asstAutoJobs || []).filter(j =>
+    _asstMatches([j.name, j.kind, j.target, j.harness_id, j.command,
+      j.prompt, j.last_status, j.cron].join(" "), q));
+  const pager = $("#asst-auto-pager");
+  if (!allRows.length) {
+    host.innerHTML = q
+      ? '<span class="hint">No matching automations.</span>'
+      : '<span class="hint">No automations yet. Create one to run a task or heartbeat on a schedule.</span>';
+    if (pager) pager.innerHTML = "";
     host.dataset.autoRendered = "1";
     _asstAutoSig = "";
     return;
   }
-  const sig = JSON.stringify(_asstAutoJobs.map(j =>
-    [j.id, !!j.running, !!j.enabled, j.last_status, j.last_run, j.next_run]));
+  const info = _asstPageInfo("automations", allRows.length);
+  const rows = allRows.slice(info.start, info.end);
+  const sig = JSON.stringify([_asstListQuery.automations,
+    _asstListState.automations.page, rows.map(j =>
+    [j.id, !!j.running, !!j.enabled, j.last_status, j.last_run, j.next_run])]);
   if (sig === _asstAutoSig && host.dataset.autoRendered === "1") return;
   _asstAutoSig = sig;
-  host.innerHTML = _asstAutoJobs.map(j => `
+  host.innerHTML = rows.map(j => `
     <div class="server-chip${j.running ? " auto-running" : ""}" data-auto-card="${escHtml(j.id)}" style="display:block;margin-bottom:6px;padding:8px 10px">
       <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
         <b>${escHtml(j.name || "Automation")}</b>
@@ -23123,6 +23366,10 @@ function _asstRenderAutomations() {
     try { await api("POST", "/api/assistant/automations/" + encodeURIComponent(b.dataset.autoRun) + "/run", {}); _asstLoadAutomations(true); }
     catch (e) { toast(e.message || e, "bad"); }
   });
+  if (pager) pager.innerHTML = _asstPagerHtml("automations", allRows.length);
+  _asstWirePager("asst-auto-pager", "automations", allRows.length, _asstRenderAutomations);
+  _asstBindWheelPager("asst-auto-list", "automations", allRows.length, _asstRenderAutomations);
+  _asstFitRendered("automations", host, allRows.length, _asstRenderAutomations, 1);
 }
 
 async function _asstLoadAutomations(silent) {
@@ -23178,29 +23425,38 @@ async function _asstSaveAutomation() {
 
 /* ---------------- Master todo list (update_todos tool) ---------------- */
 let _asstTodos = [];
-let _asstTodosHideTimer = null;
 
 function _asstRenderTodos() {
   const box = $("#asst-todos");
   const list = $("#asst-todos-list");
   const count = $("#asst-todos-count");
+  const badge = $("#asst-tasks-badge");
+  const label = $("#asst-tasks-chat");
   if (!box || !list) return;
   const todos = _asstTodos || [];
+  const title = String(_asst.activeChatMeta?.title || "").trim();
+  if (label) label.textContent = title ? "Tasks · " + title : "Tasks for this chat";
   if (!todos.length) {
-    box.hidden = true;
-    list.innerHTML = "";
+    box.hidden = false;
+    box.classList.remove("all-done");
+    list.innerHTML = `<div class="asst-todos-empty hint"><i class="fa-regular fa-square-check"></i> ` +
+      (_asst.chatId
+        ? "No tasks for this chat yet. They appear when the assistant uses update_todos."
+        : "Open or start a chat to see its tasks.") + "</div>";
     if (count) count.textContent = "";
+    if (badge) { badge.hidden = true; badge.textContent = ""; }
     return;
-  }
-  if (_asstTodosHideTimer) {
-    clearTimeout(_asstTodosHideTimer);
-    _asstTodosHideTimer = null;
   }
   box.hidden = false;
   box.classList.remove("all-done");
   const done = todos.filter(t => t.status === "completed").length;
   const allDone = todos.every(t => t.status === "completed" || t.status === "cancelled");
   if (count) count.textContent = `${done}/${todos.length} done`;
+  if (badge) {
+    badge.hidden = false;
+    badge.textContent = String(todos.length);
+    badge.title = `${done}/${todos.length} done`;
+  }
   list.innerHTML = todos.map(t => {
     const st = t.status || "pending";
     const icon = st === "completed" ? "fa-circle-check"
@@ -23208,31 +23464,58 @@ function _asstRenderTodos() {
       : st === "cancelled" ? "fa-circle-xmark" : "fa-circle";
     return `<div class="asst-todo ${escHtml(st)}"><i class="fa-solid ${icon}"></i><span>${escHtml(t.content || "")}</span></div>`;
   }).join("");
-  if (allDone) {
-    box.classList.add("all-done");
-    _asstTodosHideTimer = setTimeout(() => {
-      box.hidden = true;
-      list.innerHTML = "";
-      if (count) count.textContent = "";
-      _asstTodosHideTimer = null;
-    }, 1800);
-  }
+  if (allDone) box.classList.add("all-done");
 }
 
 async function _asstLoadTodos() {
   const cid = _asst.chatId || "";
+  let rows = null;
   try {
     const r = await api("GET", "/api/assistant/todos?chat_id=" +
       encodeURIComponent(cid));
-    _asstTodos = r.todos || [];
+    rows = r.todos || [];
   } catch (_) {
-    _asstTodos = [];
+    rows = [];
   }
+  // Chat switched while this fetch was in flight; never overwrite the new
+  // chat's tasks with the previous chat's response.
+  if (cid !== (_asst.chatId || "")) return;
+  // Finished runs should not leave a stale checklist behind.
+  if (rows.length && rows.every(t => t.status === "completed" || t.status === "cancelled")) {
+    rows = [];
+  }
+  _asstTodos = rows;
   _asstRenderTodos();
 }
 
 /* ---------------- Sub-agents panel ---------------- */
 let _asstAgentRows = [];
+let _asstChatAgentTimer = null;
+
+function _asstChatAgentsRunning() {
+  return (_asstAgentRows || []).some(a =>
+    !_asstAgentTerminal(a.status) &&
+    (!a.parent_chat || a.parent_chat === (_asst.chatId || "")));
+}
+
+function _asstWatchChatAgents() {
+  if (_asstChatAgentTimer) return;
+  const tick = async () => {
+    try { await _asstLoadAgents(true); } catch (_) {}
+    if (_asst.requestActive) return;
+    if (_asstChatAgentsRunning()) {
+      _asstSetStatus("sub-agents running…", "status-warn");
+      return;
+    }
+    if (_asstChatAgentTimer) {
+      clearInterval(_asstChatAgentTimer);
+      _asstChatAgentTimer = null;
+    }
+    _asstSetStatus("ready", "status-ok");
+  };
+  _asstChatAgentTimer = setInterval(tick, 2000);
+  tick();
+}
 let _asstAgentRoles = [];
 let _asstAgentRolesLoaded = false;
 let _asstAgentModels = {};
@@ -23252,7 +23535,8 @@ function _asstAgentTerminal(st) {
 
 function _asstAgentVisible(a) {
   if (!a) return false;
-  if (a.board_card_id) return true;
+  // Chat surfaces show only agents owned by this chat. Board-card workers and
+  // automation runs belong to their own panes, not the finished chat.
   if (!_asst.chatId) return false;
   return a.parent_chat === _asst.chatId;
 }
@@ -23261,6 +23545,7 @@ function _asstAgentMeta(a) {
   let s = a.model || "";
   if (a.agent_profile) s += ` · ${a.agent_profile}`;
   if (a.board_card_id) s += ` · card ${String(a.board_card_id).slice(0, 8)}`;
+  if (a.automation_id) s += " · automation";
   return s;
 }
 
@@ -23271,42 +23556,9 @@ function _asstFmtTokens(n) {
   return String(Math.round(n));
 }
 
-function _asstRenderAgentSlots() {
-  const ctxEl = $("#asst-agents-context");
-  const slotEl = $("#asst-agents-slots");
-  const cap = _asstAgentCap;
-  if (!cap || !cap.total) {
-    if (ctxEl) ctxEl.textContent = "";
-    if (slotEl) slotEl.innerHTML = "";
-    return;
-  }
-  if (ctxEl) {
-    const bits = [];
-    if (cap.context_total) bits.push(`${_asstFmtTokens(cap.context_total)} ctx / replica`);
-    if (cap.context_per_slot) bits.push(`${_asstFmtTokens(cap.context_per_slot)} ctx / agent`);
-    if (cap.replicas > 1) bits.push(`${cap.replicas} replicas`);
-    bits.push(`${cap.total} slot${cap.total === 1 ? "" : "s"} (${cap.subagents} sub + main)`);
-    ctxEl.textContent = bits.join(" · ");
-  }
-  if (!slotEl) return;
-  const active = _asstAgentRows.filter(a => !_asstAgentTerminal(a.status));
-  const chips = ['<span class="asst-slot main" title="One inference slot is always reserved for the chat">main · reserved</span>'];
-  for (let i = 0; i < cap.subagents; i++) {
-    const a = active[i];
-    if (a) {
-      chips.push(`<span class="asst-slot active" data-agent-slot="${escHtml(a.id)}" title="${escHtml(a.name || "")} — ${escHtml(a.status || "")}">${escHtml(_asstShortText(a.name || a.id, 18))} · ${escHtml(a.status || "running")}</span>`);
-    } else {
-      chips.push(`<span class="asst-slot idle">slot ${i + 2} · idle</span>`);
-    }
-  }
-  slotEl.innerHTML = chips.join("");
-  slotEl.querySelectorAll("[data-agent-slot]").forEach(el => {
-    el.addEventListener("click", () => _asstOpenAgent(el.dataset.agentSlot));
-  });
-}
-
 let _asstAgentsPollTimer = null;
-let _asstAgentSlotSig = "";
+let _asstAgentsLoadRetry = 0;
+let _asstAgentsRetryTimer = null;
 
 function _asstAgentsPollStart() {
   if (_asstAgentsPollTimer) return;
@@ -23356,22 +23608,13 @@ function _asstAgentCardInner(a) {
     ${a.result && _asstAgentTerminal(a.status) ? `<div class="asst-agent-result">${escHtml(String(a.result).slice(0, 220))}</div>` : ""}`;
 }
 
-function _asstRenderAgentSlotsIfChanged() {
-  const cap = _asstAgentCap;
-  const active = _asstAgentRows.filter(a => !_asstAgentTerminal(a.status));
-  const sig = JSON.stringify([
-    cap && cap.total, cap && cap.subagents, cap && cap.context_total,
-    cap && cap.context_per_slot, cap && cap.replicas,
-    active.map(a => [a.id, a.status, a.name]),
-  ]);
-  if (sig === _asstAgentSlotSig) return;
-  _asstAgentSlotSig = sig;
-  _asstRenderAgentSlots();
-}
-
 async function _asstLoadAgents(silent) {
   const host = $("#asst-agents-list");
   if (!host) return;
+  if (_asstAgentsRetryTimer) {
+    clearTimeout(_asstAgentsRetryTimer);
+    _asstAgentsRetryTimer = null;
+  }
   const model = $("#asst-chat")?.value || "";
   try {
     const qs = [];
@@ -23389,18 +23632,34 @@ async function _asstLoadAgents(silent) {
         ? `${active}/${cap.subagents} active · ${Math.max(0, cap.subagents - active)} idle`
         : "Sub-agents";
     }
+    _asstAgentsLoadRetry = 0;
     if (silent) _asstPatchAgents();
     else _asstRenderAgents();
     _asstRenderAgentLive();
   } catch (e) {
-    if (!silent) host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
+    if (silent) return;
+    _asstAgentsLoadRetry = Math.min(3, _asstAgentsLoadRetry + 1);
+    if (_asstAgentsLoadRetry <= 3) {
+      const delay = 500 * (2 ** (_asstAgentsLoadRetry - 1));
+      host.innerHTML = `<span class="hint">Reconnecting to agents… (${_asstAgentsLoadRetry}/3)</span>`;
+      _asstAgentsRetryTimer = setTimeout(() => {
+        _asstAgentsRetryTimer = null;
+        const pane = $("#asst-side-agents");
+        if (pane && !pane.hidden) _asstLoadAgents(false);
+      }, delay);
+    } else {
+      host.innerHTML = `<span class="status-bad">${escHtml(e.message || e)}</span>`;
+    }
   }
 }
 
 // Silent live refresh: update text/widths/status in place; only rebuild the
 // card list when the id set/order actually changes (new/removed agents).
 function _asstPatchAgents() {
-  _asstRenderAgentSlotsIfChanged();
+  if (_asstListQuery.agents || _asstListState.agents.page > 1) {
+    _asstRenderAgents();
+    return;
+  }
   const host = $("#asst-agents-list");
   if (!host) return;
   const rows = _asstAgentRows;
@@ -23441,6 +23700,8 @@ function _asstPatchAgents() {
   });
 }
 
+let _asstAgentLiveSig = "";
+
 function _asstRenderAgentLive() {
   const host = $("#asst-agent-live");
   if (!host) return;
@@ -23450,7 +23711,14 @@ function _asstRenderAgentLive() {
   const rows = (_asstAgentRows || []).filter(a =>
     _asstAgentVisible(a) && !_asstAgentTerminal(a.status));
   host.hidden = !rows.length;
-  if (!rows.length) { host.innerHTML = ""; return; }
+  if (!rows.length) {
+    _asstAgentLiveSig = "";
+    host.innerHTML = "";
+    return;
+  }
+  const liveSig = JSON.stringify(rows.map(a => [a.id, a.status, a.name]));
+  if (liveSig === _asstAgentLiveSig && host.children.length) return;
+  _asstAgentLiveSig = liveSig;
   host.innerHTML = '<span class="asst-agent-live-label">Sub-agents</span>' +
     rows.map((a) => {
       const st = a.status || "queued";
@@ -23468,23 +23736,43 @@ function _asstRenderAgentLive() {
   });
 }
 
+let _asstAgentListSig = "";
+
 function _asstRenderAgents() {
-  _asstAgentSlotSig = "";
-  _asstRenderAgentSlots();
   const host = $("#asst-agents-list");
   if (!host) return;
-  if (!_asstAgentRows.length) {
-    host.innerHTML = '<span class="hint">No sub-agents yet. Ask for parallel work and the model can spawn them.</span>';
+  _asstAgentRows = _asstAgentRows.filter(_asstAgentVisible);
+  const q = String(_asstListQuery.agents || "").toLowerCase();
+  const allRows = _asstAgentRows.filter(a =>
+    _asstMatches([a.name, a.task, a.status, a.model, a.result].join(" "), q));
+  const pager = $("#asst-agents-pager");
+  if (!allRows.length) {
+    host.innerHTML = q
+      ? '<span class="hint">No matching sub-agents.</span>'
+      : '<span class="hint">No sub-agents yet. Ask for parallel work and the model can spawn them.</span>';
+    if (pager) pager.innerHTML = "";
+    _asstAgentListSig = "";
     _asstAgentVisibleIds = new Set();
     _asstAgentSelIds.clear();
     // Reset the bulk controls even when the list is now empty (mass delete).
     _asstAgentBulkRender();
     return;
   }
-  _asstAgentRows = _asstAgentRows.filter(_asstAgentVisible);
-  _asstAgentVisibleIds = new Set(_asstAgentRows.map(a => a.id));
-  _asstAgentSelIds = new Set([..._asstAgentSelIds].filter(id => _asstAgentVisibleIds.has(id)));
-  host.innerHTML = _asstAgentRows.map(a => {
+  const info = _asstPageInfo("agents", allRows.length);
+  const rows = allRows.slice(info.start, info.end);
+  const sig = JSON.stringify([q, info.page, info.size, _asstAgentSelectMode,
+    [..._asstAgentSelIds], rows.map(a =>
+      [a.id, a.name, a.status, a.task, a.model, a.todo_done,
+       a.todo_total, a.result, a.board_card_id])]);
+  if (sig === _asstAgentListSig && host.children.length) {
+    _asstRenderAgentLive();
+    return;
+  }
+  _asstAgentListSig = sig;
+  const allIds = new Set(allRows.map(a => a.id));
+  _asstAgentVisibleIds = new Set(rows.map(a => a.id));
+  _asstAgentSelIds = new Set([..._asstAgentSelIds].filter(id => allIds.has(id)));
+  host.innerHTML = rows.map(a => {
     const sel = _asstAgentSelectMode && _asstAgentSelIds.has(a.id) ? " selected" : "";
     return `<div class="asst-agent${sel}" data-agent-id="${escHtml(a.id)}">${_asstAgentCardInner(a)}</div>`;
   }).join("");
@@ -23503,6 +23791,11 @@ function _asstRenderAgents() {
   });
   _asstAgentBulkRender();
   _asstRenderAgentLive();
+  if (pager) pager.innerHTML = _asstPagerHtml("agents", allRows.length);
+  _asstWirePager("asst-agents-pager", "agents", allRows.length, _asstRenderAgents);
+  _asstBindWheelPager("asst-agents-list", "agents", allRows.length, _asstRenderAgents);
+  const _agentCols = Math.max(1, Math.floor((host.clientWidth || 300) / 218));
+  _asstFitRendered("agents", host, allRows.length, _asstRenderAgents, _agentCols);
 }
 
 // Patch one card in place (SSE-live). Returns false when the card is new and
@@ -23559,8 +23852,11 @@ function _asstAgentBulkRender() {
 }
 
 function _asstSelectAllAgents() {
+  const q = String(_asstListQuery.agents || "").toLowerCase();
+  const rows = (_asstAgentRows || []).filter(_asstAgentVisible)
+    .filter(a => _asstMatches([a.name, a.task, a.status, a.model, a.result].join(" "), q));
   _asstAgentSelectMode = true;
-  _asstAgentSelIds = new Set(_asstAgentVisibleIds);
+  _asstAgentSelIds = new Set(rows.map(a => a.id));
   document.querySelectorAll("#asst-agents-list [data-agent-id]").forEach(el => {
     el.classList.toggle("selected", _asstAgentSelIds.has(el.dataset.agentId));
   });
@@ -23589,19 +23885,8 @@ function _asstAgentsUpsert(a) {
   const i = _asstAgentRows.findIndex(x => x.id === a.id);
   if (i >= 0) _asstAgentRows[i] = Object.assign({}, _asstAgentRows[i], a);
   else _asstAgentRows.unshift(a);
-  if (_asstAgentTerminal(a.status) && _asstAgentVisible(a) &&
-      !_asstAgentReported.has(a.id)) {
-    const report = String(a.result || a.error || "").trim();
-    if (report) {
-      _asstAgentReported.add(a.id);
-      const who = a.name || a.id || "Sub-agent";
-      const label = a.status === "error" ? "failed" : "finished";
-      const msg = `**Sub-agent ${who} ${label}**\n\n${report}`;
-      _asstAddMessage("assistant", msg);
-      _asst.history.push({ role: "assistant", content: msg });
-      _asstSaveHistory();
-    }
-  }
+  // Late reports are appended server-side (survives a closed client) and
+  // arrive as a chats/saved event; never post a duplicate here.
   const cap = _asstAgentCap;
   const capEl = $("#asst-agents-cap");
   if (capEl && cap) {
@@ -23609,7 +23894,6 @@ function _asstAgentsUpsert(a) {
     capEl.textContent =
       `${active}/${cap.subagents} active · ${Math.max(0, cap.subagents - active)} idle`;
   }
-  _asstRenderAgentSlotsIfChanged();
   if (!_asstPatchAgentCard(a)) _asstRenderAgents();
   else _asstRenderAgentLive();
 }
@@ -23624,8 +23908,18 @@ function _asstAgentsEvent(ev) {
     const keep = _asstAgentRows.filter(a =>
       _asstAgentVisible(a) && !ids.has(a.id) && _asstAgentTerminal(a.status));
     _asstAgentRows = [...incoming, ...keep];
-    _asstRenderAgents();
+    _asstPatchAgents();
     _asstRenderAgentLive();
+    if (!_asst.requestActive) {
+      if (_asstChatAgentsRunning()) {
+        _asstSetStatus("sub-agents running…", "status-warn");
+        _asstWatchChatAgents();
+      } else if (_asstChatAgentTimer) {
+        clearInterval(_asstChatAgentTimer);
+        _asstChatAgentTimer = null;
+        _asstSetStatus("ready", "status-ok");
+      }
+    }
     return;
   }
   if (ev.type === "agent") {
@@ -23921,9 +24215,11 @@ let _asstChatSelectMode = false;
 let _asstVisibleChatIds = new Set();
 
 function _asstSelectAllVisibleChats() {
-  if (!_asstVisibleChatIds.size) return;
+  const q = (_asst.chatFilter || "").toLowerCase();
+  const rows = (_asst.chatList || []).filter(c => _asstMatches(c.title, q));
+  if (!rows.length) return;
   _asstChatSelectMode = true;
-  _asstChatSel = new Set(_asstVisibleChatIds);
+  _asstChatSel = new Set(rows.map(c => c.id));
   document.querySelectorAll("#asst-chat-list [data-chat-id]").forEach((el) => {
     el.classList.toggle("selected", _asstChatSel.has(el.dataset.chatId));
   });
@@ -24041,14 +24337,44 @@ function _asstChatBackend(c) {
   return name;
 }
 
+let _asstChatListSig = "";
+
+function _asstUpsertChatSummary(c) {
+  if (!c || !c.id) return;
+  const list = _asst.chatList || (_asst.chatList = []);
+  const i = list.findIndex(x => x.id === c.id);
+  if (i >= 0) list[i] = Object.assign({}, list[i], c);
+  else list.unshift(c);
+}
+
+function _asstPatchChatRow(c) {
+  if (!c || !c.id) return false;
+  _asstUpsertChatSummary(c);
+  const el = [...document.querySelectorAll("#asst-chat-list [data-chat-id]")]
+    .find(x => x.dataset.chatId === c.id);
+  if (!el) return false;
+  el.classList.toggle("active", c.id === _asst.chatId);
+  const title = el.querySelector(".asst-chat-item-title");
+  if (title) title.textContent = c.title || "New chat";
+  const metas = el.querySelectorAll(".asst-chat-item-meta");
+  if (metas[0]) {
+    metas[0].textContent = `${c.message_count || 0} msg · ${_asstChatAgo(c.updated)}`;
+  }
+  if (metas[1]) metas[1].textContent = _asstChatBackend(c);
+  return true;
+}
+
 function _asstRenderChatList() {
   const host = $("#asst-chat-list");
   if (!host) return;
   const q = (_asst.chatFilter || "").toLowerCase();
-  const rows = (_asst.chatList || []).filter(c =>
-    !q || String(c.title || "").toLowerCase().includes(q));
-  if (!rows.length) {
+  const allRows = (_asst.chatList || []).filter(c =>
+    _asstMatches(c.title, q));
+  const pager = $("#asst-chat-pager");
+  if (!allRows.length) {
     host.innerHTML = q ? '<span class="hint">No matching chats.</span>' : emptyStateHTML("fa-comments", "No chats yet", "Start a conversation with your Harness.", "New chat", "new-chat");
+    if (pager) pager.innerHTML = "";
+    _asstChatListSig = "";
     _asstKnownChatIds = new Set();
     _asstVisibleChatIds = new Set();
     _asstChatSel.clear();
@@ -24057,10 +24383,18 @@ function _asstRenderChatList() {
     _asstChatBulkRender();
     return;
   }
+  const info = _asstPageInfo("chats", allRows.length);
+  const rows = allRows.slice(info.start, info.end);
+  const sig = JSON.stringify([q, info.page, info.size, _asst.chatId,
+    _asstChatSelectMode, [..._asstChatSel], rows.map(c =>
+      [c.id, c.title, c.message_count, c.updated, c.workspace, c.harness_id])]);
+  if (sig === _asstChatListSig && host.children.length) return;
+  _asstChatListSig = sig;
   const prev = _asstKnownChatIds;
   const next = new Set(rows.map(c => c.id));
+  const allIds = new Set(allRows.map(c => c.id));
   _asstVisibleChatIds = next;
-  _asstChatSel = new Set([..._asstChatSel].filter(id => next.has(id)));
+  _asstChatSel = new Set([..._asstChatSel].filter(id => allIds.has(id)));
   host.innerHTML = rows.map(c => {
     const enter = (prev && !prev.has(c.id)) ? " asst-chat-item-enter" : "";
     const active = c.id === _asst.chatId ? " active" : "";
@@ -24098,6 +24432,10 @@ function _asstRenderChatList() {
       _asstDeleteChat(b.dataset.chatDel);
     });
   });
+  if (pager) pager.innerHTML = _asstPagerHtml("chats", allRows.length);
+  _asstWirePager("asst-chat-pager", "chats", allRows.length, _asstRenderChatList);
+  _asstBindWheelPager("asst-chat-list", "chats", allRows.length, _asstRenderChatList);
+  _asstFitRendered("chats", host, allRows.length, _asstRenderChatList, 1);
 }
 
 async function _asstRefreshChatList() {
@@ -24130,6 +24468,13 @@ async function _asstRestoreChatDesktop(c) {
 
 async function _asstSelectChat(id) {
   if (!id) return;
+  // Re-selecting the chat that is currently streaming must not reload the
+  // persisted (incomplete) transcript over the live DOM.
+  if (_asst.busy || _asst.requestActive) {
+    toast("Finish or stop the current response before switching chats", "warn");
+    _asstRenderChatList();
+    return;
+  }
   try { if (window.__lrfBoardClose) window.__lrfBoardClose(); } catch (_) {}
   try {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
@@ -24333,7 +24678,9 @@ async function _asstSaveHistory() {
     messages: _asst.history.map(m => ({
       role: m.role, content: m.content,
       ...(m.reasoning ? { reasoning: m.reasoning } : {}),
-      ...(Array.isArray(m.tools) && m.tools.length ? { tools: m.tools } : {}),
+      ...(Array.isArray(m.segments) && m.segments.length
+        ? { segments: m.segments }
+        : (Array.isArray(m.tools) && m.tools.length ? { tools: m.tools } : {})),
     })),
     pinned_docs: (_asst.pinnedDocs || []).map(d => d.doc_id),
     workspace: String((_asst.cfg || {}).desktop_agent_workspace || ""),
@@ -24345,9 +24692,11 @@ async function _asstSaveHistory() {
       const c = await api("POST", "/api/assistant/chats", { title: "" });
       _asst.chatId = c.id;
       _asst.chatList = [c, ...(_asst.chatList || []).filter(x => x.id !== c.id)];
+      _asstRenderChatList();
     }
+    let saved = null;
     try {
-      await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}`, payload());
+      saved = await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}`, payload());
     } catch (e) {
       if (e.status !== 404) throw e;
       // Local state is authoritative: the server lost this chat (restart,
@@ -24357,9 +24706,29 @@ async function _asstSaveHistory() {
       _asst.chatId = c.id;
       _asst.activeChatMeta = c;
       _asst.chatList = [c, ...(_asst.chatList || []).filter(x => x.id !== c.id)];
-      await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}`, payload());
+      saved = await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}`, payload());
     }
-    _asstRefreshChatList();
+    if (saved && saved.id) {
+      const count = Array.isArray(saved.messages)
+        ? saved.messages.length : (_asst.history || []).length;
+      const row = (_asst.chatList || []).find(x => x.id === saved.id);
+      if (row) {
+        row.title = saved.title || row.title || "New chat";
+        row.message_count = count;
+        row.updated = saved.updated || Date.now() / 1000;
+        row.active = true;
+      } else {
+        _asst.chatList = [{
+          id: saved.id, title: saved.title || "New chat",
+          message_count: count, updated: saved.updated || Date.now() / 1000,
+          active: true,
+        }, ...(_asst.chatList || [])];
+      }
+      if (_asst.activeChatMeta) {
+        _asst.activeChatMeta.title = saved.title || _asst.activeChatMeta.title;
+      }
+      if (!_asstPatchChatRow(saved)) _asstRenderChatList();
+    }
   } catch (_) {}
 }
 
@@ -24671,7 +25040,14 @@ try {
   if (!Array.isArray(_asst.outbox)) _asst.outbox = [];
 } catch (_) { _asst.outbox = []; }
 
-async function asstSend() {
+async function asstSend(opts = {}) {
+  if (!opts.retry) {
+    _asst.streamRetry = 0;
+    if (_asst.retryTimer) {
+      clearTimeout(_asst.retryTimer);
+      _asst.retryTimer = null;
+    }
+  }
   const input = $("#asst-input");
   let text = (input?.value || "").trim();
   if (text === "/back" && _asstAgentSel) {
@@ -24872,6 +25248,7 @@ async function asstSend() {
       .filter(m => m.role !== "assistant" || String(m.content || "").trim())
       .map(m => ({ role: m.role, content: m.content })),
     system_prompt: $("#asst-system")?.value || "",
+    code_mode: !!$("#asst-code-mode")?.checked,
     images,
     skills: _asstSelectedSkills(),
     mcp_servers: _asstSelectedMcp(),
@@ -24886,7 +25263,9 @@ async function asstSend() {
 
   _asstSetStatus("generating…", "status-warn");
   let full = "", reasoning = "", usedModel = "";
+  let lastSeq = 0;
   let streamSkel = null, renderRaf = 0;
+  let recalled = [], toolTrace = [];
   const t0 = performance.now();
   try {
     if (_asst.stopRequested) {
@@ -24908,23 +25287,25 @@ async function asstSend() {
     const reader = res.body.getReader();
     const dec = new TextDecoder();
     let buf = "";
-    let recalled = [];
-    let toolTrace = [];
-    let segments = [];
-    let segText = "";
-    const flushTextSegment = () => {
-      if (segText.trim()) segments.push({ type: "text", text: segText });
-      segText = "";
+    // One ordered timeline is the source of truth for the final transcript.
+    // Tool rows may still be patched in place while streaming, but their
+    // position is fixed here by the server-assigned event order.
+    let timeline = [], tlText = null;
+    const pushTextDelta = (t) => {
+      if (!t) return;
+      if (!tlText) {
+        tlText = { kind: "text", text: "" };
+        timeline.push(tlText);
+      }
+      tlText.text += t;
     };
     const pushToolSegment = (row) => {
-      flushTextSegment();
-      segments.push({ type: "tool", row });
+      tlText = null;
+      timeline.push({ kind: "tool", row });
     };
-    let lastMemSig = "", lastReasonSig = "";
+    let lastMemSig = "";
     const memSig = () => recalled.map(h =>
       `${h.source || ""}|${h.chunk_index ?? ""}|${String(h.text || h.context || "").slice(0, 80)}`).join("~");
-    // Fallback only when no render skeleton exists yet.
-    const toolHtml = () => _asstToolTraceHtml(toolTrace);
     const memHtml = () => recalled.length
       ? `<details class="hint" style="margin-bottom:6px"><summary>Recalled ${recalled.length} chunk(s)</summary>${recalled.map(h => {
           let where = h.source || "";
@@ -24935,173 +25316,220 @@ async function asstSend() {
           return `<div style="margin:2px 0"><b>${escHtml(where)}</b> — ${escHtml(body)}${doc}</div>`;
         }).join("")}</details>`
       : "";
-    // Incremental tool trace: one persistent <details>, rows appended/updated
-    // in place. Replacing the whole trace on each tool event caused flashes.
-    const patchTrace = (s) => {
-      if (!s) return;
-      const host = s.trace;
-      if (!toolTrace.length) {
-        host.innerHTML = "";
-        host._cards = [];
-        return;
-      }
-      for (let i = 0; i < toolTrace.length; i++) {
-        const t = toolTrace[i];
-        let rec = host._cards[i];
-        if (!rec) {
-          const card = document.createElement("details");
-          card.className = "asst-tool-card asst-tool-trace-row asst-row-in";
-          card.open = false;
-          card.innerHTML = '<summary><span class="asst-tool-name"></span>' +
-            '<code hidden></code><span class="asst-tool-state"></span></summary>' +
-            '<div class="asst-tool-body"></div>';
-          host.appendChild(card);
-          rec = {
-            el: card, name: card.querySelector(".asst-tool-name"),
-            code: card.querySelector("code"), state: card.querySelector(".asst-tool-state"),
-            body: card.querySelector(".asst-tool-body"), argSig: null, sig: null,
-          };
-          host._cards.push(rec);
-          setTimeout(() => card.classList.remove("asst-row-in"), 320);
-        }
-        rec.name.textContent = t.name || "tool";
-        const _st = String(t.status || "").toLowerCase();
-        const running = _st
-          ? !["completed", "failed", "error"].includes(_st)
-          : t.output == null;
-        const text = running ? "" : String(t.output);
-        const failed = !running && /^\[error\]|^\[exit [1-9]/i.test(text.trim());
-        const argText = t.rawArgs || (t.args && Object.keys(t.args).length
-          ? JSON.stringify(t.args) : "");
-        if (rec.argSig !== argText) {
-          rec.argSig = argText;
-          rec.code.hidden = !argText;
-          rec.code.textContent = argText;
-        }
-        const sig = running ? "running" : text;
-        if (rec.sig !== sig) {
-          rec.sig = sig;
-          rec.el.classList.toggle("running", running);
-          rec.el.classList.toggle("done", !running);
-          rec.el.classList.toggle("failed", failed);
-          rec.state.innerHTML = running
-            ? '<i class="fa-solid fa-circle-notch fa-spin"></i> running'
-            : (failed ? '<i class="fa-solid fa-circle-xmark"></i> error'
-                      : '<i class="fa-solid fa-circle-check"></i> done');
-          if (running) {
-            rec.body.innerHTML = '<div class="hint asst-tool-running">running…</div>';
-          } else {
-            rec.body.innerHTML = text ? `<pre>${escHtml(text.slice(0, 4000))}</pre>` : "";
-          }
-        }
-      }
-      for (let i = toolTrace.length; i < (host._cards || []).length; i++) {
-        host._cards[i]?.el?.remove();
-      }
-      host._cards.length = toolTrace.length;
-    };
 
-    // One persistent skeleton per reply: rebuilding innerHTML on every token
-    // reset CSS animations and flickered. The markdown block stays mounted and
-    // only its inner HTML changes; updates are coalesced to one per frame.
-    const ensureSkel = () => {
-      if (streamSkel) return streamSkel;
-      holder.innerHTML = "";
-      const trace = document.createElement("div");
-      trace.className = "asst-tool-cards";
-      const mem = document.createElement("div");
-      const reason = document.createElement("details");
-      reason.className = "chat-reasoning";
-      reason.open = false;
-      reason.hidden = true;
-      reason.innerHTML = '<summary>Thinking…</summary><div class="chat-reasoning-body"></div>';
-      const reasonBody = reason.querySelector(".chat-reasoning-body");
-      const reasonMd = document.createElement("div");
-      reasonMd.className = "md-block";
-      reasonBody.appendChild(reasonMd);
-      const answerWrap = document.createElement("div");
-      answerWrap.className = "chat-answer";
-      const md = document.createElement("div");
-      md.className = "md-block asst-stream-md";
-      answerWrap.appendChild(md);
-      holder.append(reason, trace, mem, answerWrap);
-      streamSkel = { trace, mem, reason, reasonBody, reasonMd, md };
-      return streamSkel;
+    // Live blocks are appended in true stream order. Tool calls stay in one
+    // group only while nothing (text or thinking) separates them.
+    const live = {
+      body: null, mem: null,
+      reasonEl: null, reasonMd: null, reasonEntry: null,
+      toolGroup: null, toolList: null, groupRows: [], rowRec: new Map(),
+      answerEl: null, answerMd: null, answerEntry: null,
     };
-    const appendStreamWords = (s, text) => {
-      if (text.length < (s.rawRendered || 0)) {
-        s.rawRendered = 0;
-        s.rawCarry = "";
-        s.md.innerHTML = "";
+    const ensureBody = () => {
+      if (live.body) return;
+      holder.innerHTML = "";
+      const body = document.createElement("div");
+      body.className = "asst-stream-body";
+      const mem = document.createElement("div");
+      body.appendChild(mem);
+      holder.appendChild(body);
+      live.body = body;
+      live.mem = mem;
+    };
+    const toolHtml = () => _asstToolTraceHtml(toolTrace, { open: false });
+    const closeTools = () => { live.toolGroup = null; live.toolList = null; live.groupRows = []; };
+    const closeAnswer = () => { live.answerEl = null; live.answerMd = null; live.answerEntry = null; };
+    const closeReason = () => { live.reasonEl = null; live.reasonMd = null; live.reasonEntry = null; };
+    const startReason = () => {
+      ensureBody(); closeTools(); closeAnswer();
+      const el = document.createElement("details");
+      el.className = "chat-reasoning asst-fade-in";
+      el.open = false;
+      el.innerHTML = '<summary>Thinking…</summary><div class="chat-reasoning-body"></div>';
+      const body = el.querySelector(".chat-reasoning-body");
+      const md = document.createElement("div");
+      md.className = "md-block asst-think-block";
+      body.appendChild(md);
+      live.body.appendChild(el);
+      live.reasonEl = el; live.reasonMd = md;
+      const entry = { kind: "reasoning", text: "", md };
+      timeline.push(entry);
+      live.reasonEntry = entry;
+      return entry;
+    };
+    const startAnswer = () => {
+      ensureBody(); closeTools(); closeReason();
+      const wrap = document.createElement("div");
+      wrap.className = "chat-answer";
+      const md = document.createElement("div");
+      md.className = "md-block asst-stream-md asst-streaming";
+      wrap.appendChild(md);
+      live.body.appendChild(wrap);
+      live.answerEl = wrap; live.answerMd = md;
+      const entry = { kind: "text", text: "", md, el: wrap,
+                      rawRendered: 0, rawCarry: "" };
+      timeline.push(entry);
+      live.answerEntry = entry;
+      return entry;
+    };
+    const groupState = () => {
+      const metas = live.groupRows.map(_asstToolMeta);
+      const running = metas.some(m => m.running);
+      const failedCount = metas.filter(m => m.failed).length;
+      const failed = !running && failedCount > 0 &&
+        (failedCount === metas.length ||
+         (metas.length > 0 && metas[metas.length - 1].failed));
+      return { metas, running, failed,
+               warn: !running && !failed ? failedCount : 0 };
+    };
+    const syncGroupHeader = () => {
+      if (!live.toolGroup) return;
+      const { metas, running, failed, warn } = groupState();
+      live.toolGroup.classList.toggle("running", running);
+      live.toolGroup.classList.toggle("failed", failed);
+      live.toolGroup.classList.toggle("done", !running && !failed);
+      live.toolGroup._title.textContent =
+        `${metas.length} tool call${metas.length === 1 ? "" : "s"}`;
+      live.toolGroup._names.textContent = _asstToolGroupLabel(metas);
+      live.toolGroup._state.innerHTML =
+        _asstToolStateHtml({ running, failed, warn });
+      const stateName = running ? "running" : (failed ? "failed" : "done");
+      if (live.groupStateName === "running" && stateName === "done") {
+        live.toolGroup.classList.add("asst-batch-done");
+        setTimeout(() => live.toolGroup?.classList.remove("asst-batch-done"), 700);
       }
-      if (text.length === (s.rawRendered || 0)) return;
-      let chunk = (s.rawCarry || "") + text.slice(s.rawRendered || 0);
-      s.rawRendered = text.length;
+      live.groupStateName = stateName;
+    };
+    const ensureToolGroup = () => {
+      ensureBody(); closeAnswer(); closeReason();
+      if (live.toolGroup) return;
+      const el = document.createElement("details");
+      el.className = "asst-tool-batch asst-trace-in";
+      el.open = false;
+      el.innerHTML = '<summary><span class="asst-tool-caret">▸</span>' +
+        '<span class="asst-tool-batch-title"></span>' +
+        '<span class="asst-tool-batch-names"></span>' +
+        '<span class="asst-tool-batch-state"></span></summary>' +
+        '<div class="asst-tool-batch-list"></div>';
+      live.body.appendChild(el);
+      el._title = el.querySelector(".asst-tool-batch-title");
+      el._names = el.querySelector(".asst-tool-batch-names");
+      el._state = el.querySelector(".asst-tool-batch-state");
+      live.toolGroup = el;
+      live.toolList = el.querySelector(".asst-tool-batch-list");
+      live.groupRows = [];
+      live.groupStateName = "";
+    };
+    const updateToolRow = (rec, m) => {
+      if (!rec) return;
+      rec.el.classList.toggle("running", m.running);
+      rec.el.classList.toggle("queued", m.queued);
+      rec.el.classList.toggle("failed", !m.running && !m.queued && m.failed);
+      rec.el.classList.toggle("done", !m.running && !m.queued && !m.failed);
+      if (rec.lastStatus !== m.status) {
+        rec.lastStatus = m.status;
+        if (m.status === "done") {
+          rec.el.classList.add("asst-line-done");
+          setTimeout(() => rec.el.classList.remove("asst-line-done"), 550);
+        }
+      }
+      rec.name.textContent = m.name;
+      if (rec.argSig !== m.args) {
+        rec.argSig = m.args;
+        rec.code.hidden = !m.args;
+        rec.code.textContent = m.args;
+      }
+      const sig = m.status + "|" + m.output;
+      if (rec.sig !== sig) {
+        rec.sig = sig;
+        rec.state.innerHTML = _asstToolStateHtml(m);
+        rec.body.innerHTML = m.running
+          ? '<div class="hint asst-tool-running">running…</div>'
+          : (m.output ? `<pre>${escHtml(m.output.slice(0, 4000))}</pre>` : "");
+      }
+    };
+    const addToolRow = (row) => {
+      ensureToolGroup();
+      const el = document.createElement("details");
+      el.className = "asst-tool-line asst-row-in asst-live-row";
+      el.style.setProperty("--i", String(Math.min(live.groupRows.length, 8)));
+      el.innerHTML = '<summary><span class="asst-tool-name"></span>' +
+        '<code hidden></code><span class="asst-tool-state"></span></summary>' +
+        '<div class="asst-tool-body"></div>';
+      live.toolList.appendChild(el);
+      const rec = {
+        el, name: el.querySelector(".asst-tool-name"),
+        code: el.querySelector("code"), state: el.querySelector(".asst-tool-state"),
+        body: el.querySelector(".asst-tool-body"), argSig: null, sig: null,
+      };
+      live.rowRec.set(row, rec);
+      live.groupRows.push(row);
+      setTimeout(() => el.classList.remove("asst-row-in"), 320);
+      updateToolRow(rec, _asstToolMeta(row));
+      syncGroupHeader();
+    };
+    const refreshToolRow = (row) => {
+      const rec = live.rowRec.get(row);
+      if (!rec || !live.groupRows.includes(row)) { addToolRow(row); return; }
+      updateToolRow(rec, _asstToolMeta(row));
+      syncGroupHeader();
+    };
+    const appendStreamWords = (entry, text) => {
+      if (text.length < (entry.rawRendered || 0)) {
+        entry.rawRendered = 0;
+        entry.rawCarry = "";
+        entry.md.innerHTML = "";
+      }
+      if (text.length === (entry.rawRendered || 0)) return;
+      let chunk = (entry.rawCarry || "") + text.slice(entry.rawRendered || 0);
+      entry.rawRendered = text.length;
       const cut = Math.max(chunk.lastIndexOf(" "), chunk.lastIndexOf("\n"));
-      if (cut < 0 && chunk.length < 80) { s.rawCarry = chunk; return; }
+      if (cut < 0 && chunk.length < 80) { entry.rawCarry = chunk; return; }
       const emit = cut >= 0 ? chunk.slice(0, cut + 1) : chunk;
-      s.rawCarry = cut >= 0 ? chunk.slice(cut + 1) : "";
+      entry.rawCarry = cut >= 0 ? chunk.slice(cut + 1) : "";
       let wordIndex = 0;
       for (const part of (emit.match(/\s+|\S+/g) || [])) {
         if (/^\s+$/.test(part)) {
-          s.md.appendChild(document.createTextNode(part));
+          entry.md.appendChild(document.createTextNode(part));
         } else {
           const span = document.createElement("span");
           span.className = "asst-word-in";
           span.style.animationDelay = Math.min(wordIndex++ * 12, 180) + "ms";
           span.textContent = part;
-          s.md.appendChild(span);
+          entry.md.appendChild(span);
         }
       }
     };
     const doRender = () => {
       renderRaf = 0;
       const logEl = $("#asst-log");
-      const stick = _asst.followStream !== false;
-      const s = ensureSkel();
-      patchTrace(s);
+      ensureBody();
       const ms = memSig();
-      if (ms !== lastMemSig) { lastMemSig = ms; s.mem.innerHTML = memHtml(); }
-      if (reasoning) {
-        if (s.reason.hidden) {
-          s.reason.hidden = false;
-          s.reason.classList.add("asst-fade-in");
-        }
-        if (!s.reason.dataset.opened) {
-          s.reason.dataset.opened = "1";
-          s.reason.open = true;
-        }
-        if (reasoning !== lastReasonSig) {
-          lastReasonSig = reasoning;
-          s.reasonMd.innerHTML = assistantMd(reasoning);
-        }
+      if (ms !== lastMemSig) { lastMemSig = ms; live.mem.innerHTML = memHtml(); }
+      if (live.reasonEntry) {
+        live.reasonMd.innerHTML = _asstReasoningBodyHtml(live.reasonEntry.text);
       }
-      if (full) {
-        _asstStopThinking();
-        s.md.classList.remove("asst-thinking-host");
-        delete s.md.dataset.thinkingShown;
-        if (!s.md.dataset.answerStarted) {
-          s.md.dataset.answerStarted = "1";
-          s.md.classList.add("asst-stream-raw");
-          s.md.innerHTML = "";
-          s.rawRendered = 0;
-          s.rawCarry = "";
+      if (live.answerEntry) {
+        // Render markdown while streaming, not only at the end. Reparse on a
+        // small length/time threshold so headings, lists, and paragraphs are
+        // readable mid-stream without parsing on every animation frame.
+        const entry = live.answerEntry;
+        const txt = String(entry.text || "");
+        const nowMs = performance.now();
+        if (txt.length !== entry.mdLen &&
+            (!entry.mdAt || txt.length - (entry.mdLen || 0) >= 24 ||
+             nowMs - entry.mdAt > 120)) {
+          entry.md.innerHTML = assistantMd(txt);
+          entry.mdLen = txt.length;
+          entry.mdAt = nowMs;
+          entry.rawCarry = "";
         }
-        s.md.classList.add("asst-streaming");
-        appendStreamWords(s, full);
         holder.classList.remove("thinking");
         holder.classList.add("answering");
-      } else {
-        s.md.classList.add("asst-thinking-host");
-        // Render the thinking host once. Replacing it on every memory/tool
-        // event restarted the animation and made "Gathering context" flash.
-        if (!s.md.dataset.thinkingShown) {
-          s.md.dataset.thinkingShown = "1";
-          s.md.innerHTML = _asstThinkingHtml();
-        }
+      } else if (live.reasonEntry) {
         holder.classList.add("thinking");
       }
-      if (stick) logEl.scrollTop = logEl.scrollHeight;
+      if (_asst.followStream !== false) logEl.scrollTop = logEl.scrollHeight;
     };
     const render = () => {
       if (renderRaf) return;
@@ -25115,6 +25543,10 @@ async function asstSend() {
       if (!payload) return;
       if (payload === "[DONE]") { sawDone = true; return; }
       let ev; try { ev = JSON.parse(payload); } catch (_) { return; }
+      if (typeof ev.seq === "number") {
+        if (ev.seq <= lastSeq) return;
+        lastSeq = ev.seq;
+      }
       if (ev.error) throw new Error(ev.error);
       if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
       if (ev.model_info) { usedModel = String(ev.model_info.id || ""); return; }
@@ -25137,6 +25569,16 @@ async function asstSend() {
         }
         return;
       }
+      if (ev.agents_wait) {
+        _asstSetStatus("waiting for sub-agents…", "status-warn");
+        return;
+      }
+      if (ev.reasoning_start) {
+        if (String(reasoning || "").trim()) reasoning += _ASST_THINK_SEP;
+        startReason();
+        return;
+      }
+      if (ev.reasoning_done) { closeReason(); return; }
       if (ev.todos) {
         const cid = ev.todos.chat_id || "";
         if (!cid || cid === (_asst.chatId || "")) {
@@ -25153,13 +25595,16 @@ async function asstSend() {
            (d.index != null && t.streamIndex === d.index)));
         if (!row) {
           row = { name: d.name || "tool", args: {}, rawArgs: "",
-                  output: null, streamId: d.id || "", streamIndex: d.index };
+                  output: null, streamId: d.id || "", streamIndex: d.index,
+                  status: "queued" };
           toolTrace.push(row);
           pushToolSegment(row);
+          addToolRow(row);
         }
         if (d.name) row.name = d.name;
         if (d.id) row.streamId = d.id;
         row.rawArgs = d.arguments || "";
+        refreshToolRow(row);
         render(); return;
       }
       if (ev.tool_call) {
@@ -25173,11 +25618,21 @@ async function asstSend() {
                   status: "pending" };
           toolTrace.push(row);
           pushToolSegment(row);
+          addToolRow(row);
         }
         if (tc.name) row.name = tc.name;
         if (tc.arguments && typeof tc.arguments === "object") row.args = tc.arguments;
         row.rawArgs = "";
-        if (!row.status) row.status = "pending";
+        // Backend executes tool calls one at a time. Only the call just
+        // announced may be running; everything else still waiting is queued.
+        toolTrace.forEach(t => {
+          if (t !== row && t.output == null &&
+              !["completed", "failed", "error"].includes(String(t.status || "").toLowerCase())) {
+            t.status = "queued";
+          }
+        });
+        row.status = "running";
+        refreshToolRow(row);
         render(); return;
       }
       if (ev.tool_update) {
@@ -25188,6 +25643,7 @@ async function asstSend() {
                   streamId: u.id || "", status: u.status || "pending" };
           toolTrace.push(row);
           pushToolSegment(row);
+          addToolRow(row);
         }
         if (u.name) row.name = u.name;
         if (u.arguments && typeof u.arguments === "object"
@@ -25195,7 +25651,10 @@ async function asstSend() {
           row.args = u.arguments;
           row.rawArgs = "";
         }
-        if (u.status) row.status = String(u.status).toLowerCase();
+        if (u.status) {
+          const st = String(u.status).toLowerCase();
+          row.status = st === "pending" ? "queued" : st;
+        }
         if (u.output != null && u.output !== "" && u.output !== "[]") {
           row.output = typeof u.output === "string" ? u.output : JSON.stringify(u.output);
         }
@@ -25203,17 +25662,22 @@ async function asstSend() {
         if (["completed", "failed", "error"].includes(st) && row.output == null) {
           row.output = "";
         }
+        refreshToolRow(row);
         render(); return;
       }
       if (ev.tool_result) {
         const tr = ev.tool_result;
         const byId = tr.id ? toolTrace.find(t => t.streamId === tr.id && t.output == null) : null;
         const row = byId || [...toolTrace].reverse().find(t => t.name === tr.name && t.output == null);
-        if (row) row.output = tr.output || "";
-        else {
+        if (row) {
+          row.output = tr.output || "";
+          row.status = "completed";
+          refreshToolRow(row);
+        } else {
           const orphan = { name: ev.tool_result.name || "tool", args: {}, output: ev.tool_result.output || "" };
           toolTrace.push(orphan);
           pushToolSegment(orphan);
+          addToolRow(orphan);
         }
         if (["spawn_agents", "wait_agents", "cancel_agent"].includes(ev.tool_result.name)) {
           _asstLoadAgents();
@@ -25229,8 +25693,16 @@ async function asstSend() {
       if (Array.isArray(cc)) {
         cc = cc.map(x => (x && typeof x === "object") ? (x.text || "") : String(x)).join("");
       }
-      if (rd) reasoning += rd;
-      if (cc) { full += cc; segText += cc; }
+      if (rd) {
+        reasoning += rd;
+        if (!live.reasonEntry) startReason();
+        live.reasonEntry.text += rd;
+      }
+      if (cc) {
+        full += cc;
+        if (!live.answerEntry) startAnswer();
+        live.answerEntry.text += cc;
+      }
       if (cc || rd) render();
     };
     for (;;) {
@@ -25245,36 +25717,41 @@ async function asstSend() {
     if (!sawDone && !_asst.stopRequested) {
       throw new Error("response interrupted — the connection dropped before completion");
     }
-    flushTextSegment();
     // The SSE turn is over, so no tool can still be running. Close any row
     // whose result event was lost or never emitted.
     toolTrace.forEach((t) => {
       if (t.output == null) t.output = "[finished — no output returned]";
+      refreshToolRow(t);
     });
+    const segments = timeline.map(e => e.kind === "tool"
+      ? { type: "tool", row: e.row }
+      : e.kind === "reasoning"
+        ? { type: "reasoning", text: e.text }
+        : { type: "text", text: e.text });
     if (!full && !reasoning) full = "The model returned no text. Retry the message or switch models.";
+    // Flush the last coalesced delta before tearing down the RAF handle. A
+    // pending frame used to be cancelled here, dropping the final paragraph.
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
-    if (streamSkel) {
-      // Rebuild once in true event order so interleaved narration and tool
-      // cards survive the final frame.
-      holder.innerHTML = (reasoning
-        ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
-        : "") + memHtml() + (segments.length
-          ? _asstSegmentsHtml(segments)
-          : (toolHtml() + `<div class="chat-answer">${_asstAnswerHtml(full || "")}</div>`));
-      streamSkel = null;
-      holder.classList.remove("thinking");
-      holder.classList.add("answering");
-    } else {
-      const finalAnswer = full
-        ? _asstAnswerHtml(full)
-        : (reasoning ? '<p class="hint">No final text was returned.</p>' : _asstAnswerHtml(full));
-      holder.innerHTML = (reasoning
-        ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
-        : "") + memHtml() + (segments.length
-          ? _asstSegmentsHtml(segments)
-          : (toolHtml() + `<div class="chat-answer">${finalAnswer}</div>`));
-    }
+    doRender();
+    // The persisted segments are the canonical transcript. Rebuild the final
+    // live DOM from them so it is byte-for-byte the same view a refresh shows;
+    // this also prevents any live-only duplicate/legacy tool blocks.
+    const finalAnswer = full
+      ? _asstAnswerHtml(full)
+      : (reasoning ? '<p class="hint">No final text was returned.</p>'
+                   : _asstAnswerHtml(full));
+    holder.innerHTML = memHtml() + (segments.length
+      ? _asstSegmentsHtml(segments)
+      : ((reasoning ? _asstReasoningHtml(reasoning) : "") +
+         `<div class="chat-answer">${finalAnswer}</div>`));
+    holder.classList.remove("thinking");
+    holder.classList.add("answering");
     renderMermaidIn(holder);
+    if (_asstTodos.length &&
+        _asstTodos.every(t => t.status === "completed" || t.status === "cancelled")) {
+      _asstTodos = [];
+      _asstRenderTodos();
+    }
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     let displayModel = model;
     if (usedModel) {
@@ -25306,7 +25783,7 @@ async function asstSend() {
       ? { type: "tool", name: (seg.row && seg.row.name) || "tool",
           args: (seg.row && (seg.row.rawArgs || seg.row.args)) || "",
           output: String((seg.row && seg.row.output) || "").slice(0, 8000) }
-      : { type: "text", text: String(seg.text || "") });
+      : { type: seg.type, text: String(seg.text || "") });
     _asst.history.push({ role: "assistant", content: full,
                          ...(reasoning ? { reasoning } : {}),
                          ...(toolTrace.length ? { tools: toolTrace.map(t => ({
@@ -25317,7 +25794,14 @@ async function asstSend() {
     _asstSaveHistory();
     _asst.lastSend = null;
     _asst.lastFailed = null;
-    _asstSetStatus("ready", "status-ok");
+    _asst.streamRetry = 0;
+    await _asstLoadAgents(true).catch(() => {});
+    if (_asstChatAgentsRunning()) {
+      _asstSetStatus("sub-agents running…", "status-warn");
+      _asstWatchChatAgents();
+    } else {
+      _asstSetStatus("ready", "status-ok");
+    }
   } catch (e) {
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     toolTrace.forEach((t) => {
@@ -25327,9 +25811,10 @@ async function asstSend() {
       /abort/i.test(String(e?.message || e));
     if (stopped) {
       holder.innerHTML = (reasoning
-        ? `<details class="chat-reasoning" open><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
-        : "") + toolHtml() + memHtml() +
-        `<div class="chat-answer">${_asstAnswerHtml(full || "_(stopped)_")}</div>`;
+        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+        : "") + memHtml() + (segments.length
+          ? _asstSegmentsHtml(segments)
+          : `<div class="chat-answer">${_asstAnswerHtml(full || "_(stopped)_")}</div>`);
       renderMermaidIn(holder);
       if (full || reasoning) {
         _asst.history.push({ role: "assistant", content: full,
@@ -25345,6 +25830,20 @@ async function asstSend() {
       const msg = (e && e.message) ? String(e.message) : String(e || "request failed");
       const stack = (e && e.stack) ? String(e.stack) : msg;
       _asst.lastFailed = _asst.lastSend;
+      const retryable = /interrupted|connection|network|fetch|unexpected|timeout|temporar/i.test(msg);
+      if (_asst.lastSend && retryable && _asst.streamRetry < 5 && !toolTrace.length) {
+        _asst.streamRetry++;
+        const attempt = _asst.streamRetry;
+        const delay = Math.min(30000, 1500 * (2 ** (attempt - 1))) +
+          Math.floor(Math.random() * 400);
+        _asstSetStatus(`reconnecting… ${attempt}/5`, "status-warn");
+        holder.innerHTML = `<p class="hint">Connection dropped — retrying ${attempt}/5 in ${(delay / 1000).toFixed(1)}s…</p>`;
+        _asst.retryTimer = setTimeout(() => {
+          _asst.retryTimer = null;
+          _asstRetrySend(_asst.lastFailed, true);
+        }, delay);
+        return;
+      }
       holder.innerHTML =
         `<div class="chat-err-card" style="border:1px solid var(--bad,#d05);border-radius:10px;padding:10px 12px">` +
         `<p class="status-bad" style="margin:0 0 8px"><b>Request failed.</b> ${escHtml(msg)}</p>` +
@@ -25375,14 +25874,21 @@ async function asstSend() {
   }
 }
 
-async function _asstRetrySend(info) {
+async function _asstRetrySend(info, auto = false) {
   if (!info) return;
+  if (!auto) {
+    _asst.streamRetry = 0;
+    if (_asst.retryTimer) {
+      clearTimeout(_asst.retryTimer);
+      _asst.retryTimer = null;
+    }
+  }
   const content = info.userContent;
   // Remove the failed turn's user message (and any empty assistant shell) so
   // the retry doesn't duplicate history.
   for (let i = _asst.history.length - 1; i >= 0; i--) {
     const m = _asst.history[i];
-    if (m.role === "assistant" && !String(m.content || "").trim()) {
+    if (m.role === "assistant") {
       _asst.history.splice(i, 1);
       continue;
     }
@@ -25403,7 +25909,7 @@ async function _asstRetrySend(info) {
     _asstAutoGrow();
     input.focus();
   }
-  await asstSend();
+  await asstSend({ retry: true });
 }
 
 async function _asstEnsureDocContext(docIds) {
@@ -25479,6 +25985,11 @@ on("#asst-input", "keydown", (e) => {
   }
 });
 on("#asst-stop-btn", "click", () => {
+  if (_asst.retryTimer) {
+    clearTimeout(_asst.retryTimer);
+    _asst.retryTimer = null;
+  }
+  _asst.streamRetry = 0;
   if (!_asst.busy || !_asst.requestActive) return;
   _asst.stopRequested = true;
   _asstAskClose();
@@ -25496,7 +26007,27 @@ on("#asst-stop-btn", "click", () => {
 });
 on("#asst-chat-search", "input", () => {
   _asst.chatFilter = ($("#asst-chat-search")?.value || "").trim();
+  _asstListState.chats.page = 1;
+  _asstListState.chats.manual = false;
   _asstRenderChatList();
+});
+on("#asst-artifacts-search", "input", () => {
+  _asstListQuery.artifacts = ($("#asst-artifacts-search")?.value || "").trim();
+  _asstListState.artifacts.page = 1;
+  _asstListState.artifacts.manual = false;
+  _asstRenderArtifacts();
+});
+on("#asst-agent-search", "input", () => {
+  _asstListQuery.agents = ($("#asst-agent-search")?.value || "").trim();
+  _asstListState.agents.page = 1;
+  _asstListState.agents.manual = false;
+  _asstRenderAgents();
+});
+on("#asst-auto-search", "input", () => {
+  _asstListQuery.automations = ($("#asst-auto-search")?.value || "").trim();
+  _asstListState.automations.page = 1;
+  _asstListState.automations.manual = false;
+  _asstRenderAutomations();
 });
 on("#asst-input", "input", () => { _asstAutoGrow(); _asstCommandMenu(); });
 window.addEventListener("online", _asstOutboxRender);
@@ -25517,6 +26048,7 @@ on("#asst-chat-select-all", "click", _asstSelectAllVisibleChats);
 
 on("#asst-chat-refresh", "click", _asstRefreshChatList);
 on("#asst-notif-btn", "click", _asstOpenNotifications);
+on("#asst-tasks-refresh", "click", _asstLoadTodos);
 on("#asst-auto-refresh", "click", _asstLoadAutomations);
 on("#asst-auto-new", "click", () => _asstAutoOpen(null));
 on("#asst-auto-close", "click", _asstAutoClose);
@@ -25540,8 +26072,11 @@ on("#asst-artifacts-select-toggle", "click", () => {
   _asstArtifactUpdateBulk();
 });
 on("#asst-artifacts-select-all", "click", () => {
+  const q = String(_asstListQuery.artifacts || "").toLowerCase();
+  const rows = _asstArtifactRows.filter(a =>
+    _asstMatches([a.path, a.source].join(" "), q));
   _asstArtifactSelectMode = true;
-  _asstArtifactSel = new Set(_asstArtifactRows.map(a => a.key || a.path));
+  _asstArtifactSel = new Set(rows.map(a => a.key || a.path));
   document.querySelectorAll("[data-artifact-row]").forEach(r => {
     _asstArtifactPaintRow(r, _asstArtifactSel.has(r.dataset.artifactRow));
   });
@@ -26036,6 +26571,7 @@ function _asstCollectSettings() {
     memory_rerank: !!$("#asst-memory-rerank")?.checked,
     extract_model: v("#asst-extract-model") || "",
     system_prompt: v("#asst-system") || "",
+    code_mode: !!$("#asst-code-mode")?.checked,
     assistant_name: v("#asst-name") || "",
     skills: _asstSelectedSkills(),
     prompts: _asstSelectedPrompts(),
@@ -26105,6 +26641,7 @@ function _asstApplySettings(s) {
   if (s.assistant_name != null && $("#asst-name")) $("#asst-name").value = s.assistant_name;
   _asstApplyAssistantName(s.assistant_name);
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
+  if (s.code_mode != null && $("#asst-code-mode")) $("#asst-code-mode").checked = !!s.code_mode;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
   if (Array.isArray(s.prompts)) _asst.promptsSel = new Set(s.prompts);
   if (Array.isArray(s.mcp_servers)) _asst.mcpSel = new Set(s.mcp_servers);
@@ -26261,6 +26798,14 @@ function _asstStartSettingsStream() {
           }).catch(() => {});
           return;
         }
+        if (msg.type === "todos") {
+          const cid = String(msg.chat_id || "");
+          if (!cid || cid === (_asst.chatId || "")) {
+            _asstTodos = Array.isArray(msg.todos) ? msg.todos : [];
+            _asstRenderTodos();
+          }
+          return;
+        }
         if (msg.type === "chats") {
           if (mine || !_asst.loaded) return;
           if (msg.action === "deleted") {
@@ -26269,7 +26814,16 @@ function _asstStartSettingsStream() {
             _asstHandleRemoteChatDeleted(ids).catch(() => {});
             return;
           }
-          _asstRefreshChatList();
+          if (msg.chat && (msg.action === "saved" || msg.action === "created")) {
+            if (msg.action === "saved" && _asstPatchChatRow(msg.chat)) {
+              // one row changed: do not rebuild the whole list
+            } else {
+              _asstUpsertChatSummary(msg.chat);
+              _asstRenderChatList();
+            }
+          } else {
+            _asstRefreshChatList();
+          }
           if (msg.chat_id && msg.chat_id === _asst.chatId) {
             if (msg.action === "cleared") _asstSelectChat(msg.chat_id);
             else if (msg.action === "saved" &&
@@ -26847,13 +27401,14 @@ setTimeout(_asstNotifPollStart, 1500);
 })();
 
 /* Reusable empty state with a CTA. */
-window.emptyStateHTML = function (icon, title, body, btn, action) {
+function emptyStateHTML(icon, title, body, btn, action) {
   return '<div class="empty-state"><div class="es-icon"><i class="fa-solid ' + icon + '"></i></div>' +
     '<div class="es-title">' + escHtml(title) + '</div>' +
     '<p class="hint">' + escHtml(body) + '</p>' +
     (btn ? '<button type="button" class="small" data-empty-action="' + escHtml(action) + '">' + escHtml(btn) + '</button>' : '') +
     '</div>';
-};
+}
+window.emptyStateHTML = emptyStateHTML;
 document.addEventListener("click", function (e) {
   const b = e.target.closest("[data-empty-action]");
   if (!b) return;

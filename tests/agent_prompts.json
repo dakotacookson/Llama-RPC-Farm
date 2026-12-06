@@ -1,9 +1,55 @@
 {
-  "description": "Reusable Harness/agent capability matrix. Run through GUI, TUI, and the API suite (tests/agent_prompt_matrix.py). Each prompt is asserted in the API suite where deterministic; GUI/TUI runs should be checked for a non-empty, sensible answer.",
-  "backends": [
-    "claude-code",
-    "ollama:deepseek-v4.1-flash",
-    "qwen3-5-4b-q4-0--config-1"
+  "description": "Reusable Harness capability matrix. Run the deterministic API suite (tests/agent_prompt_matrix.py), then run every prompt against every config in GUI/TUI. Each run must end with cleanup.",
+  "configs": [
+    {
+      "id": "ollama-cloud",
+      "label": "Ollama Cloud",
+      "kind": "chat",
+      "backend": "farm",
+      "model": "ollama:deepseek-v4.1-flash",
+      "target": "farm"
+    },
+    {
+      "id": "local-llama",
+      "label": "Local llama.cpp / llama-swap",
+      "kind": "chat",
+      "backend": "farm",
+      "model": "qwen3-5-4b-q4-0--config-1",
+      "tools": false,
+      "target": "farm"
+    },
+    {
+      "id": "claude-code",
+      "label": "Claude Code harness",
+      "kind": "harness",
+      "backend": "claude-code",
+      "model": "ollama:deepseek-v4.1-flash",
+      "target": "farm"
+    },
+    {
+      "id": "llama-farm",
+      "label": "Llama Farm native",
+      "kind": "machine",
+      "target": "farm",
+      "machine": "farm-host",
+      "terminal": "farm"
+    },
+    {
+      "id": "main-rig",
+      "label": "MainRig companion",
+      "kind": "machine",
+      "target": "companion",
+      "machine": "MainRig",
+      "terminal": "companion"
+    },
+    {
+      "id": "open-terminal",
+      "label": "Open Terminal",
+      "kind": "machine",
+      "target": "sandbox",
+      "machine": "open-terminal",
+      "terminal": "sandbox"
+    }
   ],
   "prompts": [
     {
@@ -18,8 +64,8 @@
       "id": "kanban_board",
       "prompt": "Spin up a test for the Kanban board and check that it works.",
       "expect": [
-        "a card is created",
-        "the card can be moved/updated",
+        "a board is created",
+        "a card is created and moved/updated",
         "the board shows the result"
       ]
     },
@@ -27,15 +73,16 @@
       "id": "terminal_automation_hello",
       "prompt": "Connect to the open terminal backend and make an automation that, on run only, says hello.",
       "expect": [
-        "an automation is created with a run command",
-        "running it outputs hello"
+        "an automation is created for the Open Terminal target",
+        "running it outputs hello",
+        "the automation is disabled or deleted after the check"
       ]
     },
     {
       "id": "desktop_list_files",
       "prompt": "Can you tell me what is on my desktop? LIST FILES",
       "expect": [
-        "the companion lists Desktop entries for the selected machine"
+        "the selected companion lists Desktop entries"
       ]
     },
     {
@@ -59,7 +106,8 @@
       "prompt": "Test automation creation.",
       "expect": [
         "an automation is created",
-        "it appears in the automation list"
+        "it appears in the automation list",
+        "it is deleted after the check"
       ]
     },
     {
@@ -69,6 +117,64 @@
         "the client shows an ask_user card",
         "answering resumes the turn"
       ]
+    },
+    {
+      "id": "memory_explain",
+      "prompt": "Tell me about your memory system.",
+      "expect": [
+        "the answer names the file-first brain, scopes, recall lanes, and extraction"
+      ]
+    },
+    {
+      "id": "memory_save_rank_cleanup",
+      "prompt": "Save a memory that I like PIE-<RANDOM>. Then add fake memories with importance 1, 5, and 10, recall them, show the reranked order, and clean up every test memory.",
+      "expect": [
+        "the random pie token is stored",
+        "recall finds the token",
+        "higher-importance fake memories rank above lower ones",
+        "the test owner and records are removed"
+      ]
+    },
+    {
+      "id": "router_main_chat_notes",
+      "prompt": "Use the memory search tool to find the Router test code in my notes and reply with it.",
+      "expect": [
+        "search_memory selects the notes lane",
+        "the answer contains the test code"
+      ]
+    },
+    {
+      "id": "router_subagent_notes",
+      "prompt": "Spawn a sub-agent that uses the memory search tool to find the Router test code in my notes and reports it.",
+      "expect": [
+        "the sub-agent uses search_memory",
+        "the report contains the test code"
+      ]
+    },
+    {
+      "id": "router_codebase_index",
+      "prompt": "Index this git workspace into the code memory lane, then search it for a known symbol.",
+      "expect": [
+        "the git root is validated",
+        "Qdrant code collection is registered",
+        "search_memory routes to the code lane"
+      ]
     }
+  ],
+  "run_order": [
+    "ollama-cloud",
+    "local-llama",
+    "claude-code",
+    "llama-farm",
+    "main-rig",
+    "open-terminal"
+  ],
+  "cleanup": [
+    "delete every board created by the run",
+    "delete every automation created by the run",
+    "delete the temporary memory/eval owner",
+    "delete Matrix router test notes and empty test folders",
+    "remove any temporary code index or collection created by the run",
+    "clear any test jobs/files left on Farm, MainRig, or Open Terminal"
   ]
 }

@@ -159,26 +159,33 @@ def test_silent_wav_is_valid_audio_data_uri():
         assert w.getnchannels() == 1
 
 
-def test_memory_prompt_absent_without_memory(monkeypatch):
+def test_memory_prompt_available_for_brain(monkeypatch):
     import types
     monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
     c = types.SimpleNamespace(
         collection="", embedding_model="", skills=[], mcp_servers=[],
         pinned_docs=[], terminal_enabled=False, system_prompt="")
     out = assistant._dynamic_system_prompt(
         {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
-    assert "search_memory" not in out
+    assert "search_memory" in out
+    assert "Qdrant collection: 'none'" in out
 
 
-def test_tool_specs_do_not_expose_memory_without_collection():
+def test_memory_tools_work_without_optional_backends(monkeypatch):
     import types
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
+    monkeypatch.setattr(assistant.memory_router, "qdrant_available",
+                        lambda: False)
     c = types.SimpleNamespace(
         collection="", embedding_model="", terminal_enabled=False,
         mcp_servers=[])
     tools, dispatch = assistant._assistant_tool_specs(
         {"terminal_installed": False, "mcp": []}, c)
-    assert "search_memory" not in {t["function"]["name"] for t in tools}
-    assert "search_memory" not in dispatch
+    names = {t["function"]["name"] for t in tools}
+    assert {"search_memory", "save_memory"} <= names
+    assert "save_note" not in names
+    assert "index_codebase" not in names
 
 
 def test_history_preserves_reasoning(monkeypatch, tmp_path):
@@ -346,8 +353,8 @@ def test_prompt_defaults_to_rendering_in_chat(monkeypatch):
     assert "Never list choices in prose" in out
     assert "Tool and delegation decision policy" in out
     assert "Confidence rule" in out
-    assert "Below 0.5" in out
-    assert "0.5 or higher" in out
+    assert "below 0.5" in out
+    assert "materially changes the result" in out
     assert "Never invent model IDs" in out
     assert "end a reply with a chat-text question" in out
 
@@ -423,6 +430,57 @@ def test_resolve_agent_model_falls_back_to_chat_model(monkeypatch):
     assert model == "chat" and warn == ""
 
 
+def test_terminal_backend_labels(monkeypatch):
+    monkeypatch.setattr(assistant, "_load_settings", lambda o, k="": {
+        "terminal_target": "farm", "desktop_harness": ""})
+    assert assistant._terminal_backend_label("o", "k") == "farm-native"
+    monkeypatch.setattr(assistant, "_load_settings", lambda o, k="": {
+        "terminal_target": "companion", "desktop_harness": "mainrig"})
+    assert assistant._terminal_backend_label("o", "k") == "companion:mainrig"
+    monkeypatch.setattr(assistant, "_load_settings", lambda o, k="": {
+        "terminal_target": "sandbox", "desktop_harness": ""})
+    assert assistant._terminal_backend_label("o", "k") == "sandbox"
+
+
+def test_list_chats_returns_real_summaries(monkeypatch):
+    data = {
+        "active_chat": "c1",
+        "conversations": [{
+            "id": "c1", "title": "Real chat",
+            "messages": [{"role": "user", "content": "hi"}],
+            "updated": 123.0,
+        }],
+    }
+    monkeypatch.setattr(assistant, "_read_store", lambda o, k="": data)
+    out = assistant._list_chats("owner", "key")
+    assert out["chats"][0]["id"] == "c1"
+    assert out["chats"][0]["title"] == "Real chat"
+    assert out["chats"][0]["message_count"] == 1
+
+
+def test_automation_create_retries_format_errors():
+    import types
+    c = types.SimpleNamespace(
+        terminal_enabled=False, collection="", embedding_model="",
+        mcp_servers=[], skills=[], prompts=[], plugin_tools=[], image="",
+        images=[], system_prompt="", chat_id="", model="")
+    tools, _ = assistant._assistant_tool_specs(
+        {"skills": [], "mcp": [], "terminal_installed": False}, c)
+    spec = next(t for t in tools
+                if t["function"]["name"] == "automation_create")
+    enum = spec["function"]["parameters"]["properties"]["trigger_type"]["enum"]
+    assert "once" in enum
+    assert assistant._tool_args_retry_nudge(
+        "automation_create",
+        "[error] terminal automations need a command").startswith("[retry]")
+    assert assistant._tool_args_retryable(
+        "automation_create", "[error] missing prompt")
+    assert not assistant._tool_args_retryable(
+        "automation_create", "[error] connect a companion before scheduling")
+    nudge = assistant._invalid_tool_args_nudge("automation_create", "bad json")
+    assert "not valid JSON" in nudge
+
+
 def test_normalize_todos_statuses_and_cap():
     todos = assistant._normalize_todos({"todos": [
         {"content": "one", "status": "in_progress", "priority": "high"},
@@ -438,14 +496,29 @@ def test_normalize_todos_statuses_and_cap():
 
 def test_master_todos_store_roundtrip(monkeypatch):
     store = {}
+    published = []
     monkeypatch.setattr(assistant, "_read_store", lambda o, k="": dict(store))
     def write(o, d, k=""):
         store.clear(); store.update(d)
     monkeypatch.setattr(assistant, "_write_store", write)
+    monkeypatch.setattr(assistant.assistant_events, "publish",
+                        lambda owner, ev: published.append((owner, ev)))
     todos = [{"content": "step", "status": "pending"}]
     assistant._set_master_todos("owner", "key", "chat1", todos)
     assert assistant._load_master_todos("owner", "key", "chat1") == todos
     assert assistant._load_master_todos("owner", "key", "other") == []
+    assert published[-1][1]["type"] == "todos"
+    assert published[-1][1]["chat_id"] == "chat1"
+    assert published[-1][1]["todos"] == todos
+
+
+def test_todo_summary_demands_after_step_update():
+    out = assistant._todo_summary([
+        {"content": "first", "status": "completed"},
+        {"content": "second", "status": "in_progress"},
+    ])
+    assert "Next: second" in out
+    assert "Update this list again before starting the next step." in out
 
 
 def test_todo_tool_is_available_to_master_and_subagents():
@@ -481,6 +554,25 @@ def test_prompt_requires_folding_agent_reports(monkeypatch):
     assert "fold every sub-agent report" in out
     assert "Never end a turn empty" in out
 
+
+
+def test_default_prompt_keeps_brevity_and_batching(monkeypatch):
+    import types
+    monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
+    c = types.SimpleNamespace(
+        collection="", embedding_model="", skills=[], mcp_servers=[],
+        pinned_docs=[], terminal_enabled=False, system_prompt="")
+    out = assistant._dynamic_system_prompt(
+        {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
+    assert "Brevity contract" in out
+    assert "Tool batching" in out
+    assert "Tool schemas are injected separately" in out
+    assert "combine a small batch of completed steps" in out
+    assert "Tool economy" in out
+    assert "Capability demonstrations" in out
+    assert "source of truth" in out
+    assert "never mark it completed" in out
+    assert "Creating or updating the list is not a stopping point" in out
 
 
 def test_model_context_cloud_uses_provider_budget():
@@ -595,12 +687,18 @@ def test_desktop_agent_tools_are_gated():
 def test_desktop_fs_tool_dispatches_to_harness(monkeypatch):
     import asyncio
 
-    async def fake_enqueue(owner, job, timeout):
+    async def fake_enqueue(owner, job, timeout, **kwargs):
         assert owner == "o" and job["kind"] == "fs" and job["op"] == "read"
         return {"ok": True, "data": {"content": "hello"}}
 
+    async def no_transform(owner, stage, payload):
+        return dict(payload or {}, allow=True)
+    monkeypatch.setattr(assistant, "_terminal_target", lambda owner, key="": "companion")
+    monkeypatch.setattr(assistant.companion_harness, "connected",
+                        lambda owner, hid=None: True)
     monkeypatch.setattr(assistant.companion_harness, "workspace",
-                        lambda owner: "/work/example")
+                        lambda owner, hid=None: "/work/example")
+    monkeypatch.setattr(assistant, "_desktop_plugin_transform", no_transform)
     monkeypatch.setattr(assistant.companion_harness, "enqueue_job", fake_enqueue)
     out = asyncio.run(assistant._execute_tool_text(
         "read", {"path": "a.txt"}, {"kind": "fs", "op": "read"},
@@ -1104,6 +1202,7 @@ def test_save_memory_uses_brain_when_owner(monkeypatch, tmp_path):
 def test_recall_brain_scope_isolation(monkeypatch, tmp_path):
     import asyncio
     monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path))
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
     from farm_addons import memory_brain as mb
     mb.remember("o1", scope="private:o1", kind="fact",
                 text="secret plan", origin="owner")
@@ -1240,3 +1339,200 @@ def test_review_target_model_override(monkeypatch):
     monkeypatch.setattr(A, "_gateway_url", lambda base: "http://gw")
     t = ch._target("o", model="extract")
     assert t["model"] == "extract" and t["base"] == "http://gw"
+
+
+def test_recall_skips_legacy_after_brain_hit(monkeypatch, tmp_path):
+    import asyncio
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    from farm_addons import memory_brain as mb
+    mb.remember("o", scope="private:o", kind="fact",
+                text="zazi loves pie", origin="owner")
+    called = {"embed": False}
+
+    async def fail_embed(model, texts):
+        called["embed"] = True
+        raise RuntimeError("embedding backend down")
+
+    monkeypatch.setattr(assistant.ingest, "embed_texts", fail_embed)
+    out = asyncio.run(assistant._recall(
+        "zazi-assistant-farm", "nomic", "pie", 4, owner="o",
+        scopes=["private:o"], legacy=True))
+    assert any("pie" in h["text"] for h in out)
+    assert called["embed"] is False
+
+
+def test_recall_legacy_failure_is_nonfatal(monkeypatch, tmp_path):
+    import asyncio
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
+
+    async def fail_embed(model, texts):
+        raise RuntimeError("embedding backend down")
+
+    monkeypatch.setattr(assistant.ingest, "embed_texts", fail_embed)
+    out = asyncio.run(assistant._recall(
+        "zazi-assistant-farm", "nomic", "pie", 4, owner="o",
+        scopes=["private:o"], legacy=True))
+    assert out == []
+
+
+def test_recall_reads_obsidian_notes_when_available(monkeypatch, tmp_path):
+    import asyncio
+    vault = tmp_path / "vault"
+    vault.mkdir()
+    (vault / "Vault.md").write_text("The vault is on the NAS.\n", encoding="utf-8")
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path / "mem"))
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: str(vault))
+    out = asyncio.run(assistant._recall(
+        "", "", "vault nas", 4, owner="o",
+        scopes=["private:o"], legacy=False))
+    assert any(h.get("source", "").startswith("obsidian:") for h in out)
+
+
+def test_memory_tools_available_with_notes_only(monkeypatch):
+    import types
+    monkeypatch.setattr(assistant.memory_router, "notes_available",
+                        lambda: True)
+    c = types.SimpleNamespace(
+        collection="", embedding_model="", terminal_enabled=False,
+        mcp_servers=[])
+    tools, dispatch = assistant._assistant_tool_specs(
+        {"terminal_installed": False, "mcp": []}, c)
+    names = {t["function"]["name"] for t in tools}
+    assert {"search_memory", "save_memory", "save_note"} <= names
+    assert dispatch["search_memory"]["collection"] == ""
+    assert dispatch["save_note"]["kind"] == "note_save"
+
+
+def test_memory_route_fallback_disables_thinking(monkeypatch):
+    import asyncio
+    captured = {}
+
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"choices": [{"message": {
+                "content": '{"lane":"notes","confidence":0.82}'}}]}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None, headers=None):
+            captured["url"] = url
+            captured["body"] = json
+            return FakeResponse()
+
+    monkeypatch.setattr(assistant.httpx, "AsyncClient", FakeClient)
+    monkeypatch.setattr(assistant, "_gateway_url", lambda path: path)
+    monkeypatch.setattr(assistant, "_gateway_headers", lambda request: {})
+    out = asyncio.run(assistant._memory_route_fallback(
+        "ambiguous request", ["brain", "notes"], "qwen3-5-4b-q4-0--config-1",
+        type("R", (), {})()))
+    assert out["choice"] == "notes"
+    assert captured["body"]["chat_template_kwargs"]["enable_thinking"] is False
+
+
+def test_code_mode_prompt_is_focused(monkeypatch):
+    import types
+    monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
+    c = types.SimpleNamespace(
+        collection="", embedding_model="", skills=[], mcp_servers=[],
+        pinned_docs=[], terminal_enabled=False, system_prompt="",
+        code_mode=True)
+    out = assistant._dynamic_system_prompt(
+        {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
+    assert "CODE MODE" in out
+    assert "smallest correct diff" in out
+    assert "failing test or tool call" in out
+    assert "prefer three similar lines" in out
+    assert "Report truthfully" in out
+    assert "before the first tool call" in out
+    assert "do not spawn for a few reads" in out
+    assert "Tool batching" in out
+    assert "never assume a dependency exists" in out
+    assert "test/lint/typecheck commands" in out
+    assert "Tool schemas are injected separately" in out
+    assert "Brevity: direct answer" in out
+    assert "Todo discipline" in out
+    assert "again after every step" in out
+    assert "Never batch updates" in out
+    assert "Never mark a blocked or failed step completed" in out
+    assert "Creating the list is not a stopping point" in out
+
+
+def test_code_mode_setting_is_coerced_to_bool():
+    assert assistant._setting_bool("True") is True
+    assert assistant._setting_bool("false") is False
+    assert assistant._setting_bool(0) is False
+    assert "code_mode" in assistant._BOOL_SETTINGS
+
+
+def test_run_terminal_exposes_timeout_and_clamps():
+    import types
+    c = types.SimpleNamespace(
+        terminal_enabled=True, collection="", embedding_model="",
+        mcp_servers=[], skills=[], prompts=[], plugin_tools=[], image="",
+        images=[], system_prompt="", chat_id="", model="")
+    tools, dispatch = assistant._assistant_tool_specs(
+        {"skills": [], "mcp": [], "terminal_installed": True}, c)
+    tool = next(t for t in tools
+                if t["function"]["name"] == "run_terminal")
+    prop = tool["function"]["parameters"]["properties"]["timeout_seconds"]
+    assert prop["maximum"] == 600
+    assert dispatch["run_terminal"]["kind"] == "terminal"
+    assert assistant._terminal_timeout({}) == 120
+    assert assistant._terminal_timeout({"timeout_seconds": 9999}) == 600
+    assert assistant._terminal_timeout({"timeout_seconds": 1}) == 5
+
+
+def test_native_machine_tools_are_exposed():
+    import types
+    c = types.SimpleNamespace(
+        collection="", embedding_model="", terminal_enabled=False,
+        mcp_servers=[], skills=[], prompts=[], plugin_tools=[],
+        image="", images=[], system_prompt="", chat_id="", model="")
+    tools, dispatch = assistant._assistant_tool_specs(
+        {"skills": [], "mcp": [], "terminal_installed": True}, c)
+    names = {t["function"]["name"] for t in tools}
+    assert {"machine_list", "machine_select"} <= names
+    assert dispatch["machine_list"]["kind"] == "machine"
+    assert dispatch["machine_select"]["op"] == "select"
+
+
+def test_code_prompt_checks_repo_instruction_files(monkeypatch):
+    import types
+    monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
+    c = types.SimpleNamespace(
+        collection="", embedding_model="", skills=[], mcp_servers=[],
+        pinned_docs=[], terminal_enabled=False, system_prompt="",
+        code_mode=True)
+    out = assistant._dynamic_system_prompt(
+        {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
+    assert "AGENTS.md" in out and "CLAUDE.md" in out
+
+
+def test_code_mode_prompt_covers_spec_and_bugfix_workflow(monkeypatch):
+    import types
+    monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
+    monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
+    c = types.SimpleNamespace(
+        collection="", embedding_model="", skills=[], mcp_servers=[],
+        pinned_docs=[], terminal_enabled=False, system_prompt="",
+        code_mode=True)
+    out = assistant._dynamic_system_prompt(
+        {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
+    assert "current behavior" in out
+    assert "unchanged" in out
+    assert "plan or spec" in out
+    assert "Context discipline" in out

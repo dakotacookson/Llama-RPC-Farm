@@ -238,6 +238,12 @@ _NATIVE_TOOLS = [
                    "agent": {"type": "string"},
                    "board_id": {"type": "string"}},
                    "required": ["title"]}),
+    types.Tool(name="farm_board_delete",
+               description=("Delete a farm Kanban board and all of its cards. "
+                            "Use for test cleanup."),
+               inputSchema={"type": "object", "properties": {
+                   "board_id": {"type": "string"}},
+                   "required": ["board_id"]}),
     types.Tool(name="farm_board_verdict",
                description=("Record the final PASS/FAIL review verdict for a "
                             "Kanban card."),
@@ -266,10 +272,17 @@ _NATIVE_TOOLS = [
                inputSchema={"type": "object", "properties": {}}),
     types.Tool(name="farm_machine_select",
                description=("Select the companion machine used by default for "
-                            "farm_companion_* tools. Models can also pass a "
-                            "`machine` per call."),
+                            "farm_companion_* tools. Optionally switch its "
+                            "workspace in the same call."),
                inputSchema={"type": "object", "properties": {
-                   "machine": {"type": "string"}}, "required": ["machine"]}),
+                   "machine": {"type": "string"},
+                   "workspace": {"type": "string"}}, "required": ["machine"]}),
+    types.Tool(name="farm_machine_workspace",
+               description=("Switch the workspace folder on a connected "
+                            "companion machine."),
+               inputSchema={"type": "object", "properties": {
+                   "workspace": {"type": "string"},
+                   "machine": {"type": "string"}}, "required": ["workspace"]}),
     types.Tool(name="farm_companion_info",
                description=("The connected companion machine(s) and which one "
                             "is selected, with its workspace path."),
@@ -324,6 +337,50 @@ _NATIVE_TOOLS = [
                    "machine": {"type": "string", "description": "Target companion id/name (default: selected)"},
                    "patch": {"type": "string"}},
                    "required": ["patch"]}),
+    types.Tool(name="farm_fs_list",
+               description=("List files on the selected backend (companion, "
+                            "farm-native, or sandbox). Use machine to override."),
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string", "description": "farm, sandbox, or companion id/name"},
+                   "path": {"type": "string"}, "limit": {"type": "integer"}}}),
+    types.Tool(name="farm_fs_read",
+               description="Read a file on the selected backend.",
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string"},
+                   "path": {"type": "string"},
+                   "max_bytes": {"type": "integer"}}, "required": ["path"]}),
+    types.Tool(name="farm_fs_glob",
+               description="Glob files on the selected backend.",
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string"},
+                   "pattern": {"type": "string"},
+                   "path": {"type": "string"},
+                   "limit": {"type": "integer"}}, "required": ["pattern"]}),
+    types.Tool(name="farm_fs_grep",
+               description="Search file contents on the selected backend.",
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string"},
+                   "pattern": {"type": "string"},
+                   "path": {"type": "string"},
+                   "glob": {"type": "string"},
+                   "ignore_case": {"type": "boolean"},
+                   "limit": {"type": "integer"}}, "required": ["pattern"]}),
+    types.Tool(name="farm_fs_write",
+               description="Write a file on the selected backend.",
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string"},
+                   "path": {"type": "string"},
+                   "content": {"type": "string"}},
+                   "required": ["path", "content"]}),
+    types.Tool(name="farm_fs_edit",
+               description="Replace text in a file on the selected backend.",
+               inputSchema={"type": "object", "properties": {
+                   "machine": {"type": "string"},
+                   "path": {"type": "string"},
+                   "old_text": {"type": "string"},
+                   "new_text": {"type": "string"},
+                   "replace_all": {"type": "boolean"}},
+                   "required": ["path", "old_text", "new_text"]}),
     types.Tool(name="farm_companion_run",
                description=("Run a shell command on the selected companion "
                             "machine (PowerShell on Windows, bash on Linux/macOS). "
@@ -752,6 +809,12 @@ async def _farm_board_tool(name: str, arguments: dict):
         except Exception:
             pass
         return _text(b)
+    if name == "farm_board_delete":
+        bid = str(arguments.get("board_id") or "").strip()
+        if not bid:
+            return _error("board_id is required", "invalid")
+        return _text({"id": bid,
+                      "deleted": assistant_board.delete_board(owner, bid)})
     board = (str(arguments.get("board_id") or "").strip()
              or assistant_board.current_board(owner))
     if name == "farm_board_create":
@@ -805,23 +868,47 @@ async def _farm_companion_tool(name: str, arguments: dict):
         return _text({"selected": selected, "machines": rows})
     if name == "farm_companion_info":
         return _text({"selected": selected, "harnesses": harnesses})
-    if name == "farm_machine_select":
+    if name in ("farm_machine_select", "farm_machine_workspace"):
         want = str(arguments.get("machine") or "").strip()
-        match = next((h for h in harnesses
-                      if h.get("id") == want or h.get("name") == want), None)
+        match = None
+        if want:
+            match = next((h for h in harnesses
+                          if h.get("id") == want or h.get("name") == want), None)
+            if match is None:
+                return _error("unknown machine " + want, "unknown_machine")
+            if not match.get("connected"):
+                return _error("machine is offline", "harness_offline",
+                              harness=match.get("id"))
+        else:
+            match = next((h for h in harnesses
+                          if h.get("id") == selected), None)
+            if match is None:
+                match = next((h for h in harnesses if h.get("connected")), None)
         if match is None:
-            return _error("unknown machine " + want, "unknown_machine")
-        if not match.get("connected"):
-            return _error("machine is offline", "harness_offline",
-                          harness=match.get("id"))
-        companion_harness.select(owner, str(match.get("id")))
+            return _error("no companion device is selected or connected",
+                          "no_companion")
+        hid = str(match.get("id") or "")
+        if name == "farm_machine_select":
+            companion_harness.select(owner, hid)
+        workspace = str(arguments.get("workspace") or "").strip()
+        if workspace:
+            res = await companion_harness.enqueue_job(
+                owner, {"kind": "fs", "op": "set_workspace",
+                        "args": {"path": workspace}}, 15, harness_id=hid)
+            if not res.get("ok"):
+                return _error(str(res.get("error") or "workspace switch failed"),
+                              "companion_error", harness=hid)
+            data = res.get("data") or {}
+            workspace = str(data.get("workspace") or workspace)
+            companion_harness.set_workspace(owner, workspace, hid, lock=True)
         try:
             import assistant_events
             assistant_events.publish(owner, {"type": "desktop_harnesses"})
         except Exception:
             pass
-        return _text({"selected": match.get("id"),
-                      "name": match.get("name")})
+        return _text({"selected": companion_harness.selected(owner) or hid,
+                      "name": match.get("name"),
+                      "workspace": companion_harness.workspace(owner, hid)})
     want = str(arguments.get("machine") or "").strip()
     if want:
         match = next((h for h in harnesses
@@ -913,6 +1000,62 @@ async def _farm_companion_tool(name: str, arguments: dict):
     return _text(data)
 
 
+async def _farm_fs_tool(name: str, arguments: dict):
+    import access, hashlib
+    import companion_harness
+    tok = _mcp_identity()
+    if not tok:
+        return _error("no farm identity available", "no_identity")
+    owner = hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
+    rec = access.key_record(tok) or {}
+    want = str(arguments.get("machine") or "").strip()
+    target, hid = "", ""
+    if want.lower() in ("farm", "farm-host", "native"):
+        if not rec.get("admin"):
+            return _error("farm-native file access is admin-only", "forbidden")
+        target = "farm"
+    elif want.lower() == "sandbox":
+        target = "sandbox"
+    elif want:
+        hs = companion_harness.harnesses(owner, include_offline=True)
+        match = next((h for h in hs
+                      if h.get("id") == want or h.get("name") == want), None)
+        if not match:
+            return _error("unknown machine " + want, "unknown_machine")
+        if not match.get("connected"):
+            return _error("companion " + want + " is offline", "offline")
+        target, hid = "companion", str(match.get("id") or "")
+    else:
+        if companion_harness.connected(owner):
+            target, hid = "companion", companion_harness.selected(owner)
+        elif rec.get("admin"):
+            target = "farm"
+        else:
+            target = "sandbox"
+    ops = {
+        "farm_fs_list": ("list_dir", ("path", "limit")),
+        "farm_fs_read": ("read", ("path", "max_bytes")),
+        "farm_fs_glob": ("glob", ("pattern", "path", "limit")),
+        "farm_fs_grep": ("grep", ("pattern", "path", "glob",
+                                  "ignore_case", "limit")),
+        "farm_fs_write": ("write", ("path", "content", "mkdir")),
+        "farm_fs_edit": ("edit", ("path", "old_text", "new_text",
+                                  "replace_all")),
+    }
+    op, keys = ops.get(name, ("", ()))
+    if not op:
+        return _error("unknown fs tool " + name, "unknown_tool")
+    args = {k: arguments.get(k) for k in keys
+            if arguments.get(k) is not None}
+    try:
+        from fs_backend import fs_call
+        data = await fs_call(op, args, target=target, owner=owner, hid=hid,
+                             user=owner[:20], session="mcp")
+        return _text(data)
+    except Exception as e:  # noqa: BLE001
+        return _error(str(e), "fs_error", backend=target)
+
+
 async def _native_call(name: str, arguments: dict):
     from . import skills as skills_store, prompts as prompts_store, agents as agent_store
     try:
@@ -978,6 +1121,8 @@ async def call_farm_tool(name: str, arguments: dict):
         return await _farm_automation_tool(name, arguments)
     if name.startswith("farm_board_"):
         return await _farm_board_tool(name, arguments)
+    if name.startswith("farm_fs_"):
+        return await _farm_fs_tool(name, arguments)
     if (name.startswith("farm_companion_")
             or name.startswith("farm_machine_")):
         return await _farm_companion_tool(name, arguments)

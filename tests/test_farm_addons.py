@@ -158,6 +158,8 @@ def test_aggregator_namespacing_and_routing():
     names = [t.name for t in res.root.tools]
     assert "addons_list_servers" in names
     assert "demo__echo" in names
+    assert "farm_board_delete" in names
+    assert "farm_machine_workspace" in names
 
     req = types.CallToolRequest(
         method="tools/call",

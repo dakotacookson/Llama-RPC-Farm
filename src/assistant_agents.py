@@ -485,8 +485,10 @@ def _agent_tokens(a: dict) -> int:
 def _public(a: dict, detail: bool = False) -> dict:
     keys = ("id", "name", "model", "status", "task", "created", "updated",
             "started", "ended", "parent_chat", "run_id", "board_card_id",
-            "agent_profile")
+            "agent_profile", "automation_id", "_report_posted")
     out = {k: a.get(k) for k in keys if k in a}
+    if a.get("_report_posted"):
+        out["report_posted"] = True
     out["context_budget"] = context_per_slot(a.get("model") or "")
     out["context_used"] = _agent_tokens(a)
     todos = a.get("todos") or []
@@ -777,7 +779,7 @@ def cancel_all(owner: str, parent_chat: str | None = None) -> int:
     return n
 
 
-async def wait(agent_ids: list, timeout: float = 300.0) -> list:
+async def wait(agent_ids: list, timeout: float | None = 300.0) -> list:
     evs = []
     for aid in agent_ids:
         a = AGENTS.get(aid)
@@ -787,11 +789,14 @@ async def wait(agent_ids: list, timeout: float = 300.0) -> list:
         if ev is not None:
             evs.append(ev)
     if evs:
-        try:
-            await asyncio.wait_for(asyncio.gather(*(e.wait() for e in evs)),
-                                   timeout=timeout)
-        except asyncio.TimeoutError:
-            pass
+        if timeout is None:
+            await asyncio.gather(*(e.wait() for e in evs))
+        else:
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(*(e.wait() for e in evs)), timeout=timeout)
+            except asyncio.TimeoutError:
+                pass
     return [_public(AGENTS[i], detail=True) for i in agent_ids if i in AGENTS]
 
 

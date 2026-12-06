@@ -55,6 +55,7 @@ GUI through commands and a chat-first interface:
 - providers: `/provider-catalog` (choose a preset, then configure it in a modal), `/provider-remove`
 - tools: `/skills`, `/mcp`, `/prompts`, `/terminal`
 - memory: `/collection`, `/memory status|extract|download|ensure|create|clear|delete`
+- code: `/code [on|off]`, `/workspace [path]`, `/index [farm-host-git-path] [collection]`
 - artifacts/agents: `/artifacts`, `/artifact-download`, `/artifact-delete`; sub-agents appear in the live side panel
 - `/backend [id]` shows or sets this chat's external agent harness (Cloud Harnesses); the header shows a `⇄ <backend>` badge when non-farm.
 - Kanban: `/board` opens a **board picker modal** (choose a board, create one,

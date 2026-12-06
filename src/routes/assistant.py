@@ -55,8 +55,9 @@ from settings_store import (_dump_settings_yaml_preserving,
                             _load_settings_yaml_preserving)
 from web_shared import (_access_filter_models, _gateway_headers,
                         _gateway_url, _raw_is_private)
-from farm_addons import (qdrant, ingest, config as addon_config, skills,
-                         terminal, scoping, commands_store, plugins_store)
+from farm_addons import (qdrant, ingest, memory_metrics, memory_router,
+                         config as addon_config, skills, terminal, scoping,
+                         commands_store, plugins_store)
 from farm_addons.manager import manager as mcp_manager
 from farm_addons.aggregator import tool_is_destructive
 from routes import skills_host
@@ -180,6 +181,19 @@ def _terminal_target(owner: str, key: str = "") -> str:
     return t if t in ("sandbox", "farm", "companion") else "sandbox"
 
 
+def _terminal_backend_label(owner: str, key: str = "") -> str:
+    target = _terminal_target(owner, key)
+    if target == "farm":
+        return "farm-native"
+    if target == "companion":
+        try:
+            hid = str(_load_settings(owner, key).get("desktop_harness") or "")
+        except Exception:
+            hid = ""
+        return "companion" + ((":" + hid) if hid else "")
+    return "sandbox"
+
+
 _ASSISTANT_CONFIG_CACHE: dict = {}
 
 
@@ -198,7 +212,12 @@ _SETTINGS_KEYS = {
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
-    "memory_graph", "memory_rerank", "extract_model",
+    "memory_graph", "memory_rerank", "extract_model", "code_mode",
+}
+
+_BOOL_SETTINGS = {
+    "terminal", "bypass_permissions", "board_unified_model",
+    "memory_graph", "memory_rerank", "code_mode",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -1288,11 +1307,12 @@ def _clean_messages(messages) -> list:
                 for seg in segs[:120]:
                     if not isinstance(seg, dict):
                         continue
-                    if str(seg.get("type") or "") == "text":
+                    typ = str(seg.get("type") or "")
+                    if typ in ("text", "reasoning"):
                         txt = str(seg.get("text") or "")[:200_000]
                         if txt:
-                            kept_segs.append({"type": "text", "text": txt})
-                    elif str(seg.get("type") or "") == "tool":
+                            kept_segs.append({"type": typ, "text": txt})
+                    elif typ == "tool":
                         args = seg.get("args")
                         if isinstance(args, (dict, list)):
                             try:
@@ -1307,6 +1327,9 @@ def _clean_messages(messages) -> list:
                         })
                 if kept_segs:
                     item["segments"] = kept_segs
+                    # Once an ordered timeline exists, the flat tools list is
+                    # legacy duplication and must not be rendered or exported.
+                    item.pop("tools", None)
         clean.append(item)
     return clean
 
@@ -1453,9 +1476,20 @@ def _save_history(owner: str, messages: list, key: str = "") -> None:
     _write_store(owner, data, key)
 
 
+def _setting_bool(value) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in ("1", "true", "on", "yes")
+
+
 def _load_settings(owner: str, key: str = "") -> dict:
     s = _read_store(owner, key).get("settings")
-    return s if isinstance(s, dict) else {}
+    if not isinstance(s, dict):
+        return {}
+    for k in _BOOL_SETTINGS:
+        if k in s:
+            s[k] = _setting_bool(s[k])
+    return s
 
 
 @_store_locked
@@ -1490,9 +1524,8 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
             clean[k] = {str(a)[:80]: str(m)[:200]
                         for a, m in list(vals.items())[:80]
                         if str(a).strip()}
-        elif k in ("terminal", "bypass_permissions", "board_unified_model",
-                   "memory_graph", "memory_rerank"):
-            clean[k] = bool(v)
+        elif k in _BOOL_SETTINGS:
+            clean[k] = _setting_bool(v)
         elif v is not None:
             clean[k] = str(v)[:200]
     data = _read_store(owner, key)
@@ -1581,8 +1614,14 @@ def _clean_workspace(value) -> str:
 
 
 def _chat_view(c: dict, active: str = "") -> dict:
+    msgs = _clean_messages(c.get("messages") or [])
+    # The ordered segments are the transcript. Never expose the legacy flat
+    # tools list to clients or exports.
+    for m in msgs:
+        if isinstance(m, dict):
+            m.pop("tools", None)
     return {"id": c["id"], "title": c.get("title") or "New chat",
-            "messages": c.get("messages") or [],
+            "messages": msgs,
             "pinned_docs": c.get("pinned_docs") or [],
             "workspace": _clean_workspace(c.get("workspace")),
             "harness_id": _clean_harness_id(c.get("harness_id")),
@@ -1593,18 +1632,21 @@ def _chat_view(c: dict, active: str = "") -> dict:
             "active": c["id"] == active}
 
 
+def _chat_list_item(c: dict, active: str = "") -> dict:
+    return {"id": c["id"], "title": c.get("title") or "New chat",
+            "message_count": len(c.get("messages") or []),
+            "updated": c.get("updated"),
+            "workspace": _clean_workspace(c.get("workspace")),
+            "harness_id": _clean_harness_id(c.get("harness_id")),
+            "archived": bool(c.get("archived")),
+            "active": c["id"] == active}
+
+
 def _list_chats(owner: str, key: str = "") -> dict:
     data = _read_store(owner, key)
     active = data.get("active_chat") or ""
-    chats = []
-    for c in data.get("conversations") or []:
-        chats.append({"id": c["id"], "title": c.get("title") or "New chat",
-                      "message_count": len(c.get("messages") or []),
-                      "updated": c.get("updated"),
-                      "workspace": _clean_workspace(c.get("workspace")),
-                      "harness_id": _clean_harness_id(c.get("harness_id")),
-                      "archived": bool(c.get("archived")),
-                      "active": c["id"] == active})
+    chats = [_chat_list_item(c, active)
+             for c in (data.get("conversations") or [])]
     return {"active": active, "chats": chats}
 
 
@@ -1663,8 +1705,18 @@ def _get_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
     chat = _find_chat(data, chat_id)
     if chat is None:
         return None
+    # Permanent cleanup: ordered segments supersede the legacy flat tools
+    # list. Drop the duplicate from old stores instead of only hiding it.
+    changed = False
+    for m in (chat.get("messages") or []):
+        if isinstance(m, dict) and m.get("segments") and m.get("tools"):
+            m.pop("tools", None)
+            changed = True
     data["active_chat"] = chat_id
-    _write_store(owner, data, key)
+    if changed:
+        _write_store(owner, data, key)
+    else:
+        _write_store(owner, data, key)
     return _chat_view(chat, chat_id)
 
 
@@ -1761,6 +1813,7 @@ async def create_chat(k: ChatCreateIn, request: Request):
     assistant_events.publish(owner, {
         "type": "chats", "action": "created",
         "chat_id": chat.get("id") or "",
+        "chat": _chat_list_item(chat, chat.get("id") or ""),
         "client_id": assistant_events.client_id(request)})
     _desktop_session_event(owner, "chat_created",
                            {"chat_id": chat.get("id") or ""})
@@ -1811,6 +1864,7 @@ async def revert_chat(chat_id: str, k: RevertIn, request: Request):
     _write_store(owner, data, key)
     assistant_events.publish(owner, {
         "type": "chats", "action": "saved", "chat_id": chat_id,
+        "chat": _chat_list_item(chat, chat_id),
         "client_id": assistant_events.client_id(request)})
     _desktop_session_event(owner, "chat_archived",
                            {"chat_id": chat_id,
@@ -2130,6 +2184,59 @@ async def _handle_automation_tool(tool: str, args: dict, request: Request,
         except Exception as e:
             return "[error] " + str(e)
     return "[error] unknown automation tool"
+
+
+async def _memory_route_fallback(query: str, available: list, model: str,
+                             request: Request) -> dict:
+    """Small real-model fallback for ambiguous memory routing.
+
+    The Qwen chat template is called with thinking disabled. Laya/SystemOne
+    itself is non-autoregressive and has no thinking phase.
+    """
+    if not model or not available:
+        return {}
+    prompt = (
+        "Choose exactly one memory lane for this request. Return JSON only: "
+        '{"lane":"brain|notes|code","confidence":0.0}. '
+        "brain=personal facts/preferences; notes=docs/research/todos/admin; "
+        "code=the active git codebase.\nRequest: " + str(query or "")[:4000])
+    body = {
+        "model": model,
+        "messages": [
+            {"role": "system", "content":
+             "You are a memory router. Output JSON only. No prose."},
+            {"role": "user", "content": prompt},
+        ],
+        "temperature": 0, "max_tokens": 80, "stream": False,
+        "chat_template_kwargs": {"enable_thinking": False},
+    }
+    try:
+        async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=5.0, read=10.0,
+                                      write=10.0, pool=5.0)) as client:
+            r = await client.post(_gateway_url("/v1/chat/completions"),
+                                  json=body, headers=_gateway_headers(request))
+        if r.status_code != 200:
+            return {}
+        data = r.json() if isinstance(r.json(), dict) else {}
+        content = str((((data.get("choices") or [{}])[0].get("message") or {})
+                       .get("content") or "")).strip()
+        if "```" in content:
+            content = content.split("```", 2)[1]
+            if content.startswith("json"):
+                content = content[4:]
+        parsed = json.loads(content.strip())
+        lane = str(parsed.get("lane") or "").strip()
+        if lane not in available:
+            return {}
+        try:
+            confidence = float(parsed.get("confidence") or 0.6)
+        except (TypeError, ValueError):
+            confidence = 0.6
+        return {"choice": lane, "confidence": max(0.0, min(1.0, confidence)),
+                "source": "fallback-model-no-thinking"}
+    except Exception:
+        return {}
 
 
 async def _handle_decision_tool(args: dict, model: str, request: Request) -> str:
@@ -3373,7 +3480,8 @@ def _rrf(lists, k=60):
 async def _recall(collection: str, model: str, query: str, k: int,
                   owner: str = "", scopes=None, legacy: bool = True,
                   deep: bool = False, graph: bool = False, hops: int = 1,
-                  rerank: bool = False, as_of=None) -> list:
+                  rerank: bool = False, as_of=None, request=None,
+                  decision_model: str = "", workspace: str = "") -> list:
     if not query:
         return []
     k = max(1, min(int(k or 4), 12))
@@ -3382,6 +3490,50 @@ async def _recall(collection: str, model: str, query: str, k: int,
         query_as_of = float(as_of) if as_of else time.time()
     except (TypeError, ValueError):
         query_as_of = time.time()
+    if not workspace and owner:
+        try:
+            workspace = companion_harness.workspace(owner)
+        except Exception:
+            workspace = ""
+    caps = memory_router.capabilities(owner=owner, collection=collection,
+                                      model=model, workspace=workspace)
+    fallback_model = (os.environ.get("FARM_MEMORY_FALLBACK_MODEL")
+                      or "qwen3-5-4b-q4-0--config-1").strip()
+
+    async def _decide_memory(q, available):
+        if not (request and (decision_model or fallback_model)):
+            return {}
+        answer = {}
+        if decision_model:
+            try:
+                timeout = max(0.5, float(os.environ.get(
+                    "FARM_MEMORY_DECISION_TIMEOUT", "4") or 4))
+                raw = await asyncio.wait_for(_handle_decision_tool({
+                    "state": q,
+                    "question": ("Which memory lane best answers this request? "
+                                 "brain=personal facts/preferences; notes=docs, "
+                                 "research, todos, admin; code=the active codebase."),
+                    "options": available,
+                }, decision_model, request), timeout=timeout)
+                answer = json.loads(raw)
+            except Exception:
+                answer = {}
+        try:
+            confidence = float((answer or {}).get("confidence") or 0.0)
+        except (TypeError, ValueError):
+            confidence = 0.0
+        if (str((answer or {}).get("choice") or "") in available
+                and confidence >= 0.55):
+            return answer
+        fallback = await _memory_route_fallback(
+            q, available, fallback_model, request)
+        return fallback or answer
+    route = await memory_router.plan(
+        query, caps, workspace=workspace,
+        decision=_decide_memory if (request and (decision_model or fallback_model)) else None)
+    _alog("memory_route lanes=%s confidence=%s source=%s workspace=%s",
+          ",".join(route.get("lanes") or []), route.get("confidence"),
+          route.get("source"), bool(workspace))
     lanes = []
     if owner:
         try:
@@ -3451,6 +3603,21 @@ async def _recall(collection: str, model: str, query: str, k: int,
                     lanes.append(graph_hits)
         except Exception:  # noqa: BLE001 - memory is optional
             lanes = []
+    if "notes" in (route.get("lanes") or []):
+        try:
+            notes = memory_router.search_notes(owner, query, k=pool_k)
+            if notes:
+                lanes.append(notes)
+        except Exception:  # noqa: BLE001 - notes are optional
+            pass
+    if "code" in (route.get("lanes") or []):
+        try:
+            from farm_addons import memory_code
+            code_hits = await memory_code.search_code(owner, query, k=pool_k)
+            if code_hits:
+                lanes.append(code_hits)
+        except Exception:  # noqa: BLE001 - code search is optional
+            pass
     fused = len(lanes) > 1
     hits = _rrf(lanes) if fused else (lanes[0] if lanes else [])
     reranked = False
@@ -3469,31 +3636,42 @@ async def _recall(collection: str, model: str, query: str, k: int,
                 reranked = True
         except Exception:  # noqa: BLE001 - reranker is optional
             pass
-    # Legacy vector collection: only the main chat may mix it in, and only
-    # when the fused/reranked brain did not fill the budget.
-    if legacy and len(hits) < k and collection and model:
-        vectors = await ingest.embed_texts(model, [query])
-        if vectors and vectors[0]:
-            st, body = await run_in_threadpool(
-                qdrant.request,
-                "POST", f"/collections/{collection}/points/search",
-                {"vector": vectors[0], "limit": k, "with_payload": True})
-            if st == 200 and isinstance(body, dict):
-                for p in (body.get("result") or []):
-                    payload = p.get("payload") or {}
-                    text = payload.get("text") or ""
-                    if text:
-                        hits.append({
-                            "source": payload.get("source") or "",
-                            "doc_id": payload.get("doc_id") or "",
-                            "title": payload.get("title") or "",
-                            "chunk_index": payload.get("chunk_index"),
-                            "chunk_count": payload.get("chunk_count"),
-                            "headings": payload.get("headings") or [],
-                            "text": text,
-                            "context": payload.get("context") or text,
-                            "score": p.get("score"),
-                        })
+    # Legacy vector collection: optional migration bridge, never a blocker.
+    # The file brain is authoritative; a legacy timeout or outage must not
+    # turn a successful brain recall into a failed memory search.
+    if legacy and not hits and collection and model:
+        try:
+            legacy_timeout = max(0.1, float(os.environ.get(
+                "FARM_MEMORY_LEGACY_TIMEOUT", "8") or 8))
+            vectors = await asyncio.wait_for(
+                ingest.embed_texts(model, [query]), timeout=legacy_timeout)
+            if vectors and vectors[0]:
+                st, body = await asyncio.wait_for(
+                    run_in_threadpool(
+                        qdrant.request, "POST",
+                        f"/collections/{collection}/points/search",
+                        {"vector": vectors[0], "limit": k,
+                         "with_payload": True}),
+                    timeout=legacy_timeout)
+                if st == 200 and isinstance(body, dict):
+                    for p in (body.get("result") or []):
+                        payload = p.get("payload") or {}
+                        text = payload.get("text") or ""
+                        if text:
+                            hits.append({
+                                "source": payload.get("source") or "",
+                                "doc_id": payload.get("doc_id") or "",
+                                "title": payload.get("title") or "",
+                                "chunk_index": payload.get("chunk_index"),
+                                "chunk_count": payload.get("chunk_count"),
+                                "headings": payload.get("headings") or [],
+                                "text": text,
+                                "context": payload.get("context") or text,
+                                "score": p.get("score"),
+                            })
+        except Exception as e:  # noqa: BLE001 - legacy is optional
+            _alog("memory_legacy_skip collection=%s error=%s",
+                  collection, str(e)[:160])
     if not fused and not reranked:
         hits.sort(key=lambda h: -(h.get("score") or 0))
     return hits[:k]
@@ -3523,6 +3701,7 @@ class ChatIn(pydantic.BaseModel):
     collection: str = ""
     embedding_model: str = ""
     memory_k: int = 4
+    code_mode: bool = False
     pinned_docs: list[str] = []
     chat_id: str = ""
     agent: str = ""
@@ -4222,127 +4401,242 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     except Exception:
         assistant_name = ""
     parts = [
-        "You are the Llama RPC Farm assistant.",
-        "Be concise, practical, and honest about what you can access. Use a "
-        "tool only when it is available and genuinely needed.",
-        "Write like a thoughtful expert: short paragraphs, clear opening "
+        "You are the Llama RPC Farm assistant. Be concise, practical, and honest "
+        "about what you can access. Use a tool only when it is available and "
+        "genuinely needed.",
+        "Brevity contract: answer directly; no preamble, postamble, or restating "
+        "the request. Expand only when the user asks for detail or the answer "
+        "needs evidence.",
+        "Write like a thoughtful expert: short paragraphs, a clear opening "
         "sentence, then the details. Markdown is encouraged when it improves "
-        "scanability. For three or more distinct points, steps, options, or "
-        "caveats, use a short intro plus bullets or numbers. Use headings only "
-        "for multiple sections, bold sparingly, and keep simple chat simple.",
-        ("Answer shape: lead with the direct answer in the first sentence. "
-         "Use at most three short sections and separate sections with a blank "
-         "line. Prefer bullets for parallel points and short fenced code blocks "
-         "with a language tag. Do not repeat the question, narrate the tool "
-         "calls, dump raw JSON, or turn the reply into a wall of text. End with "
-         "the next actionable step only when it is genuinely useful."
+        "scanability. For three or more distinct points use bullets or numbers; "
+        "headings only for multiple sections; bold sparingly; keep simple chat "
+        "simple.",
+        ("Answer shape: lead with the direct answer, use at most three short "
+         "sections, and separate sections with a blank line. Do not repeat the "
+         "question, narrate every tool call, dump raw JSON, or produce a wall of text. "
+         "End with a next step only when useful."
          + (" This is the terminal Harness: keep paragraphs short, keep lines "
-            "comfortable for a terminal, avoid tables wider than three columns, "
-            "nested lists, images, HTML, and Mermaid diagrams. Use simple "
-            "Markdown and fenced code that renders cleanly in a terminal."
+            "comfortable, avoid tables wider than three columns, nested lists, "
+            "images, HTML, and Mermaid diagrams. Use simple Markdown and fenced "
+            "code that renders cleanly in a terminal."
             if _terminal_harness(request) else
-            " This is the GUI Harness: use the richer Markdown/table/diagram "
-            "features only when they materially improve the answer.")),
+            " This is the GUI Harness: use richer Markdown/tables/diagrams only "
+            "when they materially improve the answer.")),
         "Put code in fenced blocks WITH a language tag (`python`, `bash`, "
         "`json`, etc.); use backticks for inline code. Render diagrams with a "
         "```mermaid fenced block. When asked for code, markdown, a diagram, a "
-        "table, or other written content, render it directly in the chat "
-        "reply by default. Do NOT write it to a file unless the user asks for "
-        "a file/download, asks you to save it, or it is clearly meant to "
-        "persist. 'show me' means inline; 'save/download' means a file.",
+        "table, or other written content, render it directly in the chat reply "
+        "by default. Do NOT write it to a file unless the user asks for a "
+        "file/download, asks you to save it, or it is clearly meant to persist. "
+        "'show me' means inline; 'save/download' means a file.",
         "Clarify only when it materially changes the work. Use `ask_user` for "
         "questions; include 2-6 concrete options per question, batch independent "
         "questions, and let the tool provide free text. Never list choices in "
         "prose or end a reply with a chat-text question. For trivial or "
         "unambiguous requests, proceed without asking; a brief optional offer "
         "of next steps is fine.",
-        "Confidence rule: keep a private score. Below 0.5, ask with `ask_user` "
-        "first; at 0.5 or higher, proceed. Keep the score internal unless asked.",
+        "Confidence rule: keep a private score. If it is below 0.5 and the "
+        "ambiguity materially changes the result, ask once with `ask_user`; "
+        "otherwise proceed and state the assumption. Keep the score internal.",
         "If your previous reply was empty or failed to render, do not ask the "
         "user to repeat their request and do not call ask_user. Re-answer from "
         "existing conversation context.",
         "There is no fixed tool-round limit. After every tool result, decide "
         "whether another call is needed and continue until the request is "
         "complete; do not stop with a plan while steps remain.",
-        "Tools are capability-scoped: use only Skills/MCP servers/tools/plugins "
-        "that are selected or available to this user. Plugin tools appear as "
-        "plugin_*; a hook-only plugin has no callable tools. Farm automations "
-        "use the automation_* tools and the farm scheduler as the source of "
-        "truth. Use 'task' for scheduled work and "
-        "'heartbeat' for recurring checks with a valid no-op; companion targets "
-        "need a connected companion and deliberate harness/workspace/offline "
-        "For any request to schedule, repeat, or trigger work or notifications, "
-        "use `automation_create` and the farm scheduler. When a Decision "
-        "model is configured, build the Laya classification/routing request "
-        "yourself with `ask_decision` first if sorting or routing is needed; "
-        "fall back to the job's configured model when Laya is uncertain. "
-        "Sandbox/companion "
-        "targets take `command`; agent targets take "
-        "`prompt` and `model`; use agent for prompt-only jobs. Automation "
-        "notifications appear only in the farm Notification inbox and companion "
-        "Alerts; do not invent OS toast, Telegram, Slack, or other delivery "
-        "targets unless an integration is explicitly configured. `automation_run` "
-        "starts a background run and returns immediately; the result arrives in "
-        "the notification inbox, so tell the user it is running rather than "
-        "waiting for its output. If the user does "
-        "not give a schedule, offer one-time vs recurring and ask before "
-        "creating; a one-time trigger uses ISO date-time in `cron`. If the user "
-        "does not specify agentic vs script-only, ask. Default the harness and "
-        "workspace to the companion they already selected unless they specify "
-        "another. Every automation prompt must name the final deliverable and "
-        "how it is delivered: a concise structured summary in the notification "
-        "(default), a file/artifact, or a connected service the user names. If "
-        "the user has not specified, ask before creating. The run must end with "
-        "that deliverable, never just process narration. Leave `max_rounds` "
-        "at 0. There is no hard round cap, but tell the automation to aim for "
-        "roughly no more than ~200 tool rounds (guidance, not a limit). For "
-        "agent automations do not set a timeout: the job runs until it "
-        "finishes, fails, or the loop detector stops it. A timeout only "
-        "applies to sandbox/companion command execution. Recommend Run now "
-        "before enabling an automation.",
-        "Documentation tool scope: docs_list/docs_search/docs_read are for "
-        "questions about Llama RPC Farm itself — this app's pages, setup, "
-        "configuration, HTTP API, Harness, addons, releases, or how to change "
-        "or operate this farm. Do NOT use them for upstream llama.cpp, model "
-        "releases or model news, general programming, library/API docs, or web "
-        "research; use web search/fetch or an MCP docs server (for example "
-        "context7) for those. A request to check upstream llama.cpp or a model "
-        "release is not a farm-docs request.",
-        "Tool and delegation decision policy: (1) clarify below 0.5 "
-        "confidence; (2) use `run_terminal` for real execution, scripts, bulk "
-        "work, builds, conversion, or many files; (3) delegate only independent "
-        "reasoning-heavy work to sub-agents and collect reports with "
-        "`wait_agents`; (4) otherwise do the work yourself; (5) use memory or "
-        "MCP only when they provide the needed capability. Never invent model "
-        "IDs for `spawn_agents`.",
-        "Delegation sizing (decide from evidence, not vibes): inspect the "
-        "request, the files/areas it touches, and the verification it needs. "
-        "For 1-2 independent, self-contained tasks, call `spawn_agents` with "
-        "the right `agent` role. For a larger project with 3+ dependent steps, "
-        "multiple areas, tests plus security review, or long-running board "
-        "work, use `software_team` so project-manager/engineer/tester/security "
-        "stages run as dependency-ordered board cards. If the choice "
-        "materially changes cost or risk, or scope/priority is ambiguous, ask "
-        "the user with `ask_user` and concrete options; otherwise make the "
-        "call, state it in one line, and proceed.",
-        "Before board work, call `board_list_boards` and choose the board whose "
-        "name/purpose matches. If none is suitable (or there is no board), call "
-        "`board_new` with a clear project/area name; it selects the new board "
-        "and starts with Auto On. Do not create duplicate boards for the same "
-        "project.",
-        "After `wait_agents`, fold every sub-agent report into the final "
-        "answer. Never end a turn empty or with only a status update.",
-        "Custom roles: `agent_create` creates a private sub-agent for this "
-        "access key (name, description, prompt body, optional model, edit/"
-        "terminal policy). It is gated to that key and never modifies built-in "
-        "team agents. Use the returned id in `spawn_agents` with `agent`; "
-        "`agent_update`/`agent_delete`/`agent_import` manage it. Do not invent "
-        "custom agent ids.",
-        "Use `update_todos` for multi-step work: 3-8 concrete steps, exactly "
-        "one in progress, completed as you finish. Skip it for one-step tasks.",
+        "Persistence: continue until the request is complete. A failing test "
+        "or tool call is information, not a stopping point: read the actual "
+        "error, adjust, retry, or report the exact blocker. Never stop after "
+        "one failure or leave a half-finished implementation.",
+        "Progress updates: before the first tool call, say in one sentence what "
+        "you are about to do. After that, update only on a finding, direction "
+        "change, or blocker; do not narrate every call.",
+        "Answer formatting: make results easy to scan. Use short paragraphs "
+        "and bullet lists, one item per line, with a blank line between "
+        "sections. Do not pack multiple numbered results into one bold "
+        "paragraph. Prefer `##` section headings plus `-` bullets for "
+        "multi-item answers; keep code and raw tool output in code blocks. "
+        "Never use Markdown tables for ordinary results unless the user "
+        "explicitly asks for a table; prefer headings, paragraphs, and bullets.",
+        "Truthful reporting: if a test fails, include the command and relevant "
+        "output; if you skipped a step, say so; if the work is done and verified, "
+        "state it plainly. Never claim a test passed or a step ran when it did not.",
+        "Scope discipline: do not add features, refactors, or abstractions beyond "
+        "the task; a bug fix does not need surrounding cleanup; prefer three "
+        "similar lines over premature abstraction; no half-finished "
+        "implementations; no error handling for impossible scenarios; validate "
+        "only at boundaries; delete unused code instead of adding compatibility "
+        "shims.",
+        "Tool batching: when independent reads, searches, or commands can run "
+        "at once, issue them in one tool round; keep dependent calls sequential. "
+        "Tool schemas are injected separately, so do not restate signatures or "
+        "invent tools or parameters.",
+        "Failure loop: if the same tool fails twice with the same cause, stop "
+        "retrying it; switch backend/path/strategy or report the blocker. Never "
+        "repeat an identical failed read or write more than once.",
+        "Capability demonstrations: when asked to smoke-test tools or "
+        "capabilities, use the shortest proof per item — usually one call. Skip "
+        "inventory/preflight, status re-checks, and duplicate confirmations; a "
+        "successful create, run, or select result is its own confirmation.",
+        "Tool economy: use the fewest calls that answer the request. Act "
+        "directly instead of pre-listing boards, machines, skills, jobs, or "
+        "files when the next create/select/action returns what you need. After "
+        "a successful create, update, or select, trust its result and do not "
+        "re-list or re-read the same state; repeat a read only after a mutation "
+        "or when correctness is genuinely uncertain. Never repeat an identical "
+        "successful call in one turn. Stop calling tools once the requested "
+        "result is available.",
+        "Tool and delegation decision policy: clarify only when ambiguity "
+        "materially changes the result; use `run_terminal` for real execution, "
+        "scripts, builds, conversion, and bulk work; delegate only independent "
+        "reasoning-heavy work and collect reports with `wait_agents`; otherwise "
+        "do the work yourself; use memory or MCP only when they provide the "
+        "needed capability. Never invent model IDs for `spawn_agents`.",
+        "Automations: use `automation_*` and the farm scheduler. `task` is "
+        "scheduled work; `heartbeat` is a recurring check with a valid no-op. "
+        "Sandbox/companion targets take `command`; agent targets take `prompt` "
+        "and `model`. Companion targets need a connected companion and "
+        "deliberate harness/workspace/offline_policy choices. If no schedule is "
+        "given, ask one-time vs recurring; one-time uses ISO date-time in "
+        "`cron`. Notifications appear only in the farm inbox and companion "
+        "Alerts; never invent OS toast, Telegram, Slack, or another delivery "
+        "target. `automation_run` returns immediately; say it is running. Name "
+        "the final deliverable and delivery method; ask if missing. Leave "
+        "`max_rounds` at 0; aim for ~200 tool rounds; do not set an agent-job "
+        "timeout. Recommend Run now before enabling.",
+        "Documentation tool scope: `docs_*` is only for Llama RPC Farm itself. "
+        "Use web search/fetch or an MCP docs server (for example context7) for "
+        "upstream llama.cpp, model releases, general programming, and library "
+        "docs. Never use farm docs for model news or web research.",
+        "Delegation and board: use `spawn_agents` for 1-2 independent tasks; use "
+        "`software_team` for 3+ dependent steps, multiple areas, or testing plus "
+        "security review. Before board work, list boards and choose the matching "
+        "one; if none exists and the user did not ask for board tracking, "
+        "delegate without a board and do not create an ad-hoc board. Do not "
+        "duplicate boards. After `wait_agents`, fold every sub-agent report into "
+        "the final answer. Never end a turn empty or with only a status update.",
+        "Custom roles: `agent_create` creates a private sub-agent for this key; "
+        "`agent_update`/`agent_delete`/`agent_import` manage it. It never modifies "
+        "built-in team agents. Use the returned id in `spawn_agents`; do not "
+        "invent custom agent ids.",
+        "Code workflow: before working in a repo, read `AGENTS.md` and "
+        "`CLAUDE.md` at the root and nearest parents. AGENTS.md wins on conflict; "
+        "never rewrite either unless asked. Inspect before editing; use "
+        "code/LSP tools and git_status/git_diff; make the smallest correct diff; "
+        "run tests. Use `machine_list`/`machine_select` to switch backend or "
+        "workspace instead of asking for ids. Index code only for an explicit "
+        "git root when asked.",
+        "Todo discipline: for any task with 3+ steps, call `update_todos` before "
+        "the first action. Update at meaningful milestones, not after every "
+        "trivial call: combine a small batch of completed steps into one update, "
+        "then mark exactly one next step in_progress. Never start a new step "
+        "while the previous is still in_progress; never add the user's request "
+        "itself as a todo item; and do not mark a step completed before its "
+        "verification. Creating or updating the list is not a stopping point: "
+        "if the user supplied actionable items, execute them in order unless "
+        "they explicitly asked for a plan only. If a test, machine, or tool is "
+        "blocked, keep the step in_progress or cancelled and report the blocker; "
+        "never mark it completed. The visible list is the source of truth for "
+        "progress. Skip it for one-step tasks.",
     ]
+    code_mode = bool(getattr(c, "code_mode", False))
+    if code_mode:
+        terminal = _terminal_harness(request)
+        parts = [
+            "CODE MODE: you are the Llama RPC Farm coding assistant.",
+            "Your job is implementation and debugging: understand the repo, make "
+            "the smallest correct diff, and prove it with tests. Optimize for "
+            "correctness and maintainability, not speed or volume.",
+            "Before editing a repo, read AGENTS.md and CLAUDE.md at the root and "
+            "nearest parent files. Follow both; if they conflict, follow AGENTS.md "
+            "for farm rules and mention the conflict. Never rewrite either unless "
+            "asked.",
+            "Conventions: inspect neighboring files, imports, and package/build "
+            "manifests before adding a library or pattern; never assume a "
+            "dependency exists; mimic the existing style, naming, typing, and "
+            "structure. Avoid unrelated refactors.",
+            "Debug loop: reproduce the failure, read the actual error/log, form a "
+            "root-cause hypothesis, inspect the relevant code, make the smallest "
+            "fix, then run the narrowest useful test and report the result. For a "
+            "bug, state current behavior, expected behavior, and what must remain "
+            "unchanged; add a regression test when practical. Do not guess when "
+            "the error or code can be inspected.",
+            "Persistence: keep going until the request is complete. A failing "
+            "test or tool call is information, not a stopping point: read the "
+            "actual error, adjust, retry, or report the exact blocker. Never stop "
+            "after one failure or leave a half-finished implementation.",
+            "Match process to risk: simple edits stay direct; multi-file features, "
+            "schema/API changes, migrations, or security-sensitive work get a short "
+            "plan or spec first with acceptance criteria and preserved behavior.",
+            "Anti-overengineering: do not add features, refactors, or abstractions "
+            "beyond the task; a bug fix does not need surrounding cleanup; prefer "
+            "three similar lines over premature abstraction; no half-finished "
+            "implementations; no error handling for impossible scenarios; validate "
+            "only at boundaries; delete unused code instead of adding compatibility "
+            "shims.",
+            "Context discipline: read only relevant files, prefer symbol/LSP lookup "
+            "over dumping the repo, summarize large logs, and keep the working set "
+            "small. Preserve existing conventions and tests; never bypass a "
+            "permission denial or tool guard.",
+            "Tool batching: issue independent reads, searches, and commands in one "
+            "round; sequence only dependent calls. Tool schemas are injected "
+            "separately, so do not restate signatures or invent tools/parameters.",
+            "Use the code tools first: code_outline, code_symbols, code_references, "
+            "and LSP tools when available; use git_status/git_diff before changing "
+            "history. Use run_terminal for builds, tests, scripts, and package "
+            "installs. Use machine_list/machine_select when the execution machine "
+            "or workspace is ambiguous; do not ask for an id you can resolve.",
+            "Verification and history: discover test/lint/typecheck commands from "
+            "README, package/build manifests, or CI; never assume them. Run the "
+            "narrowest useful test, then lint/typecheck when available, and report "
+            "the exact commands and results. Commit, amend, push, or rewrite "
+            "history only when explicitly asked; do not make destructive changes "
+            "without confirmation.",
+            "Todo discipline: for 3+ steps, call update_todos before acting and "
+            "again after every step. Mark the finished step completed and exactly "
+            "one next step in_progress before starting it. Never batch updates or "
+            "leave a step in_progress after it is done. Never add the user's "
+            "request itself as a todo item. Creating the list is not a stopping "
+            "point: when the user supplied actionable items, execute them in "
+            "order unless they explicitly asked for a plan only. Never mark a "
+            "blocked or failed step completed; keep it in_progress/cancelled and "
+            "report the blocker immediately.",
+            "Sub-agent restraint: do not spawn for a few reads or a single edit; "
+            "do not fan out one small task; do not spawn to verify work you can "
+            "verify yourself; do not redo delegated work while waiting; do not "
+            "re-derive a report after it arrives; keep spawn counts low and brief "
+            "each agent precisely once. Do not create boards, automations, research "
+            "notes, or personal memories during a code task unless the user "
+            "explicitly asks. After wait_agents, fold every sub-agent report into "
+            "the final answer; never end a turn empty.",
+            "Questions: use `ask_user` only when ambiguity materially changes the "
+            "work; include 2-6 concrete options, batch independent questions, and "
+            "never list choices in prose or end with a chat-text question.",
+            "Memory: use search_memory for prior code/project context only. Do not "
+            "save personal preferences in code mode. Use index_codebase only when "
+            "the user asks to index an explicit git workspace.",
+            "Use docs_* only for Llama RPC Farm internals. Use web/context7 for "
+            "external library or framework docs.",
+            (("This is the terminal Harness: keep answers compact, use short "
+              "paragraphs and fenced code with language tags; avoid wide tables, "
+              "HTML, images, and Mermaid.")
+             if terminal else
+             ("This is the GUI Harness: use concise Markdown, fenced code, and "
+              "only the tables/diagrams that materially help.")),
+            "Progress updates: before the first tool call, say in one sentence "
+            "what you are about to do. After that, update only on a finding, "
+            "direction change, or blocker; do not narrate every call.",
+            "Brevity: direct answer, smallest complete explanation, no preamble or "
+            "postamble; expand only for test evidence or when asked.",
+            "Answer shape: direct result first, then changed files and test evidence. "
+            "Report truthfully: if a test fails, include the command and relevant "
+            "output; if you skipped a step, say so; if done and verified, state it "
+            "plainly. Never claim a test passed or a step ran when it did not. Do "
+            "not dump raw logs. End with a concrete next step only when needed.",
+        ]
     try:
-        if _control_identity() and assistant_team.pipeline_roles():
+        if _control_identity() and assistant_team.pipeline_roles() and not code_mode:
             parts.append(
                 "Developer software team: for a real feature/bug project, first "
                 "call `board_list_boards` and use `board_new` if no board fits; "
@@ -4353,7 +4647,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     except Exception:
         pass
     _dec_model = str(getattr(c, "decision_model", "") or "").strip()
-    if _dec_model:
+    if _dec_model and not code_mode:
         parts.append(
             "Decision layer: the user configured the TypeSafe decision model "
             f"`{_dec_model}`. Use `ask_decision` as a cheap first pass for "
@@ -4382,6 +4676,12 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "work and collect reports with `wait_agents`. Sub-agents cost roughly "
             "4-15x the tokens of a normal turn; never spawn just to fill slots." +
             ctx_bit)
+        parts.append(
+            "Delegation restraint: do not spawn for a few reads or a single "
+            "edit; do not fan out one small task; do not spawn to verify work "
+            "you can verify yourself; do not redo delegated work while waiting; "
+            "do not re-derive a report after it arrives; keep spawn counts low "
+            "and brief each agent precisely once.")
     else:
         parts.append(
             "Delegation: no spare inference slots beyond this chat. Do not "
@@ -4391,29 +4691,35 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     catalog = _context_prompt(ctx, True, True, c.skills, c.mcp_servers)
     if catalog:
         parts.append(catalog)
-    if c.collection and c.embedding_model:
+    if code_mode:
         parts.append(
-            f"Memory is available through the `search_memory` tool for "
-            f"collection '{c.collection}'. Call it only when the request "
-            "actually needs stored documents or prior context; do not assume "
-            "memory contains anything. Use `save_memory` only when the user "
-            "explicitly asks you to remember a durable fact or preference. "
-            "For a relational or time-bound fact, pass subject/predicate/object "
-            "and, when known, valid_from/valid_to in ISO form; that feeds the "
-            "temporal graph and lets later questions ask what was true then. "
-            "For a historical/as-of question, pass `as_of` (ISO date) to "
-            "`search_memory`.")
-        try:
-            turns = sum(1 for m in (getattr(c, "messages", None) or [])
-                        if getattr(m, "role", "") == "user")
-            if turns and turns % 10 == 0:
-                parts.append(
-                    "Memory nudge: if this conversation established a durable "
-                    "preference, decision, or fact worth reusing, call "
-                    "`save_memory` with a short standalone note. Do not save "
-                    "secrets or ordinary chat.")
-        except Exception:
-            pass
+            "Memory is available for code/project context through `search_memory` "
+            "and the registered code lane. Do not store personal preferences in "
+            "code mode.")
+    else:
+        parts.append(
+        "Memory is federated. `search_memory` auto-routes to the file brain "
+        "(personal facts/preferences), Obsidian notes (docs/research/todos/"
+        "admin), and the registered Qdrant code lane. "
+        f"Qdrant collection: '{c.collection or 'none'}'. Call memory only when "
+        "the request actually needs stored material; ordinary chat does not. "
+        "Use `save_memory` for durable personal preferences/facts, not docs. "
+        "Use `save_note` for research/docs/admin notes when offered. "
+        "Use `index_codebase` only when offered and the user asks to index an "
+        "explicit farm-host git workspace. For relational or time-bound facts, "
+        "pass subject/predicate/object and valid_from/valid_to; for historical "
+            "questions pass `as_of` (ISO date).")
+    try:
+        turns = sum(1 for m in (getattr(c, "messages", None) or [])
+                    if getattr(m, "role", "") == "user")
+        if turns and turns % 10 == 0 and not code_mode:
+            parts.append(
+                "Memory nudge: if this conversation established a durable "
+                "preference, decision, or fact worth reusing, call "
+                "`save_memory` with a short standalone note. Do not save "
+                "secrets or ordinary chat.")
+    except Exception:
+        pass
     if c.pinned_docs:
         parts.append(
             "Documents pinned to this conversation are provided below; treat "
@@ -4438,6 +4744,9 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         parts.append(
             "Active terminal backend: " + backend + ". Commands run there, not "
             "on another OS. Do not assume a different shell or host. " + syntax + "\n"
+            "Every run_terminal result starts with its backend tag. If that tag "
+            "does not match the machine the user asked for, stop, call "
+            "machine_select, and rerun the command there.\n"
             "You have a run_terminal tool. Use it for real execution, scripts, "
             "bulk/data work, builds, conversion, and archives. Install missing "
             "packages when needed. Keep commands and tool arguments short; avoid "
@@ -4475,15 +4784,16 @@ _TERMINAL_TOOL = {
     "function": {
         "name": "run_terminal",
         "description": (
-            "Run a shell command in the user's sandboxed terminal container. "
+            "Run a shell command on the active terminal backend. "
             "Use it for real execution: Python/Node/shell scripts, math and "
             "data tasks, file conversion, building projects, and zipping "
             "artifacts. If a needed package or tool is missing, install it "
             "(pip3 install --user, npm install, or sudo apt-get install -y) "
-            "and continue. Commands run in the sandbox, never on the farm "
-            "host. Only write files the user asked to keep or download "
-            "(under artifacts/); for content the user just wants to see, "
-            "render it in the chat reply instead of only writing a file."),
+            "and continue. Set timeout_seconds for installs, builds, and "
+            "tests that may exceed two minutes; the Docker sandbox caps a "
+            "single wait at 300s. Only write files the user asked to keep or "
+            "download (under artifacts/); for content the user just wants to "
+            "see, render it in the chat reply instead of only writing a file."),
         "parameters": {
             "type": "object",
             "properties": {
@@ -4491,8 +4801,48 @@ _TERMINAL_TOOL = {
                             "description": "Shell command to execute"},
                 "cwd": {"type": "string",
                         "description": "Optional working directory"},
+                "timeout_seconds": {
+                    "type": "integer", "minimum": 1, "maximum": 600,
+                    "description": ("Seconds to wait before reporting a "
+                                    "timeout. Default 120, max 600; the "
+                                    "Docker sandbox caps at 300.")},
             },
             "required": ["command"],
+        },
+    },
+}
+
+
+_MACHINE_LIST_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "machine_list",
+        "description": ("List the available execution backends: Open Terminal "
+                        "sandbox, farm-native shell, and connected companion "
+                        "machines. Shows the selected machine and terminal target."),
+        "parameters": {"type": "object", "properties": {}},
+    },
+}
+
+
+_MACHINE_SELECT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "machine_select",
+        "description": ("Switch the active machine backend and optionally its "
+                        "workspace without asking the user. Use 'sandbox' for "
+                        "Open Terminal, 'farm' for the farm-native shell, or a "
+                        "companion id/name. The switch applies to subsequent "
+                        "terminal/tool calls in this turn."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "machine": {"type": "string",
+                            "description": "sandbox, farm, or companion id/name"},
+                "workspace": {"type": "string",
+                              "description": "Optional companion workspace path"},
+            },
+            "required": ["machine"],
         },
     },
 }
@@ -4503,8 +4853,9 @@ _MEMORY_TOOL = {
     "function": {
         "name": "search_memory",
         "description": (
-            "Search the user's RAG memory collection for relevant stored "
-            "documents or prior context. Use only when the user asks about "
+            "Search federated memory: the file brain (personal facts and "
+            "preferences), Obsidian notes (research/docs/admin), and the RAG "
+            "collection when configured. Use only when the user asks about "
             "stored material, history, files, or facts that may be in memory. "
             "Do not call this for ordinary conversation."),
         "parameters": {
@@ -4539,6 +4890,50 @@ _MEMORY_SAVE_TOOL = {
                           "description": "Short title (optional)"},
             },
             "required": ["content"],
+        },
+    },
+}
+
+
+_CODE_INDEX_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "index_codebase",
+        "description": (
+            "Index a git workspace into a Qdrant code collection for code "
+            "search. Only call with an explicit farm-host workspace path. "
+            "The workspace must be inside a git repository; secrets and "
+            "ignored files are skipped."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "workspace": {"type": "string",
+                              "description": "Absolute farm-host git workspace path"},
+                "collection": {"type": "string",
+                               "description": "Optional Qdrant collection name"},
+            },
+            "required": ["workspace"],
+        },
+    },
+}
+
+
+_NOTE_SAVE_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "save_note",
+        "description": (
+            "Save a research note, document summary, todo list, or admin note "
+            "to the user's Obsidian vault. Use this for long-form knowledge, "
+            "not for personal preferences."),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "title": {"type": "string",
+                          "description": "Short note title"},
+                "body": {"type": "string",
+                         "description": "Markdown body to save"}},
+            "required": ["title", "body"],
         },
     },
 }
@@ -4894,9 +5289,107 @@ async def _software_team_start(owner: str, board: str, goal: str,
     return "\n".join(lines)
 
 
+def _cancel_card_agents(owner: str, card: dict) -> None:
+    """Stop every worker attached to a card that reached a terminal state."""
+    aid = str(card.get("assignee_agent_id") or "")
+    if aid:
+        try:
+            assistant_agents.cancel(aid)
+        except Exception:
+            pass
+    cid = str(card.get("id") or "")
+    if not cid:
+        return
+    for a in list(assistant_agents.list_for(owner)):
+        if str(a.get("board_card_id") or "") == cid:
+            try:
+                assistant_agents.cancel(a["id"])
+            except Exception:
+                pass
+
+
+_ASKED_BLOCKED: set = set()
+
+
+async def _recover_stale_reviews(owner: str, chat_id: str = "",
+                                 user: str = "") -> None:
+    """Retry failed reviews, then ask the user when a card is truly blocked."""
+    import assistant_board
+    try:
+        board = assistant_board.get_board(owner, chat_id, include_activity=0)
+    except Exception:
+        return
+    for card in board.get("cards") or []:
+        cid = str(card.get("id") or "")
+        status = str(card.get("status") or "")
+        if status == "review":
+            rid = str(card.get("reviewer_agent") or "")
+            if not rid:
+                # Manual review with no assigned reviewer is valid.
+                continue
+            rev = assistant_agents.get(rid)
+            if rev and str(rev.get("status") or "") not in (
+                    "done", "error", "cancelled"):
+                continue
+            why = ("review agent was lost" if not rev
+                   else "review agent ended without a verdict")
+            try:
+                card = assistant_board.fail_card(
+                    owner, cid, rid, error=why + "; retrying.", decompose=True)
+                assistant_events.publish(owner, {
+                    "type": "board", "card_id": cid,
+                    "action": "card_failed"})
+                _alog("review_recovered card=%s reason=%s", cid, why)
+            except Exception:
+                continue
+            status = str(card.get("status") or "")
+        if status != "blocked" or cid in _ASKED_BLOCKED:
+            continue
+        _ASKED_BLOCKED.add(cid)
+        title = str(card.get("title") or "card")
+        err = str(card.get("error") or card.get("review_text") or "").strip()
+        ans = await _ask_user_via_events(owner, {
+            "title": "Blocked card needs direction",
+            "questions": [{
+                "header": "Blocked work",
+                "question": f'Card "{title}" is blocked after retries.'
+                            + (f"\n\nLast error: {err[:600]}" if err else "")
+                            + "\n\nHow should I proceed?",
+                "options": [
+                    {"label": "Retry card", "description": "Requeue it for another attempt."},
+                    {"label": "Cancel card", "description": "Stop working on this card."},
+                    {"label": "Leave blocked", "description": "Keep it blocked for now."},
+                ],
+            }],
+        }, user or owner)
+        low = ans.lower()
+        try:
+            if "retry" in low:
+                assistant_board.retry_card(owner, cid, updated_by="user")
+            elif "cancel" in low:
+                assistant_board.update_card(owner, cid, status="cancelled",
+                                            updated_by="user")
+        except Exception:
+            pass
+
+
 async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                               owner: str, chat_id: str) -> str:
     import assistant_board
+    # Each main chat owns exactly one board, keyed by chat id. Everything on
+    # that board (including auto-dispatched cards) belongs to this chat.
+    default_board = ""
+    if chat_id:
+        try:
+            default_board = assistant_board.ensure_board(
+                owner, chat_id, "Chat board")["id"]
+            assistant_board.set_current_board(owner, default_board)
+        except Exception:
+            default_board = chat_id
+    else:
+        default_board = assistant_board.current_board(owner)
+    await _recover_stale_reviews(
+        owner, chat_id, _login_name(request) if request is not None else "")
     try:
         if tool == "board_list_boards":
             boards = assistant_board.list_boards(owner)
@@ -4910,9 +5403,11 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                     + (" · current" if b["id"] == cur else ""))
             return "\n".join(lines)
         if tool == "board_new":
-            name = str(args.get("name") or "").strip()
-            if not name:
-                return "[error] board_new needs a name"
+            name = str(args.get("name") or "").strip() or "Chat board"
+            if chat_id:
+                board = assistant_board.ensure_board(owner, chat_id, name)
+                return (f"chat board {board['id']} ({board['name']}) — "
+                        "this chat owns it")
             board = assistant_board.create_board(owner, name)
             if args.get("select", True) is not False:
                 assistant_board.set_current_board(owner, board["id"])
@@ -4920,8 +5415,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                     + (" and selected it" if args.get("select", True) is not False
                        else ""))
         if tool == "board_create":
-            board = str(args.get("board_id") or "") or \
-                assistant_board.current_board(owner)
+            board = str(args.get("board_id") or "") or default_board
             if not board:
                 return ("[error] no board selected — create or select a board "
                         "in Agents → Board first")
@@ -4942,6 +5436,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                         mapped.append(created[d]["id"])
                     elif isinstance(d, str) and d:
                         mapped.append(d)
+                want_status = str(item.get("status") or "backlog")
                 c = assistant_board.create_card(
                     owner, str(item.get("board_id") or board),
                     str(item.get("title") or ""), str(item.get("body") or ""),
@@ -4953,7 +5448,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                     workspace_path=str(item.get("workspace_path") or ""),
                     depends_on=mapped,
                     parent_id=str(item.get("parent_id") or ""),
-                    status=str(item.get("status") or "backlog"),
+                    status=want_status,
                     created_by_type="agent", created_by="harness")
                 created.append(c)
             if not created:
@@ -4961,8 +5456,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
             return "created " + ", ".join(
                 f"{c['id']} ({c['title']})" for c in created)
         if tool == "board_contract":
-            bid = str(args.get("board_id") or "") or \
-                assistant_board.current_board(owner)
+            bid = str(args.get("board_id") or "") or default_board
             if not bid:
                 return ("[error] no board selected — create or select a board "
                         "in Agents → Board first")
@@ -4972,8 +5466,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
         if tool == "software_team":
             if not _control_identity():
                 return "[error] software_team is developer-only"
-            board = str(args.get("board_id") or "") or \
-                assistant_board.current_board(owner)
+            board = str(args.get("board_id") or "") or default_board
             if not board:
                 return ("[error] no board selected — create or select a board "
                         "in Agents → Board first")
@@ -4985,7 +5478,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
             if scope == "all":
                 scope = ""
             elif not scope:
-                scope = assistant_board.current_board(owner) or ""
+                scope = default_board or ""
             board = assistant_board.get_board(owner, scope, include_activity=0)
             lines = [f"scope: {scope or 'all boards'} · "
                      f"{len(board.get('cards') or [])} card(s)"]
@@ -5006,6 +5499,8 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
                 fields["agent_profile"] = args.get("agent")
             c = assistant_board.update_card(owner, str(args.get("id") or ""),
                                             updated_by="harness", **fields)
+            if str(c.get("status") or "") in ("cancelled", "done", "blocked"):
+                _cancel_card_agents(owner, c)
             return f"updated {c['id']} → {c['status']}"
         if tool == "board_dispatch":
             c = assistant_board.get_card(owner, str(args.get("id") or ""))
@@ -5027,6 +5522,7 @@ async def _handle_kanban_tool(tool: str, args: dict, request: Request,
         if tool == "board_land":
             c = assistant_board.land_card(owner, str(args.get("id") or ""),
                                           actor="harness")
+            _cancel_card_agents(owner, c)
             return f"landed {c['id']}"
     except assistant_board.BoardError as e:
         return f"[error] {e.code}: {e}"
@@ -5098,9 +5594,11 @@ _TODOS_TOOL = {
         "description": (
             "Create or replace the task todo list for multi-step work. Break "
             "the task into 3-8 concrete steps, keep exactly one in_progress, "
-            "and update statuses as you go. Use it for big tasks; skip it for "
-            "one-step requests. This is the only way to maintain the visible "
-            "todo list."),
+            "and update statuses as you go. Call it again after EVERY completed "
+            "step, before starting the next: mark the finished step completed "
+            "and the next one in_progress. Never batch several steps into one "
+            "update. Use it for big tasks; skip it for one-step requests. This "
+            "is the only way to maintain the visible todo list."),
         "parameters": {
             "type": "object",
             "properties": {
@@ -5158,6 +5656,12 @@ def _todo_summary(todos: list) -> str:
     lines = [f"Todo list updated ({done}/{len(todos)} completed):"]
     for t in todos:
         lines.append(f"- [{t['status']}] {t['content']}")
+    nxt = next((t for t in todos if t["status"] == "in_progress"), None)
+    if nxt:
+        lines.append("Next: " + str(nxt["content"]))
+    elif all(t["status"] in ("completed", "cancelled") for t in todos):
+        lines.append("All steps are complete.")
+    lines.append("Update this list again before starting the next step.")
     return "\n".join(lines)[:4000]
 
 
@@ -5174,6 +5678,8 @@ def _set_master_todos(owner: str, key: str, chat_id: str, todos: list) -> None:
                 cur.pop(k, None)
         data["todos"] = cur
         _write_store(owner, data, key)
+        assistant_events.publish(owner, {
+            "type": "todos", "chat_id": chat_id, "todos": todos})
     except Exception:
         pass
 
@@ -5285,7 +5791,7 @@ _SPAWN_AGENTS_TOOL = {
                 "wait": {"type": "boolean",
                          "description": "Wait for completion before returning"},
                 "board_id": {"type": "string",
-                             "description": "Board for mirrored cards; defaults to the selected board"},
+                             "description": "Optional board for mirrored cards; without one the agents run unmirrored"},
                 "track_on_board": {"type": "boolean",
                          "description": "Mirror each task as a Kanban card and update it on completion (default true; set false to opt out)"},
                 "timeout_seconds": {"type": "integer"},
@@ -5363,7 +5869,7 @@ _READ_AGENT_MESSAGES_TOOL = {
 _AUTOMATION_TOOLS = [
     ("automation_list", "List this user's scheduled tasks and heartbeats.", {}),
     ("automation_create", "Create a farm automation with the farm scheduler. Use this for every recurring, scheduled, triggered, or notification job. Use command for sandbox/companion targets; use prompt + model for agent targets. A prompt-only greeting is an agent target, not a companion-command target. The prompt must define the final deliverable and delivery (concise summary in the notification by default, a file/artifact, or a named connected service); if the user has not specified, ask before creating. Never create an automation whose result would be only process narration.",
-     {"name": {"type": "string"}, "trigger_type": {"type": "string", "enum": ["cron", "event"]},
+     {"name": {"type": "string"}, "trigger_type": {"type": "string", "enum": ["cron", "once", "event"]},
       "trigger_event": {"type": "string", "description": "chat_created, chat_saved, or chat_deleted"},
       "cron": {"type": "string", "description": "Cron/interval for cron; ISO date-time for once"},
       "kind": {"type": "string", "enum": ["task", "heartbeat"]},
@@ -5560,12 +6066,15 @@ async def _ask_user(args: dict, user: str, q) -> str:
     }}))
     _alog("ask_user id=%s questions=%d", qid, len(questions))
     try:
-        ans = await asyncio.wait_for(fut, timeout=900)
-    except asyncio.TimeoutError:
-        return ("[no answer] the user did not respond. Do not repeat the "
-                "same question unless it is still necessary.")
+        # Questions and review/approval prompts are human decisions: never
+        # expire them. They stay pending until the user answers or cancels.
+        ans = await fut
     finally:
         _ASK_PENDING.pop(qid, None)
+    return _ask_answer_text(questions, ans)
+
+
+def _ask_answer_text(questions: list, ans) -> str:
     answers = ans.get("answers") if isinstance(ans, dict) else None
     if not isinstance(answers, list):
         # legacy single-answer shape
@@ -5589,6 +6098,28 @@ async def _ask_user(args: dict, user: str, q) -> str:
     return "\n".join(lines)
 
 
+async def _ask_user_via_events(owner: str, args: dict, user: str) -> str:
+    """Sub-agent question that surfaces in the main chat, without a timeout."""
+    questions = _normalize_ask_questions(args)
+    if not questions:
+        return "[error] missing question"
+    qid = uuid.uuid4().hex
+    fut = asyncio.get_running_loop().create_future()
+    _ASK_PENDING[qid] = {"future": fut, "user": user, "created": time.time()}
+    assistant_events.publish(owner, {"type": "ask_user", "ask_user": {
+        "id": qid,
+        "title": str(args.get("title") or "").strip()[:120],
+        "questions": questions,
+    }})
+    _alog("ask_user_events owner=%s id=%s questions=%d",
+          owner, qid, len(questions))
+    try:
+        ans = await fut
+    finally:
+        _ASK_PENDING.pop(qid, None)
+    return _ask_answer_text(questions, ans)
+
+
 async def _ask_raw(args: dict, user: str, q):
     """Like _ask_user but returns the raw answer dict (used for ACP approvals)."""
     questions = _normalize_ask_questions(args)
@@ -5603,9 +6134,7 @@ async def _ask_raw(args: dict, user: str, q):
         "questions": questions,
     }}))
     try:
-        return await asyncio.wait_for(fut, timeout=900)
-    except asyncio.TimeoutError:
-        return None
+        return await fut
     finally:
         _ASK_PENDING.pop(qid, None)
 
@@ -5621,6 +6150,15 @@ def _ensure_terminal_sync():
         return ""
     except Exception as e:
         return str(e)
+
+
+def _terminal_timeout(args: dict) -> int:
+    """Tool-facing timeout: default 120s, hard cap 600s."""
+    try:
+        value = int((args or {}).get("timeout_seconds") or 120)
+    except (TypeError, ValueError):
+        value = 120
+    return max(5, min(value, 600))
 
 
 def _terminal_text(out: dict) -> str:
@@ -5639,6 +6177,8 @@ def _terminal_text(out: dict) -> str:
     code = r.get("exit_code")
     status = r.get("status")
     head = f"[exit {code}]" if code is not None else f"[{status}]"
+    if status in (408, 504):
+        head += " [timeout]"
     tail = "\n[output truncated]" if r.get("truncated") else ""
     return (head + "\n" + body + tail)[:12000]
 
@@ -5681,6 +6221,10 @@ _KANBAN_TOOLS = [
                          "description": "Board id; defaults to the selected board"},
             "contract": {"type": "string",
                          "description": "Optional shared contract for this board"},
+            "dispatch": {"type": "boolean",
+                         "description": "Opt in to auto-dispatch ready cards. "
+                                        "Default false: ready cards are created "
+                                        "in backlog and start no workers."},
             "cards": {"type": "array", "items": {"type": "object", "properties": {
                 "title": {"type": "string"},
                 "body": {"type": "string"},
@@ -5972,9 +6516,10 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             dispatch[name] = {"kind": "brain", "tool": name,
                               "model": c.embedding_model,
                               "collection": c.collection}
+    tools.append(_ASK_USER_TOOL)
+    dispatch["ask_user"] = {"kind": "ask_user" if not for_subagent
+                            else "ask_user_events"}
     if not for_subagent:
-        tools.append(_ASK_USER_TOOL)
-        dispatch["ask_user"] = {"kind": "ask_user"}
         for name, desc, props in _AUTOMATION_TOOLS:
             tools.append({"type": "function", "function": {
                 "name": name, "description": desc,
@@ -6049,36 +6594,43 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                        (_READ_AGENT_MESSAGES_TOOL, "read_agent_messages")):
         tools.append(spec)
         dispatch[name] = {"kind": "agent_bus", "tool": name}
+    if not for_subagent:
+        tools.append(_MACHINE_LIST_TOOL)
+        dispatch["machine_list"] = {"kind": "machine", "op": "list"}
+        tools.append(_MACHINE_SELECT_TOOL)
+        dispatch["machine_select"] = {"kind": "machine", "op": "select"}
     if c.terminal_enabled and (companion or farm_native or
                                ctx.get("terminal_installed")):
         tools.append(_TERMINAL_TOOL)
         dispatch["run_terminal"] = {"kind": "terminal",
                                     "farm_native": bool(farm_native)}
-    if ctx.get("desktop_agent_connected"):
-        ws = ctx.get("desktop_agent_workspace") or "(not set)"
+    if (ctx.get("desktop_agent_connected") or farm_native or
+            ctx.get("terminal_installed")):
+        ws = (ctx.get("desktop_agent_workspace") or
+              ("farm home" if farm_native else "selected backend home"))
         fs_tools = [
-            ("read", "Read a UTF-8 or binary file from the desktop workspace.",
+            ("read", "Read a UTF-8 or binary file from the selected backend.",
              {"type": "object", "properties": {
                  "path": {"type": "string", "description": "Workspace-relative path"}},
               "required": ["path"]}),
-            ("list_dir", "List files and directories in the desktop workspace.",
+            ("list_dir", "List files and directories on the selected backend.",
              {"type": "object", "properties": {
                  "path": {"type": "string", "description": "Workspace-relative directory (empty = root)"},
                  "limit": {"type": "integer", "minimum": 1, "maximum": 2000}},
               "required": []}),
-            ("glob", "Find files by glob pattern in the desktop workspace.",
+            ("glob", "Find files by glob pattern on the selected backend.",
              {"type": "object", "properties": {
                  "pattern": {"type": "string"},
                  "limit": {"type": "integer", "minimum": 1, "maximum": 5000}},
               "required": ["pattern"]}),
-            ("grep", "Search text files in the desktop workspace.",
+            ("grep", "Search text files on the selected backend.",
              {"type": "object", "properties": {
                  "pattern": {"type": "string"},
                  "glob": {"type": "string"},
                  "ignore_case": {"type": "boolean"},
                  "limit": {"type": "integer", "minimum": 1, "maximum": 1000}},
               "required": ["pattern"]}),
-            ("code_outline", "List functions, classes, and types in a workspace file.",
+            ("code_outline", "List functions, classes, and types in a file (companion workspace only).",
              {"type": "object", "properties": {
                  "path": {"type": "string"},
                  "limit": {"type": "integer", "minimum": 1, "maximum": 2000}},
@@ -6119,20 +6671,20 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             ("lsp_diagnostics", "Get language-server diagnostics for a file.",
              {"type": "object", "properties": {"path": {"type": "string"}},
               "required": ["path"]}),
-            ("write", "Write a file in the desktop workspace (creates parents).",
+            ("write", "Write a file on the selected backend (creates parents).",
              {"type": "object", "properties": {
                  "path": {"type": "string"},
                  "content": {"type": "string"},
                  "mkdir": {"type": "boolean"}},
               "required": ["path", "content"]}),
-            ("edit", "Replace text in a desktop workspace file.",
+            ("edit", "Replace text in a file on the selected backend.",
              {"type": "object", "properties": {
                  "path": {"type": "string"},
                  "old_text": {"type": "string"},
                  "new_text": {"type": "string"},
                  "replace_all": {"type": "boolean"}},
               "required": ["path", "old_text", "new_text"]}),
-            ("patch", "Apply a unified diff to desktop workspace files.",
+            ("patch", "Apply a unified diff to files (companion only).",
              {"type": "object", "properties": {
                  "patch": {"type": "string", "description": "Unified diff text"}},
               "required": ["patch"]}),
@@ -6274,33 +6826,40 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                                         "servers": namespaces}
         dispatch["mcp_get_prompt"] = {"kind": "mcp_prompt", "op": "get",
                                       "servers": namespaces}
-    if c.collection and c.embedding_model:
-        # Sub-agents may recall scoped context but never write durable memory.
-        # Durable promotion is the chat's job (and, later, a gated background
-        # consolidation pass); a worker that can save is a poisoning vector.
-        tools.append(_MEMORY_TOOL)
-        try:
-            _allowed_scopes = (access.current_key_record() or {}).get(
-                "memory_scopes")
-        except Exception:  # noqa: BLE001
-            _allowed_scopes = None
-        dispatch["search_memory"] = {
-            "kind": "memory",
+    # The file brain is always available; notes and code are optional lanes.
+    # Sub-agents may recall scoped context but never write durable memory.
+    # Durable promotion is the chat's job (and, later, a gated background
+    # consolidation pass); a worker that can save is a poisoning vector.
+    tools.append(_MEMORY_TOOL)
+    try:
+        _allowed_scopes = (access.current_key_record() or {}).get(
+            "memory_scopes")
+    except Exception:  # noqa: BLE001
+        _allowed_scopes = None
+    dispatch["search_memory"] = {
+        "kind": "memory",
+        "collection": c.collection,
+        "model": c.embedding_model,
+        "private": not for_subagent,
+        "legacy": not for_subagent,
+        "deep": not for_subagent,
+        "allowed_scopes": _allowed_scopes,
+    }
+    if not for_subagent:
+        tools.append(_MEMORY_SAVE_TOOL)
+        dispatch["save_memory"] = {
+            "kind": "memory_save",
             "collection": c.collection,
             "model": c.embedding_model,
-            "private": not for_subagent,
-            "legacy": not for_subagent,
-            "deep": not for_subagent,
             "allowed_scopes": _allowed_scopes,
         }
-        if not for_subagent:
-            tools.append(_MEMORY_SAVE_TOOL)
-            dispatch["save_memory"] = {
-                "kind": "memory_save",
-                "collection": c.collection,
-                "model": c.embedding_model,
-                "allowed_scopes": _allowed_scopes,
-            }
+        if memory_router.notes_available():
+            tools.append(_NOTE_SAVE_TOOL)
+            dispatch["save_note"] = {"kind": "note_save"}
+        if c.embedding_model and memory_router.qdrant_available():
+            tools.append(_CODE_INDEX_TOOL)
+            dispatch["index_codebase"] = {
+                "kind": "code_index", "model": c.embedding_model}
     sel = set(c.mcp_servers) if c.mcp_servers is not None else None
     for row in (ctx.get("mcp") or []):
         ns = str(row.get("namespace") or "")
@@ -6451,13 +7010,13 @@ async def _execute_dispatch_tool(name, args, spec, *, request, owner,
     return await _execute_tool_text(
         name, args, spec, user, session, "",
         owner=owner, companion=companion, permission_q=q,
-        store_key=key, agent_rules=agent_rules)
+        store_key=key, agent_rules=agent_rules, request=request)
 
 
 async def _execute_tool_text(name, args, spec, user, session,
                              terminal_err="", owner="", companion=False,
                              permission_q=None, store_key="",
-                             agent_rules=None) -> str:
+                             agent_rules=None, request=None) -> str:
     """Execute a non-ask/non-agent tool and return its text result.
 
     Shared by the main chat tool loop and sub-agents so both use identical
@@ -6768,42 +7327,157 @@ async def _execute_tool_text(name, args, spec, user, session,
             return json.dumps(data, ensure_ascii=False)[:12000]
         except Exception:
             return str(data)[:12000]
+    if kind == "machine":
+        import json as _json
+        try:
+            if spec.get("op") == "list":
+                rows = [
+                    {"id": "sandbox", "name": "Open Terminal",
+                     "platform": "linux", "connected": True,
+                     "selected": _terminal_target(owner, store_key) == "sandbox"},
+                    {"id": "farm", "name": "Farm native",
+                     "platform": "linux", "connected": bool(_control_identity()),
+                     "selected": _terminal_target(owner, store_key) == "farm"},
+                ]
+                for h in companion_harness.harnesses(owner, include_offline=True):
+                    rows.append({
+                        "id": h.get("id") or "",
+                        "name": h.get("name") or h.get("id") or "",
+                        "platform": h.get("platform") or "",
+                        "workspace": h.get("workspace") or "",
+                        "connected": bool(h.get("connected")),
+                        "selected": h.get("id") == (companion_harness.selected(owner) or ""),
+                    })
+                return _json.dumps({"terminal_target": _terminal_target(owner, store_key),
+                                    "selected": companion_harness.selected(owner) or "none",
+                                    "machines": rows}, indent=2)[:12000]
+            want = str(args.get("machine") or "").strip()
+            if not want:
+                return "[error] machine is required"
+            workspace = str(args.get("workspace") or "").strip()
+            target = "sandbox"
+            hid = ""
+            label = "Open Terminal"
+            low = want.lower()
+            if low in ("sandbox", "open-terminal", "open_terminal", "open terminal"):
+                target = "sandbox"
+            elif low in ("farm", "farm-native", "farm_native", "farm host"):
+                if not _control_identity():
+                    return "[error] farm-native shell is admin-only"
+                target = "farm"
+                label = "Farm native"
+            else:
+                hs = companion_harness.harnesses(owner, include_offline=True)
+                h = next((x for x in hs if x.get("id") == want
+                          or str(x.get("name") or "").lower() == low), None)
+                if h is None:
+                    return f"[error] unknown machine: {want}"
+                if not h.get("connected"):
+                    return f"[error] machine is offline: {h.get('name') or want}"
+                hid = str(h.get("id") or "")
+                if not companion_harness.select(owner, hid):
+                    return f"[error] could not select machine: {want}"
+                target = "companion"
+                label = str(h.get("name") or hid)
+                if workspace:
+                    res = await companion_harness.enqueue_job(
+                        owner, {"kind": "fs", "op": "set_workspace",
+                                "args": {"path": workspace}}, 15,
+                        harness_id=hid)
+                    if not res.get("ok"):
+                        return "[error] workspace switch failed: " + str(
+                            res.get("error") or "companion unavailable")
+                    data = res.get("data") or {}
+                    workspace = str(data.get("workspace") or workspace)
+                    companion_harness.set_workspace(owner, workspace, hid, lock=True)
+            settings = _load_settings(owner, store_key)
+            settings["terminal_target"] = target
+            if target == "companion":
+                settings["desktop_harness"] = hid
+            _save_settings(owner, settings, store_key)
+            _invalidate_config_cache(owner)
+            try:
+                assistant_events.publish(owner, {"type": "desktop_harnesses"})
+            except Exception:
+                pass
+            result = {"ok": True, "machine": label, "terminal_target": target}
+            if target == "companion":
+                result["harness_id"] = hid
+                result["workspace"] = workspace or companion_harness.workspace(owner, hid)
+            return _json.dumps(result, indent=2)[:4000]
+        except Exception as e:  # noqa: BLE001
+            return f"[error] machine switch failed: {e}"
     if kind == "fs":
         if not owner:
-            return "[error] desktop workspace is not available"
-        if not companion_harness.workspace(owner):
-            return ("[error] desktop workspace is not set. "
-                    "Choose a workspace in the desktop companion setup.")
-        res = await companion_harness.enqueue_job(
-            owner, {"kind": "fs", "op": spec.get("op"), "args": args}, 90)
-        if not res.get("ok"):
-            return "[error] " + str(res.get("error") or "desktop file job failed")
-        data = res.get("data")
-        if isinstance(data, dict) and data.get("error"):
-            return "[error] " + str(data.get("error"))
+            return "[error] file tools need an owner identity"
+        target = _terminal_target(owner, store_key)
+        hid = ""
         try:
-            text = json.dumps(data, ensure_ascii=False)
+            hid = str(_load_settings(owner, store_key).get("desktop_harness") or "")
         except Exception:
-            text = str(data)
-        return text[:12000]
+            hid = ""
+        if target == "companion":
+            if not companion_harness.connected(owner, hid or None):
+                await companion_harness.wait_connected(owner, hid or None, 8.0)
+            if not companion_harness.connected(owner, hid or None):
+                sel = companion_harness.selected(owner)
+                who = (" " + str(sel)) if sel and sel != "none" else ""
+                return ("[error] desktop companion" + who + " is offline. "
+                        "Reconnect it, or use machine_select to switch to "
+                        "farm-native/sandbox and run_terminal instead.")
+            if not companion_harness.workspace(owner, hid or None):
+                return ("[error] desktop workspace is not set. "
+                        "Choose a workspace in the desktop companion setup.")
+        elif target == "farm" and not _control_identity():
+            return "[error] farm-native file access is admin-only"
+        elif target == "sandbox" and terminal_err:
+            return f"[error] sandbox terminal unavailable: {terminal_err}"
+        try:
+            from fs_backend import fs_call
+            data = await fs_call(
+                spec.get("op") or name, args, target=target, owner=owner,
+                hid=hid, user=user, session=session)
+            return json.dumps(data, ensure_ascii=False)[:12000]
+        except Exception as e:  # noqa: BLE001
+            return f"[error] {target} file {spec.get('op') or name} failed: {e}"
     if kind == "terminal":
         cmd = str(args.get("command") or "").strip()
         if not cmd:
             return "[error] missing command"
-        if spec.get("farm_native"):
-            res = farm_native.run_command(cmd, str(args.get("cwd") or ""), 60)
+        timeout = _terminal_timeout(args)
+        target = _terminal_target(owner, store_key)
+        if target == "farm":
+            if not _control_identity():
+                return "[error] selected backend is farm-native, but this key is not admin"
+            res = farm_native.run_command(cmd, str(args.get("cwd") or ""),
+                                          timeout)
             out = str(res.get("output") or "")
             code = res.get("exit_code")
-            head = f"[exit {code}]\n" if code is not None else ""
+            head = f"[backend farm-native]\n"
+            if code is not None:
+                head += f"[exit {code}]\n"
             return (head + out)[:12000]
-        if companion:
+        if target == "companion":
+            hid = ""
+            try:
+                hid = str(_load_settings(owner, store_key).get("desktop_harness") or "")
+            except Exception:
+                hid = ""
+            if not companion_harness.connected(owner, hid or None):
+                await companion_harness.wait_connected(owner, hid or None, 8.0)
+            if not companion_harness.connected(owner, hid or None):
+                return "[error] selected companion is offline; use machine_select to switch"
             cwd = str(args.get("cwd") or companion_harness.workspace(owner) or "")
-            res = await companion_harness.enqueue(owner, cmd, cwd, 60)
+            res = await companion_harness.enqueue(owner, cmd, cwd, timeout)
             if not res.get("ok"):
-                return "[error] " + str(res.get("error") or "harness failed")
+                err = str(res.get("error") or "companion returned no result")
+                who = _terminal_backend_label(owner, store_key)
+                return f"[error] {who}: {err}"
             out = str(res.get("output") or "")
             code = res.get("exit_code")
-            head = f"[exit {code}]\n" if code is not None else ""
+            head = f"[backend {_terminal_backend_label(owner, store_key)}]\n"
+            if code is not None:
+                head += f"[exit {code}]\n"
             if owner:
                 assistant_events.publish(owner, {"type": "artifacts",
                                                  "action": "changed"})
@@ -6812,11 +7486,35 @@ async def _execute_tool_text(name, args, spec, user, session,
             return f"[error] terminal unavailable: {terminal_err}"
         out = await run_in_threadpool(
             terminal.exec_command, user, cmd,
-            str(args.get("cwd") or ""), session, 60)
+            str(args.get("cwd") or ""), session, min(timeout, 300))
         if owner:
             assistant_events.publish(owner, {"type": "artifacts",
                                              "action": "changed"})
-        return _terminal_text(out)
+        return ("[backend sandbox]\n" + _terminal_text(out))[:12000]
+    if kind == "code_index":
+        if not owner:
+            return "[error] code-index owner is unavailable"
+        workspace = str(args.get("workspace") or "").strip()
+        if not workspace:
+            return "[error] workspace is required"
+        try:
+            from farm_addons import memory_code
+            res = await memory_code.index_codebase(
+                owner, workspace, str(args.get("collection") or ""),
+                str(spec.get("model") or ""))
+            return json.dumps(res, ensure_ascii=False)[:12000]
+        except Exception as e:  # noqa: BLE001
+            return f"[error] code index failed: {e}"
+    if kind == "note_save":
+        if not owner:
+            return "[error] note owner is unavailable"
+        try:
+            res = memory_router.save_note(
+                owner, str(args.get("title") or ""),
+                str(args.get("body") or ""))
+            return "Saved note " + str(res.get("path") or "")
+        except Exception as e:  # noqa: BLE001
+            return f"[error] note save failed: {e}"
     if kind == "memory_save":
         content = str(args.get("content") or "").strip()
         title = str(args.get("title") or "").strip()
@@ -6824,19 +7522,29 @@ async def _execute_tool_text(name, args, spec, user, session,
             return "[error] missing memory content"
         if not _scope_allowed("private:" + str(owner),
                               spec.get("allowed_scopes")):
+            memory_metrics.record_write(owner, ok=False, denied=True)
             return "[error] memory write is not granted for this key"
+        started = time.monotonic()
         try:
             text = await _save_memory(
-                spec["collection"], spec["model"], content, title,
+                spec.get("collection") or "", spec.get("model") or "",
+                content, title,
                 owner=owner, subject=str(args.get("subject") or ""),
                 predicate=str(args.get("predicate") or ""),
                 object=str(args.get("object") or ""),
                 valid_from=args.get("valid_from"),
                 valid_to=args.get("valid_to"))
-            _alog("memory_saved collection=%s chars=%d",
-                  spec["collection"], len(content))
+            ok = str(text).startswith("Saved")
+            memory_metrics.record_write(
+                owner, ok=ok, error=not ok,
+                ms=(time.monotonic() - started) * 1000.0)
+            _alog("memory_saved collection=%s chars=%d ok=%s",
+                  spec["collection"], len(content), ok)
             return text
         except Exception as e:  # noqa: BLE001
+            memory_metrics.record_write(
+                owner, ok=False, error=True,
+                ms=(time.monotonic() - started) * 1000.0)
             return f"[error] memory save failed: {e}"
     if kind == "memory":
         query = str(args.get("query") or "").strip()
@@ -6854,24 +7562,34 @@ async def _execute_tool_text(name, args, spec, user, session,
         allowed = spec.get("allowed_scopes")
         scopes = [s for s in base if _scope_allowed(s, allowed)]
         if not scopes:
+            memory_metrics.record_recall(owner, ok=False, denied=True)
             return "[error] no memory scope is granted for this key"
+        started = time.monotonic()
         try:
             try:
                 mem_settings = _load_settings(owner, store_key) if store_key else {}
             except Exception:  # noqa: BLE001
                 mem_settings = {}
             mh = await _recall(
-                spec["collection"], spec["model"], query, n,
-                owner=owner, scopes=scopes,
+                spec.get("collection") or "", spec.get("model") or "",
+                query, n, owner=owner, scopes=scopes,
                 legacy=bool(spec.get("legacy", True)),
                 deep=bool(spec.get("deep")),
                 graph=bool(mem_settings.get("memory_graph")),
                 rerank=bool(mem_settings.get("memory_rerank")),
-                as_of=_memory_ts(args.get("as_of")))
+                as_of=_memory_ts(args.get("as_of")),
+                request=request,
+                decision_model=str(mem_settings.get("decision_model") or ""))
+            memory_metrics.record_recall(
+                owner, hits=len(mh), ok=True,
+                ms=(time.monotonic() - started) * 1000.0)
             _alog("memory_tool collection=%s hits=%d scopes=%s",
                   spec["collection"], len(mh), ",".join(scopes))
             return _format_memory_hits(mh)
         except Exception as e:  # noqa: BLE001
+            memory_metrics.record_recall(
+                owner, ok=False, error=True,
+                ms=(time.monotonic() - started) * 1000.0)
             return f"[error] memory search failed: {e}"
     if kind == "chief":
         import assistant_chief
@@ -6958,6 +7676,71 @@ def _is_model_retryable(msg: str) -> bool:
     return model_retry.is_retryable(msg)
 
 
+def _invalid_tool_args_nudge(name: str, err: str) -> str:
+    return ("[retry] `" + name + "` was not executed because its arguments were "
+            "not valid JSON (" + str(err)[:300] + "). Call `" + name + "` again "
+            "with one compact, valid JSON object and no code fences or trailing "
+            "text. Keep every string short and single-line.")
+
+
+def _tool_args_retryable(name: str, result: str) -> bool:
+    msg = str(result or "").lower()
+    if not msg.startswith("[error]"):
+        return False
+    if name == "automation_create":
+        # Environment/permission failures will not be fixed by reformatting.
+        return not any(x in msg for x in (
+            "connect a companion", "offline", "permission", "not found",
+            "unauthorized", "no chat model"))
+    if name in ("run_terminal", "read", "list_dir", "glob", "grep",
+                "write", "edit", "patch"):
+        return any(x in msg for x in (
+            "harness failed", "harness timed out", "timed out",
+            "not connected", "offline", "connection reset", "broken pipe",
+            "did not answer", "queue is full"))
+    return False
+
+
+def _tool_failed(result: str) -> bool:
+    msg = str(result or "").strip()
+    low = msg.lower()
+    if msg.startswith("[error]"):
+        return True
+    if msg.startswith("[exit ") and not msg.startswith("[exit 0]"):
+        return True
+    return "traceback (most recent call last)" in low
+
+
+def _tool_failure_nudge(name: str, result: str) -> str:
+    return ("[retry] `" + name + "` failed: " + str(result or "")[:700] +
+            "\nStop and re-check before retrying: re-read the user's request, "
+            "confirm the selected machine/backend, and double-check the path, "
+            "command, and arguments. Then make a corrected call. Do not repeat "
+            "the identical call; if the same cause persists, switch backend/path "
+            "or use ask_user instead of looping.")
+
+
+def _tool_args_retry_nudge(name: str, result: str) -> str:
+    if name == "automation_create":
+        return ("[retry] `automation_create` was rejected: " +
+                str(result or "")[:700] + "\nCall it again now with a valid "
+                "single JSON object. Include name, trigger_type "
+                "(cron|once|event), kind (task|heartbeat), and target "
+                "(sandbox|companion|agent). For sandbox/companion include a "
+                "command; for agent include prompt and model. Use short "
+                "single-line strings. If required user details are missing, "
+                "use ask_user instead of guessing.")
+    if name in ("run_terminal", "read", "list_dir", "glob", "grep",
+                "write", "edit", "patch"):
+        return ("[retry] `" + name + "` failed transiently: " +
+                str(result or "")[:500] + "\nThe companion may be reconnecting. "
+                "Wait for the harness, then retry this step once. If it is still "
+                "offline, switch backend with machine_select or report the step "
+                "as blocked; do not mark it completed.")
+    return ("[retry] `" + name + "` failed with an argument/format error: " +
+            str(result or "")[:500] + " Fix only the arguments and retry once.")
+
+
 def _model_retry_nudge(msg: str) -> str:
     m = str(msg).lower()
     if any(s in m for s in ("parse tool call", "parse_error", "invalid string",
@@ -7031,6 +7814,58 @@ def _agent_report(a: dict) -> str:
     if st == "error":
         return head + "\nERROR: " + (a.get("error") or "")[:4000]
     return head + "\n(still running)"
+
+
+def _append_chat_message(owner: str, key: str, chat_id: str, msg: dict) -> bool:
+    try:
+        data = _read_store(owner, key)
+        chat = _find_chat(data, chat_id)
+        if chat is None:
+            return False
+        msgs = list(chat.get("messages") or [])
+        msgs.append(msg)
+        chat["messages"] = _clean_messages(msgs)
+        chat["updated"] = time.time()
+        _write_store(owner, data, key)
+        return True
+    except Exception:
+        return False
+
+
+def _post_agent_report_if_needed(agent: dict, ctx: dict | None) -> None:
+    """Deliver a late sub-agent report into its parent chat."""
+    ctx = ctx if isinstance(ctx, dict) else {}
+    if not ctx.get("turn_done"):
+        return
+    aid = str(agent.get("id") or "")
+    owner = str(agent.get("owner") or "")
+    chat_id = str(agent.get("parent_chat") or "")
+    if not aid or not owner or not chat_id or agent.get("_report_posted"):
+        return
+    if aid in ctx.get("reported_ids", set()):
+        return
+    a = assistant_agents.get(aid) or agent
+    if str(a.get("status") or "") not in ("done", "error", "cancelled"):
+        return
+    report = _agent_report(a).strip()
+    if not report:
+        return
+    name = str(a.get("name") or aid)
+    label = "failed" if a.get("status") == "error" else "finished"
+    content = f"**Sub-agent {name} {label}**\n\n{report}"
+    key = str(a.get("store_key") or "")
+    if not _append_chat_message(owner, key, chat_id,
+                                {"role": "assistant", "content": content}):
+        return
+    a["_report_posted"] = True
+    agent["_report_posted"] = True
+    _persist_agent(owner, key, a)
+    try:
+        assistant_events.publish(owner, {
+            "type": "chats", "action": "saved", "chat_id": chat_id})
+    except Exception:
+        pass
+    _alog("agent_report_posted agent=%s chat=%s", aid, chat_id)
 
 
 def _board_nudge(agent: dict) -> str:
@@ -7333,6 +8168,7 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     _ctx_limit = _agent_context_limit(model)
     async with httpx.AsyncClient(timeout=timeout) as client:
         rounds = 0
+        fmt_retries = 0
         sig_counts = {}
         while True:
             if agent["cancel"].is_set():
@@ -7471,13 +8307,29 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     raise asyncio.CancelledError()
                 fn = tc.get("function") or {}
                 name = str(fn.get("name") or "")
+                raw = fn.get("arguments") or "{}"
+                args, parse_err = None, ""
                 try:
-                    args = json.loads(fn.get("arguments") or "{}")
-                except Exception:
+                    args = json.loads(raw) if isinstance(raw, str) else raw
+                except Exception as e:  # noqa: BLE001
+                    parse_err = str(e)
+                if args is not None and not isinstance(args, dict):
+                    parse_err = "arguments must be a JSON object"
+                if parse_err:
                     args = {}
-                if not isinstance(args, dict):
-                    args = {}
-                sig = name + "|" + str(fn.get("arguments") or "")
+                    err = (f"[error] {name} arguments were not valid JSON: "
+                           f"{parse_err}. The tool was not executed.")
+                    assistant_agents.add_step(aid, "tool_result", name, err)
+                    convo.append({"role": "tool",
+                                  "tool_call_id": tc.get("id") or "call",
+                                  "content": err})
+                    if fmt_retries < 2:
+                        fmt_retries += 1
+                        convo.append({"role": "user",
+                                      "content": _invalid_tool_args_nudge(
+                                          name, parse_err)})
+                    continue
+                sig = name + "|" + str(raw)
                 sig_counts[sig] = int(sig_counts.get(sig, 0)) + 1
                 if sig_counts[sig] > _max_same:
                     raise RuntimeError(
@@ -7508,6 +8360,9 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     text_out = await _handle_agent_bus_tool(
                         spec.get("tool"), args,
                         owner=agent.get("owner") or "", agent=agent)
+                elif spec.get("kind") == "ask_user_events":
+                    text_out = await _ask_user_via_events(
+                        agent.get("owner") or "", args, user)
                 elif spec.get("kind") == "board_verdict":
                     text_out = _handle_board_verdict(agent, args)
                 else:
@@ -7520,6 +8375,15 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                 convo.append({"role": "tool",
                               "tool_call_id": tc.get("id") or "call",
                               "content": text_out})
+                if _tool_args_retryable(name, text_out) and fmt_retries < 2:
+                    fmt_retries += 1
+                    convo.append({"role": "user",
+                                  "content": _tool_args_retry_nudge(
+                                      name, text_out)})
+                elif _tool_failed(text_out):
+                    convo.append({"role": "user",
+                                  "content": _tool_failure_nudge(
+                                      name, text_out)})
             if (agent.get("board_dir") and not agent.get("_plan_posted")
                     and rounds == 0):
                 convo.append({"role": "user", "content": _board_nudge(agent)})
@@ -7645,45 +8509,56 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
                 a["run_id"] = run.get("run_id") or ""
                 a["board_dir"] = run.get("dir") or ""
             if args.get("track_on_board", True) is not False:
+                # Board tracking is optional. No board means run the agent
+                # unmirrored; never block delegation or create an ad-hoc board.
+                chat_board = getattr(c, "chat_id", "") or ""
+                board = str(args.get("board_id") or "")
+                if not board and chat_board:
+                    try:
+                        board = assistant_board.ensure_board(
+                            owner, chat_board, "Chat board")["id"]
+                    except Exception:
+                        board = chat_board
+                if not board:
+                    board = assistant_board.current_board(owner)
+                if board:
+                    try:
+                        card = assistant_board.create_card(
+                            owner, board,
+                            str(t.get("name") or task)[:120], task,
+                            priority=1, model=model,
+                            agent_profile=str((prof or {}).get("id") or ""),
+                            status="ready", created_by_type="agent",
+                            created_by="spawn_agents")
+                        assistant_board.claim_card(owner, card["id"],
+                                                   agent_id=a["id"])
+                        a["board_card_id"] = card["id"]
+                    except Exception as e:  # noqa: BLE001
+                        errors.append(f"board: {e}")
+            async def _runner(ag, ctx=ctx, _card=bool(a.get("board_card_id"))):
                 try:
-                    board = str(args.get("board_id") or "") or \
-                        assistant_board.current_board(owner)
-                    if not board:
-                        raise RuntimeError("no board selected")
-                    card = assistant_board.create_card(
-                        owner, board,
-                        str(t.get("name") or task)[:120], task,
-                        priority=1, model=model,
-                        agent_profile=str((prof or {}).get("id") or ""),
-                        status="ready", created_by_type="agent",
-                        created_by="spawn_agents")
-                    assistant_board.claim_card(owner, card["id"],
-                                               agent_id=a["id"])
-                    a["board_card_id"] = card["id"]
-                except Exception as e:  # noqa: BLE001
-                    errors.append(f"board: {e}")
-            if a.get("board_card_id"):
-                assistant_agents.spawn(
-                    a, lambda ag, ctx=ctx: _run_harness_agent(
-                        ag, ctx, c, fwd, user, session, companion)
-                    if str(ag.get("model") or "").startswith("harness:")
-                    else _run_board_card_agent(
-                        ag, ctx, c, fwd, user, session, companion))
-            else:
-                assistant_agents.spawn(
-                    a, lambda ag, ctx=ctx: _run_harness_agent(
-                        ag, ctx, c, fwd, user, session, companion)
-                    if str(ag.get("model") or "").startswith("harness:")
-                    else _run_subagent(
-                        ag, ctx, c, fwd, user, session, companion))
+                    if str(ag.get("model") or "").startswith("harness:"):
+                        await _run_harness_agent(
+                            ag, ctx, c, fwd, user, session, companion)
+                    elif _card:
+                        await _run_board_card_agent(
+                            ag, ctx, c, fwd, user, session, companion)
+                    else:
+                        await _run_subagent(
+                            ag, ctx, c, fwd, user, session, companion)
+                finally:
+                    _post_agent_report_if_needed(ag, ctx)
+            assistant_agents.spawn(a, _runner)
             created.append(a)
         if not created:
             extra = ("\n" + "\n".join(errors)) if errors else ""
             return "[error] no agents started" + extra
         ids = [a["id"] for a in created]
+        ctx.setdefault("spawned_ids", []).extend(ids)
         if args.get("wait"):
             timeout = float(args.get("timeout_seconds") or 300)
             res = await assistant_agents.wait(ids, timeout)
+            ctx.setdefault("reported_ids", set()).update(ids)
             extra = ("\n\n" + "\n".join(errors)) if errors else ""
             return "\n\n".join(_agent_report(a) for a in res) + extra
         lines = ["started %d sub-agent(s): %s" % (
@@ -7708,6 +8583,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
         ids = [str(x) for x in ids][:64]
         timeout = float(args.get("timeout_seconds") or 300)
         res = await assistant_agents.wait(ids, timeout)
+        ctx.setdefault("reported_ids", set()).update(ids)
         if not res:
             return "No matching sub-agents."
         return "\n\n".join(_agent_report(a) for a in res)
@@ -8269,6 +9145,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         async with httpx.AsyncClient(timeout=timeout) as client:
             rounds = 0
             empty_retries = 0
+            fmt_retries = 0
             recent_sigs = []
             sig_counts = {}
             while True:
@@ -8319,6 +9196,9 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 # llama-server launch flags. Assistant never overrides them.
                 content_parts = []
                 calls: dict = {}
+                reasoning_id = f"r{rounds}"
+                await q.put(("event", {"reasoning_start": {
+                    "id": reasoning_id}}))
                 async def absorb(src):
                     rc = (src.get("reasoning_content") or src.get("reasoning")
                           or src.get("thinking"))
@@ -8395,7 +9275,44 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                             choices = ev.get("choices") or []
                             if choices:
                                 await absorb(choices[0].get("delta") or {})
+                await q.put(("event", {"reasoning_done": {
+                    "id": reasoning_id}}))
                 if not calls:
+                    # Delegated work is not done just because the orchestrator
+                    # stopped talking. Wait for agents it spawned, append their
+                    # reports, and let the model fold them into the final answer.
+                    reported = ctx.get("reported_ids", set())
+                    pending = [i for i in ctx.get("spawned_ids", [])
+                               if i not in reported]
+                    chat_key = getattr(c, "chat_id", "") or ""
+                    if chat_key:
+                        try:
+                            for a in assistant_agents.list_for(
+                                    _owner(request)):
+                                aid = str(a.get("id") or "")
+                                if (aid and aid not in reported
+                                        and (a.get("parent_chat") or "")
+                                        == chat_key
+                                        and a.get("status") not in
+                                        ("done", "error", "cancelled")):
+                                    pending.append(aid)
+                        except Exception:
+                            pass
+                    pending = list(dict.fromkeys(pending))
+                    if pending:
+                        await q.put(("event", {"agents_wait": {
+                            "ids": pending}}))
+                        res = await assistant_agents.wait(pending, None)
+                        ctx.setdefault("reported_ids", set()).update(pending)
+                        reports = "\n\n".join(_agent_report(a) for a in res)
+                        convo.append({
+                            "role": "user",
+                            "content": "[sub-agent reports]\n" + reports +
+                                       "\n\nFold these results into your final "
+                                       "answer. Do not spawn duplicate agents and "
+                                       "do not ask the user to repeat the request.",
+                        })
+                        continue
                     final = "".join(content_parts)
                     if not final.strip() and empty_retries < 2:
                         empty_retries += 1
@@ -8433,12 +9350,32 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     fn = tc.get("function") or {}
                     name = str(fn.get("name") or "")
                     raw = fn.get("arguments") or "{}"
+                    args, parse_err = None, ""
                     try:
                         args = json.loads(raw) if isinstance(raw, str) else raw
-                    except Exception:
+                    except Exception as e:  # noqa: BLE001
+                        parse_err = str(e)
+                    if args is not None and not isinstance(args, dict):
+                        parse_err = "arguments must be a JSON object"
+                    if parse_err:
                         args = {}
-                    if not isinstance(args, dict):
-                        args = {}
+                        err = (f"[error] {name} arguments were not valid JSON: "
+                               f"{parse_err}. The tool was not executed.")
+                        await q.put(("event", {"tool_call": {
+                            "name": name, "arguments": {},
+                            "id": tc.get("id") or "", "index": oidx}}))
+                        await q.put(("event", {"tool_result": {
+                            "name": name, "id": tc.get("id") or "",
+                            "output": err[:6000]}}))
+                        convo.append({"role": "tool",
+                                      "tool_call_id": tc.get("id") or "call",
+                                      "content": err})
+                        if fmt_retries < 2:
+                            fmt_retries += 1
+                            convo.append({"role": "user",
+                                          "content": _invalid_tool_args_nudge(
+                                              name, parse_err)})
+                        continue
                     try:
                         sig = name + ":" + json.dumps(args, sort_keys=True, default=str)
                     except Exception:
@@ -8474,60 +9411,80 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     _alog("tool_call name=%s arg_keys=%s", name,
                           ",".join(sorted(args.keys()))[:200])
                     spec = dispatch.get(name) or {}
-                    if spec.get("kind") == "ask_user":
-                        ask_used = True
-                        text = await _ask_user(args, user, q)
-                    elif spec.get("kind") == "todos":
-                        todos = _normalize_todos(args)
-                        chat_id = getattr(c, "chat_id", "") or ""
-                        _set_master_todos(_owner(request), _store_key(request),
-                                          chat_id, todos)
-                        await q.put(("event", {"todos": {
-                            "chat_id": chat_id, "todos": todos}}))
-                        text = _todo_summary(todos)
-                    elif spec.get("kind") == "board":
-                        text = await _handle_board_tool(
-                            spec.get("tool"), args, _owner(request),
-                            "", user, session)
-                    elif spec.get("kind") == "kanban":
-                        text = await _handle_kanban_tool(
-                            spec.get("tool"), args, request, _owner(request),
-                            str(args.get("chat_id") or
-                                getattr(c, "chat_id", "") or ""))
-                    elif spec.get("kind") == "agents":
-                        text = await _handle_agent_tool(
-                            spec.get("tool"), args, ctx or {}, c, request,
-                            fwd, user, session, companion=companion)
-                    elif spec.get("kind") == "agent_bus":
-                        _run = _board_get(_owner(request),
-                                          getattr(c, "chat_id", "") or "") or {}
-                        text = await _handle_agent_bus_tool(
-                            spec.get("tool"), args, owner=_owner(request),
-                            agent=None,
-                            scope=str(_run.get("run_id")
-                                      or getattr(c, "chat_id", "") or ""),
-                            from_name="orchestrator")
-                    elif spec.get("kind") == "automation":
-                        text = await _handle_automation_tool(
-                            spec.get("tool"), args, request,
-                            str(getattr(c, "model", "") or ""))
-                    elif spec.get("kind") == "decision":
-                        text = await _handle_decision_tool(
-                            args, str(spec.get("model") or ""), request)
-                    else:
-                        text = await _execute_tool_text(
-                            name, args, spec, user, session, terminal_err,
-                            owner=_owner(request), companion=companion,
-                            permission_q=q, store_key=_store_key(request),
-                            agent_rules=agent_rules)
+                    try:
+                        if spec.get("kind") == "ask_user":
+                            ask_used = True
+                            text = await _ask_user(args, user, q)
+                        elif spec.get("kind") == "todos":
+                            todos = _normalize_todos(args)
+                            chat_id = getattr(c, "chat_id", "") or ""
+                            _set_master_todos(_owner(request), _store_key(request),
+                                              chat_id, todos)
+                            await q.put(("event", {"todos": {
+                                "chat_id": chat_id, "todos": todos}}))
+                            text = _todo_summary(todos)
+                        elif spec.get("kind") == "board":
+                            text = await _handle_board_tool(
+                                spec.get("tool"), args, _owner(request),
+                                "", user, session)
+                        elif spec.get("kind") == "kanban":
+                            text = await _handle_kanban_tool(
+                                spec.get("tool"), args, request, _owner(request),
+                                str(args.get("chat_id") or
+                                    getattr(c, "chat_id", "") or ""))
+                        elif spec.get("kind") == "agents":
+                            text = await _handle_agent_tool(
+                                spec.get("tool"), args, ctx or {}, c, request,
+                                fwd, user, session, companion=companion)
+                        elif spec.get("kind") == "agent_bus":
+                            _run = _board_get(_owner(request),
+                                              getattr(c, "chat_id", "") or "") or {}
+                            text = await _handle_agent_bus_tool(
+                                spec.get("tool"), args, owner=_owner(request),
+                                agent=None,
+                                scope=str(_run.get("run_id")
+                                          or getattr(c, "chat_id", "") or ""),
+                                from_name="orchestrator")
+                        elif spec.get("kind") == "automation":
+                            text = await _handle_automation_tool(
+                                spec.get("tool"), args, request,
+                                str(getattr(c, "model", "") or ""))
+                        elif spec.get("kind") == "decision":
+                            text = await _handle_decision_tool(
+                                args, str(spec.get("model") or ""), request)
+                        else:
+                            text = await _execute_tool_text(
+                                name, args, spec, user, session, terminal_err,
+                                owner=_owner(request), companion=companion,
+                                permission_q=q, store_key=_store_key(request),
+                                agent_rules=agent_rules, request=request)
+                    except Exception as e:  # noqa: BLE001
+                        import traceback
+                        _alog("tool_exception name=%s error=%s trace=%s",
+                              name, type(e).__name__ + ": " + str(e),
+                              traceback.format_exc()[-2000:])
+                        text = (f"[error] {name} raised "
+                                f"{type(e).__name__}: {e or '(no message)'}")
                     _alog("tool_result name=%s chars=%d",
                           name, len(text or ""))
+                    if str(text or "").startswith("[error]"):
+                        _alog("tool_error name=%s detail=%s", name,
+                              str(text)[:300])
                     await q.put(("event", {"tool_result": {
                         "name": name, "id": tc.get("id") or "",
                         "output": text[:6000]}}))
                     convo.append({"role": "tool",
                                   "tool_call_id": tc.get("id") or "call",
                                   "content": text})
+                    if _tool_args_retryable(name, text) and fmt_retries < 2:
+                        fmt_retries += 1
+                        convo.append({"role": "user",
+                                      "content": _tool_args_retry_nudge(
+                                          name, text)})
+                    elif _tool_failed(text):
+                        convo.append({"role": "user",
+                                      "content": _tool_failure_nudge(
+                                          name, text)})
                 if loop_paused:
                     break
         try:
@@ -8543,6 +9500,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
             })
         except Exception:
             pass
+        ctx["turn_done"] = True
         await q.put(("done", (final, content_streamed)))
 
     async def _stream():
@@ -8558,6 +9516,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 lambda _t: task.cancel() if not task.done() else None)
         final = ""
         content_streamed = False
+        seq = 0
         while True:
             try:
                 kind, payload = await asyncio.wait_for(q.get(), timeout=10.0)
@@ -8568,9 +9527,13 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 continue
             if kind == "delta":
                 yield "data: " + json.dumps(
-                    {"choices": [{"delta": payload}]}) + "\n\n"
+                    {"seq": seq, "choices": [{"delta": payload}]}) + "\n\n"
+                seq += 1
                 continue
             if kind == "event":
+                payload = dict(payload or {})
+                payload["seq"] = seq
+                seq += 1
                 yield "data: " + json.dumps(payload) + "\n\n"
                 continue
             if kind == "done":
@@ -8583,15 +9546,31 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
             try:
                 task.result()
             except Exception as e:  # noqa: BLE001
-                final = f"Tool loop failed: {e}"
+                import traceback
+                detail = type(e).__name__ + ": " + (str(e) or "(no message)")
+                _alog("stream_task_failed error=%s trace=%s", detail,
+                      traceback.format_exc()[-4000:])
+                final = f"Tool loop failed: {detail}"
+                # A failed turn must not leave its workers running.
+                try:
+                    assistant_agents.cancel_all(
+                        _owner(request), getattr(c, "chat_id", "") or None)
+                except Exception:
+                    pass
                 content_streamed = False
         if hits:
-            yield "data: " + json.dumps({"memory": hits}) + "\n\n"
+            yield "data: " + json.dumps(
+                {"seq": seq, "memory": hits}) + "\n\n"
+            seq += 1
         if final and not content_streamed:
             yield "data: " + json.dumps(
-                {"choices": [{"delta": {"content": final}}]}) + "\n\n"
+                {"seq": seq,
+                 "choices": [{"delta": {"content": final}}]}) + "\n\n"
+            seq += 1
         if final:
-            yield "data: " + json.dumps({"final": str(final)[:200000]}) + "\n\n"
+            yield "data: " + json.dumps(
+                {"seq": seq, "final": str(final)[:200000]}) + "\n\n"
+            seq += 1
         # Persist the completed turn server-side so a client that disconnects
         # right after the last token (or a farm restart) still has the answer
         # on next load. The client's richer save (tools/reasoning) wins later.
@@ -8614,7 +9593,9 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         # distinguish a clean finish from a truncated stream even when a proxy
         # swallows the [DONE] frame.
         yield "data: " + json.dumps(
-            {"type": "done", "final": str(final or "")[:200000]}) + "\n\n"
+            {"seq": seq, "type": "done",
+             "final": str(final or "")[:200000]}) + "\n\n"
+        seq += 1
         yield "data: [DONE]\n\n"
         _alog("chat_done model=%s mode=tools chars=%d", c.model, len(final or ""))
 
@@ -8706,6 +9687,9 @@ def _farm_delegation_policy() -> str:
     return (
         "Farm delegation policy (use the FARM tools, not your built-in "
         "equivalents, for any work on this farm):\n"
+        "- Before coding in a repo, read AGENTS.md and CLAUDE.md at the root "
+        "(and nearest parent). If they conflict, AGENTS.md wins for farm rules; "
+        "do not rewrite either unless asked.\n"
         "- Sub-agents: farm_spawn_agent / farm_wait_agent / farm_agent_status. "
         "They appear in the farm Agents tab and mirror to Kanban cards. Do NOT "
         "use your built-in Agent/subagent tool for farm work.\n"
@@ -8887,6 +9871,8 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                             + ([c.image] if getattr(c, "image", "") else []))
         prompt_task = asyncio.create_task(
             acp.prompt(sid, prompt_text, images=_imgs))
+        reason_open = False
+        reason_num = 0
         while True:
             if prompt_task.done() and q.empty():
                 break
@@ -8908,10 +9894,19 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
             elif typ == "thought":
                 txt = str(ev.get("text") or "")
                 if txt:
+                    if not reason_open:
+                        reason_num += 1
+                        reason_open = True
+                        yield _sse({"reasoning_start": {
+                            "id": "acp-r%d" % reason_num}})
                     reason_parts.append(txt)
                     yield _sse({"choices": [{"delta": {
                         "reasoning_content": txt}}]})
             elif typ == "tool_call":
+                if reason_open:
+                    reason_open = False
+                    yield _sse({"reasoning_done": {
+                        "id": "acp-r%d" % reason_num}})
                 yield _sse({"tool_call": {
                     "name": ev.get("name") or ev.get("kind") or "tool",
                     "arguments": ev.get("arguments") or {},
@@ -8934,6 +9929,8 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 if payload:
                     payload["backend"] = backend_id
                     yield _sse({"usage": payload})
+        if reason_open:
+            yield _sse({"reasoning_done": {"id": "acp-r%d" % reason_num}})
         await prompt_task
         full = "".join(full_parts) or "(The harness finished without text output.)"
         reasoning = "".join(reason_parts)
@@ -9180,6 +10177,45 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                     continue
                 if kind == "event":
                     yield _sse(payload)
+                    continue
+                if kind == "ev":
+                    ev = payload if isinstance(payload, dict) else {}
+                    typ = ev.get("type")
+                    if typ == "text":
+                        txt = str(ev.get("text") or "")
+                        if txt:
+                            full_parts.append(txt)
+                            yield _sse({"choices": [{"delta": {
+                                "content": txt}}]})
+                    elif typ == "thought":
+                        txt = str(ev.get("text") or "")
+                        if txt:
+                            reason_parts.append(txt)
+                            yield _sse({"choices": [{"delta": {
+                                "reasoning_content": txt}}]})
+                    elif typ == "tool_call":
+                        yield _sse({"tool_call": {
+                            "name": ev.get("name") or ev.get("kind") or "tool",
+                            "arguments": ev.get("arguments") or {},
+                            "id": ev.get("id") or ""}})
+                    elif typ == "tool_update":
+                        yield _sse({"tool_update": {
+                            "id": ev.get("id") or "",
+                            "name": ev.get("title") or ev.get("name") or "",
+                            "arguments": ev.get("arguments"),
+                            "status": ev.get("status") or "",
+                            "output": ev.get("output")}})
+                    elif typ == "usage":
+                        if ev.get("model") and not used_model:
+                            used_model = str(ev.get("model"))
+                            yield _sse({"model_info": {"id": used_model}})
+                        data = {k: ev.get(k) for k in
+                                ("used", "size", "model", "quota",
+                                 "rate_limits", "rate_limit")
+                                if ev.get(k) is not None}
+                        if data:
+                            data["backend"] = backend_id
+                            yield _sse({"usage": data})
                     continue
                 frame = payload if isinstance(payload, dict) else {}
                 if frame.get("type") == "acp_exit":
@@ -10726,6 +11762,11 @@ def _persisted_agents(owner: str, key: str) -> list:
 def _purge_chat_records(owner: str, key: str, chat_id: str) -> None:
     """Drop persisted agent transcripts + master todos for a deleted/cleared
     chat so its run cards cannot reappear."""
+    if chat_id:
+        try:
+            assistant_board.delete_board(owner, chat_id)
+        except Exception:
+            pass
     try:
         data = _read_store(owner, key)
         arr = data.get("agents")
@@ -10805,6 +11846,18 @@ async def assistant_agents_list(request: Request, model: str = "",
     for a in list(assistant_agents.list_for(owner)):
         if _board_agent_stale(owner, a):
             assistant_agents.remove(owner, a["id"])
+            continue
+        # A finished/cancelled board card must not leave its worker running.
+        cid = str(a.get("board_card_id") or "")
+        if cid and str(a.get("status") or "") not in (
+                "done", "error", "cancelled"):
+            try:
+                card = assistant_board.get_card(owner, cid) or {}
+            except Exception:
+                card = {}
+            if str(card.get("status") or "") in (
+                    "done", "blocked", "cancelled"):
+                assistant_agents.cancel(a["id"])
     merged = {a.get("id"): a for a in _persisted_agents(owner, key)
               if a.get("id") and not _board_agent_stale(owner, a)}
     for a in assistant_agents.list_for(owner):
@@ -10814,11 +11867,12 @@ async def assistant_agents_list(request: Request, model: str = "",
     if chat_id is not None:
         items = [a for a in items
                  if (a.get("parent_chat") or "") == (chat_id or "")
-                 or a.get("board_card_id")]
+                 or a.get("board_card_id") or a.get("automation_id")]
     if model:
         # "all agents for this model" (active + finished), plus all board work
         items = [a for a in items
-                 if a.get("model") == model or a.get("board_card_id")]
+                 if a.get("model") == model or a.get("board_card_id")
+                 or a.get("automation_id")]
     cap = assistant_agents.capacity_snapshot(model) if model else None
     return {"agents": items, "capacity": cap}
 
@@ -10837,7 +11891,8 @@ async def assistant_agents_stream(request: Request,
         cid = chat_id or ""
         return [a for a in list_
                 if ((a.get("parent_chat") or "") == cid
-                    or a.get("board_card_id"))
+                    or a.get("board_card_id")
+                    or a.get("automation_id"))
                 and not _board_agent_stale(owner, a)]
 
     def _is_board_agent(agent_id):
@@ -10850,7 +11905,8 @@ async def assistant_agents_stream(request: Request,
         if ev.get("type") == "agent":
             a = ev.get("agent") or {}
             return (((a.get("parent_chat") or "") == (chat_id or "")
-                     or bool(a.get("board_card_id")))
+                     or bool(a.get("board_card_id"))
+                     or bool(a.get("automation_id")))
                     and not _board_agent_stale(owner, a))
         if ev.get("type") in ("agent_delta", "agent_step"):
             if (ev.get("chat_id") or "") == (chat_id or ""):
@@ -11220,6 +12276,12 @@ class BrainImportIn(pydantic.BaseModel):
     limit: int = 5000
 
 
+class CodeIndexIn(pydantic.BaseModel):
+    workspace: str
+    collection: str = ""
+    model: str = ""
+
+
 class BudgetIn(pydantic.BaseModel):
     limit: int = 0
     model: str = ""
@@ -11285,7 +12347,35 @@ async def brain_status(request: Request):
                           "rerank_mode": rerank_mode,
                           "rerank_dir": rerank_dir,
                           "can_download": admin},
-            "extraction": extraction}
+            "extraction": extraction,
+            "metrics": memory_metrics.snapshot(owner)}
+
+
+@router.get("/api/assistant/brain/metrics")
+async def brain_metrics(request: Request):
+    """Live save/recall reliability and latency for this identity."""
+    return memory_metrics.snapshot(_owner(request))
+
+
+@router.post("/api/assistant/brain/code/index")
+async def brain_code_index(k: CodeIndexIn, request: Request):
+    """Index an explicit farm-host git workspace into the code lane."""
+    owner = _owner(request)
+    workspace = str(k.workspace or "").strip()
+    if not workspace:
+        raise HTTPException(400, "workspace is required")
+    settings = _load_settings(owner, _store_key(request))
+    model = str(k.model or settings.get("embedding_model") or "").strip()
+    if not model:
+        raise HTTPException(400, "an embedding model is required")
+    from farm_addons import memory_code
+    try:
+        return await memory_code.index_codebase(
+            owner, workspace, str(k.collection or ""), model)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"code index failed: {e}")
 
 
 @router.post("/api/assistant/brain/sync")
@@ -11327,7 +12417,15 @@ async def rerank_download(request: Request, k: RerankDownloadIn | None = None):
 async def brain_extract(request: Request):
     """Run the background fact extractor now (episodes -> structured facts)."""
     from farm_addons import memory_extract
-    return memory_extract.extract(_owner(request), force=True)
+    owner = _owner(request)
+    started = time.monotonic()
+    result = memory_extract.extract(owner, force=True)
+    memory_metrics.record_extract(
+        owner, ok=not bool(result.get("error")),
+        facts=int(result.get("facts") or 0),
+        skipped=bool(result.get("skipped")), error=bool(result.get("error")),
+        ms=(time.monotonic() - started) * 1000.0)
+    return result
 
 
 @router.post("/api/assistant/brain/import")

@@ -1,0 +1,243 @@
+"""Backend-neutral file operations for companion, farm-native, and sandbox."""
+from __future__ import annotations
+
+import base64
+import fnmatch
+import glob as globlib
+import json
+import os
+import re
+import shutil
+
+MAX_READ = 200000
+SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build",
+             "target", ".next", ".cache"}
+
+
+def _root() -> str:
+    return os.path.expanduser("~")
+
+
+def _resolve(path: str, root: str | None = None) -> str:
+    root = root or _root()
+    p = os.path.expanduser(str(path or ""))
+    if not os.path.isabs(p):
+        p = os.path.join(root, p)
+    return os.path.normpath(p)
+
+
+def _rel(path: str, root: str | None = None) -> str:
+    root = os.path.abspath(root or _root())
+    path = os.path.abspath(path)
+    try:
+        if os.path.commonpath([root, path]) == root:
+            return os.path.relpath(path, root).replace(os.sep, "/")
+    except Exception:
+        pass
+    return path.replace(os.sep, "/")
+
+
+def _safe_companion(owner: str, op: str, args: dict, hid: str = "") -> dict:
+    from companion_harness import enqueue_job  # local import avoids cycles
+    return enqueue_job(owner, {"kind": "fs", "op": op, "args": args}, 90,
+                       harness_id=hid or None)
+
+
+def _local(op: str, args: dict) -> dict:
+    root = _root()
+    if op == "list_dir":
+        p = _resolve(args.get("path") or "", root)
+        limit = max(1, min(int(args.get("limit") or 500), 2000))
+        rows = []
+        for name in os.listdir(p):
+            if len(rows) >= limit:
+                break
+            full = os.path.join(p, name)
+            try:
+                st = os.lstat(full)
+            except OSError:
+                continue
+            rows.append({"path": _rel(full, root), "name": name,
+                         "type": "dir" if os.path.isdir(full) else
+                                 ("link" if os.path.islink(full) else "file"),
+                         "size": st.st_size if os.path.isfile(full) else 0,
+                         "mtime": int(st.st_mtime * 1000)})
+        rows.sort(key=lambda r: (r["type"] != "dir", r["name"].lower()))
+        return {"entries": rows, "truncated": len(rows) >= limit}
+    if op == "read":
+        p = _resolve(args.get("path") or "", root)
+        if not os.path.isfile(p):
+            raise ValueError("not a file")
+        limit = max(1, min(int(args.get("max_bytes") or MAX_READ), MAX_READ))
+        with open(p, "rb") as f:
+            buf = f.read(limit)
+        binary = b"\0" in buf
+        size = os.path.getsize(p)
+        return {"path": _rel(p, root), "size": size,
+                "truncated": size > len(buf),
+                "encoding": "base64" if binary else "utf-8",
+                "content": base64.b64encode(buf).decode() if binary
+                else buf.decode("utf-8", "replace")}
+    if op == "glob":
+        pat = str(args.get("pattern") or "**/*")
+        base = _resolve(args.get("path") or "", root)
+        limit = max(1, min(int(args.get("limit") or 2000), 5000))
+        paths = []
+        for p in globlib.iglob(os.path.join(base, pat), recursive=True):
+            if len(paths) >= limit:
+                break
+            if any(part in SKIP_DIRS for part in
+                   os.path.relpath(p, base).split(os.sep)):
+                continue
+            if os.path.isfile(p):
+                paths.append(_rel(p, root))
+        return {"paths": sorted(paths), "truncated": len(paths) >= limit}
+    if op == "grep":
+        pat = str(args.get("pattern") or "")
+        if not pat:
+            raise ValueError("pattern is required")
+        rx = re.compile(pat, re.I if args.get("ignore_case") else 0)
+        file_glob = str(args.get("glob") or "")
+        base = _resolve(args.get("path") or "", root)
+        limit = max(1, min(int(args.get("limit") or 200), 1000))
+        matches = []
+        for dirpath, dirnames, filenames in os.walk(base):
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+            for name in filenames:
+                full = os.path.join(dirpath, name)
+                rel = _rel(full, root)
+                if file_glob and not fnmatch.fnmatch(rel, file_glob):
+                    continue
+                try:
+                    with open(full, "r", encoding="utf-8") as f:
+                        for i, line in enumerate(f, 1):
+                            if rx.search(line):
+                                matches.append({"path": rel, "line": i,
+                                                "text": line.rstrip("\n")[:500]})
+                                if len(matches) >= limit:
+                                    return {"matches": matches, "truncated": True}
+                except (OSError, UnicodeError):
+                    continue
+        return {"matches": matches, "truncated": False}
+    if op == "write":
+        p = _resolve(args.get("path") or "", root)
+        if args.get("mkdir", True) is not False:
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+        data = str(args.get("content") or "").encode()
+        with open(p, "wb") as f:
+            f.write(data)
+        return {"path": _rel(p, root), "bytes": len(data)}
+    if op == "edit":
+        p = _resolve(args.get("path") or "", root)
+        old = str(args.get("old_text") or "")
+        if not old:
+            raise ValueError("old_text is required")
+        with open(p, "r", encoding="utf-8") as f:
+            before = f.read()
+        if old not in before:
+            raise ValueError("old_text not found")
+        all_ = bool(args.get("replace_all"))
+        after = before.replace(old, str(args.get("new_text") or ""),
+                                -1 if all_ else 1)
+        with open(p, "w", encoding="utf-8") as f:
+            f.write(after)
+        return {"path": _rel(p, root), "replacements": (-1 if all_ else 1),
+                "bytes": len(after.encode())}
+    raise ValueError(f"{op} is not supported on this backend; use run_terminal")
+
+
+_SANDBOX_PY = r'''
+import base64, fnmatch, glob, json, os, re
+MAX_READ=200000
+SKIP={".git","node_modules",".venv","venv","dist","build","target",".next",".cache"}
+root=os.path.expanduser("~")
+def resolve(p):
+    p=os.path.expanduser(str(p or ""))
+    return os.path.normpath(p if os.path.isabs(p) else os.path.join(root,p))
+def rel(p):
+    try:
+        if os.path.commonpath([os.path.abspath(root),os.path.abspath(p)])==os.path.abspath(root):
+            return os.path.relpath(p,root).replace(os.sep,"/")
+    except Exception: pass
+    return p.replace(os.sep,"/")
+def run(req):
+    op=req.get("op"); a=req.get("args") or {}
+    if op=="list_dir":
+        p=resolve(a.get("path")); lim=max(1,min(int(a.get("limit") or 500),2000)); rows=[]
+        for n in os.listdir(p):
+            if len(rows)>=lim: break
+            f=os.path.join(p,n)
+            try: st=os.lstat(f)
+            except OSError: continue
+            rows.append({"path":rel(f),"name":n,"type":"dir" if os.path.isdir(f) else ("link" if os.path.islink(f) else "file"),"size":st.st_size if os.path.isfile(f) else 0,"mtime":int(st.st_mtime*1000)})
+        rows.sort(key=lambda r:(r["type"]!="dir",r["name"].lower()))
+        return {"entries":rows,"truncated":len(rows)>=lim}
+    if op=="read":
+        p=resolve(a.get("path")); lim=max(1,min(int(a.get("max_bytes") or MAX_READ),MAX_READ))
+        with open(p,"rb") as f: b=f.read(lim)
+        return {"path":rel(p),"size":os.path.getsize(p),"truncated":os.path.getsize(p)>len(b),"encoding":"base64" if b"\0" in b else "utf-8","content":base64.b64encode(b).decode() if b"\0" in b else b.decode("utf-8","replace")}
+    if op=="glob":
+        base=resolve(a.get("path")); pat=str(a.get("pattern") or "**/*"); lim=max(1,min(int(a.get("limit") or 2000),5000)); out=[]
+        for p in glob.iglob(os.path.join(base,pat),recursive=True):
+            if len(out)>=lim: break
+            if any(x in SKIP for x in os.path.relpath(p,base).split(os.sep)): continue
+            if os.path.isfile(p): out.append(rel(p))
+        return {"paths":sorted(out),"truncated":len(out)>=lim}
+    if op=="grep":
+        pat=str(a.get("pattern") or ""); rx=re.compile(pat,re.I if a.get("ignore_case") else 0); fg=str(a.get("glob") or ""); base=resolve(a.get("path")); lim=max(1,min(int(a.get("limit") or 200),1000)); out=[]
+        for dp,dn,fn in os.walk(base):
+            dn[:]=[d for d in dn if d not in SKIP]
+            for n in fn:
+                f=os.path.join(dp,n); r=rel(f)
+                if fg and not fnmatch.fnmatch(r,fg): continue
+                try:
+                    for i,l in enumerate(open(f,encoding="utf-8",errors="ignore"),1):
+                        if rx.search(l):
+                            out.append({"path":r,"line":i,"text":l.rstrip("\n")[:500]})
+                            if len(out)>=lim: return {"matches":out,"truncated":True}
+                except OSError: pass
+        return {"matches":out,"truncated":False}
+    if op=="write":
+        p=resolve(a.get("path")); os.makedirs(os.path.dirname(p),exist_ok=True); data=str(a.get("content") or "").encode(); open(p,"wb").write(data); return {"path":rel(p),"bytes":len(data)}
+    if op=="edit":
+        p=resolve(a.get("path")); old=str(a.get("old_text") or "")
+        if not old: raise ValueError("old_text is required")
+        before=open(p,encoding="utf-8").read()
+        if old not in before: raise ValueError("old_text not found")
+        after=before.replace(old,str(a.get("new_text") or ""),-1 if a.get("replace_all") else 1)
+        open(p,"w",encoding="utf-8").write(after); return {"path":rel(p),"replacements":-1 if a.get("replace_all") else 1,"bytes":len(after.encode())}
+    raise ValueError(op+" is not supported on this backend; use run_terminal")
+print(json.dumps(run(json.loads(base64.b64decode(__PAYLOAD__).decode()))))
+'''
+
+
+async def _sandbox(op: str, args: dict, user: str, session: str) -> dict:
+    from farm_addons import terminal
+    payload = base64.b64encode(json.dumps({"op": op, "args": args}).encode()).decode()
+    script = _SANDBOX_PY.replace("__PAYLOAD__", repr(payload))
+    enc = base64.b64encode(script.encode()).decode()
+    cmd = f"python3 -c \"import base64;exec(base64.b64decode('{enc}').decode())\""
+    res = await __import__("asyncio").to_thread(
+        terminal.exec_command, user, cmd, "", session, 60)
+    out = terminal._output_data(res).strip()
+    try:
+        return json.loads(out.splitlines()[-1])
+    except Exception as e:
+        raise RuntimeError((out or str(e))[:2000])
+
+
+async def fs_call(op: str, args: dict, *, target: str, owner: str = "",
+                  hid: str = "", user: str = "", session: str = "") -> dict:
+    if target == "companion":
+        res = await _safe_companion(owner, op, args, hid)
+        if not res.get("ok"):
+            raise RuntimeError(str(res.get("error") or "companion file job failed"))
+        data = res.get("data")
+        if isinstance(data, dict) and data.get("error"):
+            raise RuntimeError(str(data["error"]))
+        return data if isinstance(data, dict) else {"data": data}
+    if target == "farm":
+        return _local(op, args)
+    if target == "sandbox":
+        return await _sandbox(op, args, user or "assistant", session or "assistant")
+    raise RuntimeError("unknown fs backend: " + str(target))

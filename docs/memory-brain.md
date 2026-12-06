@@ -92,7 +92,8 @@ Two lanes, cheap first:
    scope, supersession, and TTL. Ranking is
    `relevance × recency(30-day half-life) × importance`, with importance
    assigned at write time. The legacy vector collection is only mixed in for
-   the main chat and only when the brain did not fill the budget.
+   the main chat when the file brain returned no hits. It is best-effort,
+   short-timeout, and never blocks a file-backed result.
 2. **Deep lane (implemented).** When the index misses, `deep_recall` scans the
    raw episode files (scope-filtered) — the durable history, not just the
    derived index. A model-summarizer escalation can be layered on top.

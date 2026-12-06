@@ -12,7 +12,7 @@ import subprocess
 MAX_OUTPUT = 20000
 
 
-def run_command(command: str, cwd: str = "", timeout: int = 60) -> dict:
+def run_command(command: str, cwd: str = "", timeout: int = 120) -> dict:
     cmd = str(command or "").strip()
     if not cmd:
         return {"ok": False, "error": "missing command"}
@@ -25,12 +25,13 @@ def run_command(command: str, cwd: str = "", timeout: int = 60) -> dict:
     try:
         r = subprocess.run(
             argv, cwd=workdir or None, capture_output=True, text=True,
-            timeout=max(1, min(int(timeout or 60), 300)),
+            timeout=max(1, min(int(timeout or 120), 600)),
         )
         out = (r.stdout or "") + (("\n" + r.stderr) if r.stderr else "")
         return {"ok": r.returncode == 0, "exit_code": r.returncode,
                 "output": out[:MAX_OUTPUT]}
     except subprocess.TimeoutExpired:
-        return {"ok": False, "exit_code": 124, "output": "[timeout]"}
+        return {"ok": False, "exit_code": 124,
+                "output": f"[timeout after {max(1, min(int(timeout or 120), 600))}s]"}
     except Exception as e:
         return {"ok": False, "exit_code": 1, "output": str(e)[:2000]}
