@@ -14,7 +14,7 @@ import pathlib
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-PAYLOAD_DIRS = ("src", "ui", "peer_agent", "scripts", "packaging")
+PAYLOAD_DIRS = ("src", "ui", "docs", "peer_agent", "scripts", "packaging")
 PAYLOAD_FILES = (
     "VERSION", "requirements.txt", "install.sh", "install.bat",
     "run.sh", "run.bat", "restart.sh", "restart-llama-swap.sh",

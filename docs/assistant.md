@@ -173,6 +173,29 @@ The Ollama card remains admin-managed:
 Cloud endpoints: `POST/DELETE /api/assistant/cloud/models`,
 `GET /api/assistant/cloud/status`, and `POST /api/assistant/stop`.
 
+### Provider usage
+
+`GET /api/assistant/usage/summary` returns the caller's farm request windows,
+today's Harness token budget, Ollama Cloud balance/24h usage for admins, and
+provider balances where the provider exposes them. Results are cached for 60
+seconds; add `?refresh=1` to bypass it.
+
+| Provider | Remaining usage | Notes |
+|---|---|---|
+| Ollama Cloud | included + purchased balance, 24h spend/tokens | admin key; farm-wide |
+| OpenRouter | per-key `limit_remaining` and usage | `/api/v1/key` |
+| DeepSeek | total / granted / topped-up balance | `/user/balance` |
+| OpenAI | spend only | requires an organization Admin API key |
+| Anthropic | spend only | requires an Admin API key |
+| Gemini | not exposed | no remaining-quota API |
+| Qwen / DashScope | not exposed | Alibaba billing is separate |
+| OpenCode Cloud | not exposed | no public usage API |
+
+The Harness shows the selected provider's usage inline next to
+`Type / for commands`, and the provider modal shows the same source plus
+loaded-model cards. Client config has a compact Usage card; click it for all
+sources.
+
 ## Cloud harness backends (ACP)
 
 The Harness can hand a turn to an external coding agent instead of the farm
@@ -200,9 +223,17 @@ page when a host does not have it.
   of silently swapping runtimes.
 - **Session content.** On a new ACP session the prompt carries the machine
   context, delegation policy, selected Skills, recent transcript, and the
-  farm MCP server; selected Farm Addons MCP upstreams are passed as ACP
-  `mcpServers`. Approvals use the normal Harness modal (or Full bypass when
+  farm MCP server. The farm MCP endpoint already aggregates the key's allowed
+  upstreams, so adapters are not given separate stdio MCP servers. It exposes
+  the native Harness tools as `farm_<name>` and the question tool as
+  `farm_ask_user`; approvals use the normal Harness modal (or Full bypass when
   enabled).
+- **MCP scope.** Upstream MCP access is key-scoped. The per-chat MCP selection
+  is not yet applied to ACP sessions, so a cloud harness sees every upstream
+  allowed by the key.
+- **Usage.** ACP `usage_update` events supply session context and, when the
+  adapter emits them, token quota, cost, and rate-limit metadata. The selected
+  provider's usage line updates after the first turn.
 - **Vision and model choice.** Vision turns can target a harness image-capable
   model; the selected model is applied with `session/set_config_option` or the
   legacy `session/set_model` fallback.
@@ -673,6 +704,21 @@ Harness page can never overwrite saved preferences.
 The Harness never shares conversations, settings, collections, or sandbox
 workspaces across keys.
 
+## Documentation tools
+
+Every Harness surface gets three read-only documentation tools:
+
+- `docs_list` — list installed docs with slug, title, description, and size.
+- `docs_search` — keyword search across all docs; returns slug, line, score,
+  and a snippet.
+- `docs_read` — read a whole doc by slug, or one `section` heading.
+
+They are available to native/farm models, cloud provider models, ACP cloud
+harnesses (mirrored as `farm_docs_list`, `farm_docs_search`, `farm_docs_read`),
+and sub-agents. Use them before answering questions about the farm, or when the
+user asks how a feature works. Docs are read-only and come from the installed
+`docs/` tree.
+
 ## Endpoints
 
 | Method | Path | Purpose |
@@ -689,6 +735,11 @@ workspaces across keys.
 | POST | `/api/assistant/stop` | Cancel sub-agents + close upstream streams for a chat |
 | POST/DELETE | `/api/assistant/cloud/models` | Admin: save/refresh or clear Ollama Cloud key + model cache |
 | GET | `/api/assistant/cloud/status` | Admin: Ollama Cloud balance + 24h usage |
+| GET | `/api/assistant/usage/summary` | Farm quota, daily tokens, Ollama/OpenRouter/DeepSeek usage; 60s cache |
+| GET | `/api/assistant/harness-backends` | ACP definitions, instances, availability/refusal reasons |
+| GET | `/api/assistant/harness-backends/models?definition=` | ACP model list for one definition |
+| POST | `/api/assistant/harness-backends/select` | Select the default ACP definition |
+| POST | `/api/assistant/answer` | Resolve a pending `ask_user` / `farm_ask_user` form |
 | POST | `/api/assistant/ingest` | Extract + embed uploaded documents |
 | POST | `/api/assistant/memory/create` / `clear` / `delete` | Manage a granted collection |
 | POST | `/api/assistant/memory/document` | Reconstruct a document from its chunks (by doc_id) |

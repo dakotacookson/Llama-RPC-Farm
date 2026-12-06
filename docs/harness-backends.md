@@ -113,6 +113,8 @@ list = allow) and `harness_backend_default`. Enforced in the chat route and
 - `GET /api/assistant/harness-backends` — definitions + per-host instances +
   availability/refusal reasons for the caller.
 - `POST /api/assistant/harness-backends/select` — choose default definition.
+- `GET /api/assistant/usage/summary` — farm quota + provider balances + ACP
+  usage already received by the Harness.
 - Chat request carries `backend` (definition id); the chat stores it + host.
 
 ## ACP bridge
@@ -169,6 +171,23 @@ itself as separate stdio servers. That gives the external agent the same
 aggregated MCP tools the Harness sees, scoped to the key's grants. The key stays
 on the host and is never written to farm config.
 
+The endpoint also mirrors the native Harness tool catalog as `farm_<name>`:
+memory, run-board/Kanban, chief, learning, brain, decision, authoring, agent
+bus, documentation (`docs_list/search/read`), filesystem/LSP/git, terminal,
+plugins, and todos. Cloud harnesses call
+those tools through MCP exactly as the native Harness calls them. The explicit
+`farm_ask_user` tool is the only supported way for a cloud harness to ask the
+user a question; it opens the normal Harness modal. FS, terminal, plugin, and
+authoring tools are permission-gated the same way and relay their approval form
+through that modal.
+
+Native tools whose names begin with `mcp_` are not duplicated: upstream MCP
+tools, resources, and prompts are already served by the farm MCP endpoint.
+
+MCP access is scoped by the **key** (and its tool grants). The per-chat
+`mcp_servers` selection is not yet applied to ACP sessions; cloud harnesses see
+every upstream allowed by the key.
+
 On a new session the prompt also carries:
 
 - machine/companion context and the Farm delegation policy;
@@ -179,6 +198,12 @@ On a new session the prompt also carries:
 
 Approvals use the normal modal. `mcp_farm:false` disables the farm MCP entry.
 Claude Code needs adapter ≥ 2.1.328 to accept session MCP servers.
+
+ACP usage arrives through `session/update` `usage_update` events. Standard
+fields give context occupancy (`used`/`size`); adapters may also attach token
+quota, cost, or rate-limit metadata (`_meta.quota`, `_meta.rateLimit`, and
+Kiro/Claude extension fields). The Harness stores the latest value per backend
+and shows it on the selected harness's usage line after the first turn.
 
 ## Model discovery, context, and redundancy
 

@@ -128,6 +128,22 @@ enforced per request; the `addons_*` meta-tools and `tools/list` only reveal
 servers the caller may use. Control-plane routes under
 `/api/addons/mcp/*` are admin-only regardless of grants.
 
+### Cloud harnesses (ACP)
+
+ACP cloud harnesses receive the same farm `/mcp` endpoint. It exposes upstream
+MCP tools/resources/prompts plus the native Harness tools mirrored as
+`farm_<name>` (memory, board, chief, learning, brain, authoring, docs, FS/LSP/git,
+terminal, plugins, todos) and `farm_ask_user` for structured questions.
+
+Permissions: FS, terminal, plugin, and authoring tools call the same farm
+permission gate and show their approval form in the Harness modal. Rejecting
+returns a `[denied]` tool result.
+
+Scoping caveat: ACP access is scoped by **key** grants (`mcp_servers` /
+`mcp_tools`). The per-chat MCP selection is not yet applied to ACP sessions; a
+cloud harness sees every upstream the key may use, not only the servers checked
+for that chat.
+
 ### Tool-level grants
 
 A key may also restrict **individual tools** with `mcp_tools` (deny wins):
