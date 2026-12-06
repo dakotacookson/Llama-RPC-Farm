@@ -3171,10 +3171,14 @@ technical | bugs, errors, login problems</textarea></label>
                   <div id="asst-local-catalogs"></div>
 
                   <h3 style="margin-top:16px">Vector memory</h3>
-                  <p class="hint">File memory is always on. Document collections also need Qdrant, which runs in Docker on this computer, separate from any farm.</p>
+                  <p class="hint">File memory and memory notes are always on. Document collections also need Qdrant, which runs in Docker on this computer, separate from any farm. Synced memory and documents are re-indexed here with this computer's embedding model, automatically after each sync and whenever Qdrant comes back.</p>
                   <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
                     <button type="button" class="small" id="asst-local-qdrant-install"><i class="fa-brands fa-docker"></i> Install Qdrant</button>
                     <span id="asst-local-qdrant-status" class="hint"></span>
+                  </div>
+                  <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin-top:6px">
+                    <button type="button" class="small" id="asst-local-reindex"><i class="fa-solid fa-arrows-rotate"></i> Re-index now</button>
+                    <span id="asst-local-index-status" class="hint"></span>
                   </div>
 
                   <h3 style="margin-top:16px">Data &amp; backups</h3>

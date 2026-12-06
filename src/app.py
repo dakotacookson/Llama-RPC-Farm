@@ -575,6 +575,11 @@ async def _start_farm_addons():
         standalone_sync.start()
     except Exception as e:
         print(f"[standalone-sync] startup failed: {e}")
+    try:  # synced memory waiting for (re)embedding
+        import memory_reindex
+        memory_reindex.start_if_needed()
+    except Exception as e:
+        print(f"[memory-reindex] startup failed: {e}")
     try:
         await _plain_cfg.start()
     except Exception as e:

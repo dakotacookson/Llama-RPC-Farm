@@ -291,21 +291,79 @@ async def ingest(collection: str, model: str, sources: list,
             raise ValueError("each source must be an object")
         docs.extend(await _read_source(src))
 
-    documents, entries = [], []
-    for label, text in docs:
-        doc_id = hashlib.sha256(f"{name}:{label}".encode()).hexdigest()[:16]
-        content_hash = hashlib.sha256((text or "").encode()).hexdigest()[:16]
+    res = await _index(name, model,
+                       [{"doc_id": hashlib.sha256(f"{name}:{label}".encode())
+                         .hexdigest()[:16], "source": label, "text": text}
+                        for label, text in docs],
+                       chunk_size, overlap, distance, upsert_batch)
+    try:  # registry of source text: lets sync carry documents (not vectors)
+        from . import rag_docs
+        rag_docs.record_ingest(name, res.pop("_texts"), chunk_size, overlap,
+                               model)
+    except Exception as e:  # noqa: BLE001
+        res.pop("_texts", None)
+        _log.warning("rag_docs record failed collection=%s: %s", name, e)
+    res["sources"] = len(docs)
+    return res
+
+
+def content_hash(text: str) -> str:
+    return hashlib.sha256((text or "").encode()).hexdigest()[:16]
+
+
+def _prepare(docs: list, chunk_size: int, overlap: int):
+    documents, entries, texts = [], [], []
+    for d in docs:
+        doc_id, label, text = d["doc_id"], d.get("source") or "", d.get("text") or ""
+        ch = content_hash(text)
         cs = chunk_document(text, chunk_size, overlap)
         if not cs:
             continue
-        title = (cs[0]["headings"][0] if cs[0]["headings"]
-                 else (os.path.basename(label) or label))[:300]
+        title = str(d.get("title") or (cs[0]["headings"][0] if cs[0]["headings"]
+                    else (os.path.basename(label) or label)))[:300]
         documents.append({"doc_id": doc_id, "source": label, "title": title,
-                          "chunks": len(cs), "content_hash": content_hash})
+                          "chunks": len(cs), "content_hash": ch})
+        texts.append({"doc_id": doc_id, "source": label, "title": title,
+                      "text": text, "content_hash": ch})
         for c in cs:
             entries.append({"doc_id": doc_id, "source": label,
-                            "content_hash": content_hash, "title": title,
+                            "content_hash": ch, "title": title,
                             "chunk_count": len(cs), "chunk": c})
+    return documents, entries, texts
+
+
+async def index_docs(collection: str, model: str, docs: list,
+                     chunk_size: int = 900, overlap: int = 120,
+                     distance: str = "Cosine", recreate: bool = False) -> dict:
+    """(Re)embed documents that already have ids (sync re-index). With
+    ``recreate`` a collection built with another model's vector size is
+    dropped first (it is a derived index of the registry's text)."""
+    name = _valid_name(collection)
+
+    def drop():
+        qdrant.delete_collection(name)
+        config.set_rag_collection_meta(name, {})
+
+    meta = config.rag_collection_meta().get(name) or {}
+    if recreate and meta.get("model") and meta["model"] != model:
+        drop()
+    try:
+        res = await _index(name, model, docs, chunk_size, overlap, distance, 64)
+    except ValueError as e:
+        if not (recreate and ("vector size" in str(e) or "built with dim" in str(e))):
+            raise
+        drop()
+        res = await _index(name, model, docs, chunk_size, overlap, distance, 64)
+    res.pop("_texts", None)
+    return res
+
+
+async def _index(name, model, docs, chunk_size, overlap, distance,
+                 upsert_batch) -> dict:
+    model = str(model or "").strip()
+    if not model:
+        raise ValueError("embedding model is required")
+    documents, entries, texts = _prepare(docs, chunk_size, overlap)
     if not entries:
         raise ValueError("no text extracted from the provided sources")
 
@@ -438,7 +496,7 @@ async def ingest(collection: str, model: str, sources: list,
     return {"collection": name, "model": model, "dim": dim,
             "distance": distance, "chunks": len(entries),
             "upserted": upserted, "sources": len(docs),
-            "documents": documents, **info}
+            "documents": documents, "_texts": texts, **info}
 
 
 async def reconstruct(collection: str, doc_id: str):

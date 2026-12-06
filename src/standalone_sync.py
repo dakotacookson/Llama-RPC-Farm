@@ -196,7 +196,28 @@ def sync_once() -> dict:
                 raise PermissionError("the farm rejected the stored key")
             r.raise_for_status()
             return r.json()
-        stats = sync_core.run_client(ident, post)
+        auth = {"Authorization": "Bearer " + key}
+
+        class Blobs:  # attachment bytes over the same pinned connection
+            @staticmethod
+            def has(sha):
+                return c.head(f"{url}/api/assistant/sync/blobs/{sha}",
+                              headers=auth).status_code == 200
+
+            @staticmethod
+            def put(sha, path):
+                with open(path, "rb") as f:
+                    r = c.put(f"{url}/api/assistant/sync/blobs/{sha}",
+                              content=f.read(), headers=auth)
+                r.raise_for_status()
+
+            @staticmethod
+            def get(sha):
+                r = c.get(f"{url}/api/assistant/sync/blobs/{sha}", headers=auth)
+                r.raise_for_status()
+                return [r.content]
+
+        stats = sync_core.run_client(ident, post, blobs=Blobs)
     _update_state(last=time.time(), last_stats=stats, last_error="",
                   failures=0)
     return stats
@@ -238,6 +259,11 @@ async def _loop():
         except asyncio.TimeoutError:
             pass
         _WAKE.clear()
+        try:  # local memory edits (online or not) keep the local index fresh
+            import memory_reindex
+            memory_reindex.kick(local_ident())
+        except Exception:  # noqa: BLE001
+            pass
         if not load_state().get("farm_url"):
             delay = INTERVAL
             continue

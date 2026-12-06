@@ -112,7 +112,35 @@ async def overview(request: Request):
         "last_restore": standalone.LAST_RESTORE,
         "sync": sync,
         "catalogs": _catalog_summary(),
+        "memory_index": await run_in_threadpool(_memory_index),
     }
+
+
+def _memory_index() -> dict:
+    import memory_reindex
+    import sync_memory
+    st = memory_reindex.status()
+    st["vault"] = sync_memory.notes_vault(create=True)
+    return st
+
+
+@router.get("/memory/index")
+async def memory_index(request: Request):
+    _ident(request)
+    return await run_in_threadpool(_memory_index)
+
+
+@router.post("/memory/reindex")
+async def memory_reindex_now(request: Request):
+    """Re-embed synced documents and the brain index now."""
+    import memory_reindex
+    import standalone_sync
+    _ident(request)
+    with memory_reindex._COND:
+        ident = standalone_sync.local_ident()
+        memory_reindex._PENDING[ident.owner] = (ident.owner, ident.key)
+    out = await run_in_threadpool(memory_reindex.run_once)
+    return {"result": out, "status": await run_in_threadpool(_memory_index)}
 
 
 def _catalog_summary() -> dict:

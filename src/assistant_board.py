@@ -10,6 +10,7 @@ routes/assistant.py via set_dispatcher()/set_capacity_fn().
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -204,7 +205,17 @@ def _ensure_schema(c: sqlite3.Connection) -> None:
         c.executescript(sync_core.TOMBSTONE_SQL
                         + sync_core.tombstone_trigger("boards", "board")
                         + sync_core.tombstone_trigger("cards", "card")
-                        + sync_core.tombstone_trigger("card_comments", "comment"))
+                        + sync_core.tombstone_trigger("card_comments", "comment")
+                        + sync_core.tombstone_trigger("card_attachments",
+                                                      "attachment"))
+    except Exception:
+        pass
+    try:  # content hash: attachments sync as blobs (sync_core)
+        acols = {r[1] for r in c.execute(
+            "PRAGMA table_info(card_attachments)").fetchall()}
+        if "sha256" not in acols:
+            c.execute("ALTER TABLE card_attachments ADD COLUMN "
+                      "sha256 TEXT NOT NULL DEFAULT ''")
     except Exception:
         pass
     try:
@@ -811,6 +822,7 @@ def add_attachment(owner, card_id, filename, data, content_type="",
     path = os.path.join(_attachments_root(), rel)
     with open(path, "wb") as f:
         f.write(raw)
+    sha = hashlib.sha256(raw).hexdigest()
     now = _now()
     with _LOCK:
         c = _conn()
@@ -821,11 +833,11 @@ def add_attachment(owner, card_id, filename, data, content_type="",
                 raise BoardError("not_found", "card not found")
             c.execute(
                 "INSERT INTO card_attachments (id,owner,card_id,filename,"
-                "relpath,size,content_type,created_by,created_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?)",
+                "relpath,size,content_type,created_by,created_at,sha256) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?)",
                 (aid, owner, card_id, safe, rel, len(raw),
                  str(content_type or "")[:200], str(created_by or "")[:200],
-                 now))
+                 now, sha))
             _activity(c, owner, "attachment_added", card_id=card_id,
                       actor_type="user", actor_id=str(created_by or ""),
                       details={"attachment_id": aid, "filename": safe,
@@ -847,7 +859,8 @@ def list_attachments(owner, card_id) -> list:
                 "ORDER BY created_at", (str(owner), str(card_id))).fetchall()
             out = []
             for r in rows:
-                d = dict(r); d.pop("relpath", None); out.append(d)
+                d = dict(r); d.pop("relpath", None); d.pop("sha256", None)
+                out.append(d)
             return out
         finally:
             c.close()

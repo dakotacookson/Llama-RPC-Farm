@@ -26484,6 +26484,7 @@ async function _asstLoadLocal() {
     };
   });
   _asstRenderLocalSync(o.sync || {});
+  _asstRenderLocalIndex(o.memory_index);
   const restore = o.restore_pending
     ? `Restore of ${o.restore_pending} is staged: restart the app to apply it.` : "";
   const lr = o.last_restore;
@@ -26561,6 +26562,32 @@ async function _asstLoadLocalQdrant() {
   } catch (e) { st.textContent = "Unknown: " + (e.message || e); }
 }
 
+function _asstRenderLocalIndex(ix) {
+  const st = $("#asst-local-index-status");
+  if (!st || !ix) return;
+  const d = ix.documents || {};
+  const parts = [];
+  parts.push(`${d.documents || 0} document(s)`);
+  if (d.pending) parts.push(`${d.pending} waiting to be indexed`);
+  if (ix.qdrant === false && d.pending) parts.push("Qdrant is offline; they index when it is back");
+  if (ix.last) parts.push("last indexed " + new Date(ix.last * 1000).toLocaleString());
+  const err = d.error || ix.error;
+  st.textContent = parts.join(" · ") + (err ? ` · ${err}` : "") +
+    (ix.vault ? ` · Notes: ${ix.vault}` : "");
+}
+
+on("#asst-local-reindex", "click", async () => {
+  const st = $("#asst-local-index-status");
+  if (st) st.textContent = "Indexing…";
+  try {
+    const r = await api("POST", "/api/standalone/memory/reindex", {});
+    const res = r.result || {};
+    toast(res.qdrant === false ? "Qdrant is not running; indexing waits for it"
+      : `Indexed ${res.indexed || 0} document(s)`, res.qdrant === false ? "bad" : "ok");
+    _asstRenderLocalIndex(r.status);
+  } catch (e) { toast("Re-index failed: " + (e.message || e), "bad"); }
+});
+
 on("#asst-local-qdrant-install", "click", async () => {
   // Docker installs need explicit consent (spec §8).
   if (!confirm("Install Qdrant?\n\nThis downloads the qdrant/qdrant Docker image and starts a container named llama-farm-standalone-qdrant on 127.0.0.1:6433. It stays on this computer and is separate from any farm.")) return;
@@ -26620,7 +26647,7 @@ function _asstRenderLocalSync(sync) {
   if (paired) paired.hidden = !sync.paired;
   if (!ss) return;
   if (!sync.paired) {
-    ss.textContent = "Not connected to a farm. When you connect, this profile's data (including saved provider keys) goes to your farm account and stays in sync. You keep working locally, online or offline.";
+    ss.textContent = "Not connected to a farm. When you connect, this profile's data (including saved provider keys, memory notes, and documents) goes to your farm account and stays in sync. You keep working locally, online or offline.";
     return;
   }
   const st = sync.last_stats || {};
@@ -26628,6 +26655,8 @@ function _asstRenderLocalSync(sync) {
   if (sync.last) parts.push("last " + new Date(sync.last * 1000).toLocaleString());
   if (sync.pending) parts.push(`${sync.pending} change(s) waiting`);
   if (st.conflicts) parts.push(`${st.conflicts} conflict(s) last time`);
+  const waiting = Object.values(st.waiting || {});
+  if (waiting.length) parts.push("waiting: " + waiting.join("; "));
   ss.textContent = parts.join(" · ") + "." +
     (sync.last_error ? ` Offline or unreachable (${sync.last_error}); changes are kept and go up when the farm is back.` : "");
 }

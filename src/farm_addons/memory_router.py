@@ -46,6 +46,12 @@ def _vault() -> str:
         value = str(obsidian.settings().get("vault_dir") or "").strip()
     except Exception:
         value = ""
+    try:  # a local Harness owns its private vault: create it on first use
+        import standalone
+        if value and standalone.enabled():
+            os.makedirs(value, exist_ok=True)
+    except Exception:
+        pass
     return value if value and os.path.isdir(value) else ""
 
 

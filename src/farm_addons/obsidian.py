@@ -33,7 +33,17 @@ def settings() -> dict:
     o = g.get("obsidian") if isinstance(g.get("obsidian"), dict) else {}
     home = os.path.expanduser("~")
     vault = str(o.get("vault_dir") or "").strip()
-    if not vault and os.path.isdir("/mnt/obsidian/Obsidian"):
+    standalone_mode = False
+    try:
+        import standalone
+        standalone_mode = standalone.enabled()
+    except Exception:  # noqa: BLE001
+        pass
+    if not vault and standalone_mode:
+        # a local Harness always has a private vault for its memory notes
+        # (synced notes land here; Obsidian itself is optional)
+        vault = os.path.join(data_dir(), "vault")
+    elif not vault and os.path.isdir("/mnt/obsidian/Obsidian"):
         vault = "/mnt/obsidian/Obsidian"
     return {
         "vault_dir": vault,
