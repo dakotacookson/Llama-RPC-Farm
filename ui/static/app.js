@@ -22339,6 +22339,10 @@ function _asstSegmentsHtml(segments, opts = {}) {
       continue;
     }
     flush();
+    if (seg.type === "reasoning") {
+      html += _asstReasoningHtml(String(seg.text || ""), true);
+      continue;
+    }
     html += _asstAnswerHtml(String(seg.text || ""));
   }
   flush();
@@ -25252,14 +25256,9 @@ async function asstSend(opts = {}) {
       tlText = null;
       timeline.push({ kind: "tool", row });
     };
-    let lastMemSig = "", lastReasonSig = "";
+    let lastMemSig = "";
     const memSig = () => recalled.map(h =>
       `${h.source || ""}|${h.chunk_index ?? ""}|${String(h.text || h.context || "").slice(0, 80)}`).join("~");
-    // Fallback only when no render skeleton exists yet.
-    const toolHtml = () => _asstToolTraceHtml(toolTrace, {
-      open: !!(streamSkel && streamSkel.trace && streamSkel.trace._group &&
-        streamSkel.trace._group.open),
-    });
     const memHtml = () => recalled.length
       ? `<details class="hint" style="margin-bottom:6px"><summary>Recalled ${recalled.length} chunk(s)</summary>${recalled.map(h => {
           let where = h.source || "";
@@ -25270,199 +25269,202 @@ async function asstSend(opts = {}) {
           return `<div style="margin:2px 0"><b>${escHtml(where)}</b> — ${escHtml(body)}${doc}</div>`;
         }).join("")}</details>`
       : "";
-    // Incremental tool trace: one persistent <details>, rows appended/updated
-    // in place. Replacing the whole trace on each tool event caused flashes.
-    const patchTrace = (s) => {
-      if (!s) return;
-      const host = s.trace;
-      if (!toolTrace.length) {
-        host.innerHTML = "";
-        host._group = null;
-        host._rows = [];
-        host._sig = "";
-        return;
-      }
-      if (!host._group) {
-        host.innerHTML = '<details class="asst-tool-batch asst-trace-in" open>' +
-          '<summary><span class="asst-tool-caret">▸</span>' +
-          '<span class="asst-tool-batch-title"></span>' +
-          '<span class="asst-tool-batch-names"></span>' +
-          '<span class="asst-tool-batch-state"></span></summary>' +
-          '<div class="asst-tool-batch-list"></div></details>';
-        host._group = host.querySelector(".asst-tool-batch");
-        host._title = host.querySelector(".asst-tool-batch-title");
-        host._names = host.querySelector(".asst-tool-batch-names");
-        host._state = host.querySelector(".asst-tool-batch-state");
-        host._list = host.querySelector(".asst-tool-batch-list");
-        host._rows = [];
-      }
-      const metas = toolTrace.map(_asstToolMeta);
+
+    // Live blocks are appended in true stream order. Tool calls stay in one
+    // group only while nothing (text or thinking) separates them.
+    const live = {
+      body: null, mem: null,
+      reasonEl: null, reasonMd: null, reasonEntry: null,
+      toolGroup: null, toolList: null, groupRows: [], rowRec: new Map(),
+      answerEl: null, answerMd: null, answerEntry: null,
+    };
+    const ensureBody = () => {
+      if (live.body) return;
+      holder.innerHTML = "";
+      const body = document.createElement("div");
+      body.className = "asst-stream-body";
+      const mem = document.createElement("div");
+      body.appendChild(mem);
+      holder.appendChild(body);
+      live.body = body;
+      live.mem = mem;
+    };
+    const toolHtml = () => _asstToolTraceHtml(toolTrace, { open: true });
+    const closeTools = () => { live.toolGroup = null; live.toolList = null; live.groupRows = []; };
+    const closeAnswer = () => { live.answerEl = null; live.answerMd = null; live.answerEntry = null; };
+    const closeReason = () => { live.reasonEl = null; live.reasonMd = null; live.reasonEntry = null; };
+    const startReason = () => {
+      ensureBody(); closeTools(); closeAnswer();
+      const el = document.createElement("details");
+      el.className = "chat-reasoning asst-fade-in";
+      el.open = true;
+      el.innerHTML = '<summary>Thinking…</summary><div class="chat-reasoning-body"></div>';
+      const body = el.querySelector(".chat-reasoning-body");
+      const md = document.createElement("div");
+      md.className = "md-block asst-think-block";
+      body.appendChild(md);
+      live.body.appendChild(el);
+      live.reasonEl = el; live.reasonMd = md;
+      const entry = { kind: "reasoning", text: "", md };
+      timeline.push(entry);
+      live.reasonEntry = entry;
+      return entry;
+    };
+    const startAnswer = () => {
+      ensureBody(); closeTools(); closeReason();
+      const wrap = document.createElement("div");
+      wrap.className = "chat-answer";
+      const md = document.createElement("div");
+      md.className = "md-block asst-stream-md asst-streaming";
+      wrap.appendChild(md);
+      live.body.appendChild(wrap);
+      live.answerEl = wrap; live.answerMd = md;
+      const entry = { kind: "text", text: "", md,
+                      rawRendered: 0, rawCarry: "" };
+      timeline.push(entry);
+      live.answerEntry = entry;
+      return entry;
+    };
+    const groupState = () => {
+      const metas = live.groupRows.map(_asstToolMeta);
       const running = metas.some(m => m.running);
       const failed = !running && metas.some(m => m.failed);
-      const state = running ? "running" : (failed ? "failed" : "done");
-      host._group.classList.toggle("running", running);
-      host._group.classList.toggle("failed", failed);
-      host._group.classList.toggle("done", !running && !failed);
-      if (host._stateName === "running" && state === "done") {
-        host._group.classList.add("asst-batch-done");
-        setTimeout(() => host._group?.classList.remove("asst-batch-done"), 700);
-      }
-      host._stateName = state;
-      host._title.textContent = `${metas.length} tool call${metas.length === 1 ? "" : "s"}`;
-      host._names.textContent = _asstToolGroupLabel(metas);
-      host._state.innerHTML = _asstToolStateHtml({ running, failed });
-      for (let i = 0; i < metas.length; i++) {
-        const m = metas[i];
-        let rec = host._rows[i];
-        if (!rec) {
-          const el = document.createElement("details");
-          el.className = "asst-tool-line asst-row-in asst-live-row";
-          el.style.setProperty("--i", String(Math.min(i, 8)));
-          el.innerHTML = '<summary><span class="asst-tool-name"></span>' +
-            '<code hidden></code><span class="asst-tool-state"></span></summary>' +
-            '<div class="asst-tool-body"></div>';
-          host._list.appendChild(el);
-          rec = {
-            el, name: el.querySelector(".asst-tool-name"),
-            code: el.querySelector("code"), state: el.querySelector(".asst-tool-state"),
-            body: el.querySelector(".asst-tool-body"), argSig: null, sig: null,
-          };
-          host._rows.push(rec);
-          setTimeout(() => el.classList.remove("asst-row-in"), 320);
-        }
-        rec.el.classList.toggle("running", m.running);
-        rec.el.classList.toggle("queued", m.queued);
-        rec.el.classList.toggle("failed", !m.running && !m.queued && m.failed);
-        rec.el.classList.toggle("done", !m.running && !m.queued && !m.failed);
-        if (rec.lastStatus !== m.status) {
-          rec.lastStatus = m.status;
-          if (m.status === "done") {
-            rec.el.classList.add("asst-line-done");
-            setTimeout(() => rec.el.classList.remove("asst-line-done"), 550);
-          }
-        }
-        rec.name.textContent = m.name;
-        if (rec.argSig !== m.args) {
-          rec.argSig = m.args;
-          rec.code.hidden = !m.args;
-          rec.code.textContent = m.args;
-        }
-        const sig = m.status + "|" + m.output;
-        if (rec.sig !== sig) {
-          rec.sig = sig;
-          rec.state.innerHTML = _asstToolStateHtml(m);
-          rec.body.innerHTML = m.running
-            ? '<div class="hint asst-tool-running">running…</div>'
-            : (m.output ? `<pre>${escHtml(m.output.slice(0, 4000))}</pre>` : "");
-        }
-      }
-      for (let i = metas.length; i < host._rows.length; i++) {
-        host._rows[i]?.el?.remove();
-      }
-      host._rows.length = metas.length;
+      return { metas, running, failed };
     };
-
-    // One persistent skeleton per reply: rebuilding innerHTML on every token
-    // reset CSS animations and flickered. The markdown block stays mounted and
-    // only its inner HTML changes; updates are coalesced to one per frame.
-    const ensureSkel = () => {
-      if (streamSkel) return streamSkel;
-      holder.innerHTML = "";
-      const trace = document.createElement("div");
-      trace.className = "asst-tool-cards";
-      const mem = document.createElement("div");
-      const reason = document.createElement("details");
-      reason.className = "chat-reasoning";
-      reason.open = false;
-      reason.hidden = true;
-      reason.innerHTML = '<summary>Thinking…</summary><div class="chat-reasoning-body"></div>';
-      const reasonBody = reason.querySelector(".chat-reasoning-body");
-      const reasonMd = document.createElement("div");
-      reasonMd.className = "md-block";
-      reasonBody.appendChild(reasonMd);
-      const answerWrap = document.createElement("div");
-      answerWrap.className = "chat-answer";
-      const md = document.createElement("div");
-      md.className = "md-block asst-stream-md";
-      answerWrap.appendChild(md);
-      holder.append(reason, trace, mem, answerWrap);
-      streamSkel = { trace, mem, reason, reasonBody, reasonMd, md };
-      return streamSkel;
-    };
-    const appendStreamWords = (s, text) => {
-      if (text.length < (s.rawRendered || 0)) {
-        s.rawRendered = 0;
-        s.rawCarry = "";
-        s.md.innerHTML = "";
+    const syncGroupHeader = () => {
+      if (!live.toolGroup) return;
+      const { metas, running, failed } = groupState();
+      live.toolGroup.classList.toggle("running", running);
+      live.toolGroup.classList.toggle("failed", failed);
+      live.toolGroup.classList.toggle("done", !running && !failed);
+      live.toolGroup._title.textContent =
+        `${metas.length} tool call${metas.length === 1 ? "" : "s"}`;
+      live.toolGroup._names.textContent = _asstToolGroupLabel(metas);
+      live.toolGroup._state.innerHTML = _asstToolStateHtml({ running, failed });
+      const stateName = running ? "running" : (failed ? "failed" : "done");
+      if (live.groupStateName === "running" && stateName === "done") {
+        live.toolGroup.classList.add("asst-batch-done");
+        setTimeout(() => live.toolGroup?.classList.remove("asst-batch-done"), 700);
       }
-      if (text.length === (s.rawRendered || 0)) return;
-      let chunk = (s.rawCarry || "") + text.slice(s.rawRendered || 0);
-      s.rawRendered = text.length;
+      live.groupStateName = stateName;
+    };
+    const ensureToolGroup = () => {
+      ensureBody(); closeAnswer(); closeReason();
+      if (live.toolGroup) return;
+      const el = document.createElement("details");
+      el.className = "asst-tool-batch asst-trace-in";
+      el.open = true;
+      el.innerHTML = '<summary><span class="asst-tool-caret">▸</span>' +
+        '<span class="asst-tool-batch-title"></span>' +
+        '<span class="asst-tool-batch-names"></span>' +
+        '<span class="asst-tool-batch-state"></span></summary>' +
+        '<div class="asst-tool-batch-list"></div>';
+      live.body.appendChild(el);
+      el._title = el.querySelector(".asst-tool-batch-title");
+      el._names = el.querySelector(".asst-tool-batch-names");
+      el._state = el.querySelector(".asst-tool-batch-state");
+      live.toolGroup = el;
+      live.toolList = el.querySelector(".asst-tool-batch-list");
+      live.groupRows = [];
+      live.groupStateName = "";
+    };
+    const updateToolRow = (rec, m) => {
+      if (!rec) return;
+      rec.el.classList.toggle("running", m.running);
+      rec.el.classList.toggle("queued", m.queued);
+      rec.el.classList.toggle("failed", !m.running && !m.queued && m.failed);
+      rec.el.classList.toggle("done", !m.running && !m.queued && !m.failed);
+      if (rec.lastStatus !== m.status) {
+        rec.lastStatus = m.status;
+        if (m.status === "done") {
+          rec.el.classList.add("asst-line-done");
+          setTimeout(() => rec.el.classList.remove("asst-line-done"), 550);
+        }
+      }
+      rec.name.textContent = m.name;
+      if (rec.argSig !== m.args) {
+        rec.argSig = m.args;
+        rec.code.hidden = !m.args;
+        rec.code.textContent = m.args;
+      }
+      const sig = m.status + "|" + m.output;
+      if (rec.sig !== sig) {
+        rec.sig = sig;
+        rec.state.innerHTML = _asstToolStateHtml(m);
+        rec.body.innerHTML = m.running
+          ? '<div class="hint asst-tool-running">running…</div>'
+          : (m.output ? `<pre>${escHtml(m.output.slice(0, 4000))}</pre>` : "");
+      }
+    };
+    const addToolRow = (row) => {
+      ensureToolGroup();
+      const el = document.createElement("details");
+      el.className = "asst-tool-line asst-row-in asst-live-row";
+      el.style.setProperty("--i", String(Math.min(live.groupRows.length, 8)));
+      el.innerHTML = '<summary><span class="asst-tool-name"></span>' +
+        '<code hidden></code><span class="asst-tool-state"></span></summary>' +
+        '<div class="asst-tool-body"></div>';
+      live.toolList.appendChild(el);
+      const rec = {
+        el, name: el.querySelector(".asst-tool-name"),
+        code: el.querySelector("code"), state: el.querySelector(".asst-tool-state"),
+        body: el.querySelector(".asst-tool-body"), argSig: null, sig: null,
+      };
+      live.rowRec.set(row, rec);
+      live.groupRows.push(row);
+      setTimeout(() => el.classList.remove("asst-row-in"), 320);
+      updateToolRow(rec, _asstToolMeta(row));
+      syncGroupHeader();
+    };
+    const refreshToolRow = (row) => {
+      const rec = live.rowRec.get(row);
+      if (!rec || !live.groupRows.includes(row)) { addToolRow(row); return; }
+      updateToolRow(rec, _asstToolMeta(row));
+      syncGroupHeader();
+    };
+    const appendStreamWords = (entry, text) => {
+      if (text.length < (entry.rawRendered || 0)) {
+        entry.rawRendered = 0;
+        entry.rawCarry = "";
+        entry.md.innerHTML = "";
+      }
+      if (text.length === (entry.rawRendered || 0)) return;
+      let chunk = (entry.rawCarry || "") + text.slice(entry.rawRendered || 0);
+      entry.rawRendered = text.length;
       const cut = Math.max(chunk.lastIndexOf(" "), chunk.lastIndexOf("\n"));
-      if (cut < 0 && chunk.length < 80) { s.rawCarry = chunk; return; }
+      if (cut < 0 && chunk.length < 80) { entry.rawCarry = chunk; return; }
       const emit = cut >= 0 ? chunk.slice(0, cut + 1) : chunk;
-      s.rawCarry = cut >= 0 ? chunk.slice(cut + 1) : "";
+      entry.rawCarry = cut >= 0 ? chunk.slice(cut + 1) : "";
       let wordIndex = 0;
       for (const part of (emit.match(/\s+|\S+/g) || [])) {
         if (/^\s+$/.test(part)) {
-          s.md.appendChild(document.createTextNode(part));
+          entry.md.appendChild(document.createTextNode(part));
         } else {
           const span = document.createElement("span");
           span.className = "asst-word-in";
           span.style.animationDelay = Math.min(wordIndex++ * 12, 180) + "ms";
           span.textContent = part;
-          s.md.appendChild(span);
+          entry.md.appendChild(span);
         }
       }
     };
     const doRender = () => {
       renderRaf = 0;
       const logEl = $("#asst-log");
-      const stick = _asst.followStream !== false;
-      const s = ensureSkel();
-      patchTrace(s);
+      ensureBody();
       const ms = memSig();
-      if (ms !== lastMemSig) { lastMemSig = ms; s.mem.innerHTML = memHtml(); }
-      if (reasoning) {
-        if (s.reason.hidden) {
-          s.reason.hidden = false;
-          s.reason.classList.add("asst-fade-in");
-        }
-        if (!s.reason.dataset.opened) {
-          s.reason.dataset.opened = "1";
-          s.reason.open = true;
-        }
-        if (reasoning !== lastReasonSig) {
-          lastReasonSig = reasoning;
-          s.reasonMd.innerHTML = _asstReasoningBodyHtml(reasoning);
-        }
+      if (ms !== lastMemSig) { lastMemSig = ms; live.mem.innerHTML = memHtml(); }
+      if (live.reasonEntry) {
+        live.reasonMd.innerHTML = _asstReasoningBodyHtml(live.reasonEntry.text);
       }
-      if (full) {
-        _asstStopThinking();
-        s.md.classList.remove("asst-thinking-host");
-        delete s.md.dataset.thinkingShown;
-        if (!s.md.dataset.answerStarted) {
-          s.md.dataset.answerStarted = "1";
-          s.md.classList.add("asst-stream-raw");
-          s.md.innerHTML = "";
-          s.rawRendered = 0;
-          s.rawCarry = "";
-        }
-        s.md.classList.add("asst-streaming");
-        appendStreamWords(s, full);
+      if (live.answerEntry) {
+        appendStreamWords(live.answerEntry, live.answerEntry.text);
         holder.classList.remove("thinking");
         holder.classList.add("answering");
-      } else {
-        s.md.classList.add("asst-thinking-host");
-        // Render the thinking host once. Replacing it on every memory/tool
-        // event restarted the animation and made "Gathering context" flash.
-        if (!s.md.dataset.thinkingShown) {
-          s.md.dataset.thinkingShown = "1";
-          s.md.innerHTML = _asstThinkingHtml();
-        }
+      } else if (live.reasonEntry) {
         holder.classList.add("thinking");
       }
-      if (stick) logEl.scrollTop = logEl.scrollHeight;
+      if (_asst.followStream !== false) logEl.scrollTop = logEl.scrollHeight;
     };
     const render = () => {
       if (renderRaf) return;
@@ -25504,9 +25506,10 @@ async function asstSend(opts = {}) {
       }
       if (ev.reasoning_start) {
         if (String(reasoning || "").trim()) reasoning += _ASST_THINK_SEP;
+        startReason();
         return;
       }
-      if (ev.reasoning_done) return;
+      if (ev.reasoning_done) { closeReason(); return; }
       if (ev.todos) {
         const cid = ev.todos.chat_id || "";
         if (!cid || cid === (_asst.chatId || "")) {
@@ -25527,10 +25530,12 @@ async function asstSend(opts = {}) {
                   status: "queued" };
           toolTrace.push(row);
           pushToolSegment(row);
+          addToolRow(row);
         }
         if (d.name) row.name = d.name;
         if (d.id) row.streamId = d.id;
         row.rawArgs = d.arguments || "";
+        refreshToolRow(row);
         render(); return;
       }
       if (ev.tool_call) {
@@ -25544,6 +25549,7 @@ async function asstSend(opts = {}) {
                   status: "pending" };
           toolTrace.push(row);
           pushToolSegment(row);
+          addToolRow(row);
         }
         if (tc.name) row.name = tc.name;
         if (tc.arguments && typeof tc.arguments === "object") row.args = tc.arguments;
@@ -25557,6 +25563,7 @@ async function asstSend(opts = {}) {
           }
         });
         row.status = "running";
+        refreshToolRow(row);
         render(); return;
       }
       if (ev.tool_update) {
@@ -25567,6 +25574,7 @@ async function asstSend(opts = {}) {
                   streamId: u.id || "", status: u.status || "pending" };
           toolTrace.push(row);
           pushToolSegment(row);
+          addToolRow(row);
         }
         if (u.name) row.name = u.name;
         if (u.arguments && typeof u.arguments === "object"
@@ -25585,6 +25593,7 @@ async function asstSend(opts = {}) {
         if (["completed", "failed", "error"].includes(st) && row.output == null) {
           row.output = "";
         }
+        refreshToolRow(row);
         render(); return;
       }
       if (ev.tool_result) {
@@ -25594,10 +25603,12 @@ async function asstSend(opts = {}) {
         if (row) {
           row.output = tr.output || "";
           row.status = "completed";
+          refreshToolRow(row);
         } else {
           const orphan = { name: ev.tool_result.name || "tool", args: {}, output: ev.tool_result.output || "" };
           toolTrace.push(orphan);
           pushToolSegment(orphan);
+          addToolRow(orphan);
         }
         if (["spawn_agents", "wait_agents", "cancel_agent"].includes(ev.tool_result.name)) {
           _asstLoadAgents();
@@ -25613,8 +25624,16 @@ async function asstSend(opts = {}) {
       if (Array.isArray(cc)) {
         cc = cc.map(x => (x && typeof x === "object") ? (x.text || "") : String(x)).join("");
       }
-      if (rd) reasoning += rd;
-      if (cc) { full += cc; pushTextDelta(cc); }
+      if (rd) {
+        reasoning += rd;
+        if (!live.reasonEntry) startReason();
+        live.reasonEntry.text += rd;
+      }
+      if (cc) {
+        full += cc;
+        if (!live.answerEntry) startAnswer();
+        live.answerEntry.text += cc;
+      }
       if (cc || rd) render();
     };
     for (;;) {
@@ -25633,23 +25652,30 @@ async function asstSend(opts = {}) {
     // whose result event was lost or never emitted.
     toolTrace.forEach((t) => {
       if (t.output == null) t.output = "[finished — no output returned]";
+      refreshToolRow(t);
     });
     const segments = timeline.map(e => e.kind === "tool"
       ? { type: "tool", row: e.row }
-      : { type: "text", text: e.text });
+      : e.kind === "reasoning"
+        ? { type: "reasoning", text: e.text }
+        : { type: "text", text: e.text });
     if (!full && !reasoning) full = "The model returned no text. Retry the message or switch models.";
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
-    // Preserve whatever the user chose while the group was live. Never force
-    // a closed group open during the final rebuild.
-    const keepGroupsOpen = !!(streamSkel && streamSkel.trace &&
-      streamSkel.trace._group && streamSkel.trace._group.open);
-    if (streamSkel) {
-      // Rebuild once in true event order so interleaved narration and tool
-      // cards survive the final frame.
-      holder.innerHTML = (reasoning ? _asstReasoningHtml(reasoning, true) : "") + memHtml() + (segments.length
-          ? _asstSegmentsHtml(segments, { openGroups: keepGroupsOpen })
-          : (toolHtml() + `<div class="chat-answer">${_asstAnswerHtml(full || "")}</div>`));
-      streamSkel = null;
+    // Keep the live, correctly-ordered DOM. Do not rebuild by type at the end.
+    if (live.body) {
+      if (live.answerEntry && live.answerEntry.rawCarry) {
+        live.answerMd.appendChild(document.createTextNode(live.answerEntry.rawCarry));
+        live.answerEntry.rawCarry = "";
+      }
+      if (live.reasonEntry) {
+        live.reasonMd.innerHTML = _asstReasoningBodyHtml(live.reasonEntry.text);
+      }
+      if (!full && !reasoning) {
+        const hint = document.createElement("p");
+        hint.className = "hint";
+        hint.textContent = "The model returned no text. Retry the message or switch models.";
+        live.body.appendChild(hint);
+      }
       holder.classList.remove("thinking");
       holder.classList.add("answering");
     } else {
@@ -25657,7 +25683,7 @@ async function asstSend(opts = {}) {
         ? _asstAnswerHtml(full)
         : (reasoning ? '<p class="hint">No final text was returned.</p>' : _asstAnswerHtml(full));
       holder.innerHTML = (reasoning ? _asstReasoningHtml(reasoning, true) : "") + memHtml() + (segments.length
-          ? _asstSegmentsHtml(segments, { openGroups: keepGroupsOpen })
+          ? _asstSegmentsHtml(segments)
           : (toolHtml() + `<div class="chat-answer">${finalAnswer}</div>`));
     }
     renderMermaidIn(holder);
@@ -25692,7 +25718,7 @@ async function asstSend(opts = {}) {
       ? { type: "tool", name: (seg.row && seg.row.name) || "tool",
           args: (seg.row && (seg.row.rawArgs || seg.row.args)) || "",
           output: String((seg.row && seg.row.output) || "").slice(0, 8000) }
-      : { type: "text", text: String(seg.text || "") });
+      : { type: seg.type, text: String(seg.text || "") });
     _asst.history.push({ role: "assistant", content: full,
                          ...(reasoning ? { reasoning } : {}),
                          ...(toolTrace.length ? { tools: toolTrace.map(t => ({

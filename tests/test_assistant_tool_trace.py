@@ -24,7 +24,7 @@ def test_tool_calls_group_into_one_dropdown():
     assert 'class="asst-tool-batch ' in js
     assert 'asst-tool-batch-title' in js
     assert 'asst-tool-batch-names' in js
-    assert 'asst-tool-line ${' in js
+    assert 'className = "asst-tool-line asst-row-in asst-live-row"' in js
     assert ' ×${n}' in js
     assert 'tool call${metas.length === 1 ? "" : "s"}' in js
     assert 'asst-trace-in' in js
@@ -36,28 +36,30 @@ def test_tool_calls_group_into_one_dropdown():
     assert 'row.status = "running"' in js
     assert 'row.status = "completed"' in js
     assert 't?.output == null' in js
-    assert 'const keepGroupsOpen' in js
-    assert 'openGroups: keepGroupsOpen' in js
+    assert 'const refreshToolRow' in js
+    assert 'if (live.body)' in js
 
 
 def test_assistant_reasoning_is_visible():
     # Thinking/reasoning is shown by default so a long pre-tool pause is not a
     # blank "Thinking…" card (summarized Claude thinking streams here).
     js = _appjs()
-    assert '<details class="chat-reasoning" open>' in js
-    assert 's.reason.dataset.opened' in js
+    assert 'el.open = true;' in js
+    assert 'startReason()' in js
+    assert 'live.reasonEntry.text' in js
 
 
 def test_tool_trace_is_incremental():
     """Streaming tokens and new tool events must patch the persistent trace,
     not replace its markup wholesale (which flashed)."""
     js = _appjs()
-    tail = js[js.index("streamSkel"):]
+    tail = js[js.index("const live = {"):]
     fn = tail.split("const doRender = () => {", 1)[1].split("\n    };", 1)[0]
-    assert "patchTrace(s);" in fn
+    assert "appendStreamWords(live.answerEntry" in fn
     assert "s.trace.innerHTML = toolHtml()" not in fn
-    assert "const patchTrace = (s) =>" in js
-    assert "host._rows" in js
+    assert "const addToolRow" in js
+    assert "const updateToolRow" in js
+    assert "live.rowRec.set(row, rec)" in js
     assert "rec.sig" in js
     assert "asst-tool-line asst-row-in" in js
 

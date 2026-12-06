@@ -2487,9 +2487,12 @@ func (m *Model) handleStreamEvent(ev map[string]any) {
 	}
 	if _, ok := ev["reasoning_start"]; ok {
 		if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
-			r := m.chat.Messages[m.curIndex].Reasoning
-			if strings.TrimSpace(r) != "" {
-				m.chat.Messages[m.curIndex].Reasoning += "\n\n<!-- thinking-block -->\n\n"
+			msg := &m.chat.Messages[m.curIndex]
+			if strings.TrimSpace(msg.Reasoning) != "" {
+				msg.Reasoning += "\n\n<!-- thinking-block -->\n\n"
+			}
+			if n := len(msg.Segments); n > 0 && msg.Segments[n-1].Type == "reasoning" {
+				msg.Segments[n-1].Text += "\n\n<!-- thinking-block -->\n\n"
 			}
 		}
 	}
@@ -2594,7 +2597,13 @@ func (m *Model) appendReasoning(s string) {
 	if m.curIndex < 0 || m.curIndex >= len(m.chat.Messages) {
 		return
 	}
-	m.chat.Messages[m.curIndex].Reasoning += s
+	msg := &m.chat.Messages[m.curIndex]
+	msg.Reasoning += s
+	if n := len(msg.Segments); n > 0 && msg.Segments[n-1].Type == "reasoning" {
+		msg.Segments[n-1].Text += s
+	} else {
+		msg.Segments = append(msg.Segments, api.Segment{Type: "reasoning", Text: s})
+	}
 }
 
 func toolRunning(t api.Tool) bool {
@@ -3432,7 +3441,8 @@ func (m *Model) renderLog() string {
 			b.WriteString(paintBlock(block, m.surfaceUserHex, width) + "\n\n")
 			continue
 		}
-		if msg.Reasoning != "" || (m.busy && m.curIndex == idx && msg.Content == "") {
+		if len(msg.Segments) == 0 &&
+			(msg.Reasoning != "" || (m.busy && m.curIndex == idx && msg.Content == "")) {
 			lineNo := strings.Count(b.String(), "\n")
 			tb := m.renderThinkingBlock(idx, msg, m.viewport.Width-4)
 			if msg.Reasoning != "" {
@@ -3449,6 +3459,17 @@ func (m *Model) renderLog() string {
 			segs := orderedSegments(msg.Segments)
 			for si := 0; si < len(segs); {
 				seg := segs[si]
+				if seg.Type == "reasoning" {
+					cm := msg
+					cm.Reasoning = seg.Text
+					lineNo := strings.Count(b.String(), "\n")
+					tb := m.renderThinkingBlock(idx, cm, m.viewport.Width-4)
+					lines := strings.Count(tb, "\n") + 1
+					m.clickRegions = append(m.clickRegions, clickRegion{Start: lineNo, End: lineNo + lines - 1, Kind: "thinking", Index: idx})
+					b.WriteString(tb + "\n\n")
+					si++
+					continue
+				}
 				if seg.Type == "tool" {
 					start := si
 					tools := make([]api.Tool, 0, 4)

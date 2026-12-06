@@ -235,3 +235,19 @@ func TestStreamEventsDropOutOfOrderSeq(t *testing.T) {
 		t.Fatalf("lastSeq = %d, want 6", m.lastSeq)
 	}
 }
+
+func TestReasoningStreamsIntoOrderedSegments(t *testing.T) {
+	m := New(Options{})
+	m.chat.Messages = []api.Message{{Role: "assistant"}}
+	m.curIndex = 0
+	m.appendReasoning("first")
+	m.handleStreamEvent(map[string]any{"reasoning_start": map[string]any{}})
+	m.appendReasoning("second")
+	segs := m.chat.Messages[0].Segments
+	if len(segs) != 1 || segs[0].Type != "reasoning" {
+		t.Fatalf("reasoning segments = %#v", segs)
+	}
+	if !strings.Contains(segs[0].Text, "<!-- thinking-block -->") {
+		t.Fatalf("reasoning rounds not separated: %q", segs[0].Text)
+	}
+}
