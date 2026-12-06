@@ -3566,6 +3566,8 @@ async def _recall(collection: str, model: str, query: str, k: int,
                   decision_model: str = "", workspace: str = "") -> list:
     if not query:
         return []
+    if str(decision_model or "") == "__chat__":
+        decision_model = ""
     k = max(1, min(int(k or 4), 12))
     pool_k = k * 4 if (graph or rerank) else k
     try:

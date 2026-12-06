@@ -20586,6 +20586,14 @@ function _asstRefreshModelSelects() {
   _asstFillModelSelect("#asst-audio", c.audio, true);
   _asstFillModelSelect("#asst-embed", c.embedding, true);
   _asstFillModelSelect("#asst-decision", c.decision, true);
+  if (_isStandalone()) {
+    const dsel = $("#asst-decision");
+    if (dsel && ![...dsel.options].some(o => o.value === "__chat__")) {
+      dsel.insertAdjacentHTML("beforeend",
+        '<option value="__chat__">Use current chat model (local fallback)</option>');
+    }
+    if (dsel && !dsel.value) dsel.value = "__chat__";
+  }
   _asstFillModelSelect("#asst-extract-model", c.chat, true);
   _asstAnnotateVisionSelects();
   [["#asst-chat", "Chat model"], ["#asst-extract-model", "Extraction model"],

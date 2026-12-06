@@ -25,6 +25,8 @@ import shutil
 import subprocess
 import sys
 
+from subprocess_hidden import hidden_kwargs
+
 # ---------------------------------------------------------------------------
 # host facts
 # ---------------------------------------------------------------------------
@@ -86,6 +88,21 @@ def _linux_family() -> str:
     return "linux"
 
 
+_WINDOWS_PATHS = {
+    "docker": [r"{ProgramFiles}\Docker\Docker\resources\bin\docker.exe"],
+    "docker.exe": [r"{ProgramFiles}\Docker\Docker\resources\bin\docker.exe"],
+    "node": [r"{ProgramFiles}\nodejs\node.exe"],
+    "uv": [r"{USERPROFILE}\.local\bin\uv.exe"],
+    "uvx": [r"{USERPROFILE}\.local\bin\uvx.exe"],
+    "pipx": [r"{APPDATA}\Python\Python313\Scripts\pipx.exe",
+             r"{APPDATA}\Python\Python312\Scripts\pipx.exe",
+             r"{LOCALAPPDATA}\Programs\Python\Python313\Scripts\pipx.exe",
+             r"{LOCALAPPDATA}\Programs\Python\Python312\Scripts\pipx.exe"],
+    "git": [r"{ProgramFiles}\Git\cmd\git.exe"],
+    "git.exe": [r"{ProgramFiles}\Git\cmd\git.exe"],
+}
+
+
 def _which(*names):
     for name in names:
         if not name:
@@ -93,12 +110,21 @@ def _which(*names):
         path = shutil.which(name)
         if path:
             return path
+        if os.name == "nt":
+            for tmpl in _WINDOWS_PATHS.get(name.lower(), ()):
+                try:
+                    cand = os.path.expandvars(tmpl)
+                except Exception:  # noqa: BLE001
+                    continue
+                if os.path.isfile(cand):
+                    return cand
     return None
 
 
 def _run(cmd, timeout=10):
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
+                           **hidden_kwargs())
         return p.returncode, (p.stdout or p.stderr or "").strip()
     except Exception:
         return 1, ""
@@ -357,7 +383,8 @@ def status() -> dict:
 def _popen(cmd: str, os_name: str):
     if os_name == "windows":
         return subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, bufsize=1)
+                                stderr=subprocess.STDOUT, text=True, bufsize=1,
+                                **hidden_kwargs())
     return subprocess.Popen(["bash", "-lc", cmd], stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True, bufsize=1)
 
@@ -405,6 +432,23 @@ def run_install(dep_id: str, dry_run: bool = False):
         yield {"event": "log", "message": line.rstrip("\n")}
     rc = proc.wait()
     st = _dep_status(dep_id)
+    if os_name == "windows" and dep_id == "docker" and not st["ready"]:
+        exe = os.path.expandvars(
+            r"{ProgramFiles}\Docker\Docker\Docker Desktop.exe")
+        if os.path.isfile(exe):
+            yield {"event": "log",
+                   "message": "Starting Docker Desktop; first run may ask for "
+                              "EULA acceptance, sign-in, or a reboot."}
+            try:
+                subprocess.Popen([exe], **hidden_kwargs())
+            except Exception as exc:  # noqa: BLE001
+                yield {"event": "log", "message": f"could not start Docker Desktop: {exc}"}
+            import time as _time
+            for _ in range(45):
+                _time.sleep(2)
+                st = _dep_status(dep_id)
+                if st["ready"]:
+                    break
     ok = bool(st["satisfied"])
     if not ok:
         yield {"event": "log",
