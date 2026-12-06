@@ -1077,3 +1077,33 @@ anything that runs shell commands:
   the existing `/api/assistant/settings` save path. `/help` updated.
 - Board bulk select/delete remains web-only; the TUI keeps single-card/board
   delete.
+
+## 2026-12-06 security hardening (fix/security-hardening)
+
+- **Admin-by-default writes.** After the surface check, `IpGateMiddleware`
+  calls `access.admin_denial_for_path`: non-admin keys may only send
+  POST/PUT/PATCH/DELETE to the user routes and surface operations listed there
+  (403 otherwise). A new mutating route is admin-only unless you add it to
+  that allowlist on purpose. `/api/fs/*` is admin-only for reads too.
+- **Cross-site cookie check + headers.** Cookie-authenticated writes and
+  WebSockets with a foreign `Origin` get 403/1008
+  (`access.cross_site_cookie_request`); proxies must forward `Host` or
+  `X-Forwarded-Host`. Responses carry nosniff, Referrer-Policy and a CSP with
+  `frame-ancestors 'self'`. `renderMarkdown` uses marked only with DOMPurify.
+- **Sessions/logins.** Vault stores `WEB_SESSION_H<sha256(sid)>`, never the
+  raw sid; logins purge expired/legacy entries and are throttled per IP and
+  per user (`routes/auth.py`, `_login_*`). Tests reset the throttle in
+  conftest.
+- **Vault key file.** `FARM_SECRET_KEY` is no longer in `.env`; it lives in
+  `secrets_vault.vault_key_path()` (per-install 0600 file in the OS config
+  dir, `FARM_VAULT_KEY_DIR` overrides). Tests point that at a temp dir — never
+  let a test write into the real config dir.
+- **mTLS = loopback.** With `rpc_security: mtls` the agent binds
+  ggml-rpc-server and remote-local llama-server to 127.0.0.1; remote-local
+  llama-swap proxies go through `rpc_tls` HTTP routes (rebuilt per
+  `launch_plan`).
+- **Signed updates.** App/agent wheel and agent-binary updates must match the
+  Ed25519-signed `SHA256SUMS.txt` (`src/release_verify.py`, key built in; a
+  test keeps it equal to `release-signing-public.pem`).
+- **Push backups** skip unchanged files and the secrets sidecar, and keep the
+  newest `FARM_SWAP_BACKUPS_KEEP` (10).
