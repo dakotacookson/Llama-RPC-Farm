@@ -755,6 +755,71 @@ def feature_denial_for_path(path: str, rec: dict, method: str = "") -> str:
     return ""
 
 
+# ---- admin-by-default control gate -------------------------------------
+# `feature_denial_for_path` only narrows the surfaces a key was granted; it
+# never decided what a NON-ADMIN may change. Many control routes have no
+# surface at all (restart, app/agent/engine updates, installs, downloads,
+# settings, start-all/stop-all) and used to be reachable by every key. This
+# gate is default-deny for writes: a non-admin key may only mutate the
+# user-facing routes below, or the explicitly listed operations of a surface
+# it was granted (the surface check itself already ran). Anything else that
+# changes state needs an admin key. Reads keep their existing per-route
+# scoping, except the file browser, which lists arbitrary host directories.
+import re as _re
+
+_MUTATING_METHODS = ("POST", "PUT", "PATCH", "DELETE")
+_ADMIN_ONLY_READ_PREFIXES = ("/api/fs/",)
+_USER_WRITE_PREFIXES = (
+    "/api/assistant",       # Harness (own per-key gates)
+    "/api/addons",          # Farm Addons (own per-addon/admin gates)
+    "/api/auth/",           # login/logout/change-password/bootstrap
+    "/api/companion/pair",  # pair a companion to the caller's own key
+)
+_USER_WRITE_EXACT = {
+    "/api/views/whoami", "/api/accordion", "/api/flow/layout",
+    "/api/onboarding/mark",
+    "/api/models/icons/resolve",  # cached icon lookup used by every picker
+}
+# Operational writes a non-admin may perform when its surface is granted.
+# Credential/trust operations (add/edit/delete machines, token rotation,
+# agent/engine updates, installs, swap binary settings) are NOT listed:
+# they stay admin-only even with the surface.
+_SURFACE_WRITE_RES = tuple(_re.compile(p) for p in (
+    r"^/api/themes/custom(/[^/]+)?$",
+    r"^/api/(chat|vision|audio|embeddings|decision)(/.*)?$",
+    r"^/api/models/[^/]+/test$",
+    r"^/api/launch(/stop)?$",
+    r"^/api/swap/(launch|stop|push|evict-all|load/[^/]+|evict/[^/]+)$",
+    r"^/api/swap-groups(/[^/]+)?$",
+    r"^/api/models/[^/]+/(pin|swap-disable)$",
+    r"^/api/stats/history/interval$",
+    r"^/api/terminal/sessions/[^/]+$",
+    r"^/api/groups(/[^/]+)?$",
+    r"^/api/discover$",
+    r"^/api/machines/(probe|detect-all|agent-check|[^/]+/detect)$",
+))
+
+
+def admin_denial_for_path(path: str, rec: dict, method: str = "") -> str:
+    """'' when allowed, else 'admin' (non-admin key on an admin-only path).
+
+    Runs after `feature_denial_for_path`, so a surface-listed write here has
+    already been checked against the key's `surfaces` grant."""
+    if not rec or rec.get("admin"):
+        return ""
+    p = str(path or "")
+    m = str(method or "").upper()
+    if p.startswith(_ADMIN_ONLY_READ_PREFIXES):
+        return "admin"
+    if m not in _MUTATING_METHODS:
+        return ""
+    if p.startswith(_USER_WRITE_PREFIXES) or p in _USER_WRITE_EXACT:
+        return ""
+    if any(r.match(p) for r in _SURFACE_WRITE_RES):
+        return ""
+    return "admin"
+
+
 def request_skills_allow(request):
     """Skill-slug allowlist for THIS request's key.
 

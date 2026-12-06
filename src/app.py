@@ -609,6 +609,15 @@ async def _deny_feature(scope, receive, send, feature: str):
     await resp(scope, receive, send)
 
 
+async def _deny_admin(scope, receive, send):
+    if scope.get("type") == "websocket":
+        await send({"type": "websocket.close", "code": 1008})
+        return
+    resp = JSONResponse(
+        {"detail": "this action needs an admin access key"}, status_code=403)
+    await resp(scope, receive, send)
+
+
 async def _deny_unauthenticated(scope, receive, send):
     """401 for HTTP, close(1008) for websockets."""
     if scope.get("type") == "websocket":
@@ -650,6 +659,11 @@ class IpGateMiddleware:
                 scope.get("method", ""))
             if denied:
                 await _deny_feature(scope, receive, send, denied)
+                return
+            if access.admin_denial_for_path(
+                    scope.get("path", ""), access.current_key_record() or {},
+                    scope.get("method", "")):
+                await _deny_admin(scope, receive, send)
                 return
             await self.app(scope, receive, send)
         finally:
