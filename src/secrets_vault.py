@@ -26,6 +26,7 @@ import hmac
 import os
 import re
 import secrets
+import tempfile
 
 from runtime_paths import data_dir
 BASE_DIR = data_dir()
@@ -112,17 +113,28 @@ def _read_key_file(path):
 
 
 def _write_key_file(path, key):
-    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-    tmp = path + ".tmp"
-    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(key + "\n")
-    os.replace(tmp, path)
+    d = os.path.dirname(path)
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    # Unique temp name: two callers initialising the vault concurrently must
+    # not race on one shared "<path>.tmp" (the loser's os.replace then fails
+    # with FileNotFoundError). mkstemp + adopt-the-winner makes first use safe.
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".vault-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(key + "\n")
+        os.replace(tmp, path)
+    except FileNotFoundError:
+        # Another initialiser already moved/replaced its temp; keep its key.
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        return
     try:
         os.chmod(path, 0o600)
     except OSError:
         pass
-    if _read_key_file(path) != key:
+    if not _read_key_file(path):
         raise RuntimeError(f"vault key file did not read back: {path}")
 
 
@@ -158,7 +170,9 @@ def _vault_key():
         return file_key
     key = Fernet.generate_key().decode()
     _write_key_file(path, key)
-    return key
+    # Adopt the on-disk key: if a concurrent initialiser won the write race,
+    # everyone must agree on ONE key or later decrypts silently fail.
+    return _read_key_file(path) or key
 
 
 _FERNET_CACHE = {}
