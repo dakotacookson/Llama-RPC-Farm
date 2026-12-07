@@ -110,7 +110,12 @@ def _which(*names):
         if os.name == "nt":
             for tmpl in _WINDOWS_PATHS.get(name.lower(), ()):
                 try:
-                    cand = os.path.expandvars(tmpl)
+                    cand = tmpl
+                    for var in ("APPDATA", "LOCALAPPDATA", "USERPROFILE",
+                                "ProgramFiles", "ProgramFiles(x86)"):
+                        cand = cand.replace("{" + var + "}",
+                                            os.environ.get(var, ""))
+                    cand = os.path.expandvars(cand)
                 except Exception:  # noqa: BLE001
                     continue
                 if os.path.isfile(cand):
