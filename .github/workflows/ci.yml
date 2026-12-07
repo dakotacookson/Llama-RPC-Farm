@@ -50,3 +50,33 @@ jobs:
           go vet ./...
           go build ./...
           go test ./...
+
+  lint:
+    # Report-only for now: surfaces issues without blocking. Flip individual
+    # steps to blocking as the codebase is cleaned up.
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: tui/go.mod
+          cache-dependency-path: tui/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: actionlint
+        run: |
+          bash <(curl -sSfL https://raw.githubusercontent.com/rhysd/actionlint/main/scripts/download-actionlint.bash)
+          ./actionlint -color || true
+      - name: shellcheck
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq shellcheck
+          git ls-files '*.sh' | xargs -r shellcheck --severity=warning || true
+      - name: golangci-lint
+        run: |
+          curl -sSfL https://raw.githubusercontent.com/golangci/golangci-lint/master/install.sh | sh -s -- -b "$(go env GOPATH)/bin" v1.61.0
+          (cd tui && "$(go env GOPATH)/bin/golangci-lint" run ./...) || true
+      - name: eslint (ui/static, report-only)
+        run: npx --yes eslint@9 ui/static || true
+
