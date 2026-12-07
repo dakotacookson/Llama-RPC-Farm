@@ -115,6 +115,48 @@ async def list_decision_models():
         engine.filter_decision_models(cfg.list_models()))
 
 
+class DecisionIn(pydantic.BaseModel):
+    model: str
+    state: str = ""
+    questions: dict = {}
+
+
+@router.post("/api/decision")
+async def decision_test(v: DecisionIn, request: Request):
+    """Call the TypeSafe /v1/systemone model through the :8090 gateway
+    (key scoping + usage). The Decision test tab uses this same-origin route
+    instead of a direct browser fetch to :8090, which an HTTPS page blocks as
+    mixed content."""
+    st = swap_manager.status()
+    if not st.get("running"):
+        raise HTTPException(status_code=503,
+                            detail="swap not running — Launch All first")
+    url = _gateway_url("/v1/systemone")
+    def do():
+        import urllib.request, json as _json, urllib.error
+        payload = _json.dumps({"model": v.model, "state": v.state,
+                               "questions": v.questions}).encode()
+        req = urllib.request.Request(url, data=payload,
+                                     headers=_gateway_headers(request),
+                                     method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=7200) as r:
+                return _json.loads(r.read().decode())
+        except urllib.error.HTTPError as he:
+            b = he.read().decode("utf-8", "replace")[:2000]
+            try:
+                j = _json.loads(b)
+                raise HTTPException(status_code=he.code,
+                                    detail=j.get("error", {}).get("message", b))
+            except HTTPException:
+                raise
+            except Exception:
+                raise HTTPException(status_code=he.code, detail=b)
+        except Exception as ex:
+            raise HTTPException(status_code=500, detail=str(ex))
+    return await run_in_threadpool(do)
+
+
 class AudioIn(pydantic.BaseModel):
     model: str
     audio: str  # data URI (data:audio/wav;base64,...) from browser MediaRecorder

@@ -106,10 +106,24 @@ function _farmShowReconnect() {
 
 /* Cover every fetch (including the streaming chat path), not just api(). */
 try {
+  const _isFarmOrigin = (input) => {
+    try {
+      const u = new URL(typeof input === "string" ? input
+                        : (input && input.url) || "", location.href);
+      return u.origin === location.origin;
+    } catch (_) { return true; }
+  };
   const _origFetch = window.fetch.bind(window);
   window.fetch = async (...args) => {
     try { return await _origFetch(...args); }
-    catch (e) { if (_isNetworkError(e)) _farmShowReconnect(); throw e; }
+    catch (e) {
+      // Only a failure to the farm's own origin means the UI is down.
+      // Cross-origin tests (e.g. a plain-http :8090 fetch from an https
+      // page) fail for mixed-content reasons and must not raise the
+      // reconnect overlay.
+      if (_isNetworkError(e) && _isFarmOrigin(args[0])) _farmShowReconnect();
+      throw e;
+    }
   };
 } catch (_) {}
 
@@ -8507,28 +8521,12 @@ on("#dec-run","click", async ()=>{
     // ONE test path: straight through the llama-swap frontend, which
     // (v262+) routes POST /v1/systemone to the model named in the body —
     // same single-endpoint pattern as the other test tabs' swap routes.
-    // through the FARM GATEWAY (:8090): it carries the access key +
-    // per-model scoping AND usage tracking — direct llama-swap calls
-    // (v262 routes /v1/systemone by body model) bypass key accounting
-    // entirely, so decision/embedding/audio/vision usage vanished.
-    const st = await api("GET", "/api/swap/status");
-    if(!st.running) throw new Error("swap not running — Launch All first");
-    // GATEWAY origin (:8090 on the host serving this page): carries the
-    // access key (window.__keyHeader) → per-key scoping + usage row;
-    // llama-swap :8080 would bypass accounting entirely
-    const r = await fetch(`http://${window.location.hostname}:8090/v1/systemone`, {
-      method: "POST",
-      credentials: "include",   // session cookie → gateway resolves grants
-      headers: {"Content-Type": "application/json",
-                ...(_accessKey ? {Authorization: `Bearer ${_accessKey}`} : {})},
-      body: JSON.stringify({model, state, questions}),
-    });
-    if(!r.ok){
-      let msg = `HTTP ${r.status}`;
-      try { msg = (await r.json())?.error?.message || msg; } catch(_){}
-      throw new Error(msg);
-    }
-    const resp = await r.json();
+    // Same-origin HTTPS route on the farm app; it forwards to the :8090
+    // gateway server-side (key scoping + usage). A direct browser fetch to
+    // http://host:8090 from this HTTPS page is blocked as mixed content and
+    // surfaced as a bogus "reconnecting" overlay.
+    const resp = await api("POST", "/api/decision",
+                           { model, state, questions });
     let html = "";
     for(const [qid, ans] of Object.entries(resp.answers || {})){
       if(ans.type === "choice"){
