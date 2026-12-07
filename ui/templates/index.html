@@ -3336,6 +3336,18 @@ technical | bugs, errors, login problems</textarea></label>
                           <p class="hint" style="margin:12px 0 4px; font-weight:600">Loaded Cloud models</p>
                           <div id="asst-cloud-models" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px"></div>
                         </div>
+                        <div id="asst-omni-panel" hidden>
+                          <p class="hint">LiquidAI LFM3-Omni-2B on this computer: understands images, video and audio, answers in text. Runs on the local engine (llama.cpp) with your GPU when there is one.</p>
+                          <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap"><b>Engine</b> <span id="asst-omni-engine" class="hint">checking…</span></div>
+                          <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin-top:6px"><b>Model</b> <span id="asst-omni-status" class="hint">checking…</span></div>
+                          <p class="hint" id="asst-omni-terms" style="margin-top:8px"></p>
+                          <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap; align-items:center">
+                            <button type="button" class="small" id="asst-omni-install"><i class="fa-solid fa-download"></i> Install Local Omni</button>
+                            <button type="button" class="small" id="asst-omni-start" hidden><i class="fa-solid fa-play"></i> Start</button>
+                            <button type="button" class="small" id="asst-omni-stop" hidden><i class="fa-solid fa-stop"></i> Stop</button>
+                          </div>
+                          <pre id="asst-omni-log" class="hint" style="display:none;max-height:180px;overflow:auto;white-space:pre-wrap;margin:8px 0 0"></pre>
+                        </div>
                         <div id="asst-provider-form">
                           <div class="field">
                             <label>Provider ID <input id="asst-provider-id" placeholder="openrouter" autocomplete="off"></label>

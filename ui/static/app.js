@@ -21195,7 +21195,7 @@ function _asstRenderProviderCards() {
         ? `<span class="asst-provider-status on"><span class="pulse"></span> ${(saved.models || []).length} model(s)</span>`
         : '<span class="asst-provider-status">not configured</span>';
     return `<button type="button" class="server-chip asst-provider-card${connected ? " connected" : ""}" data-provider-card="${escHtml(p.id)}">
-      <b>${escHtml(p.name || p.id)}</b>
+      <b>${escHtml((saved && saved.name) || p.name || p.id)}</b>
       <span class="chip-sub">${escHtml(isInternal ? "Farm-managed bridge" : (p.base_url || ""))}</span>
       ${status}
       <span class="hint" style="font-size:11px">${escHtml(p.note || (p.models || []).slice(0, 2).join(", "))}</span>
@@ -21260,8 +21260,104 @@ function _asstCloseProviderModal() {
   m.setAttribute("aria-hidden", "true");
 }
 
+// Local Omni provider (standalone): install/start/stop on the local engine.
+function _asstPill(ok, text) {
+  return `<span class="serving-ind ${ok ? "status-ok" : "status-warn"}">${ok ? '<i class="fa-solid fa-check"></i> ' : ""}${escHtml(text)}</span>`;
+}
+async function _asstLoadOmni() {
+  const eng = $("#asst-omni-engine"), st = $("#asst-omni-status");
+  let o;
+  try { o = await api("GET", "/api/standalone/omni"); }
+  catch (e) { if (st) st.textContent = "Unknown: " + (e.message || e); return; }
+  const f = (o.engine || {}).found || {};
+  if (eng) {
+    eng.innerHTML = f.ok
+      ? `${_asstPill(true, "llama.cpp b" + f.build)} <span class="hint">${escHtml(f.source === "profile" ? "installed for the Harness" : "your existing install")} · ${escHtml((f.devices || []).join("; ") || "CPU")}</span>`
+      : f.exe
+        ? `${_asstPill(false, "llama.cpp b" + f.build + " is too old")} <span class="hint">needs b${o.engine.min_build}+; a private copy is installed with Omni (yours is left alone)</span>`
+        : `<span class="hint">not installed yet; the right build for this computer is installed with Omni</span>`;
+  }
+  if (st) {
+    st.innerHTML = o.running
+      ? `${_asstPill(true, "running")} <span class="hint">${escHtml(o.model)} on ${escHtml(o.machine || "this computer")} · pick it in the chat model menu</span>`
+      : o.installed
+        ? `${_asstPill(false, "installed, stopped")} <span class="hint">${escHtml(o.error || "")}</span>`
+        : `<span class="hint">not installed · ${escHtml(o.size || "")}</span>`;
+  }
+  const terms = $("#asst-omni-terms");
+  if (terms) terms.textContent = o.license || "";
+  $("#asst-omni-install").hidden = !!o.installed;
+  $("#asst-omni-start").hidden = !o.installed || !!o.running;
+  $("#asst-omni-stop").hidden = !o.running;
+  return o;
+}
+async function _asstStreamNdjson(url, log) {
+  const headers = {};
+  if (_accessKey) headers.Authorization = `Bearer ${_accessKey}`;
+  const resp = await fetch(url, { headers });
+  if (!resp.ok) throw new Error(await resp.text() || resp.statusText);
+  const reader = resp.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "", final = null, lastPct = {};
+  const add = (m) => { if (!log) return; log.textContent += m + "\n"; log.scrollTop = log.scrollHeight; };
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+    const lines = buf.split("\n"); buf = lines.pop();
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let ev; try { ev = JSON.parse(line); } catch { add(line); continue; }
+      if (ev.event === "progress") {
+        if (ev.pct >= 0 && ev.pct % 10 === 0 && lastPct[ev.file] !== ev.pct) {
+          lastPct[ev.file] = ev.pct;
+          add(`  ${ev.file}: ${ev.pct}% (${(ev.done / 1e6).toFixed(0)} MB)`);
+        }
+      } else if (ev.event === "log") add(ev.message);
+      else if (ev.event === "done") final = ev;
+    }
+  }
+  return final || { ok: false, error: "install stream ended early" };
+}
+document.addEventListener("click", async (e) => {
+  const t = e.target instanceof Element ? e.target : null;
+  const btn = t && t.closest("#asst-omni-install, #asst-omni-start, #asst-omni-stop");
+  if (!btn) return;
+  const log = $("#asst-omni-log");
+  btn.disabled = true;
+  try {
+    if (btn.id === "asst-omni-install") {
+      if (!confirm("Install Local Omni?\n\nDownloads about 1.6 GB (plus the local engine if this computer needs one).\n\nLFM Open License v1.0: free for individuals and organizations under USD 10M annual revenue.")) return;
+      if (log) { log.style.display = "block"; log.textContent = ""; }
+      const r = await _asstStreamNdjson("/api/standalone/omni/install/stream", log);
+      toast(r.ok ? "Local Omni is running" : ("Install failed: " + (r.error || "")), r.ok ? "ok" : "bad");
+    } else if (btn.id === "asst-omni-start") {
+      const r = await api("POST", "/api/standalone/omni/start");
+      if (!r.ok) toast("Could not start: " + (r.error || ""), "bad");
+    } else {
+      await api("POST", "/api/standalone/omni/stop");
+    }
+  } catch (err) {
+    toast(String(err.message || err), "bad");
+  } finally {
+    btn.disabled = false;
+    await _asstLoadOmni();
+    try { await _asstLoadProviders(true); } catch (_) {}
+    try { _asstRenderProviderCards(); } catch (_) {}
+  }
+});
+
 function _asstOpenProviderCard(id) {
   const modalTitle = $("#asst-provider-modal-title");
+  if ($("#asst-omni-panel")) $("#asst-omni-panel").hidden = id !== "local-omni";
+  if (id === "local-omni") {
+    if (modalTitle) modalTitle.innerHTML = '<i class="fa-solid fa-eye"></i> Local Omni';
+    $("#asst-ollama-admin").hidden = true;
+    $("#asst-provider-form").hidden = true;
+    _asstOpenProviderModal();
+    _asstLoadOmni();
+    return;
+  }
   if (id === "ollama") {
     const admin = !!(_asst.cfg && _asst.cfg.cloud_admin);
     if (!admin) {

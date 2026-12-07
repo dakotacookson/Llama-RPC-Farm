@@ -2851,7 +2851,18 @@ async def list_assistant_providers(request: Request):
 
 @router.get("/api/assistant/providers/catalog")
 async def assistant_provider_catalog(request: Request):
-    return {"providers": _PROVIDER_CATALOG}
+    rows = list(_PROVIDER_CATALOG)
+    try:
+        import standalone
+        if standalone.enabled():
+            rows.insert(0, {
+                "id": "local-omni", "name": "Local Omni (this computer)",
+                "base_url": "", "auth": "none", "kind": "local-omni",
+                "models": ["lfm3-omni-2b"],
+                "note": "Vision + audio on this computer. Optional, ~1.6 GB."})
+    except Exception:  # noqa: BLE001
+        pass
+    return {"providers": rows}
 
 
 @router.put("/api/assistant/providers")

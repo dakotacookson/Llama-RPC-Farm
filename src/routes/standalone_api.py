@@ -445,6 +445,88 @@ async def laya_install_stream():
     return StreamingResponse(generate(), media_type="application/x-ndjson")
 
 
+# ------------------------------------------------- local engine + Omni
+
+def _ndjson(events):
+    import json
+    from fastapi.responses import StreamingResponse
+
+    def generate():
+        for item in events:
+            yield json.dumps(item) + "\n"
+    return StreamingResponse(generate(), media_type="application/x-ndjson")
+
+
+@router.get("/engine")
+async def engine_status():
+    from farm_addons import local_engine
+    st = await run_in_threadpool(local_engine.status)
+    st["hardware"] = await run_in_threadpool(local_engine.hardware)
+    return st
+
+
+@router.get("/engine/install/stream")
+async def engine_install_stream(force: bool = False):
+    from farm_addons import local_engine
+    return _ndjson(local_engine.install_events(force=force))
+
+
+def _sync_omni_provider(owner: str, key: str, on: bool) -> None:
+    """Keep the Local Omni entry in the saved providers in step with the
+    server: present (current port/key) while it runs, absent when off."""
+    from farm_addons import local_omni
+    A = _A()
+    rows = [p for p in A._load_providers(owner, key)
+            if p.get("id") != local_omni.PROVIDER_ID]
+    if on and local_omni.base_url():
+        rows.insert(0, local_omni.provider())
+    A._save_providers(owner, key, rows)
+
+
+@router.get("/omni")
+async def omni_status(request: Request):
+    from farm_addons import local_omni
+    st = await run_in_threadpool(local_omni.status)
+    if st["installed"] and st["running"]:
+        owner, key = _ident(request)
+        saved = {p.get("id"): p for p in _A()._load_providers(owner, key)}
+        if (saved.get(local_omni.PROVIDER_ID) or {}).get("base_url") != st["base_url"]:
+            await run_in_threadpool(_sync_omni_provider, owner, key, True)
+    return st
+
+
+@router.get("/omni/install/stream")
+async def omni_install_stream(request: Request):
+    from farm_addons import local_omni
+    owner, key = _ident(request)
+
+    def events():
+        for ev in local_omni.install_events():
+            if ev.get("event") == "done" and ev.get("ok"):
+                _sync_omni_provider(owner, key, True)
+            yield ev
+    return _ndjson(events())
+
+
+@router.post("/omni/start")
+async def omni_start(request: Request):
+    from farm_addons import local_omni
+    r = await run_in_threadpool(local_omni.start)
+    if r.get("ok"):
+        owner, key = _ident(request)
+        await run_in_threadpool(_sync_omni_provider, owner, key, True)
+    return r
+
+
+@router.post("/omni/stop")
+async def omni_stop(request: Request):
+    from farm_addons import local_omni
+    await run_in_threadpool(local_omni.stop, True)
+    owner, key = _ident(request)
+    await run_in_threadpool(_sync_omni_provider, owner, key, False)
+    return {"ok": True}
+
+
 @router.get("/sync")
 async def sync_status():
     import standalone_sync

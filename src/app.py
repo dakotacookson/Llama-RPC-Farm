@@ -355,6 +355,11 @@ def start_swap_gateway():
 @app.on_event("shutdown")
 def _stop_standalone():
     if standalone.enabled():
+        try:
+            from farm_addons import local_omni
+            local_omni.stop()
+        except Exception:  # noqa: BLE001
+            pass
         standalone.on_shutdown()
 
 
@@ -604,6 +609,13 @@ async def _start_farm_addons():
         assistant_board_scheduler.start()
     except Exception as e:
         print(f"[board-scheduler] startup failed: {e}", flush=True)
+    _step("local-omni")
+    try:  # standalone: bring Local Omni back if the user had it on
+        if standalone.enabled():
+            from farm_addons import local_omni
+            local_omni.autostart()
+    except Exception as e:
+        print(f"[local-omni] startup failed: {e}", flush=True)
     _step("chief")
     try:
         import assistant_chief

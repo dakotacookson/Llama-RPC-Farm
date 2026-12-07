@@ -15,6 +15,7 @@ os.environ["FARM_MODE"] = "standalone"
 
 SELFTEST_MODULES = (
     "app_entry", "standalone", "provider_bridge", "host_deps",
+    "farm_addons.local_engine", "farm_addons.local_omni", "farm_addons.local_laya",
     "litellm", "litellm.rust_bridge.host", "tiktoken",
     "numpy", "onnxruntime", "tokenizers", "uvicorn", "fastapi",
 )
