@@ -21264,19 +21264,49 @@ function _asstCloseProviderModal() {
 function _asstPill(ok, text) {
   return `<span class="serving-ind ${ok ? "status-ok" : "status-warn"}">${ok ? '<i class="fa-solid fa-check"></i> ' : ""}${escHtml(text)}</span>`;
 }
+let _asstOmniPoll = 0;
+async function _asstLoadLocalModels() {
+  let b;
+  try { b = await api("GET", "/api/assistant/brain"); } catch (_) { return; }
+  const r = (b && b.retrieval) || {};
+  const le = r.local_embed || {};
+  const ep = $("#asst-local-embed-pill"), rp = $("#asst-local-rerank-pill");
+  if (ep) ep.innerHTML = _asstPill(!!le.available, le.available ? "embedding ready" : "embedding not downloaded");
+  if (rp) rp.innerHTML = _asstPill(r.rerank_mode === "onnx", r.rerank_mode === "onnx" ? "reranker ready" : "reranker not downloaded");
+  const btn = $("#asst-local-models-download");
+  if (btn) btn.innerHTML = (le.available && r.rerank_mode === "onnx")
+    ? '<i class="fa-solid fa-rotate"></i> Download again' : '<i class="fa-solid fa-download"></i> Download local models';
+}
+function _asstLoadLocalProvider() {
+  _asstLoadOmni();
+  _asstLoadLocalModels();
+  try { _asstLoadLocalLaya(); } catch (_) {}
+}
 async function _asstLoadOmni() {
   const eng = $("#asst-omni-engine"), st = $("#asst-omni-status");
   let o;
   try { o = await api("GET", "/api/standalone/omni"); }
   catch (e) { if (st) st.textContent = "Unknown: " + (e.message || e); return; }
   const f = (o.engine || {}).found || {};
+  const sc = (o.engine || {}).scan || {};
   if (eng) {
+    const where = f.exe ? ` · <code>${escHtml(f.exe)}</code>` : "";
+    const others = f.others ? ` · ${f.others} other cop${f.others === 1 ? "y" : "ies"} found` : "";
     eng.innerHTML = f.ok
-      ? `${_asstPill(true, "llama.cpp b" + f.build)} <span class="hint">${escHtml(f.source === "profile" ? "installed for the Harness" : "your existing install")} · ${escHtml((f.devices || []).join("; ") || "CPU")}</span>`
+      ? `${_asstPill(true, "llama.cpp b" + f.build)} <span class="hint">${escHtml(f.source === "profile" ? "installed for the Harness" : "your existing install")} · ${escHtml((f.devices || []).join("; ") || "CPU")}${where}${others}</span>`
       : f.exe
-        ? `${_asstPill(false, "llama.cpp b" + f.build + " is too old")} <span class="hint">needs b${o.engine.min_build}+; a private copy is installed with Omni (yours is left alone)</span>`
-        : `<span class="hint">not installed yet; the right build for this computer is installed with Omni</span>`;
+        ? `${_asstPill(false, "llama.cpp b" + f.build + " is too old")} <span class="hint">needs b${o.engine.min_build}+; a private copy is installed with Omni (yours is left alone)${where}</span>`
+        : sc.running
+          ? `<span class="hint">searching this computer for llama.cpp…</span>`
+          : `<span class="hint">no llama.cpp found on this computer; the right build is installed with Omni</span>`;
   }
+  const ss = $("#asst-engine-scan-status");
+  if (ss) ss.textContent = sc.running ? "Scanning…"
+    : sc.at ? `Last scan ${new Date(sc.at * 1000).toLocaleString()}${sc.complete ? "" : " (partial)"}` : "";
+  const sb = $("#asst-engine-scan");
+  if (sb) sb.disabled = !!sc.running;
+  clearTimeout(_asstOmniPoll);
+  if (sc.running && !$("#asst-omni-panel").hidden) _asstOmniPoll = setTimeout(_asstLoadOmni, 3000);
   if (st) {
     st.innerHTML = o.running
       ? `${_asstPill(true, "running")} <span class="hint">${escHtml(o.model)} on ${escHtml(o.machine || "this computer")} · pick it in the chat model menu</span>`
@@ -21321,13 +21351,24 @@ async function _asstStreamNdjson(url, log) {
 }
 document.addEventListener("click", async (e) => {
   const t = e.target instanceof Element ? e.target : null;
+  if (t && t.closest("#asst-engine-scan")) {
+    try { await api("POST", "/api/standalone/engine/scan", {}); } catch (err) { toast(String(err.message || err), "bad"); }
+    _asstLoadOmni();
+    return;
+  }
+  if (t && t.closest("#asst-local-open-models")) {
+    e.preventDefault();
+    try { _asstSelectSection("cloud"); } catch (_) {}
+    _asstOpenProviderCard("local-omni");
+    return;
+  }
   const btn = t && t.closest("#asst-omni-install, #asst-omni-start, #asst-omni-stop");
   if (!btn) return;
   const log = $("#asst-omni-log");
   btn.disabled = true;
   try {
     if (btn.id === "asst-omni-install") {
-      if (!confirm("Install Local Omni?\n\nDownloads about 1.6 GB (plus the local engine if this computer needs one).\n\nLFM Open License v1.0: free for individuals and organizations under USD 10M annual revenue.")) return;
+      if (!confirm("Install LFM3-Omni-2B (vision & audio)?\n\nDownloads about 1.6 GB (plus the local engine if this computer needs one).\n\nLFM Open License v1.0: free for individuals and organizations under USD 10M annual revenue.")) return;
       if (log) { log.style.display = "block"; log.textContent = ""; }
       const r = await _asstStreamNdjson("/api/standalone/omni/install/stream", log);
       toast(r.ok ? "Local Omni is running" : ("Install failed: " + (r.error || "")), r.ok ? "ok" : "bad");
@@ -21351,11 +21392,11 @@ function _asstOpenProviderCard(id) {
   const modalTitle = $("#asst-provider-modal-title");
   if ($("#asst-omni-panel")) $("#asst-omni-panel").hidden = id !== "local-omni";
   if (id === "local-omni") {
-    if (modalTitle) modalTitle.innerHTML = '<i class="fa-solid fa-eye"></i> Local Omni';
+    if (modalTitle) modalTitle.innerHTML = '<i class="fa-solid fa-microchip"></i> Local · this computer';
     $("#asst-ollama-admin").hidden = true;
     $("#asst-provider-form").hidden = true;
     _asstOpenProviderModal();
-    _asstLoadOmni();
+    _asstLoadLocalProvider();
     return;
   }
   if (id === "ollama") {
@@ -26923,6 +26964,7 @@ on("#asst-local-models-download", "click", async () => {
     if (st) st.textContent = "Downloading reranker (~91 MB)…";
     await api("POST", "/api/assistant/brain/rerank/download", { force: true });
     if (st) st.textContent = "Local embedding and reranker ready.";
+    _asstLoadLocalModels();
     _asst.cfg = await api("GET", "/api/assistant/config");
     _asstRenderConfig();
     if (typeof _asstLoadBrain === "function") _asstLoadBrain();

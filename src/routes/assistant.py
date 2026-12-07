@@ -871,7 +871,12 @@ async def _render_mcp_prompt(cmd: dict, args: list) -> str:
 def _load_providers(owner: str, key: str = "") -> list:
     data = _read_store(owner, key)
     vals = data.get("providers")
-    return [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
+    vals = [v for v in vals if isinstance(v, dict)] if isinstance(vals, list) else []
+    if not standalone.enabled():
+        # the Local card is this-computer-only; an older build may have synced it up
+        vals = [v for v in vals if str(v.get("id") or "") != "local-omni"
+                and str(v.get("kind") or "") != "local-omni"]
+    return vals
 
 
 @_store_locked
@@ -2856,10 +2861,10 @@ async def assistant_provider_catalog(request: Request):
         import standalone
         if standalone.enabled():
             rows.insert(0, {
-                "id": "local-omni", "name": "Local Omni (this computer)",
+                "id": "local-omni", "name": "Local (this computer)",
                 "base_url": "", "auth": "none", "kind": "local-omni",
                 "models": ["lfm3-omni-2b"],
-                "note": "Vision + audio on this computer. Optional, ~1.6 GB."})
+                "note": "Engine, vision & audio, embeddings, reranker and Laya on this computer."})
     except Exception:  # noqa: BLE001
         pass
     return {"providers": rows}

@@ -208,6 +208,35 @@ def test_store_items_settings_and_device_local_fields(env):
     assert s["terminal_target"] == "farm", "device-local setting is not synced"
 
 
+def test_model_picks_are_per_device(env):
+    A, farm, local, post, _ = env
+    A._save_settings(local.owner, {"chat_model": "local-omni/lfm3-omni-2b",
+                                   "vision_model": "local-omni/lfm3-omni-2b",
+                                   "system_prompt": "be brief"}, local.key)
+    A.on_farm(A._save_settings, farm.owner, {"chat_model": "farm/qwen3-32b"}, farm.key)
+    time.sleep(0.01)
+    sync_core.run_client(local, post)
+    s = A.on_farm(A._load_settings, farm.owner, farm.key)
+    assert s["chat_model"] == "farm/qwen3-32b", "farm keeps its own model pick"
+    assert not s.get("vision_model")
+    assert s["system_prompt"] == "be brief", "ordinary settings still sync"
+    assert A._load_settings(local.owner, local.key)["chat_model"] == "local-omni/lfm3-omni-2b"
+
+
+def test_machine_local_providers_never_sync():
+    dl = sync_core.device_local_provider
+    assert dl({"id": "local-omni", "base_url": "http://127.0.0.1:5000/v1"})
+    assert dl({"id": "x", "kind": "local-omni", "base_url": "https://a.b/v1"})
+    assert dl({"id": "ollama", "base_url": "http://localhost:11434/v1"})
+    assert dl({"id": "lm", "base_url": "http://127.0.0.1:1234"})
+    assert not dl({"id": "openrouter", "base_url": "https://openrouter.ai/api/v1"})
+    assert not dl({"id": "lan", "base_url": "http://10.0.0.104:8080/v1"})
+    d = {"providers": [
+        {"id": "local-omni", "base_url": "http://127.0.0.1:5000/v1", "models": ["m"]},
+        {"id": "openrouter", "base_url": "https://openrouter.ai/api/v1", "models": ["m"]}]}
+    assert list(sync_core._store_items(d)) == ["providers/openrouter"]
+
+
 def test_memory_episodes_merge_with_owner_scope_rewritten(env):
     A, farm, local, post, _ = env
     from farm_addons import memory_brain as mb

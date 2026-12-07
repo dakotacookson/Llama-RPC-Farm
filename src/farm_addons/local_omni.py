@@ -115,7 +115,7 @@ def provider() -> dict:
     st = _state()
     # named after the machine: providers sync to the farm account, and a
     # loopback URL only works on the computer that runs the server
-    return {"id": PROVIDER_ID, "name": f"Local Omni · {machine_name()}",
+    return {"id": PROVIDER_ID, "name": f"Local · {machine_name()}",
             "base_url": base_url(), "api_key": st.get("key", ""),
             "models": [MODEL_ID], "vision_models": [MODEL_ID],
             "model_contexts": {MODEL_ID: 32768}, "kind": "openai",

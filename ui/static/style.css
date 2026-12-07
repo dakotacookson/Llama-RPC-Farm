@@ -8493,3 +8493,7 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
 /* Local mode: "Back to Settings" bar on addon pages */
 .asst-addon-back { position: sticky; top: 0; z-index: 5; display: flex; align-items: center;
   gap: 8px; padding: 8px 0 10px; margin-bottom: 6px; background: var(--bg, inherit); }
+
+/* Local provider card: one section per local model */
+.asst-local-h { margin: 14px 0 6px; font-size: 13px; display: flex; gap: 6px; align-items: center; }
+#asst-omni-panel > .asst-local-h:first-of-type { margin-top: 8px; }

@@ -41,9 +41,28 @@ import time
 
 OWNER_TOKEN = "@owner"
 # per-device: a farm embedding model or collection name means nothing on a
-# laptop (and the reverse); each side indexes with its own
+# laptop (and the reverse); each side indexes with its own. Model picks are
+# per device too: the farm and this computer offer different models (farm
+# serving vs. Local/loopback providers), so each keeps its own choices.
 DEVICE_LOCAL_SETTINGS = {"terminal_target", "desktop_harness",
-                         "embedding_model", "collection"}
+                         "embedding_model", "collection",
+                         "chat_model", "vision_model", "audio_model",
+                         "decision_model", "planner_model", "extract_model",
+                         "harness_backend", "harness_model", "agent_models",
+                         "board_unified_model", "memory_rerank"}
+# providers that only exist on one machine: the Local card, and anything on
+# loopback (127.0.0.1 on the laptop is not 127.0.0.1 on the farm)
+DEVICE_LOCAL_PROVIDERS = {"local-omni"}
+_LOOPBACK = re.compile(r"^https?://(127\.\d+\.\d+\.\d+|localhost|\[::1\])(:|/|$)", re.I)
+
+
+def device_local_provider(p) -> bool:
+    if not isinstance(p, dict):
+        return False
+    if str(p.get("id") or "") in DEVICE_LOCAL_PROVIDERS or \
+            str(p.get("kind") or "") in DEVICE_LOCAL_PROVIDERS:
+        return True
+    return bool(_LOOPBACK.match(str(p.get("base_url") or "").strip()))
 _STORE_LISTS = ("providers", "agent_profiles", "commands")
 _TOMB_KEEP = 90 * 86400
 _SKEW_MIN = 2.0
@@ -181,6 +200,8 @@ def _store_items(d: dict) -> dict:
         out["permissions"] = d["permissions"]
     for name in _STORE_LISTS:
         for item in d.get(name) or []:
+            if name == "providers" and device_local_provider(item):
+                continue
             if isinstance(item, dict):
                 iid = str(item.get("id") or item.get("name") or "").strip()
                 if iid:
@@ -258,6 +279,14 @@ class StoreDomain:
                     name, _, key = iid.partition("/")
                     if name not in _STORE_LISTS:
                         continue
+                    if name == "providers" and (key in DEVICE_LOCAL_PROVIDERS
+                                                or device_local_provider(data)):
+                        continue   # never take another machine's local provider
+                    keep_local = [v for v in (d.get(name) or []) if name == "providers"
+                                  and isinstance(v, dict) and device_local_provider(v)
+                                  and str(v.get("id") or "") == key]
+                    if keep_local:
+                        continue   # same id is a machine-local provider here
                     vals = [v for v in (d.get(name) or []) if isinstance(v, dict)
                             and str(v.get("id") or v.get("name") or "") != key]
                     if data is not None:

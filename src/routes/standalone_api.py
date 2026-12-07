@@ -465,6 +465,15 @@ async def engine_status():
     return st
 
 
+@router.post("/engine/scan")
+async def engine_scan():
+    """Search the whole computer for an existing llama.cpp (background)."""
+    from farm_addons import local_engine
+    st = local_engine.scan()
+    local_engine._CACHE["found"] = None
+    return st
+
+
 @router.get("/engine/install/stream")
 async def engine_install_stream(force: bool = False):
     from farm_addons import local_engine
