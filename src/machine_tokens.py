@@ -299,3 +299,152 @@ def rotate_shared_tokens():
         except Exception as e:
             failed.append({"machine": name, "error": str(e)})
     return {"rotated": rotated, "skipped": skipped, "failed": failed}
+
+
+# Last reconcile result per machine, for the machines API to surface.
+_PEER_STATE = {}
+
+
+def peer_token_states():
+    """Last reconcile result per machine: {name: {state, detail, at}}."""
+    return {k: dict(v) for k, v in _PEER_STATE.items()}
+
+
+def _is_auth_error(exc):
+    msg = str(exc).lower()
+    return any(s in msg for s in (
+        "http 401", "http 403", "401", "403", "unauthorized", "forbidden",
+        "invalid token", "bad token", "token is not configured"))
+
+
+def _sidecar_tokens():
+    """Read AGENT_TOKEN_<NAME> values from every on-disk swap sidecar.
+
+    Returns {} when none are found, in which case drift detection is skipped
+    (callers still heal on add/remove/re-pair via apply_swap_config)."""
+    import glob
+    import os
+    out = {}
+    root = os.path.expanduser("~/.config/llama-swap")
+    try:
+        paths = glob.glob(os.path.join(root, "**", "swap-secrets.env"),
+                          recursive=True)
+    except Exception:
+        paths = []
+    for p in paths:
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                for ln in f:
+                    ln = ln.strip()
+                    if not ln.startswith("export ") or "=" not in ln:
+                        continue
+                    k, v = ln[len("export "):].split("=", 1)
+                    out[k.strip()] = v.strip().strip('"').strip("'")
+        except OSError:
+            continue
+    return out
+
+
+def _try_caps(machine, token, timeout):
+    try:
+        _caps(machine, token, timeout=timeout)
+        return True
+    except Exception:
+        return False
+
+
+def reconcile_peer_secrets(push=True, timeout=6, verify=True):
+    """Self-heal peer agent credentials after add/remove/re-pair/reinstall.
+
+    The launch scripts read tokens from the swap sidecar, NOT the vault, so a
+    sidecar left stale by a change made while the daemon was down later shows
+    up as a 401 and a model that "exited prematurely". This compares each
+    peer's vault token to the on-disk sidecar and re-pushes from the vault
+    when they diverge, then (optionally) validates the token against the
+    auth-required /capabilities endpoint, recording a state for the UI:
+
+    ok | adopted | stale | unpaired | unreachable | local | remote
+
+    Returns {name: state}; also cached for peer_token_states(). Safe and
+    idempotent: push_scripts skips byte-identical writes, so a consistent
+    farm produces no file churn and no llama-swap reload.
+    """
+    import time as _time
+    import config_loader as cfg
+    import agent_client
+    import local_node
+    import swap_manager
+
+    global _PEER_STATE
+
+    try:
+        sidecar = _sidecar_tokens()
+    except Exception:
+        sidecar = {}
+    states, detail, needs_push = {}, {}, False
+    for m in cfg.machines.all():
+        name = m.get("name") or m.get("id") or "?"
+        try:
+            if local_node.is_local(m):
+                states[name] = "local"
+                continue
+        except Exception:
+            pass
+        try:
+            uses_agent = agent_client.should_use_agent(m)
+        except Exception:
+            uses_agent = False
+        if not uses_agent:
+            states[name] = "remote"
+            continue
+
+        tok = _stored_token(m)
+        if not tok:
+            states[name] = "unpaired"
+            continue
+
+        # The launch script reads the sidecar, not the vault. Heal drift.
+        try:
+            var = swap_manager._agent_token_var(m.get("name") or name)
+        except Exception:
+            var = ""
+        if var and sidecar and sidecar.get(var) != tok:
+            needs_push = True
+            detail[name] = "sidecar out of sync with vault"
+
+        if not verify:
+            states[name] = "ok"
+            continue
+        try:
+            _caps(m, tok, timeout=timeout)
+            states[name] = "ok"
+            continue
+        except Exception as e:
+            if not _is_auth_error(e):
+                states[name] = "unreachable"
+                detail[name] = str(e)
+                continue
+        # Token rejected: adopt the legacy farm token if it still works.
+        farm = _ensure_farm_agent_token()
+        if farm and farm != tok and _try_caps(m, farm, timeout):
+            _persist_agent_token(m, farm)
+            if var:
+                sidecar[var] = farm
+            states[name] = "adopted"
+            needs_push = True
+            detail[name] = "legacy farm token adopted"
+            continue
+        states[name] = "stale"
+        detail[name] = "agent rejected the stored token; re-pair needed"
+
+    _PEER_STATE = {
+        k: {"state": v, "detail": detail.get(k, ""), "at": _time.time()}
+        for k, v in states.items()
+    }
+
+    if push and needs_push:
+        try:
+            swap_manager.push_scripts()
+        except Exception:
+            pass
+    return states

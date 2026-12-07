@@ -236,6 +236,17 @@ async def list_machines():
             m["agent_token_set"] = bool(_vault.machine_agent_token_set(m))
         except Exception:
             m["agent_token_set"] = False
+        # Cached token health from the background reconciler (no network
+        # here): ok | adopted | stale | unpaired | unreachable | local | remote
+        try:
+            from machine_tokens import peer_token_states
+            st = peer_token_states().get(m.get("name") or m.get("id") or "")
+            if st:
+                m["agent_token_state"] = st.get("state", "")
+                if st.get("detail"):
+                    m["agent_token_detail"] = st.get("detail")
+        except Exception:
+            pass
         out.append(m)
     return out
 

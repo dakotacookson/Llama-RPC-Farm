@@ -406,6 +406,38 @@ def seed_local_master():
             threading.Thread(target=_rotate_bg, daemon=True).start()
     except Exception:
         pass
+    # Peer-credential self-heal. Machines are added/removed/re-paired live;
+    # the launch scripts read tokens from the on-disk sidecar (not the
+    # vault), so keep the two in sync and classify each agent token. A stale
+    # sidecar heals when the vault itself is correct; a genuinely rejected
+    # vault token is reported instead of failing later as a model that
+    # "exited prematurely" (401 -> start script aborts).
+    try:
+        import threading as _peer_threading
+        import time as _peer_time
+
+        def _peer_heal_bg():
+            _peer_time.sleep(8)
+            while True:
+                try:
+                    from machine_tokens import reconcile_peer_secrets
+                    states = reconcile_peer_secrets(push=True)
+                    bad = {k: v for k, v in states.items()
+                           if v in ("stale", "unpaired")}
+                    if bad:
+                        print(f"[peer-heal] needs attention: {bad}")
+                except Exception as e:
+                    print(f"[peer-heal] reconcile failed: {e}")
+                try:
+                    interval = float(
+                        os.environ.get("FARM_PEER_HEAL_INTERVAL") or 300)
+                except Exception:
+                    interval = 300.0
+                _peer_time.sleep(max(30.0, interval))
+
+        _peer_threading.Thread(target=_peer_heal_bg, daemon=True).start()
+    except Exception as e:
+        print(f"[peer-heal] disabled: {e}")
     start_swap_gateway()
     # Secure RPC: start master-side mTLS client proxies for configured
     # endpoints. Off by default; when rpc_security=off this stops any
@@ -460,7 +492,11 @@ def seed_local_master():
                 # stopped one picks the fresh config up at its next launch
                 # (do_stop_swap/do_start in launch()). reload_daemon_async
                 # skips when a reload is already in progress.
-                if _sm.status().get("running"):
+                # Bail out when the push wrote nothing: an unchanged push on
+                # every boot used to bounce llama-swap a few seconds after the
+                # app came up, stopping the models (the "goes down again"
+                # symptom).
+                if report.get("written") and _sm.status().get("running"):
                     res = _sm.reload_daemon_async()
                     if res.get("error"):
                         print(f"[boot-reconcile] daemon reload failed: "
