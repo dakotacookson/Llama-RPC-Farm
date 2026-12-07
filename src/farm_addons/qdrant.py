@@ -12,8 +12,6 @@ import json
 import os
 import shutil
 import subprocess
-
-from subprocess_hidden import hidden_kwargs
 import sys
 import urllib.error
 import urllib.request
@@ -35,40 +33,9 @@ def _rag() -> dict:
         return {}
 
 
-# Standalone must never share the farm's Qdrant (same Docker daemon, same
-# default name/ports): its collections would mix with farm users' memory.
-STANDALONE_CONTAINER = "llama-farm-standalone-qdrant"
-STANDALONE_HTTP_PORT = 6433
-STANDALONE_GRPC_PORT = 6434
-
-
-def _standalone() -> bool:
-    try:
-        import standalone
-        return standalone.enabled()
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def settings() -> dict:
     rag = _rag()
     q = rag.get("qdrant") if isinstance(rag.get("qdrant"), dict) else {}
-    if _standalone():
-        # The seeded addons.yaml spells out the farm defaults, so a farm
-        # value counts as unset here; an explicitly different one is kept.
-        q = dict(q)
-        rag = dict(rag)
-        if str(q.get("container") or DEFAULT_CONTAINER) == DEFAULT_CONTAINER:
-            q["container"] = STANDALONE_CONTAINER
-        if int(q.get("http_port") or DEFAULT_HTTP_PORT) == DEFAULT_HTTP_PORT:
-            q["http_port"] = STANDALONE_HTTP_PORT
-        if int(q.get("grpc_port") or DEFAULT_GRPC_PORT) == DEFAULT_GRPC_PORT:
-            q["grpc_port"] = STANDALONE_GRPC_PORT
-        farm_url = f"http://127.0.0.1:{DEFAULT_HTTP_PORT}"
-        for holder, k in ((q, "url"), (rag, "qdrant_url")):
-            if str(holder.get(k) or "").rstrip("/") in (farm_url,
-                                                        "http://localhost:6333"):
-                holder.pop(k, None)
     http_port = int(q.get("http_port") or DEFAULT_HTTP_PORT)
     url = str(q.get("url") or rag.get("qdrant_url")
               or f"http://127.0.0.1:{http_port}").rstrip("/")
@@ -180,8 +147,7 @@ def _run(args, timeout=600) -> dict:
                 "error": "Docker is not installed", "install": install_hint()}
     try:
         r = subprocess.run([b] + list(args), capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=timeout,
-                           **hidden_kwargs())
+                           encoding="utf-8", errors="replace", timeout=timeout)
         return {"ok": r.returncode == 0, "code": r.returncode,
                 "out": (r.stdout or "").strip(), "err": (r.stderr or "").strip()}
     except Exception as e:
@@ -202,39 +168,11 @@ def container_state() -> dict:
             "status": st.get("Status") or "unknown"}
 
 
-def _probe(url: str, api_key: str = "") -> int:
-    """Status from an existing Qdrant at url (0 = no answer)."""
-    try:
-        req = urllib.request.Request(
-            str(url).rstrip("/") + "/collections",
-            headers={"api-key": api_key} if api_key else {})
-        with urllib.request.urlopen(req, timeout=2) as r:
-            return int(r.status)
-    except urllib.error.HTTPError as e:
-        return int(e.code)
-    except Exception:  # noqa: BLE001
-        return 0
-
-
 def status() -> dict:
     s = settings()
     d = docker_available()
     cs = container_state() if d else {
         "exists": False, "running": False, "status": "no-docker"}
-    # Hook into an existing Qdrant (a normal 6333 container/service, or the
-    # configured URL) instead of installing a second copy.
-    detected, code = "", 0
-    urls = [s["url"]]
-    if _standalone() and DEFAULT_HTTP_PORT not in (s["http_port"],):
-        urls.append(f"http://127.0.0.1:{DEFAULT_HTTP_PORT}")
-    for url in dict.fromkeys(u for u in urls if u):
-        code = _probe(url, s.get("api_key") or "")
-        if code in (200, 401, 403):
-            detected = url
-            break
-    if detected and detected != s["url"]:
-        save_settings({"url": detected})
-        s = settings()
     return {
         "docker": {"available": d, "bin": docker_bin(),
                    "install": None if d else install_hint()},
@@ -242,10 +180,6 @@ def status() -> dict:
                       "http_port": s["http_port"],
                       "grpc_port": s["grpc_port"], **cs},
         "url": s["url"],
-        "external": bool(detected and not cs.get("running")),
-        "detected_url": detected,
-        "detected_status": code,
-        "auth_required": code in (401, 403),
         "storage": storage_dir(),
         "bind_host": s.get("bind_host") or "127.0.0.1",
         "api_key_set": bool(s.get("api_key")),
@@ -254,10 +188,6 @@ def status() -> dict:
 
 
 def install() -> dict:
-    st = status()
-    if st.get("external"):
-        return {"ok": True, "already": True, "external": True,
-                "url": st.get("detected_url"), "status": "running"}
     if not docker_available():
         return {"ok": False, "docker": False,
                 "error": "Docker is not installed or not running.",

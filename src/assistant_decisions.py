@@ -13,7 +13,6 @@ import uuid
 
 import assistant_notifications
 from farm_addons import memory_brain
-import owner_locks
 
 MAX_OPEN = 50
 DEFAULT_TTL = 86400.0
@@ -43,7 +42,6 @@ def _save(owner, items):
         pass
 
 
-@owner_locks.by_owner("decisions")
 def ask(owner, question, *, options=None, default=None, ttl=DEFAULT_TTL,
         source="chief"):
     owner = str(owner or "")
@@ -82,7 +80,6 @@ def list_open(owner, include_closed=False):
     return out
 
 
-@owner_locks.by_owner("decisions")
 def answer(owner, decision_id, choice):
     owner = str(owner or "")
     items = _load(owner)
@@ -108,7 +105,6 @@ def answer(owner, decision_id, choice):
     return None
 
 
-@owner_locks.by_owner("decisions")
 def sweep(owner, now=None):
     """Expire overdue decisions; apply defaults. Returns changed items."""
     owner = str(owner or "")

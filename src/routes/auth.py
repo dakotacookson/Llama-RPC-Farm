@@ -64,15 +64,10 @@ async def auth_me(request: Request, response: Response):
             setup_required = False
         if setup_state.force_enabled():
             setup_required = True
-    import standalone
-    feats = access.features_for_request(request)
     return {"name": name, "user": user, "admin": admin, "scoped": scoped,
-            "mode": standalone.mode(),
-            "capabilities": feats.get("capabilities") or {},
-            "profile": standalone.profile_info(),
             "models": sorted(access.view_allow() or []),
             "logged_in": bool(user) or bool(tok),
-            "features": feats,
+            "features": access.features_for_request(request),
             "trust_via": "session-cookie" if user else
                          ("key" if tok else
                           ("loopback" if is_console else "unauthenticated")),
@@ -536,19 +531,18 @@ async def auth_bootstrap(l: FirstLoginIn, request: Request,
     # admin key for the login (reuse existing by name or create)
     tok = access.generate_token()
     first_run = not has_logins and not has_keys
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        if first_run:
-            # Explicit marker: the UI shows the storage/engine walkthrough until
-            # it is completed. Existing installs have no marker and never see it.
-            current["setup_wizard_done"] = False
-        keys = current.get(_a.KEYS_SETTINGS_KEY) or {}
-        if not isinstance(keys, dict):
-            keys = {}
-        keys[tok] = {"name": (l.key_name or name).strip(), "models": [],
-                     "admin": True, "admin_unrestricted": True}
-        current[_a.KEYS_SETTINGS_KEY] = keys
-        _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+    current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+    if first_run:
+        # Explicit marker: the UI shows the storage/engine walkthrough until
+        # it is completed. Existing installs have no marker and never see it.
+        current["setup_wizard_done"] = False
+    keys = current.get(_a.KEYS_SETTINGS_KEY) or {}
+    if not isinstance(keys, dict):
+        keys = {}
+    keys[tok] = {"name": (l.key_name or name).strip(), "models": [],
+                 "admin": True, "admin_unrestricted": True}
+    current[_a.KEYS_SETTINGS_KEY] = keys
+    _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
     _vault.set_web_login(name, l.password, tok, admin=True)
     sid = secrets.token_urlsafe(24)
     _vault.set_web_session(sid, name)

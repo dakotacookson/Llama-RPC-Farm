@@ -245,37 +245,36 @@ def admin_view():
 
 
 def save_config(data):
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        """Validate and persist the whole SSO block. Returns admin_view()."""
-        import secrets_vault as v
-        if not isinstance(data, dict):
-            raise ValueError("config must be an object")
-        public_url = str(data.get("public_url") or "").strip().rstrip("/")
-        if public_url:
-            u = urllib.parse.urlsplit(public_url)
-            if u.scheme not in ("https", "http") or not u.hostname \
-                    or u.query or u.fragment:
-                raise ValueError("public URL must look like https://farm.example"
-                                 ".com")
-        groups = access.access_groups()
-        provs, seen, secrets_in = [], set(), {}
-        for raw in data.get("providers") or []:
-            p = normalize_provider(raw)
-            if p["id"] in seen:
-                raise ValueError(f"duplicate provider id '{p['id']}'")
-            seen.add(p["id"])
-            sec = str((raw or {}).get("client_secret") or "")
-            if sec:
-                secrets_in[p["id"]] = sec
-            if p["enabled"]:
-                validate_enabled(p, bool(sec or client_secret(p["id"])), groups)
-            provs.append(p)
-        old_ids = {p["id"] for p in config()["providers"]}
-        cur = _load()
-        cur[SETTINGS_KEY] = {"enabled": bool(data.get("enabled")),
-                             "public_url": public_url, "providers": provs}
-        settings_store._dump_settings_yaml_preserving(
-            cur, settings_store.SETTINGS_FILE)
+    """Validate and persist the whole SSO block. Returns admin_view()."""
+    import secrets_vault as v
+    if not isinstance(data, dict):
+        raise ValueError("config must be an object")
+    public_url = str(data.get("public_url") or "").strip().rstrip("/")
+    if public_url:
+        u = urllib.parse.urlsplit(public_url)
+        if u.scheme not in ("https", "http") or not u.hostname \
+                or u.query or u.fragment:
+            raise ValueError("public URL must look like https://farm.example"
+                             ".com")
+    groups = access.access_groups()
+    provs, seen, secrets_in = [], set(), {}
+    for raw in data.get("providers") or []:
+        p = normalize_provider(raw)
+        if p["id"] in seen:
+            raise ValueError(f"duplicate provider id '{p['id']}'")
+        seen.add(p["id"])
+        sec = str((raw or {}).get("client_secret") or "")
+        if sec:
+            secrets_in[p["id"]] = sec
+        if p["enabled"]:
+            validate_enabled(p, bool(sec or client_secret(p["id"])), groups)
+        provs.append(p)
+    old_ids = {p["id"] for p in config()["providers"]}
+    cur = _load()
+    cur[SETTINGS_KEY] = {"enabled": bool(data.get("enabled")),
+                         "public_url": public_url, "providers": provs}
+    settings_store._dump_settings_yaml_preserving(
+        cur, settings_store.SETTINGS_FILE)
     for pid, sec in secrets_in.items():
         v.set_env_value(_secret_env(pid), v.encrypt_value(sec))
     for pid in old_ids - seen:
@@ -679,50 +678,49 @@ def is_sso_login(name):
 
 
 def upsert_key(p, ident, groups, admin):
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        """Find or create the access key for (provider, subject).
+    """Find or create the access key for (provider, subject).
 
-        Returns (token, changed) where `changed` means grants moved and the
-        caller should run the access-save hook."""
-        cur = _load()
-        keys = cur.get(access.KEYS_SETTINGS_KEY) or {}
-        if not isinstance(keys, dict):
-            keys = {}
-        tok = None
-        for t, e in keys.items():
-            s = (e or {}).get("sso") if isinstance(e, dict) else None
-            if isinstance(s, dict) and s.get("provider") == p["id"] \
-                    and str(s.get("sub")) == ident["sub"]:
-                tok = t
-                break
-        display = ident.get("email") or ident.get("name") or \
-            f"{p['id']}:{ident['sub'][:12]}"
-        others = {(e or {}).get("name") for t, e in keys.items()
-                  if t != tok and isinstance(e, dict)}
-        if display in others:
-            display = f"{display} ({p['id']})"
-        link = {"provider": p["id"], "sub": ident["sub"],
-                "email": ident.get("email") or ""}
-        if tok is None:
-            tok = access.generate_token()
-            keys[tok] = {"name": display, "models": [], "admin": bool(admin),
-                         "admin_unrestricted": True, "limits": {},
-                         "groups": list(groups), "sso": link}
-            changed = True
-        else:
-            ent = dict(keys[tok])
-            before = (ent.get("groups"), ent.get("admin"), ent.get("name"))
-            ent["sso"] = link
-            if p["sync_on_login"]:
-                ent["groups"] = list(groups)
-                ent["admin"] = bool(admin)
-                ent["name"] = display
-            keys[tok] = ent
-            changed = before != (ent.get("groups"), ent.get("admin"),
-                                 ent.get("name"))
-        cur[access.KEYS_SETTINGS_KEY] = keys
-        settings_store._dump_settings_yaml_preserving(
-            cur, settings_store.SETTINGS_FILE)
+    Returns (token, changed) where `changed` means grants moved and the
+    caller should run the access-save hook."""
+    cur = _load()
+    keys = cur.get(access.KEYS_SETTINGS_KEY) or {}
+    if not isinstance(keys, dict):
+        keys = {}
+    tok = None
+    for t, e in keys.items():
+        s = (e or {}).get("sso") if isinstance(e, dict) else None
+        if isinstance(s, dict) and s.get("provider") == p["id"] \
+                and str(s.get("sub")) == ident["sub"]:
+            tok = t
+            break
+    display = ident.get("email") or ident.get("name") or \
+        f"{p['id']}:{ident['sub'][:12]}"
+    others = {(e or {}).get("name") for t, e in keys.items()
+              if t != tok and isinstance(e, dict)}
+    if display in others:
+        display = f"{display} ({p['id']})"
+    link = {"provider": p["id"], "sub": ident["sub"],
+            "email": ident.get("email") or ""}
+    if tok is None:
+        tok = access.generate_token()
+        keys[tok] = {"name": display, "models": [], "admin": bool(admin),
+                     "admin_unrestricted": True, "limits": {},
+                     "groups": list(groups), "sso": link}
+        changed = True
+    else:
+        ent = dict(keys[tok])
+        before = (ent.get("groups"), ent.get("admin"), ent.get("name"))
+        ent["sso"] = link
+        if p["sync_on_login"]:
+            ent["groups"] = list(groups)
+            ent["admin"] = bool(admin)
+            ent["name"] = display
+        keys[tok] = ent
+        changed = before != (ent.get("groups"), ent.get("admin"),
+                             ent.get("name"))
+    cur[access.KEYS_SETTINGS_KEY] = keys
+    settings_store._dump_settings_yaml_preserving(
+        cur, settings_store.SETTINGS_FILE)
     return tok, changed
 
 

@@ -990,7 +990,7 @@ async function loadAccess() {
   } else who.textContent = "whoami failed";
   // reveal the tab for trusted consoles AND admin keys
   const btn = $("#tab-btn-access");
-  if (btn) btn.hidden = !(w && (w.trusted || w.admin)) || _capabilityHidden("access");
+  if (btn) btn.hidden = !(w && (w.trusted || w.admin));
   const kr = await api("GET", "/api/views").catch(() => ({ keys: [] }));
   accessAllModels = await api("GET", "/api/models?full=1").catch(() => []);
   accessMcpServers = (await api("GET", "/api/addons/mcp/servers")
@@ -6604,22 +6604,9 @@ function manifestHasSection(secId) {
 function manifestHiddenPanels() {
   return engineManifest().hidden_panels || [];
 }
-/* Mode capability gate (SPEC-COMPANION-STANDALONE-MODE-001): the server
-   reports {capabilities:{id:bool}, capability_tabs:{id:[tab]}} inside
-   `features`. A tab owned by an unavailable capability is absent — on a farm
-   every capability is on, so this never hides anything there. */
-function _capabilityHidden(tab, feats) {
-  const f = feats || (window.__me && window.__me.features);
-  const caps = f && f.capabilities;
-  const tabs = f && f.capability_tabs;
-  if (!caps || !tabs) return false;
-  return Object.keys(tabs).some(cap =>
-    caps[cap] === false && (tabs[cap] || []).includes(tab));
-}
 function _featureTabAllowed(tab) {
   const f = window.__me && window.__me.features;
   if (!f) return true;
-  if (_capabilityHidden(tab, f)) return false;
   if (tab === "assistant") return !!f.assistant;
   const addon = {
     "addons-mcp": "mcp", "addons-skills": "skills",
@@ -7178,16 +7165,13 @@ function _hostDepRow(d) {
   </div>`;
 }
 
-let _hostDepsCache = {};
 async function loadHostDepsPanel(sel) {
   const box = typeof sel === "string" ? $(sel) : sel;
   if (!box) return;
   try {
     const data = await api("GET", "/api/host-deps");
     const deps = (data && data.deps) || [];
-    _hostDepsCache = Object.fromEntries(deps.map(d => [d.id, d]));
     box.innerHTML = deps.map(_hostDepRow).join("") || '<p class="hint" style="margin:0">No dependencies.</p>';
-    if (sel === "#asst-local-host-deps" && _asst.cfg) _asstRenderDesktopState(_asst.cfg);
   } catch (e) {
     box.innerHTML = `<p class="status-bad" style="margin:0">${escHtml(_friendlyError(e))}</p>`;
   }
@@ -7679,7 +7663,7 @@ async function accessGateCheck() {
     const btn = $("#tab-btn-access");
     // admins keep the Access tab even when strict mode scopes their
     // model visibility (visibility ≠ control of access itself)
-    const tabOk = !!(w.trusted || w.admin) && !_capabilityHidden("access");
+    const tabOk = !!(w.trusted || w.admin);
     if (btn) btn.hidden = !tabOk;
     if (!tabOk) {
       const sec = $("#tab-access");
@@ -20025,9 +20009,6 @@ function _applyFeatureTabs(me) {
   hideCard("#addons-skills-reg-q", catalog.skills !== false);
   hideCard("#addons-prompts-cat-q", catalog.prompts !== false);
   hideCard("#addons-plugins-reg-q", catalog.plugins !== false);
-  document.querySelectorAll("nav button[data-tab]").forEach(b => {
-    if (_capabilityHidden(b.dataset.tab, f)) b.hidden = true;
-  });
   _applyNavSectionVisibility();
 }
 
@@ -20036,10 +20017,9 @@ function _applyAdminTabs(me) {
   const b = $("#tab-btn-terminal");
   const allowCode = !me?.features?.surfaces ||
     me.features.surfaces.code_terminals !== false;
-  if (b) b.hidden = !(_adminTabs && allowCode) ||
-    _capabilityHidden("terminal", me?.features);
+  if (b) b.hidden = !(_adminTabs && allowCode);
   const sg = $("#tab-btn-setup-guide");
-  if (sg) sg.hidden = !_adminTabs || _capabilityHidden("setup-guide", me?.features);
+  if (sg) sg.hidden = !_adminTabs;
   const defaults = $("#settings-defaults-card");
   if (defaults) defaults.hidden = !_adminTabs;
   _applyNavSectionVisibility();
@@ -20589,18 +20569,6 @@ function _asstRefreshModelSelects() {
   _asstFillModelSelect("#asst-audio", c.audio, true);
   _asstFillModelSelect("#asst-embed", c.embedding, true);
   _asstFillModelSelect("#asst-decision", c.decision, true);
-  if (_isStandalone()) {
-    const dsel = $("#asst-decision");
-    if (dsel && ![...dsel.options].some(o => o.value === "__chat__")) {
-      dsel.insertAdjacentHTML("beforeend",
-        '<option value="__chat__">Use current chat model (local fallback)</option>');
-    }
-    if (dsel && ![...dsel.options].some(o => o.value === "local:laya")) {
-      dsel.insertAdjacentHTML("beforeend",
-        '<option value="local:laya">Local Laya (install in Local settings)</option>');
-    }
-    if (dsel && !dsel.value) dsel.value = "__chat__";
-  }
   _asstFillModelSelect("#asst-extract-model", c.chat, true);
   _asstAnnotateVisionSelects();
   [["#asst-chat", "Chat model"], ["#asst-extract-model", "Extraction model"],
@@ -20642,10 +20610,6 @@ function _asstModelPollStart() {
 
 function _asstRenderConfig() {
   const c = _asst.cfg || {};
-  // the standalone empty state depends on whether any chat model exists
-  if (!(_asst.history || []).length && document.body.dataset.farmMode === "standalone") {
-    try { _asstRenderHistory(); } catch (_) {}
-  }
   _asst.farmPlugins = Array.isArray(c.installed_plugins) ? c.installed_plugins : [];
   _asstFillModelSelect("#asst-chat", c.chat);
   _asstFillModelSelect("#asst-extract-model", c.chat, true);
@@ -20731,16 +20695,15 @@ function _asstRenderMachineChip(c) {
   const chip = $("#asst-machine-chip");
   if (!chip) return;
   const target = (c && c.terminal_target) || "sandbox";
-  const home = _isStandalone() ? "This computer" : "Farm";
-  let label = home;
+  let label = "Farm";
   if (target === "sandbox") {
-    label = _isStandalone() ? "Docker sandbox · Open Terminal" : home + " · Open Terminal";
+    label = "Farm · Open Terminal";
   } else if (target === "farm") {
-    label = _isStandalone() ? "This computer" : "Farm native";
+    label = "Farm native";
   } else {
     const hid = String((c && c.desktop_agent_selected) || "");
     const h = ((c && c.desktop_agent_harnesses) || []).find(x => x.id === hid);
-    label = (h && (h.name || h.host)) || hid || home;
+    label = (h && (h.name || h.host)) || hid || "Farm";
   }
   const text = chip.querySelector("span");
   if (text) text.textContent = label;
@@ -20752,28 +20715,6 @@ function _asstRenderDesktopState(c) {
   const desktop = $("#asst-desktop-agent");
   if (desktop) desktop.hidden = false;
   const host = $("#asst-harness-cards");
-  if (_isStandalone()) {
-    const target = c.terminal_target || "farm";
-    const localSel = target !== "sandbox";
-    const sandboxSel = target === "sandbox";
-    const docker = _hostDepsCache.docker || {};
-    const dockerReady = !!docker.ready;
-    if (host) host.innerHTML = `
-      <div class="asst-harness-card${localSel ? " sel" : ""}" data-harness-id="local" role="button" tabindex="0">
-        <div class="hn"><span class="asst-harness-dot live"></span>This computer</div>
-        <div class="hd">local shell · ${escHtml(c.workspace || "home")}</div></div>
-      <div class="asst-harness-card${sandboxSel ? " sel" : ""}${dockerReady ? "" : " dim"}" data-harness-id="sandbox" role="button" tabindex="0">
-        <div class="hn"><span class="asst-harness-dot ${dockerReady ? "live" : ""}"></span>Docker sandbox</div>
-        <div class="hd">${dockerReady ? "Open Terminal · Linux bash" : "Docker required · install in Local settings"}</div></div>`;
-    const hint = $("#asst-desktop-agent-hint");
-    if (hint) hint.textContent = sandboxSel
-      ? "Commands run in the local Docker sandbox. Install/start Docker in Harness Settings → Local if this fails."
-      : "Commands run locally on this computer. Choose Docker sandbox for an isolated Linux shell; there is no farm or companion in local mode.";
-    ["#asst-git-status", "#asst-git-diff", "#asst-fs-root"].forEach(x => {
-      const b = $(x); if (b) b.disabled = true;
-    });
-    return;
-  }
   const list = c.desktop_agent_harnesses || [];
   const sel = c.desktop_agent_selected || "";
   const target = c.terminal_target || "sandbox";
@@ -20827,17 +20768,6 @@ function _asstRenderDesktopState(c) {
 
 async function _asstSelectHarness(id) {
   const cfg = _asst.cfg || (_asst.cfg = {});
-  if (_isStandalone()) {
-    const target = id === "sandbox" ? "sandbox" : "farm";
-    cfg.terminal_target = target;
-    cfg.desktop_agent_selected = "none";
-    cfg.desktop_agent_connected = false;
-    _asstRenderDesktopState(cfg);
-    _asstScheduleSave(true);
-    try { await api("POST", "/api/assistant/terminal-target", { target }); } catch (_) {}
-    toast(target === "sandbox" ? "Using Docker sandbox" : "Using this computer", "ok");
-    return;
-  }
   try {
     // Paint the selection immediately; backend sync is not on the critical path.
     if (id === "farm-native") {
@@ -21195,7 +21125,7 @@ function _asstRenderProviderCards() {
         ? `<span class="asst-provider-status on"><span class="pulse"></span> ${(saved.models || []).length} model(s)</span>`
         : '<span class="asst-provider-status">not configured</span>';
     return `<button type="button" class="server-chip asst-provider-card${connected ? " connected" : ""}" data-provider-card="${escHtml(p.id)}">
-      <b>${escHtml((saved && saved.name) || p.name || p.id)}</b>
+      <b>${escHtml(p.name || p.id)}</b>
       <span class="chip-sub">${escHtml(isInternal ? "Farm-managed bridge" : (p.base_url || ""))}</span>
       ${status}
       <span class="hint" style="font-size:11px">${escHtml(p.note || (p.models || []).slice(0, 2).join(", "))}</span>
@@ -21260,158 +21190,8 @@ function _asstCloseProviderModal() {
   m.setAttribute("aria-hidden", "true");
 }
 
-// Local Omni provider (standalone): install/start/stop on the local engine.
-function _asstPill(ok, text) {
-  return `<span class="serving-ind ${ok ? "status-ok" : "status-warn"}">${ok ? '<i class="fa-solid fa-check"></i> ' : ""}${escHtml(text)}</span>`;
-}
-async function _asstLoadLocalModels() {
-  let b;
-  try { b = await api("GET", "/api/assistant/brain"); } catch (_) { return; }
-  const r = (b && b.retrieval) || {};
-  const le = r.local_embed || {};
-  const ep = $("#asst-local-embed-pill"), rp = $("#asst-local-rerank-pill");
-  if (ep) ep.innerHTML = _asstPill(!!le.available, le.available ? "embedding ready" : "embedding not downloaded");
-  if (rp) rp.innerHTML = _asstPill(r.rerank_mode === "onnx", r.rerank_mode === "onnx" ? "reranker ready" : "reranker not downloaded");
-  const btn = $("#asst-local-models-download");
-  if (btn) btn.innerHTML = (le.available && r.rerank_mode === "onnx")
-    ? '<i class="fa-solid fa-rotate"></i> Download again' : '<i class="fa-solid fa-download"></i> Download local models';
-}
-function _asstLoadLocalProvider() {
-  _asstLoadOmni();
-  _asstLoadLocalModels();
-  try { _asstLoadLocalLaya(); } catch (_) {}
-}
-async function _asstLoadOmni() {
-  const eng = $("#asst-omni-engine"), st = $("#asst-omni-status");
-  let o;
-  try { o = await api("GET", "/api/standalone/omni"); }
-  catch (e) { if (st) st.textContent = "Unknown: " + (e.message || e); return; }
-  const f = (o.engine || {}).found || {};
-  if (eng) {
-    const where = f.exe ? ` · <code>${escHtml(f.exe)}</code>` : "";
-    const src = f.source === "chosen" ? "the one you chose" : f.source === "profile" ? "installed for the Harness" : "found in the usual place";
-    eng.innerHTML = f.ok
-      ? `${_asstPill(true, "llama.cpp b" + f.build)} <span class="hint">${escHtml(src)} · ${escHtml((f.devices || []).join("; ") || "CPU")}${where}</span>`
-      : f.exe
-        ? `${_asstPill(false, "llama.cpp b" + f.build + " is too old")} <span class="hint">needs b${o.engine.min_build}+${where}. Choose a newer llama-server below, or Install downloads a private copy.</span>`
-        : `<span class="hint">no llama.cpp chosen. Point to your llama-server below, or Install downloads the right build for this computer.</span>`;
-  }
-  const ps = $("#asst-engine-path-status");
-  if (ps) ps.textContent = f.missing_choice
-    ? `Your chosen llama-server is missing or this app is not allowed to read it: ${f.missing_choice}` : "";
-  const pin = $("#asst-engine-path");
-  if (pin && document.activeElement !== pin) pin.value = (o.engine || {}).chosen || "";
-  const rb = $("#asst-engine-reset");
-  if (rb) rb.hidden = !(o.engine || {}).chosen;
-  const bb = $("#asst-engine-browse");
-  if (bb) bb.hidden = !(window.companionLocal && window.companionLocal.pickFile);
-  if (st) {
-    st.innerHTML = o.running
-      ? `${_asstPill(true, "running")} <span class="hint">${escHtml(o.model)} on ${escHtml(o.machine || "this computer")} · pick it in the chat model menu</span>`
-      : o.installed
-        ? `${_asstPill(false, "installed, stopped")} <span class="hint">${escHtml(o.error || "")}</span>`
-        : `<span class="hint">not installed · ${escHtml(o.size || "")}</span>`;
-  }
-  const terms = $("#asst-omni-terms");
-  if (terms) terms.textContent = o.license || "";
-  $("#asst-omni-install").hidden = !!o.installed;
-  $("#asst-omni-start").hidden = !o.installed || !!o.running;
-  $("#asst-omni-stop").hidden = !o.running;
-  return o;
-}
-async function _asstStreamNdjson(url, log) {
-  const headers = {};
-  if (_accessKey) headers.Authorization = `Bearer ${_accessKey}`;
-  const resp = await fetch(url, { headers });
-  if (!resp.ok) throw new Error(await resp.text() || resp.statusText);
-  const reader = resp.body.getReader();
-  const dec = new TextDecoder();
-  let buf = "", final = null, lastPct = {};
-  const add = (m) => { if (!log) return; log.textContent += m + "\n"; log.scrollTop = log.scrollHeight; };
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    const lines = buf.split("\n"); buf = lines.pop();
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      let ev; try { ev = JSON.parse(line); } catch { add(line); continue; }
-      if (ev.event === "progress") {
-        if (ev.pct >= 0 && ev.pct % 10 === 0 && lastPct[ev.file] !== ev.pct) {
-          lastPct[ev.file] = ev.pct;
-          add(`  ${ev.file}: ${ev.pct}% (${(ev.done / 1e6).toFixed(0)} MB)`);
-        }
-      } else if (ev.event === "log") add(ev.message);
-      else if (ev.event === "done") final = ev;
-    }
-  }
-  return final || { ok: false, error: "install stream ended early" };
-}
-document.addEventListener("click", async (e) => {
-  const t = e.target instanceof Element ? e.target : null;
-  if (t && t.closest("#asst-engine-browse")) {
-    const r = await window.companionLocal.pickFile({ title: "Choose llama-server", program: "llama-server" });
-    if (r && r.path) { $("#asst-engine-path").value = r.path; $("#asst-engine-use").click(); }
-    return;
-  }
-  if (t && t.closest("#asst-engine-use, #asst-engine-reset")) {
-    const reset = !!t.closest("#asst-engine-reset");
-    const ps = $("#asst-engine-path-status");
-    const path = ($("#asst-engine-path").value || "").trim();
-    if (!reset && !path) { if (ps) ps.textContent = "Enter the path to llama-server first."; return; }
-    if (ps) ps.textContent = reset ? "Switching back…" : "Checking that it runs…";
-    try {
-      const r = reset ? await api("DELETE", "/api/standalone/engine/binary")
-        : await api("POST", "/api/standalone/engine/binary", { path });
-      if (r && r.ok === false) { if (ps) ps.textContent = r.error || "Not usable"; return; }
-      toast(reset ? "Using the default llama.cpp" : "Using your llama-server", "ok");
-    } catch (err) { if (ps) ps.textContent = String(err.message || err); return; }
-    _asstLoadOmni();
-    return;
-  }
-  if (t && t.closest("#asst-local-open-models")) {
-    e.preventDefault();
-    try { _asstSelectSection("cloud"); } catch (_) {}
-    _asstOpenProviderCard("local-omni");
-    return;
-  }
-  const btn = t && t.closest("#asst-omni-install, #asst-omni-start, #asst-omni-stop");
-  if (!btn) return;
-  const log = $("#asst-omni-log");
-  btn.disabled = true;
-  try {
-    if (btn.id === "asst-omni-install") {
-      if (!confirm("Install LFM3-Omni-2B (vision & audio)?\n\nDownloads about 1.6 GB (plus the local engine if this computer needs one).\n\nLFM Open License v1.0: free for individuals and organizations under USD 10M annual revenue.")) return;
-      if (log) { log.style.display = "block"; log.textContent = ""; }
-      const r = await _asstStreamNdjson("/api/standalone/omni/install/stream", log);
-      toast(r.ok ? "Local Omni is running" : ("Install failed: " + (r.error || "")), r.ok ? "ok" : "bad");
-    } else if (btn.id === "asst-omni-start") {
-      const r = await api("POST", "/api/standalone/omni/start");
-      if (!r.ok) toast("Could not start: " + (r.error || ""), "bad");
-    } else {
-      await api("POST", "/api/standalone/omni/stop");
-    }
-  } catch (err) {
-    toast(String(err.message || err), "bad");
-  } finally {
-    btn.disabled = false;
-    await _asstLoadOmni();
-    try { await _asstLoadProviders(true); } catch (_) {}
-    try { _asstRenderProviderCards(); } catch (_) {}
-  }
-});
-
 function _asstOpenProviderCard(id) {
   const modalTitle = $("#asst-provider-modal-title");
-  if ($("#asst-omni-panel")) $("#asst-omni-panel").hidden = id !== "local-omni";
-  if (id === "local-omni") {
-    if (modalTitle) modalTitle.innerHTML = '<i class="fa-solid fa-microchip"></i> Local · this computer';
-    $("#asst-ollama-admin").hidden = true;
-    $("#asst-provider-form").hidden = true;
-    _asstOpenProviderModal();
-    _asstLoadLocalProvider();
-    return;
-  }
   if (id === "ollama") {
     const admin = !!(_asst.cfg && _asst.cfg.cloud_admin);
     if (!admin) {
@@ -21445,8 +21225,6 @@ function _asstOpenProviderCard(id) {
   }
   $("#asst-provider-key").value = "";
   $("#asst-provider-models").value = (source.models || []).map(m => typeof m === "string" ? m : (m.id || "")).filter(Boolean).join(", ");
-  if ($("#asst-provider-emb")) $("#asst-provider-emb").value = ((saved && saved.embedding_models) || []).join(", ");
-  if ($("#asst-provider-vision")) $("#asst-provider-vision").value = ((saved && saved.vision_models) || []).join(", ");
   _asst.providerModelDetails = Object.assign({}, (saved && saved.model_contexts) || {});
   const hint = $("#asst-provider-hint");
   const detected = Object.keys(_asst.providerModelDetails).length;
@@ -21462,7 +21240,7 @@ function _asstProviderModels(v) {
 }
 
 function _asstProviderReset() {
-  for (const id of ["asst-provider-id", "asst-provider-name", "asst-provider-url", "asst-provider-key", "asst-provider-models", "asst-provider-emb", "asst-provider-vision"]) {
+  for (const id of ["asst-provider-id", "asst-provider-name", "asst-provider-url", "asst-provider-key", "asst-provider-models"]) {
     const el = $("#" + id); if (el) el.value = "";
   }
   _asst.providerModelDetails = {};
@@ -21506,10 +21284,7 @@ async function _asstSaveProvider() {
     return;
   }
   const saved = (_asst.providers || []).find(p => p.id === id);
-  const presetAuth = ((_asst.providerCatalog || []).find(p => p.id === id) || {}).auth;
-  // Local servers (Ollama, LM Studio) and other loopback bases need no key.
-  const keyless = presetAuth === "none" || /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])[:/]/i.test(base_url);
-  if (!api_key && !(saved && saved.api_key_set) && !keyless) {
+  if (!api_key && !(saved && saved.api_key_set)) {
     toast("API key is required for a new provider", "bad");
     return;
   }
@@ -21521,10 +21296,7 @@ async function _asstSaveProvider() {
   });
   const preset = (_asst.providerCatalog || []).find(p => p.id === id);
   const baseEntry = saved || preset || {};
-  const inModels = (v) => _asstProviderModels(v).filter(m => models.includes(m));
   const entry = { id, name, base_url, api_key, models, model_details,
-    embedding_models: inModels($("#asst-provider-emb")?.value),
-    vision_models: inModels($("#asst-provider-vision")?.value),
     kind: baseEntry.kind || "openai", internal: !!baseEntry.internal };
   const next = (_asst.providers || []).filter(p => p.id !== id).concat(entry);
   try {
@@ -21660,14 +21432,6 @@ async function _asstLoadAgentProfiles() {
   } catch (_) {}
 }
 
-/* The desktop companion (Electron) loads the farm view with ?companion=1 and
-   intercepts llamafarm-companion:// navigations in its main process; that is
-   how /login and /local reach the app shell from the sandboxed page. Android
-   has no such handler, so the commands are desktop-only. */
-function _asstDesktopCompanion() {
-  return !!window.__FARM_COMPANION__ && /Electron\//.test(navigator.userAgent || "");
-}
-
 async function _asstLoadCommands() {
   try {
     const r = await api("GET", "/api/assistant/commands");
@@ -21684,16 +21448,6 @@ async function _asstLoadCommands() {
     } catch (_) {}
     if (!rows.some(c => c.name === "back")) {
       rows.unshift({ name: "back", description: "Return from a sub-agent to the main chat" });
-    }
-    if (_asstDesktopCompanion()) {
-      const standaloneMode = ((window.__me || {}).mode) === "standalone";
-      if (!rows.some(c => c.name === "login")) {
-        rows.push({ name: "login", description: standaloneMode
-          ? "Connect to a farm" : "Connect to a different farm" });
-      }
-      if (!standaloneMode && !rows.some(c => c.name === "local")) {
-        rows.push({ name: "local", description: "Use this computer locally (no farm)" });
-      }
     }
     if (!rows.some(c => c.name === "new")) {
       rows.unshift({ name: "new", description: "Start a new chat" });
@@ -21862,12 +21616,6 @@ async function _asstUpdateContextBudget() {
   const model = $("#asst-chat")?.value || "";
   if (!model) {
     el.textContent = "Pick a chat model to see its context budget.";
-    return;
-  }
-  // Standalone has no farm model fleet; the provider endpoint owns the
-  // context window. Do not call the farm-only capacity route.
-  if (_isStandalone()) {
-    el.textContent = "Local provider — context is managed by the configured endpoint.";
     return;
   }
   if (model.startsWith("harness:")) {
@@ -22214,12 +21962,6 @@ async function _asstLoadBrain() {
       dl.innerHTML = (retrieval.rerank_mode === "onnx")
         ? '<i class="fa-solid fa-rotate"></i> Re-download ONNX'
         : '<i class="fa-solid fa-download"></i> Download ONNX model';
-    }
-    const edl = $("#asst-embed-download");
-    if (edl) {
-      // standalone only: the server sends local_embed there and nowhere else
-      const le = retrieval.local_embed;
-      edl.hidden = !le || !!le.available;
     }
     const rstatus = $("#asst-rerank-status");
     if (rstatus) {
@@ -22655,23 +22397,6 @@ function _asstRenderHistory() {
   const log = $("#asst-log");
   if (!log) return;
   log.innerHTML = "";
-  const _c = _asst.cfg || {};
-  if (!_asst.history.length && _asst.cfg && document.body.dataset.farmMode === "standalone" &&
-      !(_c.chat || []).length) {
-    // Standalone with no provider: say so and open Providers (spec §6).
-    log.innerHTML = `<div class="asst-empty">
-      <h3>Connect a model provider</h3>
-      <p class="hint">This Harness runs on your computer. Add an OpenAI-compatible provider (OpenAI, OpenRouter, Ollama, LM Studio, …) to start chatting.</p>
-      <div class="asst-suggestions">
-        <button type="button" class="asst-suggestion" data-open-providers>Open model providers</button>
-      </div>
-    </div>`;
-    log.querySelector("[data-open-providers]")?.addEventListener("click", () => {
-      _asstOpenSettings();
-      _asstSelectSection("cloud");
-    });
-    return;
-  }
   if (!_asst.history.length) {
     log.innerHTML = `<div class="asst-empty">
       <h3>How can I help?</h3>
@@ -24612,12 +24337,8 @@ function _asstAnimateChatOut(id) {
   });
 }
 
-function _isStandalone() {
-  return document.body && document.body.dataset.farmMode === "standalone";
-}
-
 function _asstChatBackend(c) {
-  let name = _isStandalone() ? "This computer" : "Farm";
+  let name = "Farm";
   const hid = String(c.harness_id || "");
   if (hid && hid !== "none") {
     const h = ((_asst.cfg || {}).desktop_agent_harnesses || []).find(x => x.id === hid);
@@ -25344,11 +25065,6 @@ async function asstSend(opts = {}) {
   if (text === "/back" && _asstAgentSel) {
     if (input) { input.value = ""; _asstAutoGrow(); }
     _asstAgentClose();
-    return;
-  }
-  if ((text === "/login" || text === "/local") && _asstDesktopCompanion()) {
-    if (input) { input.value = ""; _asstAutoGrow(); }
-    location.href = "llamafarm-companion://" + text.slice(1);
     return;
   }
   if (text === "/new" || text === "/chat") {
@@ -26531,21 +26247,6 @@ on("#asst-rerank-download", "click", async () => {
     if (msg) msg.textContent = "Download failed: " + (e.message || e);
   }
 });
-on("#asst-embed-download", "click", async () => {
-  const msg = $("#asst-brain-msg");
-  if (msg) msg.textContent = "Downloading local embedding model (~23 MB)…";
-  try {
-    const r = await api("POST", "/api/assistant/brain/embed/download", {});
-    if (msg) msg.textContent = r.available
-      ? "Local embeddings ready: pick " + r.model + " as the embedding model."
-      : "Download finished, but the model did not load.";
-    _asst.cfg = await api("GET", "/api/assistant/config");
-    _asstRenderConfig();
-    _asstLoadBrain();
-  } catch (e) {
-    if (msg) msg.textContent = "Download failed: " + (e.message || e);
-  }
-});
 on("#asst-brain-extract", "click", async () => {
   const msg = $("#asst-brain-msg");
   if (msg) msg.textContent = "Extracting facts…";
@@ -26624,484 +26325,11 @@ function _asstSelectSection(sec) {
     p.hidden = p.dataset.asstPanel !== sec;
   });
   if (sec === "memory") { try { _asstLoadBrain(); } catch (_) {} }
-  if (sec === "local") { try { _asstLoadLocal(); } catch (_) {} }
   if (sec === "agents") {
     if (!_asstAgentRolesLoaded) { try { _asstLoadAgentRoles(); } catch (_) {} }
     else { try { _asstRenderAgentModels(); } catch (_) {} }
   }
 }
-
-/* Harness Settings → Local (standalone only; SPEC-COMPANION-STANDALONE-MODE-001 phase 6) */
-let _asstLocalDiag = null;
-const _ASST_LOCAL_PILL = { ok: "status-ok", warn: "status-warn", fail: "status-bad" };
-
-function _asstLocalCard(id, title, sub, status, on) {
-  return `<button type="button" class="server-chip asst-provider-card${on ? " connected" : ""}" data-local-card="${escHtml(id)}">
-      <b>${escHtml(title)}</b>
-      <span class="chip-sub">${escHtml(sub)}</span>
-      ${status}
-    </button>`;
-}
-
-function _asstLocalStatus(on, text) {
-  return on ? `<span class="asst-provider-status on"><span class="pulse"></span> ${escHtml(text)}</span>`
-            : `<span class="asst-provider-status">${escHtml(text)}</span>`;
-}
-
-// Addons launcher. Lives on <body> above every other modal (Settings
-// included): mounting it inside #asst-main left it in a 0x0 box whenever the
-// assistant pane was not on screen. Handlers are delegated from document so
-// they work wherever the markup sits relative to this script.
-function _asstOpenAddons() {
-  const m = $("#asst-addons-modal");
-  if (!m) return;
-  if (m.parentElement !== document.body) document.body.appendChild(m);
-  m.classList.remove("hidden", "modal-closing", "asst-inline-modal");
-  m.style.zIndex = "1100";
-  m.setAttribute("aria-hidden", "false");
-  m.querySelector("#asst-addons-close")?.focus();
-}
-function _asstCloseAddons() {
-  const m = $("#asst-addons-modal");
-  if (!m) return;
-  m.classList.add("hidden");
-  m.setAttribute("aria-hidden", "true");
-}
-document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" &&
-      !$("#asst-addons-modal")?.classList.contains("hidden")) {
-    e.stopImmediatePropagation();
-    _asstCloseAddons();
-  }
-}, true);
-document.addEventListener("click", (e) => {
-  const t = e.target instanceof Element ? e.target : null;
-  if (!t || !t.closest("#asst-addons-modal")) return;
-  if (t.closest("#asst-addons-close") || t.id === "asst-addons-backdrop") {
-    _asstCloseAddons();
-    return;
-  }
-  const b = t.closest("[data-addon-goto]");
-  if (!b) return;
-  const tab = b.dataset.addonGoto;
-  _asstCloseAddons();
-  try { _asstCloseSettings(); } catch (_) {}
-  const btn = document.querySelector(`button[data-tab="${tab}"]`);
-  if (btn && !btn.hidden) btn.click();
-  else toast("That addon is not available here", "bad");
-});
-
-// Local mode has no farm navigation around the addon pages: give each one a
-// way back to Harness Settings (Local), where the Addons launcher lives.
-function _asstAddonBackBars() {
-  if (!_isStandalone()) return;
-  document.querySelectorAll('section[id^="tab-addons-"], div[id^="tab-addons-"]').forEach(panel => {
-    if (panel.querySelector(":scope > .asst-addon-back")) return;
-    const bar = document.createElement("div");
-    bar.className = "asst-addon-back";
-    bar.innerHTML = `<button type="button" class="small" data-asst-addon-back><i class="fa-solid fa-arrow-left"></i> Back to Settings</button>`;
-    panel.prepend(bar);
-  });
-}
-function _asstBackToSettings() {
-  document.querySelector('button[data-tab="assistant"]')?.click();
-  setTimeout(() => {
-    try { _asstOpenSettings(); _asstSelectSection("local"); } catch (_) {}
-  }, 60);
-}
-document.addEventListener("click", (e) => {
-  const t = e.target instanceof Element ? e.target : null;
-  if (t && t.closest("[data-asst-addon-back]")) { _asstBackToSettings(); return; }
-  if (t && t.closest('button[data-tab^="addons-"], [data-addon-goto]')) _asstAddonBackBars();
-}, true);
-
-async function _asstLoadLocal() {
-  const host = $("#asst-local-cards");
-  if (!host) return;
-  // These panels have their own endpoints: load them now, not after the
-  // (slow on Windows: Docker/Qdrant probes) overview, which may also fail.
-  _asstLoadLocalLaya();
-  try { loadHostDepsPanel("#asst-local-host-deps"); } catch (_) {}
-  let o;
-  try { o = await api("GET", "/api/standalone/overview"); }
-  catch (e) { host.innerHTML = `<span class="hint">Could not load: ${escHtml(e.message || e)}</span>`; return; }
-  const a = o.addons || {};
-  const perm = o.permissions || {};
-  const provs = o.providers || [];
-  const cat = o.catalogs || null;
-  host.innerHTML = [
-    _asstLocalCard("cloud", "Model providers", provs.map(p => p.name || p.id).join(", ") || "none yet",
-      _asstLocalStatus(o.chat_models > 0, o.chat_models > 0 ? o.chat_models + " chat model(s)" : "add a provider"), o.chat_models > 0),
-    _asstLocalCard("memory", "Memory", o.memory.qdrant ? "file + vector" : "file memory",
-      _asstLocalStatus(true, (o.embedding_models || []).length ? "embeddings ready" : "no embedding model"), true),
-    _asstLocalCard("addons", "Addons", `${a.skills || 0} skills · ${a.mcp || 0} MCP · ${a.prompts || 0} prompts · ${a.plugins || 0} plugins`,
-      _asstLocalStatus(true, "open addons"), true),
-    ...(cat ? [_asstLocalCard("catalogs", "Catalogs", cat.summary || "",
-      _asstLocalStatus(!!cat.ok, cat.ok ? "verified" : (cat.status || "not cached")), !!cat.ok)] : []),
-    _asstLocalCard("desktop", "Permissions", perm.bypass ? "bypass on" : "asks before risky tools",
-      _asstLocalStatus(!perm.bypass, `${perm.rules || 0} saved rule(s)`), !perm.bypass),
-    _asstLocalCard("data", "Data", o.data_dir || "",
-      _asstLocalStatus(true, `${o.backups || 0} backup(s)`), true),
-  ].join("");
-  host.querySelectorAll("[data-local-card]").forEach(b => {
-    b.onclick = () => {
-      const id = b.dataset.localCard;
-      if (id === "addons") {
-        _asstOpenAddons();
-      } else if (id === "data") {
-        $("#asst-local-backups")?.scrollIntoView({ behavior: "smooth", block: "center" });
-      } else if (id === "catalogs") {
-        $("#asst-local-catalogs")?.scrollIntoView({ behavior: "smooth", block: "center" });
-      } else {
-        _asstSelectSection(id);
-      }
-    };
-  });
-  _asstRenderLocalSync(o.sync || {});
-  _asstRenderLocalIndex(o.memory_index);
-  const restore = o.restore_pending
-    ? `Restore of ${o.restore_pending} is staged: restart the app to apply it.` : "";
-  const lr = o.last_restore;
-  const bs = $("#asst-local-backup-status");
-  if (bs) bs.textContent = restore || (lr ? (lr.ok ? `Restored ${lr.restored}; previous data kept as ${lr.previous}.` : `Last restore failed: ${lr.error}`) : "");
-  _asstLoadLocalBackups();
-  _asstLoadLocalQdrant();
-  _asstLoadLocalObsidian();
-  _asstRenderLocalCatalogs(cat);
-}
-
-const _ASST_CATALOG_LABEL = { "mcp-registry": "MCP Registry", skills: "Skills", plugins: "Plugins" };
-
-function _asstRenderLocalCatalogs(cat) {
-  const host = $("#asst-local-catalogs");
-  if (!host || !cat) return;
-  host.innerHTML = (cat.items || []).map(c => {
-    const st = c.ok ? "ok" : c.status === "tampered" ? "fail" : "warn";
-    const when = c.created ? new Date(c.created * 1000).toLocaleString() : "";
-    const detail = c.ok ? `updated ${when}` : c.status === "tampered"
-      ? "failed verification; not used" : c.bundled ? "bundled copy" : "fetched on first browse";
-    return `<div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin:4px 0">
-      <span class="serving-ind ${_ASST_LOCAL_PILL[st]}">${escHtml(c.ok ? "verified" : c.status)}</span>
-      <b style="font-size:12.5px">${escHtml(_ASST_CATALOG_LABEL[c.name] || c.name)}</b>
-      <span class="hint">${escHtml(detail)}</span>
-      ${c.can_rollback ? `<button type="button" class="small" data-catalog-rollback="${escHtml(c.name)}">Roll back</button>` : ""}
-    </div>`;
-  }).join("");
-  host.querySelectorAll("[data-catalog-rollback]").forEach(btn => btn.onclick = async () => {
-    const name = btn.dataset.catalogRollback;
-    if (!confirm(`Roll back the ${_ASST_CATALOG_LABEL[name] || name} catalog to the previous version?`)) return;
-    try { await api("POST", `/api/standalone/catalogs/${encodeURIComponent(name)}/rollback`, {}); toast("Catalog rolled back", "ok"); _asstLoadLocal(); }
-    catch (e) { toast("Rollback failed: " + (e.message || e), "bad"); }
-  });
-}
-
-async function _asstLoadLocalBackups() {
-  const host = $("#asst-local-backups");
-  if (!host) return;
-  let r;
-  try { r = await api("GET", "/api/standalone/backups"); } catch (_) { return; }
-  const rows = r.backups || [];
-  host.innerHTML = rows.length ? rows.map(b => `<div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin:4px 0">
-      <b style="font-size:12.5px">${escHtml(b.name)}</b>
-      <span class="hint">${escHtml(new Date(b.created).toLocaleString())} · ${_fmtBytes ? _fmtBytes(b.bytes) : b.bytes + " B"}</span>
-      <a class="small" href="/api/standalone/backups/${encodeURIComponent(b.name)}" download>Download</a>
-      <button type="button" class="small" data-backup-restore="${escHtml(b.name)}">Restore</button>
-      <button type="button" class="small danger" data-backup-delete="${escHtml(b.name)}">Delete</button>
-    </div>`).join("") : '<span class="hint">No backups yet.</span>';
-  host.querySelectorAll("[data-backup-restore]").forEach(btn => btn.onclick = async () => {
-    const name = btn.dataset.backupRestore;
-    if (!confirm(`Restore ${name}?\n\nIt is applied the next time the app starts. Your current data is kept as a backup first.`)) return;
-    try { await api("POST", `/api/standalone/backups/${encodeURIComponent(name)}/restore`, {}); toast("Restore staged: restart the app to apply it", "ok"); _asstLoadLocal(); }
-    catch (e) { toast("Restore failed: " + (e.message || e), "bad"); }
-  });
-  host.querySelectorAll("[data-backup-delete]").forEach(btn => btn.onclick = async () => {
-    const name = btn.dataset.backupDelete;
-    if (!confirm(`Delete ${name}? This cannot be undone.`)) return;
-    try { await api("DELETE", `/api/standalone/backups/${encodeURIComponent(name)}`); _asstLoadLocalBackups(); }
-    catch (e) { toast("Delete failed: " + (e.message || e), "bad"); }
-  });
-}
-
-async function _asstLoadLocalLaya() {
-  const st = $("#asst-local-laya-status");
-  const btn = $("#asst-local-laya-install");
-  if (!st) return;
-  try {
-    const r = await api("GET", "/api/standalone/laya");
-    if (btn) btn.hidden = !!r.installed;
-    if (r.installed) {
-      const where = r.source === "venv" ? "isolated venv" : "system Python";
-      const ver = r.version ? ` ${r.version}` : "";
-      st.innerHTML = `<span class="serving-ind ${_ASST_LOCAL_PILL.ok}"><i class="fa-solid fa-check"></i> Local Laya${escHtml(ver)} installed</span>
-        <span class="hint" title="${escHtml(r.python || "")}">${escHtml(where)} · choose it under Settings → Models → Decision</span>`;
-    } else {
-      st.textContent = r.error
-        ? `Not installed (last attempt: ${r.error}).`
-        : "Optional: isolated Laya venv + checkpoint (~several GB).";
-    }
-  } catch (e) { st.textContent = "Unknown: " + (e.message || e); }
-}
-on("#asst-local-laya-install", "click", async () => {
-  if (!confirm("Install Local Laya?\n\nCreates an isolated Python venv, installs laya + torch, and downloads its checkpoint on first decision. This is several GB and may take a while.")) return;
-  const st = $("#asst-local-laya-status");
-  const log = $("#asst-local-laya-log");
-  const btn = $("#asst-local-laya-install");
-  if (btn) btn.disabled = true;
-  if (log) { log.style.display = "block"; log.textContent = ""; }
-  const add = (m) => {
-    if (!log) return;
-    log.textContent += m + "\n";
-    log.scrollTop = log.scrollHeight;
-  };
-  if (st) st.textContent = "Installing laya + torch… this can take several minutes.";
-  try {
-    const headers = {};
-    if (_accessKey) headers.Authorization = `Bearer ${_accessKey}`;
-    const resp = await fetch("/api/standalone/laya/install/stream", {headers});
-    if (!resp.ok) throw new Error(await resp.text() || resp.statusText);
-    const reader = resp.body.getReader();
-    const dec = new TextDecoder();
-    let buf = "", final = null;
-    while (true) {
-      const {done, value} = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, {stream: true});
-      const lines = buf.split("\n"); buf = lines.pop();
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        let ev; try { ev = JSON.parse(line); } catch { add(line); continue; }
-        if (ev.event === "log") add(ev.message || "")
-        else if (ev.event === "done") final = ev;
-      }
-    }
-    if (!final || !final.ok) throw new Error((final && final.error) || "install failed");
-    toast(final.already ? "Local Laya already detected" : "Local Laya installed", "ok");
-  } catch (e) {
-    add("ERROR: " + (e.message || e));
-    toast("Local Laya install failed: " + (e.message || e), "bad");
-  } finally { if (btn) btn.disabled = false; _asstLoadLocalLaya(); }
-});
-
-async function _asstLoadLocalObsidian() {
-  const st = $("#asst-local-obsidian-status");
-  const btn = $("#asst-local-obsidian-install");
-  if (!st) return;
-  try {
-    const o = await api("GET", "/api/addons/graph/obsidian/status");
-    const running = !!o.running;
-    const installed = !!(o.installed || o.binary || o.appimage);
-    const vault = o.vault_dir || "";
-    if (btn) btn.hidden = running || installed;
-    st.textContent = running ? ("Running" + (vault ? " · " + vault : ""))
-      : installed ? ("Installed" + (vault ? " · " + vault : "") + (o.vault ? "" : " · start it to use graph memory"))
-      : "Not installed. Memory notes work without it; install only for the graph UI.";
-  } catch (e) { st.textContent = "Unknown: " + (e.message || e); }
-}
-
-async function _asstLoadLocalQdrant() {
-  const st = $("#asst-local-qdrant-status");
-  const btn = $("#asst-local-qdrant-install");
-  if (!st) return;
-  try {
-    const q = await api("GET", "/api/addons/qdrant/status");
-    const c = q.container || {};
-    const docker = (q.docker || {}).available;
-    if (btn) btn.hidden = !!q.external || !docker || !!c.exists;
-    st.textContent = q.external
-      ? (q.auth_required ? `Using existing Qdrant at ${q.detected_url} (API key required)`
-                         : `Using existing Qdrant at ${q.detected_url}`)
-      : !docker ? "Docker is not installed, so vector memory is off. File memory still works."
-      : c.running ? `Running: ${c.name} on ${q.url}`
-      : c.exists ? `${c.name} is stopped.` : "Not installed.";
-  } catch (e) { st.textContent = "Unknown: " + (e.message || e); }
-}
-
-function _asstRenderLocalIndex(ix) {
-  const st = $("#asst-local-index-status");
-  if (!st || !ix) return;
-  const d = ix.documents || {};
-  const parts = [];
-  parts.push(`${d.documents || 0} document(s)`);
-  if (d.pending) parts.push(`${d.pending} waiting to be indexed`);
-  if (ix.qdrant === false && d.pending) parts.push("Qdrant is offline; they index when it is back");
-  if (ix.last) parts.push("last indexed " + new Date(ix.last * 1000).toLocaleString());
-  const err = d.error || ix.error;
-  st.textContent = parts.join(" · ") + (err ? ` · ${err}` : "") +
-    (ix.vault ? ` · Notes: ${ix.vault}` : "");
-}
-
-on("#asst-local-reindex", "click", async () => {
-  const st = $("#asst-local-index-status");
-  if (st) st.textContent = "Indexing…";
-  try {
-    const r = await api("POST", "/api/standalone/memory/reindex", {});
-    const res = r.result || {};
-    toast(res.qdrant === false ? "Qdrant is not running; indexing waits for it"
-      : `Indexed ${res.indexed || 0} document(s)`, res.qdrant === false ? "bad" : "ok");
-    _asstRenderLocalIndex(r.status);
-  } catch (e) { toast("Re-index failed: " + (e.message || e), "bad"); }
-});
-
-on("#asst-local-obsidian-install", "click", async () => {
-  if (!confirm("Install Obsidian?\n\nThis downloads the official Obsidian desktop app and its Local REST API plugin for this computer. It is optional; file memory and memory notes work without it.")) return;
-  const st = $("#asst-local-obsidian-status");
-  if (st) st.textContent = "Installing…";
-  try {
-    const r = await api("POST", "/api/addons/graph/obsidian/install", {});
-    if (r && r.ok === false) throw new Error(r.error || "install failed");
-    toast("Obsidian installed", "ok");
-  } catch (e) { toast("Obsidian install failed: " + (e.message || e), "bad"); }
-  _asstLoadLocalObsidian();
-});
-
-on("#asst-local-qdrant-install", "click", async () => {
-  // Docker installs need explicit consent (spec §8).
-  if (!confirm("Install Qdrant?\n\nThis downloads the qdrant/qdrant Docker image and starts a container named llama-farm-standalone-qdrant on 127.0.0.1:6433. It stays on this computer and is separate from any farm.")) return;
-  const st = $("#asst-local-qdrant-status");
-  if (st) st.textContent = "Installing…";
-  try {
-    const r = await api("POST", "/api/addons/qdrant/install", {});
-    if (r && r.ok === false) throw new Error(r.error || "install failed");
-    toast("Qdrant installed", "ok");
-  } catch (e) { toast("Qdrant install failed: " + (e.message || e), "bad"); }
-  _asstLoadLocalQdrant();
-});
-
-on("#asst-local-models-download", "click", async () => {
-  const st = $("#asst-local-models-status");
-  const btn = $("#asst-local-models-download");
-  if (btn) btn.disabled = true;
-  try {
-    if (st) st.textContent = "Downloading embedding model (~23 MB)…";
-    await api("POST", "/api/assistant/brain/embed/download", {});
-    if (st) st.textContent = "Downloading reranker (~91 MB)…";
-    await api("POST", "/api/assistant/brain/rerank/download", { force: true });
-    if (st) st.textContent = "Local embedding and reranker ready.";
-    _asstLoadLocalModels();
-    _asst.cfg = await api("GET", "/api/assistant/config");
-    _asstRenderConfig();
-    if (typeof _asstLoadBrain === "function") _asstLoadBrain();
-  } catch (e) {
-    if (st) st.textContent = "Download failed: " + (e.message || e);
-  } finally { if (btn) btn.disabled = false; }
-});
-
-on("#asst-local-diag-run", "click", async () => {
-  const host = $("#asst-local-diag");
-  const st = $("#asst-local-diag-status");
-  if (st) st.textContent = "Checking…";
-  try {
-    _asstLocalDiag = await api("GET", "/api/standalone/diagnostics");
-  } catch (e) { if (st) st.textContent = "Diagnostics failed: " + (e.message || e); return; }
-  const d = _asstLocalDiag;
-  if (st) st.textContent = d.status === "ok" ? "All good." : d.status === "warn" ? "Working, with optional items." : "Needs attention.";
-  if (host) host.innerHTML = (d.checks || []).map(c => `<div style="margin:6px 0">
-      <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
-        <span class="serving-ind ${_ASST_LOCAL_PILL[c.status] || ""}">${escHtml(c.status)}</span>
-        <b style="font-size:12.5px">${escHtml(c.label)}</b>
-        <span class="hint">${escHtml(c.detail || "")}</span>
-      </div>
-      ${c.fix ? `<div class="hint" style="margin:2px 0 0 4px">${escHtml(c.fix)}</div>` : ""}
-    </div>`).join("");
-});
-
-on("#asst-local-diag-copy", "click", async () => {
-  if (!_asstLocalDiag) { $("#asst-local-diag-run")?.click(); return; }
-  const d = _asstLocalDiag;
-  const text = ["Local Harness diagnostics", new Date(d.generated * 1000).toISOString(), ""]
-    .concat((d.checks || []).map(c => `[${c.status}] ${c.label}: ${c.detail || ""}${c.fix ? "\n    fix: " + c.fix : ""}`)).join("\n");
-  try { await navigator.clipboard.writeText(text); toast("Diagnostics copied", "ok"); }
-  catch (_) { toast("Copy failed", "bad"); }
-});
-
-on("#asst-local-backup", "click", async () => {
-  const st = $("#asst-local-backup-status");
-  if (st) st.textContent = "Backing up…";
-  try {
-    const b = await api("POST", "/api/standalone/backups", {});
-    if (st) st.textContent = `Saved ${b.name}.`;
-    _asstLoadLocalBackups();
-  } catch (e) { if (st) st.textContent = "Backup failed: " + (e.message || e); }
-});
-
-function _asstRenderLocalSync(sync) {
-  const ss = $("#asst-local-sync-status");
-  const pair = $("#asst-local-pair");
-  const paired = $("#asst-local-paired");
-  if (pair) pair.hidden = !!sync.paired;
-  if (paired) paired.hidden = !sync.paired;
-  if (!ss) return;
-  if (!sync.paired) {
-    ss.textContent = "Not connected to a farm. When you connect, this profile's data (including saved provider keys, memory notes, and documents) goes to your farm account and stays in sync. You keep working locally, online or offline.";
-    return;
-  }
-  const st = sync.last_stats || {};
-  const parts = [`Syncing with ${sync.farm || "your farm"}`];
-  if (sync.last) parts.push("last " + new Date(sync.last * 1000).toLocaleString());
-  if (sync.pending) parts.push(`${sync.pending} change(s) waiting`);
-  if (st.conflicts) parts.push(`${st.conflicts} conflict(s) last time`);
-  const waiting = Object.values(st.waiting || {});
-  if (waiting.length) parts.push("waiting: " + waiting.join("; "));
-  ss.textContent = parts.join(" · ") + "." +
-    (sync.last_error ? ` Offline or unreachable (${sync.last_error}); changes are kept and go up when the farm is back.` : "");
-}
-
-on("#asst-local-connect", "click", async () => {
-  const url = ($("#asst-local-pair-url")?.value || "").trim();
-  const key = ($("#asst-local-pair-key")?.value || "").trim();
-  if (!url || !key) { toast("Enter the farm URL and your API key", "bad"); return; }
-  if (!confirm(`Connect to ${url}?\n\nThis profile's chats, memory, boards, automations, and settings (including saved provider keys) are copied to your farm account. Where both sides changed the same thing, the newest change wins and the other is kept as a conflict copy.`)) return;
-  const btn = $("#asst-local-connect");
-  if (btn) btn.disabled = true;
-  try {
-    const st = await api("POST", "/api/standalone/sync/pair", { url, key });
-    $("#asst-local-pair-key").value = "";
-    toast("Connected; syncing in the background", "ok");
-    _asstRenderLocalSync(st);
-  } catch (e) { toast("Could not connect: " + (e.message || e), "bad"); }
-  finally { if (btn) btn.disabled = false; }
-});
-
-on("#asst-local-sync-now", "click", async () => {
-  const ss = $("#asst-local-sync-status");
-  if (ss) ss.textContent = "Syncing…";
-  try {
-    const r = await api("POST", "/api/standalone/sync/now", {});
-    const s = r.stats || {};
-    toast(`Synced: ${s.pushed || 0} up, ${s.pulled || 0} down${s.conflicts ? ", " + s.conflicts + " conflict(s)" : ""}`, "ok");
-    _asstRenderLocalSync(r.status || {});
-  } catch (e) {
-    toast("Sync failed: " + (e.message || e), "bad");
-    try { _asstRenderLocalSync(await api("GET", "/api/standalone/sync")); } catch (_) {}
-  }
-});
-
-on("#asst-local-unpair", "click", async () => {
-  if (!confirm("Disconnect from the farm?\n\nNothing is deleted on either side. Reconnecting later syncs again.")) return;
-  try { _asstRenderLocalSync(await api("DELETE", "/api/standalone/sync")); }
-  catch (e) { toast("Disconnect failed: " + (e.message || e), "bad"); }
-});
-
-on("#asst-local-conflicts-btn", "click", async () => {
-  const host = $("#asst-local-conflicts");
-  if (!host) return;
-  if (host.dataset.open === "1") { host.innerHTML = ""; host.dataset.open = ""; return; }
-  let r;
-  try { r = await api("GET", "/api/standalone/sync/conflicts"); } catch (e) { toast(e.message || e, "bad"); return; }
-  const rows = r.conflicts || [];
-  host.dataset.open = "1";
-  host.innerHTML = rows.length ? rows.slice(0, 50).map((c, i) => `<div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin:4px 0">
-      <span class="serving-ind status-warn">${escHtml(c.side === "local" ? "this computer" : "farm")}</span>
-      <b style="font-size:12.5px">${escHtml(c.key)}</b>
-      <span class="hint">${escHtml(c.reason || "")} · ${escHtml(new Date((c.at || 0) * 1000).toLocaleString())}</span>
-      <button type="button" class="small" data-conflict-copy="${i}">Copy kept version</button>
-    </div>`).join("") : '<span class="hint">No conflicts.</span>';
-  host.querySelectorAll("[data-conflict-copy]").forEach(b => b.onclick = async () => {
-    const c = rows[+b.dataset.conflictCopy];
-    try { await navigator.clipboard.writeText(JSON.stringify(c.data, null, 2)); toast("Copied", "ok"); }
-    catch (_) { toast("Copy failed", "bad"); }
-  });
-});
 
 let _asstHb = null;
 
@@ -27951,29 +27179,19 @@ setTimeout(_asstNotifPollStart, 1500);
     else toast(url, "info");
   }
   async function refreshStatusStrip() {
-    // Standalone (local Harness): no machines or llama-swap to report; the
-    // chips are hidden server-side and their endpoints are absent.
-    const standaloneMode = document.body.dataset.farmMode === "standalone";
-    if (standaloneMode) {
-      // .fs-item's display rule beats the [hidden] attribute
-      ["#fs-health", "#fs-machines", "#fs-swap"].forEach((id) => {
-        const el = $(id);
-        if (el) el.style.display = "none";
-      });
-    }
     try {
       const [st, sw, ver] = await Promise.all([
-        standaloneMode ? null : api("GET", "/api/stats?light=true").catch(() => null),
-        standaloneMode ? null : api("GET", "/api/swap/status").catch(() => null),
+        api("GET", "/api/stats?light=true").catch(() => null),
+        api("GET", "/api/swap/status").catch(() => null),
         api("GET", "/api/app-version").catch(() => null),
       ]);
       let online = 0, total = 0;
       if (st && Array.isArray(st.data)) { total = st.data.length; online = st.data.filter((d) => d.status === "online").length; }
-      const eh = standaloneMode ? null : $("#fs-health");
+      const eh = $("#fs-health");
       if (eh) eh.innerHTML = `<span class="status-dot ${online === total && total > 0 ? "on" : total && online ? "on" : "off"}"></span><span>${total ? (online === total ? "healthy" : online + "/" + total + " online") : "no machines"}</span>`;
-      const em = standaloneMode ? null : $("#fs-machines");
+      const em = $("#fs-machines");
       if (em) em.textContent = `${online}/${total} machine${total === 1 ? "" : "s"}`;
-      const es = standaloneMode ? null : $("#fs-swap");
+      const es = $("#fs-swap");
       if (es) es.innerHTML = `<span class="status-dot ${sw && sw.running ? "on" : "off"}"></span>swap ${sw && sw.running ? "up" : "down"}`;
       const ev = $("#fs-version");
       if (ev && ver) { const v = ver.version || ver.app_version || ver.app || ""; if (v) ev.textContent = "v" + String(v); }

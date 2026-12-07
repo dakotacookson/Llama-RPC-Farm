@@ -7,13 +7,10 @@ from urllib.parse import quote
 
 import httpx
 
-import catalog_cache
-
 BASE = (os.environ.get("FARM_MCP_REGISTRY_URL")
         or "https://registry.modelcontextprotocol.io").rstrip("/")
 _TIMEOUT = 15.0
-_DISK_NAME = "registry_catalog.json.gz"  # legacy unsigned cache
-CACHE_NAME = "mcp-registry"
+_DISK_NAME = "registry_catalog.json.gz"
 
 
 def _catalog_ttl():
@@ -46,39 +43,35 @@ def _disk_path():
     return os.path.join(base, _DISK_NAME)
 
 
-def _migrate_legacy():
-    """Adopt a pre-signing cache file once (keeping its real age)."""
+def load_disk_catalog(max_age=None):
+    """Return the persisted catalog if fresh, else None."""
     path = _disk_path()
     try:
-        mtime = os.stat(path).st_mtime
+        age = time.time() - os.stat(path).st_mtime
+        if age > (max_age if max_age is not None else _catalog_ttl()):
+            return None
         with gzip.open(path, "rt", encoding="utf-8") as f:
             data = json.load(f)
         if isinstance(data, dict) and isinstance(data.get("results"), list):
-            catalog_cache.save(CACHE_NAME, data, BASE, created=mtime)
-        os.remove(path)
+            return data
     except Exception:
-        pass
-
-
-def load_disk_catalog(max_age=None, allow_stale=False):
-    """Return the persisted, signature-verified catalog if fresh, else None.
-
-    ``allow_stale`` (offline fallback) also accepts an expired generation or
-    the bundled snapshot."""
-    if os.path.exists(_disk_path()):
-        _migrate_legacy()
-    ttl = max_age if max_age is not None else _catalog_ttl()
-    data, _info = catalog_cache.load(CACHE_NAME, ttl, allow_stale)
-    if isinstance(data, dict) and isinstance(data.get("results"), list):
-        return data
+        return None
     return None
 
 
 def save_disk_catalog(data):
+    path = _disk_path()
+    tmp = path + ".tmp"
     try:
-        catalog_cache.save(CACHE_NAME, data, BASE)
+        with gzip.open(tmp, "wt", encoding="utf-8") as f:
+            json.dump(data, f, separators=(",", ":"), default=str)
+        os.replace(tmp, path)
         return True
     except Exception:
+        try:
+            os.remove(tmp)
+        except Exception:
+            pass
         return False
 
 

@@ -9,8 +9,6 @@ import os
 import shutil
 import ssl
 import subprocess
-
-from subprocess_hidden import hidden_kwargs
 import sys
 import time
 import urllib.error
@@ -35,17 +33,7 @@ def settings() -> dict:
     o = g.get("obsidian") if isinstance(g.get("obsidian"), dict) else {}
     home = os.path.expanduser("~")
     vault = str(o.get("vault_dir") or "").strip()
-    standalone_mode = False
-    try:
-        import standalone
-        standalone_mode = standalone.enabled()
-    except Exception:  # noqa: BLE001
-        pass
-    if not vault and standalone_mode:
-        # a local Harness always has a private vault for its memory notes
-        # (synced notes land here; Obsidian itself is optional)
-        vault = os.path.join(data_dir(), "vault")
-    elif not vault and os.path.isdir("/mnt/obsidian/Obsidian"):
+    if not vault and os.path.isdir("/mnt/obsidian/Obsidian"):
         vault = "/mnt/obsidian/Obsidian"
     return {
         "vault_dir": vault,
@@ -104,26 +92,11 @@ def _binary() -> str:
         os.path.join(s["install_dir"], "squashfs-root", "obsidian"),
         os.path.join(s["install_dir"], "obsidian"),
     ]
-    if os.name == "nt":
-        home = os.path.expanduser("~")
-        for base in (os.environ.get("LOCALAPPDATA"),
-                     os.environ.get("PROGRAMFILES"),
-                     os.environ.get("PROGRAMFILES(X86)")):
-            if base:
-                cands.append(os.path.join(base, "Obsidian", "Obsidian.exe"))
-    elif sys.platform == "darwin":
-        cands.append("/Applications/Obsidian.app/Contents/MacOS/Obsidian")
-    else:
-        for d in (os.path.join(os.path.expanduser("~"), ".local", "bin"),
-                  "/usr/bin", "/usr/local/bin", "/opt"):
-            cands.append(os.path.join(d, "obsidian"))
     for c in cands:
         if os.path.exists(c):
             return c
     if s["appimage"] and os.path.exists(s["appimage"]):
         return s["appimage"]
-    if shutil.which("obsidian"):
-        return shutil.which("obsidian") or ""
     return ""
 
 
@@ -262,7 +235,7 @@ def install() -> dict:
         return {"ok": False, "error": f"download failed: {e}"}
     os.chmod(dest, 0o755)
     try:
-        subprocess.run([dest, "--appimage-extract"], cwd=s["install_dir"], **hidden_kwargs(),
+        subprocess.run([dest, "--appimage-extract"], cwd=s["install_dir"],
                        capture_output=True, timeout=180)
     except Exception as e:
         return {"ok": False, "error": f"extract failed: {e}", "appimage": dest}
@@ -319,7 +292,7 @@ def start() -> dict:
             cmd = ["xvfb-run", "-a", "-s", "-screen 0 1920x1080x24"] + cmd
     try:
         with open(log, "ab") as f:
-            subprocess.Popen(cmd, stdout=f, stderr=f, start_new_session=True, **hidden_kwargs(),
+            subprocess.Popen(cmd, stdout=f, stderr=f, start_new_session=True,
                              env=env)
     except Exception as e:
         return {"ok": False, "error": str(e)}
@@ -364,7 +337,7 @@ def stop() -> dict:
         return {"ok": False, "error": "not installed"}
     try:
         if os.name == "nt":
-            subprocess.run(["taskkill", "/IM", "obsidian.exe", "/F"], **hidden_kwargs(),
+            subprocess.run(["taskkill", "/IM", "obsidian.exe", "/F"],
                            capture_output=True, timeout=10)
         elif sys.platform == "darwin":
             subprocess.run(["killall", "Obsidian"], capture_output=True,

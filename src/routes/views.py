@@ -180,72 +180,71 @@ async def key_generate(k: KeyIn, r: Request):
     if not access.gate_open() and not access.is_admin(None):
         raise HTTPException(404, "not found")
     tok = access.generate_token()
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        keys = current.get(access.KEYS_SETTINGS_KEY) or {}
-        if not isinstance(keys, dict):
-            keys = {}
-        ent = {"name": (k.name or "key").strip() or "key",
-               "models": [m.strip() for m in k.models if m.strip()],
-               "admin": bool(k.admin),
-               "admin_unrestricted": True if k.unrestricted is None
-                                     else bool(k.unrestricted),
-               "limits": access.normalize_limits(k.limits or {})}
-        if k.mcp_servers is not None:
-            ent["mcp_servers"] = [s.strip() for s in k.mcp_servers if s.strip()]
-        if "mcp_tools" in k.model_fields_set:
-            if k.mcp_tools is None:
-                ent.pop("mcp_tools", None)
-            else:
-                ent["mcp_tools"] = k.mcp_tools
-        if "mcp_destructive" in k.model_fields_set:
-            if k.mcp_destructive is None:
-                ent.pop("mcp_destructive", None)
-            else:
-                ent["mcp_destructive"] = bool(k.mcp_destructive)
-        if k.skills is not None:
-            ent["skills"] = [s.strip() for s in k.skills if s.strip()]
-        if k.plugins is not None:
-            ent["plugins"] = [s.strip() for s in k.plugins if s.strip()]
-        if k.prompts is not None:
-            ent["prompts"] = [s.strip() for s in k.prompts if s.strip()]
-        if k.agents is not None:
-            ent["agents"] = [s.strip() for s in k.agents if s.strip()]
-        if k.harness_backends is not None:
-            ent["harness_backends"] = [s.strip() for s in k.harness_backends
-                                       if s.strip()]
-        if k.assistant is not None:
-            ent["assistant"] = bool(k.assistant)
-        if k.addons is not None:
-            ent["addons"] = [a.strip() for a in k.addons if a.strip()]
-        if k.catalogs is not None:
-            ent["catalogs"] = [a.strip() for a in k.catalogs if a.strip()]
-        if k.surfaces is not None:
-            ent["surfaces"] = [a.strip() for a in k.surfaces if a.strip()]
-        if k.groups is not None:
-            ent["groups"] = [g.strip() for g in k.groups if g.strip()]
-        if k.terminal is not None:
-            ent["terminal"] = bool(k.terminal)
-        mem = {}
-        if isinstance(k.memory, dict):
-            for prov, vals in k.memory.items():
-                if isinstance(vals, str):
-                    vals = [vals]
-                mem[str(prov).strip()] = [str(x).strip() for x in (vals or [])
-                                          if str(x).strip()]
-        if k.qdrant is not None:
-            mem["qdrant"] = [s.strip() for s in k.qdrant if s.strip()]
-        if mem:
-            ent["memory"] = mem
-        if k.memory_pools is not None:
-            ent["memory_pools"] = [str(x).strip() for x in k.memory_pools
-                                   if str(x).strip()]
-        if k.memory_scopes is not None:
-            ent["memory_scopes"] = [str(x).strip() for x in k.memory_scopes
-                                    if str(x).strip()]
-        keys[tok] = ent
-        current[access.KEYS_SETTINGS_KEY] = keys
-        _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+    current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+    keys = current.get(access.KEYS_SETTINGS_KEY) or {}
+    if not isinstance(keys, dict):
+        keys = {}
+    ent = {"name": (k.name or "key").strip() or "key",
+           "models": [m.strip() for m in k.models if m.strip()],
+           "admin": bool(k.admin),
+           "admin_unrestricted": True if k.unrestricted is None
+                                 else bool(k.unrestricted),
+           "limits": access.normalize_limits(k.limits or {})}
+    if k.mcp_servers is not None:
+        ent["mcp_servers"] = [s.strip() for s in k.mcp_servers if s.strip()]
+    if "mcp_tools" in k.model_fields_set:
+        if k.mcp_tools is None:
+            ent.pop("mcp_tools", None)
+        else:
+            ent["mcp_tools"] = k.mcp_tools
+    if "mcp_destructive" in k.model_fields_set:
+        if k.mcp_destructive is None:
+            ent.pop("mcp_destructive", None)
+        else:
+            ent["mcp_destructive"] = bool(k.mcp_destructive)
+    if k.skills is not None:
+        ent["skills"] = [s.strip() for s in k.skills if s.strip()]
+    if k.plugins is not None:
+        ent["plugins"] = [s.strip() for s in k.plugins if s.strip()]
+    if k.prompts is not None:
+        ent["prompts"] = [s.strip() for s in k.prompts if s.strip()]
+    if k.agents is not None:
+        ent["agents"] = [s.strip() for s in k.agents if s.strip()]
+    if k.harness_backends is not None:
+        ent["harness_backends"] = [s.strip() for s in k.harness_backends
+                                   if s.strip()]
+    if k.assistant is not None:
+        ent["assistant"] = bool(k.assistant)
+    if k.addons is not None:
+        ent["addons"] = [a.strip() for a in k.addons if a.strip()]
+    if k.catalogs is not None:
+        ent["catalogs"] = [a.strip() for a in k.catalogs if a.strip()]
+    if k.surfaces is not None:
+        ent["surfaces"] = [a.strip() for a in k.surfaces if a.strip()]
+    if k.groups is not None:
+        ent["groups"] = [g.strip() for g in k.groups if g.strip()]
+    if k.terminal is not None:
+        ent["terminal"] = bool(k.terminal)
+    mem = {}
+    if isinstance(k.memory, dict):
+        for prov, vals in k.memory.items():
+            if isinstance(vals, str):
+                vals = [vals]
+            mem[str(prov).strip()] = [str(x).strip() for x in (vals or [])
+                                      if str(x).strip()]
+    if k.qdrant is not None:
+        mem["qdrant"] = [s.strip() for s in k.qdrant if s.strip()]
+    if mem:
+        ent["memory"] = mem
+    if k.memory_pools is not None:
+        ent["memory_pools"] = [str(x).strip() for x in k.memory_pools
+                               if str(x).strip()]
+    if k.memory_scopes is not None:
+        ent["memory_scopes"] = [str(x).strip() for x in k.memory_scopes
+                                if str(x).strip()]
+    keys[tok] = ent
+    current[access.KEYS_SETTINGS_KEY] = keys
+    _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
     _access_save_autopush()
     return {"ok": True, "token": tok, "name": ent["name"],
             "admin": ent["admin"], "models": ent["models"],
@@ -259,109 +258,108 @@ async def key_update(token_masked: str, k: KeyIn, r: Request):
     update/delete ride the mask, matching what the operator copied)."""
     if not access.gate_open() and not access.is_admin(None):
         raise HTTPException(404, "not found")
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        keys = current.get(access.KEYS_SETTINGS_KEY) or {}
-        for tok in list(keys):
-            if _mask_token(tok) != token_masked:
-                continue
-            ent = keys[tok] if isinstance(keys[tok], dict) else {}
-            models = [m.strip() for m in k.models if m.strip()]
-            new_ent = {"name": (k.name or ent.get("name") or "key").strip()
-                       or "key", "models": models, "admin": bool(k.admin),
-                       "admin_unrestricted": ent.get("admin_unrestricted", True)
-                       if k.unrestricted is None else bool(k.unrestricted),
-                       "limits": (ent.get("limits") or {})
-                       if k.limits is None
-                       else access.normalize_limits(k.limits)}
-            if k.groups is not None:
-                new_ent["groups"] = [g.strip() for g in k.groups if g.strip()]
-            elif "groups" in ent:
-                new_ent["groups"] = ent.get("groups")
-            if isinstance(ent.get("sso"), dict):
-                # single sign-on identity link: dropping it would make the
-                # user's next SSO sign-in mint a second key
-                new_ent["sso"] = ent["sso"]
-            if k.terminal is not None:
-                new_ent["terminal"] = bool(k.terminal)
-            elif "terminal" in ent:
-                new_ent["terminal"] = ent.get("terminal")
-            if k.assistant is not None:
-                new_ent["assistant"] = bool(k.assistant)
-            elif "assistant" in ent:
-                new_ent["assistant"] = ent.get("assistant")
-            if k.addons is not None:
-                new_ent["addons"] = [a.strip() for a in k.addons if a.strip()]
-            elif "addons" in ent:
-                new_ent["addons"] = ent.get("addons")
-            if k.catalogs is not None:
-                new_ent["catalogs"] = [a.strip() for a in k.catalogs if a.strip()]
-            elif "catalogs" in ent:
-                new_ent["catalogs"] = ent.get("catalogs")
-            if k.surfaces is not None:
-                new_ent["surfaces"] = [a.strip() for a in k.surfaces if a.strip()]
-            elif "surfaces" in ent:
-                new_ent["surfaces"] = ent.get("surfaces")
-            if k.mcp_servers is None:
-                if "mcp_servers" in ent:
-                    new_ent["mcp_servers"] = ent.get("mcp_servers")
+    current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+    keys = current.get(access.KEYS_SETTINGS_KEY) or {}
+    for tok in list(keys):
+        if _mask_token(tok) != token_masked:
+            continue
+        ent = keys[tok] if isinstance(keys[tok], dict) else {}
+        models = [m.strip() for m in k.models if m.strip()]
+        new_ent = {"name": (k.name or ent.get("name") or "key").strip()
+                   or "key", "models": models, "admin": bool(k.admin),
+                   "admin_unrestricted": ent.get("admin_unrestricted", True)
+                   if k.unrestricted is None else bool(k.unrestricted),
+                   "limits": (ent.get("limits") or {})
+                   if k.limits is None
+                   else access.normalize_limits(k.limits)}
+        if k.groups is not None:
+            new_ent["groups"] = [g.strip() for g in k.groups if g.strip()]
+        elif "groups" in ent:
+            new_ent["groups"] = ent.get("groups")
+        if isinstance(ent.get("sso"), dict):
+            # single sign-on identity link: dropping it would make the
+            # user's next SSO sign-in mint a second key
+            new_ent["sso"] = ent["sso"]
+        if k.terminal is not None:
+            new_ent["terminal"] = bool(k.terminal)
+        elif "terminal" in ent:
+            new_ent["terminal"] = ent.get("terminal")
+        if k.assistant is not None:
+            new_ent["assistant"] = bool(k.assistant)
+        elif "assistant" in ent:
+            new_ent["assistant"] = ent.get("assistant")
+        if k.addons is not None:
+            new_ent["addons"] = [a.strip() for a in k.addons if a.strip()]
+        elif "addons" in ent:
+            new_ent["addons"] = ent.get("addons")
+        if k.catalogs is not None:
+            new_ent["catalogs"] = [a.strip() for a in k.catalogs if a.strip()]
+        elif "catalogs" in ent:
+            new_ent["catalogs"] = ent.get("catalogs")
+        if k.surfaces is not None:
+            new_ent["surfaces"] = [a.strip() for a in k.surfaces if a.strip()]
+        elif "surfaces" in ent:
+            new_ent["surfaces"] = ent.get("surfaces")
+        if k.mcp_servers is None:
+            if "mcp_servers" in ent:
+                new_ent["mcp_servers"] = ent.get("mcp_servers")
+        else:
+            new_ent["mcp_servers"] = [s.strip() for s in k.mcp_servers if s.strip()]
+        if k.skills is not None:
+            new_ent["skills"] = [s.strip() for s in k.skills if s.strip()]
+        if k.plugins is not None:
+            new_ent["plugins"] = [s.strip() for s in k.plugins if s.strip()]
+        if k.prompts is not None:
+            new_ent["prompts"] = [s.strip() for s in k.prompts if s.strip()]
+        elif "prompts" in ent:
+            new_ent["prompts"] = ent.get("prompts")
+        if k.agents is not None:
+            new_ent["agents"] = [s.strip() for s in k.agents if s.strip()]
+        elif "agents" in ent:
+            new_ent["agents"] = ent.get("agents")
+        if k.harness_backends is not None:
+            new_ent["harness_backends"] = [s.strip()
+                                           for s in k.harness_backends
+                                           if s.strip()]
+        elif "harness_backends" in ent:
+            new_ent["harness_backends"] = ent.get("harness_backends")
+        if "mcp_tools" in k.model_fields_set:
+            if k.mcp_tools is None:
+                new_ent.pop("mcp_tools", None)
             else:
-                new_ent["mcp_servers"] = [s.strip() for s in k.mcp_servers if s.strip()]
-            if k.skills is not None:
-                new_ent["skills"] = [s.strip() for s in k.skills if s.strip()]
-            if k.plugins is not None:
-                new_ent["plugins"] = [s.strip() for s in k.plugins if s.strip()]
-            if k.prompts is not None:
-                new_ent["prompts"] = [s.strip() for s in k.prompts if s.strip()]
-            elif "prompts" in ent:
-                new_ent["prompts"] = ent.get("prompts")
-            if k.agents is not None:
-                new_ent["agents"] = [s.strip() for s in k.agents if s.strip()]
-            elif "agents" in ent:
-                new_ent["agents"] = ent.get("agents")
-            if k.harness_backends is not None:
-                new_ent["harness_backends"] = [s.strip()
-                                               for s in k.harness_backends
-                                               if s.strip()]
-            elif "harness_backends" in ent:
-                new_ent["harness_backends"] = ent.get("harness_backends")
-            if "mcp_tools" in k.model_fields_set:
-                if k.mcp_tools is None:
-                    new_ent.pop("mcp_tools", None)
-                else:
-                    new_ent["mcp_tools"] = k.mcp_tools
+                new_ent["mcp_tools"] = k.mcp_tools
+        else:
+            if "mcp_tools" in ent:
+                new_ent["mcp_tools"] = ent.get("mcp_tools")
+        if "mcp_destructive" in k.model_fields_set:
+            if k.mcp_destructive is None:
+                new_ent.pop("mcp_destructive", None)
             else:
-                if "mcp_tools" in ent:
-                    new_ent["mcp_tools"] = ent.get("mcp_tools")
-            if "mcp_destructive" in k.model_fields_set:
-                if k.mcp_destructive is None:
-                    new_ent.pop("mcp_destructive", None)
-                else:
-                    new_ent["mcp_destructive"] = bool(k.mcp_destructive)
-            else:
-                if "mcp_destructive" in ent:
-                    new_ent["mcp_destructive"] = ent.get("mcp_destructive")
-            if k.qdrant is not None:
-                new_ent["qdrant"] = [s.strip() for s in k.qdrant if s.strip()]
-            if k.memory is not None:
-                mem = {}
-                for prov, vals in k.memory.items():
-                    if isinstance(vals, str):
-                        vals = [vals]
-                    mem[str(prov).strip()] = [str(x).strip() for x in (vals or [])
-                                              if str(x).strip()]
-                new_ent["memory"] = mem
-            if k.memory_pools is not None:
-                new_ent["memory_pools"] = [str(x).strip() for x in k.memory_pools
-                                           if str(x).strip()]
-            if k.memory_scopes is not None:
-                new_ent["memory_scopes"] = [str(x).strip() for x in k.memory_scopes
-                                            if str(x).strip()]
-            keys[tok] = new_ent
-            current[access.KEYS_SETTINGS_KEY] = keys
-            _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
-            _access_save_autopush()
-            return {"ok": True, "updated": token_masked}
+                new_ent["mcp_destructive"] = bool(k.mcp_destructive)
+        else:
+            if "mcp_destructive" in ent:
+                new_ent["mcp_destructive"] = ent.get("mcp_destructive")
+        if k.qdrant is not None:
+            new_ent["qdrant"] = [s.strip() for s in k.qdrant if s.strip()]
+        if k.memory is not None:
+            mem = {}
+            for prov, vals in k.memory.items():
+                if isinstance(vals, str):
+                    vals = [vals]
+                mem[str(prov).strip()] = [str(x).strip() for x in (vals or [])
+                                          if str(x).strip()]
+            new_ent["memory"] = mem
+        if k.memory_pools is not None:
+            new_ent["memory_pools"] = [str(x).strip() for x in k.memory_pools
+                                       if str(x).strip()]
+        if k.memory_scopes is not None:
+            new_ent["memory_scopes"] = [str(x).strip() for x in k.memory_scopes
+                                        if str(x).strip()]
+        keys[tok] = new_ent
+        current[access.KEYS_SETTINGS_KEY] = keys
+        _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+        _access_save_autopush()
+        return {"ok": True, "updated": token_masked}
     raise HTTPException(404, "not found")
 
 
@@ -370,17 +368,16 @@ async def key_revoke(rq: KeyIn, r: Request):
     """Revoke by masked token (body: {"name": masked_token})."""
     if not access.gate_open() and not access.is_admin(None):
         raise HTTPException(404, "not found")
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        keys = current.get(access.KEYS_SETTINGS_KEY) or {}
-        target = (rq.name or "").strip()
-        for tok in list(keys):
-            if _mask_token(tok) == target:
-                keys.pop(tok, None)
-                current[access.KEYS_SETTINGS_KEY] = keys  # empty {} stays (no keys = open mode)
-                _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
-                _access_save_autopush()
-                return {"ok": True, "revoked": target}
+    current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+    keys = current.get(access.KEYS_SETTINGS_KEY) or {}
+    target = (rq.name or "").strip()
+    for tok in list(keys):
+        if _mask_token(tok) == target:
+            keys.pop(tok, None)
+            current[access.KEYS_SETTINGS_KEY] = keys  # empty {} stays (no keys = open mode)
+            _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+            _access_save_autopush()
+            return {"ok": True, "revoked": target}
     raise HTTPException(404, "not found")
 
 
@@ -409,16 +406,15 @@ async def save_group(group_id: str, body: dict, r: Request):
         raise HTTPException(400, "group id is required")
     if not isinstance(body, dict):
         raise HTTPException(400, "group body must be an object")
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        groups = current.get(access.GROUPS_SETTINGS_KEY) or {}
-        if not isinstance(groups, dict):
-            groups = {}
-        body = dict(body)
-        body["name"] = str(body.get("name") or gid).strip()[:120]
-        groups[gid] = body
-        current[access.GROUPS_SETTINGS_KEY] = groups
-        _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+    current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+    groups = current.get(access.GROUPS_SETTINGS_KEY) or {}
+    if not isinstance(groups, dict):
+        groups = {}
+    body = dict(body)
+    body["name"] = str(body.get("name") or gid).strip()[:120]
+    groups[gid] = body
+    current[access.GROUPS_SETTINGS_KEY] = groups
+    _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
     return {"ok": True, "id": gid, "group": body}
 
 
@@ -426,15 +422,14 @@ async def save_group(group_id: str, body: dict, r: Request):
 async def delete_group(group_id: str, r: Request):
     if not access.gate_open() and not access.is_admin(None):
         raise HTTPException(404, "not found")
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        groups = current.get(access.GROUPS_SETTINGS_KEY) or {}
-        gid = str(group_id or "").strip()
-        if gid not in groups:
-            raise HTTPException(404, "not found")
-        groups.pop(gid, None)
-        current[access.GROUPS_SETTINGS_KEY] = groups
-        _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+    current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+    groups = current.get(access.GROUPS_SETTINGS_KEY) or {}
+    gid = str(group_id or "").strip()
+    if gid not in groups:
+        raise HTTPException(404, "not found")
+    groups.pop(gid, None)
+    current[access.GROUPS_SETTINGS_KEY] = groups
+    _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
     return {"ok": True, "deleted": gid}
 
 
@@ -493,10 +488,9 @@ async def install_llama_cpp():
                 llama_bin = str(cand)
     if llama_bin is None:
         return JSONResponse(status_code=200, content={"status": "no-installation", "message": "llama.cpp not found on this system - install via https://github.com/ggml-org/llama-install.sh (curl https://llama.app/install.sh | sh) or system package manager"})
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        settings = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        settings["llama_bin"] = llama_bin
-        _dump_settings_yaml_preserving(settings, settings_store.SETTINGS_FILE)
+    settings = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+    settings["llama_bin"] = llama_bin
+    _dump_settings_yaml_preserving(settings, settings_store.SETTINGS_FILE)
     return {"status": "success", "llama_bin": llama_bin, "message": "llama.cpp path configured"}
 
 

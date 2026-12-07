@@ -56,13 +56,11 @@ def enabled():
 
 def set_enabled(on):
     import settings_store
-    import settings_store  # local: avoids an import cycle
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        data = settings_store._load_settings_yaml_preserving(
-            settings_store.SETTINGS_FILE) or {}
-        data["rpc_security"] = "mtls" if on else "off"
-        settings_store._dump_settings_yaml_preserving(
-            data, settings_store.SETTINGS_FILE)
+    data = settings_store._load_settings_yaml_preserving(
+        settings_store.SETTINGS_FILE) or {}
+    data["rpc_security"] = "mtls" if on else "off"
+    settings_store._dump_settings_yaml_preserving(
+        data, settings_store.SETTINGS_FILE)
 
 
 # ---------------------------------------------------------------------------

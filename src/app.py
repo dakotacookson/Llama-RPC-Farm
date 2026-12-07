@@ -6,8 +6,6 @@ import os
 import re
 import shutil
 import subprocess
-
-from subprocess_hidden import hidden_kwargs
 import sys
 import tempfile
 import time
@@ -17,14 +15,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 # Load per-install runtime.env BEFORE access/gateway modules read their
 # module-level security constants. Frozen builds use the platform data dir,
 # so this also covers packaged/systemd/launchd/scheduled-task installs.
-# Standalone sidecar (FARM_MODE=standalone): loopback, random ports, its own
-# data dir. Must run before runtime.env and before any module reads env; run
-# again after runtime.env so a file in the data dir can never re-expose it.
-import standalone
-standalone.prepare_env()
 from runtime_paths import load_runtime_env
 load_runtime_env()
-standalone.prepare_env()
 
 # Server-side Qdrant calls re-enter the PUBLIC proxy endpoint with the
 # caller's auth, so app use and external clients share one path/activity.
@@ -102,8 +94,6 @@ from routes.assistant_board import router as assistant_board_router
 from routes.endpoints import router as endpoints_router
 from routes.addons_terminal import router as addons_terminal_router
 from routes.addons_plugins import router as addons_plugins_router
-from routes.standalone_api import router as standalone_api_router
-from routes.sync_api import router as sync_api_router
 
 for _router in (flow_router, hf_router, hardware_router, files_router,
                 readiness_router, swap_router, ui_state_router,
@@ -119,7 +109,7 @@ for _router in (flow_router, hf_router, hardware_router, files_router,
                 addons_qdrant_router, addons_graph_router, skills_host_router,
                 terminal_router, assistant_router, assistant_board_router,
                 endpoints_router, addons_terminal_router, addons_plugins_router,
-                sso_router, standalone_api_router, sync_api_router):
+                sso_router):
     app.include_router(_router)
 
 
@@ -219,7 +209,7 @@ def _terminate_pid(pid):
     pid = int(pid)
     if os.name == "nt":
         try:
-            subprocess.run(["taskkill", "/PID", str(pid), "/F"], **hidden_kwargs(),
+            subprocess.run(["taskkill", "/PID", str(pid), "/F"],
                            capture_output=True, timeout=10)
         except Exception:
             pass
@@ -353,17 +343,6 @@ def start_swap_gateway():
 
 
 @app.on_event("shutdown")
-def _stop_standalone():
-    if standalone.enabled():
-        try:
-            from farm_addons import local_omni
-            local_omni.stop()
-        except Exception:  # noqa: BLE001
-            pass
-        standalone.on_shutdown()
-
-
-@app.on_event("shutdown")
 def stop_swap_gateway():
     global _GATEWAY_SERVER
     if _GATEWAY_SERVER is not None:
@@ -384,13 +363,6 @@ def seed_local_master():
         settings_persister.ensure_private(settings_store.SETTINGS_FILE)
     except Exception:
         pass
-    if standalone.enabled():
-        # Local Harness sidecar: no master/peer registration, agent tokens,
-        # gateway, swap reconcile, RPC/TLS proxies, reaper, stats or HF cache
-        # work — those are server-only capabilities. Create the local profile
-        # and publish the runtime file instead.
-        standalone.on_startup()
-        return
     # Agent tokens/passwords belong in the vault, never in machines.yaml.
     # Trigger the write boundary BEFORE any startup write so a legacy value
     # is vaulted rather than dropped by an unrelated rewrite.
@@ -572,57 +544,30 @@ for _mpath in ("/mcp", "/mcp/"):
 
 @app.on_event("startup")
 async def _start_farm_addons():
-    def _step(name):
-        print(f"[startup] {name}", flush=True)
-    _step("farm-addons")
     try:
         import farm_addons
         await farm_addons.startup()
     except Exception as e:
-        print(f"[farm-addons] startup failed: {e}", flush=True)
-    _step("standalone-sync")
-    try:  # standalone: background sync with a paired farm (no-op otherwise)
-        import standalone_sync
-        standalone_sync.start()
-    except Exception as e:
-        print(f"[standalone-sync] startup failed: {e}", flush=True)
-    _step("memory-reindex")
-    try:  # synced memory waiting for (re)embedding
-        import memory_reindex
-        memory_reindex.start_if_needed()
-    except Exception as e:
-        print(f"[memory-reindex] startup failed: {e}", flush=True)
-    _step("plain-http")
+        print(f"[farm-addons] startup failed: {e}")
     try:
         await _plain_cfg.start()
     except Exception as e:
-        print(f"[farm-addons-http] startup failed: {e}", flush=True)
-    _step("automation")
+        print(f"[farm-addons-http] startup failed: {e}")
     try:
         import assistant_automation
         await assistant_automation.start()
     except Exception as e:
-        print(f"[automation] startup failed: {e}", flush=True)
-    _step("board-scheduler")
+        print(f"[automation] startup failed: {e}")
     try:
         import assistant_board_scheduler
         assistant_board_scheduler.start()
     except Exception as e:
-        print(f"[board-scheduler] startup failed: {e}", flush=True)
-    _step("local-omni")
-    try:  # standalone: bring Local Omni back if the user had it on
-        if standalone.enabled():
-            from farm_addons import local_omni
-            local_omni.autostart()
-    except Exception as e:
-        print(f"[local-omni] startup failed: {e}", flush=True)
-    _step("chief")
+        print(f"[board-scheduler] startup failed: {e}")
     try:
         import assistant_chief
         assistant_chief.start()
     except Exception as e:
-        print(f"[chief] startup failed: {e}", flush=True)
-    _step("done")
+        print(f"[chief] startup failed: {e}")
 
 
 @app.on_event("shutdown")
@@ -704,23 +649,6 @@ async def _deny_admin(scope, receive, send):
     await resp(scope, receive, send)
 
 
-async def _deny_absent(scope, receive, send):
-    if scope.get("type") == "websocket":
-        await send({"type": "websocket.close", "code": 1008})
-        return
-    resp = JSONResponse({"detail": "not available in standalone mode"},
-                        status_code=404)
-    await resp(scope, receive, send)
-
-
-async def _deny_foreign_host(scope, receive, send):
-    if scope.get("type") == "websocket":
-        await send({"type": "websocket.close", "code": 1008})
-        return
-    resp = JSONResponse({"detail": "host not allowed"}, status_code=403)
-    await resp(scope, receive, send)
-
-
 async def _deny_unauthenticated(scope, receive, send):
     """401 for HTTP, close(1008) for websockets."""
     if scope.get("type") == "websocket":
@@ -747,13 +675,6 @@ class IpGateMiddleware:
         access.set_request_auth({k: v for k, v in auth_hdrs.items()
                                  if k not in ("origin", "host",
                                               "x-forwarded-host")})
-        if (scope.get("type") in ("http", "websocket")
-                and not standalone.host_allowed(auth_hdrs.get("host"))):
-            # Standalone sidecar: a non-loopback Host means a rebinding
-            # page, not a local client.
-            access.reset_request_auth()
-            await _deny_foreign_host(scope, receive, send)
-            return
         authed = access.restrict_if_foreign(scope)
         try:
             # Strict auth: every /api and /ws path needs a real credential
@@ -765,11 +686,6 @@ class IpGateMiddleware:
                     and access.path_needs_auth(scope.get("path", ""))
                     and not authed and not access.first_run()):
                 await _deny_unauthenticated(scope, receive, send)
-                return
-            if standalone.denied_capability(scope.get("path", "")):
-                # Server-only capability: absent in standalone (404, not a
-                # 403 that would advertise a feature this process lacks).
-                await _deny_absent(scope, receive, send)
                 return
             denied = access.feature_denial_for_path(
                 scope.get("path", ""), access.current_key_record() or {},
@@ -867,9 +783,7 @@ async def index(request: Request):
     resp = templates.TemplateResponse(
         request, "index.html", {"asset_v": _asset_version(),
                                 "assistant_enabled": features.assistant_enabled(),
-                                "companion": companion,
-                                # standalone sidecar loads no remote content
-                                "standalone": standalone.enabled()})
+                                "companion": companion})
     resp.headers["Cache-Control"] = "no-store, max-age=0"
     return resp
 
@@ -896,29 +810,7 @@ def _ensure_stdio():
         setattr(sys, name, stream)
 
 
-def _run_standalone():
-    """Local Harness sidecar: one process per data dir (lock, not the :8199
-    singleton probe), loopback only, plain HTTP on the profile's port."""
-    from runtime_paths import data_dir as _dd
-    if not standalone.acquire_lock(_dd()):
-        print("[standalone] this data dir is already served — attach via "
-              f"{standalone.runtime_path(_dd())}", file=sys.stderr, flush=True)
-        raise SystemExit(standalone.EXIT_ALREADY_RUNNING)
-    try:
-        import provider_bridge
-        provider_bridge.start()
-    except Exception as _bridge_err:
-        print("[farm] provider bridge unavailable: %s" % _bridge_err,
-              file=sys.stderr, flush=True)
-    import uvicorn
-    uvicorn.run(app, host="127.0.0.1", port=standalone.ui_port(),
-                reload=False)
-
-
-if __name__ == "__main__" and standalone.enabled():
-    _ensure_stdio()
-    _run_standalone()
-elif __name__ == "__main__":
+if __name__ == "__main__":
     _ensure_stdio()
     # SINGLETON GUARD: every restart path (/api/restart, engine save) spawns
     # this module detached while the old process was supposed to die — and

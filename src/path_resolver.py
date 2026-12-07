@@ -6,7 +6,6 @@ same configs work unmodified on Windows (UNC share) and on Linux
 (CIFS mount) -- switching platforms is just moving the folder.
 """
 import os
-import settings_store
 import sys
 
 import yaml
@@ -83,19 +82,18 @@ def save_store(name, platform, root):
         raise ValueError("platform must be linux, macos or windows")
     if not root:
         raise ValueError("store path is required")
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        data = settings_persister.load_yaml_preserving(STORES_FILE)
-        stores = data.get("stores")
-        if not isinstance(stores, dict):
-            stores = {}
-        entry = stores.get(name)
-        if not isinstance(entry, dict):
-            entry = {}
-        entry[platform] = root.rstrip("/\\")
-        stores[name] = entry
-        data["stores"] = stores
-        os.makedirs(os.path.dirname(STORES_FILE), exist_ok=True)
-        settings_persister.dump_yaml_preserving(data, STORES_FILE)
+    data = settings_persister.load_yaml_preserving(STORES_FILE)
+    stores = data.get("stores")
+    if not isinstance(stores, dict):
+        stores = {}
+    entry = stores.get(name)
+    if not isinstance(entry, dict):
+        entry = {}
+    entry[platform] = root.rstrip("/\\")
+    stores[name] = entry
+    data["stores"] = stores
+    os.makedirs(os.path.dirname(STORES_FILE), exist_ok=True)
+    settings_persister.dump_yaml_preserving(data, STORES_FILE)
     return {"name": name, "platform": platform, "root": entry[platform]}
 
 

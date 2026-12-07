@@ -226,24 +226,23 @@ async def save_theme(t: ThemeIn, r: Request):
     control = (access.gate_open() and access.view_allow() is None) \
         or access.is_admin(None)
     key_name = access.key_display_name()
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        if not control and key_name:
-            keys = current.get(access.KEYS_SETTINGS_KEY)
-            if not isinstance(keys, dict):
-                keys = {}
-            for _t, ent in keys.items():
-                if isinstance(ent, dict) and ent.get("name") == key_name:
-                    ui = ent.get("ui") or {}
-                    ui["theme_family"] = family
-                    ui["theme_mode"] = mode
-                    ent["ui"] = ui
-                    break
-            current[access.KEYS_SETTINGS_KEY] = keys
-        else:
-            current["theme_family"] = family
-            current["theme_mode"] = mode
-        _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+    current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+    if not control and key_name:
+        keys = current.get(access.KEYS_SETTINGS_KEY)
+        if not isinstance(keys, dict):
+            keys = {}
+        for _t, ent in keys.items():
+            if isinstance(ent, dict) and ent.get("name") == key_name:
+                ui = ent.get("ui") or {}
+                ui["theme_family"] = family
+                ui["theme_mode"] = mode
+                ent["ui"] = ui
+                break
+        current[access.KEYS_SETTINGS_KEY] = keys
+    else:
+        current["theme_family"] = family
+        current["theme_mode"] = mode
+    _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
     try:
         import assistant_events
         assistant_events.publish(
@@ -277,110 +276,109 @@ async def save_settings(s: AppSettingsIn, r: Request):
     # merge over the CURRENT FILE so unknown/future keys survive the write;
     # loaded via the comment-preserving persister (B9c) — a plain
     # yaml.safe_load here is what stripped every comment on theme switches
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        engine_changed = False
-        update = s.model_dump()
-        if not _control_identity:
-            update.pop("model_dir", None)
-            update.pop("llama_bin", None)
-        theme_event = any(update.get(k) is not None for k in
-                          ("theme_family", "theme_mode", "ribbon_mode",
-                           "ribbon_random"))
-        ms_enabled = update.pop("model_sync_enabled", None)
-        ms_dir = update.pop("model_sync_default_dir", None)
-        storage_mode = update.pop("storage_mode", None)
-        tok = (update.pop("hf_token", None) or "").strip()
-        clear_tok = update.pop("clear_hf_token", False)
-        engine = update.pop("engine", None)
-        skills_dir = update.pop("skills_dir", None)
-        plain_http = update.pop("addons_plain_http", None)
-        # per-key UI state: scoped identities write theme and background
-        # choices into THEIR access_keys ui: block instead of the shared
-        # file — farm-wide state untouched.
-        _ui_fields = ("theme_family", "theme_mode", "ribbon_mode", "ribbon_random")
-        if not _control_identity and _key_name_for_ui and \
-                any(update.get(k) is not None for k in _ui_fields):
-            _want = {k: update[k] for k in _ui_fields
-                     if update.get(k) is not None}
-            _keys = current.get(access.KEYS_SETTINGS_KEY)
-            if not isinstance(_keys, dict):
-                _keys = {}
-            for _t, _e in _keys.items():
-                if isinstance(_e, dict) and _e.get("name") == _key_name_for_ui:
-                    ui = _e.get("ui") or {}
-                    ui.update(_want)
-                    _e["ui"] = ui
-                    break
-            current[access.KEYS_SETTINGS_KEY] = _keys
-            for _k in _ui_fields:
-                update.pop(_k, None)
-        # optional fields: absent means "leave the stored value alone"
-        for _k in ("ribbon_mode", "ribbon_random"):
-            if update.get(_k) is None:
-                update.pop(_k, None)
-        current.update(update)
-        if plain_http is not None:
-            current["addons_plain_http"] = bool(plain_http)
-        if skills_dir is not None:
-            sd = str(skills_dir).strip()
-            if sd:
-                current["skills_dir"] = sd
-            else:
-                current.pop("skills_dir", None)
-        if storage_mode is None and ms_enabled is not None:
-            storage_mode = "sync" if ms_enabled else "shared"
+    current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+    engine_changed = False
+    update = s.model_dump()
+    if not _control_identity:
+        update.pop("model_dir", None)
+        update.pop("llama_bin", None)
+    theme_event = any(update.get(k) is not None for k in
+                      ("theme_family", "theme_mode", "ribbon_mode",
+                       "ribbon_random"))
+    ms_enabled = update.pop("model_sync_enabled", None)
+    ms_dir = update.pop("model_sync_default_dir", None)
+    storage_mode = update.pop("storage_mode", None)
+    tok = (update.pop("hf_token", None) or "").strip()
+    clear_tok = update.pop("clear_hf_token", False)
+    engine = update.pop("engine", None)
+    skills_dir = update.pop("skills_dir", None)
+    plain_http = update.pop("addons_plain_http", None)
+    # per-key UI state: scoped identities write theme and background
+    # choices into THEIR access_keys ui: block instead of the shared
+    # file — farm-wide state untouched.
+    _ui_fields = ("theme_family", "theme_mode", "ribbon_mode", "ribbon_random")
+    if not _control_identity and _key_name_for_ui and \
+            any(update.get(k) is not None for k in _ui_fields):
+        _want = {k: update[k] for k in _ui_fields
+                 if update.get(k) is not None}
+        _keys = current.get(access.KEYS_SETTINGS_KEY)
+        if not isinstance(_keys, dict):
+            _keys = {}
+        for _t, _e in _keys.items():
+            if isinstance(_e, dict) and _e.get("name") == _key_name_for_ui:
+                ui = _e.get("ui") or {}
+                ui.update(_want)
+                _e["ui"] = ui
+                break
+        current[access.KEYS_SETTINGS_KEY] = _keys
+        for _k in _ui_fields:
+            update.pop(_k, None)
+    # optional fields: absent means "leave the stored value alone"
+    for _k in ("ribbon_mode", "ribbon_random"):
+        if update.get(_k) is None:
+            update.pop(_k, None)
+    current.update(update)
+    if plain_http is not None:
+        current["addons_plain_http"] = bool(plain_http)
+    if skills_dir is not None:
+        sd = str(skills_dir).strip()
+        if sd:
+            current["skills_dir"] = sd
+        else:
+            current.pop("skills_dir", None)
+    if storage_mode is None and ms_enabled is not None:
+        storage_mode = "sync" if ms_enabled else "shared"
+    if storage_mode is not None:
+        storage_mode = str(storage_mode).strip().lower()
+        if storage_mode not in ("shared", "sync"):
+            raise HTTPException(400, "storage_mode must be shared or sync")
+        current["storage_mode"] = storage_mode
+    if ms_enabled is not None or ms_dir is not None or storage_mode is not None:
+        ms = current.get("model_sync")
+        if not isinstance(ms, dict):
+            ms = {}
         if storage_mode is not None:
-            storage_mode = str(storage_mode).strip().lower()
-            if storage_mode not in ("shared", "sync"):
-                raise HTTPException(400, "storage_mode must be shared or sync")
-            current["storage_mode"] = storage_mode
-        if ms_enabled is not None or ms_dir is not None or storage_mode is not None:
-            ms = current.get("model_sync")
-            if not isinstance(ms, dict):
-                ms = {}
-            if storage_mode is not None:
-                ms["enabled"] = storage_mode == "sync"
-            elif ms_enabled is not None:
-                ms["enabled"] = bool(ms_enabled)
-            if ms_dir is not None:
-                ms["default_dir"] = str(ms_dir).strip()
-            current["model_sync"] = ms
-        if engine is not None:
-            # enum check with the valid values in the message (never a silent
-            # fallback — ARD §2); ValueError -> 400
-            try:
-                cfg.validate_engine(engine, where="POST /api/settings")
-            except ValueError as e:
-                raise HTTPException(400, str(e)) from None
-            engine_changed = engine != (current.get("engine") or cfg.DEFAULT_ENGINE)
-            current["engine"] = engine
-        # normalize the merged settings (injects defaults for missing keys) so
-        # the file on disk always round-trips through the same schema the
-        # loader enforces; failure -> 400, file left untouched
+            ms["enabled"] = storage_mode == "sync"
+        elif ms_enabled is not None:
+            ms["enabled"] = bool(ms_enabled)
+        if ms_dir is not None:
+            ms["default_dir"] = str(ms_dir).strip()
+        current["model_sync"] = ms
+    if engine is not None:
+        # enum check with the valid values in the message (never a silent
+        # fallback — ARD §2); ValueError -> 400
         try:
-            cfg.inject_engine_defaults(current)
+            cfg.validate_engine(engine, where="POST /api/settings")
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
-        # never persist raw token in YAML — source of truth is the encrypted
-        # vault (.env), legacy YAML token ignored/removed
-        current.pop("hf_token", None)
-        import secrets_vault as _vault
-        if clear_tok:
-            _vault.set_hf_token("")
-        elif tok:
-            _vault.set_hf_token(tok)
-        # don't echo the raw token back; write via the comment-preserving
-        # persister (B9c) so unrelated keys, key order, and all comments
-        # survive — never a wholesale rewrite from the request dict
-        # DEC-15: the _engine_save_warnings channel is retired with the
-        # cross-engine save-path translation (DEC-09) — no warning groups
-        # remain. Keep the scrub-pop one release long: a pre-DEC-15 build
-        # may have persisted the key into settings.yaml, and the persister
-        # rewrites the whole file from this dict, so dropping it here
-        # scrubs the stale copy from disk.
-        current.pop("_engine_save_warnings", None)
-        _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+        engine_changed = engine != (current.get("engine") or cfg.DEFAULT_ENGINE)
+        current["engine"] = engine
+    # normalize the merged settings (injects defaults for missing keys) so
+    # the file on disk always round-trips through the same schema the
+    # loader enforces; failure -> 400, file left untouched
+    try:
+        cfg.inject_engine_defaults(current)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
+    # never persist raw token in YAML — source of truth is the encrypted
+    # vault (.env), legacy YAML token ignored/removed
+    current.pop("hf_token", None)
+    import secrets_vault as _vault
+    if clear_tok:
+        _vault.set_hf_token("")
+    elif tok:
+        _vault.set_hf_token(tok)
+    # don't echo the raw token back; write via the comment-preserving
+    # persister (B9c) so unrelated keys, key order, and all comments
+    # survive — never a wholesale rewrite from the request dict
+    # DEC-15: the _engine_save_warnings channel is retired with the
+    # cross-engine save-path translation (DEC-09) — no warning groups
+    # remain. Keep the scrub-pop one release long: a pre-DEC-15 build
+    # may have persisted the key into settings.yaml, and the persister
+    # rewrites the whole file from this dict, so dropping it here
+    # scrubs the stale copy from disk.
+    current.pop("_engine_save_warnings", None)
+    _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
     if "addons_plain_http" in s.model_fields_set:
         try:
             from farm_addons import plain_http as _plain

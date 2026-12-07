@@ -67,12 +67,6 @@ type Options struct {
 	SaveAuth    func(string, string, string)
 	LoadOutbox  func() string
 	SaveOutbox  func(string)
-	// Standalone (SPEC-COMPANION-STANDALONE-MODE-001): Local = attached to the
-	// local Harness sidecar; FirstRun = nothing configured, ask Use locally |
-	// Connect to a farm; StartLocal attaches to (or starts) the sidecar.
-	Local      bool
-	FirstRun   bool
-	StartLocal func(context.Context) (string, string, error)
 }
 
 type Model struct {
@@ -188,19 +182,12 @@ type Model struct {
 	settingsEdit     *settingsEdit
 
 	loginNeeded bool
-	// loginOptional: the login screen was opened by /login or the first-run
-	// choice, so Esc returns instead of quitting.
-	loginOptional bool
-	local         bool
-	// loginKeepLocal: in local mode, signing in pairs the local Harness
-	// with the farm and stays local (spec §9.1); ctrl+t switches instead
-	loginKeepLocal bool
-	loginURL      textinput.Model
-	loginUser     textinput.Model
-	loginPass     textinput.Model
-	loginFocus    int
-	loginBusy     bool
-	loginErr      string
+	loginURL    textinput.Model
+	loginUser   textinput.Model
+	loginPass   textinput.Model
+	loginFocus  int
+	loginBusy   bool
+	loginErr    string
 
 	thinkPhrase int
 
@@ -370,9 +357,6 @@ var localCommands = []commandSpec{
 	{"queue", "Show, remove, or clear queued messages", false},
 	{"retry", "Resend the last message if it was interrupted", false},
 	{"reload", "Reload everything from the farm", false},
-	{"login", "Connect to a farm (sign in)", false},
-	{"local", "Use the local Harness on this computer (no farm)", false},
-	{"sync", "Sync the local Harness with its farm now", false},
 	{"help", "Show all commands", false},
 	{"quit", "Exit the terminal", false},
 }
@@ -388,7 +372,6 @@ type chatThenSendMsg struct {
 }
 type errMsg struct{ err error }
 type loginMsg struct{}
-type localReadyMsg struct{ url, token string }
 type noticeMsg struct{ text string }
 type streamStartedMsg struct{ ch chan tea.Msg }
 type streamEventMsg struct{ ev map[string]any }
@@ -545,11 +528,6 @@ func New(opts Options) *Model {
 		mouseEnabled:   MouseEnabled(),
 	}
 	m.applyTheme(family, mode)
-	m.local = opts.Local
-	if opts.FirstRun {
-		m.status = "welcome"
-		m.listPicker = startModePicker()
-	}
 	if opts.LoadOutbox != nil {
 		m.retryText = strings.TrimSpace(opts.LoadOutbox())
 	}
@@ -565,10 +543,6 @@ func (m *Model) persistOutbox(text string) {
 }
 
 func (m *Model) Init() tea.Cmd {
-	if m.opts.FirstRun {
-		// nothing to talk to yet: the start-mode picker decides
-		return m.animCmd()
-	}
 	if m.opts.User != "" {
 		user, pass := m.opts.User, m.opts.Pass
 		return func() tea.Msg {
@@ -828,45 +802,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// another user's session.
 		m.resetIdentityState()
 		m.loginNeeded = false
-		m.loginOptional = false
 		m.loginBusy = false
 		m.loginErr = ""
-		m.local = false
-		m.opts.FirstRun = false
 		m.status = "signed in"
-		cmds = append(cmds, m.loadChats(), m.loadConfig(), m.loadSettings(), m.animCmd())
-
-	case syncPairedMsg:
-		// still local; the sidecar now syncs with the farm in the background
-		m.loginNeeded = false
-		m.loginOptional = false
-		m.loginBusy = false
-		m.loginErr = ""
-		m.loginPass.SetValue("")
-		m.status = "syncing with " + msg.farm
-		m.refresh()
-
-	case syncDoneMsg:
-		m.status = msg.text
-		m.refresh()
-
-	case localReadyMsg:
-		// Switched to the local Harness: a different identity, same rules
-		// as a sign-in — never carry the previous session's state across.
-		m.resetIdentityState()
-		m.client.Base = msg.url
-		m.client.Key = msg.token
-		m.client.SetTLSPin("")
-		m.client.LoadCookies(nil)
-		m.opts.URL = msg.url
-		m.local = true
-		m.loginNeeded = false
-		m.loginOptional = false
-		m.loginBusy = false
-		m.loginErr = ""
-		m.opts.FirstRun = false
-		m.status = "local"
-		m.notice = "using the local Harness on this computer"
 		cmds = append(cmds, m.loadChats(), m.loadConfig(), m.loadSettings(), m.animCmd())
 
 	case layoutMsg:
@@ -1741,9 +1679,6 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	}
-	if m.loginNeeded {
-		return m.handleLoginKey(msg)
-	}
 	if m.providerForm != nil {
 		f := m.providerForm
 		switch k {
@@ -2403,185 +2338,6 @@ func (m *Model) loginCmd() tea.Cmd {
 			m.opts.SaveSession(m.client.SaveCookies())
 		}
 		return loginMsg{}
-	}
-}
-
-// handleLoginKey drives the login screen. It was dropped by 466e047 ("remove
-// phantom agent modal"), which left a login screen that could not take
-// input; /login and the first-run choice depend on it.
-func (m *Model) handleLoginKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
-	switch k := msg.String(); k {
-	case "tab", "down":
-		m.loginFocus = (m.loginFocus + 1) % 3
-		m.loginFocusInputs()
-		return m, nil
-	case "shift+tab", "up":
-		m.loginFocus = (m.loginFocus + 2) % 3
-		m.loginFocusInputs()
-		return m, nil
-	case "ctrl+t":
-		if m.local {
-			m.loginKeepLocal = !m.loginKeepLocal
-		}
-		return m, nil
-	case "enter":
-		if m.loginBusy {
-			return m, nil
-		}
-		m.loginBusy = true
-		m.loginErr = ""
-		if m.local && m.loginKeepLocal {
-			return m, m.pairCmd()
-		}
-		return m, m.loginCmd()
-	case "esc":
-		if m.loginOptional && !m.loginBusy {
-			m.loginNeeded = false
-			m.loginOptional = false
-			m.loginErr = ""
-			if m.opts.FirstRun {
-				m.listPicker = startModePicker()
-			}
-			m.refresh()
-			return m, nil
-		}
-		return m, tea.Quit
-	}
-	var cmd tea.Cmd
-	switch m.loginFocus {
-	case 0:
-		m.loginURL, cmd = m.loginURL.Update(msg)
-	case 1:
-		m.loginUser, cmd = m.loginUser.Update(msg)
-	default:
-		m.loginPass, cmd = m.loginPass.Update(msg)
-	}
-	return m, cmd
-}
-
-// connectionLabel is the footer's connection state: "local" for the
-// standalone sidecar (its URL is per-launch noise), else the farm URL.
-func (m *Model) connectionLabel() string {
-	if m.local {
-		return "local · this computer"
-	}
-	if m.opts.FirstRun {
-		return "not connected"
-	}
-	return "connected · " + m.client.Base
-}
-
-// startModePicker is the first-run choice (spec §4.3), in the same
-// listPicker modal every other choice uses.
-func startModePicker() *listPicker {
-	return &listPicker{Kind: "start-mode", Title: "Welcome to the Harness",
-		Meta: "Choose how to start. /login and /local switch later.",
-		Items: []pickerItem{
-			{ID: "local", Label: "Use locally", Desc: "Run the Harness on this computer — no farm, no login"},
-			{ID: "connect", Label: "Connect to a farm", Desc: "Sign in to a Llama RPC Farm"},
-		}}
-}
-
-// openLogin shows the existing login screen on demand (/login, first run).
-func (m *Model) openLogin() tea.Cmd {
-	m.loginNeeded = true
-	m.loginOptional = true
-	m.loginBusy = false
-	m.loginErr = ""
-	if m.local {
-		// the sidecar URL is per-launch; never offer it as the farm URL
-		m.loginURL.SetValue("")
-		m.loginKeepLocal = true
-	}
-	m.loginFocus = 0
-	if strings.TrimSpace(m.loginURL.Value()) != "" {
-		m.loginFocus = 1
-	}
-	m.loginFocusInputs()
-	m.refresh()
-	return textinput.Blink
-}
-
-type syncPairedMsg struct{ farm string }
-type syncDoneMsg struct{ text string }
-
-// pairCmd signs in to the farm with a separate client and pairs the local
-// Harness with that account; this session stays on the local Harness.
-func (m *Model) pairCmd() tea.Cmd {
-	base := normalizeFarmURL(m.loginURL.Value())
-	user, pass := m.loginUser.Value(), m.loginPass.Value()
-	local := m.client
-	return func() tea.Msg {
-		if base == "" {
-			return errMsg{errors.New("farm URL is required")}
-		}
-		ctx, cancel := context.WithTimeout(context.Background(), 40*time.Second)
-		defer cancel()
-		farm := api.New(base, "")
-		if err := farm.Login(ctx, user, pass); err != nil {
-			return errMsg{err}
-		}
-		key, err := farm.MyKey(ctx)
-		if err != nil || key == "" {
-			return errMsg{errors.New("sync needs an API key, and the farm did not issue one")}
-		}
-		var out map[string]any
-		if err := local.Post(ctx, "/api/standalone/sync/pair", map[string]string{
-			"url": base, "key": key, "pin": farm.TLSPin()}, &out); err != nil {
-			return errMsg{fmt.Errorf("pairing failed: %w", err)}
-		}
-		host := base
-		if u, err := url.Parse(base); err == nil && u.Host != "" {
-			host = u.Host
-		}
-		return syncPairedMsg{farm: host}
-	}
-}
-
-// syncNowCmd asks the local Harness to sync with its farm now.
-func (m *Model) syncNowCmd() tea.Cmd {
-	local := m.client
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
-		defer cancel()
-		var out struct {
-			Stats struct {
-				Pushed    int `json:"pushed"`
-				Pulled    int `json:"pulled"`
-				Conflicts int `json:"conflicts"`
-			} `json:"stats"`
-		}
-		if err := local.Post(ctx, "/api/standalone/sync/now", map[string]any{}, &out); err != nil {
-			if strings.Contains(err.Error(), "not paired") {
-				return syncDoneMsg{"not connected to a farm: use /login to connect and sync"}
-			}
-			return errMsg{fmt.Errorf("sync failed (changes are kept): %w", err)}
-		}
-		s := out.Stats
-		text := fmt.Sprintf("synced: %d up, %d down", s.Pushed, s.Pulled)
-		if s.Conflicts > 0 {
-			text += fmt.Sprintf(", %d conflict(s) kept as copies", s.Conflicts)
-		}
-		return syncDoneMsg{text}
-	}
-}
-
-// startLocalCmd attaches to (or starts) the local Harness sidecar.
-func (m *Model) startLocalCmd() tea.Cmd {
-	if m.opts.StartLocal == nil {
-		return m.noticeCmd("local Harness is not available in this build")
-	}
-	m.status = "starting local Harness…"
-	m.refresh()
-	start := m.opts.StartLocal
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
-		defer cancel()
-		u, tok, err := start(ctx)
-		if err != nil {
-			return errMsg{err}
-		}
-		return localReadyMsg{url: u, token: tok}
 	}
 }
 
@@ -4988,14 +4744,6 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 		}
 	}
 	switch lp.Kind {
-	case "start-mode":
-		if len(ids) == 0 {
-			return nil
-		}
-		if ids[0] == "local" {
-			return m.startLocalCmd()
-		}
-		return m.openLogin()
 	case "boards", "boards-empty":
 		if len(ids) == 0 {
 			return nil
@@ -6021,18 +5769,6 @@ func (m *Model) runCommand(line string) tea.Cmd {
 	switch cmd {
 	case "help", "?":
 		return func() tea.Msg { return noticeMsg{helpText} }
-	case "login":
-		return m.openLogin()
-	case "local":
-		if m.local {
-			return m.noticeCmd("already using the local Harness")
-		}
-		return m.startLocalCmd()
-	case "sync":
-		if !m.local {
-			return m.noticeCmd("/sync is for the local Harness; a farm session is always live")
-		}
-		return m.syncNowCmd()
 	case "queue":
 		parts := strings.Fields(arg)
 		if len(parts) == 0 || parts[0] == "list" {
@@ -6247,25 +5983,8 @@ func (m *Model) runCommand(line string) tea.Cmd {
 				}
 			}
 			models := preset["models"]
-			if l, _ := models.([]any); len(l) == 0 {
-				// Local presets (Ollama, LM Studio) list no models: ask the
-				// server what this base serves; it drops a provider with none.
-				var disc struct {
-					Models []string `json:"models"`
-				}
-				if err := m.client.Post(ctx, "/api/assistant/providers/discover",
-					map[string]any{"base_url": fmt.Sprint(preset["base_url"]), "api_key": key},
-					&disc); err != nil {
-					return errMsg{fmt.Errorf("could not list models at %v: %w", preset["base_url"], err)}
-				}
-				if len(disc.Models) == 0 {
-					return noticeMsg{fmt.Sprintf("no models found at %v — is it running?", preset["base_url"])}
-				}
-				found := make([]any, 0, len(disc.Models))
-				for _, mm := range disc.Models {
-					found = append(found, mm)
-				}
-				models = found
+			if models == nil {
+				models = []any{}
 			}
 			next = append(next, map[string]any{
 				"id": id, "name": fmt.Sprint(preset["name"]),
@@ -6825,8 +6544,6 @@ const helpText = `Harness terminal commands:
   /queue [clear|remove N] queued messages (ctrl+q picker · esc removes last)
   /retry                  resend the last message if it was interrupted
   /reload                 reload from farm
-  /login                  connect to a farm (sign in)
-  /local                  use the local Harness on this computer (no farm)
   /quit                   exit
 
 Keys: enter send · shift+enter newline · esc/ctrl+x stop · ctrl+n new chat
@@ -7525,7 +7242,7 @@ func (m *Model) openProviderForm(existing map[string]any) {
 		{Label: "Name", Input: newFormInput("OpenRouter")},
 		{Label: "Base URL", Input: newFormInput("https://...")},
 		{Label: "API key", Input: newFormInput("sk-...")},
-		{Label: "Models (comma separated, blank = discover)", Input: newFormInput("model-a, model-b")},
+		{Label: "Models (comma separated)", Input: newFormInput("model-a, model-b")},
 	}
 	fields[0].Input.SetValue(editID)
 	fields[1].Input.SetValue(name)
@@ -7602,8 +7319,8 @@ func (m *Model) submitProviderForm() tea.Cmd {
 			models = append(models, x)
 		}
 	}
-	if id == "" || base == "" {
-		f.Err = "provider ID and base URL are required"
+	if id == "" || base == "" || len(models) == 0 {
+		f.Err = "provider ID, base URL, and models are required"
 		m.refresh()
 		return nil
 	}
@@ -7611,21 +7328,6 @@ func (m *Model) submitProviderForm() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
-		if len(models) == 0 {
-			// Blank models: discover what the base serves (local Ollama /
-			// LM Studio presets ship without a model list).
-			var disc struct {
-				Models []string `json:"models"`
-			}
-			if err := m.client.Post(ctx, "/api/assistant/providers/discover",
-				map[string]any{"base_url": base, "api_key": key}, &disc); err != nil {
-				return errMsg{fmt.Errorf("could not list models at %s: %w", base, err)}
-			}
-			if len(disc.Models) == 0 {
-				return noticeMsg{"no models found at " + base + " — is it running?"}
-			}
-			models = disc.Models
-		}
 		var out struct {
 			Providers []map[string]any `json:"providers"`
 		}
@@ -7633,23 +7335,15 @@ func (m *Model) submitProviderForm() tea.Cmd {
 			return errMsg{err}
 		}
 		next := make([]map[string]any, 0, len(out.Providers)+1)
-		entry := map[string]any{
-			"id": id, "name": name, "base_url": base, "api_key": key,
-			"models": models,
-		}
 		for _, p := range out.Providers {
 			if fmt.Sprint(p["id"]) != id {
 				next = append(next, p)
-				continue
-			}
-			// keep the GUI-set roles (embedding/vision) when editing here
-			for _, k := range []string{"embedding_models", "vision_models"} {
-				if v, ok := p[k]; ok {
-					entry[k] = v
-				}
 			}
 		}
-		next = append(next, entry)
+		next = append(next, map[string]any{
+			"id": id, "name": name, "base_url": base, "api_key": key,
+			"models": models,
+		})
 		if err := m.client.Put(ctx, "/api/assistant/providers",
 			map[string]any{"providers": next}, nil); err != nil {
 			return errMsg{err}
@@ -8107,24 +7801,11 @@ func (m *Model) loginView() string {
 	if m.loginErr != "" {
 		errLine = "\n" + lipgloss.NewStyle().Foreground(bad).Render(m.loginErr) + "\n"
 	}
-	keep, keys := "", "tab switch · enter connect · esc quit"
-	if m.local {
-		box := "[ ]"
-		if m.loginKeepLocal {
-			box = "[x]"
-		}
-		keep = "\n" + box + " Keep working on this computer and sync\n"
-		if m.loginKeepLocal {
-			keep += lipgloss.NewStyle().Foreground(muted).Render(
-				"Local chats, memory, boards, automations and provider keys go to\nyour farm account and stay in sync, online or offline.") + "\n"
-		}
-		keys = "tab switch · ctrl+t keep local · enter connect · esc back"
-	}
 	body := "\nConnect to the farm\n\n" +
 		"Farm URL\n" + m.loginURL.View() + "\n\n" +
 		"Username\n" + m.loginUser.View() + "\n\n" +
-		"Password\n" + m.loginPass.View() + "\n" + keep + errLine + "\n" +
-		lipgloss.NewStyle().Foreground(muted).Render(keys)
+		"Password\n" + m.loginPass.View() + "\n" + errLine + "\n" +
+		lipgloss.NewStyle().Foreground(muted).Render("tab switch · enter connect · esc quit")
 	if m.loginBusy {
 		body += "\n\n" + lipgloss.NewStyle().Foreground(warn).Render("signing in…")
 	}
@@ -8736,7 +8417,7 @@ func (m *Model) welcomeView() string {
 	main := lipgloss.NewStyle().Width(m.width).Height(max(8, m.height-2)).
 		Align(lipgloss.Center, lipgloss.Center).Render(body)
 	left := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("◆ "+m.assistantTitle()) +
-		lipgloss.NewStyle().Foreground(muted).Render(" · "+m.currentMachineLabel()+" · "+m.connectionLabel())
+		lipgloss.NewStyle().Foreground(muted).Render(" · "+m.currentMachineLabel()+" · connected · "+m.client.Base)
 	right := lipgloss.NewStyle().Foreground(muted).Render("terminal · " + m.themeFamily)
 	gap := m.width - 4 - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 1 {
@@ -8813,9 +8494,6 @@ func (m *Model) View() string {
 	}
 	left := diamond + lipgloss.NewStyle().Foreground(accent).Bold(true).Render(" "+m.assistantTitle()) +
 		" " + lipgloss.NewStyle().Foreground(muted).Render("· "+m.currentMachineLabel())
-	if m.local {
-		left += " " + lipgloss.NewStyle().Foreground(muted).Render("· local")
-	}
 	title := ""
 	if m.chat.Title != "" {
 		title = lipgloss.NewStyle().Foreground(text).Render(truncate(m.chat.Title, 52))

@@ -6,8 +6,6 @@ import time
 
 import httpx
 
-import catalog_cache
-
 from . import config
 
 _SOURCE = ("https://raw.githubusercontent.com/awesome-opencode/"
@@ -17,27 +15,7 @@ _TTL = 86400
 
 
 def _cache_path() -> str:
-    # legacy unsigned cache; adopted once into catalog_cache
     return os.path.join(config.config_dir(), "plugins_catalog_v2.json")
-
-
-def _disk(allow_stale: bool):
-    legacy = _cache_path()
-    if os.path.exists(legacy):
-        try:
-            with open(legacy, encoding="utf-8") as f:
-                old = json.load(f)
-            if isinstance(old, dict) and isinstance(old.get("items"), list):
-                catalog_cache.save("plugins", old, _SOURCE,
-                                   created=float(old.get("ts") or 0) or None)
-            os.remove(legacy)
-        except Exception:
-            pass
-    data, _info = catalog_cache.load("plugins", _TTL, allow_stale)
-    if isinstance(data, dict) and isinstance(data.get("items"), list):
-        data.setdefault("ts", 0.0)
-        return data
-    return None
 
 
 def _npm_name(entry: dict):
@@ -103,10 +81,14 @@ async def fetch(force: bool = False) -> list:
     if not force and _CACHE["items"] is not None and now - _CACHE["ts"] < _TTL:
         return list(_CACHE["items"])
     if not force:
-        data = _disk(allow_stale=False)
-        if data is not None:
-            _CACHE.update({"ts": float(data["ts"]), "items": data["items"]})
-            return list(data["items"])
+        try:
+            with open(_cache_path(), encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict) and now - float(data.get("ts") or 0) < _TTL:
+                _CACHE.update({"ts": float(data["ts"]), "items": data["items"]})
+                return list(data["items"])
+        except Exception:
+            pass
     try:
         async with httpx.AsyncClient(timeout=30, follow_redirects=True,
                                      headers={"User-Agent": "llama-rpc-farm-addons"}) as c:
@@ -116,16 +98,14 @@ async def fetch(force: bool = False) -> list:
     except Exception:
         if _CACHE["items"]:
             return list(_CACHE["items"])
-        data = _disk(allow_stale=True)  # offline: last verified or bundled
-        if data is not None:
-            return list(data["items"])
         raise
     items = [_norm(x) for x in raw
              if isinstance(x, dict) and x.get("type") == "plugins"]
     items.sort(key=lambda x: x["name"].lower())
     _CACHE.update({"ts": now, "items": items})
     try:
-        catalog_cache.save("plugins", {"ts": now, "items": items}, _SOURCE)
+        with open(_cache_path(), "w", encoding="utf-8") as f:
+            json.dump({"ts": now, "items": items}, f, separators=(",", ":"))
     except Exception:
         pass
     return items

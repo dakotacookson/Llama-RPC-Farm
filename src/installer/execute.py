@@ -13,7 +13,6 @@
 from __future__ import annotations
 
 import datetime
-import settings_store
 import os
 import subprocess
 import sys
@@ -291,12 +290,11 @@ class Executor:
             import settings_persister
         except ImportError:                            # pragma: no cover
             raise
-        with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-            data = settings_persister.load_yaml_preserving(
-                os.path.expanduser(path))
-            _set_dotted(data, key, value)
-            settings_persister.dump_yaml_preserving(
-                data, os.path.expanduser(path))
+        data = settings_persister.load_yaml_preserving(
+            os.path.expanduser(path))
+        _set_dotted(data, key, value)
+        settings_persister.dump_yaml_preserving(
+            data, os.path.expanduser(path))
 
     @staticmethod
     def _manifest_update(step: ManifestUpdate, manifest):

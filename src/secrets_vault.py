@@ -24,8 +24,6 @@ import base64
 import hashlib
 import hmac
 import os
-import functools
-import threading
 import re
 import secrets
 
@@ -143,13 +141,6 @@ def _vault_key():
     if env_key and env_key != in_file:
         return env_key          # injected by the process environment
     path = vault_key_path()
-    if not in_file:
-        try:
-            import standalone
-            if standalone.enabled():
-                return _standalone_key(path)
-        except ImportError:
-            pass
     file_key = _read_key_file(path)
     if in_file:
         if file_key and file_key != in_file:
@@ -170,26 +161,6 @@ def _vault_key():
     return key
 
 
-VAULT_KEY_STORE = ""
-
-
-def _standalone_key(path):
-    """Standalone: OS keychain when usable, else the 0600 key file."""
-    global VAULT_KEY_STORE
-    import vault_keychain
-
-    def remove():
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
-    tag = os.path.basename(path)[:-4] if path.endswith(".key") else os.path.basename(path)
-    key, VAULT_KEY_STORE = vault_keychain.resolve(
-        tag, lambda: _read_key_file(path), lambda v: _write_key_file(path, v),
-        remove, lambda: Fernet.generate_key().decode())
-    return key
-
-
 _FERNET_CACHE = {}
 
 
@@ -201,9 +172,7 @@ def _get_fernet():
     ck = (os.path.abspath(ENV_PATH), os.environ.get("FARM_SECRET_KEY") or "",
           vault_key_path())
     f = _FERNET_CACHE.get(ck)
-    in_keychain = VAULT_KEY_STORE not in ("", "file", "dpapi-file",
-                                          "file (keychain differs)")
-    if f is None or (ck[1] == "" and not in_keychain and not os.path.exists(ck[2])):
+    if f is None or (ck[1] == "" and not os.path.exists(ck[2])):
         f = Fernet(_vault_key().encode())
         _FERNET_CACHE.clear()
         _FERNET_CACHE[(ck[0], os.environ.get("FARM_SECRET_KEY") or "",
@@ -294,22 +263,6 @@ def _read_env_lines():
         return f.readlines()
 
 
-# One writer at a time for .env: logins (sessions), saved API keys and machine
-# tokens all rewrite the same file; unlocked, two at once both read the old
-# file and the later write drops the earlier change (and they shared a temp
-# file). Re-entrant so helpers may nest.
-_ENV_LOCK = threading.RLock()
-
-
-def _locked_env(fn):
-    @functools.wraps(fn)
-    def wrapper(*a, **k):
-        with _ENV_LOCK:
-            return fn(*a, **k)
-    return wrapper
-
-
-@_locked_env
 def set_env_value(key, value):
     """Upsert KEY=VALUE in the single .env (mode 0600). Updates os.environ."""
     os.environ[key] = value
@@ -336,7 +289,6 @@ def set_env_value(key, value):
         pass
 
 
-@_locked_env
 def delete_env_value(key):
     os.environ.pop(key, None)
     if not os.path.exists(ENV_PATH):
@@ -350,7 +302,6 @@ def delete_env_value(key):
 
 
 # ---------------- machine passwords ----------------
-@_locked_env
 def purge_legacy_machine_passwords():
     """Delete MACHINE_<ID>_PASSWORD_ENC entries. They held SSH logins for the
     retired shell transport; nothing reads them, so keeping them only keeps
@@ -550,7 +501,6 @@ def _session_env_key(sid):
     return f"{_SESSION_HASH_PREFIX}{digest}"
 
 
-@_locked_env
 def purge_web_sessions():
     """Drop legacy raw-sid session entries and expired hashed ones in one
     vault rewrite. Returns the number removed."""

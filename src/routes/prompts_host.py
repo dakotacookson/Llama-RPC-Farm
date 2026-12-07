@@ -28,21 +28,19 @@ def _token(request: Request) -> str:
 
 
 def _secret() -> str:
-    import settings_store  # local: avoids an import cycle
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        try:
-            import settings_store
-            st = settings_store._load_settings_yaml_preserving(
-                settings_store.SETTINGS_FILE)
-            sec = st.get("skills_token_secret")
-            if not sec:
-                sec = secrets.token_hex(32)
-                st["skills_token_secret"] = sec
-                settings_store._dump_settings_yaml_preserving(
-                    st, settings_store.SETTINGS_FILE)
-            return str(sec)
-        except Exception:
-            return os.environ.get("FARM_SECRET_KEY") or "farm-prompts-fallback"
+    try:
+        import settings_store
+        st = settings_store._load_settings_yaml_preserving(
+            settings_store.SETTINGS_FILE)
+        sec = st.get("skills_token_secret")
+        if not sec:
+            sec = secrets.token_hex(32)
+            st["skills_token_secret"] = sec
+            settings_store._dump_settings_yaml_preserving(
+                st, settings_store.SETTINGS_FILE)
+        return str(sec)
+    except Exception:
+        return os.environ.get("FARM_SECRET_KEY") or "farm-prompts-fallback"
 
 
 def derive(key: str) -> str:

@@ -172,12 +172,6 @@ def base_url(request) -> str:
     override = (os.environ.get("FARM_PUBLIC_URL") or "").strip().rstrip("/")
     if override:
         return override
-    try:
-        import standalone
-        if standalone.enabled():
-            return standalone.base_url()
-    except Exception:
-        pass
     scheme = "https"
     port = 8199
     try:

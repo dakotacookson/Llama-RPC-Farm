@@ -5,7 +5,6 @@ mode 0600). Secrets (server env values) are Fernet-encrypted via
 ``secrets_vault`` and stored as ``enc:`` strings, never plaintext.
 """
 import glob
-import settings_store
 import os
 import re
 import shutil
@@ -232,9 +231,8 @@ def defaults() -> dict:
 
 
 def _write_defaults(path: str) -> None:
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        data = defaults()
-        settings_persister.dump_yaml_preserving(data, path)
+    data = defaults()
+    settings_persister.dump_yaml_preserving(data, path)
     try:
         settings_persister.ensure_private(path)
     except Exception:
@@ -307,14 +305,13 @@ def load() -> dict:
 
 
 def save(data) -> None:
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        ensure_layout()
-        with _LOCK:
-            settings_persister.dump_yaml_preserving(data, config_path())
-            try:
-                settings_persister.ensure_private(config_path())
-            except Exception:
-                pass
+    ensure_layout()
+    with _LOCK:
+        settings_persister.dump_yaml_preserving(data, config_path())
+        try:
+            settings_persister.ensure_private(config_path())
+        except Exception:
+            pass
 
 
 # ---------------- secrets ----------------

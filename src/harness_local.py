@@ -74,18 +74,6 @@ DEFINITIONS = {
 _ENV_ALLOW = {"PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE",
               "TMPDIR", "TERM", "TZ"}
 _ENV_PREFIX = ("LC_", "XDG_")
-# Windows needs these to run anything (Node included) and for an agent to
-# find its own login (Claude Code: %USERPROFILE%\.claude). The Linux list
-# alone started claude-agent-acp with almost no environment on Windows, and
-# it failed with a bare "Internal error (-32603)". None of these are secrets.
-_ENV_ALLOW_WIN = {"SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "PATHEXT",
-                  "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA",
-                  "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
-                  "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES",
-                  "COMMONPROGRAMFILES(X86)", "TEMP", "TMP", "USERNAME",
-                  "USERDOMAIN", "COMPUTERNAME", "OS", "NUMBER_OF_PROCESSORS",
-                  "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PUBLIC",
-                  "ALLUSERSPROFILE"}
 
 
 def _extra_bins() -> list[str]:
@@ -94,13 +82,6 @@ def _extra_bins() -> list[str]:
            os.path.join(home, ".npm-global", "bin"),
            os.path.join(home, ".volta", "bin"),
            os.path.join(home, ".bun", "bin")]
-    if sys.platform == "win32":
-        # npm/pnpm/volta/scoop global bins on Windows
-        appdata = os.environ.get("APPDATA") or os.path.join(home, "AppData", "Roaming")
-        local = os.environ.get("LOCALAPPDATA") or os.path.join(home, "AppData", "Local")
-        out += [os.path.join(appdata, "npm"), os.path.join(local, "pnpm"),
-                os.path.join(local, "Volta", "bin"), os.path.join(home, "scoop", "shims"),
-                os.path.join(os.environ.get("PROGRAMFILES", r"C:\Program Files"), "nodejs")]
     try:
         nvm = os.path.join(home, ".nvm", "versions", "node")
         for v in os.listdir(nvm):
@@ -214,10 +195,8 @@ def farm_harness() -> dict:
 def child_env(exe: str) -> dict:
     """Strict env for the agent: no farm secrets, just the OS basics."""
     env = {}
-    win = sys.platform == "win32"
     for k, v in os.environ.items():
-        ku = k.upper()
-        if k in _ENV_ALLOW or k.startswith(_ENV_PREFIX) or (win and ku in _ENV_ALLOW_WIN):
+        if k in _ENV_ALLOW or k.startswith(_ENV_PREFIX):
             env[k] = v
     # Ensure the adapter's own bin dir (and node) is on PATH.
     d = os.path.dirname(exe)
@@ -228,21 +207,11 @@ def child_env(exe: str) -> dict:
     return env
 
 
-def farm_mcp_server(key: str, port: str = "") -> list:
-    """The Farm Addons MCP endpoint as an ACP HTTP MCP server (local only).
-
-    Defaults to the plain addon listener's ACTUAL port: a standalone sidecar
-    binds a random one, so a hard-coded 8198 would hand the agent a dead
-    (or another farm's) endpoint."""
+def farm_mcp_server(key: str, port: str = "8198") -> list:
+    """The Farm Addons MCP endpoint as an ACP HTTP MCP server (local only)."""
     key = str(key or "").strip()
     if not key:
         return []
-    if not port:
-        try:
-            from farm_addons import plain_http
-            port = str(plain_http.port())
-        except Exception:
-            port = "8198"
     return [{
         "type": "http",
         "name": "farm",

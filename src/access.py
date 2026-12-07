@@ -503,17 +503,7 @@ def request_key(request) -> str:
         hdr = hdr[7:].strip()
     if not hdr:
         hdr = (request.headers.get("x-api-key") or "").strip()
-    return _resolve_alias(hdr)
-
-
-def _resolve_alias(token: str) -> str:
-    """Standalone: the per-launch token stands for the stable local profile
-    key, so identity (Harness owner, store encryption) survives restarts.
-    No-op on a farm."""
-    if not token:
-        return token
-    import standalone
-    return standalone.resolve_token(token)
+    return hdr
 
 
 def set_request_auth(headers: dict | None) -> None:
@@ -541,10 +531,10 @@ def request_token_from_scope(scope) -> str:
     if auth.lower().startswith("bearer "):
         tok = auth[7:].strip()
         if tok:
-            return _resolve_alias(tok)
+            return tok
     tok = (headers.get("x-api-key") or "").strip()
     if tok:
-        return _resolve_alias(tok)
+        return tok
     # Firefox can reject/drop the HttpOnly session cookie; the UI mirrors
     # the same session id in a header as a fallback.
     sid = (headers.get("x-farm-session") or "").strip()
@@ -621,13 +611,6 @@ def key_record(token: str):
 
 
 def features_for_record(rec: dict) -> dict:
-    """The key's feature grants, with the standalone mode mask applied (the
-    local profile key is admin; the mask removes server-only surfaces)."""
-    import standalone
-    return standalone.mask_features(_features_for_record(rec))
-
-
-def _features_for_record(rec: dict) -> dict:
     rec = rec or {}
     if rec.get("admin"):
         return {"assistant": True,
@@ -652,18 +635,16 @@ def _features_for_record(rec: dict) -> dict:
 def features_for_request(request) -> dict:
     tok = (request_key(request)
            or request_token_from_scope(request.scope) or "").strip()
-    import standalone
     if not tok:
-        return standalone.mask_features({
-            "assistant": True,
-            "addons": {x: True for x in ADDON_IDS},
-            "catalogs": {x: True for x in CATALOG_IDS},
-            "surfaces": {x: True for x in SURFACE_IDS}})
+        return {"assistant": True,
+                "addons": {x: True for x in ADDON_IDS},
+                "catalogs": {x: True for x in CATALOG_IDS},
+                "surfaces": {x: True for x in SURFACE_IDS}}
     rec = key_record(tok)
-    return features_for_record(rec) if rec else standalone.mask_features({
+    return features_for_record(rec) if rec else {
         "assistant": False,
         "addons": {x: False for x in ADDON_IDS},
-        "catalogs": {x: False for x in CATALOG_IDS}})
+        "catalogs": {x: False for x in CATALOG_IDS}}
 
 
 def _addon_for_path(path: str) -> str:

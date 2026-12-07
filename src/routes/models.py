@@ -257,42 +257,41 @@ def _grant_models_to_current_key(request, tokens) -> None:
     tokens = [str(t).strip() for t in (tokens or []) if str(t).strip()]
     if not tokens:
         return
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        try:
-            tok = (access.request_key(request)
-                   or access.request_token_from_scope(request.scope) or "").strip()
-            if not tok:
-                return
-            rec = access.key_record(tok)
-            if not rec or rec.get("admin") or rec.get("unrestricted"):
-                return
-            if rec.get("models") is None:  # no model restriction
-                return
-            current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-            keys = current.get(access.KEYS_SETTINGS_KEY) or {}
-            ent = keys.get(tok)
-            if not isinstance(ent, dict):
-                return
-            models_list = ent.get("models")
-            if models_list is None:
-                return
-            if isinstance(models_list, str):
-                models_list = [models_list]
-            models_list = [str(x).strip() for x in (models_list or [])
-                           if str(x).strip()]
-            changed = False
-            for t in tokens:
-                if t not in models_list:
-                    models_list.append(t)
-                    changed = True
-            if changed:
-                ent["models"] = models_list
-                keys[tok] = ent
-                current[access.KEYS_SETTINGS_KEY] = keys
-                _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
-        except Exception:
-            # grant is best-effort; never block the save
-            pass
+    try:
+        tok = (access.request_key(request)
+               or access.request_token_from_scope(request.scope) or "").strip()
+        if not tok:
+            return
+        rec = access.key_record(tok)
+        if not rec or rec.get("admin") or rec.get("unrestricted"):
+            return
+        if rec.get("models") is None:  # no model restriction
+            return
+        current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        keys = current.get(access.KEYS_SETTINGS_KEY) or {}
+        ent = keys.get(tok)
+        if not isinstance(ent, dict):
+            return
+        models_list = ent.get("models")
+        if models_list is None:
+            return
+        if isinstance(models_list, str):
+            models_list = [models_list]
+        models_list = [str(x).strip() for x in (models_list or [])
+                       if str(x).strip()]
+        changed = False
+        for t in tokens:
+            if t not in models_list:
+                models_list.append(t)
+                changed = True
+        if changed:
+            ent["models"] = models_list
+            keys[tok] = ent
+            current[access.KEYS_SETTINGS_KEY] = keys
+            _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+    except Exception:
+        # grant is best-effort; never block the save
+        pass
 
 
 @router.post("/api/models")
@@ -322,23 +321,22 @@ async def save_model(m: ModelConfigIn, request: Request):
     # same request's contextvar gate identifies the viewer). Trusted
     # users are never view-scoped; nothing happens for them.
     import access as _access
-    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
-        if not _access.gate_open() and not cfg.get_model(mid):
-            ip = _access.request_ip(request)
-            view = _access.view_for_ip(ip)
-            if view is not None:
-                view_name = _view_name_for_ip(ip)
-                if view_name:
-                    current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-                    views = current.get(_access.VIEWS_SETTINGS_KEY) or {}
-                    entry = views.get(view_name) or {}
-                    models_list = [str(x) for x in (entry.get("models") or [])]
-                    if mid not in models_list:
-                        models_list.append(mid)
-                        entry["models"] = models_list
-                        views[view_name] = entry
-                        current[_access.VIEWS_SETTINGS_KEY] = views
-                        _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+    if not _access.gate_open() and not cfg.get_model(mid):
+        ip = _access.request_ip(request)
+        view = _access.view_for_ip(ip)
+        if view is not None:
+            view_name = _view_name_for_ip(ip)
+            if view_name:
+                current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+                views = current.get(_access.VIEWS_SETTINGS_KEY) or {}
+                entry = views.get(view_name) or {}
+                models_list = [str(x) for x in (entry.get("models") or [])]
+                if mid not in models_list:
+                    models_list.append(mid)
+                    entry["models"] = models_list
+                    views[view_name] = entry
+                    current[_access.VIEWS_SETTINGS_KEY] = views
+                    _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
     # manual tensor-split removed: fit mode supersedes it (llama-server's
     # fitter assigns whole layers by live free memory at load). Legacy
     # manual payloads are coerced so old clients keep working.

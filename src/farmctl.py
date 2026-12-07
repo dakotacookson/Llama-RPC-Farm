@@ -24,7 +24,6 @@ Commands:
     deps [--install ID]    host dependency status / OS-aware install
     machine ACTION         list/delete/detect machines
     groups ACTION          list/delete machine groups
-    sync ACTION            standalone sync status/now/conflicts/unpair
 
 `start` and `launch` are deliberately separate: llama-swap loads models on
 demand, so starting the daemon does not load every configured model. Use
@@ -1195,46 +1194,6 @@ def _common_parser():
     return common
 
 
-def cmd_sync(args, client):
-    """Standalone sync worker status and controls."""
-    action = args.action
-    if action == "status":
-        data = client.get("/api/standalone/sync", timeout=args.timeout)
-    elif action == "now":
-        data = client.post("/api/standalone/sync/now", {}, timeout=args.timeout)
-    elif action == "conflicts":
-        data = client.get("/api/standalone/sync/conflicts", timeout=args.timeout)
-    elif action == "unpair":
-        data = client.delete("/api/standalone/sync", timeout=args.timeout)
-    else:
-        raise FarmError(f"unknown sync action '{action}'")
-    if args.json:
-        _emit(args, data)
-        return 0
-    if action == "unpair":
-        print("standalone sync: unpaired")
-        return 0
-    if action == "conflicts":
-        rows = data.get("conflicts") or []
-        print(f"sync conflicts: {len(rows)}")
-        for c in rows[:50]:
-            print(f"  {c.get('domain','?')}/{c.get('k','?')}  "
-                  f"{c.get('reason','')}")
-        return 0
-    st = data.get("status") or data
-    if not st.get("paired"):
-        print("standalone sync: not paired")
-        return 0
-    print(f"standalone sync: {st.get('farm') or st.get('farm_url')}")
-    print(f"  pending: {st.get('pending', '?')}")
-    print(f"  running: {bool(st.get('running'))}")
-    if st.get("last"):
-        print(f"  last: {time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(float(st['last'])))}")
-    if st.get("last_error"):
-        print(f"  error: {st['last_error']}")
-    return 0
-
-
 def build_parser():
     common = _common_parser()
     parser = argparse.ArgumentParser(
@@ -1439,12 +1398,6 @@ def build_parser():
     p.add_argument("--provider", default="",
                    help="provider id (test; or toggle just one provider)")
     p.set_defaults(func=cmd_sso)
-
-    p = sub.add_parser("sync", parents=[common],
-                       help="standalone sync status/now/conflicts/unpair")
-    p.add_argument("action", nargs="?", default="status",
-                   choices=["status", "now", "conflicts", "unpair"])
-    p.set_defaults(func=cmd_sync)
     return parser
 
 

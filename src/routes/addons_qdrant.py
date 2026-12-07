@@ -593,12 +593,6 @@ async def delete_collection(name: str, request: Request):
     elif not (access.is_admin(None) or access.first_run()):
         raise HTTPException(404, "not found")
     st, data = qdrant.delete_collection(name)
-    if st == 200:
-        try:  # documents become sync tombstones
-            from farm_addons import rag_docs
-            rag_docs.drop_collection(name)
-        except Exception:  # noqa: BLE001
-            pass
     return JSONResponse(status_code=st if st else 502, content=data)
 
 

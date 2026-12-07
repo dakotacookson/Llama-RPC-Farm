@@ -360,7 +360,6 @@ control over where every layer runs. More:
 | [docs/setup.md](docs/setup.md) | Step-by-step install, machines, stores, engines, clients |
 | [docs/model-loading.md](docs/model-loading.md) | **How a model can load**: single machine, remote-local, RPC split, load-balanced replicas |
 | [docs/topologies.md](docs/topologies.md) | Single-box, RPC, peer-local, custom, MLX; recipes and anti-patterns |
-| [docs/standalone.md](docs/standalone.md) | Local Harness with no farm (desktop *Use locally*, `lrf --local`), and syncing it with a farm later |
 | [docs/access.md](docs/access.md) | Users, API keys, per-key model grants, gateway, client config |
 | [docs/sso.md](docs/sso.md) | Optional single sign-on (OIDC + GitHub) beside password login |
 | [docs/mcp-addons.md](docs/mcp-addons.md) | MCP host: one keyed `/mcp` endpoint, per-key server grants, client configs |

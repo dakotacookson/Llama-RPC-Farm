@@ -425,7 +425,6 @@ def _mcp_identity() -> str:
         tok = str(h.get("authorization") or h.get("x-api-key") or "").strip()
         if tok.lower().startswith("bearer "):
             tok = tok[7:].strip()
-        tok = access._resolve_alias(tok)
         if tok and access.key_record(tok):
             return tok
     except Exception:
@@ -465,19 +464,6 @@ def _native_covered() -> set:
         "board_list", "board_new", "board_create", "board_update",
         "board_cards",
     }
-
-
-async def _safe_native_catalog(timeout: float = 8.0) -> dict:
-    """Native tool discovery must never hang an addons tool call.
-
-    In standalone the assistant context can touch local plugins/providers; if
-    one is slow or missing, return only the static native tools.
-    """
-    import asyncio
-    try:
-        return await asyncio.wait_for(_native_catalog(), timeout=timeout)
-    except Exception:  # noqa: BLE001
-        return {"tools": [], "map": {}, "dispatch": {}, "ctx": {}, "c": None}
 
 
 async def _native_catalog() -> dict:
@@ -1198,7 +1184,7 @@ def build_server(manager) -> Server:
                 inputSchema={"type": "object", "properties": {}},
             ),
             *_NATIVE_TOOLS,
-            *((await _safe_native_catalog()).get("tools") or []),
+            *(await _native_catalog()).get("tools", []),
             types.Tool(
                 name="addons_search_tools",
                 description="Search tool names/descriptions across your allowed servers.",
@@ -1231,15 +1217,10 @@ def build_server(manager) -> Server:
         if name == "addons_list_tools":
             rows = [{
                 "server": c.namespace,
-                "tool": f"{c.namespace}__{t.name}",
+                "tool": t.name,
                 "description": (t.description or "")[:200],
                 "destructive": tool_is_destructive(c.namespace, t),
             } for c in _visible() for t in _visible_tools(c)]
-            cat = await _safe_native_catalog()
-            rows += [{"server": "native", "tool": t.name,
-                      "description": (t.description or "")[:200],
-                      "destructive": False}
-                     for t in _NATIVE_TOOLS + list(cat.get("tools") or [])]
             return _text(rows)
         if name == "addons_search_tools":
             q = str(arguments.get("query") or "").lower()
@@ -1250,17 +1231,10 @@ def build_server(manager) -> Server:
                 "destructive": tool_is_destructive(c.namespace, t),
             } for c in _visible() for t in _visible_tools(c)
                 if q in t.name.lower() or q in (t.description or "").lower()]
-            cat = await _safe_native_catalog()
-            rows += [{"server": "native", "tool": t.name,
-                      "description": (t.description or "")[:200],
-                      "destructive": False}
-                     for t in _NATIVE_TOOLS + list(cat.get("tools") or [])
-                     if q in t.name.lower()
-                     or q in (t.description or "").lower()]
             return _text(rows)
 
         if name.startswith("farm_"):
-            cat = await _safe_native_catalog()
+            cat = await _native_catalog()
             native = (cat.get("map") or {}).get(name)
             if native:
                 return await _execute_native_mcp(cat, native, arguments)
