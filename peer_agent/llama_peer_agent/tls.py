@@ -125,6 +125,15 @@ def _relay(a, b):
     """
     import select
     import ssl as _ssl
+    import os as _os, tempfile as _tf, time as _t
+
+    def _rlog(m):
+        try:
+            with open(_os.path.join(_tf.gettempdir(), "rpc_relay.log"), "a") as f:
+                f.write("%s %s\n" % (_t.strftime("%H:%M:%S"), m))
+        except OSError:
+            pass
+
     for s in (a, b):
         try:
             s.setblocking(False)
@@ -182,16 +191,30 @@ def _relay(a, b):
                 except OSError:
                     data = b""
                 if not data:
-                    # EOF from one side: keep the OTHER direction open. Do NOT
-                    # shutdown(SHUT_WR) the peer — over TLS that half-closes the
-                    # client's send side, so the next RPC command fails
-                    # ("send failed, bytes_sent=0" during prompt_save/get_tensor).
-                    read_ok[s] = False
-                    continue
+                    # Clean EOF from one side: close BOTH promptly. The RPC
+                    # client uses short-lived per-op connections and
+                    # ggml-rpc-server is SINGLE-CLIENT, so a lingering half-open
+                    # socket blocks the next connect -> "send failed
+                    # bytes_sent=0" -> abort/502. Full close frees the peer slot.
+                    _rlog("eof %s -> full close" % ("a" if s is a else "b"))
+                    return
                 pending[_peer(s)] += data
                 if not _drain(s):
-                    read_ok[s] = False
+                    _rlog("drain-fail %s -> full close" % ("a" if s is a else "b"))
+                    return
     finally:
+        _rlog("close both")
+        # Deliver any in-flight bytes still queued for the surviving side
+        # (e.g. the server's last reply chunk) before tearing the pair down.
+        for s in (a, b):
+            buf = pending.get(s)
+            if buf:
+                try:
+                    s.setblocking(True)
+                    s.settimeout(3)
+                    s.sendall(bytes(buf))
+                except OSError:
+                    pass
         for s in (a, b):
             try:
                 s.shutdown(socket.SHUT_RDWR)
