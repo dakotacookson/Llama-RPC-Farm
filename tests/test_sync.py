@@ -399,8 +399,18 @@ def test_pair_status_and_unpair_endpoints(monkeypatch, tmp_path):
     from fastapi.testclient import TestClient
     import app as app_module
     c = TestClient(app_module.app, base_url="http://127.0.0.1")
+    monkeypatch.setenv("FARM_STANDALONE_CONTROL", "ctl-secret")
+    ctl = dict(_auth(), **{"X-Companion-Control": "ctl-secret"})
     assert c.get("/api/standalone/sync", headers=_auth()).json() == {"paired": False}
+    # the Harness page (launch token only) can neither pair nor unpair:
+    # sync is the companion's decision
     r = c.post("/api/standalone/sync/pair", headers=_auth(),
+               json={"url": "https://farm.example:8000", "key": "farm-key-1"})
+    assert r.status_code == 403 and "companion" in r.text
+    assert c.post("/api/standalone/sync/pair", headers=dict(_auth(), **{"X-Companion-Control": "guess"}),
+                  json={"url": "https://farm.example:8000", "key": "k"}).status_code == 403
+    assert c.delete("/api/standalone/sync", headers=_auth()).status_code == 403
+    r = c.post("/api/standalone/sync/pair", headers=ctl,
                json={"url": "https://farm.example:8000", "key": "farm-key-1"})
     assert r.status_code == 200, r.text
     assert r.json()["paired"] is True and calls == ["Bearer farm-key-1"]
@@ -409,9 +419,9 @@ def test_pair_status_and_unpair_endpoints(monkeypatch, tmp_path):
     r = c.post("/api/standalone/sync/now", headers=_auth())
     assert r.status_code == 200, r.text
     assert r.json()["status"]["last"]
-    assert c.post("/api/standalone/sync/pair", headers=_auth(),
+    assert c.post("/api/standalone/sync/pair", headers=ctl,
                   json={"url": "ftp://x", "key": "k"}).status_code == 400
-    assert c.delete("/api/standalone/sync", headers=_auth()).json() == {"paired": False}
+    assert c.delete("/api/standalone/sync", headers=ctl).json() == {"paired": False}
 
 
 def test_concurrent_chat_saves_never_lose_a_message(env):

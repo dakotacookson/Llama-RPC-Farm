@@ -258,6 +258,23 @@ def launch_token() -> str:
     return str(os.environ.get(TOKEN_ENV) or "").strip() if enabled() else ""
 
 
+CONTROL_ENV = "FARM_STANDALONE_CONTROL"
+
+
+def control_token() -> str:
+    """Second per-launch secret, held only by the companion that spawned us
+    (published in the 0600 runtime file, never sent to the web page). Pairing
+    the profile with a farm, or unpairing it, requires it: sync is the
+    companion's decision alone, made after a signed-in farm connection."""
+    return str(os.environ.get(CONTROL_ENV) or "").strip() if enabled() else ""
+
+
+def is_control_token(token: str) -> bool:
+    ct = control_token()
+    t = str(token or "").strip()
+    return bool(ct and t) and hmac.compare_digest(t.encode(), ct.encode())
+
+
 def is_launch_token(token: str) -> bool:
     lt = launch_token()
     t = str(token or "").strip()
@@ -454,7 +471,8 @@ def write_runtime(data_dir: str | None = None) -> str:
         addons_port = 0
     doc = {
         "url": base_url(), "port": ui_port(), "addons_port": addons_port,
-        "token": launch_token(), "pid": os.getpid(), "version": _version(),
+        "token": launch_token(), "control": control_token(),
+        "pid": os.getpid(), "version": _version(),
         "started": int(time.time()), "data_dir": data_dir or _data_dir(),
     }
     tmp = f"{path}.{os.getpid()}.tmp"

@@ -551,10 +551,20 @@ async def sync_status():
     return await run_in_threadpool(standalone_sync.status)
 
 
+def _companion_only(request: Request) -> None:
+    """Pairing/unpairing is decided by the companion app alone (after a
+    signed-in farm connection): the Harness page cannot start or stop sync."""
+    import standalone
+    if not standalone.is_control_token(request.headers.get("x-companion-control", "")):
+        raise HTTPException(403, "sync with a farm is managed by the companion app: "
+                                 "sign in to a farm there")
+
+
 @router.post("/sync/pair")
 async def sync_pair(request: Request):
     """Pair this profile with a farm account and keep working locally.
-    Sent by the companion / TUI after the user signs in from local mode."""
+    Sent by the companion after the user signs in to a farm."""
+    _companion_only(request)
     import standalone_sync
     try:
         body = await request.json()
@@ -592,7 +602,8 @@ async def sync_now():
 
 
 @router.delete("/sync")
-async def sync_unpair():
+async def sync_unpair(request: Request):
+    _companion_only(request)
     import standalone_sync
     return standalone_sync.unpair()
 
