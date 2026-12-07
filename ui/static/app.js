@@ -23192,7 +23192,14 @@ function _asstShowQuestion(q) {
       _asstAskClose();
       toast(skip ? "Questions skipped" : (paginated ? "Answers sent" : "Answer sent"), "ok");
     } catch (e) {
-      toast("Could not send answer: " + (e.message || e), "bad");
+      const m = String(e.message || e);
+      if (/expired or unknown|already answered/i.test(m)) {
+        // answered from another client (the TUI or a second tab)
+        _asstAskClose();
+        toast("That question was already answered", "ok");
+        return;
+      }
+      toast("Could not send answer: " + m, "bad");
       send.disabled = false;
     }
   }
@@ -23212,6 +23219,7 @@ function _asstShowQuestion(q) {
   });
   _asstMountModal(back);
   _asstAskEl = back;
+  back.dataset.qid = q.id;
   sync();
   showStep(0);
 }
@@ -27919,6 +27927,10 @@ function _asstStartSettingsStream() {
         }
         if (msg.type === "ask_user" && msg.ask_user) {
           _asstShowQuestion(msg.ask_user);
+          return;
+        }
+        if (msg.type === "ask_user_resolved" && msg.id) {
+          if (_asstAskEl && _asstAskEl.dataset.qid === String(msg.id)) _asstAskClose();
           return;
         }
         if (msg.type === "artifacts") {
