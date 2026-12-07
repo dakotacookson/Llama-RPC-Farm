@@ -68,7 +68,7 @@ def _bootstrap() -> list:
         for name in ("py", "python"):
             p = shutil.which(name)
             if p:
-                return [p, "-3.12"] if name == "py" else [p]
+                return [p, "-3"] if name == "py" else [p]
     for name in ("python3", "python"):
         p = shutil.which(name)
         if p:
