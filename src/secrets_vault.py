@@ -167,16 +167,23 @@ _FERNET_CACHE = {}
 def _get_fernet():
     if Fernet is None:
         raise RuntimeError("cryptography package is required (pip install -r requirements.txt)")
-    # keyed on everything that selects the key, so tests that repoint the
-    # vault or set an env key never see a stale Fernet
+    # keyed on everything that selects the key, INCLUDING the key file's
+    # mtime/size: a rotated/regenerated vault key must invalidate the cache,
+    # otherwise a long-running process keeps using the old key and silently
+    # writes undecryptable blobs (the legacy-plaintext fallback) into scripts.
+    vpath = vault_key_path()
+    try:
+        st = os.stat(vpath)
+        sig = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        sig = None
     ck = (os.path.abspath(ENV_PATH), os.environ.get("FARM_SECRET_KEY") or "",
-          vault_key_path())
+          vpath, sig)
     f = _FERNET_CACHE.get(ck)
-    if f is None or (ck[1] == "" and not os.path.exists(ck[2])):
+    if f is None:
         f = Fernet(_vault_key().encode())
         _FERNET_CACHE.clear()
-        _FERNET_CACHE[(ck[0], os.environ.get("FARM_SECRET_KEY") or "",
-                       ck[2])] = f
+        _FERNET_CACHE[ck] = f
     return f
 
 
@@ -253,6 +260,15 @@ def decrypt_value(token):
     except Exception:
         # legacy plaintext (pre-migration): return as-is so old .env still works
         return token
+
+
+def _looks_fernet(value):
+    """True when a value is still a Fernet blob (i.e. decryption failed and
+    the legacy-plaintext fallback returned the ciphertext). Callers must not
+    treat a blob as a usable secret — writing it into a launch script yields
+    a 401 that looks like the model 'crashing' on startup."""
+    return (isinstance(value, str) and value.startswith("gAAAAA")
+            and len(value) >= 80)
 
 
 # ---------------- .env read/write ----------------
@@ -345,9 +361,10 @@ def get_machine_agent_token(machine, allow_farm=True):
     enc = (os.environ.get(machine_agent_env_key(mid)) or "").strip()
     if enc:
         try:
-            return decrypt_value(enc)
+            val = decrypt_value(enc)
         except Exception:
             return ""
+        return "" if _looks_fernet(val) else val
     env = (os.environ.get("FARM_AGENT_TOKEN")
            or os.environ.get("AGENT_TOKEN") or "").strip()
     if env:
@@ -357,9 +374,10 @@ def get_machine_agent_token(machine, allow_farm=True):
     enc = (os.environ.get("AGENT_TOKEN_ENC") or "").strip()
     if enc:
         try:
-            return decrypt_value(enc)
+            val = decrypt_value(enc)
         except Exception:
             return ""
+        return "" if _looks_fernet(val) else val
     return ""
 
 
@@ -377,9 +395,10 @@ def machine_agent_token_stored(machine):
     if not enc:
         return False
     try:
-        return bool(decrypt_value(enc))
+        val = decrypt_value(enc)
     except Exception:
         return False
+    return bool(val) and not _looks_fernet(val)
 
 
 def machine_agent_token_set(machine):
@@ -619,4 +638,7 @@ def farm_agent_token_set():
 
 def get_farm_agent_token():
     enc = (os.environ.get("AGENT_TOKEN_ENC") or "").strip()
-    return decrypt_value(enc) if enc else ""
+    if not enc:
+        return ""
+    val = decrypt_value(enc)
+    return "" if _looks_fernet(val) else val

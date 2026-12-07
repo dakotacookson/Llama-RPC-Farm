@@ -43,7 +43,14 @@ def resolve(path, platform=None):
     if not root:
         return path
     root = root.rstrip("/\\")
-    return f"{root}/{remainder}" if remainder else root
+    if not remainder:
+        return root
+    if platform == "windows":
+        # Windows store roots are UNC (\\host\share\...). Joining with "/"
+        # produced "\\host\share\llm-models/dir/file.gguf" — mixed separators
+        # that some consumer paths/APIs treat as an unreadable file.
+        return root + "\\" + remainder.replace("/", "\\")
+    return f"{root}/{remainder}"
 
 
 def resolve_for(path, machine_os=None):
