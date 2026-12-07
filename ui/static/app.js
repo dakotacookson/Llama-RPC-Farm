@@ -998,7 +998,7 @@ async function loadMyKey() {
   if (!card) return;
   try {
     const k = await api("GET", "/api/auth/my-key");
-    const url = `${location.protocol}//${location.hostname}:8090/v1`;
+    const url = `http://${location.hostname}:8090/v1`;
     card.dataset.credKey = k.key;
     card.dataset.credUrl = url;
     card.hidden = false;
@@ -8321,44 +8321,24 @@ async function loadLaunch() {
       const mid = card.dataset.model;
       const variant = card.dataset.variant || "";
       const key = variant ? `${mid}--${variant}` : mid;
-      const base = `http://${window.location.hostname}:8090`;
-      const headers = {"Content-Type": "application/json"};
-      if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
       btn.disabled = true; btn.textContent = "loading…";
       card.dataset.loading = "1";
       refreshLaunchCard(card);
       try {
-        // Ensure llama-swap has the current model config, then call the
-        // REAL API exactly like a client would (same endpoints the Chat /
-        // Tests tabs use) — no server-side warmup imitation.
+        // Same-origin server route: pushes the config, then warms the model
+        // through the gateway with this user's identity (decision/embedding/
+        // chat aware, transient-5xx retry). Never fetch http://…:8090 from
+        // this HTTPS page — the browser blocks it as mixed content.
         await api("POST", "/api/swap/push");
         await new Promise(res => setTimeout(res, 2300)); // watch-config poll
-        let path, payload;
-        if (decSet.has(mid)) {
-          path = "/v1/systemone";
-          payload = { model: key, state: "warmup",
-                      questions: { route: { type: "choice",
-                        instructions: "Pick one",
-                        criteria: { yes: 1, no: 2 } } } };
-        } else if (embSet.has(mid)) {
-          path = "/v1/embeddings";
-          payload = { model: key, input: "hi" };
-        } else {
-          path = "/v1/chat/completions";
-          payload = { model: key, max_tokens: 1,
-                      messages: [{ role: "user", content: "hi" }] };
-        }
-        const r = await fetch(base + path, {
-          method: "POST", credentials: "include", headers,
-          body: JSON.stringify(payload),
-        });
-        let detail = "";
-        if (!r.ok) {
-          try { detail = (await r.json())?.error?.message || `HTTP ${r.status}`; }
-          catch (_) { detail = `HTTP ${r.status}`; }
-        }
-        // A decision/embedding warmup may return a non-2xx while still
-        // loading the model; confirm against swap's loaded list.
+        let loadErr = "";
+        try {
+          const r = await api("POST",
+                              `/api/swap/load/${encodeURIComponent(key)}`);
+          if (r && r.ok === false && r.error) loadErr = r.error;
+        } catch (e) { loadErr = e.message || String(e); }
+        // A warmup can load the model while its completion response errors;
+        // confirm against swap's loaded list either way.
         let loaded = false;
         for (let i = 0; i < 40; i++) {
           await new Promise(res => setTimeout(res, 500));
@@ -8367,7 +8347,7 @@ async function loadLaunch() {
             if ((l.loaded || []).includes(key)) { loaded = true; break; }
           } catch (_) { /* keep polling */ }
         }
-        if (!loaded && !r.ok) throw new Error(detail);
+        if (!loaded && loadErr) throw new Error(loadErr);
         loadedNotice(key, key);
         loadLaunch();
       } catch (err) {
@@ -27791,7 +27771,7 @@ setTimeout(_asstNotifPollStart, 1500);
 
   /* ---------- status strip ---------- */
   function copyEndpoint() {
-    const url = `${location.protocol}//${location.hostname}:8090/v1`;
+    const url = `http://${location.hostname}:8090/v1`;
     const done = () => toast("Endpoint copied: " + url, "ok");
     if (navigator.clipboard?.writeText) navigator.clipboard.writeText(url).then(done).catch(() => toast(url, "info"));
     else toast(url, "info");
