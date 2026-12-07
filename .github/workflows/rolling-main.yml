@@ -303,7 +303,7 @@ jobs:
           chmod 755 pkg-agent/DEBIAN/postinst
           dpkg-deb --build pkg-agent "llama-rpc-farm-agent_${VERSION}_amd64.deb"
           sha256sum *.deb > "llama-rpc-farm_${VERSION}_linux-x64.sha256"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/.hf-cache
           key: hf-${{ runner.os }}-qwen3-0.6b-q4
@@ -479,7 +479,7 @@ jobs:
           chmod 755 pkg-agent/DEBIAN/postinst
           dpkg-deb --build pkg-agent "llama-rpc-farm-agent_${VERSION}_arm64.deb"
           sha256sum *.deb > "llama-rpc-farm_${VERSION}_linux-arm64.sha256"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/.hf-cache
           key: hf-${{ runner.os }}-${{ runner.arch }}-qwen3-0.6b-q4
@@ -649,7 +649,7 @@ jobs:
             (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower() + "  " + $f.Name
           }
           $lines | Set-Content "llama-rpc-farm_${env:VERSION}_windows-x64.sha256"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/.hf-cache
           key: hf-${{ runner.os }}-qwen3-0.6b-q4

@@ -196,7 +196,7 @@ jobs:
             }
           done
           shasum -a 256 *.pkg > "llama-rpc-farm_${VERSION}_macos-arm64.sha256"
-      - uses: actions/cache@v4
+      - uses: actions/cache@v6
         with:
           path: ${{ github.workspace }}/.hf-cache
           key: hf-${{ runner.os }}-qwen3-0.6b-q4
