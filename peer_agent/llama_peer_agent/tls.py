@@ -112,15 +112,89 @@ def _context(config: AgentConfig):
     return https_context(config)
 
 
-def _pump(a, b):
+def _relay(a, b):
+    """Single-threaded bidirectional relay (one owner of each SSL object).
+
+    The old design ran two `_pump` threads per connection, so one thread did
+    `SSL_read` on a socket while another did `SSL_write` on the SAME `SSL*`.
+    OpenSSL forbids concurrent use of one SSL object; on Linux the record
+    scheduling usually hides it, but on Windows it corrupts/resets the stream
+    mid-transfer. This relays both directions from one thread with
+    non-blocking sockets + select, drains SSLSocket.pending(), and half-closes
+    properly (SHUT_WR on EOF).
+    """
+    import select
+    import ssl as _ssl
+    for s in (a, b):
+        try:
+            s.setblocking(False)
+        except OSError:
+            pass
+    pending = {a: bytearray(), b: bytearray()}
+    read_ok = {a: True, b: True}
+
+    def _peer(s):
+        return b if s is a else a
+
+    def _drain(s):
+        try:
+            while getattr(s, "pending", lambda: 0)() > 0:
+                more = s.recv(65536)
+                if not more:
+                    return False
+                pending[_peer(s)] += more
+        except (BlockingIOError, InterruptedError,
+                _ssl.SSLWantReadError, _ssl.SSLWantWriteError):
+            pass
+        except OSError:
+            return False
+        return True
+
     try:
         while True:
-            data = a.recv(65536)
-            if not data:
+            rl = [s for s in (a, b) if read_ok[s]]
+            wl = [s for s in (a, b) if pending[s]]
+            if not rl and not wl:
                 break
-            b.sendall(data)
-    except OSError:
-        pass
+            try:
+                r, w, _ = select.select(rl, wl, [], 1.0)
+            except (OSError, ValueError):
+                break
+            for s in w:
+                buf = pending[s]
+                try:
+                    n = s.send(buf)
+                    if n:
+                        del buf[:n]
+                except (BlockingIOError, InterruptedError,
+                        _ssl.SSLWantReadError, _ssl.SSLWantWriteError):
+                    pass
+                except OSError:
+                    return
+            for s in r:
+                if not read_ok[s]:
+                    continue
+                try:
+                    data = s.recv(65536)
+                except (BlockingIOError, InterruptedError,
+                        _ssl.SSLWantReadError, _ssl.SSLWantWriteError):
+                    continue
+                except OSError:
+                    data = b""
+                if not data:
+                    read_ok[s] = False
+                    try:
+                        _peer(s).shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                    continue
+                pending[_peer(s)] += data
+                if not _drain(s):
+                    read_ok[s] = False
+                    try:
+                        _peer(s).shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
     finally:
         for s in (a, b):
             try:
@@ -183,10 +257,7 @@ class _Proxy:
                 raise OSError("tunnel target outside RPC range")
             target = socket.create_connection(
                 ("127.0.0.1", target_port), timeout=10)
-            threading.Thread(target=_pump, args=(conn, target),
-                             daemon=True).start()
-            threading.Thread(target=_pump, args=(target, conn),
-                             daemon=True).start()
+            _relay(conn, target)
         except Exception:
             for s in (conn, target):
                 try:
