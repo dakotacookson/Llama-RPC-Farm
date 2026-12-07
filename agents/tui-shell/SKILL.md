@@ -130,7 +130,9 @@ the cloud-harness features:
   backend offers more than one model.
 - **`/mode [farm|local]`:** the Llama Farm Harness desktop app has a farm mode
   (this TUI) and a local mode (its own TUI `harness-local`, installed beside
-  this one). Without args it opens a picker; `local` saves `mode.json`
+  this one). Only in the app's install: `main.go` passes `Mode`/`SetMode` only
+  when `harness-local` sits beside the binary, so the farm's own terminal has
+  no `/mode` (hidden from the palette and /help). Without args it opens a picker; `local` saves `mode.json`
   (`<config>/Llama Farm Harness/`, read by `lrf` every start) and quits so
   `main.go` hands the terminal to `harness-local`. Refused when
   `harness-local` is not installed (`mode.go`). `m.backend`/`m.harnessModel` also load from settings; the header

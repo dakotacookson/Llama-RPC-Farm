@@ -1,6 +1,9 @@
 package ui
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestBackendPickerOpensModalAndChoosesModel(t *testing.T) {
 	m := New(Options{})
@@ -44,9 +47,33 @@ func TestModeCommand(t *testing.T) {
 	if saved != "local" || m.SwitchedTo() != "local" {
 		t.Fatalf("/mode local: saved %q switched %q", saved, m.SwitchedTo())
 	}
+	// the farm's own terminal (no companion app): no /mode at all
 	plain := New(Options{})
 	_ = plain.modeCmd("local")
 	if plain.SwitchedTo() != "" {
 		t.Fatal("without the app, /mode local must not quit")
+	}
+	for _, c := range plain.allCommands() {
+		if c.Name == "mode" {
+			t.Fatal("/mode must be hidden outside the companion app's install")
+		}
+	}
+	if strings.Contains(plain.helpText(), "/mode [") {
+		t.Fatal("/help must not list /mode outside the companion app's install")
+	}
+	if !strings.Contains(m.helpText(), "/mode [") {
+		t.Fatal("/help lists /mode in the companion app's install")
+	}
+}
+
+func TestModeCompletionInCompanionInstall(t *testing.T) {
+	m := New(Options{Mode: func() string { return "farm" }, SetMode: func(string) error { return nil }})
+	m.input.SetValue("/mode")
+	if name, ok := m.completeCommand(); !ok || name != "mode" {
+		t.Fatalf("completeCommand(/mode) = %q, %v; want mode, true", name, ok)
+	}
+	m.input.SetValue("/model")
+	if name, ok := m.completeCommand(); !ok || name != "model" {
+		t.Fatalf("completeCommand(/model) = %q, %v; want model, true", name, ok)
 	}
 }

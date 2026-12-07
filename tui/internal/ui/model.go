@@ -4284,7 +4284,14 @@ func (m *Model) commandMode() bool {
 }
 
 func (m *Model) allCommands() []commandSpec {
-	out := append([]commandSpec(nil), localCommands...)
+	out := make([]commandSpec, 0, len(localCommands))
+	for _, c := range localCommands {
+		// /mode exists only in the companion app's install (see main.go)
+		if c.Name == "mode" && m.opts.SetMode == nil {
+			continue
+		}
+		out = append(out, c)
+	}
 	for _, p := range m.cfgData.Prompts {
 		if p.Slug == "" {
 			continue
@@ -5742,7 +5749,7 @@ func (m *Model) runCommand(line string) tea.Cmd {
 	arg := strings.TrimSpace(strings.TrimPrefix(line, fields[0]))
 	switch cmd {
 	case "help", "?":
-		return func() tea.Msg { return noticeMsg{helpText} }
+		return func() tea.Msg { return noticeMsg{m.helpText()} }
 	case "queue":
 		parts := strings.Fields(arg)
 		if len(parts) == 0 || parts[0] == "list" {
@@ -8705,5 +8712,19 @@ func truncate(s string, n int) string {
 }
 
 func RenderHelp() string { return helpText }
+
+// helpText without /mode outside the companion app's install.
+func (m *Model) helpText() string {
+	if m.opts.SetMode != nil {
+		return helpText
+	}
+	var keep []string
+	for _, l := range strings.Split(helpText, "\n") {
+		if !strings.HasPrefix(l, "  /mode ") {
+			keep = append(keep, l)
+		}
+	}
+	return strings.Join(keep, "\n")
+}
 
 var _ = panel

@@ -58,7 +58,7 @@ GUI through commands and a chat-first interface:
 - code: `/code [on|off]`, `/workspace [path]`, `/index [farm-host-git-path] [collection]`
 - artifacts/agents: `/artifacts`, `/artifact-download`, `/artifact-delete`; sub-agents appear in the live side panel
 - `/backend [id] [model]` sets this chat's external agent harness (Cloud Harnesses); with no args it opens a picker of the backends, then their models. The header shows a `⇄ <backend>` badge when non-farm.
-- `/mode` switches the Llama Farm Harness app's mode: farm (this TUI) or local (the Harness on this computer, `harness-local`). `/mode local` saves the choice, so `lrf` opens local mode from then on, and opens the local TUI right away.
+- `/mode` (only when installed by the Llama Farm Harness app, which puts `harness-local` beside it) switches the app's mode: farm (this TUI) or local (the Harness on this computer, `harness-local`). `/mode local` saves the choice, so `lrf` opens local mode from then on, and opens the local TUI right away.
 - Kanban: `/board` opens a **board picker modal** (choose a board, create one,
   or delete one; an empty owner sees the no-boards modal). After choosing a
   board, arrows navigate cards/columns, `enter` opens the card action menu

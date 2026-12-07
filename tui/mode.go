@@ -107,3 +107,24 @@ func runLocalTUI() int {
 	}
 	return 0
 }
+
+// companionInstall: the Llama Farm Harness app installed this TUI together
+// with its local-mode TUI. Only then does /mode exist.
+func companionInstall() bool {
+	_, err := localTUIPath()
+	return err == nil
+}
+
+func modeIf(f func() string) func() string {
+	if !companionInstall() {
+		return nil
+	}
+	return f
+}
+
+func setModeIf(f func(string) error) func(string) error {
+	if !companionInstall() {
+		return nil
+	}
+	return f
+}

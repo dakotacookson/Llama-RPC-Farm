@@ -232,8 +232,10 @@ func main() {
 				PinSHA256: *pin, AllowHTTP: *allowHTTP,
 				Theme: c.Theme, ThemeMode: c.ThemeMode, Cookies: cookies})
 		},
-		Mode:    readMode,
-		SetMode: writeMode,
+		// /mode only in the companion app's install (harness-local beside
+		// this binary); the farm's own terminal has no local mode
+		Mode:    modeIf(readMode),
+		SetMode: setModeIf(writeMode),
 		SaveTheme: func(theme, mode string) {
 			c.Theme, c.ThemeMode = theme, mode
 			saveFileConfig(fileConfig{URL: currentURL, Key: *key, Chat: *chat, Model: *model,

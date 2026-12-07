@@ -152,8 +152,8 @@ func itoa(n int) string {
 func (m *Model) modeCmd(want string) tea.Cmd {
 	switch want {
 	case "":
-		if m.opts.Mode == nil {
-			return m.noticeCmd("mode: farm · local mode needs the Llama Farm Harness app")
+		if m.opts.SetMode == nil {
+			return m.noticeCmd("unknown command: /mode\n/help for commands")
 		}
 		lp := &listPicker{Kind: "mode", Title: "App mode", Meta: "Enter to switch"}
 		lp.Items = []pickerItem{
@@ -161,15 +161,15 @@ func (m *Model) modeCmd(want string) tea.Cmd {
 			{ID: "local", Label: "Local", Desc: "the Harness on this computer, offline"},
 		}
 		return func() tea.Msg { return listPickerMsg{lp: lp} }
+	}
+	if m.opts.SetMode == nil {
+		return m.noticeCmd("unknown command: /mode\n/help for commands")
+	}
+	switch want {
 	case "farm":
-		if m.opts.SetMode != nil {
-			_ = m.opts.SetMode("farm")
-		}
+		_ = m.opts.SetMode("farm")
 		return m.noticeCmd("already in farm mode")
 	case "local":
-		if m.opts.SetMode == nil {
-			return m.noticeCmd("switching modes is not available here")
-		}
 		if err := m.opts.SetMode("local"); err != nil {
 			return m.noticeCmd("could not switch: " + err.Error())
 		}
