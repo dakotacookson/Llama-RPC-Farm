@@ -52,11 +52,16 @@ func TestFilteredCommandsDescriptionMatchesComeAfterNameMatches(t *testing.T) {
 
 func TestCompleteCommandUniquePrefix(t *testing.T) {
 	m := New(Options{})
-	m.input.SetValue("/mod")
+	// /mod is now ambiguous (/mode, /model); /mode is exact, /model unique
+	m.input.SetValue("/model")
 
 	name, ok := m.completeCommand()
 	if !ok || name != "model" {
-		t.Fatalf("completeCommand(/mod) = %q, %v; want model, true", name, ok)
+		t.Fatalf("completeCommand(/model) = %q, %v; want model, true", name, ok)
+	}
+	m.input.SetValue("/mode")
+	if name, ok := m.completeCommand(); !ok || name != "mode" {
+		t.Fatalf("completeCommand(/mode) = %q, %v; want mode, true", name, ok)
 	}
 }
 
@@ -73,11 +78,16 @@ func TestCompleteCommandIgnoresDescriptionOnlyMatches(t *testing.T) {
 	m := New(Options{})
 	// "stop" only matches /mod through its description, so it must not
 	// influence completion.
-	m.input.SetValue("/mod")
+	// /mod is now ambiguous (/mode, /model); /mode is exact, /model unique
+	m.input.SetValue("/model")
 
 	name, ok := m.completeCommand()
 	if !ok || name != "model" {
-		t.Fatalf("completeCommand(/mod) = %q, %v; want model, true", name, ok)
+		t.Fatalf("completeCommand(/model) = %q, %v; want model, true", name, ok)
+	}
+	m.input.SetValue("/mode")
+	if name, ok := m.completeCommand(); !ok || name != "mode" {
+		t.Fatalf("completeCommand(/mode) = %q, %v; want mode, true", name, ok)
 	}
 }
 

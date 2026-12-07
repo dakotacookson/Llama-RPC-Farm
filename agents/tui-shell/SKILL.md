@@ -124,9 +124,16 @@ the cloud-harness features:
   one sets `backend` + `harness_model` and persists them, while choosing a farm
   model switches back to `farm`. `/backend [id] [model]` remains the direct form.
 - **`/backend [id] [model]`:** sets the harness and optional model, persists via
-  `/api/assistant/settings` (`harness_backend`, `harness_model`), and lists the
-  granted backends with their models (from `definitions[].models`) when called
-  without args. `m.backend`/`m.harnessModel` also load from settings; the header
+  `/api/assistant/settings` (`harness_backend`, `harness_model`). Without args
+  it opens a picker (`backend_picker.go`): the granted backends (unavailable
+  ones show their reason and are refused), then a model picker when the
+  backend offers more than one model.
+- **`/mode [farm|local]`:** the Llama Farm Harness desktop app has a farm mode
+  (this TUI) and a local mode (its own TUI `harness-local`, installed beside
+  this one). Without args it opens a picker; `local` saves `mode.json`
+  (`<config>/Llama Farm Harness/`, read by `lrf` every start) and quits so
+  `main.go` hands the terminal to `harness-local`. Refused when
+  `harness-local` is not installed (`mode.go`). `m.backend`/`m.harnessModel` also load from settings; the header
   shows `⇄ <backend> · <usedModel|harnessModel>`.
 - **Reasoning:** `delta.reasoning_content`/`reasoning` already stream into the
   thinking block (Claude emits summarized thoughts when the farm sets

@@ -67,6 +67,10 @@ type Options struct {
 	SaveAuth    func(string, string, string)
 	LoadOutbox  func() string
 	SaveOutbox  func(string)
+	// Mode / SetMode read and save the desktop app's mode ("farm" | "local")
+	// for /mode; nil when the TUI runs without the app
+	Mode    func() string
+	SetMode func(string) error
 }
 
 type Model struct {
@@ -172,6 +176,9 @@ type Model struct {
 	started          bool
 	cfgLoaded        bool
 	exitHint         bool
+	backendDefs      []backendDef
+	backendPick      string
+	switchTo         string
 	queue            []string
 	listPicker       *listPicker
 	board            *boardView
@@ -324,6 +331,7 @@ var localCommands = []commandSpec{
 	{"search", "Search sessions by title", false},
 	{"model", "Switch the base chat model", false},
 	{"backend", "Switch this chat's cloud harness backend", false},
+	{"mode", "Switch the app mode: farm or local (this computer)", false},
 	{"agent-model", "Assign a model to an agent role", false},
 	{"provider-catalog", "List provider presets", false},
 	{"provider-remove", "Choose a provider to remove", false},
@@ -968,6 +976,11 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.agents = msg.agents
 		m.refresh()
 		return m, nil
+
+	case backendDefsMsg:
+		m.listPicker = m.backendPicker(msg.defs, msg.def)
+		m.refresh()
+		return m, m.animCmd()
 
 	case listPickerMsg:
 		m.listPicker = msg.lp
@@ -2883,63 +2896,8 @@ func (m *Model) backendCmd(fields []string) tea.Cmd {
 			func() tea.Msg { return noticeMsg{label} },
 			m.saveSettingsCmd("harness backend updated"))
 	}
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		var r struct {
-			Default     string `json:"default"`
-			Definitions []struct {
-				ID        string `json:"id"`
-				Label     string `json:"label"`
-				Available bool   `json:"available"`
-				Code      string `json:"code"`
-				Models    []struct {
-					Value string `json:"value"`
-					Name  string `json:"name"`
-				} `json:"models"`
-				CurrentModel string `json:"current_model"`
-			} `json:"definitions"`
-		}
-		if err := m.client.Get(ctx, "/api/assistant/harness-backends", &r); err != nil {
-			return errMsg{err}
-		}
-		cur := m.backend
-		if cur == "" {
-			cur = r.Default
-		}
-		var b strings.Builder
-		b.WriteString("harness backend: " + cur)
-		if m.harnessModel != "" {
-			b.WriteString(" · " + m.harnessModel)
-		}
-		b.WriteString("\n")
-		for _, d := range r.Definitions {
-			state := "available"
-			if !d.Available {
-				state = d.Code
-				if state == "" {
-					state = "unavailable"
-				}
-			}
-			b.WriteString("  " + d.ID + " — " + d.Label + " (" + state + ")\n")
-			if len(d.Models) > 0 {
-				names := make([]string, 0, len(d.Models))
-				for _, md := range d.Models {
-					nm := md.Name
-					if nm == "" {
-						nm = md.Value
-					}
-					if md.Value == "default" {
-						nm = "Auto (" + nm + ")"
-					}
-					names = append(names, nm)
-				}
-				b.WriteString("      models: " + strings.Join(names, ", ") + "\n")
-			}
-		}
-		b.WriteString("use /backend <id> [model]; farm is the native loop")
-		return noticeMsg{b.String()}
-	}
+	// no arguments: pick from a modal (house rule: commands open pickers)
+	return m.openBackendPickerCmd()
 }
 
 func (m *Model) newChatCmd(title string) tea.Cmd {
@@ -4753,6 +4711,13 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 		}
 	}
 	switch lp.Kind {
+	case "backend", "backend-model":
+		return m.applyBackendPicker(lp.Kind, ids)
+	case "mode":
+		if len(ids) == 0 {
+			return nil
+		}
+		return m.modeCmd(ids[0])
 	case "boards", "boards-empty":
 		if len(ids) == 0 {
 			return nil
@@ -6499,6 +6464,8 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		return m.openBoardPickerCmd()
 	case "backend":
 		return m.backendCmd(fields)
+	case "mode":
+		return m.modeCmd(strings.ToLower(strings.TrimSpace(arg)))
 	case "agent-model", "agent-models":
 		return m.agentModelCmd(fields)
 	case "reload":
@@ -6511,7 +6478,8 @@ func (m *Model) runCommand(line string) tea.Cmd {
 const helpText = `Harness terminal commands:
   /new [title]            new chat
   /session [name]         session picker, or open by name
-  /backend [id] [model]   show or set this chat's agent harness + model
+  /backend [id] [model]   pick this chat's agent harness + model (empty = picker)
+  /mode [farm|local]      switch the app mode (empty = picker; local opens the local TUI)
   /agent-model [role] [model]  show or set a role's model (model "-" = chat)
   /delete [name]          delete chat (empty = picker)
   /stop                   stop the current model response

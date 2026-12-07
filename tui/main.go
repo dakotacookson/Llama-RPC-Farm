@@ -232,6 +232,8 @@ func main() {
 				PinSHA256: *pin, AllowHTTP: *allowHTTP,
 				Theme: c.Theme, ThemeMode: c.ThemeMode, Cookies: cookies})
 		},
+		Mode:    readMode,
+		SetMode: writeMode,
 		SaveTheme: func(theme, mode string) {
 			c.Theme, c.ThemeMode = theme, mode
 			saveFileConfig(fileConfig{URL: currentURL, Key: *key, Chat: *chat, Model: *model,
@@ -280,6 +282,10 @@ func main() {
 	// Restore the terminal's default foreground/background after the TUI.
 	fmt.Print("\x1b]110\x07\x1b]111\x07")
 	if m, ok := final.(*ui.Model); ok {
+		if m.SwitchedTo() == "local" {
+			// /mode local: hand the terminal to the local TUI right away
+			os.Exit(runLocalTUI())
+		}
 		if cmd := m.ExitResumeCommand(); cmd != "" {
 			fmt.Println("\nResume this chat: " + cmd)
 		}
