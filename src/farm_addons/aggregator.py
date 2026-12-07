@@ -440,6 +440,19 @@ def _mcp_identity() -> str:
         return ""
 
 
+def _mcp_chat() -> str:
+    """Chat id the calling ACP/agent session belongs to (X-Farm-Chat)."""
+    try:
+        import access
+        h = access.request_auth_headers() or {}
+        for k, v in h.items():
+            if str(k).lower() == "x-farm-chat" and v:
+                return str(v).strip()[:120]
+    except Exception:
+        pass
+    return ""
+
+
 _NATIVE_CATALOG: dict = {}
 
 
@@ -695,7 +708,9 @@ async def _farm_agent_tool(name: str, arguments: dict):
     settings = A._load_settings(owner, tok)
     role = str(arguments.get("agent") or "")
     assigned = str((settings.get("agent_models") or {}).get(role) or "").strip()
-    override = str(arguments.get("model") or assigned or "").strip()
+    prof = A._agent_profile(owner, tok, role, include_team=True)
+    # Configured model only; the calling agent cannot choose its own model.
+    override = assigned or str((prof or {}).get("model") or "").strip()
     model = str(override or settings.get("chat_model")
                 or (ctx.get("chat") or [""])[0] or "").strip()
     if not model:
@@ -708,6 +723,11 @@ async def _farm_agent_tool(name: str, arguments: dict):
         except Exception:
             return False
     if not _has_slot(model):
+        if override:
+            return _error(
+                "the configured sub-agent model '%s' has no spare slot; "
+                "raise --parallel or use a load-balanced model" % model,
+                "no_capacity")
         alt = next((m for m in (ctx.get("chat") or []) if _has_slot(m)), None)
         if alt is None:
             return _error(
@@ -722,13 +742,9 @@ async def _farm_agent_tool(name: str, arguments: dict):
         collection=str(settings.get("collection") or ""),
         embedding_model=str(settings.get("embedding_model") or ""),
         chat_id="")
-    prof = A._agent_profile(owner, tok, role, include_team=True)
-    if prof and prof.get("model") and not override:
-        model = str(prof["model"])
-        c.model = model
     a = assistant_agents.create(owner, tok,
                                 str(arguments.get("name") or task)[:80],
-                                model, task, parent_chat="")
+                                model, task, parent_chat=_mcp_chat())
     try:
         a["max_rounds"] = A._dynamic_round_budget(model, task)
     except Exception:
@@ -817,6 +833,10 @@ async def _farm_board_tool(name: str, arguments: dict):
         b = assistant_board.create_board(owner, nm)
         try:
             assistant_board.set_current_board(owner, b["id"])
+        except Exception:
+            pass
+        try:
+            assistant_board.set_board_chat(owner, b["id"], _mcp_chat())
         except Exception:
             pass
         return _text(b)

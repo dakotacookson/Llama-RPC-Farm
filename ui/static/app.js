@@ -24472,16 +24472,21 @@ function _asstRenderTodos() {
   const tab = document.querySelector('[data-asst-side="tasks"]');
   const pane = $("#asst-side-tasks");
   if (!box || !list) return;
-  // Tasks are chat-owned. No chat means no task list and no Tasks tab.
+  // The Tasks tab is ALWAYS available; only its contents are chat-scoped.
+  // Never hide it or drop the list here — tasks persist through the chat and
+  // are cleared only when the chat itself is deleted.
+  if (tab) tab.hidden = false;
   if (!_asst.chatId) {
-    _asstTodos = [];
-    if (tab) tab.hidden = true;
-    if (pane) pane.hidden = true;
     if (badge) { badge.hidden = true; badge.textContent = ""; }
     if (count) count.textContent = "";
+    if (label) label.textContent = "Tasks";
+    box.hidden = false;
+    box.classList.remove("all-done");
+    if (!(_asstTodos || []).length) {
+      list.innerHTML = '<div class="asst-todos-empty hint"><i class="fa-regular fa-square-check"></i> Open or start a chat to see its tasks.</div>';
+    }
     return;
   }
-  if (tab) tab.hidden = false;
   const todos = _asstTodos || [];
   const title = String(_asst.activeChatMeta?.title || "").trim();
   if (label) label.textContent = title ? "Tasks · " + title : "Tasks for this chat";
@@ -24529,10 +24534,8 @@ async function _asstLoadTodos() {
   // Chat switched while this fetch was in flight; never overwrite the new
   // chat's tasks with the previous chat's response.
   if (cid !== (_asst.chatId || "")) return;
-  // Finished runs should not leave a stale checklist behind.
-  if (rows.length && rows.every(t => t.status === "completed" || t.status === "cancelled")) {
-    rows = [];
-  }
+  // Keep completed tasks visible; they are cleared only when the chat is
+  // deleted, not when the run finishes.
   _asstTodos = rows;
   _asstRenderTodos();
 }
@@ -26812,11 +26815,6 @@ async function asstSend(opts = {}) {
     holder.classList.remove("thinking");
     holder.classList.add("answering");
     renderMermaidIn(holder);
-    if (_asstTodos.length &&
-        _asstTodos.every(t => t.status === "completed" || t.status === "cancelled")) {
-      _asstTodos = [];
-      _asstRenderTodos();
-    }
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     let displayModel = model;
     if (usedModel) {

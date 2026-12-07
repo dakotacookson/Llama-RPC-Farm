@@ -8198,7 +8198,7 @@ async def _run_harness_agent(agent: dict, ctx: dict, c, fwd: dict,
     try:
         await transport.start(acp.handle_frame)
         await acp.initialize()
-        mcp = harness_local.farm_mcp_server(key)
+        mcp = harness_local.farm_mcp_server(key, chat_id=str(agent.get("parent_chat") or ""))
         sid = await acp.new_session(cwd, mcp_servers=mcp)
         if harness_model:
             try:
@@ -10195,7 +10195,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 # Cookie-aware identity: the web Harness uses a session
                 # cookie, so request_key() alone is empty and the MCP server
                 # was silently omitted. _store_key resolves the cookie.
-                mcp = harness_local.farm_mcp_server(_store_key(request) or "")
+                mcp = harness_local.farm_mcp_server(_store_key(request) or "", chat_id=str(getattr(c, "chat_id", "") or ""))
                 sid = await acp.new_session(cwd, mcp_servers=mcp)
             except Exception:
                 await transport.close()
@@ -12224,7 +12224,7 @@ def _purge_chat_records(owner: str, key: str, chat_id: str) -> None:
     chat so its run cards cannot reappear."""
     if chat_id:
         try:
-            assistant_board.delete_board(owner, chat_id)
+            assistant_board.purge_chat(owner, chat_id)
         except Exception:
             pass
     try:
