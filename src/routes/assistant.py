@@ -206,7 +206,8 @@ def _invalidate_config_cache(owner: str = "") -> None:
 
 _SETTINGS_KEYS = {
     "chat_model", "vision_model", "audio_model", "embedding_model",
-    "decision_model", "collection", "system_prompt", "assistant_name",
+    "tts_model", "decision_model", "collection", "system_prompt",
+    "assistant_name",
     "temperature", "max_tokens", "skills", "mcp_servers", "plugin_tools",
     "prompts", "terminal", "terminal_target", "desktop_harness",
     "context_compact_percent", "context_compaction", "agent_profile",
@@ -3181,6 +3182,8 @@ def _context(request: Request) -> dict:
             _access_filter_models(engine.filter_vision_models(models)))
         audio = _ids_with_variants(
             _access_filter_models(engine.filter_audio_models(models)))
+        tts = _ids_with_variants(
+            _access_filter_models(engine.filter_tts_models(models)))
         emb = _ids_with_variants(
             _access_filter_models(engine.filter_embedding_models(models)))
         try:
@@ -3189,7 +3192,7 @@ def _context(request: Request) -> dict:
         except Exception:
             dec = []
     except Exception:
-        chat = vision = audio = emb = dec = []
+        chat = vision = audio = tts = emb = dec = []
     exclude = set(audio) | set(emb) | set(dec)
     chat = [m for m in chat if m not in exclude]
     # Vision models are also chat-capable (text in, text out), so the Chat
@@ -3284,7 +3287,7 @@ def _context(request: Request) -> dict:
                 companion_harness.select(owner, pref)
     except Exception:
         pass
-    return {"chat": chat, "vision": vision, "audio": audio,
+    return {"chat": chat, "vision": vision, "audio": audio, "tts": tts,
             "embedding": emb, "decision": dec,
             "skills": sk, "mcp": mcp, "collections": colls,
             "collections_granted": granted,
@@ -6759,8 +6762,11 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
              {"type": "object", "properties": {"path": {"type": "string"}},
               "required": ["path"]}),
             ("lsp_workspace_symbols", "Ask the language server for workspace symbols by name.",
-             {"type": "object", "properties": {"query": {"type": "string"}},
-              "required": ["query"]}),
+             {"type": "object", "properties": {
+                 "query": {"type": "string"},
+                 "path": {"type": "string",
+                          "description": "a file in the workspace (selects the language server)"}},
+              "required": ["query", "path"]}),
             ("lsp_definition", "Go to a symbol definition using the language server.",
              {"type": "object", "properties": {
                  "path": {"type": "string"}, "line": {"type": "integer", "minimum": 1},
@@ -6826,7 +6832,13 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                  "path": {"type": "string"}, "force": {"type": "boolean"}},
               "required": ["path"]}),
         ]
+        _lsp_ok = bool(ctx.get("desktop_agent_connected") or farm_native)
         for name, desc, schema in fs_tools:
+            # LSP is implemented by the companion and the farm-native backend;
+            # don't advertise it on a Docker-sandbox-only target where it would
+            # only fail.
+            if name.startswith("lsp_") and not _lsp_ok:
+                continue
             tools.append({"type": "function", "function": {
                 "name": name,
                 "description": (f"{desc} Paths resolve from {ws}; absolute "

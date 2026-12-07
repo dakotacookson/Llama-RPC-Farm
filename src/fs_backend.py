@@ -260,6 +260,11 @@ async def fs_call(op: str, args: dict, *, target: str, owner: str = "",
             raise RuntimeError(str(data["error"]))
         return data if isinstance(data, dict) else {"data": data}
     if target == "farm":
+        # LSP runs on the farm host in a worker thread (blocking stdio client).
+        if str(op).startswith("lsp_"):
+            import asyncio
+            from lsp_backend import call as lsp_call
+            return await asyncio.to_thread(lsp_call, op, args, _root())
         return _local(op, args)
     if target == "sandbox":
         return await _sandbox(op, args, user or "assistant", session or "assistant")

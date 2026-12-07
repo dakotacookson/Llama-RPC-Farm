@@ -1191,7 +1191,7 @@ def admin_sees_everything():
 # here (every /api and /ws route, plus root routes like /img-proxy) needs a
 # credential. The login/bootstrap UX and the static shell live here.
 _PUBLIC_PATHS = {
-    "/", "/favicon.ico", "/index.html", "/health",
+    "/", "/favicon.ico", "/index.html", "/health", "/sw.js",
     "/skills", "/skills/index.json",
     "/prompts", "/prompts/index.json",
     "/agents", "/agents/index.json",

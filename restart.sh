@@ -26,6 +26,23 @@ fi
 PORT=8199
 LOG=/tmp/llama-web.log
 
+# UI answering? Try /health then the shell page, over HTTPS and HTTP.
+_ui_up() {
+  curl -sk -m 2 "https://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"ok"' && return 0
+  curl -s  -m 2 "http://127.0.0.1:$PORT/health"  2>/dev/null | grep -q '"ok"' && return 0
+  curl -sk -m 2 "https://127.0.0.1:$PORT/" 2>/dev/null | grep -qi "llama-swap\|Llama RPC Farm" && return 0
+  curl -s  -m 2 "http://127.0.0.1:$PORT/"  2>/dev/null | grep -qi "llama-swap\|Llama RPC Farm" && return 0
+  return 1
+}
+
+_ui_base() {
+  if curl -sk -m 2 "https://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"ok"'; then
+    echo "https://127.0.0.1:$PORT"
+  else
+    echo "http://127.0.0.1:$PORT"
+  fi
+}
+
 usage() {
   sed -n '2,12p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
@@ -64,20 +81,25 @@ free_ui_port() {
 
 start_ui() {
   echo "Starting web UI (python: $PY)..."
+  # Rotate + APPEND so a crash's final output survives the next start.
+  if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 5242880 ]; then
+    mv -f "$LOG" "$LOG.1" 2>/dev/null || true
+  fi
+  printf '\n=== %s start ===\n' "$(date -Is 2>/dev/null || date)" >> "$LOG"
   # setsid survives terminal close; nohup is the macOS fallback.
   if command -v setsid >/dev/null 2>&1; then
-    setsid -f "$PY" "$SCRIPT_DIR/src/app.py" > "$LOG" 2>&1
+    setsid -f "$PY" "$SCRIPT_DIR/src/app.py" >> "$LOG" 2>&1
   else
-    nohup "$PY" "$SCRIPT_DIR/src/app.py" > "$LOG" 2>&1 &
+    nohup "$PY" "$SCRIPT_DIR/src/app.py" >> "$LOG" 2>&1 &
   fi
   sleep 2
-  if curl -s -m 3 "http://127.0.0.1:$PORT/" 2>/dev/null | grep -qi "llama-swap\|Llama RPC Farm"; then
-    echo "Web UI running at http://127.0.0.1:$PORT"
+  if _ui_up; then
+    echo "Web UI running at $(_ui_base)"
   else
     echo "Web UI starting... check $LOG"
     tail -n 20 "$LOG" 2>/dev/null || true
   fi
-  V=$(curl -s -m 5 "http://127.0.0.1:$PORT/" 2>/dev/null | grep -o 'app\.js?v=[^"]*' | head -1 || true)
+  V=$(curl -sk -m 5 "$(_ui_base)/" 2>/dev/null | grep -o 'app\.js?v=[^"]*' | head -1 || true)
   [ -n "$V" ] && echo "Asset: /static/$V"
   echo "Logs: $LOG"
 }
