@@ -26498,14 +26498,18 @@ function _asstLocalStatus(on, text) {
             : `<span class="asst-provider-status">${escHtml(text)}</span>`;
 }
 
+// Addons launcher. Lives on <body> above every other modal (Settings
+// included): mounting it inside #asst-main left it in a 0x0 box whenever the
+// assistant pane was not on screen. Handlers are delegated from document so
+// they work wherever the markup sits relative to this script.
 function _asstOpenAddons() {
   const m = $("#asst-addons-modal");
   if (!m) return;
-  // Settings is mounted inline inside #asst-main; mount Addons there too so it
-  // stacks above Settings instead of sitting behind its full-screen backdrop.
-  _asstMountModal(m);
-  m.classList.remove("hidden", "modal-closing");
+  if (m.parentElement !== document.body) document.body.appendChild(m);
+  m.classList.remove("hidden", "modal-closing", "asst-inline-modal");
+  m.style.zIndex = "1100";
   m.setAttribute("aria-hidden", "false");
+  m.querySelector("#asst-addons-close")?.focus();
 }
 function _asstCloseAddons() {
   const m = $("#asst-addons-modal");
@@ -26520,15 +26524,21 @@ document.addEventListener("keydown", (e) => {
     _asstCloseAddons();
   }
 }, true);
-on("#asst-addons-close", "click", _asstCloseAddons);
-on("#asst-addons-backdrop", "click", _asstCloseAddons);
-document.querySelectorAll("[data-addon-goto]").forEach(b => {
-  b.addEventListener("click", () => {
-    const tab = b.dataset.addonGoto;
+document.addEventListener("click", (e) => {
+  const t = e.target instanceof Element ? e.target : null;
+  if (!t || !t.closest("#asst-addons-modal")) return;
+  if (t.closest("#asst-addons-close") || t.id === "asst-addons-backdrop") {
     _asstCloseAddons();
-    _asstCloseSettings();
-    document.querySelector(`button[data-tab="${tab}"]`)?.click();
-  });
+    return;
+  }
+  const b = t.closest("[data-addon-goto]");
+  if (!b) return;
+  const tab = b.dataset.addonGoto;
+  _asstCloseAddons();
+  try { _asstCloseSettings(); } catch (_) {}
+  const btn = document.querySelector(`button[data-tab="${tab}"]`);
+  if (btn && !btn.hidden) btn.click();
+  else toast("That addon is not available here", "bad");
 });
 
 async function _asstLoadLocal() {
