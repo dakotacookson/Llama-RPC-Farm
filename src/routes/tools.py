@@ -5,7 +5,7 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Request
 
 import config_loader as cfg
 import local_node
@@ -110,7 +110,7 @@ async def tools_verify():
 
 
 @router.post("/api/restart")
-async def restart_app():
+async def restart_app(request: Request):
     """Stop llama-swap + RPC on all nodes and restart this web app.
     POSIX: bash + setsid (detached). Windows: PowerShell. The new
     process survives the parent's exit on every platform.
@@ -118,6 +118,23 @@ async def restart_app():
     Resolves python + app path from this file's location so any
     project-root .venv is used (no hardcoded paths).
     """
+    # Ignore a duplicate request while a restart from the last ~2 min is still
+    # booting: otherwise a second click/tab re-runs restart.sh and kills the
+    # instance the first restart just launched (the "reconnects twice" bug).
+    import time as _time
+    lock = os.path.join(tempfile.gettempdir(), "llama-web.restart.lock")
+    try:
+        if os.path.exists(lock) and _time.time() - os.path.getmtime(lock) < 120:
+            return {"status": "already_restarting",
+                    "message": "A restart was started moments ago; duplicate ignored."}
+    except Exception:
+        pass
+    try:
+        print("[restart] requested client=%r ua=%r" % (
+            request.headers.get("x-assistant-client"),
+            (request.headers.get("user-agent") or "")[:80]), flush=True)
+    except Exception:
+        pass
     import subprocess as _sp
     import shlex as _shlex
     app_path = os.path.abspath(__file__)

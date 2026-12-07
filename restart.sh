@@ -26,6 +26,22 @@ fi
 PORT=8199
 LOG=/tmp/llama-web.log
 
+# Debounce duplicate restarts (double-click, a second tab, or a retry during the
+# ~1 min boot): a restart requested within this window is ignored, so it cannot
+# kill the instance the first one just started. FARM_RESTART_FORCE=1 overrides.
+RESTART_LOCK=/tmp/llama-web.restart.lock
+RESTART_DEBOUNCE=${FARM_RESTART_DEBOUNCE:-120}
+_now=$(date +%s)
+if [ -f "$RESTART_LOCK" ]; then
+  _last=$(cat "$RESTART_LOCK" 2>/dev/null || echo 0)
+  case "$_last" in ''|*[!0-9]*) _last=0 ;; esac
+  if [ $((_now - _last)) -lt "$RESTART_DEBOUNCE" ] && [ "${FARM_RESTART_FORCE:-0}" != "1" ]; then
+    echo "Another restart began $((_now - _last))s ago; ignoring this duplicate (FARM_RESTART_FORCE=1 to force)."
+    exit 0
+  fi
+fi
+printf '%s\n' "$_now" > "$RESTART_LOCK" 2>/dev/null || true
+
 # UI answering? Try /health then the shell page, over HTTPS and HTTP.
 _ui_up() {
   curl -sk -m 2 "https://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"ok"' && return 0
