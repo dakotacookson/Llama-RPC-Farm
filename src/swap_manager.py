@@ -1132,23 +1132,14 @@ def launch_plan(config_path=None, host_name=None):
             if agent_client.should_use_agent(peer_m):
                 payload = rpc_manager.remote_local_agent_payload(
                     deploy_model, peer_m, remote_port, state_key=_sg_key)
-                # Secure RPC: the peer binds llama-server to loopback and
-                # llama-swap reaches it through the per-peer mTLS tunnel
-                # (master proxy on 127.0.0.1:<port>), never plain LAN HTTP.
-                # Only when llama-swap runs on this master: the tunnel's
-                # client end listens on the master's loopback.
-                secure = rpc_manager._rpc_secure_enabled()
-                try:
-                    import local_node
-                    swap_here = local_node.is_local(host)
-                except Exception:
-                    swap_here = False
+                # Remote-local llama-server is a plain-HTTP server that the
+                # peer binds on 0.0.0.0. Reach it directly at the peer IP.
+                # The mTLS tunnel is only created by /rpc/ensure on the peer;
+                # /llama/start does NOT open one, so routing the model through
+                # the master's 127.0.0.1 proxy made swap's /health check reset
+                # forever and the model stayed "starting". RPC servers keep
+                # mTLS; remote-local model HTTP goes over the trusted LAN.
                 proxy_host = remote_ip
-                if secure and swap_here and remote_ip:
-                    payload["secure"] = True
-                    proxy_host = "127.0.0.1"
-                    import rpc_tls
-                    rpc_tls.add_http_route(remote_ip, remote_port)
                 payload_name = f"agent-{mid_for_key}.json"
                 scripts[payload_name] = json.dumps(payload) + "\n"
                 script_name = f"start-{mid_for_key}.sh"
@@ -1722,6 +1713,21 @@ def _write_host(host, remote_path, text, mode=None):
     """
     is_local = local_node.is_local(host)
     if is_local:
+        # Skip a byte-identical write so llama-swap's --watch-config does not
+        # reload (and stop a running model) just because a save re-pushed the
+        # same config.
+        try:
+            with open(remote_path, "r", encoding="utf-8",
+                      errors="replace") as f:
+                if f.read() == text:
+                    if mode is not None:
+                        try:
+                            os.chmod(remote_path, int(mode))
+                        except OSError:
+                            pass
+                    return
+        except OSError:
+            pass
         parent = os.path.dirname(remote_path) or "."
         os.makedirs(parent, exist_ok=True)
         import tempfile

@@ -22,9 +22,19 @@ LOG=/tmp/llama-web.log
 
 log() { printf '\n\033[1;36m==> %s\033[0m\n' "$*"; }
 
+# Is the UI already answering? The app may serve HTTP or HTTPS; try /health
+# (unauthenticated) first, then the shell page, over HTTPS and HTTP.
+_ui_up() {
+  curl -sk -m 2 "https://127.0.0.1:$PORT/health" 2>/dev/null | grep -q '"ok"' && return 0
+  curl -s  -m 2 "http://127.0.0.1:$PORT/health"  2>/dev/null | grep -q '"ok"' && return 0
+  curl -sk -m 2 "https://127.0.0.1:$PORT/" 2>/dev/null | grep -qi "llama-swap\|Llama RPC Farm" && return 0
+  curl -s  -m 2 "http://127.0.0.1:$PORT/"  2>/dev/null | grep -qi "llama-swap\|Llama RPC Farm" && return 0
+  return 1
+}
+
 # already running? report and exit
-if curl -s -m 2 "http://127.0.0.1:$PORT/" 2>/dev/null | grep -qi "llama-swap\|Llama RPC Farm"; then
-  echo "Already running at http://127.0.0.1:$PORT (restart via dashboard or: fuser -k $PORT/tcp)"
+if _ui_up; then
+  echo "Already running at https://127.0.0.1:$PORT (restart via dashboard or: fuser -k $PORT/tcp)"
   exit 0
 fi
 
@@ -43,19 +53,25 @@ fuser -k "$PORT"/tcp >/dev/null 2>&1 || true
 sleep 1
 
 log "Starting web UI (python: $PY)"
+# Rotate + APPEND so a crash's final output survives the next start (the old
+# `>` truncated the log, losing the reason a process died).
+if [ -f "$LOG" ] && [ "$(wc -c < "$LOG" 2>/dev/null || echo 0)" -gt 5242880 ]; then
+  mv -f "$LOG" "$LOG.1" 2>/dev/null || true
+fi
+printf '\n=== %s start ===\n' "$(date -Is 2>/dev/null || date)" >> "$LOG"
 # setsid (Linux) detaches from this terminal; macOS lacks it -> nohup+disown
 if command -v setsid >/dev/null 2>&1; then
-  setsid -f "$PY" "$SCRIPT_DIR/src/app.py" > "$LOG" 2>&1
+  setsid -f "$PY" "$SCRIPT_DIR/src/app.py" >> "$LOG" 2>&1
 else
-  nohup "$PY" "$SCRIPT_DIR/src/app.py" > "$LOG" 2>&1 &
+  nohup "$PY" "$SCRIPT_DIR/src/app.py" >> "$LOG" 2>&1 &
   disown
 fi
 
-# wait for it to come up (max ~10s)
-for _ in $(seq 1 10); do
+# wait for it to come up (max ~15s)
+for _ in $(seq 1 15); do
   sleep 1
-  if curl -s -m 2 "http://127.0.0.1:$PORT/" 2>/dev/null | grep -qi "llama-swap\|Llama RPC Farm"; then
-    echo "Web UI running at http://127.0.0.1:$PORT"
+  if _ui_up; then
+    echo "Web UI running at https://127.0.0.1:$PORT"
     echo "Logs: $LOG"
     exit 0
   fi

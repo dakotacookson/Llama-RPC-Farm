@@ -252,15 +252,90 @@ def client_context():
 # TCP proxy
 # ---------------------------------------------------------------------------
 
-def _pump(a, b):
+def _relay(a, b):
+    """Single-threaded bidirectional relay (one owner of each SSL object).
+
+    The old design ran two `_pump` threads per connection, so one thread did
+    `SSL_read` on a socket while another did `SSL_write` on the SAME `SSL*`.
+    OpenSSL forbids concurrent use of one SSL object; on Linux the record
+    scheduling usually hides it, but on Windows it corrupts/resets the stream
+    mid-transfer — the "RPC load aborts only over mTLS" bug. Here a single
+    thread relays both directions with non-blocking sockets + select, drains
+    SSLSocket.pending() (select can't see those bytes), and half-closes
+    properly (SHUT_WR on EOF instead of tearing the whole connection down).
+    """
+    import select
+    import ssl as _ssl
+    for s in (a, b):
+        try:
+            s.setblocking(False)
+        except OSError:
+            pass
+    pending = {a: bytearray(), b: bytearray()}
+    read_ok = {a: True, b: True}
+
+    def _peer(s):
+        return b if s is a else a
+
+    def _drain(s):
+        try:
+            while getattr(s, "pending", lambda: 0)() > 0:
+                more = s.recv(65536)
+                if not more:
+                    return False
+                pending[_peer(s)] += more
+        except (BlockingIOError, InterruptedError,
+                _ssl.SSLWantReadError, _ssl.SSLWantWriteError):
+            pass
+        except OSError:
+            return False
+        return True
+
     try:
         while True:
-            data = a.recv(65536)
-            if not data:
+            rl = [s for s in (a, b) if read_ok[s]]
+            wl = [s for s in (a, b) if pending[s]]
+            if not rl and not wl:
                 break
-            b.sendall(data)
-    except OSError:
-        pass
+            try:
+                r, w, _ = select.select(rl, wl, [], 1.0)
+            except (OSError, ValueError):
+                break
+            for s in w:
+                buf = pending[s]
+                try:
+                    n = s.send(buf)
+                    if n:
+                        del buf[:n]
+                except (BlockingIOError, InterruptedError,
+                        _ssl.SSLWantReadError, _ssl.SSLWantWriteError):
+                    pass
+                except OSError:
+                    return
+            for s in r:
+                if not read_ok[s]:
+                    continue
+                try:
+                    data = s.recv(65536)
+                except (BlockingIOError, InterruptedError,
+                        _ssl.SSLWantReadError, _ssl.SSLWantWriteError):
+                    continue
+                except OSError:
+                    data = b""
+                if not data:
+                    read_ok[s] = False
+                    try:
+                        _peer(s).shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
+                    continue
+                pending[_peer(s)] += data
+                if not _drain(s):
+                    read_ok[s] = False
+                    try:
+                        _peer(s).shutdown(socket.SHUT_WR)
+                    except OSError:
+                        pass
     finally:
         for s in (a, b):
             try:
@@ -338,10 +413,7 @@ class TLSProxy:
                     target, server_hostname=self.target_host)
                 if self.route_port:
                     target.sendall(struct.pack("!H", self.route_port))
-            threading.Thread(target=_pump, args=(conn, target),
-                             daemon=True).start()
-            threading.Thread(target=_pump, args=(target, conn),
-                             daemon=True).start()
+            _relay(conn, target)
         except Exception:
             for s in (conn, target):
                 try:
@@ -456,6 +528,14 @@ def refresh_local_proxies():
                 servers = dep.get("servers") or []
                 if not servers:
                     continue
+                # Mirror the launch path: it prepends the swap host before
+                # splitting, so a config that lists only the peer (e.g.
+                # servers: [winbox]) still yields that peer and a real RPC
+                # port. Reading `servers` literally here saw no peer and
+                # skipped the model, so the master proxy for its port was
+                # never created → "Cannot reach an RPC peer".
+                if host_name and host_name not in servers:
+                    servers = [host_name] + servers
                 _master, peers = rpc_manager._split_servers(
                     servers, host_name)
                 if not peers:

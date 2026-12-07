@@ -39,9 +39,14 @@ def _load_meta_disk():
         try:
             with open(_meta_cache_path(), "r", encoding="utf-8") as f:
                 raw = json.load(f) or {}
-            _meta_disk = {str(k): (str(v[0]), str(v[1]))
+            # Entries are 5-tuples: (arch, decision_type, tts, audio_in,
+            # vision_in). Shorter entries predate the multimodal
+            # capability fields — drop them so the next pass re-reads the
+            # header instead of reporting a stale "not capable".
+            _meta_disk = {str(k): (str(v[0]), str(v[1]), bool(v[2]),
+                                   bool(v[3]), bool(v[4]))
                           for k, v in raw.items()
-                          if isinstance(v, (list, tuple)) and len(v) >= 2}
+                          if isinstance(v, (list, tuple)) and len(v) >= 5}
         except Exception:
             _meta_disk = {}
         return _meta_disk
@@ -56,7 +61,8 @@ def _save_meta_disk():
             os.makedirs(os.path.dirname(path), exist_ok=True)
             tmp = path + f".tmp.{os.getpid()}"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({k: [v[0], v[1]] for k, v in data.items()},
+                json.dump({k: [v[0], v[1]] + [bool(x) for x in v[2:5]]
+                           for k, v in data.items()},
                           f, separators=(",", ":"))
             os.replace(tmp, path)
         except Exception:
@@ -64,31 +70,95 @@ def _save_meta_disk():
 
 
 def _get_model_meta(gguf_path):
+    """One header read per GGUF: (arch, decision_type, tts, audio_in,
+    vision_in). All three capability flags come from the same metadata
+    dict so a single read answers every multimodal route's gate."""
     if not gguf_path or not gguf_path.lower().endswith('.gguf'):
-        return "unknown", ""
+        return "unknown", "", False, False, False
     if gguf_path in _meta_cache:
         return _meta_cache[gguf_path]
     disk = _load_meta_disk()
     if gguf_path in disk:
         _meta_cache[gguf_path] = disk[gguf_path]
         return disk[gguf_path]
-    arch, dtype = "unknown", ""
+    row = ("unknown", "", False, False, False)
     try:
         meta = gguf_inspect.metadata(path_resolver.resolve_local(gguf_path))
         arch = str(meta.get("general.architecture", "") or "").strip().lower() \
             or "unknown"
+        dtype = ""
         if arch != "unknown":
             dtype = str(meta.get(f"{arch}.decision.type", "") or "") \
                 .strip().lower()
+        row = (arch, dtype, _tts_from_meta(meta),
+               _audio_in_from_meta(meta), _vision_in_from_meta(meta))
     except Exception:
         pass
-    _meta_cache[gguf_path] = (arch, dtype)
+    _meta_cache[gguf_path] = row
     try:
         with _meta_lock:
-            disk[gguf_path] = (arch, dtype)
+            disk[gguf_path] = row
     except Exception:
         pass
-    return arch, dtype
+    return row
+
+
+def _tts_from_meta(meta):
+    """Does this GGUF carry an audio-generation (speech) path?
+
+    Mirrors llama.cpp's own gate: a model/projector is TTS-capable when the
+    multimodal helper reports a non-NONE gen-audio type. Two metadata
+    markers expose that without loading weights:
+
+    * the PROJECTOR (mmproj) sets `clip.has_gen_audio_encoder` (the
+      gen-audio encoder the helper needs), and
+    * the base model ships a `tts` chat template
+      (`tokenizer.chat_templates` / `tokenizer.chat_template.tts`), which
+      llama.cpp's `/tts` renders the prompt from.
+    """
+    m = meta or {}
+    if m.get("clip.has_gen_audio_encoder"):
+        return True
+    tmpls = m.get("tokenizer.chat_templates")
+    if isinstance(tmpls, (list, tuple)) and "tts" in [
+            str(t).strip().lower() for t in tmpls]:
+        return True
+    if m.get("tokenizer.chat_template.tts"):
+        return True
+    gen = str(m.get("clip.gen.audio.projector_type", "") or "").strip()
+    return bool(gen)
+
+
+def _audio_in_from_meta(meta):
+    """Does this GGUF accept audio INPUT (ASR / audio understanding)?
+
+    llama.cpp keys audio input off the multimodal projector, exactly like
+    vision: `clip.has_audio_encoder` is the marker clip.cpp reads to build
+    the audio encoder. An omni model's projector sets both this and the
+    vision/gen-audio markers, so all three capabilities coexist. The
+    `clip.audio.*` hparams are a fallback for projectors that omit the
+    boolean but still declare an audio tower.
+    """
+    m = meta or {}
+    if m.get("clip.has_audio_encoder"):
+        return True
+    if str(m.get("clip.audio.projector_type", "") or "").strip():
+        return True
+    return bool(m.get("clip.audio.block_count"))
+
+
+def _vision_in_from_meta(meta):
+    """Does this GGUF accept image INPUT?
+
+    Same projector gate as audio: `clip.has_vision_encoder`, with the
+    `clip.vision.*` hparams as fallback.
+    """
+    m = meta or {}
+    if m.get("clip.has_vision_encoder"):
+        return True
+    if str(m.get("clip.vision.projector_type", "") or "").strip():
+        return True
+    return bool(m.get("clip.vision.block_count"))
 
 
 def _bulk_model_meta(paths):
@@ -112,6 +182,26 @@ def _get_decision_type(gguf_path):
     so the editor/safe-defaults treat them like a distinct model class
     (same shape as embeddings/ASR, not chat)."""
     return _get_model_meta(gguf_path)[1]
+
+
+def _get_tts_capable(gguf_path):
+    """True when this GGUF declares an audio-generation (speech) path.
+    Base models advertise a `tts` chat template; projectors advertise
+    `clip.has_gen_audio_encoder`. Both are header-only reads."""
+    return _get_model_meta(gguf_path)[2]
+
+
+def _get_audio_in_capable(gguf_path):
+    """True when this GGUF accepts audio INPUT (ASR / audio understanding).
+    Projectors advertise `clip.has_audio_encoder`."""
+    return _get_model_meta(gguf_path)[3]
+
+
+def _get_vision_in_capable(gguf_path):
+    """True when this GGUF accepts image INPUT. Projectors advertise
+    `clip.has_vision_encoder`."""
+    return _get_model_meta(gguf_path)[4]
+
 
 BASE_DIR = data_dir()
 CONFIG_DIR = os.path.join(BASE_DIR, "config")
@@ -724,6 +814,20 @@ def list_models():
     for data in candidates:
         data["architecture"] = _get_model_architecture(data.get("base_path"))
         data["decision_type"] = _get_decision_type(data.get("base_path"))
+        # Multimodal capabilities all come from the projector when one is
+        # configured, else from the base GGUF itself. They are independent:
+        # an omni model's single projector sets the gen-audio (TTS), audio
+        # input, AND vision markers at once, so all three can be true.
+        flags = data.get("flags") or {}
+        mmproj = flags.get("mmproj")
+        base_path = data.get("base_path")
+
+        def _cap(fn):
+            return bool((fn(mmproj) if mmproj else False) or fn(base_path))
+
+        data["tts_capable"] = _cap(_get_tts_capable)
+        data["audio_in_capable"] = _cap(_get_audio_in_capable)
+        data["vision_in_capable"] = _cap(_get_vision_in_capable)
         data["variants"] = _filtered_variants(data)
         models.append(data)
     return models

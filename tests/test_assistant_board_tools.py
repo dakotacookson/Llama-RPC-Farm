@@ -68,7 +68,9 @@ def test_board_alert_uses_builtin_inbox():
 
 def test_loop_limits_defaults():
     rounds, same = asst._loop_limits("nobody", "")
-    assert rounds >= 1 and same >= 1
+    # Tool rounds are uncapped by design (0 = unlimited); the identical-call
+    # guard is still >= 1.
+    assert rounds == 0 and same >= 1
 
 
 def test_boards_scope_tools_and_owner_global():

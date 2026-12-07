@@ -20,6 +20,18 @@ from farm_addons import memory_brain, skills
 
 SUCCESS_MARKERS = ("action: landed", "action: review_pass", "status: done")
 
+# Board cards created by the farm's own e2e / self-test / smoke suites are not
+# real reusable procedures; learning from them only produces phantom
+# candidates. Titles matching this prefix set are skipped (env-overridable).
+_IGNORE_RE = re.compile(os.environ.get(
+    "FARM_LEARNING_IGNORE",
+    r"^(?:e2e[-_]|self-test|smoke-test|kanban|crud-smoke|verify-|part-\d+|"
+    r"test-|matrix-)"), re.I)
+
+
+def _ignored(title) -> bool:
+    return bool(_IGNORE_RE.search(str(title or "").strip()))
+
 
 def _path(owner):
     return os.path.join(memory_brain.state_dir(owner), "learning.json")
@@ -29,9 +41,24 @@ def _load(owner):
     try:
         with open(_path(owner), encoding="utf-8") as f:
             data = json.load(f)
-        return data if isinstance(data, list) else []
+        if not isinstance(data, list):
+            return []
     except (OSError, ValueError):
         return []
+    # Collapse duplicate ids (older builds staged the same candidate more
+    # than once under concurrency); keep the newest record per id.
+    out = {}
+    for x in data:
+        if not isinstance(x, dict):
+            continue
+        cid = str(x.get("id") or "")
+        if not cid:
+            out[id(x)] = x
+            continue
+        prev = out.get(cid)
+        if prev is None or (x.get("created") or 0) >= (prev.get("created") or 0):
+            out[cid] = x
+    return list(out.values())
 
 
 def _save(owner, items):
@@ -71,7 +98,7 @@ def propose(owner):
             continue
         title = _title_of(text)
         slug = _slug(title)
-        if not title or not slug or slug in installed:
+        if not title or not slug or slug in installed or _ignored(title):
             continue
         key = hashlib.sha1(slug.encode()).hexdigest()[:16]
         if key in existing:

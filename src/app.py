@@ -29,7 +29,7 @@ if "PYTEST_CURRENT_TEST" not in os.environ:
                       or os.environ.get("LLAMA_FARM_PORT") or "8199"))
 
 from fastapi import FastAPI, Request
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -772,6 +772,27 @@ def _asset_version():
     except OSError:
         mt = "0"
     return f"{mt}-{_DAEMON_BOOT}"
+
+
+@app.get("/health")
+async def _app_health():
+    """Unauthenticated readiness probe (used by the reconnect overlay/SW)."""
+    return JSONResponse({"ok": True})
+
+
+@app.get("/sw.js")
+async def _service_worker():
+    """Service worker at root scope so it can cover navigation to any path."""
+    path = os.path.join(ASSET_DIR, "ui", "static", "sw.js")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            body = f.read()
+    except OSError:
+        body = "/* service worker unavailable */\n"
+    return Response(
+        content=body, media_type="application/javascript",
+        headers={"Service-Worker-Allowed": "/",
+                 "Cache-Control": "no-cache, max-age=0"})
 
 
 @app.get("/", response_class=HTMLResponse)

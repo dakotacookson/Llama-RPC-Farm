@@ -624,11 +624,12 @@ async def proxy(request: Request, path: str):
         except Exception:
             load_balance.release(_lb_choice)
             raise
-        # Only load-balanced cold starts are retried. llama-swap can
-        # transiently return "group is shutting down" / "upstream exited
-        # prematurely" while a replica is still warming; clients should
-        # never see that internal race.
-        if _lb_choice and upstream_resp.status_code in (500, 502, 503):
+        # Retry transient 5xx for ANY model (not just load-balanced replicas):
+        # llama-swap returns "group is shutting down" / "upstream exited
+        # prematurely" while a --watch-config reload stops and restarts the
+        # upstream. A single/remote-local model hit by a config reload should
+        # retry into the reloaded group instead of surfacing a 500.
+        if upstream_resp.status_code in (500, 502, 503):
             _ct = upstream_resp.headers.get("content-type", "")
             if _ct.startswith("application/json"):
                 _err = await upstream_resp.aread()
@@ -636,13 +637,14 @@ async def proxy(request: Request, path: str):
                 _transient = any(x in _txt for x in (
                     "group is shutting down", "exited prematurely",
                     "starting", "upstream process exited",
-                    "connection refused", "temporarily unavailable"))
-                if _transient and _attempt < 3:
+                    "connection refused", "temporarily unavailable",
+                    "shutting down"))
+                if _transient and _attempt < 4:
                     await upstream_resp.aclose()
                     load_balance.release(_lb_choice)
                     if _cold_key:
                         _warm_cache.pop(_cold_key, None)
-                    await asyncio.sleep(0.75 * (_attempt + 1))
+                    await asyncio.sleep(1.5 * (_attempt + 1))
                     _attempt += 1
                     continue
                 await upstream_resp.aclose()
@@ -663,7 +665,6 @@ async def proxy(request: Request, path: str):
     # content length as they stream past (see counting below)
     if _gen and _uname:
         _ct = upstream_resp.headers.get("content-type", "")
-        print(f"[usage] branch ct={_ct!r} name={_uname} mid={mid}", flush=True)
         if _ct.startswith("application/json"):
             try:
                 data = await upstream_resp.aread()
@@ -703,7 +704,7 @@ async def proxy(request: Request, path: str):
                              media_type="application/json")
             except Exception:
                 pass
-        else:
+        elif _ct.startswith("text/event-stream"):
             # streaming: count content deltas in the background closer
             return StreamingResponse(
                 _counting_stream(upstream_resp, {
@@ -716,6 +717,13 @@ async def proxy(request: Request, path: str):
                              "content-length", "transfer-encoding",
                              "connection")},
                 background=_CloseBg(upstream_resp, _lb_choice))
+        else:
+            # BINARY body (audio/speech WAV, generated images): the SSE
+            # counter would scan the payload as text and record a bogus
+            # token row. Record one tokenless row here; the body streams
+            # through verbatim at the tail below.
+            _uc.record(_uname, path, mid, upstream_resp.status_code,
+                       _dur, None, estimated=True)
 
     # model list: rewrite the JSON body to the caller's view and hide
     # load-balancing replica ids behind their public model

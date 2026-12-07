@@ -99,14 +99,26 @@ class EngineAdapter(Protocol):
         """Engine×OS gate -> [str] errors."""
         ...
 
-    def asr_language_system_message(self, language: str) -> str | None:
+    def asr_language_system_message(self, language: str,
+                                    model_id: str | None = None) -> str | None:
         """System-message prefix forcing ASR language -> str, or None when
         the engine has no equivalent (sending it would be a no-op or leak
-        into the transcript)."""
+        into the transcript).
+
+        `model_id` lets the adapter pick the prompt format the MODEL was
+        trained with: families disagree (Qwen3-ASR wants
+        `language X<asr_text>`, LFM3-Omni wants `Perform ASR in X.`) and
+        sending the wrong one degrades or corrupts the transcript.
+        Adapters that have a single format may ignore it."""
         ...
 
     def filter_audio_models(self, models) -> list:
         """Audio/ASR-capable models from cfg.list_models() output."""
+        ...
+
+    def filter_tts_models(self, models) -> list:
+        """Text-to-speech capable models from cfg.list_models() output
+        (the model can GENERATE audio, not just accept it)."""
         ...
 
     def filter_vision_models(self, models) -> list:
@@ -254,24 +266,42 @@ class LlamaCppAdapter(UiHintsMixin):
         """llama.cpp accepts any farm host — no engine×OS restriction."""
         return []
 
-    def asr_language_system_message(self, language):
-        # Qwen3-ASR: appending "language X<asr_text>" after the generation
-        # prompt forces the language (matches qwen-asr's force_language).
-        # As a system message it lands right before the generation prompt —
-        # verified equivalent in llama-server. This is the SAME message the
-        # audio endpoint has always sent (byte-identical payloads); other
-        # engines return None via their own adapter.
-        if language and language != "None":
-            return f"language {language}<asr_text>"
-        return None
+    def asr_language_system_message(self, language, model_id=None):
+        # Language forcing is per-FAMILY: the prompt that forces it is part
+        # of the model's training, not a llama.cpp-wide convention, so the
+        # wrong one degrades or corrupts the transcript.
+        #
+        #   Qwen3-ASR  -> "language X<asr_text>"  (qwen-asr's force_language)
+        #   LFM3-Omni  -> "Perform ASR in X."     (Liquid's model card)
+        #
+        # Both land as a system message right before the generation prompt —
+        # verified equivalent to the CLI's -sys for Qwen3-ASR, and the exact
+        # form the LFM3 card documents. A model with neither family's
+        # format gets the Qwen3-ASR default, which is what the audio
+        # endpoint has always sent (byte-identical payloads for existing
+        # ASR configs).
+        if not language or language == "None":
+            return None
+        mid = str(model_id or "").lower()
+        if "lfm" in mid:
+            return f"Perform ASR in {language}."
+        return f"language {language}<asr_text>"
 
     def filter_audio_models(self, models):
-        # ASR models: audio-capable GGUFs (audio flag or asr/whisper in id).
+        # Audio INPUT (ASR / audio understanding) comes from GGUF metadata
+        # (config_loader._get_audio_in_capable): the projector's
+        # `clip.has_audio_encoder`, the same marker llama.cpp's clip.cpp
+        # reads to build the audio encoder. Name heuristics ("asr"/"whisper"
+        # in the id) cannot see an omni model that accepts audio AND chats
+        # AND speaks, so metadata is the primary gate; the old flags/id
+        # heuristic stays as a fallback for configs whose projector is not
+        # declared (external servers, no GGUF to read).
         out = []
         for m in models:
             flags = m.get("flags") or {}
             mid = (m.get("model_id") or "").lower()
-            if flags.get("audio") or "asr" in mid or "whisper" in mid:
+            if (m.get("audio_in_capable") or flags.get("audio")
+                    or "asr" in mid or "whisper" in mid):
                 out.append(m)
         return out
 
@@ -286,14 +316,33 @@ class LlamaCppAdapter(UiHintsMixin):
                 out.append(m)
         return out
 
+    def filter_tts_models(self, models):
+        # Speech GENERATION (llama.cpp /v1/audio/speech). The capability
+        # comes from GGUF metadata (config_loader._get_tts_capable): the
+        # projector's clip.has_gen_audio_encoder or the base model's `tts`
+        # chat template — the same markers llama.cpp gates /tts on. Name
+        # heuristics cannot see an omni model that chats AND speaks.
+        out = []
+        for m in models:
+            if m.get("tts_capable") or (m.get("flags") or {}).get("tts"):
+                out.append(m)
+        return out
+
     def filter_vision_models(self, models):
-        # heuristic: model has an mmproj projector configured (required for
-        # image input) — a llama.cpp projector concept. runtime: custom
-        # models opt in explicitly via custom.vision (external servers
-        # have no mmproj flag to detect).
+        # Image INPUT. Primary gate is GGUF metadata
+        # (config_loader._get_vision_in_capable -> `clip.has_vision_encoder`),
+        # i.e. the projector really carries a vision tower — not merely that
+        # an mmproj is configured. That distinction matters for a
+        # speech-only projector, which sets mmproj but no vision encoder.
+        # The mmproj-flag fallback stays for configs whose projector cannot
+        # be read; runtime: custom models opt in via custom.vision
+        # (external servers have no mmproj flag to detect).
         out = []
         for m in models:
             flags = m.get("flags") or {}
+            if m.get("vision_in_capable"):
+                out.append(m)
+                continue
             if flags.get("mmproj"):
                 out.append(m)
                 continue

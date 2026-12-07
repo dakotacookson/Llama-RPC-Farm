@@ -12,6 +12,14 @@ function on(sel, evt, fn) {
 }
 console.log("[ui] app.js loaded");
 
+/* Service worker: if the farm is restarting and you reload, it serves an
+   animated "starting…" page and reloads once /health answers. */
+try {
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("/sw.js", { scope: "/" }).catch(() => {});
+  }
+} catch (_) {}
+
 /* Never surface implementation errors to the user. API errors keep their
    message (they are actionable); Reference/Type/Syntax errors and other
    engine-level failures become a generic, refresh-oriented message. */
@@ -28,9 +36,101 @@ function _friendlyError(e) {
   return msg || "Something went wrong.";
 }
 
+/* Reconnect overlay — shown when a fetch fails at the network level (the app
+   is restarting / briefly unreachable). It polls /health and reloads once the
+   farm answers. The service worker covers the same case on a full reload. */
+let _farmReconnectEl = null, _farmReconnectTimer = 0, _farmReconnectAt = 0;
+
+function _isNetworkError(e) {
+  const n = String((e && e.name) || "");
+  const m = String((e && e.message) || e || "");
+  return n === "TypeError" ||
+    /NetworkError|Failed to fetch|Load failed|Network request failed|connection (refused|reset)|ERR_CONNECTION|ERR_NETWORK/i.test(m);
+}
+
+function _farmShowReconnect() {
+  if (_farmReconnectEl) return;
+  const el = document.createElement("div");
+  el.id = "farm-reconnect";
+  el.style.cssText = "position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:radial-gradient(1200px 700px at 50% -10%,#16233a 0%,#0b0f14 55%);color:#e7eef7;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden";
+  el.innerHTML = `
+    <style>
+      #farm-reconnect .rc-bg{position:fixed;inset:-20%;filter:blur(10px);animation:rcDrift 14s ease-in-out infinite alternate;
+        background:radial-gradient(closest-side,rgba(78,161,255,.16),transparent 70%) 20% 30%/45% 45% no-repeat,
+                   radial-gradient(closest-side,rgba(139,92,246,.16),transparent 70%) 80% 70%/50% 50% no-repeat}
+      @keyframes rcDrift{from{transform:translate3d(-2%,-1%,0) scale(1)}to{transform:translate3d(3%,2%,0) scale(1.08)}}
+      #farm-reconnect .rc-card{position:relative;text-align:center;padding:40px 44px;max-width:540px}
+      #farm-reconnect .rc-ring{width:112px;height:112px;margin:0 auto 26px;position:relative}
+      #farm-reconnect .rc-ring i{position:absolute;inset:0;border-radius:50%;border:2px solid transparent;
+        border-top-color:#4ea1ff;border-right-color:#8b5cf6;animation:rcSpin 1.15s linear infinite}
+      #farm-reconnect .rc-ring i:nth-child(2){inset:12px;border-top-color:#8b5cf6;border-right-color:transparent;
+        border-left-color:#4ea1ff;animation-duration:1.7s;animation-direction:reverse}
+      #farm-reconnect .rc-ring i:nth-child(3){inset:24px;border-top-color:#4ea1ff;border-right-color:transparent;
+        border-bottom-color:#8b5cf6;animation-duration:2.3s}
+      #farm-reconnect .rc-ring b{position:absolute;inset:34px;border-radius:50%;
+        background:linear-gradient(135deg,#4ea1ff,#8b5cf6);box-shadow:0 0 28px rgba(78,161,255,.55);
+        animation:rcPulse 1.9s ease-in-out infinite}
+      @keyframes rcSpin{to{transform:rotate(360deg)}}
+      @keyframes rcPulse{0%,100%{transform:scale(.9);opacity:.85}50%{transform:scale(1.06);opacity:1}}
+      #farm-reconnect h1{margin:0 0 8px;font-size:22px;font-weight:650}
+      #farm-reconnect p{margin:0;color:#7d8aa0;font-size:14px}
+      #farm-reconnect .rc-bar{margin:26px auto 0;width:240px;height:4px;border-radius:4px;background:#1b2432;overflow:hidden}
+      #farm-reconnect .rc-bar span{display:block;height:100%;width:38%;border-radius:4px;
+        background:linear-gradient(90deg,#4ea1ff,#8b5cf6);animation:rcSlide 1.4s ease-in-out infinite}
+      @keyframes rcSlide{0%{transform:translateX(-110%)}100%{transform:translateX(370%)}}
+      #farm-reconnect .rc-slow{margin-top:14px;font-size:12px;color:#5f6b7f;opacity:0;transition:opacity .5s}
+      #farm-reconnect .rc-slow.on{opacity:1}
+    </style>
+    <div class="rc-bg"></div>
+    <div class="rc-card">
+      <div class="rc-ring"><i></i><i></i><i></i><b></b></div>
+      <h1>Reconnecting to Llama RPC Farm…</h1>
+      <p id="rc-msg">The server is restarting. Waiting for it to come back up.</p>
+      <div class="rc-bar"><span></span></div>
+      <p class="rc-slow" id="rc-slow">This usually takes ~20–30s after a restart.</p>
+    </div>`;
+  document.body.appendChild(el);
+  _farmReconnectEl = el;
+  _farmReconnectAt = Date.now();
+  const tick = async () => {
+    try {
+      const r = await fetch("/health?t=" + Date.now(), { cache: "no-store" });
+      if (r && (r.ok || r.status < 500)) { location.reload(); return; }
+    } catch (_) {}
+    const slow = el.querySelector("#rc-slow");
+    if (slow && Date.now() - _farmReconnectAt > 12000) slow.classList.add("on");
+    _farmReconnectTimer = setTimeout(tick, 1500);
+  };
+  _farmReconnectTimer = setTimeout(tick, 800);
+}
+
+/* Cover every fetch (including the streaming chat path), not just api(). */
+try {
+  const _isFarmOrigin = (input) => {
+    try {
+      const u = new URL(typeof input === "string" ? input
+                        : (input && input.url) || "", location.href);
+      return u.origin === location.origin;
+    } catch (_) { return true; }
+  };
+  const _origFetch = window.fetch.bind(window);
+  window.fetch = async (...args) => {
+    try { return await _origFetch(...args); }
+    catch (e) {
+      // Only a failure to the farm's own origin means the UI is down.
+      // Cross-origin tests (e.g. a plain-http :8090 fetch from an https
+      // page) fail for mixed-content reasons and must not raise the
+      // reconnect overlay.
+      if (_isNetworkError(e) && _isFarmOrigin(args[0])) _farmShowReconnect();
+      throw e;
+    }
+  };
+} catch (_) {}
+
 let _uiErrorToastAt = 0;
 function _uiSurfaceError(e) {
   try { console.error("[ui] uncaught", e); } catch (_) {}
+  if (_isNetworkError(e)) { _farmShowReconnect(); return; }
   try {
     const now = Date.now();
     if (now - _uiErrorToastAt > 8000 && typeof toast === "function") {
@@ -145,7 +245,13 @@ async function api(method, url, body, signal) {
   opts.headers["X-Assistant-Client"] = _assistantClientId;
   if (body !== undefined) opts.body = JSON.stringify(body);
   if (signal) opts.signal = signal;
-  const res = await fetch(url, opts);
+  let res;
+  try {
+    res = await fetch(url, opts);
+  } catch (e) {
+    if (_isNetworkError(e)) _farmShowReconnect();
+    throw e;
+  }
   if (!res.ok) {
     // Session expired / not signed in: surface the login modal instead of a
     // wall of failing calls. (Don't loop on the login call's own 401.)
@@ -433,7 +539,7 @@ function switchToTab(name) {
 }
 
 const _SWAP_TABS = new Set(["assistant", "chat", "vision", "audio",
-                           "embeddings", "decision"]);
+                           "tts", "embeddings", "decision"]);
 let _swapStarting = null;
 
 function _reloadSwapTab(name) {
@@ -441,6 +547,7 @@ function _reloadSwapTab(name) {
   if (name === "chat") return loadChat();
   if (name === "vision") return loadVisionModels();
   if (name === "audio") return loadAudioModels();
+  if (name === "tts") return loadTtsModels();
   if (name === "embeddings") return loadEmbeddingModels();
   if (name === "decision") return loadDecisionModels();
 }
@@ -891,7 +998,7 @@ async function loadMyKey() {
   if (!card) return;
   try {
     const k = await api("GET", "/api/auth/my-key");
-    const url = `${location.protocol}//${location.hostname}:8090/v1`;
+    const url = `http://${location.hostname}:8090/v1`;
     card.dataset.credKey = k.key;
     card.dataset.credUrl = url;
     card.hidden = false;
@@ -1335,7 +1442,7 @@ const _CATALOG_GRANTS = [
   ["plugins", "Plugin catalog", "npm/OpenCode plugins"],
 ];
 const _SURFACE_GRANTS = [
-  ["tests", "Tests", "Chat · vision · audio · embeddings · decision"],
+  ["tests", "Tests", "Chat · vision · audio · speech · embeddings · decision"],
   ["serve", "Serve", "Launch · serve groups · activity · performance"],
   ["logs", "Logs", "Live proxy and upstream log stream"],
   ["code_terminals", "Code terminals", "Admin embedded terminal"],
@@ -1707,6 +1814,20 @@ function wireKeyEditorChips() {
       const el = $("#acc-qdrant-restrict");
       if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
       syncQdrantAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-agents-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-agents-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncAgentsAccessChips();
+    });
+  });
+  document.querySelectorAll("#chips-harness-access .hw-chip").forEach(b => {
+    b.addEventListener("click", () => {
+      const el = $("#acc-harness-restrict");
+      if (el) el.value = b.dataset.value === "selected" ? "true" : "false";
+      syncHarnessAccessChips();
     });
   });
 }
@@ -6298,6 +6419,7 @@ const _MODEL_TAG_STYLE = {
   chat:      "background:var(--accent-dim);color:var(--accent)",
   vision:    "background:#3b2a5a;color:#d7c4ff",
   speech:    "background:#4a2f16;color:#ffd39b",
+  tts:       "background:#3a1f4a;color:#f0b8ff",
   embedding: "background:#123f3a;color:#9ff0df",
   decision:  "background:var(--ok-dim);color:var(--ok)",
 };
@@ -6616,7 +6738,7 @@ function _featureTabAllowed(tab) {
   }[tab];
   if (addon) return f.addons ? f.addons[addon] !== false : true;
   const surface = {
-    chat: "tests", vision: "tests", audio: "tests",
+    chat: "tests", vision: "tests", audio: "tests", tts: "tests",
     embeddings: "tests", decision: "tests",
     launch: "serve", servegroups: "serve", swapmetrics: "serve",
     perf: "serve", logs: "logs", terminal: "code_terminals",
@@ -8199,44 +8321,24 @@ async function loadLaunch() {
       const mid = card.dataset.model;
       const variant = card.dataset.variant || "";
       const key = variant ? `${mid}--${variant}` : mid;
-      const base = `http://${window.location.hostname}:8090`;
-      const headers = {"Content-Type": "application/json"};
-      if (_accessKey) headers["Authorization"] = `Bearer ${_accessKey}`;
       btn.disabled = true; btn.textContent = "loading…";
       card.dataset.loading = "1";
       refreshLaunchCard(card);
       try {
-        // Ensure llama-swap has the current model config, then call the
-        // REAL API exactly like a client would (same endpoints the Chat /
-        // Tests tabs use) — no server-side warmup imitation.
+        // Same-origin server route: pushes the config, then warms the model
+        // through the gateway with this user's identity (decision/embedding/
+        // chat aware, transient-5xx retry). Never fetch http://…:8090 from
+        // this HTTPS page — the browser blocks it as mixed content.
         await api("POST", "/api/swap/push");
         await new Promise(res => setTimeout(res, 2300)); // watch-config poll
-        let path, payload;
-        if (decSet.has(mid)) {
-          path = "/v1/systemone";
-          payload = { model: key, state: "warmup",
-                      questions: { route: { type: "choice",
-                        instructions: "Pick one",
-                        criteria: { yes: 1, no: 2 } } } };
-        } else if (embSet.has(mid)) {
-          path = "/v1/embeddings";
-          payload = { model: key, input: "hi" };
-        } else {
-          path = "/v1/chat/completions";
-          payload = { model: key, max_tokens: 1,
-                      messages: [{ role: "user", content: "hi" }] };
-        }
-        const r = await fetch(base + path, {
-          method: "POST", credentials: "include", headers,
-          body: JSON.stringify(payload),
-        });
-        let detail = "";
-        if (!r.ok) {
-          try { detail = (await r.json())?.error?.message || `HTTP ${r.status}`; }
-          catch (_) { detail = `HTTP ${r.status}`; }
-        }
-        // A decision/embedding warmup may return a non-2xx while still
-        // loading the model; confirm against swap's loaded list.
+        let loadErr = "";
+        try {
+          const r = await api("POST",
+                              `/api/swap/load/${encodeURIComponent(key)}`);
+          if (r && r.ok === false && r.error) loadErr = r.error;
+        } catch (e) { loadErr = e.message || String(e); }
+        // A warmup can load the model while its completion response errors;
+        // confirm against swap's loaded list either way.
         let loaded = false;
         for (let i = 0; i < 40; i++) {
           await new Promise(res => setTimeout(res, 500));
@@ -8245,7 +8347,7 @@ async function loadLaunch() {
             if ((l.loaded || []).includes(key)) { loaded = true; break; }
           } catch (_) { /* keep polling */ }
         }
-        if (!loaded && !r.ok) throw new Error(detail);
+        if (!loaded && loadErr) throw new Error(loadErr);
         loadedNotice(key, key);
         loadLaunch();
       } catch (err) {
@@ -8399,28 +8501,12 @@ on("#dec-run","click", async ()=>{
     // ONE test path: straight through the llama-swap frontend, which
     // (v262+) routes POST /v1/systemone to the model named in the body —
     // same single-endpoint pattern as the other test tabs' swap routes.
-    // through the FARM GATEWAY (:8090): it carries the access key +
-    // per-model scoping AND usage tracking — direct llama-swap calls
-    // (v262 routes /v1/systemone by body model) bypass key accounting
-    // entirely, so decision/embedding/audio/vision usage vanished.
-    const st = await api("GET", "/api/swap/status");
-    if(!st.running) throw new Error("swap not running — Launch All first");
-    // GATEWAY origin (:8090 on the host serving this page): carries the
-    // access key (window.__keyHeader) → per-key scoping + usage row;
-    // llama-swap :8080 would bypass accounting entirely
-    const r = await fetch(`http://${window.location.hostname}:8090/v1/systemone`, {
-      method: "POST",
-      credentials: "include",   // session cookie → gateway resolves grants
-      headers: {"Content-Type": "application/json",
-                ...(_accessKey ? {Authorization: `Bearer ${_accessKey}`} : {})},
-      body: JSON.stringify({model, state, questions}),
-    });
-    if(!r.ok){
-      let msg = `HTTP ${r.status}`;
-      try { msg = (await r.json())?.error?.message || msg; } catch(_){}
-      throw new Error(msg);
-    }
-    const resp = await r.json();
+    // Same-origin HTTPS route on the farm app; it forwards to the :8090
+    // gateway server-side (key scoping + usage). A direct browser fetch to
+    // http://host:8090 from this HTTPS page is blocked as mixed content and
+    // surfaced as a bogus "reconnecting" overlay.
+    const resp = await api("POST", "/api/decision",
+                           { model, state, questions });
     let html = "";
     for(const [qid, ans] of Object.entries(resp.answers || {})){
       if(ans.type === "choice"){
@@ -8735,6 +8821,67 @@ on("#aud-run","click", async ()=>{
 // auto-load when tab opened
 document.querySelectorAll('nav button[data-tab="audio"]').forEach(btn=>{
   btn.addEventListener('click', ()=> setTimeout(loadAudioModels, 200));
+});
+
+/* ---------------- text-to-speech (TTS) test ---------------- */
+async function loadTtsModels(){
+  const sel = $("#tts-model");
+  const status = $("#tts-status");
+  if(!sel) return;
+  try{
+    const models = await api("GET", "/api/tts/models");
+    const ids = models.map(m=>m.model_id);
+    // Unlike Audio, TTS has no record step to gate on: the button is
+    // enabled as soon as a speaking model is selectable.
+    const run = $("#tts-run");
+    if(!ids.length){
+      sel.innerHTML = '<option value="">(no TTS models — add an omni/speech gguf)</option>';
+      if(run) run.disabled = true;
+      if(status){ status.textContent="no TTS models"; status.className="serving-ind status-warn"; }
+      return;
+    }
+    const prev = sel.value;
+    sel.innerHTML = ids.map(id=>`<option value="${escHtml(id)}">${escHtml(id)}</option>`).join("");
+    if(prev && ids.includes(prev)) sel.value = prev;
+    if(run) run.disabled = !sel.value;
+    if(status){ status.textContent=`${ids.length} TTS model(s)`; status.className="serving-ind status-ok"; }
+  }catch(e){
+    if(status){ status.textContent="error"; status.className="serving-ind status-bad"; }
+  }
+}
+on("#tts-refresh","click", loadTtsModels);
+on("#tts-run","click", async ()=>{
+  const model = $("#tts-model")?.value?.trim();
+  const input = $("#tts-input")?.value ?? "";
+  const lang = $("#tts-lang")?.value || "en";
+  const voice = $("#tts-voice")?.value || "";
+  const out = $("#tts-output");
+  const btn = $("#tts-run");
+  if(!model){ toast("Pick a TTS model", "bad"); return; }
+  if(!input.trim()){ toast("Type some text to speak", "bad"); return; }
+  const t0 = Date.now();
+  btn.disabled = true; btn.textContent = "synthesizing…";
+  if(out) out.innerHTML = `<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Loading ${escHtml(model)} if needed (may take 30s+)…</p>`;
+  try{
+    // llama.cpp answers /v1/audio/speech with raw WAV bytes; the /api/tts
+    // route wraps them in a data URI so the panel can play and re-play
+    // the clip without a second model call.
+    const r = await api("POST", "/api/tts", { model, input, lang, voice });
+    const secs = ((Date.now()-t0)/1000).toFixed(1);
+    const kb = (r.bytes/1024).toFixed(1);
+    if(out) out.innerHTML =
+      `<p class="status-ok">${secs}s · ${kb} KB · ${escHtml(r.mime)}</p>`
+      + `<audio controls autoplay style="width:100%" src="${r.audio}"></audio>`
+      + `<p class="hint"><a download="tts.wav" href="${r.audio}">Download WAV</a></p>`;
+    toast("Speech synthesized", "ok");
+  }catch(e){
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
+    toast(e.message, "bad");
+  }
+  btn.disabled = false; btn.textContent = "Synthesize";
+});
+document.querySelectorAll('nav button[data-tab="tts"]').forEach(btn=>{
+  btn.addEventListener('click', ()=> setTimeout(loadTtsModels, 200));
 });
 
 /* ---------------- Connect a client ---------------- */
@@ -15481,6 +15628,46 @@ function renderAccessAgentsGrid(items, selected) {
   });
 }
 
+function renderAccessHarnessGrid(items, selected) {
+  const grid = $("#acc-harness-grid");
+  if (!grid) return;
+  accessHarnessSel = new Set(selected || []);
+  grid.innerHTML = (items || []).map(h => {
+    const id = String(h.id || "");
+    const on = accessHarnessSel.has(id);
+    const label = String(h.label || id);
+    const sub = h.available === false
+      ? (h.code ? `unavailable (${h.code})` : "unavailable")
+      : String(h.driver || "");
+    return `<div class="server-chip acc-model-card${on ? " sel" : ""}" data-acc-harness="${escHtml(id)}" title="${escHtml(label)}">
+      <input type="checkbox" ${on ? "checked" : ""} tabindex="-1">
+      <i class="fa-solid fa-terminal chip-icon"></i>
+      <span class="chip-name">${escHtml(label)}</span>
+      <span class="chip-sub">${escHtml(sub)}</span>
+    </div>`;
+  }).join("") || '<span class="hint">no external agent harnesses configured</span>';
+  grid.querySelectorAll("[data-acc-harness]").forEach(card => {
+    card.onclick = () => {
+      const id = card.dataset.accHarness;
+      const cb = card.querySelector("input");
+      if (cb.checked) { accessHarnessSel.delete(id); cb.checked = false; card.classList.remove("sel"); }
+      else { accessHarnessSel.add(id); cb.checked = true; card.classList.add("sel"); }
+    };
+  });
+}
+
+function syncHarnessAccessChips() {
+  const restricted = $("#acc-harness-restrict")?.value === "true";
+  document.querySelectorAll("#chips-harness-access .hw-chip").forEach(b =>
+    b.classList.toggle("active",
+      b.dataset.value === (restricted ? "selected" : "all")));
+  const grid = $("#acc-harness-grid");
+  if (grid) {
+    grid.style.opacity = restricted ? "1" : "0.5";
+    grid.style.pointerEvents = restricted ? "" : "none";
+  }
+}
+
 function renderAccessPluginsGrid(items, selected) {
   const grid = $("#acc-plugins-grid");
   if (!grid) return;
@@ -19983,6 +20170,7 @@ function _applyFeatureTabs(me) {
   tab("chat", surfaces.tests !== false);
   tab("vision", surfaces.tests !== false);
   tab("audio", surfaces.tests !== false);
+  tab("tts", surfaces.tests !== false);
   tab("embeddings", surfaces.tests !== false);
   tab("decision", surfaces.tests !== false);
   tab("launch", surfaces.serve !== false);
@@ -20567,13 +20755,15 @@ function _asstRefreshModelSelects() {
   _asstFillModelSelect("#asst-chat", c.chat);
   _asstFillModelSelect("#asst-vision", c.vision, true);
   _asstFillModelSelect("#asst-audio", c.audio, true);
+  _asstFillModelSelect("#asst-tts", c.tts, true);
   _asstFillModelSelect("#asst-embed", c.embedding, true);
   _asstFillModelSelect("#asst-decision", c.decision, true);
   _asstFillModelSelect("#asst-extract-model", c.chat, true);
   _asstAnnotateVisionSelects();
   [["#asst-chat", "Chat model"], ["#asst-extract-model", "Extraction model"],
    ["#asst-vision", "Vision model"],
-   ["#asst-audio", "Audio model"], ["#asst-embed", "Embedding model"],
+   ["#asst-audio", "Audio model"], ["#asst-tts", "TTS model"],
+   ["#asst-embed", "Embedding model"],
    ["#asst-decision", "Decision model"],
    ["#asst-agent", "Agent profile"]].forEach(([id, title]) => {
     _modelPickerAttach($(id), title);
@@ -20585,7 +20775,7 @@ function _asstRefreshModelSelects() {
 function _asstModelSig(c) {
   c = c || {};
   return JSON.stringify([c.chat || [], c.vision || [], c.audio || [],
-                         c.embedding || [], c.decision || []]);
+                         c.tts || [], c.embedding || [], c.decision || []]);
 }
 async function _asstReloadConfig(force) {
   try {
@@ -20624,6 +20814,7 @@ function _asstRenderConfig() {
   _asstAnnotateVisionSelects();
   _asstFillModelSelect("#asst-vision", c.vision, true);
   _asstFillModelSelect("#asst-audio", c.audio, true);
+  _asstFillModelSelect("#asst-tts", c.tts, true);
   _asstFillModelSelect("#asst-embed", c.embedding, true);
   _asstFillModelSelect("#asst-decision", c.decision, true);
   const colls = Array.from(new Set([...(c.collections || []), ...(c.collections_granted || [])]));
@@ -21987,11 +22178,367 @@ function _asstUpdateActions() {
   set("#asst-plus-btn", canImage || canDoc,
       "No vision model or memory embedding — configure one in Settings → Models");
   set("#asst-audio-btn", !!(c.audio && c.audio.length), "No audio model available — configure one in Settings → Models");
+  set("#asst-tts-btn", !!(c.tts && c.tts.length), "No TTS model available — configure one in Settings → Models");
+  set("#asst-voice-btn", !!(c.tts && c.tts.length),
+      "No TTS/omni model for hands-free voice — configure one in Settings → Models");
   const plus = $("#asst-plus-btn");
   if (plus && !plus.disabled) plus.title = "Queue an image or document";
   const mic = $("#asst-audio-btn");
   if (mic && !mic.disabled) mic.title = "Voice input — records, transcribes, and puts the text in the box";
+  try { _asstTtsPaint(); } catch (_) {}
+  try { _asstVoicePaint(); } catch (_) {}
 }
+
+/* ---------------------------------------------------------------- TTS mode
+   Read assistant replies aloud. A speak button sits next to the mic and is a
+   per-chat toggle (persisted in localStorage, so one chat can speak while
+   another stays silent). It is a strict one-at-a-time queue: a new block is
+   only enqueued when nothing is playing, so audio can never back up, and the
+   WAV object URL is revoked the moment playback finishes (no blob buildup).
+
+   Speech goes through the farm's own POST /api/tts, which forwards to
+   llama.cpp's /v1/audio/speech via the 8090 gateway and hands back a WAV data
+   URI — the same path the Speech tab uses. The TTS model is chosen in
+   Settings → Models. */
+const _asstTts = { on: false, queue: [], busy: false, audio: null,
+                   url: null, gen: 0 };
+
+function _asstTtsKey() {
+  return "asst-tts-" + (_asst.chatId || "new");
+}
+
+function _asstTtsLoad() {
+  try { _asstTts.on = localStorage.getItem(_asstTtsKey()) === "1"; }
+  catch (_) { _asstTts.on = false; }
+}
+
+function _asstTtsSave() {
+  try {
+    if (_asstTts.on) localStorage.setItem(_asstTtsKey(), "1");
+    else localStorage.removeItem(_asstTtsKey());
+  } catch (_) {}
+}
+
+function _asstTtsPaint() {
+  const btn = $("#asst-tts-btn");
+  if (btn) {
+    btn.classList.toggle("active", !!_asstTts.on);
+    btn.setAttribute("aria-pressed", _asstTts.on ? "true" : "false");
+    const c = _asst.cfg || {};
+    const has = !!(c.tts && c.tts.length);
+    btn.title = !has
+      ? "No TTS model available — configure one in Settings → Models"
+      : (_asstTts.on ? "Reading replies aloud — click to stop"
+                     : "Read replies aloud");
+  }
+}
+
+/* Drop anything pending and silence the current clip. Called on toggle-off,
+   Stop generating, chat switch and every new user send. */
+function _asstTtsStop() {
+  _asstTts.queue.length = 0;
+  _asstTts.gen++;                       // invalidate in-flight synthesis
+  const a = _asstTts.audio;
+  _asstTts.audio = null;
+  if (a) {
+    try { a.pause(); } catch (_) {}
+    try { a.removeAttribute("src"); a.load(); } catch (_) {}
+  }
+  const u = _asstTts.url;
+  _asstTts.url = null;
+  if (u) { try { URL.revokeObjectURL(u); } catch (_) {} }
+  _asstTts.busy = false;
+}
+
+/* Strip what should not be spoken: fenced code, inline code, tables, raw
+   HTML, link targets. Markdown read aloud is unusable otherwise. */
+function _asstTtsClean(text) {
+  let t = String(text || "");
+  t = t.replace(/```[\s\S]*?```/g, " ");
+  t = t.replace(/`[^`]*`/g, " ");
+  t = t.replace(/^\s*\|.*\|\s*$/gm, " ");
+  t = t.replace(/<[^>]+>/g, " ");
+  t = t.replace(/!\[[^\]]*\]\([^)]*\)/g, " ");
+  t = t.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
+  t = t.replace(/^[#>*\-+]+\s*/gm, " ");
+  t = t.replace(/[*_~]+/g, " ");
+  t = t.replace(/\s+/g, " ").trim();
+  return t;
+}
+
+/* One worker drains the queue; a block is only added when nothing is
+   playing, which is what keeps it from backing up. */
+async function _asstTtsDrain() {
+  if (_asstTts.busy) return;
+  _asstTts.busy = true;
+  const gen = _asstTts.gen;
+  try {
+    while (_asstTts.queue.length && gen === _asstTts.gen) {
+      const text = _asstTts.queue.shift();
+      const model = ($("#asst-tts")?.value || (_asst.cfg || {}).tts_model || "")
+        || (((_asst.cfg || {}).tts) || [])[0] || "";
+      if (!model || !text) continue;
+      let data = "";
+      try {
+        const r = await api("POST", "/api/tts",
+                            { model, input: text, voice: "female",
+                              response_format: "wav" });
+        data = (r && r.audio) || "";
+      } catch (e) {
+        // A failed clip must not stall the queue or spam the transcript.
+        try { console.warn("[tts]", e); } catch (_) {}
+        continue;
+      }
+      if (!data || gen !== _asstTts.gen) continue;
+      const url = data.startsWith("data:")
+        ? (() => {
+            // data: URI -> blob URL so we can revoke it after playback and
+            // never accumulate megabytes of base64 in the DOM.
+            const [meta, b64] = data.split(",", 2);
+            const mime = (meta.match(/data:([^;]+)/) || [])[1] || "audio/wav";
+            const bin = atob(b64 || "");
+            const buf = new Uint8Array(bin.length);
+            for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+            return URL.createObjectURL(new Blob([buf], { type: mime }));
+          })()
+        : data;
+      _asstTts.url = url;
+      const a = new Audio(url);
+      _asstTts.audio = a;
+      await new Promise((resolve) => {
+        const done = () => {
+          try { URL.revokeObjectURL(url); } catch (_) {}
+          if (_asstTts.url === url) _asstTts.url = null;
+          if (_asstTts.audio === a) _asstTts.audio = null;
+          resolve();
+        };
+        a.onended = done;
+        a.onerror = done;
+        a.play().catch(done);
+      });
+    }
+  } finally {
+    if (gen === _asstTts.gen) _asstTts.busy = false;
+    // A block may have arrived while the last clip was resolving.
+    if (_asstTts.queue.length && gen === _asstTts.gen) _asstTtsDrain();
+  }
+}
+
+/* Enqueue one finished reply block. No-op unless the mode is on, and skipped
+   entirely when something is already playing — that is the "never backed up"
+   guarantee. */
+function _asstTtsSay(text) {
+  if (!_asstTts.on) return;
+  const clean = _asstTtsClean(text);
+  if (!clean) return;
+  if (_asstTts.busy) return;
+  _asstTts.queue.push(clean);
+  _asstTtsDrain().catch(() => {});
+}
+
+on("#asst-tts-btn", "click", () => {
+  if ($("#asst-tts-btn")?.disabled) return;
+  _asstTts.on = !_asstTts.on;
+  _asstTtsSave();
+  _asstTtsPaint();
+  if (!_asstTts.on) _asstTtsStop();
+  toast(_asstTts.on ? "Reading replies aloud" : "Read-aloud off", "ok");
+});
+
+/* ------------------------------------------------------- hands-free voice
+   Ears + mouth on the omni model, brain on the normal chat model:
+   mic (VAD) -> POST /api/audio (ASR on the omni) -> set the composer and
+   asstSend() (the NORMAL chat model runs the tool loop) -> its reply is
+   spoken by the existing TTS read-aloud queue. Listening pauses while a turn
+   is generating or a clip is playing, so the mic never hears the reply. */
+const _asstVoice = { on: false, stream: null, ac: null, analyser: null,
+                     raf: 0, rec: null, chunks: [], speechAt: 0,
+                     silenceAt: 0, sending: false, cooldownUntil: 0 };
+const _AV_THRESH = 0.013;
+const _AV_SILENCE_MS = 850;
+const _AV_MIN_SPEECH_MS = 350;
+
+function _asstVoiceModel() {
+  const audio = ($("#asst-audio")?.value || "").trim();
+  const tts = ($("#asst-tts")?.value || "").trim();
+  const audioList = ((_asst.cfg || {}).audio) || [];
+  // Prefer the omni/TTS model for ears when it can accept audio input.
+  if (tts && audioList.includes(tts)) return tts;
+  return audio || tts;
+}
+
+function _asstVoicePaint() {
+  const btn = $("#asst-voice-btn");
+  if (!btn) return;
+  btn.classList.toggle("active", !!_asstVoice.on);
+  btn.setAttribute("aria-pressed", _asstVoice.on ? "true" : "false");
+  btn.title = _asstVoice.on
+    ? "Hands-free voice on — click to stop"
+    : "Hands-free voice (speak; replies aloud)";
+}
+
+function _asstVoiceStopRec() {
+  try {
+    if (_asstVoice.rec && _asstVoice.rec.state === "recording")
+      _asstVoice.rec.stop();
+  } catch (_) {}
+}
+
+function _asstVoiceStop() {
+  _asstVoice.on = false;
+  cancelAnimationFrame(_asstVoice.raf);
+  _asstVoice.raf = 0;
+  _asstVoiceStopRec();
+  _asstVoice.rec = null;
+  try { _asstVoice.stream?.getTracks().forEach(t => t.stop()); } catch (_) {}
+  _asstVoice.stream = null;
+  try { _asstVoice.ac?.close(); } catch (_) {}
+  _asstVoice.ac = null;
+  _asstVoice.analyser = null;
+  _asstVoicePaint();
+}
+
+async function _asstVoiceStart() {
+  if (_asstVoice.on) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    toast("Microphone API unavailable — open via localhost/HTTPS", "bad");
+    return;
+  }
+  if (!_asstVoiceModel()) {
+    toast("Select a TTS/omni model (Settings → Models) for voice", "bad");
+    return;
+  }
+  try {
+    _asstVoice.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+    });
+  } catch (e) {
+    const why = e?.name === "NotAllowedError" ? "denied"
+      : e?.name === "NotFoundError" ? "no microphone found"
+      : e?.name === "NotReadableError" ? "mic busy"
+      : (e?.message || "unavailable");
+    toast("Microphone " + why, "bad");
+    return;
+  }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  _asstVoice.ac = new AC();
+  const src = _asstVoice.ac.createMediaStreamSource(_asstVoice.stream);
+  _asstVoice.analyser = _asstVoice.ac.createAnalyser();
+  _asstVoice.analyser.fftSize = 1024;
+  src.connect(_asstVoice.analyser);
+  _asstVoice.on = true;
+  // Voice implies spoken replies: turn read-aloud on.
+  _asstTts.on = true;
+  _asstTtsSave();
+  _asstTtsPaint();
+  _asstVoicePaint();
+  toast("Hands-free voice on — speak, then pause", "ok");
+  _asstVoiceTick();
+}
+
+function _asstVoiceStartRec() {
+  try {
+    const isFF = /firefox/i.test(navigator.userAgent);
+    const prefs = isFF
+      ? ["audio/ogg;codecs=opus", "audio/ogg", "audio/webm;codecs=opus", "audio/webm", "audio/mp4"]
+      : ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
+    const mime = prefs.find(t => { try { return MediaRecorder.isTypeSupported(t); } catch (_) { return false; } }) || "";
+    const rec = new MediaRecorder(_asstVoice.stream, mime ? { mimeType: mime } : undefined);
+    _asstVoice.rec = rec;
+    _asstVoice.chunks = [];
+    rec.ondataavailable = (e) => { if (e.data.size) _asstVoice.chunks.push(e.data); };
+    rec.onstop = () => {
+      const blob = new Blob(_asstVoice.chunks, { type: rec.mimeType || mime || "audio/webm" });
+      _asstVoice.chunks = [];
+      _asstVoice.rec = null;
+      _asstVoiceUtterance(blob).catch(() => {});
+    };
+    rec.start(200);
+  } catch (_) {
+    _asstVoice.rec = null;
+  }
+}
+
+function _asstVoiceTick() {
+  if (!_asstVoice.on) return;
+  _asstVoice.raf = requestAnimationFrame(_asstVoiceTick);
+  const an = _asstVoice.analyser;
+  if (!an) return;
+  const busy = _asst.busy || _asst.requestActive || _asstVoice.sending ||
+               _asstTts.busy || Date.now() < _asstVoice.cooldownUntil;
+  const buf = new Uint8Array(an.fftSize);
+  an.getByteTimeDomainData(buf);
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const v = (buf[i] - 128) / 128;
+    sum += v * v;
+  }
+  const rms = Math.sqrt(sum / buf.length);
+  const now = performance.now();
+  if (busy) {
+    if (_asstVoice.rec) _asstVoiceStopRec();
+    _asstVoice.speechAt = 0;
+    _asstVoice.silenceAt = 0;
+    return;
+  }
+  if (rms > _AV_THRESH) {
+    if (!_asstVoice.rec) {
+      _asstVoice.speechAt = now;
+      _asstVoice.silenceAt = 0;
+      _asstVoiceStartRec();
+    } else {
+      _asstVoice.silenceAt = 0;
+    }
+  } else if (_asstVoice.rec) {
+    if (!_asstVoice.silenceAt) _asstVoice.silenceAt = now;
+    if (now - _asstVoice.silenceAt > _AV_SILENCE_MS) {
+      if (now - _asstVoice.speechAt >= _AV_MIN_SPEECH_MS)
+        _asstVoiceStopRec();
+      else {
+        // Too short (a click): discard the clip without sending.
+        _asstVoice.sending = true;
+        _asstVoiceStopRec();
+        setTimeout(() => { _asstVoice.sending = false; }, 50);
+      }
+    }
+  }
+}
+
+async function _asstVoiceUtterance(blob) {
+  if (!_asstVoice.on || !blob || !blob.size) return;
+  _asstVoice.sending = true;
+  try {
+    let payload = blob;
+    if (!/^audio\/(wav|x-wav|wave|mpeg|mp3|flac)/i.test(blob.type)) {
+      const ab = await blob.arrayBuffer();
+      const buf = await _asstVoice.ac.decodeAudioData(ab);
+      payload = await audioBufferToWav(buf, 16000);
+    }
+    const dataUri = await _fileDataUrl(payload);
+    _asstSetStatus("listening…", "status-warn");
+    const text = await _asstTranscribe(dataUri, _asstVoiceModel());
+    if (!text) { _asstSetStatus("ready", "status-ok"); return; }
+    // Send to the NORMAL chat model (tools run there); the omni only did ears.
+    const input = $("#asst-input");
+    if (input) {
+      input.value = text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    try { _asstTtsStop(); } catch (_) {}
+    await asstSend();
+  } catch (e) {
+    try { console.warn("[voice]", e); } catch (_) {}
+    toast("Voice: " + (e?.message || e), "bad");
+  } finally {
+    _asstVoice.sending = false;
+    _asstVoice.cooldownUntil = Date.now() + 400;
+  }
+}
+
+on("#asst-voice-btn", "click", () => {
+  if (_asstVoice.on) { _asstVoiceStop(); toast("Hands-free voice off", "ok"); }
+  else _asstVoiceStart();
+});
 
 function _asstOpenImage(src) {
   if (!src) return;
@@ -22416,7 +22963,22 @@ function _asstRenderHistory() {
     });
     return;
   }
-  _asst.history.forEach(m => {
+  const total = _asst.history.length;
+  const limit = Math.max(20, _asst.renderLimit || 60);
+  const start = Math.max(0, total - limit);
+  if (start > 0) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "small";
+    more.style.cssText = "margin:8px auto;display:block";
+    more.textContent = `Show ${Math.min(start, 60)} earlier messages (${start} hidden)`;
+    more.addEventListener("click", () => {
+      _asst.renderLimit = limit + 60;
+      _asstRenderHistory();
+    });
+    log.appendChild(more);
+  }
+  _asst.history.slice(start).forEach(m => {
     if (m.role === "system" ||
         String(m.content || "").startsWith("[farm-doc-context]")) return;
     _asstAddMessage(
@@ -24488,6 +25050,8 @@ async function _asstSelectChat(id) {
     return;
   }
   try { if (window.__lrfBoardClose) window.__lrfBoardClose(); } catch (_) {}
+  // Leaving a chat silences whatever it was reading aloud.
+  try { _asstTtsStop(); } catch (_) {}
   try {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
     _asst.activeChatMeta = c;
@@ -24497,6 +25061,8 @@ async function _asstSelectChat(id) {
     _asstRenderHistory();
     _asstRenderAttachments();
     _asstRenderChatList();
+    // Per-chat read-aloud state is keyed by chat id.
+    try { _asstTtsLoad(); _asstTtsPaint(); } catch (_) {}
     _asstRestoreChatDesktop(c);
     _asstEnsureDocContext().catch(() => {});
     _asstLoadTodos();
@@ -24568,6 +25134,7 @@ async function _asstHandleRemoteChatDeleted(ids) {
 }
 
 async function _asstNewChat(silent = false) {
+  try { _asstTtsStop(); } catch (_) {}
   _asst.chatId = null;
   _asst.activeChatMeta = null;
   _asst.history = [];
@@ -24581,6 +25148,7 @@ async function _asstNewChat(silent = false) {
   _asstRenderHistory();
   _asstRenderAttachments();
   _asstRenderChatList();
+  try { _asstTtsLoad(); _asstTtsPaint(); } catch (_) {}
   if (!silent) toast("New chat", "ok");
 }
 
@@ -24787,6 +25355,8 @@ async function loadAssistant() {
     await chatsP;
     _asstLoadBackendPicker();
     _asstLoadNotifications();
+    // Restore this chat's read-aloud toggle now that cfg (TTS models) is known.
+    try { _asstTtsLoad(); _asstTtsPaint(); } catch (_) {}
     loadUsageSummary();
     _asstStartSettingsStream();
     if (!_asst.harnessTimer) {
@@ -25156,6 +25726,8 @@ async function asstSend(opts = {}) {
     _asstSetStop("hidden");
     if (sendBtn) sendBtn.disabled = false;
   };
+  // A new turn silences anything still reading the previous one.
+  try { _asstTtsStop(); } catch (_) {}
   _asst.busy = true;
   _asst.stopRequested = false;
   _asst.requestActive = true;
@@ -25278,6 +25850,10 @@ async function asstSend(opts = {}) {
   let lastSeq = 0;
   let streamSkel = null, renderRaf = 0;
   let recalled = [], toolTrace = [];
+  // Function scope (not inside the try) so the Stop/catch path can rebuild
+  // the partial transcript from it instead of throwing a ReferenceError.
+  let timeline = [], tlText = null;
+  let memHtml = () => "";
   const t0 = performance.now();
   try {
     if (_asst.stopRequested) {
@@ -25302,7 +25878,7 @@ async function asstSend(opts = {}) {
     // One ordered timeline is the source of truth for the final transcript.
     // Tool rows may still be patched in place while streaming, but their
     // position is fixed here by the server-assigned event order.
-    let timeline = [], tlText = null;
+    timeline = []; tlText = null;
     const pushTextDelta = (t) => {
       if (!t) return;
       if (!tlText) {
@@ -25318,7 +25894,7 @@ async function asstSend(opts = {}) {
     let lastMemSig = "";
     const memSig = () => recalled.map(h =>
       `${h.source || ""}|${h.chunk_index ?? ""}|${String(h.text || h.context || "").slice(0, 80)}`).join("~");
-    const memHtml = () => recalled.length
+    memHtml = () => recalled.length
       ? `<details class="hint" style="margin-bottom:6px"><summary>Recalled ${recalled.length} chunk(s)</summary>${recalled.map(h => {
           let where = h.source || "";
           if (h.chunk_index != null) where += ` · chunk ${h.chunk_index + 1}/${h.chunk_count || "?"}`;
@@ -25804,6 +26380,9 @@ async function asstSend(opts = {}) {
                          })) } : {}),
                          ...(segPayload.length ? { segments: segPayload } : {}) });
     _asstSaveHistory();
+    // Read-aloud: speak the finished reply. Enqueued only after the turn
+    // lands, so a stopped or failed turn never speaks.
+    try { _asstTtsSay(full); } catch (_) {}
     _asst.lastSend = null;
     _asst.lastFailed = null;
     _asst.streamRetry = 0;
@@ -25822,19 +26401,34 @@ async function asstSend(opts = {}) {
     const stopped = _asst.stopRequested || e?.name === "AbortError" ||
       /abort/i.test(String(e?.message || e));
     if (stopped) {
-      holder.innerHTML = (reasoning
-        ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
-        : "") + memHtml() + (segments.length
-          ? _asstSegmentsHtml(segments)
-          : `<div class="chat-answer">${_asstAnswerHtml(full || "_(stopped)_")}</div>`);
+      // Rebuild from the live timeline. `segments` is declared inside the try
+      // (after the stream), so it is NOT in scope in catch — referencing it
+      // threw and silently skipped the save, losing the partial answer on
+      // reload. Build it here from the function-scoped `timeline` instead.
+      const segs = timeline.map(e => e.kind === "tool"
+        ? { type: "tool", row: e.row }
+        : e.kind === "reasoning"
+          ? { type: "reasoning", text: e.text }
+          : { type: "text", text: e.text });
+      holder.innerHTML = memHtml() + (segs.length
+        ? _asstSegmentsHtml(segs)
+        : ((reasoning
+            ? `<details class="chat-reasoning"><summary>Thinking…</summary><div class="chat-reasoning-body">${assistantMd(reasoning)}</div></details>`
+            : "") + `<div class="chat-answer">${_asstAnswerHtml(full || "_(stopped)_")}</div>`));
       renderMermaidIn(holder);
-      if (full || reasoning) {
+      if (full || reasoning || segs.length) {
+        const segPayload = segs.map(seg => seg.type === "tool"
+          ? { type: "tool", name: (seg.row && seg.row.name) || "tool",
+              args: (seg.row && (seg.row.rawArgs || seg.row.args)) || "",
+              output: String((seg.row && seg.row.output) || "").slice(0, 8000) }
+          : { type: seg.type, text: String(seg.text || "") });
         _asst.history.push({ role: "assistant", content: full,
                              ...(reasoning ? { reasoning } : {}),
                              ...(toolTrace.length ? { tools: toolTrace.map(t => ({
                                name: t.name || "tool", args: t.args || {},
                                output: String(t.output || "").slice(0, 8000),
-                             })) } : {}) });
+                             })) } : {}),
+                             ...(segPayload.length ? { segments: segPayload } : {}) });
         await _asstSaveHistory();
       }
       _asstSetStatus("stopped", "status-warn");
@@ -26005,6 +26599,8 @@ on("#asst-stop-btn", "click", () => {
   if (!_asst.busy || !_asst.requestActive) return;
   _asst.stopRequested = true;
   _asstAskClose();
+  // Stopping the turn also stops the read-aloud queue.
+  try { _asstTtsStop(); } catch (_) {}
   try { _asst.abort?.abort(); } catch (_) {}
   // Also cancel sub-agents and close their upstream Ollama streams. Ollama
   // has no cancel API, so aborting each request is the terminate signal.
@@ -26576,6 +27172,7 @@ function _asstCollectSettings() {
     agent_profile: v("#asst-agent") || "",
     vision_model: v("#asst-vision") || "",
     audio_model: v("#asst-audio") || "",
+    tts_model: v("#asst-tts") || "",
     embedding_model: v("#asst-embed") || "",
     decision_model: v("#asst-decision") || "",
     collection: v("#asst-collection") || "",
@@ -26644,6 +27241,7 @@ function _asstApplySettings(s) {
   setSel("#asst-agent", s.agent_profile);
   setSel("#asst-vision", s.vision_model);
   setSel("#asst-audio", s.audio_model);
+  setSel("#asst-tts", s.tts_model);
   setSel("#asst-embed", s.embedding_model);
   setSel("#asst-decision", s.decision_model);
   setSel("#asst-collection", s.collection);
@@ -26677,7 +27275,7 @@ function _asstApplySettings(s) {
     $("#asst-compaction-mode").value = s.context_compaction === "truncate"
       ? "truncate" : "summarize";
   }
-  ["#asst-chat", "#asst-vision", "#asst-audio", "#asst-embed",
+  ["#asst-chat", "#asst-vision", "#asst-audio", "#asst-tts", "#asst-embed",
    "#asst-decision", "#asst-agent"].forEach(id => _modelPickerSync($(id)));
   _asstRenderTools();
   _asstLoadCommands();
@@ -26892,8 +27490,8 @@ async function _asstLoadSettings() {
   } catch (_) {}
 }
 
-["#asst-chat", "#asst-vision", "#asst-audio", "#asst-embed", "#asst-decision",
- "#asst-collection"].forEach(sel => {
+["#asst-chat", "#asst-vision", "#asst-audio", "#asst-tts", "#asst-embed",
+ "#asst-decision", "#asst-collection"].forEach(sel => {
   on(sel, "change", () => {
     _asstScheduleSave(true);
     if (sel === "#asst-chat") {
@@ -27173,7 +27771,7 @@ setTimeout(_asstNotifPollStart, 1500);
 
   /* ---------- status strip ---------- */
   function copyEndpoint() {
-    const url = `${location.protocol}//${location.hostname}:8090/v1`;
+    const url = `http://${location.hostname}:8090/v1`;
     const done = () => toast("Endpoint copied: " + url, "ok");
     if (navigator.clipboard?.writeText) navigator.clipboard.writeText(url).then(done).catch(() => toast(url, "info"));
     else toast(url, "info");
