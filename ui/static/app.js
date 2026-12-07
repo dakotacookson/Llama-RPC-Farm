@@ -22201,11 +22201,14 @@ function _asstUpdateActions() {
       "No vision model or memory embedding — configure one in Settings → Models");
   set("#asst-audio-btn", !!(c.audio && c.audio.length), "No audio model available — configure one in Settings → Models");
   set("#asst-tts-btn", !!(c.tts && c.tts.length), "No TTS model available — configure one in Settings → Models");
+  set("#asst-voice-btn", !!(c.tts && c.tts.length),
+      "No TTS/omni model for hands-free voice — configure one in Settings → Models");
   const plus = $("#asst-plus-btn");
   if (plus && !plus.disabled) plus.title = "Queue an image or document";
   const mic = $("#asst-audio-btn");
   if (mic && !mic.disabled) mic.title = "Voice input — records, transcribes, and puts the text in the box";
   try { _asstTtsPaint(); } catch (_) {}
+  try { _asstVoicePaint(); } catch (_) {}
 }
 
 /* ---------------------------------------------------------------- TTS mode
@@ -22362,6 +22365,201 @@ on("#asst-tts-btn", "click", () => {
   _asstTtsPaint();
   if (!_asstTts.on) _asstTtsStop();
   toast(_asstTts.on ? "Reading replies aloud" : "Read-aloud off", "ok");
+});
+
+/* ------------------------------------------------------- hands-free voice
+   Ears + mouth on the omni model, brain on the normal chat model:
+   mic (VAD) -> POST /api/audio (ASR on the omni) -> set the composer and
+   asstSend() (the NORMAL chat model runs the tool loop) -> its reply is
+   spoken by the existing TTS read-aloud queue. Listening pauses while a turn
+   is generating or a clip is playing, so the mic never hears the reply. */
+const _asstVoice = { on: false, stream: null, ac: null, analyser: null,
+                     raf: 0, rec: null, chunks: [], speechAt: 0,
+                     silenceAt: 0, sending: false, cooldownUntil: 0 };
+const _AV_THRESH = 0.013;
+const _AV_SILENCE_MS = 850;
+const _AV_MIN_SPEECH_MS = 350;
+
+function _asstVoiceModel() {
+  const audio = ($("#asst-audio")?.value || "").trim();
+  const tts = ($("#asst-tts")?.value || "").trim();
+  const audioList = ((_asst.cfg || {}).audio) || [];
+  // Prefer the omni/TTS model for ears when it can accept audio input.
+  if (tts && audioList.includes(tts)) return tts;
+  return audio || tts;
+}
+
+function _asstVoicePaint() {
+  const btn = $("#asst-voice-btn");
+  if (!btn) return;
+  btn.classList.toggle("active", !!_asstVoice.on);
+  btn.setAttribute("aria-pressed", _asstVoice.on ? "true" : "false");
+  btn.title = _asstVoice.on
+    ? "Hands-free voice on — click to stop"
+    : "Hands-free voice (speak; replies aloud)";
+}
+
+function _asstVoiceStopRec() {
+  try {
+    if (_asstVoice.rec && _asstVoice.rec.state === "recording")
+      _asstVoice.rec.stop();
+  } catch (_) {}
+}
+
+function _asstVoiceStop() {
+  _asstVoice.on = false;
+  cancelAnimationFrame(_asstVoice.raf);
+  _asstVoice.raf = 0;
+  _asstVoiceStopRec();
+  _asstVoice.rec = null;
+  try { _asstVoice.stream?.getTracks().forEach(t => t.stop()); } catch (_) {}
+  _asstVoice.stream = null;
+  try { _asstVoice.ac?.close(); } catch (_) {}
+  _asstVoice.ac = null;
+  _asstVoice.analyser = null;
+  _asstVoicePaint();
+}
+
+async function _asstVoiceStart() {
+  if (_asstVoice.on) return;
+  if (!navigator.mediaDevices?.getUserMedia) {
+    toast("Microphone API unavailable — open via localhost/HTTPS", "bad");
+    return;
+  }
+  if (!_asstVoiceModel()) {
+    toast("Select a TTS/omni model (Settings → Models) for voice", "bad");
+    return;
+  }
+  try {
+    _asstVoice.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
+    });
+  } catch (e) {
+    const why = e?.name === "NotAllowedError" ? "denied"
+      : e?.name === "NotFoundError" ? "no microphone found"
+      : e?.name === "NotReadableError" ? "mic busy"
+      : (e?.message || "unavailable");
+    toast("Microphone " + why, "bad");
+    return;
+  }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  _asstVoice.ac = new AC();
+  const src = _asstVoice.ac.createMediaStreamSource(_asstVoice.stream);
+  _asstVoice.analyser = _asstVoice.ac.createAnalyser();
+  _asstVoice.analyser.fftSize = 1024;
+  src.connect(_asstVoice.analyser);
+  _asstVoice.on = true;
+  // Voice implies spoken replies: turn read-aloud on.
+  _asstTts.on = true;
+  _asstTtsSave();
+  _asstTtsPaint();
+  _asstVoicePaint();
+  toast("Hands-free voice on — speak, then pause", "ok");
+  _asstVoiceTick();
+}
+
+function _asstVoiceStartRec() {
+  try {
+    const isFF = /firefox/i.test(navigator.userAgent);
+    const prefs = isFF
+      ? ["audio/ogg;codecs=opus", "audio/ogg", "audio/webm;codecs=opus", "audio/webm", "audio/mp4"]
+      : ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"];
+    const mime = prefs.find(t => { try { return MediaRecorder.isTypeSupported(t); } catch (_) { return false; } }) || "";
+    const rec = new MediaRecorder(_asstVoice.stream, mime ? { mimeType: mime } : undefined);
+    _asstVoice.rec = rec;
+    _asstVoice.chunks = [];
+    rec.ondataavailable = (e) => { if (e.data.size) _asstVoice.chunks.push(e.data); };
+    rec.onstop = () => {
+      const blob = new Blob(_asstVoice.chunks, { type: rec.mimeType || mime || "audio/webm" });
+      _asstVoice.chunks = [];
+      _asstVoice.rec = null;
+      _asstVoiceUtterance(blob).catch(() => {});
+    };
+    rec.start(200);
+  } catch (_) {
+    _asstVoice.rec = null;
+  }
+}
+
+function _asstVoiceTick() {
+  if (!_asstVoice.on) return;
+  _asstVoice.raf = requestAnimationFrame(_asstVoiceTick);
+  const an = _asstVoice.analyser;
+  if (!an) return;
+  const busy = _asst.busy || _asst.requestActive || _asstVoice.sending ||
+               _asstTts.busy || Date.now() < _asstVoice.cooldownUntil;
+  const buf = new Uint8Array(an.fftSize);
+  an.getByteTimeDomainData(buf);
+  let sum = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const v = (buf[i] - 128) / 128;
+    sum += v * v;
+  }
+  const rms = Math.sqrt(sum / buf.length);
+  const now = performance.now();
+  if (busy) {
+    if (_asstVoice.rec) _asstVoiceStopRec();
+    _asstVoice.speechAt = 0;
+    _asstVoice.silenceAt = 0;
+    return;
+  }
+  if (rms > _AV_THRESH) {
+    if (!_asstVoice.rec) {
+      _asstVoice.speechAt = now;
+      _asstVoice.silenceAt = 0;
+      _asstVoiceStartRec();
+    } else {
+      _asstVoice.silenceAt = 0;
+    }
+  } else if (_asstVoice.rec) {
+    if (!_asstVoice.silenceAt) _asstVoice.silenceAt = now;
+    if (now - _asstVoice.silenceAt > _AV_SILENCE_MS) {
+      if (now - _asstVoice.speechAt >= _AV_MIN_SPEECH_MS)
+        _asstVoiceStopRec();
+      else {
+        // Too short (a click): discard the clip without sending.
+        _asstVoice.sending = true;
+        _asstVoiceStopRec();
+        setTimeout(() => { _asstVoice.sending = false; }, 50);
+      }
+    }
+  }
+}
+
+async function _asstVoiceUtterance(blob) {
+  if (!_asstVoice.on || !blob || !blob.size) return;
+  _asstVoice.sending = true;
+  try {
+    let payload = blob;
+    if (!/^audio\/(wav|x-wav|wave|mpeg|mp3|flac)/i.test(blob.type)) {
+      const ab = await blob.arrayBuffer();
+      const buf = await _asstVoice.ac.decodeAudioData(ab);
+      payload = await audioBufferToWav(buf, 16000);
+    }
+    const dataUri = await _fileDataUrl(payload);
+    _asstSetStatus("listening…", "status-warn");
+    const text = await _asstTranscribe(dataUri, _asstVoiceModel());
+    if (!text) { _asstSetStatus("ready", "status-ok"); return; }
+    // Send to the NORMAL chat model (tools run there); the omni only did ears.
+    const input = $("#asst-input");
+    if (input) {
+      input.value = text;
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    }
+    try { _asstTtsStop(); } catch (_) {}
+    await asstSend();
+  } catch (e) {
+    try { console.warn("[voice]", e); } catch (_) {}
+    toast("Voice: " + (e?.message || e), "bad");
+  } finally {
+    _asstVoice.sending = false;
+    _asstVoice.cooldownUntil = Date.now() + 400;
+  }
+}
+
+on("#asst-voice-btn", "click", () => {
+  if (_asstVoice.on) { _asstVoiceStop(); toast("Hands-free voice off", "ok"); }
+  else _asstVoiceStart();
 });
 
 function _asstOpenImage(src) {
