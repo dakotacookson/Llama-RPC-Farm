@@ -18,7 +18,7 @@ numpy>=1.24
 
 # Assistant document ingest (PDF / Word / Excel)
 pypdf>=4.0
-python-docx>=1.1
+python-docx>=1.2.0
 openpyxl>=3.1
 
 # Rich document -> Markdown conversion (CSV/DOCX/XLSX/PDF/HTML)
