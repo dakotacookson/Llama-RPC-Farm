@@ -26541,9 +26541,37 @@ document.addEventListener("click", (e) => {
   else toast("That addon is not available here", "bad");
 });
 
+// Local mode has no farm navigation around the addon pages: give each one a
+// way back to Harness Settings (Local), where the Addons launcher lives.
+function _asstAddonBackBars() {
+  if (!_isStandalone()) return;
+  document.querySelectorAll('section[id^="tab-addons-"], div[id^="tab-addons-"]').forEach(panel => {
+    if (panel.querySelector(":scope > .asst-addon-back")) return;
+    const bar = document.createElement("div");
+    bar.className = "asst-addon-back";
+    bar.innerHTML = `<button type="button" class="small" data-asst-addon-back><i class="fa-solid fa-arrow-left"></i> Back to Settings</button>`;
+    panel.prepend(bar);
+  });
+}
+function _asstBackToSettings() {
+  document.querySelector('button[data-tab="assistant"]')?.click();
+  setTimeout(() => {
+    try { _asstOpenSettings(); _asstSelectSection("local"); } catch (_) {}
+  }, 60);
+}
+document.addEventListener("click", (e) => {
+  const t = e.target instanceof Element ? e.target : null;
+  if (t && t.closest("[data-asst-addon-back]")) { _asstBackToSettings(); return; }
+  if (t && t.closest('button[data-tab^="addons-"], [data-addon-goto]')) _asstAddonBackBars();
+}, true);
+
 async function _asstLoadLocal() {
   const host = $("#asst-local-cards");
   if (!host) return;
+  // These panels have their own endpoints: load them now, not after the
+  // (slow on Windows: Docker/Qdrant probes) overview, which may also fail.
+  _asstLoadLocalLaya();
+  try { loadHostDepsPanel("#asst-local-host-deps"); } catch (_) {}
   let o;
   try { o = await api("GET", "/api/standalone/overview"); }
   catch (e) { host.innerHTML = `<span class="hint">Could not load: ${escHtml(e.message || e)}</span>`; return; }
@@ -26589,8 +26617,6 @@ async function _asstLoadLocal() {
   _asstLoadLocalBackups();
   _asstLoadLocalQdrant();
   _asstLoadLocalObsidian();
-  _asstLoadLocalLaya();
-  try { loadHostDepsPanel("#asst-local-host-deps"); } catch (_) {}
   _asstRenderLocalCatalogs(cat);
 }
 
@@ -26653,9 +26679,16 @@ async function _asstLoadLocalLaya() {
   try {
     const r = await api("GET", "/api/standalone/laya");
     if (btn) btn.hidden = !!r.installed;
-    st.textContent = r.installed
-      ? "Installed · choose Local Laya under Settings → Models → Decision"
-      : "Optional: isolated Laya venv + checkpoint (~several GB).";
+    if (r.installed) {
+      const where = r.source === "venv" ? "isolated venv" : "system Python";
+      const ver = r.version ? ` ${r.version}` : "";
+      st.innerHTML = `<span class="serving-ind ${_ASST_LOCAL_PILL.ok}"><i class="fa-solid fa-check"></i> Local Laya${escHtml(ver)} installed</span>
+        <span class="hint" title="${escHtml(r.python || "")}">${escHtml(where)} · choose it under Settings → Models → Decision</span>`;
+    } else {
+      st.textContent = r.error
+        ? `Not installed (last attempt: ${r.error}).`
+        : "Optional: isolated Laya venv + checkpoint (~several GB).";
+    }
   } catch (e) { st.textContent = "Unknown: " + (e.message || e); }
 }
 on("#asst-local-laya-install", "click", async () => {

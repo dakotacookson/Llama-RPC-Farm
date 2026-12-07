@@ -8489,3 +8489,7 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
   border-top:1px solid var(--border-soft); flex:0 0 auto;
 }
 #asst-notif-modal .asst-pager .hint { margin-left:0; }
+
+/* Local mode: "Back to Settings" bar on addon pages */
+.asst-addon-back { position: sticky; top: 0; z-index: 5; display: flex; align-items: center;
+  gap: 8px; padding: 8px 0 10px; margin-bottom: 6px; background: var(--bg, inherit); }

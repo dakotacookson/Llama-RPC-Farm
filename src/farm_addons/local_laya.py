@@ -76,15 +76,43 @@ def _bootstrap() -> list:
     return []
 
 
-def _has_laya(py: str) -> bool:
-    if not py or not os.path.isfile(py):
-        return False
+def _hidden():
     try:
-        r = subprocess.run([py, "-c", "import laya"], capture_output=True,
-                           timeout=20)
-        return r.returncode == 0
+        from subprocess_hidden import hidden_kwargs
+        return hidden_kwargs()
     except Exception:  # noqa: BLE001
-        return False
+        return {}
+
+
+# Probe with find_spec, not "import laya": importing pulls in torch, which on
+# a cold Windows start can take longer than the timeout and made an installed
+# Laya look missing.
+_PROBE = ("import importlib.util as u, importlib.metadata as m, sys\n"
+          "s = u.find_spec('laya')\n"
+          "v = ''\n"
+          "try: v = m.version('laya')\n"
+          "except Exception: pass\n"
+          "print(('1' if s else '0') + '|' + v + '|' + sys.executable)")
+
+
+def _probe(py: str) -> tuple:
+    """(has_laya, version, interpreter) for a python, without importing laya."""
+    if not py or not os.path.isfile(py):
+        return False, "", ""
+    try:
+        r = subprocess.run([py, "-c", _PROBE], capture_output=True, text=True,
+                           timeout=30, **_hidden())
+        out = (r.stdout or "").strip().splitlines()
+        parts = out[-1].split("|", 2) if out else []
+        if r.returncode == 0 and len(parts) == 3 and parts[0] == "1":
+            return True, parts[1], parts[2]
+    except Exception:  # noqa: BLE001
+        pass
+    return False, "", ""
+
+
+def _has_laya(py: str) -> bool:
+    return _probe(py)[0]
 
 
 def _system_python() -> str:
@@ -92,12 +120,28 @@ def _system_python() -> str:
     return boot[0] if boot else ""
 
 
+_CACHE = {"at": 0.0, "found": None}
+
+
+def _find(fresh: bool = False) -> dict:
+    """Where Laya is installed: {python, source, version} or {} if not.
+    Cached for a minute; status polls must not spawn pythons each time."""
+    import time
+    now = time.time()
+    if not fresh and _CACHE["found"] is not None and now - _CACHE["at"] < 60:
+        return _CACHE["found"]
+    found = {}
+    for source, py in (("venv", _venv_python()), ("system", _system_python())):
+        ok, ver, exe = _probe(py)
+        if ok:
+            found = {"python": exe or py, "source": source, "version": ver}
+            break
+    _CACHE.update(at=now, found=found)
+    return found
+
+
 def _python() -> str:
-    venv = _venv_python()
-    if _has_laya(venv):
-        return venv
-    syspy = _system_python()
-    return syspy if _has_laya(syspy) else ""
+    return _find().get("python", "")
 
 
 def installed() -> bool:
@@ -105,8 +149,10 @@ def installed() -> bool:
 
 
 def status() -> dict:
-    return {"model": MODEL_ID, "installed": installed(),
-            "dir": base_dir(), "error": _ERR}
+    f = _find()
+    return {"model": MODEL_ID, "installed": bool(f), "dir": base_dir(),
+            "python": f.get("python", ""), "source": f.get("source", ""),
+            "version": f.get("version", ""), "error": _ERR}
 
 
 def _write_worker() -> str:
@@ -121,7 +167,7 @@ def install_events():
     """NDJSON-ready install progress, including an existing system Laya."""
     global _ERR
     os.makedirs(base_dir(), exist_ok=True)
-    existing = _python()
+    existing = _find(fresh=True).get("python", "")
     if existing:
         _write_worker()
         yield {"event": "log", "message": f"Laya already installed: {existing}"}
@@ -139,7 +185,7 @@ def install_events():
         yield {"event": "log", "message": "Creating isolated venv…"}
         proc = subprocess.Popen(boot + ["-m", "venv", venv_dir()],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                text=True, bufsize=1)
+                                text=True, bufsize=1, **_hidden())
         for line in proc.stdout:
             yield {"event": "log", "message": line.rstrip()}
         if proc.wait() != 0 or not os.path.isfile(py):
@@ -150,7 +196,7 @@ def install_events():
     proc = subprocess.Popen([py, "-m", "pip", "install",
                              "--disable-pip-version-check", "laya"],
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                            text=True, bufsize=1)
+                            text=True, bufsize=1, **_hidden())
     for line in proc.stdout:
         yield {"event": "log", "message": line.rstrip()}
     if proc.wait() != 0:
@@ -159,6 +205,7 @@ def install_events():
         return
     _write_worker()
     _ERR = ""
+    _CACHE["found"] = None
     yield {"event": "log", "message": "Local Laya installed; checkpoint downloads on first decision."}
     yield {"event": "done", "ok": True, "status": status()}
 
@@ -180,7 +227,7 @@ def _ensure_worker():
         raise RuntimeError("local Laya is not installed (Harness Settings → Local)")
     _PROC = subprocess.Popen([py, worker], stdin=subprocess.PIPE,
                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                             text=True, bufsize=1)
+                             text=True, bufsize=1, **_hidden())
     return _PROC
 
 
