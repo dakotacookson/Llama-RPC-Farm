@@ -138,3 +138,18 @@ User-facing nav/auth/settings changes require the CLI (`src/farmctl.py` if
 scriptable), `docs/*` (`development.md`, `api.md`, setup/access docs), and the
 sibling `../llama-rpc-farm-site` repo. See `AGENTS.md` "CLI, docs, and
 public-site sync". Restart with `./restart.sh --ui` after Python edits (no hot reload).
+
+## Local-mode parity (required)
+
+The Harness web UI and its `/api/assistant/*` behavior also ship, offline-first,
+as the **local Harness** in the companion app:
+`../llama-farm-chat-companion/local/` (a copy of this repo). Any change to the
+Harness UI or its assistant endpoints MUST be mirrored there in the same
+change, or local mode silently drifts:
+
+- `ui/static/app.js`, `ui/static/style.css`
+- `src/routes/assistant.py`, `src/assistant_agents.py`, `src/assistant_board.py`,
+  `src/farm_addons/aggregator.py`, `src/harness_local.py`, `src/app.py`
+
+Never add online/farm-only features to local mode; mirror only the shared
+Harness behavior.

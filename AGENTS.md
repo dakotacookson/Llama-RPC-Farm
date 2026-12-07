@@ -170,6 +170,12 @@ separate commits per repo unless asked otherwise.
 behavior, themes, endpoints, or framing.** Keep its README and AGENTS.md in
 sync; commit/push that repo separately (it is private and builds in CI).
 
+**Local-mode parity (required):** the companion ships an offline-first copy of
+this Harness at `../llama-farm-chat-companion/local/` (`local/src`, `local/ui`,
+`local/tui`). Mirror every Harness UI/API/TUI change into it in the same
+change — see `agents/ui-assistant`, `agents/ui-shell`, and `agents/tui-shell`.
+A change that only lands in the farm is a bug in local mode.
+
 **Native terminal harness contract:** the desktop companion sets
 `farm_companion=1` for the farm origin and uses the persistent WebSocket
 `/api/assistant/companion/harness/ws` (HTTP `{poll,result}` remains fallback).

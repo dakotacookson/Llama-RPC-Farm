@@ -148,3 +148,18 @@ Assistant changes are user-facing: update `docs/api.md`, assistant/memory docs,
   six columns share the panel width with no horizontal scroll on a normal
   viewport. Fixed-width columns (`min-width: 78vw`) belong only inside the
   `max-width: 720px` mobile breakpoint; don't reintroduce a desktop minimum.
+
+## Local-mode parity (required)
+
+The Harness web UI and its `/api/assistant/*` behavior also ship, offline-first,
+as the **local Harness** in the companion app:
+`../llama-farm-chat-companion/local/` (a copy of this repo). Any change to the
+Harness UI or its assistant endpoints MUST be mirrored there in the same
+change, or local mode silently drifts:
+
+- `ui/static/app.js`, `ui/static/style.css`
+- `src/routes/assistant.py`, `src/assistant_agents.py`, `src/assistant_board.py`,
+  `src/farm_addons/aggregator.py`, `src/harness_local.py`, `src/app.py`
+
+Never add online/farm-only features to local mode; mirror only the shared
+Harness behavior.
