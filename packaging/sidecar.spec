@@ -9,7 +9,7 @@
 # Not shipped: llama.cpp, model weights, the agent wheel, hf_xet (model
 # downloads are a farm feature).
 import os
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas = [
@@ -33,9 +33,25 @@ for pkg in ("uvicorn", "fastapi", "starlette", "anyio", "pydantic",
     except Exception:
         pass
 
+# The provider bridge (local chat providers) is litellm. It imports most of
+# itself lazily (rust_bridge.host, llms.*, its native _native module) and
+# reads bundled JSON data, so static analysis misses it and the packaged
+# sidecar logs "provider bridge unavailable". Ship it whole, plus tiktoken's
+# encoding plugins.
+binaries = []
+for pkg in ("litellm", "tiktoken", "tiktoken_ext"):
+    try:
+        _d, _b, _h = collect_all(pkg)
+        datas += _d
+        binaries += _b
+        hiddenimports += _h
+    except Exception as _err:
+        print(f"[sidecar.spec] warning: could not collect {pkg}: {_err}")
+
 a = Analysis(
     [os.path.join(ROOT, "packaging", "sidecar_entry.py")],
     pathex=[os.path.join(ROOT, "src"), os.path.join(ROOT, "packaging")],
+    binaries=binaries,
     datas=datas,
     hiddenimports=hiddenimports,
     excludes=["hf_xet", "litellm_enterprise", "tkinter", "PyInstaller"],
