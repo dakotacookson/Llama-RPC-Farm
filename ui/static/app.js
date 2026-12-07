@@ -40,6 +40,9 @@ function _friendlyError(e) {
    is restarting / briefly unreachable). It polls /health and reloads once the
    farm answers. The service worker covers the same case on a full reload. */
 let _farmReconnectEl = null, _farmReconnectTimer = 0, _farmReconnectAt = 0;
+/* Don't flash the reconnect overlay on transient failures in the first
+   seconds after a page load/restart-reload; the app may still be settling. */
+let _farmBootQuietUntil = Date.now() + 4000;
 
 function _isNetworkError(e) {
   const n = String((e && e.name) || "");
@@ -48,8 +51,10 @@ function _isNetworkError(e) {
     /NetworkError|Failed to fetch|Load failed|Network request failed|connection (refused|reset)|ERR_CONNECTION|ERR_NETWORK/i.test(m);
 }
 
-function _farmShowReconnect() {
+function _farmShowReconnect(opts) {
+  opts = opts || {};
   if (_farmReconnectEl) return;
+  if (!opts.restarting && Date.now() < _farmBootQuietUntil) return;
   const el = document.createElement("div");
   el.id = "farm-reconnect";
   el.style.cssText = "position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:radial-gradient(1200px 700px at 50% -10%,#16233a 0%,#0b0f14 55%);color:#e7eef7;font:15px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden";
@@ -84,24 +89,76 @@ function _farmShowReconnect() {
     <div class="rc-bg"></div>
     <div class="rc-card">
       <div class="rc-ring"><i></i><i></i><i></i><b></b></div>
-      <h1>Reconnecting to Llama RPC Farm…</h1>
-      <p id="rc-msg">The server is restarting. Waiting for it to come back up.</p>
+      <h1>${opts.title || "Reconnecting to Llama RPC Farm…"}</h1>
+      <p id="rc-msg">${opts.msg || "The server is restarting. Waiting for it to come back up."}</p>
       <div class="rc-bar"><span></span></div>
       <p class="rc-slow" id="rc-slow">This usually takes ~20–30s after a restart.</p>
     </div>`;
   document.body.appendChild(el);
   _farmReconnectEl = el;
   _farmReconnectAt = Date.now();
+  const restarting = !!opts.restarting;
+  let sawDown = false, upStreak = 0;
   const tick = async () => {
+    let up = false;
     try {
       const r = await fetch("/health?t=" + Date.now(), { cache: "no-store" });
-      if (r && (r.ok || r.status < 500)) { location.reload(); return; }
-    } catch (_) {}
+      up = !!(r && (r.ok || r.status < 500));
+    } catch (_) { up = false; }
+    if (up) {
+      upStreak++;
+      // Require two consecutive healthy polls: one can catch uvicorn mid-boot
+      // and reload straight back into a starting process (a second overlay).
+      // For a restart, also wait until the old process actually died.
+      if (upStreak >= 2 &&
+          (!restarting || sawDown || Date.now() - _farmReconnectAt > 7000)) {
+        // Drop the service worker for this one navigation: its offline
+        // "starting" page would otherwise race the reload and show a second
+        // reconnect screen. The reloaded page re-registers it immediately.
+        try {
+          const regs = await navigator.serviceWorker?.getRegistrations?.();
+          await Promise.all((regs || []).map(r => r.unregister()));
+        } catch (_) {}
+        location.reload(); return;
+      }
+    } else {
+      sawDown = true;
+      upStreak = 0;
+    }
     const slow = el.querySelector("#rc-slow");
     if (slow && Date.now() - _farmReconnectAt > 12000) slow.classList.add("on");
     _farmReconnectTimer = setTimeout(tick, 1500);
   };
-  _farmReconnectTimer = setTimeout(tick, 800);
+  _farmReconnectTimer = setTimeout(tick, restarting ? 1200 : 800);
+}
+
+function _farmHideReconnect() {
+  if (_farmReconnectTimer) { try { clearTimeout(_farmReconnectTimer); } catch (_) {} }
+  _farmReconnectTimer = 0;
+  if (_farmReconnectEl) { try { _farmReconnectEl.remove(); } catch (_) {} }
+  _farmReconnectEl = null;
+}
+
+/* Auto path (a fetch failed): don't cover the UI on one transient blip. Wait a
+   moment and probe /health; only if the app is genuinely unreachable do we show
+   the overlay. A single endpoint hiccup (or an aborted stream) is ignored. */
+let _farmReconnectProbe = 0;
+function _farmScheduleReconnect() {
+  if (_farmReconnectEl || _farmReconnectProbe) return;
+  _farmReconnectProbe = setTimeout(async () => {
+    _farmReconnectProbe = 0;
+    if (_farmReconnectEl) return;
+    let ok = false;
+    const ac = new AbortController();
+    const t = setTimeout(() => { try { ac.abort(); } catch (_) {} }, 2500);
+    try {
+      await fetch("/health?probe=" + Date.now(),
+                  { cache: "no-store", signal: ac.signal });
+      ok = true;   // reachable (even a 5xx) — the app is up, don't reconnect
+    } catch (_) { ok = false; }   // refused/reset/timeout — genuinely down
+    finally { clearTimeout(t); }
+    if (!ok) _farmShowReconnect();
+  }, 1200);
 }
 
 /* Cover every fetch (including the streaming chat path), not just api(). */
@@ -121,7 +178,7 @@ try {
       // Cross-origin tests (e.g. a plain-http :8090 fetch from an https
       // page) fail for mixed-content reasons and must not raise the
       // reconnect overlay.
-      if (_isNetworkError(e) && _isFarmOrigin(args[0])) _farmShowReconnect();
+      if (_isNetworkError(e) && _isFarmOrigin(args[0])) _farmScheduleReconnect();
       throw e;
     }
   };
@@ -130,7 +187,7 @@ try {
 let _uiErrorToastAt = 0;
 function _uiSurfaceError(e) {
   try { console.error("[ui] uncaught", e); } catch (_) {}
-  if (_isNetworkError(e)) { _farmShowReconnect(); return; }
+  if (_isNetworkError(e)) { _farmScheduleReconnect(); return; }
   try {
     const now = Date.now();
     if (now - _uiErrorToastAt > 8000 && typeof toast === "function") {
@@ -249,7 +306,7 @@ async function api(method, url, body, signal) {
   try {
     res = await fetch(url, opts);
   } catch (e) {
-    if (_isNetworkError(e)) _farmShowReconnect();
+    if (_isNetworkError(e)) _farmScheduleReconnect();
     throw e;
   }
   if (!res.ok) {
@@ -3419,15 +3476,26 @@ on("#restart-app", "click", async (e) => {
   dashStatus("restart-app clicked");
   if (!armed(btn, "Restart App")) return;
   btn.disabled = true; btn.textContent = "restarting…";
-  dashStatus("stopping llama-swap + RPC, restarting web app (3s)…");
+  dashStatus("stopping llama-swap + RPC, restarting web app…");
+  // Cover the UI immediately: otherwise the page sits frozen for the few
+  // seconds between the click and the first failed request.
+  _farmShowReconnect({
+    restarting: true,
+    title: "Restarting Llama RPC Farm…",
+    msg: "Restarting the farm — llama-swap and RPC come back with it.",
+  });
   try {
     const r = await api("POST", "/api/restart", {});
-    dashStatus(`${r.message} — page will reload in 3s`);
-    setTimeout(() => location.reload(), 3500);
+    dashStatus(r.message || "restarting…");
   } catch (err) {
     console.error("[ui] restart-app failed:", err);
-    dashStatus(`Restart failed: ${err.message}`);
-    btn.disabled = false; btn.textContent = "Restart App";
+    // A network error means the app is already going down — the overlay will
+    // bring it back. Anything else is a real failure: restore the button.
+    if (!_isNetworkError(err)) {
+      _farmHideReconnect();
+      btn.disabled = false; btn.textContent = "Restart App";
+      dashStatus(`Restart failed: ${err.message}`);
+    }
   }
 });
 
@@ -22201,7 +22269,26 @@ function _asstUpdateActions() {
    URI — the same path the Speech tab uses. The TTS model is chosen in
    Settings → Models. */
 const _asstTts = { on: false, queue: [], busy: false, audio: null,
-                   url: null, gen: 0 };
+                   url: null, gen: 0, unlocked: false, warned: false,
+                   pending: "", streamed: false };
+// llama.cpp exposes no TTS speed knob (LFM3 takes only lang/voice), so the
+// only lever is client playbackRate (pitch-preserved). Raise for faster speech.
+const _ASST_TTS_RATE = 1.8;
+/* A reply is spoken many seconds after the toggle/mic click, and browsers gate
+   <audio>.play() behind a user gesture. Unlock media playback during that click
+   with a silent clip, or the reply is dropped by autoplay with no error. */
+const _ASST_SILENT_WAV = "data:audio/wav;base64,UklGRsQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YaAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+let _asstTtsUnlockEl = null;
+function _asstTtsUnlock() {
+  if (_asstTts.unlocked) return;
+  try {
+    const a = new Audio(_ASST_SILENT_WAV);
+    a.volume = 0;
+    _asstTtsUnlockEl = a;
+    const pr = a.play();
+    if (pr && pr.then) pr.then(() => { _asstTts.unlocked = true; }).catch(() => {});
+  } catch (_) {}
+}
 
 function _asstTtsKey() {
   return "asst-tts-" + (_asst.chatId || "new");
@@ -22254,6 +22341,25 @@ function _asstTtsStop() {
    HTML, link targets. Markdown read aloud is unusable otherwise. */
 function _asstTtsClean(text) {
   let t = String(text || "");
+  // Speak-friendly normalization: the LFM TTS mangles unicode punctuation,
+  // fractions, degree signs and symbols ("¾", "–", "°F") — spell them out
+  // before filtering markdown, or the audio garbles ("stroke") for a line.
+  t = t.replace(/°\s*F/gi, " degrees Fahrenheit").replace(/°\s*C/gi, " degrees Celsius");
+  t = t.replace(/°/g, " degrees ");
+  t = t.replace(/½/g, " half ").replace(/⅓/g, " one third ")
+       .replace(/⅔/g, " two thirds ").replace(/¼/g, " one quarter ")
+       .replace(/¾/g, " three quarters ").replace(/⅛/g, " one eighth ")
+       .replace(/⅜/g, " three eighths ").replace(/⅝/g, " five eighths ")
+       .replace(/⅞/g, " seven eighths ");
+  t = t.replace(/\s*[–—−]\s*/g, ", ");
+  t = t.replace(/[×✕✖]/g, " by ");
+  t = t.replace(/&/g, " and ");
+  t = t.replace(/\+/g, " and ");
+  t = t.replace(/%/g, " percent ");
+  t = t.replace(/\btbsp\b/gi, " tablespoons ").replace(/\btsp\b/gi, " teaspoons ");
+  t = t.replace(/^\s*\d+[.)]\s+/gm, " ");          // numbered list markers
+  t = t.replace(/^[\u2022\u25CF\u25AA•·]\s*/gm, " "); // bullet glyphs
+  t = t.replace(/[\u{1F300}-\u{1FAFF}\u{2600}-\u{26FF}]/gu, " "); // emoji
   t = t.replace(/```[\s\S]*?```/g, " ");
   t = t.replace(/`[^`]*`/g, " ");
   t = t.replace(/^\s*\|.*\|\s*$/gm, " ");
@@ -22262,6 +22368,7 @@ function _asstTtsClean(text) {
   t = t.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1");
   t = t.replace(/^[#>*\-+]+\s*/gm, " ");
   t = t.replace(/[*_~]+/g, " ");
+  t = t.replace(/\s+([,.;:!?])/g, "$1");
   t = t.replace(/\s+/g, " ").trim();
   return t;
 }
@@ -22272,50 +22379,83 @@ async function _asstTtsDrain() {
   if (_asstTts.busy) return;
   _asstTts.busy = true;
   const gen = _asstTts.gen;
-  try {
-    while (_asstTts.queue.length && gen === _asstTts.gen) {
-      const text = _asstTts.queue.shift();
-      const model = ($("#asst-tts")?.value || (_asst.cfg || {}).tts_model || "")
-        || (((_asst.cfg || {}).tts) || [])[0] || "";
-      if (!model || !text) continue;
-      let data = "";
-      try {
-        const r = await api("POST", "/api/tts",
-                            { model, input: text, voice: "female",
-                              response_format: "wav" });
-        data = (r && r.audio) || "";
-      } catch (e) {
-        // A failed clip must not stall the queue or spam the transcript.
-        try { console.warn("[tts]", e); } catch (_) {}
-        continue;
-      }
-      if (!data || gen !== _asstTts.gen) continue;
-      const url = data.startsWith("data:")
-        ? (() => {
-            // data: URI -> blob URL so we can revoke it after playback and
-            // never accumulate megabytes of base64 in the DOM.
-            const [meta, b64] = data.split(",", 2);
-            const mime = (meta.match(/data:([^;]+)/) || [])[1] || "audio/wav";
-            const bin = atob(b64 || "");
-            const buf = new Uint8Array(bin.length);
-            for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
-            return URL.createObjectURL(new Blob([buf], { type: mime }));
-          })()
-        : data;
-      _asstTts.url = url;
-      const a = new Audio(url);
-      _asstTts.audio = a;
-      await new Promise((resolve) => {
-        const done = () => {
-          try { URL.revokeObjectURL(url); } catch (_) {}
-          if (_asstTts.url === url) _asstTts.url = null;
-          if (_asstTts.audio === a) _asstTts.audio = null;
-          resolve();
-        };
-        a.onended = done;
-        a.onerror = done;
-        a.play().catch(done);
+  const model = ($("#asst-tts")?.value || (_asst.cfg || {}).tts_model || "")
+    || (((_asst.cfg || {}).tts) || [])[0] || "";
+  const synth = async (text) => {
+    if (!model || !text || gen !== _asstTts.gen) return null;
+    try {
+      const r = await api("POST", "/api/tts",
+                          { model, input: text, voice: "female",
+                            response_format: "wav" });
+      const data = (r && r.audio) || "";
+      if (!data || gen !== _asstTts.gen) return null;
+      if (!data.startsWith("data:")) return data;
+      // data: URI -> blob URL so we can revoke it after playback.
+      const [meta, b64] = data.split(",", 2);
+      const mime = (meta.match(/data:([^;]+)/) || [])[1] || "audio/wav";
+      const bin = atob(b64 || "");
+      const buf = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) buf[i] = bin.charCodeAt(i);
+      return URL.createObjectURL(new Blob([buf], { type: mime }));
+    } catch (e) {
+      // A failed clip must not stall the queue or spam the transcript.
+      try { console.warn("[tts]", e); } catch (_) {}
+      return null;
+    }
+  };
+  const play = async (url) => {
+    if (!url || gen !== _asstTts.gen) return;
+    _asstTts.url = url;
+    const a = new Audio(url);
+    // llama.cpp exposes no TTS speed param, so speed up playback client-side
+    // (pitch-preserved) — this is what makes the read feel less sluggish.
+    try { a.preservesPitch = true; a.playbackRate = _ASST_TTS_RATE; } catch (_) {}
+    _asstTts.audio = a;
+    await new Promise((resolve) => {
+      const done = () => {
+        try { URL.revokeObjectURL(url); } catch (_) {}
+        if (_asstTts.url === url) _asstTts.url = null;
+        if (_asstTts.audio === a) _asstTts.audio = null;
+        resolve();
+      };
+      a.onended = done;
+      a.onerror = (e) => {
+        try { console.warn("[tts] audio element error", e); } catch (_) {}
+        done();
+      };
+      const pr = a.play();
+      if (pr && pr.catch) pr.catch((err) => {
+        try { console.warn("[tts] play blocked:", (err && err.name) || err); } catch (_) {}
+        if (!_asstTts.warned) {
+          _asstTts.warned = true;
+          try { toast("Tap the page once to allow spoken replies", "bad"); } catch (_) {}
+        }
+        done();
       });
+    });
+  };
+  try {
+    // Keep TWO synthesis requests in flight so a 2-slot model renders the
+    // next clip while the current one is still being made/played (tradeoff:
+    // uses both slots, so there is almost no gap between sentences). With a
+    // single slot the requests just serialize on the server — still correct.
+    const PREFETCH = 2;
+    const inflight = [];
+    const fill = () => {
+      while (inflight.length < PREFETCH && _asstTts.queue.length
+             && gen === _asstTts.gen) {
+        const t = _asstTts.queue.shift();
+        inflight.push({ text: t, promise: synth(t) });
+      }
+    };
+    fill();
+    while (inflight.length && gen === _asstTts.gen) {
+      const url = await inflight.shift().promise;
+      fill();                         // top back up to two synths running
+      if (url) await play(url);
+      if (inflight.length && gen === _asstTts.gen) {
+        await new Promise((r) => setTimeout(r, 60));
+      }
     }
   } finally {
     if (gen === _asstTts.gen) _asstTts.busy = false;
@@ -22324,19 +22464,121 @@ async function _asstTtsDrain() {
   }
 }
 
-/* Enqueue one finished reply block. No-op unless the mode is on, and skipped
-   entirely when something is already playing — that is the "never backed up"
-   guarantee. */
-function _asstTtsSay(text) {
-  if (!_asstTts.on) return;
+function _asstTtsQueueOne(text) {
   const clean = _asstTtsClean(text);
-  if (!clean) return;
-  if (_asstTts.busy) return;
+  if (!clean) return false;
   _asstTts.queue.push(clean);
+  return true;
+}
+
+/* One sentence per clip: short inputs are what the LFM TTS handles cleanly —
+   feeding it a whole multi-paragraph answer is what made it "stroke out". */
+function _asstTtsChunks(text) {
+  let raw = String(text || "").replace(/\r\n/g, "\n");
+  raw = raw.replace(/```[\s\S]*?```/g, "\n\n");   // drop fenced code
+  const out = [];
+  const hard = (s) => {
+    s = String(s || "").trim();
+    while (s.length > 240) {          // run-on sentence: wrap on a space
+      let cut = s.lastIndexOf(" ", 240);
+      if (cut < 120) cut = 240;
+      out.push(s.slice(0, cut).trim());
+      s = s.slice(cut).trim();
+    }
+    if (s) out.push(s);
+  };
+  for (const p of raw.split(/\n+/)) {
+    const sentences = p.match(/[^.!?]+[.!?]+["')\]]*|\S[^.!?]*$/g) || [p];
+    for (const s of sentences) hard(s);
+  }
+  // Merge tiny fragments (headers, list-leads) — a 1-3 word clip is what the
+  // LFM TTS tends to garble. Clean each piece BEFORE joining: joining first
+  // moves "###" / "- " off line-start so the markdown stripper would miss it.
+  const merged = [];
+  for (const c of out) {
+    const cc = _asstTtsClean(c);
+    if (!cc) continue;
+    if (merged.length && (cc.length < 40 || merged[merged.length - 1].length < 40)
+        && merged[merged.length - 1].length + cc.length + 1 <= 220) {
+      merged[merged.length - 1] = (merged[merged.length - 1] + " " + cc).trim();
+    } else {
+      merged.push(cc);
+    }
+  }
+  if (merged.length > 1 && merged[merged.length - 1].length < 40) {
+    const last = merged.pop();
+    merged[merged.length - 1] = (merged[merged.length - 1] + " " + last).trim();
+  }
+  if (!merged.length) {
+    const only = _asstTtsClean(raw);
+    return only ? [only] : [];
+  }
+  return merged;
+}
+
+/* Enqueue a finished reply (non-streaming path) as one clip per sentence. */
+function _asstTtsSay(text) {
+  if (!_asstTts.on && !_asstVoice.on) return;
+  let queued = 0;
+  for (const part of _asstTtsChunks(text)) if (_asstTtsQueueOne(part)) queued++;
+  if (!queued) {
+    try { console.debug("[tts] reply had no speakable text", String(text || "").length); } catch (_) {}
+    return;
+  }
+  try { console.debug("[tts] queued", queued, "sentence(s)"); } catch (_) {}
   _asstTtsDrain().catch(() => {});
 }
 
+/* ---- streaming: speak each sentence as the model emits it ----
+   Buffer content deltas and flush on a sentence boundary, so playback starts
+   long before the turn ends and every clip is a single sentence. Code fences
+   are held until closed so code is never read aloud. */
+function _asstTtsStreamReset() {
+  _asstTts.pending = "";
+  _asstTts.streamed = false;
+}
+
+function _asstTtsSentenceCut(s) {
+  let cut = -1;
+  const re = /[.!?]+["')\]]*(\s+|$)|\n+/g;
+  let m;
+  while ((m = re.exec(s))) {
+    const end = m.index + m[0].length;
+    // A newline (list item / line break) is always a safe boundary; sentence
+    // punctuation needs >=12 chars to skip "e.g." / "U.S." style stubs.
+    if (m[0].indexOf("\n") !== -1 || end >= 12) cut = end;
+  }
+  return cut;
+}
+
+function _asstTtsStream(cc) {
+  if (!_asstTts.on && !_asstVoice.on) return;
+  _asstTts.pending += cc;
+  if (((_asstTts.pending.match(/```/g) || []).length % 2) === 1) return; // inside a code fence
+  const cut = _asstTtsSentenceCut(_asstTts.pending);
+  if (cut <= 0) return;
+  const chunk = _asstTts.pending.slice(0, cut);
+  // Hold tiny fragments (a bare header / list-lead); wait for more text so
+  // the TTS gets a sentence-sized clip instead of a 1-3 word one it garbles.
+  if (_asstTtsClean(chunk).length < 40) return;
+  _asstTts.pending = _asstTts.pending.slice(cut);
+  if (_asstTtsQueueOne(chunk)) {
+    _asstTts.streamed = true;
+    _asstTtsDrain().catch(() => {});
+  }
+}
+
+function _asstTtsStreamFlush() {
+  const rest = _asstTts.pending;
+  _asstTts.pending = "";
+  if (rest && (_asstTts.on || _asstVoice.on) && _asstTtsQueueOne(rest)) {
+    _asstTts.streamed = true;
+    _asstTtsDrain().catch(() => {});
+  }
+}
+
 on("#asst-tts-btn", "click", () => {
+  _asstTtsUnlock();
   if ($("#asst-tts-btn")?.disabled) return;
   _asstTts.on = !_asstTts.on;
   _asstTtsSave();
@@ -22353,10 +22595,72 @@ on("#asst-tts-btn", "click", () => {
    is generating or a clip is playing, so the mic never hears the reply. */
 const _asstVoice = { on: false, stream: null, ac: null, analyser: null,
                      raf: 0, rec: null, chunks: [], speechAt: 0,
-                     silenceAt: 0, sending: false, cooldownUntil: 0 };
-const _AV_THRESH = 0.013;
+                     silenceAt: 0, sending: false, cooldownUntil: 0,
+                     vad: null, timer: 0, mode: "rms",
+                     pausing: false, resuming: false, warm: false,
+                     resumeFails: 0 };
+const _AV_THRESH = 0.013;       // energy-VAD fallback only
 const _AV_SILENCE_MS = 850;
 const _AV_MIN_SPEECH_MS = 350;
+
+function _asstVoiceBusy() {
+  return !!(_asst.busy || _asst.requestActive || _asstVoice.sending ||
+            _asstTts.busy || Date.now() < _asstVoice.cooldownUntil);
+}
+
+/* PCM float32 (mono, -1..1) -> 16-bit WAV blob. Silero VAD hands back raw
+   Float32Array at 16 kHz, so we wrap it ourselves instead of asking the
+   (possibly absent) AudioContext to re-decode. */
+function _float32ToWav(samples, sampleRate) {
+  const n = samples.length;
+  const buf = new ArrayBuffer(44 + n * 2);
+  const v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + n * 2, true); w(8, "WAVE");
+  w(12, "fmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true); v.setUint32(24, sampleRate, true);
+  v.setUint32(28, sampleRate * 2, true); v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true); w(36, "data"); v.setUint32(40, n * 2, true);
+  let o = 44;
+  for (let i = 0; i < n; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    v.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7FFF, true); o += 2;
+  }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+const _asstVoiceScripts = {};
+function _asstVoiceLoadScript(src) {
+  if (_asstVoiceScripts[src]) return _asstVoiceScripts[src];
+  _asstVoiceScripts[src] = new Promise((resolve, reject) => {
+    const s = document.createElement("script");
+    s.src = src; s.async = true;
+    s.onload = () => resolve();
+    s.onerror = () => reject(new Error("failed to load " + src));
+    document.head.appendChild(s);
+  });
+  return _asstVoiceScripts[src];
+}
+
+/* Silero VAD v6 (MIT) on ONNX Runtime Web, vendored under /static/vendor.
+   Neural speech/non-speech with hysteresis + pre-roll beats a fixed RMS gate
+   in noise; the energy loop stays as a fallback if the wasm bundle fails. */
+let _asstVoiceSilero = null;
+async function _asstVoiceEnsureSilero() {
+  if (_asstVoiceSilero) return _asstVoiceSilero;
+  await _asstVoiceLoadScript("/static/vendor/ort/ort.wasm.min.js");
+  await _asstVoiceLoadScript("/static/vendor/vad/bundle.min.js");
+  if (!window.vad || !window.vad.MicVAD) throw new Error("VAD bundle not available");
+  _asstVoiceSilero = window.vad.MicVAD;
+  return _asstVoiceSilero;
+}
+
+async function _asstVoiceHandleSamples(samples) {
+  if (!_asstVoice.on || !samples || !samples.length) return;
+  if (_asstVoiceBusy()) return;
+  try { await _asstVoiceUtterance(_float32ToWav(samples, 16000)); }
+  catch (e) { try { console.warn("[voice]", e); } catch (_) {} }
+}
 
 function _asstVoiceModel() {
   const audio = ($("#asst-audio")?.value || "").trim();
@@ -22386,16 +22690,113 @@ function _asstVoiceStopRec() {
 
 function _asstVoiceStop() {
   _asstVoice.on = false;
-  cancelAnimationFrame(_asstVoice.raf);
+  try { cancelAnimationFrame(_asstVoice.raf); } catch (_) {}
   _asstVoice.raf = 0;
+  if (_asstVoice.timer) { try { clearTimeout(_asstVoice.timer); } catch (_) {} }
+  _asstVoice.timer = 0;
   _asstVoiceStopRec();
   _asstVoice.rec = null;
+  const vad = _asstVoice.vad;
+  _asstVoice.vad = null;
+  if (vad) {
+    try { vad.pause(); } catch (_) {}
+    try { vad.destroy?.(); } catch (_) {}
+  }
   try { _asstVoice.stream?.getTracks().forEach(t => t.stop()); } catch (_) {}
   _asstVoice.stream = null;
   try { _asstVoice.ac?.close(); } catch (_) {}
   _asstVoice.ac = null;
   _asstVoice.analyser = null;
+  _asstVoice.mode = "rms";
+  try { _asstVoiceBoot(false); } catch (_) {}
   _asstVoicePaint();
+}
+
+function _asstVoiceMicError(e) {
+  return e?.name === "NotAllowedError" ? "denied"
+    : e?.name === "NotFoundError" ? "no microphone found"
+    : e?.name === "NotReadableError" ? "mic busy"
+    : (e?.message || "unavailable");
+}
+
+/* Small non-blocking banner while the detector boots (first run downloads
+   ~13 MB of wasm + model). Removed the moment voice is ready or stops. */
+function _asstVoiceBoot(show, text) {
+  let el = document.getElementById("asst-voice-boot");
+  if (!show) { if (el) el.remove(); return; }
+  if (!el) {
+    el = document.createElement("div");
+    el.id = "asst-voice-boot";
+    el.style.cssText = "position:fixed;left:50%;bottom:28px;transform:translateX(-50%);z-index:99998;display:flex;align-items:center;gap:10px;background:#121a26;color:#e7eef7;border:1px solid #24344a;border-radius:12px;padding:10px 16px;font:13px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;box-shadow:0 10px 30px rgba(0,0,0,.45)";
+    el.innerHTML = '<span class="asst-vb-spin"></span><span id="asst-vb-msg"></span>';
+    const st = document.createElement("style");
+    st.textContent = "#asst-voice-boot .asst-vb-spin{width:14px;height:14px;border-radius:50%;border:2px solid #2b3b52;border-top-color:#4ea1ff;animation:asstVbSpin .8s linear infinite}@keyframes asstVbSpin{to{transform:rotate(360deg)}}";
+    document.head.appendChild(st);
+    document.body.appendChild(el);
+  }
+  const m = el.querySelector("#asst-vb-msg");
+  if (m) m.textContent = text || "Starting hands-free voice…";
+}
+
+/* Warm the detector on pointer-down so the click's MicVAD.new shares the
+   in-flight fetches; keeps the first activation snappy. */
+function _asstVoiceWarm() {
+  if (_asstVoice.warm) return;
+  _asstVoice.warm = true;
+  _asstVoiceEnsureSilero().then(() => {
+    try {
+      const ort = window.ort;
+      if (!ort) return;
+      ort.env.wasm.wasmPaths = "/static/vendor/ort/";
+      ort.env.wasm.numThreads = 1;
+      ort.InferenceSession.create("/static/vendor/vad/silero_vad_v6.onnx",
+                                  { executionProviders: ["wasm"] }).catch(() => {});
+    } catch (_) {}
+  }).catch(() => { _asstVoice.warm = false; });
+}
+
+/* The detector is fast now, but the LFM voice model itself cold-loads through
+   llama-swap (~30 s first time). Warm it and show a small banner so the first
+   spoken turn doesn't look frozen. The banner only appears if the warm is not
+   instant, so an already-loaded model never flashes it. */
+async function _asstVoiceWarmModel() {
+  const model = _asstVoiceModel();
+  if (!model || !_asstVoice.on) return;
+  const t0 = Date.now();
+  let banner = 0;
+  try {
+    const p = api("POST", "/api/assistant/warm",
+                  { models: [model], chat_id: _asst.chatId || "", backend: "farm" });
+    banner = setTimeout(() => {
+      if (_asstVoice.on) _asstVoiceBoot(true,
+        "Loading the voice model… first use can take ~30 seconds.");
+    }, 800);
+    await p;
+  } catch (e) {
+    try { console.warn("[voice] model warm failed:", e?.message || e); } catch (_) {}
+  } finally {
+    if (banner) { try { clearTimeout(banner); } catch (_) {} }
+    if (_asstVoice.on) { try { _asstVoiceBoot(false); } catch (_) {} }
+  }
+  try { console.debug("[voice] warmed", model, Math.round((Date.now() - t0) / 1000) + "s"); } catch (_) {}
+}
+
+async function _asstVoiceStartRms() {
+  // Energy-VAD fallback: used only if the Silero bundle fails to load.
+  try {
+    _asstVoice.stream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true,
+               noiseSuppression: true, autoGainControl: true },
+    });
+  } catch (e) { throw new Error("Microphone " + _asstVoiceMicError(e)); }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  _asstVoice.ac = new AC();
+  const src = _asstVoice.ac.createMediaStreamSource(_asstVoice.stream);
+  _asstVoice.analyser = _asstVoice.ac.createAnalyser();
+  _asstVoice.analyser.fftSize = 1024;
+  src.connect(_asstVoice.analyser);
+  _asstVoice.mode = "rms";
+  _asstVoicePump();
 }
 
 async function _asstVoiceStart() {
@@ -22408,32 +22809,58 @@ async function _asstVoiceStart() {
     toast("Select a TTS/omni model (Settings → Models) for voice", "bad");
     return;
   }
-  try {
-    _asstVoice.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true },
-    });
-  } catch (e) {
-    const why = e?.name === "NotAllowedError" ? "denied"
-      : e?.name === "NotFoundError" ? "no microphone found"
-      : e?.name === "NotReadableError" ? "mic busy"
-      : (e?.message || "unavailable");
-    toast("Microphone " + why, "bad");
-    return;
-  }
-  const AC = window.AudioContext || window.webkitAudioContext;
-  _asstVoice.ac = new AC();
-  const src = _asstVoice.ac.createMediaStreamSource(_asstVoice.stream);
-  _asstVoice.analyser = _asstVoice.ac.createAnalyser();
-  _asstVoice.analyser.fftSize = 1024;
-  src.connect(_asstVoice.analyser);
+  // Claim the toggle now so a second click during load stops instead of
+  // starting a second detector.
   _asstVoice.on = true;
-  // Voice implies spoken replies: turn read-aloud on.
-  _asstTts.on = true;
-  _asstTtsSave();
-  _asstTtsPaint();
-  _asstVoicePaint();
-  toast("Hands-free voice on — speak, then pause", "ok");
-  _asstVoiceTick();
+  _asstTts.on = true;          // voice implies spoken replies
+  _asstTtsSave(); _asstTtsPaint(); _asstVoicePaint();
+  _asstSetStatus("loading ears…", "status-warn");
+  _asstVoiceBoot(true, "Starting hands-free voice — loading the speech detector…");
+  try {
+    const MicVAD = await _asstVoiceEnsureSilero();
+    const vad = await MicVAD.new({
+      baseAssetPath: "/static/vendor/vad/",
+      onnxWASMBasePath: "/static/vendor/ort/",
+      model: "v6",
+      startOnLoad: false,
+      // Silero's own hysteresis + pre-roll: 400 ms before speech onset (stops
+      // clipped first words), 250 ms minimum, 700 ms redemption for pauses.
+      preSpeechPadMs: 400,
+      minSpeechMs: 250,
+      redemptionMs: 700,
+      positiveSpeechThreshold: 0.5,
+      negativeSpeechThreshold: 0.35,
+      onSpeechStart: () => {
+        try { _asstSetStatus("hearing you…", "status-ok"); } catch (_) {}
+      },
+      onVADMisfire: () => {
+        try { _asstSetStatus("ready", "status-ok"); } catch (_) {}
+      },
+      onSpeechEnd: (audio) => { _asstVoiceHandleSamples(audio).catch(() => {}); },
+    });
+    if (!_asstVoice.on) { try { vad.pause(); vad.destroy?.(); } catch (_) {} _asstVoiceBoot(false); return; }
+    await vad.start();
+    _asstVoice.vad = vad;
+    _asstVoice.mode = "silero";
+    _asstVoicePump();
+    _asstVoiceBoot(false);
+    toast("Hands-free voice on — speak, then pause", "ok");
+    _asstVoiceWarmModel().catch(() => {});
+    return;
+  } catch (e) {
+    // Load/wasm failure: fall back to the energy VAD rather than kill voice.
+    try { console.warn("[voice] Silero VAD unavailable, using energy VAD:", e); } catch (_) {}
+    _asstVoiceBoot(true, "Using the basic detector…");
+  }
+  try {
+    await _asstVoiceStartRms();
+    _asstVoiceBoot(false);
+    toast("Hands-free voice on — speak, then pause", "ok");
+    _asstVoiceWarmModel().catch(() => {});
+  } catch (e) {
+    _asstVoiceStop();
+    toast(e?.message || "Microphone unavailable", "bad");
+  }
 }
 
 function _asstVoiceStartRec() {
@@ -22459,13 +22886,49 @@ function _asstVoiceStartRec() {
   }
 }
 
-function _asstVoiceTick() {
+async function _asstVoicePump() {
   if (!_asstVoice.on) return;
-  _asstVoice.raf = requestAnimationFrame(_asstVoiceTick);
+  const vad = _asstVoice.vad;
+  if (vad) {
+    // Don't let the detector record our own spoken reply.
+    const pause = !!_asstTts.busy;
+    if (pause && vad.listening && !_asstVoice.pausing) {
+      _asstVoice.pausing = true;
+      try { await vad.pause(); } catch (_) {}
+      finally { _asstVoice.pausing = false; }
+    } else if (!pause && !vad.listening && !_asstVoice.resuming) {
+      _asstVoice.resuming = true;
+      try {
+        await vad.start();
+      } catch (e) {
+        // The library flips `listening` true before getUserMedia; a rejected
+        // resume would otherwise look live forever with no audio stream.
+        vad.listening = false;
+        _asstVoice.resumeFails = (_asstVoice.resumeFails || 0) + 1;
+        try { console.warn("[voice] mic resume failed; will retry:", e?.message || e); } catch (_) {}
+        if (_asstVoice.resumeFails >= 3) {
+          // Silero won't re-acquire the mic: swap to the energy VAD rather
+          // than staying deaf for the rest of the session.
+          _asstVoice.resumeFails = 0;
+          _asstVoice.vad = null;
+          try { await vad.destroy?.(); } catch (_) {}
+          try { await _asstVoiceStartRms(); } catch (_) {}
+          return;   // RMS pump takes over; don't schedule another here
+        }
+      } finally { _asstVoice.resuming = false; }
+    }
+    _asstVoice.timer = setTimeout(_asstVoicePump, 300);
+    return;
+  }
+  _asstVoiceRmsTick();
+}
+
+function _asstVoiceRmsTick() {
+  if (!_asstVoice.on || _asstVoice.mode !== "rms") return;
+  _asstVoice.raf = requestAnimationFrame(_asstVoiceRmsTick);
   const an = _asstVoice.analyser;
   if (!an) return;
-  const busy = _asst.busy || _asst.requestActive || _asstVoice.sending ||
-               _asstTts.busy || Date.now() < _asstVoice.cooldownUntil;
+  const busy = _asstVoiceBusy();
   const buf = new Uint8Array(an.fftSize);
   an.getByteTimeDomainData(buf);
   let sum = 0;
@@ -22535,7 +22998,11 @@ async function _asstVoiceUtterance(blob) {
   }
 }
 
+on("#asst-voice-btn", "pointerdown", () => {
+  if (!_asstVoice.on) _asstVoiceWarm();
+});
 on("#asst-voice-btn", "click", () => {
+  _asstTtsUnlock();
   if (_asstVoice.on) { _asstVoiceStop(); toast("Hands-free voice off", "ok"); }
   else _asstVoiceStart();
 });
@@ -25728,6 +26195,7 @@ async function asstSend(opts = {}) {
   };
   // A new turn silences anything still reading the previous one.
   try { _asstTtsStop(); } catch (_) {}
+  _asstTtsStreamReset();
   _asst.busy = true;
   _asst.stopRequested = false;
   _asst.requestActive = true;
@@ -26290,6 +26758,7 @@ async function asstSend(opts = {}) {
         full += cc;
         if (!live.answerEntry) startAnswer();
         live.answerEntry.text += cc;
+        _asstTtsStream(cc);          // speak complete sentences as they arrive
       }
       if (cc || rd) render();
     };
@@ -26381,8 +26850,13 @@ async function asstSend(opts = {}) {
                          ...(segPayload.length ? { segments: segPayload } : {}) });
     _asstSaveHistory();
     // Read-aloud: speak the finished reply. Enqueued only after the turn
-    // lands, so a stopped or failed turn never speaks.
-    try { _asstTtsSay(full); } catch (_) {}
+    // lands, so a stopped or failed turn never speaks. Some reasoning models
+    // stream the whole answer in the thinking channel with empty content;
+    // fall back to it rather than going silent.
+    _asstTtsStreamFlush();
+    if (!_asstTts.streamed) {
+      try { _asstTtsSay(full || reasoning); } catch (_) {}
+    }
     _asst.lastSend = null;
     _asst.lastFailed = null;
     _asst.streamRetry = 0;
