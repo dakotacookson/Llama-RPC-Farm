@@ -3103,6 +3103,7 @@ technical | bugs, errors, login problems</textarea></label>
               <input type="file" id="asst-plus-file" multiple hidden accept="image/*,.txt,.md,.markdown,.rst,.csv,.tsv,.json,.yaml,.yml,.toml,.ini,.cfg,.xml,.html,.htm,.pdf,.docx,.pptx,.xlsx,.epub,.rtf,.odt,.ods,.odp,.eml,.ipynb,.zip,.py,.js,.ts,.rs,.go,.java,.sql,.log">
               <textarea id="asst-input" rows="2" aria-label="Message" placeholder="Message… (Enter to send, Shift+Enter for a new line)"></textarea>
               <button type="button" class="asst-icon-btn" id="asst-audio-btn" aria-label="Voice input" title="Voice input — records, transcribes, and puts the text in the box"><i class="fa-solid fa-microphone"></i></button>
+              <button type="button" class="asst-icon-btn" id="asst-tts-btn" aria-label="Read replies aloud" aria-pressed="false" title="Read replies aloud"><i class="fa-solid fa-volume-high"></i></button>
               <button type="button" class="asst-icon-btn asst-stop-btn" id="asst-stop-btn" title="Stop generating" aria-label="Stop generating" hidden><i class="fa-solid fa-square"></i></button>
               <button type="button" class="asst-icon-btn asst-send-btn" id="asst-send" aria-label="Send message" title="Send"><i class="fa-solid fa-paper-plane"></i></button>
             </div>
@@ -3168,6 +3169,7 @@ technical | bugs, errors, login problems</textarea></label>
                   <label id="asst-agent-label">Agent profile <select id="asst-agent"></select></label>
                   <label>Vision <select id="asst-vision"></select></label>
                   <label>Audio (transcription) <select id="asst-audio"></select></label>
+                  <label>TTS (read replies) <select id="asst-tts"></select></label>
                   <label>Embedding (memory) <select id="asst-embed"></select></label>
                   <label>Decision <select id="asst-decision"></select></label>
                   <p class="hint" style="margin:-4px 0 4px">Optional first-pass layer for sorting, ranking, and routing. The Harness uses it when a decision has 2–8 concrete options, then falls back to the chat or automation model when confidence is low.</p>
