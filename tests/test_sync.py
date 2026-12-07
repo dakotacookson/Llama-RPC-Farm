@@ -394,3 +394,26 @@ def test_pair_status_and_unpair_endpoints(monkeypatch, tmp_path):
     assert c.post("/api/standalone/sync/pair", headers=_auth(),
                   json={"url": "ftp://x", "key": "k"}).status_code == 400
     assert c.delete("/api/standalone/sync", headers=_auth()).json() == {"paired": False}
+
+
+def test_concurrent_chat_saves_never_lose_a_message(env):
+    """Many saves at once (agents, automations, the UI) all land: every
+    read-modify-write of the store holds the store lock."""
+    import threading
+    A, _farm, local, _post, _ = env
+    with A._store_lock:
+        d = A._read_store(local.owner, local.key)
+        d["conversations"] = [{"id": "c1", "title": "t", "messages": [],
+                               "created": 1, "updated": 1}]
+        A._write_store(local.owner, d, local.key)
+    N = 16
+    def add(i):
+        for j in range(5):
+            assert A._append_chat_message(local.owner, local.key, "c1",
+                                          {"role": "user", "content": f"m{i}-{j}"})
+    ts = [threading.Thread(target=add, args=(i,)) for i in range(N)]
+    [t.start() for t in ts]
+    [t.join() for t in ts]
+    chat = A._find_chat(A._read_store(local.owner, local.key), "c1")
+    got = {m["content"] for m in chat["messages"]}
+    assert len(got) == N * 5, f"lost {N * 5 - len(got)} of {N * 5} concurrent saves"

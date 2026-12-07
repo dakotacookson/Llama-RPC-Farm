@@ -1473,7 +1473,8 @@ def _read_store(owner: str, key: str = "") -> dict:
     # Legacy plaintext: normalize + encrypt in place after a successful read.
     data = _normalize_store(data)
     try:
-        _write_store(owner, data, key)
+        with _store_lock:  # one-time migration write, same lock as every save
+            _write_store(owner, data, key)
     except Exception:
         pass
     return data
@@ -1912,18 +1913,19 @@ async def revert_chat(chat_id: str, k: RevertIn, request: Request):
     """Keep messages before `index` (session revert to a turn boundary)."""
     owner = _owner(request)
     key = _store_key(request)
-    data = _read_store(owner, key)
-    chat = _find_chat(data, chat_id)
-    if chat is None:
-        raise HTTPException(404, "chat not found")
-    msgs = chat.get("messages") or []
-    keep = max(0, min(len(msgs), int(k.index or 0)))
-    chat["messages"] = msgs[:keep]
-    chat["summary"] = ""
-    chat["summary_upto"] = 0
-    chat["summary_anchor"] = ""
-    chat["updated"] = time.time()
-    _write_store(owner, data, key)
+    with _store_lock:  # read-modify-write: never lose a concurrent save
+        data = _read_store(owner, key)
+        chat = _find_chat(data, chat_id)
+        if chat is None:
+            raise HTTPException(404, "chat not found")
+        msgs = chat.get("messages") or []
+        keep = max(0, min(len(msgs), int(k.index or 0)))
+        chat["messages"] = msgs[:keep]
+        chat["summary"] = ""
+        chat["summary_upto"] = 0
+        chat["summary_anchor"] = ""
+        chat["updated"] = time.time()
+        _write_store(owner, data, key)
     assistant_events.publish(owner, {
         "type": "chats", "action": "saved", "chat_id": chat_id,
         "chat": _chat_list_item(chat, chat_id),
@@ -1961,21 +1963,22 @@ class ForkIn(pydantic.BaseModel):
 async def fork_chat(chat_id: str, k: ForkIn, request: Request):
     owner = _owner(request)
     key = _store_key(request)
-    data = _read_store(owner, key)
-    src = _find_chat(data, chat_id)
-    if src is None:
-        raise HTTPException(404, "chat not found")
-    msgs = list(src.get("messages") or [])
-    if k.index is not None:
-        msgs = msgs[:max(0, min(len(msgs), int(k.index)))]
-    now = time.time()
-    cid = secrets.token_hex(8)
-    chat = {"id": cid, "title": ("Fork: " + (src.get("title") or "chat"))[:120],
-            "messages": msgs, "pinned_docs": list(src.get("pinned_docs") or []),
-            "created": now, "updated": now}
-    data.setdefault("conversations", [])[:0] = [chat]
-    data["active_chat"] = cid
-    _write_store(owner, data, key)
+    with _store_lock:  # read-modify-write: never lose a concurrent save
+        data = _read_store(owner, key)
+        src = _find_chat(data, chat_id)
+        if src is None:
+            raise HTTPException(404, "chat not found")
+        msgs = list(src.get("messages") or [])
+        if k.index is not None:
+            msgs = msgs[:max(0, min(len(msgs), int(k.index)))]
+        now = time.time()
+        cid = secrets.token_hex(8)
+        chat = {"id": cid, "title": ("Fork: " + (src.get("title") or "chat"))[:120],
+                "messages": msgs, "pinned_docs": list(src.get("pinned_docs") or []),
+                "created": now, "updated": now}
+        data.setdefault("conversations", [])[:0] = [chat]
+        data["active_chat"] = cid
+        _write_store(owner, data, key)
     assistant_events.publish(owner, {
         "type": "chats", "action": "created", "chat_id": cid,
         "client_id": assistant_events.client_id(request)})
@@ -1996,16 +1999,17 @@ async def import_chat(k: ImportChatIn, request: Request):
     owner = _owner(request)
     key = _store_key(request)
     msgs = _clean_messages(k.messages)
-    data = _read_store(owner, key)
-    now = time.time()
-    cid = secrets.token_hex(8)
-    chat = {"id": cid, "title": str(k.title or "Imported chat")[:120],
-            "messages": msgs,
-            "pinned_docs": [str(x)[:200] for x in (k.pinned_docs or [])][:100],
-            "created": now, "updated": now}
-    data.setdefault("conversations", [])[:0] = [chat]
-    data["active_chat"] = cid
-    _write_store(owner, data, key)
+    with _store_lock:  # read-modify-write: never lose a concurrent save
+        data = _read_store(owner, key)
+        now = time.time()
+        cid = secrets.token_hex(8)
+        chat = {"id": cid, "title": str(k.title or "Imported chat")[:120],
+                "messages": msgs,
+                "pinned_docs": [str(x)[:200] for x in (k.pinned_docs or [])][:100],
+                "created": now, "updated": now}
+        data.setdefault("conversations", [])[:0] = [chat]
+        data["active_chat"] = cid
+        _write_store(owner, data, key)
     assistant_events.publish(owner, {
         "type": "chats", "action": "created", "chat_id": cid,
         "client_id": assistant_events.client_id(request)})
@@ -2021,12 +2025,13 @@ class ArchiveIn(pydantic.BaseModel):
 async def archive_chat(chat_id: str, k: ArchiveIn, request: Request):
     owner = _owner(request)
     key = _store_key(request)
-    data = _read_store(owner, key)
-    chat = _find_chat(data, chat_id)
-    if chat is None:
-        raise HTTPException(404, "chat not found")
-    chat["archived"] = bool(k.archived)
-    _write_store(owner, data, key)
+    with _store_lock:  # read-modify-write: never lose a concurrent save
+        data = _read_store(owner, key)
+        chat = _find_chat(data, chat_id)
+        if chat is None:
+            raise HTTPException(404, "chat not found")
+        chat["archived"] = bool(k.archived)
+        _write_store(owner, data, key)
     assistant_events.publish(owner, {
         "type": "chats", "action": "saved", "chat_id": chat_id,
         "client_id": assistant_events.client_id(request)})
@@ -7993,15 +7998,16 @@ def _agent_report(a: dict) -> str:
 
 def _append_chat_message(owner: str, key: str, chat_id: str, msg: dict) -> bool:
     try:
-        data = _read_store(owner, key)
-        chat = _find_chat(data, chat_id)
-        if chat is None:
-            return False
-        msgs = list(chat.get("messages") or [])
-        msgs.append(msg)
-        chat["messages"] = _clean_messages(msgs)
-        chat["updated"] = time.time()
-        _write_store(owner, data, key)
+        with _store_lock:  # read-modify-write: never lose a concurrent save
+            data = _read_store(owner, key)
+            chat = _find_chat(data, chat_id)
+            if chat is None:
+                return False
+            msgs = list(chat.get("messages") or [])
+            msgs.append(msg)
+            chat["messages"] = _clean_messages(msgs)
+            chat["updated"] = time.time()
+            _write_store(owner, data, key)
         return True
     except Exception:
         return False
@@ -12195,13 +12201,14 @@ async def delete_agent(agent_id: str, request: Request):
     key = _store_key(request)
     assistant_agents.remove(owner, agent_id)
     try:
-        data = _read_store(owner, key)
-        arr = data.get("agents")
-        if isinstance(arr, list):
-            data["agents"] = [a for a in arr
-                              if not (isinstance(a, dict)
-                                      and a.get("id") == agent_id)]
-            _write_store(owner, data, key)
+        with _store_lock:  # read-modify-write: never lose a concurrent save
+            data = _read_store(owner, key)
+            arr = data.get("agents")
+            if isinstance(arr, list):
+                data["agents"] = [a for a in arr
+                                  if not (isinstance(a, dict)
+                                          and a.get("id") == agent_id)]
+                _write_store(owner, data, key)
     except Exception:
         pass
     assistant_agents.publish(owner, {
