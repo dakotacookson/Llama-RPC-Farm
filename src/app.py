@@ -929,4 +929,5 @@ if __name__ == "__main__":
     if tls_cert and tls_key:
         tls_kwargs = {"ssl_certfile": tls_cert, "ssl_keyfile": tls_key}
         print("[farm] HTTPS enabled")
-    uvicorn.run(app, host="0.0.0.0", port=8199, reload=False, **tls_kwargs)
+    uvicorn.run(app, host=(os.environ.get("FARM_UI_HOST") or "0.0.0.0"),
+                port=8199, reload=False, **tls_kwargs)

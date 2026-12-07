@@ -17,6 +17,11 @@
 # Apple Metal is NOT available inside Linux containers — use the native
 # macOS app/quickstart instead.
 #
+# Ports: 8199 = UI, 8090 = gateway (LAN clients), 8080 = raw llama-swap.
+# The solo/gpu* services publish 8080 for single-host convenience; for a
+# multi-host or internet-adjacent deployment bind it to 127.0.0.1 (or drop
+# the mapping) so only the gateway (:8090) is reachable — see SECURITY.md.
+#
 # Data/config/models persist in the `farm-data` volume. For RPC peers,
 # mount the shared model store or use Model sync.
 

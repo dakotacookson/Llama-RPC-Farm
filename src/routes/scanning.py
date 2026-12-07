@@ -2,6 +2,8 @@
 import asyncio
 import json
 import os
+import re
+import shlex
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -413,11 +415,17 @@ async def machine_detail(name: str):
             _parse_posix_blob(detail, blob)
         else:
             _bin = machine.get('llama_bin', '')
+            _ip = str(machine.get('ip', '') or '').strip()
+            _ip_pipe = (f"grep -oF {shlex.quote(_ip)} | head -n1"
+                        if re.fullmatch(r"[0-9A-Fa-f:.]+", _ip)
+                        else "head -n1")
+            _srv = shlex.quote(f"{_bin}/llama-server")
+            _cli = shlex.quote(f"{_bin}/llama-cli")
             blob = _run(
                 f"K=$(uname -a); "
                 f"C=$(lscpu | grep 'Model name' | cut -d: -f2 | sed 's/^ *//'); "
                 f"U=$(uptime -p); "
-                f"I=$(hostname -I 2>/dev/null | grep -oF '{machine['ip']}' | head -n1); "
+                f"I=$(hostname -I 2>/dev/null | {_ip_pipe}); "
                 f"S=$(for i in $(ls /sys/class/net | grep -v '^lo'); do "
                 f"d=$(readlink /sys/class/net/$i/device/driver 2>/dev/null); "
                 f"case \"$i\" in veth*|br-*|docker*|virbr*|tailscale*) continue;; esac; "
@@ -431,7 +439,7 @@ async def machine_detail(name: str):
                 f"case \"$d\" in *virtio*) echo \"virtio (speed n/a)\"; break;; esac; done); "
                 f"D=$(df -k / | tail -n1 | awk '{{print $4}}'); "
                 f"DT=$(df -k / | tail -n1 | awk '{{print $2}}'); "
-                f"L=$(\"{_bin}/llama-server\" --version 2>&1 || \"{_bin}/llama-cli\" --version 2>&1); "
+                f"L=$({_srv} --version 2>&1 || {_cli} --version 2>&1); "
                 f"echo \"K:$K\"; echo \"C:$C\"; echo \"U:$U\"; echo \"I:$I\"; "
                 f"echo \"S:$S\"; echo \"D:$D\"; echo \"DT:$DT\"; echo \"L:$L\"", timeout=30)
             _parse_posix_blob(detail, blob)

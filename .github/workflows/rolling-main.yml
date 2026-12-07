@@ -191,7 +191,7 @@ jobs:
           python -m py_compile src/*.py scripts/*.py peer_agent/llama_peer_agent/*.py tests/*.py
           node --check ui/static/app.js
           bash -n run.sh restart-llama-swap.sh install.sh
-          python -m pytest tests -q
+          python -m pip install pytest pyfakefs && python -m pytest tests -q
       - name: Build bundled agent wheel
         run: python -m pip wheel --no-deps -w agent-wheel ./peer_agent
       - name: Build universal app source wheel
@@ -367,7 +367,7 @@ jobs:
           python -m py_compile src/*.py scripts/*.py peer_agent/llama_peer_agent/*.py tests/*.py
           node --check ui/static/app.js
           bash -n run.sh restart-llama-swap.sh install.sh
-          python -m pytest tests -q
+          python -m pip install pytest pyfakefs && python -m pytest tests -q
       - name: Build bundled agent wheel
         run: python -m pip wheel --no-deps -w agent-wheel ./peer_agent
       - name: Build universal app source wheel

@@ -456,7 +456,7 @@ Full license details:
 
 ## Status
 
-Current release line: **2.0.x** — see
+Current release line: **3.0.x** — see
 [GitHub Releases](https://github.com/dakotacookson/Llama-RPC-Farm/releases)
 for the newest build and installers. llama.cpp RPC + llama-swap is the
 supported engine. The rolling build publishes Linux `.deb`, macOS `.pkg`,
