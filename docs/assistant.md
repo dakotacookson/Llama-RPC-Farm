@@ -43,6 +43,11 @@ Qdrant collections, the terminal sandbox identity, and the stored conversation.
   submits all answers together. The answer is posted to
   `POST /api/assistant/answer`, which resolves the waiting tool call and the
   reply continues. Skip resolves it immediately (no timeout wait).
+- A question can be open in several clients at once (web UI, TUI, companion).
+  When it is answered or cancelled anywhere, the server publishes
+  `{"type":"ask_user_resolved","id":...}` on `/api/assistant/settings/stream` and the
+  other clients close their form; a late answer gets 404/409 and is shown as
+  "already answered", not as an error.
 - Feature flag: `features.assistant` in `settings.yaml` (or
   `FARM_ASSISTANT_ENABLED`). Off hides the tab and returns 404 from the
   Harness APIs.
