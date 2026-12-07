@@ -2971,6 +2971,12 @@ func (m *Model) handleSync(ev map[string]any) {
 			m.pendingQ = parseQuestion(a)
 			m.status = "question"
 		}
+	case "ask_user_resolved":
+		// answered or cancelled in another client (web UI): drop the form
+		if m.pendingQ != nil && m.pendingQ.ID == fmt.Sprint(ev["id"]) {
+			m.pendingQ = nil
+			m.status = "question answered"
+		}
 	case "theme":
 		m.status = "theme changed"
 	case "artifacts":
@@ -4266,6 +4272,9 @@ func (m *Model) answerQuestion(answers []map[string]any) tea.Cmd {
 		defer cancel()
 		body := map[string]any{"question_id": qid, "answers": answers}
 		if err := m.client.Post(ctx, "/api/assistant/answer", body, nil); err != nil {
+			if e := err.Error(); strings.Contains(e, "expired or unknown") || strings.Contains(e, "already answered") {
+				return noticeMsg{"that question was already answered"}
+			}
 			return errMsg{err}
 		}
 		return noticeMsg{"answer sent"}

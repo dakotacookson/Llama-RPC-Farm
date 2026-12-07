@@ -6163,6 +6163,17 @@ def _normalize_ask_questions(args: dict) -> list:
 
 
 
+def _ask_resolved(qid: str) -> None:
+    """Forget a question and tell every open client (GUI, TUI, companion) it is
+    done, so a form still showing it elsewhere closes instead of failing on
+    send with 'question expired or unknown'."""
+    _ASK_PENDING.pop(qid, None)
+    try:
+        assistant_events.publish_all({"type": "ask_user_resolved", "id": qid})
+    except Exception:  # noqa: BLE001
+        pass
+
+
 async def _ask_user(args: dict, user: str, q) -> str:
     questions = _normalize_ask_questions(args)
     if not questions:
@@ -6181,7 +6192,7 @@ async def _ask_user(args: dict, user: str, q) -> str:
         # expire them. They stay pending until the user answers or cancels.
         ans = await fut
     finally:
-        _ASK_PENDING.pop(qid, None)
+        _ask_resolved(qid)
     return _ask_answer_text(questions, ans)
 
 
@@ -6227,7 +6238,7 @@ async def _ask_user_via_events(owner: str, args: dict, user: str) -> str:
     try:
         ans = await fut
     finally:
-        _ASK_PENDING.pop(qid, None)
+        _ask_resolved(qid)
     return _ask_answer_text(questions, ans)
 
 
@@ -6247,7 +6258,7 @@ async def _ask_raw(args: dict, user: str, q):
     try:
         return await fut
     finally:
-        _ASK_PENDING.pop(qid, None)
+        _ask_resolved(qid)
 
 
 def _ensure_terminal_sync():

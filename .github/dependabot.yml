@@ -1,17 +1,23 @@
 version: 2
 updates:
+  # Dependency updates follow the same staging -> main promotion flow as
+  # every other change, so target the staging branch (promote-guard on main
+  # only accepts PRs from staging).
   - package-ecosystem: "pip"
     directory: "/"
+    target-branch: "staging"
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
 
   - package-ecosystem: "github-actions"
     directory: "/"
+    target-branch: "staging"
     schedule:
       interval: "weekly"
 
   - package-ecosystem: "gomod"
     directory: "/tui"
+    target-branch: "staging"
     schedule:
       interval: "weekly"

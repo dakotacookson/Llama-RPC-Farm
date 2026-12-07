@@ -628,7 +628,9 @@ async def _farm_ask_tool(arguments: dict):
         _, payload = await q.get()
         assistant_events.publish(owner, {
             "type": "ask_user", **payload})
-        return await task
+        # MCP wants content blocks: a bare string was validated character by
+        # character and cloud harnesses got ~300 errors instead of the answer
+        return _text(await task)
     except Exception as e:  # noqa: BLE001
         return _error("ask_user failed: " + str(e), "farm_error")
     finally:

@@ -250,7 +250,7 @@ the caller's auth.
 | `GET /api/addons/terminal/artifacts/download?path=` | Download an artifact |
 | `POST /api/addons/terminal/artifacts/zip` | Zip selected artifacts (`{"paths": [...]}`) into one download |
 | `DELETE /api/addons/terminal/artifacts?path=` | Delete an artifact |
-| `POST /api/assistant/answer` | Resolve a pending `ask_user` or cloud-harness `farm_ask_user` form (`{"question_id", "answers": [{"selected", "custom"}]}`; legacy single `selected`/`custom` still accepted) |
+| `POST /api/assistant/answer` | Resolve a pending `ask_user` or cloud-harness `farm_ask_user` form (`{"question_id", "answers": [{"selected", "custom"}]}`; legacy single `selected`/`custom` still accepted). 404 once answered or cancelled; every client then gets `ask_user_resolved` on `/api/assistant/settings/stream` |
 | `GET /api/addons/terminal/client-config` | Sandbox client setup text |
 | `GET /api/addons/compatibility` | Addon support matrix for host OS/arch (Docker and ARM gates) |
 

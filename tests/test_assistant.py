@@ -1536,3 +1536,59 @@ def test_code_mode_prompt_covers_spec_and_bugfix_workflow(monkeypatch):
     assert "unchanged" in out
     assert "plan or spec" in out
     assert "Context discipline" in out
+
+
+def test_answered_question_is_announced_to_every_client():
+    import asyncio
+    import assistant_events
+
+    async def run():
+        sub = assistant_events.subscribe("ask-sync-test")
+        q = asyncio.Queue()
+        task = asyncio.create_task(assistant._ask_user(
+            {"question": "Pie?", "options": ["Apple", "Cherry"]}, "", q))
+        _kind, ev = await q.get()
+        qid = ev["ask_user"]["id"]
+        assistant._ASK_PENDING[qid]["future"].set_result(
+            {"answers": [{"selected": ["Apple"], "custom": ""}]})
+        assert "Apple" in await task
+        assert qid not in assistant._ASK_PENDING
+        got = [sub.get_nowait() for _ in range(sub.qsize())]
+        assistant_events.unsubscribe("ask-sync-test", sub)
+        assert {"type": "ask_user_resolved", "id": qid} in got
+
+    asyncio.run(run())
+
+
+def test_cancelled_question_is_announced_too():
+    import asyncio
+    import assistant_events
+
+    async def run():
+        sub = assistant_events.subscribe("ask-sync-test")
+        q = asyncio.Queue()
+        task = asyncio.create_task(assistant._ask_user({"question": "Pie?"}, "", q))
+        _k, ev = await q.get()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        got = [sub.get_nowait() for _ in range(sub.qsize())]
+        assistant_events.unsubscribe("ask-sync-test", sub)
+        assert {"type": "ask_user_resolved", "id": ev["ask_user"]["id"]} in got
+
+    asyncio.run(run())
+
+
+def test_farm_ask_user_returns_mcp_content_blocks(monkeypatch):
+    import asyncio
+    from mcp import types
+    from farm_addons import aggregator
+
+    async def fake_ask(args, user, q):
+        await q.put(("event", {"ask_user": {"id": "x", "title": "", "questions": []}}))
+        return "Q1: What kind of pie?\nA1: selected: Apple"
+
+    monkeypatch.setattr(assistant, "_ask_user", fake_ask)
+    out = asyncio.run(aggregator.call_farm_tool("farm_ask_user", {"question": "Pie?"}))
+    assert isinstance(out, list) and all(isinstance(b, types.TextContent) for b in out)
+    assert out[0].text.endswith("Apple")

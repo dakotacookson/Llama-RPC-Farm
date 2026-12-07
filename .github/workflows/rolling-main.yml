@@ -9,10 +9,11 @@ permissions:
   contents: write
 
 concurrency:
-  # Keep staging and main builds independent. Within one ref, batch quick
-  # pushes into a single release instead of queuing every intermediate commit.
+  # Keep staging and main builds independent. On staging, batch quick pushes
+  # into a single release; on main, never cancel an in-flight release (a
+  # superseded main build previously showed red via cancelled macOS retries).
   group: rolling-main-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   prepare:
