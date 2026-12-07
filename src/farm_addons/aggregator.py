@@ -712,10 +712,25 @@ async def _farm_agent_tool(name: str, arguments: dict):
     prof = A._agent_profile(owner, tok, role, include_team=True)
     # Configured model only; the calling agent cannot choose its own model.
     override = assigned or str((prof or {}).get("model") or "").strip()
-    model = str(override or settings.get("chat_model")
-                or (ctx.get("chat") or [""])[0] or "").strip()
+    model = override
     if not model:
-        return _error("no chat model configured on the farm", "no_model")
+        if role:
+            return _error(
+                "No agent model is configured for role '%s'. Set it in "
+                "Harness -> Settings -> Agent models (or the TUI /agent-model)."
+                % role, "agent_model_required")
+        am = settings.get("agent_models") or {}
+        # Never fall back to an arbitrary chat model: use a configured default,
+        # else the first configured agent model. If nothing is configured, say
+        # so rather than guessing.
+        model = str(am.get("default")
+                    or next((v for v in am.values() if v), "") or "").strip()
+        override = model
+    if not model:
+        return _error(
+            "No agent model is configured. Set Harness -> Settings -> Agent "
+            "models (or the TUI /agent-model), or pass an `agent` role.",
+            "agent_model_required")
     # Pick a model that actually has a spare sub-agent slot; otherwise a
     # single-slot model reserves its only slot for the main chat.
     def _has_slot(m):
