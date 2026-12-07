@@ -359,11 +359,18 @@ async def probe_models(definition: str, force: bool = False) -> dict:
     did = str(definition or "").strip()
     now = time.time()
     cached = _MODEL_CACHE.get(did)
-    if cached and not force and now - cached[0] < _MODEL_TTL:
+    # A failed/not-detected probe retries quickly (30s); a good result is
+    # cached longer. This stops an early empty probe from pinning the picker
+    # to "Auto" for the full TTL after the agent is installed/logged in.
+    ttl = 30.0 if (cached and len(cached) > 2 and cached[2]) else _MODEL_TTL
+    if cached and not force and now - cached[0] < ttl:
         return dict(cached[1])
     out = {"models": [], "current": "", "contexts": {}}
+    failed = False
     found = next((b for b in detect_backends()
                   if b.get("definition") == did), None)
+    if not found:
+        failed = True
     if found:
         import assistant_acp
         transport = LocalAcpTransport(found.get("command") or [],
@@ -412,12 +419,13 @@ async def probe_models(definition: str, force: bool = False) -> dict:
                         ctx = _model_context_value(x)
                         if ctx:
                             out["contexts"][val] = ctx
-        except Exception:
-            pass
+        except Exception as e:
+            failed = True
+            print(f"[harness] model probe failed for {did}: {e}")
         finally:
             try:
                 await transport.close()
             except Exception:
                 pass
-    _MODEL_CACHE[did] = (now, out)
+    _MODEL_CACHE[did] = (now, out, failed)
     return dict(out)

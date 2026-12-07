@@ -2680,12 +2680,13 @@ class HarnessBackendSelectIn(pydantic.BaseModel):
 
 
 @router.get("/api/assistant/harness-backends/models")
-async def harness_backend_models(request: Request, definition: str = ""):
+async def harness_backend_models(request: Request, definition: str = "",
+                                  force: bool = False):
     did = str(definition or "").strip()
     if not did:
         raise HTTPException(400, "definition required")
     try:
-        return await harness_local.probe_models(did)
+        return await harness_local.probe_models(did, force=force)
     except Exception:
         return {"models": [], "current": ""}
 
