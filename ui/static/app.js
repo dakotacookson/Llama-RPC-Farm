@@ -21264,7 +21264,6 @@ function _asstCloseProviderModal() {
 function _asstPill(ok, text) {
   return `<span class="serving-ind ${ok ? "status-ok" : "status-warn"}">${ok ? '<i class="fa-solid fa-check"></i> ' : ""}${escHtml(text)}</span>`;
 }
-let _asstOmniPoll = 0;
 async function _asstLoadLocalModels() {
   let b;
   try { b = await api("GET", "/api/assistant/brain"); } catch (_) { return; }
@@ -21288,25 +21287,24 @@ async function _asstLoadOmni() {
   try { o = await api("GET", "/api/standalone/omni"); }
   catch (e) { if (st) st.textContent = "Unknown: " + (e.message || e); return; }
   const f = (o.engine || {}).found || {};
-  const sc = (o.engine || {}).scan || {};
   if (eng) {
     const where = f.exe ? ` · <code>${escHtml(f.exe)}</code>` : "";
-    const others = f.others ? ` · ${f.others} other cop${f.others === 1 ? "y" : "ies"} found` : "";
+    const src = f.source === "chosen" ? "the one you chose" : f.source === "profile" ? "installed for the Harness" : "found in the usual place";
     eng.innerHTML = f.ok
-      ? `${_asstPill(true, "llama.cpp b" + f.build)} <span class="hint">${escHtml(f.source === "profile" ? "installed for the Harness" : "your existing install")} · ${escHtml((f.devices || []).join("; ") || "CPU")}${where}${others}</span>`
+      ? `${_asstPill(true, "llama.cpp b" + f.build)} <span class="hint">${escHtml(src)} · ${escHtml((f.devices || []).join("; ") || "CPU")}${where}</span>`
       : f.exe
-        ? `${_asstPill(false, "llama.cpp b" + f.build + " is too old")} <span class="hint">needs b${o.engine.min_build}+; a private copy is installed with Omni (yours is left alone)${where}</span>`
-        : sc.running
-          ? `<span class="hint">searching this computer for llama.cpp…</span>`
-          : `<span class="hint">no llama.cpp found on this computer; the right build is installed with Omni</span>`;
+        ? `${_asstPill(false, "llama.cpp b" + f.build + " is too old")} <span class="hint">needs b${o.engine.min_build}+${where}. Choose a newer llama-server below, or Install downloads a private copy.</span>`
+        : `<span class="hint">no llama.cpp chosen. Point to your llama-server below, or Install downloads the right build for this computer.</span>`;
   }
-  const ss = $("#asst-engine-scan-status");
-  if (ss) ss.textContent = sc.running ? "Scanning…"
-    : sc.at ? `Last scan ${new Date(sc.at * 1000).toLocaleString()}${sc.complete ? "" : " (partial)"}` : "";
-  const sb = $("#asst-engine-scan");
-  if (sb) sb.disabled = !!sc.running;
-  clearTimeout(_asstOmniPoll);
-  if (sc.running && !$("#asst-omni-panel").hidden) _asstOmniPoll = setTimeout(_asstLoadOmni, 3000);
+  const ps = $("#asst-engine-path-status");
+  if (ps) ps.textContent = f.missing_choice
+    ? `Your chosen llama-server is missing or this app is not allowed to read it: ${f.missing_choice}` : "";
+  const pin = $("#asst-engine-path");
+  if (pin && document.activeElement !== pin) pin.value = (o.engine || {}).chosen || "";
+  const rb = $("#asst-engine-reset");
+  if (rb) rb.hidden = !(o.engine || {}).chosen;
+  const bb = $("#asst-engine-browse");
+  if (bb) bb.hidden = !(window.companionLocal && window.companionLocal.pickFile);
   if (st) {
     st.innerHTML = o.running
       ? `${_asstPill(true, "running")} <span class="hint">${escHtml(o.model)} on ${escHtml(o.machine || "this computer")} · pick it in the chat model menu</span>`
@@ -21351,8 +21349,23 @@ async function _asstStreamNdjson(url, log) {
 }
 document.addEventListener("click", async (e) => {
   const t = e.target instanceof Element ? e.target : null;
-  if (t && t.closest("#asst-engine-scan")) {
-    try { await api("POST", "/api/standalone/engine/scan", {}); } catch (err) { toast(String(err.message || err), "bad"); }
+  if (t && t.closest("#asst-engine-browse")) {
+    const r = await window.companionLocal.pickFile({ title: "Choose llama-server", program: "llama-server" });
+    if (r && r.path) { $("#asst-engine-path").value = r.path; $("#asst-engine-use").click(); }
+    return;
+  }
+  if (t && t.closest("#asst-engine-use, #asst-engine-reset")) {
+    const reset = !!t.closest("#asst-engine-reset");
+    const ps = $("#asst-engine-path-status");
+    const path = ($("#asst-engine-path").value || "").trim();
+    if (!reset && !path) { if (ps) ps.textContent = "Enter the path to llama-server first."; return; }
+    if (ps) ps.textContent = reset ? "Switching back…" : "Checking that it runs…";
+    try {
+      const r = reset ? await api("DELETE", "/api/standalone/engine/binary")
+        : await api("POST", "/api/standalone/engine/binary", { path });
+      if (r && r.ok === false) { if (ps) ps.textContent = r.error || "Not usable"; return; }
+      toast(reset ? "Using the default llama.cpp" : "Using your llama-server", "ok");
+    } catch (err) { if (ps) ps.textContent = String(err.message || err); return; }
     _asstLoadOmni();
     return;
   }

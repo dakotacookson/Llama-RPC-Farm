@@ -49,7 +49,15 @@ DEVICE_LOCAL_SETTINGS = {"terminal_target", "desktop_harness",
                          "chat_model", "vision_model", "audio_model",
                          "decision_model", "planner_model", "extract_model",
                          "harness_backend", "harness_model", "agent_models",
-                         "board_unified_model", "memory_rerank"}
+                         "board_unified_model", "memory_rerank",
+                         # addons are installed per machine (an MCP server or
+                         # plugin on the laptop is a process on the laptop), so
+                         # which ones are switched on is per machine too
+                         "skills", "mcp_servers", "plugin_tools", "prompts",
+                         # safety choices about the machine tools run on:
+                         # "skip approvals on my laptop" must not become
+                         # "skip approvals on the farm"
+                         "bypass_permissions", "terminal"}
 # providers that only exist on one machine: the Local card, and anything on
 # loopback (127.0.0.1 on the laptop is not 127.0.0.1 on the farm)
 DEVICE_LOCAL_PROVIDERS = {"local-omni"}
@@ -282,6 +290,11 @@ class StoreDomain:
                     if name == "providers" and (key in DEVICE_LOCAL_PROVIDERS
                                                 or device_local_provider(data)):
                         continue   # never take another machine's local provider
+                    if name == "providers" and data is not None and not (
+                            isinstance(data, dict)
+                            and str(data.get("base_url") or "").strip().lower()
+                            .startswith(("http://", "https://"))):
+                        continue   # same rule as saving one by hand: http(s) only
                     keep_local = [v for v in (d.get(name) or []) if name == "providers"
                                   and isinstance(v, dict) and device_local_provider(v)
                                   and str(v.get("id") or "") == key]

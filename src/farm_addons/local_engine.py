@@ -5,10 +5,10 @@ llama-server instead of a per-model PyTorch stack, so a single prebuilt
 matched to this computer covers NVIDIA (CUDA), AMD (ROCm), Apple (Metal),
 Intel/other GPUs (Vulkan) and CPU-only machines.
 
-An existing llama.cpp is used when it is new enough: the usual places are
-checked at once (PATH, ~/llama.cpp/bin as the farm installs it, Homebrew,
-~/.local/bin), and a background scan of the whole computer (every fixed
-drive, system folders pruned, time-boxed, cached) finds copies anywhere else. Otherwise the right
+An existing llama.cpp is used when it is new enough: the one the user picks
+(Settings > Model providers > Local > Choose llama-server), else the usual
+places (PATH, ~/llama.cpp/bin as the farm installs it, Homebrew,
+~/.local/bin). No disk scanning. Otherwise the right
 official prebuilt is downloaded into the local profile, picked with the
 farm's own asset logic (llamacpp_installer._choose_release_for). Never
 needs admin, never touches firewall rules or another install.
@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import json
 import os
-import threading
 import platform
 import re
 import shutil
@@ -214,211 +213,95 @@ def _candidates() -> list:
     return out
 
 
-# ----------------------------------------------- whole-computer scan
+# --------------------------------------------------- chosen binary
 
-SCAN_BUDGET = 90.0              # seconds per scan
-SCAN_MAX_AGE = 7 * 24 * 3600.0  # rescan weekly (or on demand)
-_SKIP_NAMES = {
-    "$recycle.bin", "system volume information", "windows", "winsxs",
-    "$windows.~bt", "$windows.~ws", "$winreagent", "recovery", "msocache",
-    "node_modules", ".git", "__pycache__", ".npm", ".cargo", ".rustup",
-    "site-packages", ".venv", "venv", "proc", "sys", "dev", "snap",
-    # temp folders: never run whatever happens to be named llama-server there
-    "temp", "tmp", "$tmp", "inetcache",
-}
-_SKIP_PATHS_POSIX = ("/proc", "/sys", "/dev", "/run", "/snap", "/var/lib/docker",
-                     "/var/lib/containers", "/System", "/private/var/vm")
-_SCAN = {"running": False, "thread": None}
+def _choice_file() -> str:
+    return os.path.join(base_dir(), "binary.json")
 
 
-def _looks_real(path: str) -> bool:
-    """A real llama.cpp build, not a script or stub that shares the name: a
-    sizeable binary, or one with llama.cpp's ggml libraries beside it."""
+def chosen() -> str:
+    """The llama-server the user picked ("" = none)."""
     try:
-        if os.path.getsize(path) >= 512 * 1024:
-            return True
-        folder = os.path.dirname(path)
-        return any(n.lower().startswith(("ggml", "libggml", "llama.", "libllama"))
-                   for n in os.listdir(folder))
-    except OSError:
-        return False
+        with open(_choice_file(), encoding="utf-8") as f:
+            return str((json.load(f) or {}).get("exe") or "")
+    except (OSError, ValueError, AttributeError):
+        return ""
 
 
-def _scan_file() -> str:
-    return os.path.join(base_dir(), "scan.json")
+def set_binary(path: str) -> dict:
+    """Use this llama-server from now on. It must exist, be llama-server,
+    run, and be new enough; nothing is saved otherwise."""
+    p = os.path.abspath(os.path.expanduser(str(path or "").strip().strip('"')))
+    if os.path.isdir(p):
+        p = os.path.join(p, _EXE)
+    name = os.path.basename(p).lower()
+    if name not in ("llama-server", "llama-server.exe"):
+        return {"ok": False, "error": "pick the llama-server program (llama-server.exe on Windows)"}
+    if not os.path.isfile(p):
+        return {"ok": False, "error": "not found, or this app is not allowed to read it: " + p}
+    build = _build_of(p)
+    if build <= 0:
+        return {"ok": False, "error": "it did not run (or did not report a version): " + p}
+    if build < MIN_BUILD:
+        return {"ok": False, "error": f"b{build} is too old: Omni needs b{MIN_BUILD} or newer"}
+    os.makedirs(base_dir(), exist_ok=True)
+    tmp = _choice_file() + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump({"exe": p, "build": build, "at": time.time()}, f)
+    os.replace(tmp, _choice_file())
+    _CACHE["found"] = None
+    return {"ok": True, "found": find(fresh=True)}
 
 
-def _load_scan() -> dict:
+def clear_binary() -> dict:
     try:
-        with open(_scan_file(), encoding="utf-8") as f:
-            d = json.load(f)
-        return d if isinstance(d, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def _scan_roots() -> list:
-    home = os.path.expanduser("~")
-    roots = [home]
-    if os.name == "nt":
-        try:
-            import ctypes
-            mask = ctypes.windll.kernel32.GetLogicalDrives()
-            for i in range(26):
-                if mask & (1 << i):
-                    d = chr(65 + i) + ":\\"
-                    # 3 = DRIVE_FIXED: no network, optical or removable drives
-                    if ctypes.windll.kernel32.GetDriveTypeW(d) == 3:
-                        roots.append(d)
-        except Exception:
-            roots.append(os.environ.get("SystemDrive", "C:") + "\\")
-    else:
-        roots.append("/")
-    seen, out = set(), []
-    for r in roots:
-        k = os.path.normcase(os.path.realpath(r))
-        if k not in seen:
-            seen.add(k)
-            out.append(r)
-    return out
-
-
-def _walk_for_exe(roots, budget: float) -> tuple:
-    """Every llama-server under roots, pruned and time-boxed: (paths, complete)."""
-    deadline = time.monotonic() + budget
-    found, seen = [], set()
-    want = _EXE.lower() if os.name == "nt" else _EXE
-    for root in roots:
-        stack = [root]
-        while stack:
-            if time.monotonic() > deadline:
-                return found, False
-            d = stack.pop()
-            try:
-                it = os.scandir(d)
-            except OSError:
-                continue
-            with it:
-                for e in it:
-                    try:
-                        if e.is_dir(follow_symlinks=False):
-                            name = e.name.lower() if os.name == "nt" else e.name
-                            if name.lower() in _SKIP_NAMES:
-                                continue
-                            if os.name != "nt" and e.path.startswith(_SKIP_PATHS_POSIX):
-                                continue
-                            key = os.path.normcase(e.path)
-                            if key not in seen:
-                                seen.add(key)
-                                stack.append(e.path)
-                        elif (e.name.lower() if os.name == "nt" else e.name) == want \
-                                and e.is_file(follow_symlinks=False) and _looks_real(e.path):
-                            found.append(e.path)
-                    except OSError:
-                        continue
-    return found, True
-
-
-def _scan_now(budget: float = SCAN_BUDGET) -> dict:
-    prev = {x.get("exe"): x for x in _load_scan().get("found", []) if isinstance(x, dict)}
-    paths, complete = _walk_for_exe(_scan_roots(), budget)
-    found = []
-    for p in paths:
-        try:
-            mt = os.path.getmtime(p)
-        except OSError:
-            continue
-        old = prev.get(p)
-        build = old["build"] if old and old.get("mtime") == mt else _build_of(p)
-        found.append({"exe": p, "mtime": mt, "build": build})
-    d = {"at": time.time(), "complete": complete, "found": found}
-    try:
-        os.makedirs(base_dir(), exist_ok=True)
-        with open(_scan_file(), "w", encoding="utf-8") as f:
-            json.dump(d, f)
+        os.remove(_choice_file())
     except OSError:
         pass
-    return d
-
-
-def scan(wait: bool = False) -> dict:
-    """Start (or join) a background whole-computer scan."""
-    if not _SCAN["running"]:
-        def run():
-            try:
-                _scan_now()
-            finally:
-                _SCAN["running"] = False
-                _CACHE["found"] = None
-        _SCAN["running"] = True
-        _SCAN["thread"] = threading.Thread(target=run, name="llama-scan", daemon=True)
-        _SCAN["thread"].start()
-    if wait and _SCAN["thread"]:
-        _SCAN["thread"].join()
-    return scan_status()
-
-
-def scan_status() -> dict:
-    d = _load_scan()
-    return {"running": _SCAN["running"], "at": d.get("at") or 0,
-            "complete": bool(d.get("complete")), "count": len(d.get("found") or [])}
+    _CACHE["found"] = None
+    return {"ok": True, "found": find(fresh=True)}
 
 
 _CACHE = {"at": 0.0, "found": None}
 
 
-def _rank(c: dict) -> tuple:
-    # newest build; on a tie prefer our own copy, then not a backup folder
-    low = c["exe"].lower()
-    backup = any(t in low for t in (".bak", "backup", "stale", ".old", "\\old\\", "/old/"))
-    return (c["build"], c["source"] == "profile", not backup)
-
-
 def find(fresh: bool = False) -> dict:
-    """Best llama-server on this computer: {exe, build, source, ok, devices}.
-    ok means new enough for every local model (>= MIN_BUILD). Quick spots are
-    checked directly; the rest comes from the cached whole-computer scan
-    (started in the background when missing or a week old)."""
+    """The llama-server to use: {exe, build, source, ok, devices}. The one the
+    user chose wins; otherwise the usual places are checked (no scanning).
+    ok means new enough for every local model (>= MIN_BUILD)."""
     now = time.time()
     if not fresh and _CACHE["found"] is not None and now - _CACHE["at"] < 120:
         return _CACHE["found"]
-    cands, seen = [], set()
-    prof = os.path.normcase(base_dir())
-    def add(exe, build=None):
-        k = os.path.normcase(os.path.realpath(exe))
-        if k in seen or not os.path.isfile(exe):
-            return
-        seen.add(k)
-        b = _build_of(exe) if build is None else build
-        cands.append({"exe": exe, "build": b,
-                      "source": "profile" if os.path.normcase(exe).startswith(prof) else "existing"})
-    for exe in _candidates():
-        add(exe)
-    sc = _load_scan()
-    for x in sc.get("found") or []:
-        try:
-            if os.path.getmtime(x["exe"]) == x.get("mtime"):
-                add(x["exe"], x.get("build") or 0)
-            else:
-                add(x["exe"])
-        except (OSError, KeyError, TypeError):
-            continue
-    if not _SCAN["running"] and (not sc or now - (sc.get("at") or 0) > SCAN_MAX_AGE):
-        scan()
-    best = max(cands, key=_rank) if cands else {}
-    if best:
-        best = dict(best)
+    best = {}
+    pick = chosen()
+    if pick and os.path.isfile(pick):
+        best = {"exe": pick, "build": _build_of(pick), "source": "chosen"}
+    else:
+        prof = os.path.normcase(base_dir())
+        for exe in _candidates():
+            build = _build_of(exe)
+            if build > (best.get("build") or -1):
+                src = "profile" if os.path.normcase(exe).startswith(prof) else "existing"
+                best = {"exe": exe, "build": build, "source": src}
+        if pick:
+            best["missing_choice"] = pick   # chosen file is gone or unreadable
+    if best.get("exe"):
         best["ok"] = best["build"] >= MIN_BUILD
         best["devices"] = _devices_of(best["exe"]) if best["ok"] else []
-        best["others"] = len(cands) - 1
     _CACHE.update(at=now, found=best)
     return best
+
+
+def exe() -> str:
+    """The llama-server to run (new enough), or "" when none is."""
+    f = find()
+    return f.get("exe", "") if f.get("ok") else ""
 
 
 def status() -> dict:
     f = find()
     return {"installed": bool(f.get("ok")), "found": f, "min_build": MIN_BUILD,
-            "dir": base_dir(), "error": _ERR, "scan": scan_status()}
+            "dir": base_dir(), "error": _ERR, "chosen": chosen()}
 
 
 # ------------------------------------------------------------- install

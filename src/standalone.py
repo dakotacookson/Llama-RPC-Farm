@@ -298,37 +298,39 @@ def ensure_profile() -> dict:
     import access
     import settings_store
     path = settings_store.SETTINGS_FILE
-    cur = settings_store._load_settings_yaml_preserving(path) or {}
-    meta = cur.get("standalone") if isinstance(cur.get("standalone"), dict) else {}
-    keys = cur.get(access.KEYS_SETTINGS_KEY)
-    if not isinstance(keys, dict):
-        keys = {}
-    key = str(meta.get("profile_key") or "")
-    changed = False
-    if not key or key not in keys:
-        key = access.generate_token(PROFILE_KEY_PREFIX)
-        keys[key] = {"name": "local", "models": [], "admin": True,
-                     "admin_unrestricted": True}
-        meta = {
-            "profile_id": meta.get("profile_id") or str(uuid.uuid4()),
-            "profile_key": key,
-            "device": socket.gethostname() or "local",
-            "created": meta.get("created") or time.strftime(
-                "%Y-%m-%dT%H:%M:%S"),
-        }
-        changed = True
-    if cur.get("setup_wizard_done") is not True:
-        cur["setup_wizard_done"] = True
-        changed = True
-    if changed:
-        cur[access.KEYS_SETTINGS_KEY] = keys
-        cur["standalone"] = meta
-        settings_store._dump_settings_yaml_preserving(cur, path)
-        try:
-            import settings_persister
-            settings_persister.ensure_private(path)
-        except Exception:
-            pass
+    import settings_store  # local: avoids an import cycle
+    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
+        cur = settings_store._load_settings_yaml_preserving(path) or {}
+        meta = cur.get("standalone") if isinstance(cur.get("standalone"), dict) else {}
+        keys = cur.get(access.KEYS_SETTINGS_KEY)
+        if not isinstance(keys, dict):
+            keys = {}
+        key = str(meta.get("profile_key") or "")
+        changed = False
+        if not key or key not in keys:
+            key = access.generate_token(PROFILE_KEY_PREFIX)
+            keys[key] = {"name": "local", "models": [], "admin": True,
+                         "admin_unrestricted": True}
+            meta = {
+                "profile_id": meta.get("profile_id") or str(uuid.uuid4()),
+                "profile_key": key,
+                "device": socket.gethostname() or "local",
+                "created": meta.get("created") or time.strftime(
+                    "%Y-%m-%dT%H:%M:%S"),
+            }
+            changed = True
+        if cur.get("setup_wizard_done") is not True:
+            cur["setup_wizard_done"] = True
+            changed = True
+        if changed:
+            cur[access.KEYS_SETTINGS_KEY] = keys
+            cur["standalone"] = meta
+            settings_store._dump_settings_yaml_preserving(cur, path)
+            try:
+                import settings_persister
+                settings_persister.ensure_private(path)
+            except Exception:
+                pass
     _PROFILE["key"] = key
     return {"profile_id": meta.get("profile_id"), "device": meta.get("device")}
 

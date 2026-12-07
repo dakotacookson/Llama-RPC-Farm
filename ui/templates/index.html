@@ -3333,10 +3333,13 @@ technical | bugs, errors, login problems</textarea></label>
 
                           <h4 class="asst-local-h"><i class="fa-solid fa-gears"></i> Engine (llama.cpp)</h4>
                           <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap"><span id="asst-omni-engine" class="hint">checking…</span></div>
-                          <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap; margin-top:4px">
-                            <button type="button" class="small" id="asst-engine-scan"><i class="fa-solid fa-magnifying-glass"></i> Scan this computer</button>
-                            <span id="asst-engine-scan-status" class="hint"></span>
+                          <div class="row" style="gap:6px; align-items:center; flex-wrap:wrap; margin-top:6px">
+                            <input id="asst-engine-path" type="text" placeholder="Path to llama-server (e.g. C:\llama.cpp\bin\llama-server.exe)" autocomplete="off" spellcheck="false" style="flex:1; min-width:260px">
+                            <button type="button" class="small" id="asst-engine-browse" hidden><i class="fa-solid fa-folder-open"></i> Browse…</button>
+                            <button type="button" class="small" id="asst-engine-use"><i class="fa-solid fa-check"></i> Use</button>
+                            <button type="button" class="small" id="asst-engine-reset" hidden>Use default</button>
                           </div>
+                          <p id="asst-engine-path-status" class="hint" style="margin:4px 0 0"></p>
 
                           <h4 class="asst-local-h"><i class="fa-solid fa-eye"></i> Vision &amp; audio · LFM3-Omni-2B</h4>
                           <p class="hint" style="margin:0 0 4px">Understands images, video and audio, answers in text. Runs on the engine with your GPU when there is one.</p>

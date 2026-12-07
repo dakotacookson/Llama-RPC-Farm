@@ -18,6 +18,7 @@ import assistant_board
 import assistant_budget
 import assistant_decisions
 import assistant_notifications
+import owner_locks
 
 TICK_SECONDS = float(os.environ.get("FARM_CHIEF_TICK_SECONDS", "60") or 60)
 STALE_SECONDS = float(os.environ.get("FARM_CHIEF_STALE_SECONDS", "900") or 900)
@@ -240,6 +241,7 @@ def directive(owner, text, *, title=""):
             "for the swarm.")
 
 
+@owner_locks.by_owner("chief")
 def tick(owner):
     """One cheap oversight pass. Returns newly raised signals."""
     owner = str(owner or "")
@@ -383,6 +385,7 @@ def _review_completion(prompt, model, base, headers):
     return str((choice.get("message") or {}).get("content") or "").strip()
 
 
+@owner_locks.by_owner("chief")
 def review(owner, *, force=False):
     """Cadence/event LLM review. Off unless there is something to review."""
     owner = str(owner or "")

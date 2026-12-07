@@ -220,6 +220,13 @@ def test_model_picks_are_per_device(env):
     assert s["chat_model"] == "farm/qwen3-32b", "farm keeps its own model pick"
     assert not s.get("vision_model")
     assert s["system_prompt"] == "be brief", "ordinary settings still sync"
+    A._save_settings(local.owner, {"bypass_permissions": True,
+                                   "mcp_servers": ["laptop-fs"]}, local.key)
+    time.sleep(0.01)
+    sync_core.run_client(local, post)
+    s = A.on_farm(A._load_settings, farm.owner, farm.key)
+    assert not s.get("bypass_permissions"), "approval bypass never crosses machines"
+    assert "laptop-fs" not in (s.get("mcp_servers") or []), "addon enable lists are per machine"
     assert A._load_settings(local.owner, local.key)["chat_model"] == "local-omni/lfm3-omni-2b"
 
 
@@ -235,6 +242,17 @@ def test_machine_local_providers_never_sync():
         {"id": "local-omni", "base_url": "http://127.0.0.1:5000/v1", "models": ["m"]},
         {"id": "openrouter", "base_url": "https://openrouter.ai/api/v1", "models": ["m"]}]}
     assert list(sync_core._store_items(d)) == ["providers/openrouter"]
+
+
+def test_synced_providers_must_be_http(env):
+    A, farm, local, post, _ = env
+    ident = sync_core.Ident(farm.owner, farm.key) if hasattr(sync_core, "Ident") else farm
+    dom = sync_core.DOMAINS["store"]
+    A.on_farm(dom.apply_many, ident, [
+        ("providers/evil", {"id": "evil", "base_url": "file:///etc/passwd", "models": ["m"]}, 1.0),
+        ("providers/ok", {"id": "ok", "base_url": "https://api.example.com/v1", "models": ["m"]}, 1.0)])
+    ids = {p["id"] for p in A.on_farm(A._load_providers, farm.owner, farm.key)}
+    assert "ok" in ids and "evil" not in ids
 
 
 def test_memory_episodes_merge_with_owner_scope_rewritten(env):

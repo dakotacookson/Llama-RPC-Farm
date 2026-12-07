@@ -276,8 +276,7 @@ def test_local_documents_go_up_and_are_reembedded_with_the_farm_model(env):
     from farm_addons import rag_docs
     c = w.on("farm", rag_docs.coll, "dana-trips")
     assert c and c["owner"] == w.farm.owner and c["wire"] == "~trips"
-    out = _reindex(w, "farm")
-    assert out["indexed"] == 1
+    _reindex(w, "farm")   # a background pass may have done it first
     assert w.q_farm.docs("dana-trips") == [doc]
     assert w.q_farm.cols["dana-trips"]["dim"] == DIMS["farm-embed"]
     # second pass has nothing to do
@@ -295,7 +294,10 @@ def test_shared_farm_collections_come_down_and_index_locally_offline(env):
     w.q_local.up = False
     assert _reindex(w, "local")["qdrant"] is False
     w.q_local.up = True
-    assert _reindex(w, "local")["indexed"] == 1
+    # the background pass (woken by the sync) may index it first: assert the
+    # outcome, not which pass did the work
+    _reindex(w, "local")
+    assert w.q_local.docs("handbook"), "indexed locally once Qdrant is back"
     assert w.q_local.cols["handbook"]["dim"] == DIMS["local-mini"]
     # a farm-side delete removes the local vectors too
     doc = w.q_local.docs("handbook")[0]

@@ -172,6 +172,9 @@ class _YamlCollection:
         self.key = key
         self.defaults = dict(defaults)
         self._cache = None
+        # add/update/delete are load..modify..save: machine status updates
+        # from background threads and UI edits must not undo each other
+        self._lock = threading.RLock()
         os.makedirs(os.path.dirname(path), exist_ok=True)
 
     def _load(self):
@@ -189,10 +192,14 @@ class _YamlCollection:
         return items
 
     def _save(self, items):
-        with open(self.path, "w", encoding="utf-8") as f:
+        # temp file + replace: a crash mid-write never leaves a torn file
+        # (a torn machines.yaml reads as "no machines")
+        tmp = f"{self.path}.{os.getpid()}.{threading.get_ident()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
             yaml.safe_dump(
                 {self.key: items}, f, default_flow_style=False, sort_keys=False
             )
+        os.replace(tmp, self.path)
         try:
             st = os.stat(self.path)
             self._cache = ((self.path, st.st_mtime_ns, st.st_size), items)
@@ -215,6 +222,18 @@ class _YamlCollection:
         return item
 
     def add(self, item):
+        with self._lock:
+            return self._add(item)
+
+    def update(self, name, updates):
+        with self._lock:
+            return self._update(name, updates)
+
+    def delete(self, name):
+        with self._lock:
+            return self._delete(name)
+
+    def _add(self, item):
         if self.get(item["name"]) is not None:
             raise ValueError(f"{item['name']} already exists")
         item.setdefault("id", uuid.uuid4().hex[:8])
@@ -225,7 +244,7 @@ class _YamlCollection:
         self._save(items)
         return item
 
-    def update(self, name, updates):
+    def _update(self, name, updates):
         items = self.all()
         for i, item in enumerate(items):
             if item["name"] == name:
@@ -234,7 +253,7 @@ class _YamlCollection:
                 return items[i]
         raise ValueError(f"{name} not found")
 
-    def delete(self, name):
+    def _delete(self, name):
         items = self.all()
         remaining = [i for i in items if i["name"] != name]
         self._save(remaining)
@@ -783,6 +802,14 @@ def get_model(model_id):
     return data
 
 
+def _dump_yaml_atomic(data, path):
+    """Model configs: temp file + replace, never a torn file."""
+    tmp = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
+    os.replace(tmp, path)
+
+
 def save_model(model_id, data):
     mid = (model_id or "").strip()
     if not mid:
@@ -798,8 +825,7 @@ def save_model(model_id, data):
     # ensure stored id is stripped
     data["model_id"] = mid
     data["updated"] = datetime.now().isoformat(timespec="seconds")
-    with open(_model_path(mid), "w", encoding="utf-8") as f:
-        yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
+    _dump_yaml_atomic(data, _model_path(mid))
     return get_model(mid)
 
 
@@ -931,7 +957,6 @@ def sync_models_to_hardware():
         if dirty:
             data.pop("_file", None)
             data["updated"] = datetime.now().isoformat(timespec="seconds")
-            with open(path, "w", encoding="utf-8") as f:
-                yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
+            _dump_yaml_atomic(data, path)
             updated.append(data.get("model_id") or fname[:-5])
     return updated

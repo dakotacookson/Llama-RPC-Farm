@@ -321,52 +321,55 @@ def _save_cloud_models(models, owner: str = "") -> None:
             names.append(name)
         if c:
             caps[name] = c
-    try:
-        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        if not isinstance(d, dict):
-            d = {}
-        if owner:
-            users = d.get("ollama_user_models")
-            if not isinstance(users, dict):
-                users = {}
-            users[owner] = {"models": names[:200], "caps": caps}
-            d["ollama_user_models"] = users
-        else:
-            d["ollama_models"] = names[:200]
-            d["ollama_model_caps"] = caps
-        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
-    except Exception:
-        pass
+    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
+        try:
+            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+            if not isinstance(d, dict):
+                d = {}
+            if owner:
+                users = d.get("ollama_user_models")
+                if not isinstance(users, dict):
+                    users = {}
+                users[owner] = {"models": names[:200], "caps": caps}
+                d["ollama_user_models"] = users
+            else:
+                d["ollama_models"] = names[:200]
+                d["ollama_model_caps"] = caps
+            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+        except Exception:
+            pass
 
 
 def _save_cloud_concurrency(n) -> None:
-    try:
-        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        if not isinstance(d, dict):
-            d = {}
-        d["ollama_concurrency"] = max(1, min(64, int(n or 3)))
-        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
-    except Exception:
-        pass
+    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
+        try:
+            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+            if not isinstance(d, dict):
+                d = {}
+            d["ollama_concurrency"] = max(1, min(64, int(n or 3)))
+            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+        except Exception:
+            pass
 
 
 def _save_cloud_contexts(vals: dict) -> None:
-    try:
-        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        if not isinstance(d, dict):
-            d = {}
-        clean = {}
-        for k, v in (vals or {}).items():
-            try:
-                n = int(v)
-            except Exception:
-                continue
-            if n > 0:
-                clean[str(k)[:160]] = n
-        d["ollama_model_contexts"] = clean
-        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
-    except Exception:
-        pass
+    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
+        try:
+            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+            if not isinstance(d, dict):
+                d = {}
+            clean = {}
+            for k, v in (vals or {}).items():
+                try:
+                    n = int(v)
+                except Exception:
+                    continue
+                if n > 0:
+                    clean[str(k)[:160]] = n
+            d["ollama_model_contexts"] = clean
+            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+        except Exception:
+            pass
 
 
 def _context_from_show(data: dict) -> int:

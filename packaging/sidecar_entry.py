@@ -58,8 +58,8 @@ if __name__ == "__main__":
         import json
         from farm_addons import local_engine
         print(json.dumps({"candidates": local_engine._candidates(),
-                          "found": local_engine.find(fresh=True),
-                          "scan": local_engine._scan_now(budget=60)}, indent=1, default=str))
+                          "chosen": local_engine.chosen(),
+                          "found": local_engine.find(fresh=True)}, indent=1, default=str))
         sys.exit(0)
     from app_entry import main
     main()

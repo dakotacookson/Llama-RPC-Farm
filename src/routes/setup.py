@@ -73,16 +73,17 @@ async def setup_storage(s: StorageIn):
                                      s.store_path.strip())
         except ValueError as e:
             raise HTTPException(400, str(e)) from None
-    current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-    current["model_dir"] = (s.model_dir or "store://llm-models").strip()
-    current["storage_mode"] = mode
-    ms = current.get("model_sync")
-    if not isinstance(ms, dict):
-        ms = {}
-    ms["enabled"] = mode == "sync"
-    ms["default_dir"] = str(s.default_dir or "").strip()
-    current["model_sync"] = ms
-    _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
+        current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        current["model_dir"] = (s.model_dir or "store://llm-models").strip()
+        current["storage_mode"] = mode
+        ms = current.get("model_sync")
+        if not isinstance(ms, dict):
+            ms = {}
+        ms["enabled"] = mode == "sync"
+        ms["default_dir"] = str(s.default_dir or "").strip()
+        current["model_sync"] = ms
+        _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
     return {"ok": True, "mode": mode, "model_dir": current["model_dir"],
             "default_dir": ms["default_dir"], "store_name": store_name,
             "platform": platform, "store_path": s.store_path.strip()}
@@ -91,7 +92,8 @@ async def setup_storage(s: StorageIn):
 @router.post("/api/setup/complete")
 async def setup_complete():
     _require_control()
-    current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-    current["setup_wizard_done"] = True
-    _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
+        current = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+        current["setup_wizard_done"] = True
+        _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
     return {"ok": True, "done": True}

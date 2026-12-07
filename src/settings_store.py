@@ -1,5 +1,6 @@
 """settings.yaml location + comment-preserving load/save + view lookup."""
 import os
+import threading
 
 import settings_persister
 from runtime_paths import data_dir
@@ -25,6 +26,11 @@ def _access_views_table():
 
 
 _SETTINGS_CACHE = {}
+# settings.yaml holds farm settings AND access keys (users, permissions).
+# Every load..modify..dump holds this lock, from worker threads and async
+# routes alike, so concurrent edits (an admin revoke vs. an SSO login upsert)
+# can never undo each other. Re-entrant: helpers may nest.
+SETTINGS_LOCK = threading.RLock()
 
 
 def _settings_key(path):

@@ -32,6 +32,9 @@ _COND = threading.Condition()
 _PENDING: dict = {}   # owner -> (owner, key) brain jobs
 _RAG_DIRTY = [True]
 _THREAD = None
+# one pass at a time: the background loop, sync wake-ups and "Re-index now"
+# would otherwise embed the same documents twice and race on the state file
+_RUN_LOCK = threading.Lock()
 STATUS: dict = {"qdrant": None, "last": 0.0, "error": "", "indexed": 0,
                 "brain": {}}
 
@@ -237,7 +240,14 @@ async def _brain_once(owner: str, key: str) -> dict:
 
 
 def run_once() -> dict:
-    """One pass (also callable from tests and Settings > Local)."""
+    """One pass (also callable from tests and Settings > Local). A call made
+    while another pass runs waits for it, then does its own (cheap: work the
+    other pass finished is skipped)."""
+    with _RUN_LOCK:
+        return _run_once()
+
+
+def _run_once() -> dict:
     out = {"qdrant": False, "indexed": 0, "brain": {}}
     try:
         up = qdrant_up()

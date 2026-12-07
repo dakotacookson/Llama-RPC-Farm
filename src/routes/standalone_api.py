@@ -14,6 +14,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 import standalone
 import standalone_backup
@@ -465,13 +466,21 @@ async def engine_status():
     return st
 
 
-@router.post("/engine/scan")
-async def engine_scan():
-    """Search the whole computer for an existing llama.cpp (background)."""
+class _BinaryIn(BaseModel):
+    path: str = ""
+
+
+@router.post("/engine/binary")
+async def engine_choose_binary(k: _BinaryIn):
+    """Use the llama-server the user picked (validated before it is saved)."""
     from farm_addons import local_engine
-    st = local_engine.scan()
-    local_engine._CACHE["found"] = None
-    return st
+    return await run_in_threadpool(local_engine.set_binary, k.path)
+
+
+@router.delete("/engine/binary")
+async def engine_clear_binary():
+    from farm_addons import local_engine
+    return await run_in_threadpool(local_engine.clear_binary)
 
 
 @router.get("/engine/install/stream")

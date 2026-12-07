@@ -17,6 +17,7 @@ import uuid
 
 import assistant_budget
 from farm_addons import memory_brain, skills
+import owner_locks
 
 SUCCESS_MARKERS = ("action: landed", "action: review_pass", "status: done")
 
@@ -54,6 +55,7 @@ def _title_of(text):
     return (match.group(1).strip() if match else "")[:100]
 
 
+@owner_locks.by_owner("learning")
 def propose(owner):
     """Scan successful episodes and stage new candidate skills."""
     owner = str(owner or "")
@@ -153,6 +155,7 @@ def sweep_all(*, min_interval=AUTO_SCAN_SECONDS):
     return out
 
 
+@owner_locks.by_owner("learning")
 def dismiss(owner, candidate_id):
     """Dismiss a staged candidate without installing it."""
     items = _load(str(owner or ""))
@@ -271,6 +274,7 @@ def model_review(owner, candidate, *, completion=None):
             "model": model}
 
 
+@owner_locks.by_owner("learning")
 def promote(owner, candidate_id, *, model_eval=False, completion=None):
     owner = str(owner or "")
     items = _load(owner)

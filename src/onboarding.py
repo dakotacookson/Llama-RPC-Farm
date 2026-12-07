@@ -182,8 +182,9 @@ def _load_settings():
 
 
 def _save_settings(data):
-    settings_store._dump_settings_yaml_preserving(
-        data, settings_store.SETTINGS_FILE)
+    with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
+        settings_store._dump_settings_yaml_preserving(
+            data, settings_store.SETTINGS_FILE)
 
 
 def _store_alias():

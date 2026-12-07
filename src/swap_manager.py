@@ -140,8 +140,10 @@ def save_settings(binary=None, listen_port=None, config_path=None,
     if launch_config is not None:
         data["launch_config"] = launch_config
     os.makedirs(os.path.dirname(SWAP_SETTINGS_FILE), exist_ok=True)
-    with open(SWAP_SETTINGS_FILE, "w", encoding="utf-8") as f:
+    tmp = f"{SWAP_SETTINGS_FILE}.{os.getpid()}.tmp"   # never a torn file
+    with open(tmp, "w", encoding="utf-8") as f:
         yaml.safe_dump(data, f, default_flow_style=False, sort_keys=False)
+    os.replace(tmp, SWAP_SETTINGS_FILE)
     return load_settings()
 
 
