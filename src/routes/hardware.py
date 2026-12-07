@@ -113,16 +113,8 @@ def hw_watch_once():
 
 def _hw_watcher_loop():
     while _hw_watcher_state["running"]:
-        try:
-            # MAC-based IP healing: the agent's UDP responder reports its
-            # current addresses, so DHCP re-leases fix themselves.
-            import discovery
-            healed = discovery.reconcile_machine_ips()
-            if healed:
-                print("[ip-sync] updated: " + ", ".join(
-                    f"{n} {o}->{i}" for n, o, i in healed))
-        except Exception as e:
-            print(f"[ip-sync] reconcile failed: {e}")
+        # hw_watch_once() already runs reconcile_machine_ips() once per pass;
+        # doing it twice per pass doubled the repush churn on an IP heal.
         try:
             res = hw_watch_once()
             if res["changed"]:
