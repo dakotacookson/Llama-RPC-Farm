@@ -26,7 +26,7 @@ jobs:
     steps:
       # Full history: git log -1 -- <paths> finds the last commit that
       # actually touched each component, even when this push didn't.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - id: maccfg
@@ -128,7 +128,7 @@ jobs:
           - { goos: darwin, goarch: arm64, asset: harness-darwin-arm64 }
           - { goos: windows, goarch: amd64, asset: harness-windows-amd64 }
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: tui/go.mod
@@ -158,7 +158,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: tui/go.mod
@@ -334,7 +334,7 @@ jobs:
     needs: prepare
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: tui/go.mod
@@ -543,7 +543,7 @@ jobs:
     needs: prepare
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-go@v5
         with:
           go-version-file: tui/go.mod
@@ -688,7 +688,7 @@ jobs:
     needs: [prepare, tui, linux, linux-arm64, macos, macos_retry_1, macos_retry_2, windows]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
@@ -869,7 +869,7 @@ jobs:
     needs: [prepare, tui, linux, linux-arm64, macos, macos_retry_1, macos_retry_2, windows]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/download-artifact@v4
         with:
           path: stage-assets
