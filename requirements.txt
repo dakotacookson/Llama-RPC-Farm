@@ -14,7 +14,7 @@ ruamel.yaml>=0.18.0
 
 mcp==1.30.0
 
-numpy>=1.24
+numpy>=2.5.5
 
 # Assistant document ingest (PDF / Word / Excel)
 pypdf>=4.0
