@@ -1048,9 +1048,12 @@ def _sync_machine_ip(machine):
     current_ip = None
     current_mac = stored_mac
     current_agent = stored_agent
-    if stored_mac:
-        current_ip = discovery.resolve_ip_by_mac(stored_mac)
-    if not current_ip and stored_agent:
+    # Prefer the agent's own report (agent_id -> IP) over ARP. A multi-homed
+    # box can show two addresses in ARP; alternating between the ARP and UDP
+    # healers made the stored IP flip every watcher pass, and each flip
+    # repushed the swap config and bounced llama-swap (models dropped a few
+    # seconds after the app came up).
+    if stored_agent:
         try:
             found = discovery.discover_agents(include_known=True).get(
                 "results") or []
@@ -1062,6 +1065,8 @@ def _sync_machine_ip(machine):
                     break
         except Exception:
             pass
+    if not current_ip and stored_mac:
+        current_ip = discovery.resolve_ip_by_mac(stored_mac)
     if not current_ip:
         return machine
     if (current_ip == machine.get("ip")

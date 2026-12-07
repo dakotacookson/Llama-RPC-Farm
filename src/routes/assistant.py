@@ -9339,6 +9339,102 @@ async def _run_board_card_agent(agent: dict, ctx: dict, c, fwd: dict,
             pass
 
 
+def _convo_with_tools(msgs):
+    """Rebuild prior assistant turns in proper order for the model.
+
+    Stored assistant turns keep their final text in `content`; the ordered
+    `segments` hold the real sequence (text, tool calls, tool results, ...).
+    Sent as plain `content`, the model saw no evidence it had searched and
+    confabulated ("I didn't actually search"). Reconstruct each such turn as
+    the canonical sequence — assistant(content=tool_calls) -> tool(results) ->
+    assistant(text) — preserving order. Reasoning segments are skipped on
+    purpose: prior thinking is display-only (replaying it loops/confuses the
+    model and wastes context); the model needs the tool RESULTS.
+    """
+    out = []
+    idx = 0
+    for m in (msgs or []):
+        if not isinstance(m, dict) or m.get("role") != "assistant":
+            out.append(m)
+            continue
+        segs = [s for s in (m.get("segments") or []) if isinstance(s, dict)]
+        has_tool_seg = any(s.get("type") == "tool" for s in segs)
+        legacy = m.get("tools")
+        if not has_tool_seg and not legacy:
+            out.append(m)
+            continue
+        if not segs:
+            # legacy tools-only message: no order info, append a summary.
+            lines = []
+            for t in (legacy or [])[:12]:
+                if not isinstance(t, dict):
+                    continue
+                outp = str(t.get("output") or "")
+                if len(outp) > 1000:
+                    outp = outp[:1000] + " …"
+                lines.append(f"- {t.get('name') or 'tool'}"
+                             f"({t.get('args') or ''}) => {outp}")
+            if lines:
+                m = dict(m)
+                m["content"] = (str(m.get("content") or "")
+                                + "\n\n[tool results from this turn]\n"
+                                + "\n".join(lines))
+            out.append(m)
+            continue
+
+        idx += 1
+        call_no = [0]
+        pending = []      # tool entries awaiting their tool message
+        buf = []          # text pending for the next assistant message
+        text_seen = [False]
+
+        def flush():
+            if not pending:
+                return
+            tc = []
+            for t in pending:
+                call_no[0] += 1
+                cid = f"call_{idx}_{call_no[0]}"
+                t["_cid"] = cid
+                tc.append({"id": cid, "type": "function",
+                           "function": {"name": t["_name"],
+                                        "arguments": t["_args"]}})
+            content = "".join(buf).strip()
+            buf.clear()
+            out.append({"role": "assistant", "content": content,
+                        "tool_calls": tc})
+            for t in pending:
+                out.append({"role": "tool", "tool_call_id": t["_cid"],
+                            "name": t["_name"], "content": t["_out"]})
+            pending.clear()
+
+        for s in segs:
+            typ = s.get("type")
+            if typ == "reasoning":
+                continue
+            if typ == "text":
+                text_seen[0] = True
+                if pending:
+                    flush()           # the tool block precedes this text
+                buf.append(str(s.get("text") or ""))
+            elif typ == "tool":
+                outp = str(s.get("output") or "")
+                if len(outp) > 1000:
+                    outp = outp[:1000] + " …"
+                pending.append({"_name": str(s.get("name") or "tool"),
+                                "_args": str(s.get("args") or "{}") or "{}",
+                                "_out": outp})
+        flush()
+        tail = "".join(buf).strip()
+        if tail:
+            out.append({"role": "assistant", "content": tail})
+        elif not text_seen[0]:
+            c = str(m.get("content") or "").strip()
+            if c:
+                out.append({"role": "assistant", "content": c})
+    return out
+
+
 async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                dispatch, terminal_enabled, ctx=None,
                                companion=False, base_url="", model_id="",
@@ -9348,7 +9444,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
     session = "assistant-" + _owner(request)[:16]
     base = base_url or _gateway_url("")
     model = model_id or c.model
-    convo = list(msgs)
+    convo = _convo_with_tools(msgs)
     _cfg_rounds, _cfg_same = _loop_limits(_owner(request), _store_key(request))
     _task_hint = " ".join(str(m.get("content") or "")
                           for m in (msgs or [])[-3:])
