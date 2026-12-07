@@ -1502,19 +1502,37 @@ def launch_plan(config_path=None, host_name=None):
             "# encrypted vault (never committed, never baked into scripts).",
             "# Sourced by model launch commands before start-*.sh runs.",
         ]
+        # Preserve tokens we cannot recompute. A process with a transient
+        # wrong vault key (test sandbox, rotated key) must NEVER wipe the
+        # real sidecar: blanking it makes every peer agent return 401 and
+        # surfaces as the model "exiting prematurely" on the next start.
+        existing_sidecar = {}
+        try:
+            _side_path = os.path.join(scripts_dir, SIDECAR_NAME)
+            with open(_side_path, "r", encoding="utf-8") as _f:
+                for _ln in _f:
+                    _ln = _ln.strip()
+                    if not _ln.startswith("export ") or "=" not in _ln:
+                        continue
+                    _k, _v = _ln[len("export "):].split("=", 1)
+                    existing_sidecar[_k.strip()] = (
+                        _v.strip().strip('"').strip("'"))
+        except Exception:
+            existing_sidecar = {}
         # Per-machine agent tokens: only the agent-native scripts reference
         # these; 0600 sidecar, generated from the vault at push time.
         for _m in cfg.machines.all():
+            _var = _agent_token_var(_m.get("name"))
             _tok = ""
             if _vault is not None:
                 try:
                     _tok = _vault.get_machine_agent_token(_m)
                 except Exception:
                     _tok = ""
+            if not _tok:
+                _tok = existing_sidecar.get(_var, "")
             if _tok:
-                lines.append(
-                    f"export {_agent_token_var(_m.get('name'))}="
-                    f"{_shlex.quote(_tok)}")
+                lines.append(f"export {_var}={_shlex.quote(_tok)}")
         scripts[SIDECAR_NAME] = "\n".join(lines) + "\n"
     # skipped with a warning; a deployment claimed twice stays in the
     # first group (llama-swap requires unique membership).

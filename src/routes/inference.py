@@ -61,6 +61,44 @@ class EmbedIn(pydantic.BaseModel):
     # optional second input for similarity UI, handled client-side
 
 
+def _open_retry(req, timeout=7200):
+    """Open a gateway request, retrying transient 429/5xx and connection
+    errors with the shared model_retry backoff (same policy as the Harness).
+    On a final HTTP error the body is preserved for the caller's handler."""
+    import io
+    import urllib.error
+    import urllib.request
+    import model_retry
+    for attempt in range(model_retry.MAX_ATTEMPTS):
+        try:
+            return urllib.request.urlopen(req, timeout=timeout)
+        except urllib.error.HTTPError as e:
+            try:
+                body = e.read().decode("utf-8", "replace")
+            except Exception:
+                body = ""
+            if (e.code in (429, 500, 502, 503, 504)
+                    and attempt < model_retry.MAX_ATTEMPTS - 1):
+                time.sleep(model_retry.backoff_delay(
+                    attempt, model_retry.parse_retry_after(body)))
+                continue
+            raise urllib.error.HTTPError(
+                e.url, e.code, e.msg, e.hdrs,
+                io.BytesIO(body.encode("utf-8")))
+        except urllib.error.URLError as e:
+            if (attempt < model_retry.MAX_ATTEMPTS - 1
+                    and model_retry.is_retryable(str(e))):
+                time.sleep(model_retry.backoff_delay(attempt))
+                continue
+            raise
+        except OSError as e:
+            if (attempt < model_retry.MAX_ATTEMPTS - 1
+                    and model_retry.is_retryable(str(e))):
+                time.sleep(model_retry.backoff_delay(attempt))
+                continue
+            raise
+
+
 @router.post("/api/embeddings")
 async def create_embeddings(e: EmbedIn, request: Request):
     st = swap_manager.status()
@@ -76,7 +114,7 @@ async def create_embeddings(e: EmbedIn, request: Request):
                                      headers=_gateway_headers(request),
                                      method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=7200) as r:
+            with _open_retry(req) as r:
                 body = r.read().decode()
                 return _json.loads(body)
         except urllib.error.HTTPError as he:
@@ -140,7 +178,7 @@ async def decision_test(v: DecisionIn, request: Request):
                                      headers=_gateway_headers(request),
                                      method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=7200) as r:
+            with _open_retry(req) as r:
                 return _json.loads(r.read().decode())
         except urllib.error.HTTPError as he:
             b = he.read().decode("utf-8", "replace")[:2000]
@@ -207,18 +245,25 @@ async def audio_test(v: AudioIn, request: Request):
         # there would be a no-op or leak into the transcript.
         sys_msg = engine_registry.get_engine().asr_language_system_message(
             v.language, v.model)
-        if sys_msg:
+        user_parts = []
+        is_lfm = "lfm" in str(v.model or "").lower()
+        if sys_msg and not is_lfm:
             msgs.append({"role": "system", "content": sys_msg})
-        msgs.append({"role": "user", "content": [
-            {"type": "input_audio", "input_audio": {"data": v.audio,
-                                                    "format": audio_format}},
-        ]})
+        # LFM3-Omni takes the ASR instruction ("Perform ASR in English.")
+        # in the USER turn alongside the audio, per Liquid's multimodal card;
+        # as a system message its chat template can ignore it and auto-detect.
+        if sys_msg and is_lfm:
+            user_parts.append({"type": "text", "text": sys_msg})
+        user_parts.append({"type": "input_audio",
+                           "input_audio": {"data": v.audio,
+                                           "format": audio_format}})
+        msgs.append({"role": "user", "content": user_parts})
         payload = _json.dumps({"model": v.model, "messages": msgs}).encode()
         req = urllib.request.Request(url, data=payload,
                                      headers=_gateway_headers(request),
                                      method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=7200) as r:
+            with _open_retry(req) as r:
                 resp = _json.loads(r.read().decode())
         except urllib.error.HTTPError as he:
             b = he.read().decode()[:2000]
@@ -293,7 +338,7 @@ async def tts_test(v: TtsIn, request: Request):
                                      headers=_gateway_headers(request),
                                      method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=7200) as r:
+            with _open_retry(req) as r:
                 data = r.read()
                 ctype = (r.headers.get("content-type") or "audio/wav")
         except urllib.error.HTTPError as he:
@@ -352,7 +397,7 @@ async def vision_test(v: VisionIn, request: Request):
                                      headers=_gateway_headers(request),
                                      method="POST")
         try:
-            with urllib.request.urlopen(req, timeout=7200) as r:
+            with _open_retry(req) as r:
                 resp = _json.loads(r.read().decode())
         except urllib.error.HTTPError as he:
             b = he.read().decode()[:2000]

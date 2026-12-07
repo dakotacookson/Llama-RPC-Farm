@@ -140,35 +140,55 @@ async def chat_complete(c: ChatIn, request: Request = None):
         """Read the upstream SSE stream into a bounded queue.
 
         Decoupled from the response generator so it can emit keepalive
-        comments while the upstream is silent (loading/prefill).
+        comments while the upstream is silent (loading/prefill). Retries the
+        initial connect/non-200 (429/5xx, connection reset) with the shared
+        model_retry policy — same as the Harness — but never mid-stream.
         """
+        import model_retry
         timeout = _httpx.Timeout(connect=10.0, read=None, write=60.0,
                                  pool=60.0)
-        try:
-            async with _httpx.AsyncClient(timeout=timeout) as client:
-                async with client.stream(
-                        "POST", f"{base}/v1/chat/completions",
-                        json=payload, headers=fwd) as up:
-                    if up.status_code != 200:
-                        try:
-                            body = (await up.aread()).decode()[:2000]
-                        except Exception:
-                            body = ""
-                        try:
-                            detail = json.loads(body).get(
-                                "error", {}).get("message", body)
-                        except Exception:
-                            detail = body or f"upstream {up.status_code}"
-                        await q.put(("error", detail))
-                        return
-                    async for line in up.aiter_lines():
-                        if line.strip():
-                            await q.put(("line", line))
-            await q.put(("done", None))
-        except asyncio.CancelledError:
-            raise
-        except Exception as e:                              # noqa: BLE001
-            await q.put(("error", f"swap error: {e}"))
+        last = "upstream error"
+        for attempt in range(model_retry.MAX_ATTEMPTS):
+            try:
+                async with _httpx.AsyncClient(timeout=timeout) as client:
+                    async with client.stream(
+                            "POST", f"{base}/v1/chat/completions",
+                            json=payload, headers=fwd) as up:
+                        if up.status_code != 200:
+                            try:
+                                body = (await up.aread()).decode()[:2000]
+                            except Exception:
+                                body = ""
+                            try:
+                                detail = json.loads(body).get(
+                                    "error", {}).get("message", body)
+                            except Exception:
+                                detail = body or f"upstream {up.status_code}"
+                            last = detail
+                            if (up.status_code in (429, 500, 502, 503, 504)
+                                    and attempt < model_retry.MAX_ATTEMPTS - 1):
+                                await asyncio.sleep(model_retry.backoff_delay(
+                                    attempt,
+                                    model_retry.parse_retry_after(body)))
+                                continue
+                            await q.put(("error", detail))
+                            return
+                        async for line in up.aiter_lines():
+                            if line.strip():
+                                await q.put(("line", line))
+                await q.put(("done", None))
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:                          # noqa: BLE001
+                last = f"swap error: {e}"
+                if (attempt < model_retry.MAX_ATTEMPTS - 1
+                        and model_retry.is_retryable(str(e))):
+                    await asyncio.sleep(model_retry.backoff_delay(attempt))
+                    continue
+                await q.put(("error", last))
+                return
+        await q.put(("error", last))
 
     async def gen():
         q = asyncio.Queue(maxsize=256)

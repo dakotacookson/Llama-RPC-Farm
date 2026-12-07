@@ -88,7 +88,7 @@ def test_resolve_store_per_platform(monkeypatch):
     assert path_resolver.resolve("store://llm-models/a.gguf", "linux") == \
         "/mnt/nas/models/a.gguf"
     assert path_resolver.resolve("store://llm-models/a.gguf", "windows") == \
-        "\\\\NAS\\models/a.gguf"
+        "\\\\NAS\\models\\a.gguf"
 
 
 def test_resolve_unknown_store_passthrough(monkeypatch):
