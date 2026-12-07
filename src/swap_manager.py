@@ -1722,6 +1722,21 @@ def _write_host(host, remote_path, text, mode=None):
     """
     is_local = local_node.is_local(host)
     if is_local:
+        # Skip a byte-identical write so llama-swap's --watch-config does not
+        # reload (and stop a running model) just because a save re-pushed the
+        # same config.
+        try:
+            with open(remote_path, "r", encoding="utf-8",
+                      errors="replace") as f:
+                if f.read() == text:
+                    if mode is not None:
+                        try:
+                            os.chmod(remote_path, int(mode))
+                        except OSError:
+                            pass
+                    return
+        except OSError:
+            pass
         parent = os.path.dirname(remote_path) or "."
         os.makedirs(parent, exist_ok=True)
         import tempfile

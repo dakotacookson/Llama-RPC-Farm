@@ -163,7 +163,8 @@ async def audio_test(v: AudioIn, request: Request):
         # before the generation prompt — verified equivalent in
         # llama-server). Other engines return None — sending the prefix
         # there would be a no-op or leak into the transcript.
-        sys_msg = engine_registry.get_engine().asr_language_system_message(v.language)
+        sys_msg = engine_registry.get_engine().asr_language_system_message(
+            v.language, v.model)
         if sys_msg:
             msgs.append({"role": "system", "content": sys_msg})
         msgs.append({"role": "user", "content": [
