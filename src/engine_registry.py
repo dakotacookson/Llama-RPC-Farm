@@ -109,6 +109,11 @@ class EngineAdapter(Protocol):
         """Audio/ASR-capable models from cfg.list_models() output."""
         ...
 
+    def filter_tts_models(self, models) -> list:
+        """Text-to-speech capable models from cfg.list_models() output
+        (the model can GENERATE audio, not just accept it)."""
+        ...
+
     def filter_vision_models(self, models) -> list:
         """Vision-capable models from cfg.list_models() output."""
         ...
@@ -283,6 +288,18 @@ class LlamaCppAdapter(UiHintsMixin):
         out = []
         for m in models:
             if m.get("decision_type"):
+                out.append(m)
+        return out
+
+    def filter_tts_models(self, models):
+        # Speech GENERATION (llama.cpp /v1/audio/speech). The capability
+        # comes from GGUF metadata (config_loader._get_tts_capable): the
+        # projector's clip.has_gen_audio_encoder or the base model's `tts`
+        # chat template — the same markers llama.cpp gates /tts on. Name
+        # heuristics cannot see an omni model that chats AND speaks.
+        out = []
+        for m in models:
+            if m.get("tts_capable") or (m.get("flags") or {}).get("tts"):
                 out.append(m)
         return out
 

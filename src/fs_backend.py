@@ -21,9 +21,17 @@ def _root() -> str:
 def _resolve(path: str, root: str | None = None) -> str:
     root = root or _root()
     p = os.path.expanduser(str(path or ""))
-    if not os.path.isabs(p):
-        p = os.path.join(root, p)
-    return os.path.normpath(p)
+    if os.path.isabs(p):
+        return os.path.normpath(p)
+    cand = os.path.normpath(os.path.join(root, p))
+    if os.path.exists(cand):
+        return cand
+    # Fall back to the app's working directory so repo-relative paths like
+    # "src/routes/app.py" resolve when the tool root is the user's home dir.
+    alt = os.path.normpath(os.path.join(os.getcwd(), p))
+    if os.path.exists(alt):
+        return alt
+    return cand
 
 
 def _rel(path: str, root: str | None = None) -> str:
@@ -47,6 +55,8 @@ def _local(op: str, args: dict) -> dict:
     root = _root()
     if op == "list_dir":
         p = _resolve(args.get("path") or "", root)
+        if not os.path.isdir(p):
+            raise ValueError("no such directory: " + p)
         limit = max(1, min(int(args.get("limit") or 500), 2000))
         rows = []
         for name in os.listdir(p):
@@ -67,7 +77,10 @@ def _local(op: str, args: dict) -> dict:
     if op == "read":
         p = _resolve(args.get("path") or "", root)
         if not os.path.isfile(p):
-            raise ValueError("not a file")
+            if os.path.isdir(p):
+                raise ValueError("path is a directory, not a file: " + p +
+                                 " (use list_dir)")
+            raise ValueError("no such file: " + p)
         limit = max(1, min(int(args.get("max_bytes") or MAX_READ), MAX_READ))
         with open(p, "rb") as f:
             buf = f.read(limit)
@@ -81,6 +94,8 @@ def _local(op: str, args: dict) -> dict:
     if op == "glob":
         pat = str(args.get("pattern") or "**/*")
         base = _resolve(args.get("path") or "", root)
+        if not os.path.isdir(base):
+            raise ValueError("no such directory: " + base)
         limit = max(1, min(int(args.get("limit") or 2000), 5000))
         paths = []
         for p in globlib.iglob(os.path.join(base, pat), recursive=True):
@@ -101,8 +116,16 @@ def _local(op: str, args: dict) -> dict:
         base = _resolve(args.get("path") or "", root)
         limit = max(1, min(int(args.get("limit") or 200), 1000))
         matches = []
-        for dirpath, dirnames, filenames in os.walk(base):
-            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        if os.path.isfile(base):
+            scan = [(os.path.dirname(base), [os.path.basename(base)])]
+        elif os.path.isdir(base):
+            scan = []
+            for dirpath, dirnames, filenames in os.walk(base):
+                dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+                scan.append((dirpath, filenames))
+        else:
+            raise ValueError("no such path: " + base)
+        for dirpath, filenames in scan:
             for name in filenames:
                 full = os.path.join(dirpath, name)
                 rel = _rel(full, root)

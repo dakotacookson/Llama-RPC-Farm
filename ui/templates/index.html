@@ -83,6 +83,7 @@
         <button data-tab="chat" title="Chat"><i class="fa-solid fa-comments"></i><span>Chat</span></button>
         <button data-tab="vision" title="Vision"><i class="fa-solid fa-eye"></i><span>Vision</span></button>
         <button data-tab="audio" title="Audio"><i class="fa-solid fa-microphone"></i><span>Audio</span></button>
+        <button data-tab="tts" title="Text to speech"><i class="fa-solid fa-volume-high"></i><span>Speech</span></button>
         <button data-tab="embeddings" title="Embeddings"><i class="fa-solid fa-vector-square"></i><span>Embeddings</span></button>
         <button data-tab="decision" title="Decision (TypeSafe /v1/systemone)"><i class="fa-solid fa-scale-balanced"></i><span>Decision</span></button></div>
       </div>
@@ -989,6 +990,54 @@
       <div class="card">
         <h3>How to configure</h3>
         <p class="hint">Model id containing <code>asr</code>/<code>whisper</code> (or an <code>audio</code> flag) is listed here. Save → <code>Launch → Launch All</code>. Then test here.</p>
+      </div>
+    </section>
+    <!-- Text to speech / TTS -->
+    <section id="tab-tts" class="tab">
+      <h2>Text to Speech Test <span id="tts-status" class="serving-ind">…</span></h2>
+      <p class="hint">Synthesizes speech through llama.cpp's OpenAI-compatible <code>/v1/audio/speech</code>. Only models whose GGUF advertises speech <b>generation</b> are listed — an audio projector with <code>clip.has_gen_audio_encoder</code>, or a base model carrying a <code>tts</code> chat template. Models that only do speech→text (ASR) appear under <b>Audio</b> instead.</p>
+      <div class="card">
+        <div class="row">
+          <label class="wide">Model <select id="tts-model"><option value="">(no TTS models configured)</option></select></label>
+          <button class="small" id="tts-refresh">Refresh models</button>
+        </div>
+        <div class="row">
+          <label>Language <select id="tts-lang">
+            <option value="en" selected>English</option>
+            <option value="de">German</option>
+            <option value="fr">French</option>
+            <option value="es">Spanish</option>
+            <option value="it">Italian</option>
+            <option value="pt">Portuguese</option>
+            <option value="nl">Dutch</option>
+            <option value="pl">Polish</option>
+            <option value="ru">Russian</option>
+            <option value="zh">Chinese</option>
+            <option value="ja">Japanese</option>
+            <option value="ko">Korean</option>
+            <option value="ar">Arabic</option>
+            <option value="hi">Hindi</option>
+            <option value="tr">Turkish</option>
+            <option value="vi">Vietnamese</option>
+          </select></label>
+          <label>Voice <select id="tts-voice">
+            <option value="" selected>(server default)</option>
+            <option value="female">female</option>
+            <option value="male">male</option>
+          </select></label>
+        </div>
+        <div class="row">
+          <label class="wide">Text <textarea id="tts-input" rows="4" placeholder="Type the text to speak…">Hello! This is a text to speech test running on the farm.</textarea></label>
+        </div>
+        <div class="actions">
+          <button id="tts-run" disabled>Synthesize</button>
+          <span class="hint" id="tts-hint">First call may load the model (30-60s).</span>
+        </div>
+        <div id="tts-output" style="margin-top:12px"></div>
+      </div>
+      <div class="card">
+        <h3>How to configure</h3>
+        <p class="hint">Set the model's <code>mmproj</code> flag to a projector that carries the audio-generation encoder (e.g. <code>mmproj-LFM3-Omni-2B-F16.gguf</code>). Save → <code>Launch → Launch All</code>. Then test here. The WAV is returned as a data URI and played in-browser; nothing is stored on the host.</p>
       </div>
     </section>
     <!-- Decision (TypeSafe /v1/systemone) -->

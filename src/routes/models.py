@@ -120,6 +120,10 @@ async def list_saved_models(full: bool = False):
                 d["variants"] = []
             d["architecture"] = cfg._get_model_architecture(d.get("base_path"))
             d["decision_type"] = cfg._get_decision_type(d.get("base_path"))
+            d["tts_capable"] = bool(
+                cfg._get_tts_capable((d.get("flags") or {}).get("mmproj"))
+                if (d.get("flags") or {}).get("mmproj") else False
+            ) or cfg._get_tts_capable(d.get("base_path"))
             mid = (d.get("model_id") or "").lower()
             name = (d.get("name") or "").lower()
             arch = (d.get("architecture") or "").lower()
@@ -128,8 +132,10 @@ async def list_saved_models(full: bool = False):
             if d["decision_type"]:
                 tags.append("decision")
             else:
-                if ("asr" in mid or "whisper" in mid or "audio" in mid
-                        or flags.get("audio")):
+                if (d.get("tts_capable") or flags.get("tts")):
+                    tags.append("tts")
+                if (not tags and ("asr" in mid or "whisper" in mid
+                                  or "audio" in mid or flags.get("audio"))):
                     tags.append("speech")
                 if "embed" in mid or "embed" in name or "bert" in arch:
                     tags.append("embedding")
@@ -137,7 +143,10 @@ async def list_saved_models(full: bool = False):
                         and (flags.get("mmproj") or "vision" in mid
                              or ("vl" in arch and arch != "unknown"))):
                     tags.append("vision")
-                if not tags or tags == ["vision"]:
+                # An omni model CHATS and speaks: `tts` must not replace
+                # the chat label, otherwise the list claims a model can
+                # only synthesize and hides that it takes prompts.
+                if not tags or tags == ["vision"] or "tts" in tags:
                     tags.append("chat")
             d["model_tags"] = tags
             out.append(d)
@@ -158,6 +167,7 @@ async def list_saved_models(full: bool = False):
     aud_ids = _ids(engine.filter_audio_models)
     vis_ids = _ids(engine.filter_vision_models)
     dec_ids = _ids(engine.filter_decision_models)
+    tts_ids = _ids(engine.filter_tts_models)
     for m in models:
         mid = m.get("model_id") or ""
         base = mid.split("--")[0]
@@ -166,8 +176,13 @@ async def list_saved_models(full: bool = False):
         if m.get("decision_type") or base in dec_ids:
             tags.append("decision")
         else:
+            # TTS is a distinct capability from ASR: an omni model both
+            # chats and speaks. Tag it first so it is not mistaken for
+            # plain audio input.
+            if base in tts_ids:
+                tags.append("tts")
             is_speech = base in aud_ids
-            if is_speech:
+            if is_speech and "tts" not in tags:
                 tags.append("speech")
             # ASR models also carry a projector, but it is audio-side; do
             # not label them vision just because mmproj exists.

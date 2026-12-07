@@ -663,7 +663,6 @@ async def proxy(request: Request, path: str):
     # content length as they stream past (see counting below)
     if _gen and _uname:
         _ct = upstream_resp.headers.get("content-type", "")
-        print(f"[usage] branch ct={_ct!r} name={_uname} mid={mid}", flush=True)
         if _ct.startswith("application/json"):
             try:
                 data = await upstream_resp.aread()
@@ -703,7 +702,7 @@ async def proxy(request: Request, path: str):
                              media_type="application/json")
             except Exception:
                 pass
-        else:
+        elif _ct.startswith("text/event-stream"):
             # streaming: count content deltas in the background closer
             return StreamingResponse(
                 _counting_stream(upstream_resp, {
@@ -716,6 +715,13 @@ async def proxy(request: Request, path: str):
                              "content-length", "transfer-encoding",
                              "connection")},
                 background=_CloseBg(upstream_resp, _lb_choice))
+        else:
+            # BINARY body (audio/speech WAV, generated images): the SSE
+            # counter would scan the payload as text and record a bogus
+            # token row. Record one tokenless row here; the body streams
+            # through verbatim at the tail below.
+            _uc.record(_uname, path, mid, upstream_resp.status_code,
+                       _dur, None, estimated=True)
 
     # model list: rewrite the JSON body to the caller's view and hide
     # load-balancing replica ids behind their public model

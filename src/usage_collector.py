@@ -55,6 +55,7 @@ def kind_for(path: str) -> str:
             ("v1/systemone", "systemone"),
             ("v1/responses", "responses"),
             ("v1/rerank", "rerank"),
+            ("v1/audio/speech", "speech"),
             ("v1/audio/", "audio"),
             ("v1/images/", "images")):
         if p.lstrip('/').startswith(pref.lstrip('/')):

@@ -39,7 +39,8 @@ def _load_meta_disk():
         try:
             with open(_meta_cache_path(), "r", encoding="utf-8") as f:
                 raw = json.load(f) or {}
-            _meta_disk = {str(k): (str(v[0]), str(v[1]))
+            _meta_disk = {str(k): (str(v[0]), str(v[1]), bool(v[2]) if len(v) > 2
+                           else False)
                           for k, v in raw.items()
                           if isinstance(v, (list, tuple)) and len(v) >= 2}
         except Exception:
@@ -56,7 +57,8 @@ def _save_meta_disk():
             os.makedirs(os.path.dirname(path), exist_ok=True)
             tmp = path + f".tmp.{os.getpid()}"
             with open(tmp, "w", encoding="utf-8") as f:
-                json.dump({k: [v[0], v[1]] for k, v in data.items()},
+                json.dump({k: [v[0], v[1], bool(v[2]) if len(v) > 2 else False]
+                           for k, v in data.items()},
                           f, separators=(",", ":"))
             os.replace(tmp, path)
         except Exception:
@@ -65,14 +67,14 @@ def _save_meta_disk():
 
 def _get_model_meta(gguf_path):
     if not gguf_path or not gguf_path.lower().endswith('.gguf'):
-        return "unknown", ""
+        return "unknown", "", False
     if gguf_path in _meta_cache:
         return _meta_cache[gguf_path]
     disk = _load_meta_disk()
     if gguf_path in disk:
         _meta_cache[gguf_path] = disk[gguf_path]
         return disk[gguf_path]
-    arch, dtype = "unknown", ""
+    arch, dtype, tts = "unknown", "", False
     try:
         meta = gguf_inspect.metadata(path_resolver.resolve_local(gguf_path))
         arch = str(meta.get("general.architecture", "") or "").strip().lower() \
@@ -80,15 +82,42 @@ def _get_model_meta(gguf_path):
         if arch != "unknown":
             dtype = str(meta.get(f"{arch}.decision.type", "") or "") \
                 .strip().lower()
+        tts = _tts_from_meta(meta)
     except Exception:
         pass
-    _meta_cache[gguf_path] = (arch, dtype)
+    _meta_cache[gguf_path] = (arch, dtype, tts)
     try:
         with _meta_lock:
-            disk[gguf_path] = (arch, dtype)
+            disk[gguf_path] = (arch, dtype, tts)
     except Exception:
         pass
-    return arch, dtype
+    return arch, dtype, tts
+
+
+def _tts_from_meta(meta):
+    """Does this GGUF carry an audio-generation (speech) path?
+
+    Mirrors llama.cpp's own gate: a model/projector is TTS-capable when the
+    multimodal helper reports a non-NONE gen-audio type. Two metadata
+    markers expose that without loading weights:
+
+    * the PROJECTOR (mmproj) sets `clip.has_gen_audio_encoder` (the
+      gen-audio encoder the helper needs), and
+    * the base model ships a `tts` chat template
+      (`tokenizer.chat_templates` / `tokenizer.chat_template.tts`), which
+      llama.cpp's `/tts` renders the prompt from.
+    """
+    m = meta or {}
+    if m.get("clip.has_gen_audio_encoder"):
+        return True
+    tmpls = m.get("tokenizer.chat_templates")
+    if isinstance(tmpls, (list, tuple)) and "tts" in [
+            str(t).strip().lower() for t in tmpls]:
+        return True
+    if m.get("tokenizer.chat_template.tts"):
+        return True
+    gen = str(m.get("clip.gen.audio.projector_type", "") or "").strip()
+    return bool(gen)
 
 
 def _bulk_model_meta(paths):
@@ -112,6 +141,13 @@ def _get_decision_type(gguf_path):
     so the editor/safe-defaults treat them like a distinct model class
     (same shape as embeddings/ASR, not chat)."""
     return _get_model_meta(gguf_path)[1]
+
+
+def _get_tts_capable(gguf_path):
+    """True when this GGUF declares an audio-generation (speech) path.
+    Base models advertise a `tts` chat template; projectors advertise
+    `clip.has_gen_audio_encoder`. Both are header-only reads."""
+    return _get_model_meta(gguf_path)[2]
 
 BASE_DIR = data_dir()
 CONFIG_DIR = os.path.join(BASE_DIR, "config")
@@ -724,6 +760,13 @@ def list_models():
     for data in candidates:
         data["architecture"] = _get_model_architecture(data.get("base_path"))
         data["decision_type"] = _get_decision_type(data.get("base_path"))
+        # TTS capability comes from the projector when one is configured,
+        # else from the base GGUF's own tts chat template.
+        flags = data.get("flags") or {}
+        mmproj = flags.get("mmproj")
+        data["tts_capable"] = bool(
+            (_get_tts_capable(mmproj) if mmproj else False)
+            or _get_tts_capable(data.get("base_path")))
         data["variants"] = _filtered_variants(data)
         models.append(data)
     return models

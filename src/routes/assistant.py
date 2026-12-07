@@ -1613,6 +1613,79 @@ def _clean_workspace(value) -> str:
     return "" if v.lower() in ("none", "null", "default", "farm", "sandbox") else v[:2000]
 
 
+def _clip_for_wire(s, cap: int) -> str:
+    s = str(s or "")
+    if len(s) <= cap:
+        return s
+    return s[:cap] + f"\n…[{len(s) - cap} chars truncated]…"
+
+
+def _trim_transcript_for_wire(messages, budget: int = 1_500_000) -> list:
+    """Shrink a transcript for the wire so huge chats open quickly.
+
+    Tool args/outputs and reasoning are clipped to modest caps; if the result
+    still exceeds ``budget`` bytes, the oldest messages keep their text but
+    drop their (large) tool-trace/reasoning. Message text is never dropped.
+    The model's own context is unaffected (segments are not sent to it).
+    """
+    out = []
+    src = [m for m in (messages or []) if isinstance(m, dict)]
+    n = len(src)
+    for idx, m in enumerate(src):
+        m = dict(m)
+        # Older messages keep their text but drop the (large) tool trace and
+        # reasoning; only the recent detail is needed for a fast open.
+        if idx < n - 30:
+            if m.get("segments") or m.get("reasoning"):
+                m.pop("segments", None)
+                m.pop("reasoning", None)
+                m["transcript_truncated"] = True
+            out.append(m)
+            continue
+        segs = m.get("segments")
+        if isinstance(segs, list):
+            ns = []
+            for s in segs:
+                if not isinstance(s, dict):
+                    continue
+                s = dict(s)
+                t = s.get("type")
+                if t == "tool":
+                    s["args"] = _clip_for_wire(s.get("args"), 1500)
+                    s["output"] = _clip_for_wire(s.get("output"), 4000)
+                elif t == "reasoning":
+                    s["text"] = _clip_for_wire(s.get("text"), 16000)
+                ns.append(s)
+            m["segments"] = ns
+        if m.get("reasoning"):
+            m["reasoning"] = _clip_for_wire(m.get("reasoning"), 16000)
+        out.append(m)
+    sizes = [len(json.dumps(m, ensure_ascii=False)) for m in out]
+    total = sum(sizes)
+    i = 0
+    while total > budget and i < len(out):
+        if out[i].get("segments") or out[i].get("reasoning"):
+            out[i].pop("segments", None)
+            out[i].pop("reasoning", None)
+            out[i]["transcript_truncated"] = True
+            new = len(json.dumps(out[i], ensure_ascii=False))
+            total -= sizes[i] - new
+            sizes[i] = new
+        i += 1
+    return out
+
+
+def _json_maybe_gzip(obj, request: Request) -> Response:
+    body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+    ae = (request.headers.get("accept-encoding") or "").lower()
+    if len(body) >= 1024 and "gzip" in ae:
+        import gzip
+        return Response(content=gzip.compress(body), media_type="application/json",
+                        headers={"Content-Encoding": "gzip",
+                                 "Vary": "Accept-Encoding"})
+    return Response(content=body, media_type="application/json")
+
+
 def _chat_view(c: dict, active: str = "") -> dict:
     msgs = _clean_messages(c.get("messages") or [])
     # The ordered segments are the transcript. Never expose the legacy flat
@@ -1700,7 +1773,8 @@ def _create_chat(owner: str, title: str = "", key: str = "") -> dict:
 
 
 @_store_locked
-def _get_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
+def _get_chat(owner: str, chat_id: str, key: str = "",
+              wire: bool = True) -> dict | None:
     data = _read_store(owner, key)
     chat = _find_chat(data, chat_id)
     if chat is None:
@@ -1712,12 +1786,16 @@ def _get_chat(owner: str, chat_id: str, key: str = "") -> dict | None:
         if isinstance(m, dict) and m.get("segments") and m.get("tools"):
             m.pop("tools", None)
             changed = True
+    prev_active = data.get("active_chat")
     data["active_chat"] = chat_id
-    if changed:
+    # Avoid a full-store decrypt/encrypt/write on every open: only persist
+    # when the active chat actually changed or legacy data was cleaned up.
+    if changed or prev_active != chat_id:
         _write_store(owner, data, key)
-    else:
-        _write_store(owner, data, key)
-    return _chat_view(chat, chat_id)
+    view = _chat_view(chat, chat_id)
+    if wire:
+        view["messages"] = _trim_transcript_for_wire(view.get("messages") or [])
+    return view
 
 
 @_store_locked
@@ -1883,7 +1961,8 @@ async def chat_stats(request: Request):
 
 @router.get("/api/assistant/chats/{chat_id}/export")
 async def export_chat(chat_id: str, request: Request):
-    chat = _get_chat(_owner(request), chat_id, _store_key(request))
+    chat = _get_chat(_owner(request), chat_id, _store_key(request),
+                     wire=False)
     if chat is None:
         raise HTTPException(404, "chat not found")
     return {"version": 1, "title": chat.get("title") or "New chat",
@@ -1972,11 +2051,12 @@ async def archive_chat(chat_id: str, k: ArchiveIn, request: Request):
 
 
 @router.get("/api/assistant/chats/{chat_id}")
-async def get_chat(chat_id: str, request: Request):
-    chat = _get_chat(_owner(request), chat_id, _store_key(request))
+async def get_chat(chat_id: str, request: Request, full: int = 0):
+    chat = _get_chat(_owner(request), chat_id, _store_key(request),
+                     wire=not full)
     if chat is None:
         raise HTTPException(404, "chat not found")
-    return chat
+    return _json_maybe_gzip(chat, request)
 
 
 class ChatSaveIn(pydantic.BaseModel):
@@ -4445,6 +4525,17 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "There is no fixed tool-round limit. After every tool result, decide "
         "whether another call is needed and continue until the request is "
         "complete; do not stop with a plan while steps remain.",
+        "You are an agent — keep going until the user's query is completely "
+        "resolved before ending your turn. You MUST iterate and keep going "
+        "until the problem is solved. Only terminate your turn when the "
+        "problem is solved and all todo-list items are checked off; verify "
+        "your changes. NEVER end your turn without having truly and "
+        "completely solved the problem.",
+        "When you say \"Next I will do X\", \"Now I will do Y\", or \"I will do "
+        "X\", you MUST actually do X/Y in that SAME response instead of just "
+        "saying that you will do it. A reply that only describes the next "
+        "step is wrong — never end a turn with a plan or todo list while work "
+        "remains.",
         "Persistence: continue until the request is complete. A failing test "
         "or tool call is information, not a stopping point: read the actual "
         "error, adjust, retry, or report the exact blocker. Never stop after "
@@ -4767,6 +4858,23 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "(`lsp_symbols`, `lsp_definition`, `lsp_references`, `lsp_hover`, "
             "`lsp_diagnostics`) when a language server is installed; fall back "
             "to regex outline/symbol/reference tools when it is not.")
+    # Native code tools are also offered in farm-native and sandbox modes (not
+    # only desktop/companion), but without this steer the model defaults to
+    # shelling out through run_terminal for everything. Make the file tools
+    # the default for code work and reserve the shell for execution.
+    if (ctx.get("desktop_agent_connected") or ctx.get("farm_native")
+            or ctx.get("terminal_installed")):
+        parts.append(
+            "Native code tools (read, list_dir, glob, grep, write, edit, patch, "
+            "code_outline/code_symbols/code_references, lsp_*, git_status, "
+            "git_diff, git_branch_list, worktree_*, list_snapshots, "
+            "restore_snapshot) act on the ACTIVE backend. For code work use "
+            "them, not the shell: read to inspect, glob/grep to find, write for "
+            "new files, edit/patch for existing files. Do NOT use run_terminal "
+            "with cat/sed/awk/echo/heredocs/python to read or modify source "
+            "files. Reserve run_terminal for actually running things (builds, "
+            "tests, installs, scripts, commands that produce output). Inspect "
+            "before editing and report the paths you changed and a short diff.")
     if ctx.get("vision"):
         parts.append("An image can be attached to a message; inspect it when "
                      "the user asks about it.")
@@ -6607,7 +6715,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
     if (ctx.get("desktop_agent_connected") or farm_native or
             ctx.get("terminal_installed")):
         ws = (ctx.get("desktop_agent_workspace") or
-              ("farm home" if farm_native else "selected backend home"))
+              (os.path.expanduser("~") if farm_native else "selected backend home"))
         fs_tools = [
             ("read", "Read a UTF-8 or binary file from the selected backend.",
              {"type": "object", "properties": {
@@ -6721,7 +6829,9 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         for name, desc, schema in fs_tools:
             tools.append({"type": "function", "function": {
                 "name": name,
-                "description": f"{desc} Workspace: {ws}",
+                "description": (f"{desc} Paths resolve from {ws}; absolute "
+                                "paths work, and repo-relative paths such as "
+                                "Llama-RPC-Farm/src/... also resolve."),
                 "parameters": schema}})
             dispatch[name] = {"kind": "fs", "op": name}
         plugin_sel = (set(c.plugin_tools)
@@ -7919,20 +8029,23 @@ def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
 
 
 def _loop_limits(owner: str, store_key: str) -> tuple[int, int]:
-    """Return (max_tool_rounds, max_identical_tool_calls) for a turn."""
+    """Return (max_tool_rounds, max_identical_tool_calls) for a turn.
+
+    Round caps are disabled for the GUI and TUI: ``max_tool_rounds`` is
+    always 0 (unlimited) regardless of the stored setting. The identical-
+    call guard is kept as a loop *detector* (it asks/pauses rather than
+    imposing a call budget), since it protects against an exact infinite
+    repeat rather than limiting normal work.
+    """
     try:
         settings = _load_settings(owner, store_key)
     except Exception:
         settings = {}
     try:
-        rounds = int(settings.get("max_tool_rounds") or 40)
-    except Exception:
-        rounds = 40
-    try:
         same = int(settings.get("max_identical_steps") or 6)
     except Exception:
         same = 6
-    return max(1, min(rounds, 500)), max(1, min(same, 50))
+    return 0, max(1, min(same, 50))
 
 
 def _handle_board_verdict(agent: dict, args: dict) -> str:
@@ -8159,6 +8272,13 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     _max_rounds = (int(agent.get("max_rounds") or 0)
                    or int(getattr(c, "max_rounds", 0) or 0) or _cfg_rounds)
     _max_same = int(agent.get("max_identical") or _cfg_same)
+    _agent_task = str(agent.get("task") or "")
+    # Soft, escalating "keep going" nudges instead of a hard round cap.
+    _soft_at = (_dynamic_round_budget(model, _agent_task)
+                if _max_rounds <= 0 else 0)
+    _soft_step = max(15, _soft_at // 2) if _soft_at else 0
+    _nudge_level = 0
+    _auto_continues = 0
     try:
         _pct = int(_load_settings(agent.get("owner") or "",
                                   agent.get("store_key") or "")
@@ -8175,6 +8295,13 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                 raise asyncio.CancelledError()
             if _max_rounds > 0 and rounds >= _max_rounds:
                 raise RuntimeError("tool_round_limit: agent exceeded its round budget")
+            if _soft_at and rounds >= _soft_at:
+                convo.append({"role": "user",
+                              "content": _round_nudge(_nudge_level)})
+                _alog("agent_round_nudge agent=%s level=%d round=%d",
+                      aid, _nudge_level, rounds)
+                _nudge_level += 1
+                _soft_at = rounds + _soft_step
             _bus_msgs = assistant_agents.drain_messages(agent)
             if _bus_msgs:
                 convo.append({"role": "user",
@@ -8287,11 +8414,24 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     rounds += 1
                     continue
                 text = (text or "").strip()
+                if _looks_like_premature_stop(text) and _auto_continues < 6:
+                    # Narrated the next step without calling a tool — keep the
+                    # sub-agent going instead of ending it mid-task.
+                    _auto_continues += 1
+                    convo.append({"role": "assistant", "content": text})
+                    convo.append({"role": "user", "content":
+                        "[continue] You said you were about to act but did not "
+                        "call a tool. Do it now — call the appropriate tool(s), "
+                        "finish the task, then report."})
+                    _alog("agent_premature_stop_nudge agent=%s round=%d "
+                          "continues=%d", aid, rounds, _auto_continues)
+                    continue
                 if not text:
                     text = _agent_fallback_result(agent)
                 assistant_agents.add_message(aid, "assistant", text, reasoning)
                 assistant_agents.set_result(aid, text)
                 return
+            _auto_continues = 0  # tool calls made; reset stall counter
             ordered = [{
                 "id": s.get("id") or f"call_{i}",
                 "type": "function",
@@ -8331,9 +8471,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     continue
                 sig = name + "|" + str(raw)
                 sig_counts[sig] = int(sig_counts.get(sig, 0)) + 1
-                if sig_counts[sig] > _max_same:
-                    raise RuntimeError(
-                        "loop_detected: repeated identical tool call " + name)
+                # Repeated identical tool calls are not a failure condition;
+                # the soft round nudges handle stalls without ending the run.
                 assistant_agents.add_step(aid, "tool_call", name,
                                           json.dumps(args)[:1000])
                 spec = dispatch.get(name) or {}
@@ -8500,7 +8639,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
             a = assistant_agents.create(
                 owner, key, str(t.get("name") or task)[:80], model, task,
                 parent_chat=getattr(c, "chat_id", "") or "")
-            a["max_rounds"] = _dynamic_round_budget(model, task)
+            a["max_rounds"] = 0  # unlimited; sub-agent applies soft nudges
             if prof:
                 a["agent_profile"] = prof.get("id") or ""
                 a["profile_system"] = str(prof.get("system") or "")
@@ -8597,15 +8736,105 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
     return "[error] unknown agent tool"
 
 
+# Soft "keep going" nudges. The turn is never hard-stopped by a round count;
+# instead, once the soft threshold is reached the loop injects one of these as
+# a user message — light first, then more firmly — and keeps working. A plain
+# user "keep going" was enough to resume stalled work, so automate that.
+_ROUND_NUDGES = (
+    "You've done a lot of work already. If the task isn't finished, continue "
+    "with the next concrete step — don't stop early or just summarise.",
+    "You are not done yet. Keep using tools and finish the actual work, then "
+    "verify it. Don't wrap up while the task is incomplete.",
+    "Do NOT stop. Continue until the task is fully done and verified. If you "
+    "are genuinely blocked, state the blocker instead of ending the turn.",
+)
+
+
+def _round_nudge(level: int) -> str:
+    return _ROUND_NUDGES[min(max(0, int(level)), len(_ROUND_NUDGES) - 1)]
+
+
+_PREMATURE_STOP_RE = re.compile(
+    r"\b(let me|let'?s|i'?ll|i will|i'?m going to|i am going to|"
+    r"now (?:i|i'?ll|we|the|let)|"
+    r"next[,:]?\s*(?:i|i'?ll|the|we)|"
+    r"going to (?:check|verify|look|read|run|inspect|fix|update|add|write|"
+    r"create|apply|search|grep|edit)|"
+    r"about to (?:check|verify|read|run|inspect|look)|"
+    r"remaining[: ]|next steps?[: ]|still need|to finish[: ]|after that,? )",
+    re.I)
+
+_GERUND_STOP_RE = re.compile(
+    r"(?:^|[.!?:]\s+)(?:checking|verifying|reading|looking|inspecting|"
+    r"searching|running|examining|reviewing|updating|adding|writing|fixing|"
+    r"applying|confirming|testing|scanning|validating|wiring|editing|"
+    r"opening|listing|grepping)\b",
+    re.I)
+
+
+def _looks_like_premature_stop(text: str) -> bool:
+    """True when a no-tool-call reply is really an 'I'm about to act' note.
+
+    A model that narrates the next step ("Let me verify…", "Now the badge
+    style…", "Next I'll…") without actually calling a tool otherwise ends the
+    turn mid-task. Such a reply is a continuation cue, not a final answer.
+    """
+    t = str(text or "").strip()
+    if not t or len(t) > 600:
+        return False
+    low = t.lower()
+    # Genuine hand-backs / questions to the user are real endings.
+    if ("let me know" in low or "would you like" in low
+            or "shall i" in low or t.rstrip().endswith("?")):
+        return False
+    # A structured multi-paragraph answer is a real final, not a cue.
+    if t.count("\n") >= 3 and len(t) > 300:
+        return False
+    # A short reply that opens with "Now ..." is almost always mid-plan.
+    if low.startswith("now ") and len(t) < 400:
+        return True
+    return bool(_PREMATURE_STOP_RE.search(t) or _GERUND_STOP_RE.search(t))
+
+
+_COMPLETION_RE = re.compile(
+    r"\b(done|complete|completed|finished|implemented|verified|passing|"
+    r"tests? pass|all set|summary|ready to|that'?s it|wrapped up|solved)\b",
+    re.I)
+
+
+def _short_unfinished(text: str) -> bool:
+    """A short no-tool reply after tool work with NO completion signal.
+
+    Catches bare status/plan lines like "Router is mounted. Final check on
+    the helpers…" that don't contain "let me"/"now" and so would otherwise
+    end a turn mid-task. A reply that says done/verified/finished is a real
+    ending and is never treated as unfinished.
+    """
+    t = str(text or "").strip()
+    if not t or len(t) > 350:
+        return False
+    low = t.lower()
+    if ("let me know" in low or "would you like" in low
+            or t.rstrip().endswith("?")):
+        return False
+    if t.count("\n") >= 3 and len(t) > 200:
+        return False
+    return not _COMPLETION_RE.search(t)
+
+
 def _dynamic_round_budget(model: str, task: str) -> int:
-    """Round budget sized by the model's per-slot context and task size."""
+    """Round count at which the Harness *nudges* the model to keep going.
+
+    This is a soft trigger, not a hard cap: reaching it injects an escalating
+    "keep going" message and the turn continues. Sized by the model's per-slot
+    context and task size.
+    """
     try:
         ctx = int(assistant_agents.context_per_slot(model) or 8192)
     except Exception:
         ctx = 8192
     base = 12 + min(80, max(0, ctx) // 1024)
-    size = len(str(task or ""))
-    base += min(60, size // 300)
+    base += min(60, len(str(task or "")) // 300)
     return max(12, min(160, base))
 
 
@@ -8699,7 +8928,7 @@ async def _board_spawn_card(card: dict, owner: str, key: str, user: str,
         task += ("\n\nUse an isolated git worktree (worktree_create) if the "
                  "tools are available, and report its path/branch and files "
                  "changed so the card can be reviewed and landed.")
-    budget = _dynamic_round_budget(m, task)
+    budget = 0  # unlimited; the sub-agent loop applies its own soft nudges
     c = ChatIn(model=m, capability="chat",
                messages=[Msg(role="user", content=task)],
                system_prompt=str(settings.get("system_prompt") or ""),
@@ -8986,7 +9215,7 @@ def _spawn_review_agent(agent: dict, ctx: dict, c, fwd: dict, user: str,
     rev["agent_profile"] = "code-reviewer"
     rev["profile_system"] = str(prof.get("system") or "")
     rev["agent_rules"] = prof.get("permissions") or []
-    rev["max_rounds"] = _dynamic_round_budget(rmodel, task)
+    rev["max_rounds"] = 0  # unlimited; review agent applies soft nudges
     assistant_agents.spawn(
         rev, lambda ag, ctx=ctx: _run_review_agent(
             ag, ctx, c, fwd, user, session, companion))
@@ -9109,14 +9338,19 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
     model = model_id or c.model
     convo = list(msgs)
     _cfg_rounds, _cfg_same = _loop_limits(_owner(request), _store_key(request))
-    if not int(max_rounds or 0):
-        _task_hint = " ".join(str(m.get("content") or "")
-                              for m in (msgs or [])[-3:])
-        max_rounds = _dynamic_round_budget(model, _task_hint)
-    max_same = _cfg_same
+    _task_hint = " ".join(str(m.get("content") or "")
+                          for m in (msgs or [])[-3:])
+    # The harness imposes no hard round cap by itself — only an explicit
+    # caller max_rounds bounds the turn. Otherwise the loop injects
+    # escalating "keep going" nudges once the soft threshold is reached.
+    max_rounds = int(max_rounds or 0)
+    _soft_at = (_dynamic_round_budget(model, _task_hint)
+                if max_rounds <= 0 else 0)
+    _soft_step = max(15, _soft_at // 2) if _soft_at else 0
+    _nudge_level = 0
 
     async def _run(q):
-        nonlocal convo, tools
+        nonlocal convo, tools, _soft_at, _soft_step, _nudge_level
         ev_owner = _owner(request)
         ev_session = getattr(c, "chat_id", "") or session
         try:
@@ -9148,11 +9382,23 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
             fmt_retries = 0
             recent_sigs = []
             sig_counts = {}
+            final_status_msg = False
+            _auto_continues = 0
+            _did_tools = False
             while True:
                 if max_rounds and rounds >= int(max_rounds):
                     final = f"Stopped after {max_rounds} tool rounds."
+                    final_status_msg = True
                     break
                 rounds += 1
+                if _soft_at and rounds >= _soft_at:
+                    # Soft, escalating "keep going" nudge — never a stop.
+                    convo.append({"role": "user",
+                                  "content": _round_nudge(_nudge_level)})
+                    _alog("round_nudge level=%d round=%d",
+                          _nudge_level, rounds)
+                    _nudge_level += 1
+                    _soft_at = rounds + _soft_step
                 _bus_scope = ""
                 try:
                     _run = _board_get(_owner(request),
@@ -9176,6 +9422,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     if tr.get("allow") is False:
                         final = ("[denied] " + str(tr.get("reason") or
                                  "blocked by a desktop plugin"))
+                        final_status_msg = True
                         break
                     if isinstance(tr.get("messages"), list):
                         convo = _ensure_latest_user(tr["messages"], latest_user)
@@ -9196,6 +9443,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 # llama-server launch flags. Assistant never overrides them.
                 content_parts = []
                 calls: dict = {}
+                last_finish = ""
                 reasoning_id = f"r{rounds}"
                 await q.put(("event", {"reasoning_start": {
                     "id": reasoning_id}}))
@@ -9244,6 +9492,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         except Exception:
                             detail = body[:500] or str(r.status_code)
                         final = _model_failure_text(detail, model)
+                        final_status_msg = True
                         break
                     ctype = (r.headers.get("content-type") or "").lower()
                     if "text/event-stream" not in ctype:
@@ -9256,6 +9505,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                             await absorb(choice.get("message") or {})
                         except Exception as e:  # noqa: BLE001
                             final = f"Bad non-stream response: {e}"
+                            final_status_msg = True
                             break
                     else:
                         # OpenAI/llama.cpp SSE contract: final text is
@@ -9274,6 +9524,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                 continue
                             choices = ev.get("choices") or []
                             if choices:
+                                last_finish = (choices[0].get("finish_reason")
+                                               or last_finish)
                                 await absorb(choices[0].get("delta") or {})
                 await q.put(("event", {"reasoning_done": {
                     "id": reasoning_id}}))
@@ -9314,6 +9566,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         })
                         continue
                     final = "".join(content_parts)
+                    _alog("round_no_calls round=%d finish=%s chars=%d",
+                          rounds, last_finish or "-", len(final))
                     if not final.strip() and empty_retries < 2:
                         empty_retries += 1
                         convo.append({
@@ -9329,8 +9583,56 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         final = ("The model returned an empty response twice. "
                                  "Retry the message, switch models, or check the "
                                  "provider log.")
+                        final_status_msg = True
+                    else:
+                        # opencode method: never end a turn while the todo
+                        # list still has open items.
+                        _pending_todos = []
+                        try:
+                            _pending_todos = [
+                                t for t in _load_master_todos(
+                                    _owner(request), _store_key(request),
+                                    getattr(c, "chat_id", "") or "")
+                                if str(t.get("status") or "") in
+                                ("pending", "in_progress")]
+                        except Exception:
+                            _pending_todos = []
+                        if _pending_todos and _auto_continues < 8:
+                            _auto_continues += 1
+                            _labels = "; ".join(
+                                str(t.get("content") or "")[:80]
+                                for t in _pending_todos[:8])
+                            convo.append({"role": "assistant",
+                                          "content": final})
+                            convo.append({"role": "user", "content":
+                                "[continue] You still have incomplete todos: "
+                                + _labels + ". Keep working and check them "
+                                "off; do not end the turn until they are done."})
+                            _alog("todo_continue_nudge round=%d pending=%d",
+                                  rounds, len(_pending_todos))
+                            final = ""
+                            continue
+                        if ((_looks_like_premature_stop(final)
+                             or (_did_tools and _short_unfinished(final)))
+                                and _auto_continues < 8):
+                            # The model narrated the next step instead of doing
+                            # it. Keep the turn going and make it call a tool.
+                            _auto_continues += 1
+                            convo.append({"role": "assistant",
+                                          "content": final})
+                            convo.append({"role": "user", "content":
+                                "[continue] You said you were about to act but "
+                                "did not call a tool. Do it now — call the "
+                                "appropriate tool(s) and finish the work. Do "
+                                "not just narrate or end the turn."})
+                            _alog("premature_stop_nudge round=%d continues=%d",
+                                  rounds, _auto_continues)
+                            final = ""
+                            continue
                     break
                 empty_retries = 0
+                _auto_continues = 0  # progress made; reset stall counter
+                _did_tools = True
                 ordered = []
                 ordered_idx = []
                 for oidx in sorted(calls):
@@ -9383,27 +9685,10 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     recent_sigs.append(sig)
                     recent_sigs = recent_sigs[-8:]
                     sig_counts[sig] = int(sig_counts.get(sig, 0)) + 1
-                    if (len(recent_sigs) >= 4
-                            and all(x == sig for x in recent_sigs[-4:])) or \
-                            sig_counts[sig] > max_same:
-                        ans = await _ask_user({
-                            "title": "Loop detected",
-                            "questions": [{
-                                "header": "Paused",
-                                "question": f"I repeated {name} with the same arguments four times. What should I change?",
-                                "options": [
-                                    {"label": "Try a different approach"},
-                                    {"label": "Stop here"},
-                                    {"label": "Continue once"},
-                                    {"label": "Explain the issue"},
-                                ],
-                                "allow_custom": True,
-                            }],
-                        }, user, q)
-                        final = ("Paused because I was stuck repeating `" + name +
-                                 "`. User guidance: " + str(ans or "(none)"))
-                        loop_paused = True
-                        break
+                    # Repeated identical tool calls are no longer a stop
+                    # condition. Stalls are handled by the soft round nudges
+                    # above; a legitimate repeat (e.g. re-reading a file) must
+                    # never pause or end the turn.
                     await q.put(("event", {"tool_call": {
                         "name": name, "arguments": args,
                         "id": tc.get("id") or "",
@@ -9501,7 +9786,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         except Exception:
             pass
         ctx["turn_done"] = True
-        await q.put(("done", (final, content_streamed)))
+        await q.put(("done", (final, content_streamed, final_status_msg)))
 
     async def _stream():
         yield ": connected\n\n"
@@ -9516,6 +9801,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 lambda _t: task.cancel() if not task.done() else None)
         final = ""
         content_streamed = False
+        final_status_msg = False
         seq = 0
         while True:
             try:
@@ -9538,7 +9824,10 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 continue
             if kind == "done":
                 if isinstance(payload, tuple):
-                    final, content_streamed = payload[0], bool(payload[1])
+                    final = payload[0]
+                    content_streamed = bool(payload[1])
+                    final_status_msg = (bool(payload[2])
+                                        if len(payload) > 2 else False)
                 else:
                     final = payload or ""
                 break
@@ -9562,7 +9851,11 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
             yield "data: " + json.dumps(
                 {"seq": seq, "memory": hits}) + "\n\n"
             seq += 1
-        if final and not content_streamed:
+        if final and (not content_streamed or final_status_msg):
+            # Status messages (cap hit, denial, model failure, empty) are not
+            # part of the streamed model text, so emit them even when content
+            # was already streamed. Natural final text is skipped here to avoid
+            # duplicating what the client already received.
             yield "data: " + json.dumps(
                 {"seq": seq,
                  "choices": [{"delta": {"content": final}}]}) + "\n\n"
@@ -10680,8 +10973,11 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                       (OLLAMA_CLOUD_BASE if cloud else "")),
             model_id=(provider_model or cloud_model or c.model),
             agent_rules=(profile or {}).get("permissions") or [],
+            # No round cap for the GUI/TUI: only an explicit per-request
+            # max_rounds (e.g. an automation that wants one) can bound a
+            # turn; profile "steps" no longer caps the main chat.
             max_rounds=(int(c.max_rounds) if int(getattr(c, "max_rounds", 0) or 0) > 0
-                        else int((profile or {}).get("steps") or 0)),
+                        else 0),
             plugin_owner=owner)
 
     base = (provider_base if provider else

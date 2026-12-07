@@ -203,6 +203,75 @@ async def audio_test(v: AudioIn, request: Request):
     return await run_in_threadpool(do)
 
 
+# ---------------- text-to-speech (TTS) test ----------------
+@router.get("/api/tts/models")
+async def list_tts_models():
+    # Speech GENERATION, not recognition: the engine adapter filters on
+    # GGUF metadata (projector clip.has_gen_audio_encoder or the base
+    # model's `tts` chat template) — the same gate llama.cpp applies to
+    # /v1/audio/speech.
+    engine = engine_registry.get_engine()
+    return _access_filter_models(
+        engine.filter_tts_models(cfg.list_models()))
+
+
+class TtsIn(pydantic.BaseModel):
+    model: str
+    input: str                       # text to speak
+    lang: str = "en"                 # ISO code or language name (--tts-lang)
+    voice: str = ""                  # "" = server default; LFM3: female|male
+
+
+@router.post("/api/tts")
+async def tts_test(v: TtsIn, request: Request):
+    """Synthesize speech via llama.cpp's OpenAI-compatible
+    /v1/audio/speech and hand the WAV back as a data URI.
+
+    llama.cpp answers with raw WAV bytes (not JSON), so the gateway must
+    pass the body through untouched — it does, because the binary branch
+    short-circuits before the SSE usage counter."""
+    st = swap_manager.status()
+    if not st.get("running"):
+        raise HTTPException(status_code=503, detail="swap not running — Launch All first")
+    url = _gateway_url("/v1/audio/speech")
+    def do():
+        import urllib.request, json as _json, urllib.error, base64
+        body = {"model": v.model, "input": v.input,
+                "response_format": "wav"}
+        # Omit empty values rather than sending "": llama.cpp falls back
+        # to its own --tts-lang/--tts-voice defaults, which is what an
+        # unset UI field should mean.
+        if v.lang:
+            body["lang"] = v.lang
+        if v.voice:
+            body["voice"] = v.voice
+        payload = _json.dumps(body).encode()
+        req = urllib.request.Request(url, data=payload,
+                                     headers=_gateway_headers(request),
+                                     method="POST")
+        try:
+            with urllib.request.urlopen(req, timeout=7200) as r:
+                data = r.read()
+                ctype = (r.headers.get("content-type") or "audio/wav")
+        except urllib.error.HTTPError as he:
+            b = he.read().decode("utf-8", "replace")[:2000]
+            try:
+                j = _json.loads(b)
+                raise HTTPException(status_code=he.code,
+                                    detail=j.get("error", {}).get("message", b))
+            except HTTPException:
+                raise
+            except Exception:
+                raise HTTPException(status_code=he.code, detail=b)
+        except Exception as ex:
+            raise HTTPException(status_code=500, detail=str(ex))
+        mime = ctype.split(";")[0].strip() or "audio/wav"
+        return {"audio": "data:" + mime + ";base64,"
+                         + base64.b64encode(data).decode(),
+                "bytes": len(data), "mime": mime}
+    return await run_in_threadpool(do)
+
+
 # ---------------- vision test ----------------
 @router.get("/api/vision/models")
 async def list_vision_models():
@@ -281,6 +350,7 @@ def _tags_by_base_path(models, engine):
     aud_ids = _ids(engine.filter_audio_models)
     vis_ids = _ids(engine.filter_vision_models)
     dec_ids = _ids(engine.filter_decision_models)
+    tts_ids = _ids(engine.filter_tts_models)
     out = {}
     for m in models:
         mid = m.get("model_id") or ""
@@ -291,14 +361,20 @@ def _tags_by_base_path(models, engine):
         if m.get("decision_type") or base in dec_ids:
             tags.append("decision")
         else:
+            # TTS is GENERATION; ASR is input. An omni model both chats
+            # and speaks, so it gets `tts` rather than only `speech`.
+            if base in tts_ids:
+                tags.append("tts")
             is_speech = base in aud_ids
-            if is_speech:
+            if is_speech and "tts" not in tags:
                 tags.append("speech")
             if not is_speech and (base in vis_ids or "mmproj" in flags):
                 tags.append("vision")
             if base in emb_ids or "bert" in arch or "embed" in arch:
                 tags.append("embedding")
-            if not tags or tags == ["vision"]:
+            # `tts` is additive, not exclusive: an omni model both chats
+            # and synthesizes, so keep the chat label alongside it.
+            if not tags or tags == ["vision"] or "tts" in tags:
                 tags.append("chat")
         out[m.get("base_path")] = tags
     return out

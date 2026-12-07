@@ -433,7 +433,7 @@ function switchToTab(name) {
 }
 
 const _SWAP_TABS = new Set(["assistant", "chat", "vision", "audio",
-                           "embeddings", "decision"]);
+                           "tts", "embeddings", "decision"]);
 let _swapStarting = null;
 
 function _reloadSwapTab(name) {
@@ -441,6 +441,7 @@ function _reloadSwapTab(name) {
   if (name === "chat") return loadChat();
   if (name === "vision") return loadVisionModels();
   if (name === "audio") return loadAudioModels();
+  if (name === "tts") return loadTtsModels();
   if (name === "embeddings") return loadEmbeddingModels();
   if (name === "decision") return loadDecisionModels();
 }
@@ -1335,7 +1336,7 @@ const _CATALOG_GRANTS = [
   ["plugins", "Plugin catalog", "npm/OpenCode plugins"],
 ];
 const _SURFACE_GRANTS = [
-  ["tests", "Tests", "Chat · vision · audio · embeddings · decision"],
+  ["tests", "Tests", "Chat · vision · audio · speech · embeddings · decision"],
   ["serve", "Serve", "Launch · serve groups · activity · performance"],
   ["logs", "Logs", "Live proxy and upstream log stream"],
   ["code_terminals", "Code terminals", "Admin embedded terminal"],
@@ -6298,6 +6299,7 @@ const _MODEL_TAG_STYLE = {
   chat:      "background:var(--accent-dim);color:var(--accent)",
   vision:    "background:#3b2a5a;color:#d7c4ff",
   speech:    "background:#4a2f16;color:#ffd39b",
+  tts:       "background:#3a1f4a;color:#f0b8ff",
   embedding: "background:#123f3a;color:#9ff0df",
   decision:  "background:var(--ok-dim);color:var(--ok)",
 };
@@ -6616,7 +6618,7 @@ function _featureTabAllowed(tab) {
   }[tab];
   if (addon) return f.addons ? f.addons[addon] !== false : true;
   const surface = {
-    chat: "tests", vision: "tests", audio: "tests",
+    chat: "tests", vision: "tests", audio: "tests", tts: "tests",
     embeddings: "tests", decision: "tests",
     launch: "serve", servegroups: "serve", swapmetrics: "serve",
     perf: "serve", logs: "logs", terminal: "code_terminals",
@@ -8735,6 +8737,67 @@ on("#aud-run","click", async ()=>{
 // auto-load when tab opened
 document.querySelectorAll('nav button[data-tab="audio"]').forEach(btn=>{
   btn.addEventListener('click', ()=> setTimeout(loadAudioModels, 200));
+});
+
+/* ---------------- text-to-speech (TTS) test ---------------- */
+async function loadTtsModels(){
+  const sel = $("#tts-model");
+  const status = $("#tts-status");
+  if(!sel) return;
+  try{
+    const models = await api("GET", "/api/tts/models");
+    const ids = models.map(m=>m.model_id);
+    // Unlike Audio, TTS has no record step to gate on: the button is
+    // enabled as soon as a speaking model is selectable.
+    const run = $("#tts-run");
+    if(!ids.length){
+      sel.innerHTML = '<option value="">(no TTS models — add an omni/speech gguf)</option>';
+      if(run) run.disabled = true;
+      if(status){ status.textContent="no TTS models"; status.className="serving-ind status-warn"; }
+      return;
+    }
+    const prev = sel.value;
+    sel.innerHTML = ids.map(id=>`<option value="${escHtml(id)}">${escHtml(id)}</option>`).join("");
+    if(prev && ids.includes(prev)) sel.value = prev;
+    if(run) run.disabled = !sel.value;
+    if(status){ status.textContent=`${ids.length} TTS model(s)`; status.className="serving-ind status-ok"; }
+  }catch(e){
+    if(status){ status.textContent="error"; status.className="serving-ind status-bad"; }
+  }
+}
+on("#tts-refresh","click", loadTtsModels);
+on("#tts-run","click", async ()=>{
+  const model = $("#tts-model")?.value?.trim();
+  const input = $("#tts-input")?.value ?? "";
+  const lang = $("#tts-lang")?.value || "en";
+  const voice = $("#tts-voice")?.value || "";
+  const out = $("#tts-output");
+  const btn = $("#tts-run");
+  if(!model){ toast("Pick a TTS model", "bad"); return; }
+  if(!input.trim()){ toast("Type some text to speak", "bad"); return; }
+  const t0 = Date.now();
+  btn.disabled = true; btn.textContent = "synthesizing…";
+  if(out) out.innerHTML = `<p class="hint"><i class="fa-solid fa-spinner fa-spin"></i> Loading ${escHtml(model)} if needed (may take 30s+)…</p>`;
+  try{
+    // llama.cpp answers /v1/audio/speech with raw WAV bytes; the /api/tts
+    // route wraps them in a data URI so the panel can play and re-play
+    // the clip without a second model call.
+    const r = await api("POST", "/api/tts", { model, input, lang, voice });
+    const secs = ((Date.now()-t0)/1000).toFixed(1);
+    const kb = (r.bytes/1024).toFixed(1);
+    if(out) out.innerHTML =
+      `<p class="status-ok">${secs}s · ${kb} KB · ${escHtml(r.mime)}</p>`
+      + `<audio controls autoplay style="width:100%" src="${r.audio}"></audio>`
+      + `<p class="hint"><a download="tts.wav" href="${r.audio}">Download WAV</a></p>`;
+    toast("Speech synthesized", "ok");
+  }catch(e){
+    if(out) out.innerHTML = `<p class="status-bad">${escHtml(_friendlyError(e))}</p>`;
+    toast(e.message, "bad");
+  }
+  btn.disabled = false; btn.textContent = "Synthesize";
+});
+document.querySelectorAll('nav button[data-tab="tts"]').forEach(btn=>{
+  btn.addEventListener('click', ()=> setTimeout(loadTtsModels, 200));
 });
 
 /* ---------------- Connect a client ---------------- */
@@ -19983,6 +20046,7 @@ function _applyFeatureTabs(me) {
   tab("chat", surfaces.tests !== false);
   tab("vision", surfaces.tests !== false);
   tab("audio", surfaces.tests !== false);
+  tab("tts", surfaces.tests !== false);
   tab("embeddings", surfaces.tests !== false);
   tab("decision", surfaces.tests !== false);
   tab("launch", surfaces.serve !== false);
@@ -22416,7 +22480,22 @@ function _asstRenderHistory() {
     });
     return;
   }
-  _asst.history.forEach(m => {
+  const total = _asst.history.length;
+  const limit = Math.max(20, _asst.renderLimit || 60);
+  const start = Math.max(0, total - limit);
+  if (start > 0) {
+    const more = document.createElement("button");
+    more.type = "button";
+    more.className = "small";
+    more.style.cssText = "margin:8px auto;display:block";
+    more.textContent = `Show ${Math.min(start, 60)} earlier messages (${start} hidden)`;
+    more.addEventListener("click", () => {
+      _asst.renderLimit = limit + 60;
+      _asstRenderHistory();
+    });
+    log.appendChild(more);
+  }
+  _asst.history.slice(start).forEach(m => {
     if (m.role === "system" ||
         String(m.content || "").startsWith("[farm-doc-context]")) return;
     _asstAddMessage(
