@@ -15,13 +15,17 @@ import swap_manager
 async def apply_swap_config(reason="", reload=True):
     result = {"pushed": False, "models": [], "warnings": [],
               "reloading": False}
+    # ALWAYS (re)write the config + scripts, even when the daemon is down.
+    # Add/remove/re-pair can happen while llama-swap is stopped; skipping the
+    # push there left swap-secrets.env stale, which then surfaced later as a
+    # peer 401 and a model that "exited prematurely" on next load. Writing is
+    # safe and idempotent; only the daemon reload depends on it running.
     try:
-        status = await run_in_threadpool(swap_manager.status)
+        running = bool(
+            (await run_in_threadpool(swap_manager.status)).get("running"))
     except Exception as exc:
+        running = False
         print(f"[swap-apply] status failed ({reason}): {exc}")
-        return {**result, "error": str(exc)}
-    if not status.get("running"):
-        return {**result, "reason": "swap not running — Launch All to apply"}
     try:
         report = await run_in_threadpool(swap_manager.push_scripts)
     except Exception as exc:
@@ -39,7 +43,7 @@ async def apply_swap_config(reason="", reload=True):
             model_sync.start_job(None)
     except Exception as exc:
         print(f"[swap-apply] model sync skipped ({reason}): {exc}")
-    if reload:
+    if reload and running:
         async def _reload():
             try:
                 await run_in_threadpool(swap_manager.reload_daemon_async)
