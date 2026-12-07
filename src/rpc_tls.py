@@ -323,19 +323,15 @@ def _relay(a, b):
                 except OSError:
                     data = b""
                 if not data:
+                    # EOF from one side: keep the OTHER direction open. Do NOT
+                    # shutdown(SHUT_WR) the peer — over TLS that half-closes the
+                    # client's send side, so the next RPC command fails
+                    # ("send failed, bytes_sent=0" during prompt_save/get_tensor).
                     read_ok[s] = False
-                    try:
-                        _peer(s).shutdown(socket.SHUT_WR)
-                    except OSError:
-                        pass
                     continue
                 pending[_peer(s)] += data
                 if not _drain(s):
                     read_ok[s] = False
-                    try:
-                        _peer(s).shutdown(socket.SHUT_WR)
-                    except OSError:
-                        pass
     finally:
         for s in (a, b):
             try:
