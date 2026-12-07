@@ -17,6 +17,10 @@ import (
 	"strings"
 )
 
+// modeSwitchExit tells lrf's loop (the companion's local TUI, local/tui
+// main.go) that /mode switched to local: it then opens the local TUI.
+const modeSwitchExit = 75
+
 func modeFile() string {
 	if p := strings.TrimSpace(os.Getenv("LRF_MODE_FILE")); p != "" {
 		return p

@@ -285,7 +285,12 @@ func main() {
 	fmt.Print("\x1b]110\x07\x1b]111\x07")
 	if m, ok := final.(*ui.Model); ok {
 		if m.SwitchedTo() == "local" {
-			// /mode local: hand the terminal to the local TUI right away
+			if os.Getenv("LRF_LAUNCHER") == "1" {
+				// started by lrf's loop: quit back to it and it opens the
+				// local TUI, so TUIs never nest
+				os.Exit(modeSwitchExit)
+			}
+			// started directly: hand the terminal to the local TUI
 			os.Exit(runLocalTUI())
 		}
 		if cmd := m.ExitResumeCommand(); cmd != "" {
