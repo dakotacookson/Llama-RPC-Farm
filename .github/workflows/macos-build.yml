@@ -32,7 +32,7 @@ jobs:
           mkdir -p ../dist
           CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -trimpath \
             -ldflags "-s -w" -o ../dist/harness .
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
