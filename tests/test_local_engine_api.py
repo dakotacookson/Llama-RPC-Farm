@@ -48,3 +48,18 @@ def test_chosen_binary_is_validated_saved_and_wins(tmp_path, monkeypatch):
     f = local_engine.find(fresh=True)
     assert f.get("missing_choice") == new and not f.get("ok")
     assert local_engine.clear_binary()["ok"] and local_engine.chosen() == ""
+
+
+def test_agent_env_on_windows_keeps_what_node_and_claude_need(monkeypatch):
+    """claude-agent-acp on Windows failed with Internal error (-32603): the
+    Linux-only allowlist dropped USERPROFILE/APPDATA/SystemRoot."""
+    import harness_local
+    monkeypatch.setattr(harness_local.sys, "platform", "win32")
+    for k, v in {"SystemRoot": r"C:\Windows", "USERPROFILE": r"C:\Users\u",
+                 "APPDATA": r"C:\Users\u\AppData\Roaming", "PATHEXT": ".EXE",
+                 "FARM_SALT": "secret", "OPENAI_API_KEY": "sk-x"}.items():
+        monkeypatch.setenv(k, v)
+    env = harness_local.child_env("/x/claude-agent-acp")
+    assert env.get("SystemRoot") and env.get("USERPROFILE") and env.get("APPDATA") and env.get("PATHEXT")
+    assert "FARM_SALT" not in env and "OPENAI_API_KEY" not in env, "secrets still filtered"
+    assert "npm" in env["PATH"]
