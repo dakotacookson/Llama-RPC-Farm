@@ -2,7 +2,7 @@
 
 The laptop stays local-first: the Harness always talks to its own sidecar,
 and this worker pushes and pulls with the paired farm whenever it can reach
-it (every minute, on demand, and right after pairing). Offline it does
+it (every 30 s, on demand, and right after pairing). Offline it does
 nothing and loses nothing: the outbox is derived from the sync index, so
 edits made during any length of disconnect go up on the next connection.
 
@@ -25,8 +25,8 @@ import standalone
 import sync_core
 
 STATE_FILE = "sync.json"
-INTERVAL = 60.0
-MAX_BACKOFF = 600.0
+INTERVAL = 30.0   # seamless local <-> farm: keep the local copy close
+MAX_BACKOFF = 120.0   # offline: a returning farm is picked up within 2 min (the companion also wakes it at once)
 _STATE_LOCK = threading.Lock()
 _TASK = None
 _WAKE: asyncio.Event | None = None
