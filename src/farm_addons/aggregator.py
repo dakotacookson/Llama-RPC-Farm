@@ -113,13 +113,14 @@ _NATIVE_TOOLS = [
                             "wait for its report. It is mirrored onto a farm "
                             "Kanban card and appears in the farm Agents tab. Use "
                             "this instead of your built-in Agent tool; pick a "
-                            "role with `agent` and a board with `board_id`."),
+                            "role with `agent` and a board with `board_id`. The sub-agent "
+                            "model is the operator's configured agent "
+                            "model, never the caller's choice."),
                inputSchema={"type": "object", "properties": {
                    "task": {"type": "string", "description": "Self-contained task"},
                    "name": {"type": "string"},
                    "agent": {"type": "string",
                              "description": "Farm role id (see farm_agent_list)"},
-                   "model": {"type": "string"},
                    "board_id": {"type": "string",
                                 "description": "Kanban board to mirror the card on"},
                    "track_on_board": {"type": "boolean"},
