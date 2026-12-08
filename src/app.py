@@ -724,6 +724,12 @@ class IpGateMiddleware:
                     and not authed and not access.first_run()):
                 await _deny_unauthenticated(scope, receive, send)
                 return
+            # Performance mode closes the visualizer/logs streams for every
+            # identity, admins included: the debug logging they read is off.
+            import perf_mode
+            if perf_mode.stream_blocked(scope.get("path", "")):
+                await _deny_feature(scope, receive, send, "performance_mode")
+                return
             denied = access.feature_denial_for_path(
                 scope.get("path", ""), access.current_key_record() or {},
                 scope.get("method", ""))

@@ -23,6 +23,7 @@ import config_loader as cfg
 import agent_client
 import peer_transport
 import gpu_vendor
+import perf_mode
 import gguf_inspect
 import local_node
 import path_resolver
@@ -900,6 +901,7 @@ def _win_launcher(machine, port, expose=None, device_list=None, parametrized=Fal
                      if "=" in e]
     win_env_lines = "".join(f'$env:{k}="{v}"\n' for k, v in win_env_pairs)
     cmd_env_chain = "".join(f"set {k}={v} && " for k, v in win_env_pairs)
+    _dbg = perf_mode.debug_level()
     if parametrized:
         # Parametrized so a generated .sh with several Windows peers on
         # different per-model ports can pass -Port/-LogName per node at
@@ -910,8 +912,8 @@ def _win_launcher(machine, port, expose=None, device_list=None, parametrized=Fal
         # -f would only expand the last string and leave literal {0}.
         return f"""param([int]$Port = {port}, [string]$LogName = '{log_name}', [string]$ExtraArgs = "")
 $ErrorActionPreference = 'Stop'
-$env:GGML_SCHED_DEBUG="3"
-$env:GGML_RPC_DEBUG="3"
+$env:GGML_SCHED_DEBUG="{_dbg}"
+$env:GGML_RPC_DEBUG="{_dbg}"
 {win_env_lines}$exe = {_win_exe_expr(machine)}
 $log = Join-Path $env:USERPROFILE $LogName
 if (-not (Test-Path $exe)) {{ Write-Error "not found: $exe"; exit 1 }}
@@ -932,8 +934,8 @@ if ($r.ReturnValue -ne 0) {{ Write-Error "Win32_Process.Create failed: $($r.Retu
 Write-Output "started pid $($r.ProcessId)"
 """
     return f"""$ErrorActionPreference = 'Stop'
-$env:GGML_SCHED_DEBUG="3"
-$env:GGML_RPC_DEBUG="3"
+$env:GGML_SCHED_DEBUG="{_dbg}"
+$env:GGML_RPC_DEBUG="{_dbg}"
 {win_env_lines}$exe = {_win_exe_expr(machine)}
 $log = Join-Path $env:USERPROFILE '{log_name}'
 if (-not (Test-Path $exe)) {{ Write-Error "not found: $exe"; exit 1 }}
@@ -2130,10 +2132,11 @@ def _rpc_env_exports(machine):
     """Per-machine env prefix for ggml-rpc-server launches (both the
     live start_rpc() remote command and rendered launcher scripts).
 
-    Always includes GGML_SCHED_DEBUG=3 / GGML_RPC_DEBUG=3: real
-    per-tensor backend assignment + RPC peer logs are the ground truth
-    the visualizer and log tails animate — a silent rpc-server is
-    undebuggable.
+    Always includes GGML_SCHED_DEBUG / GGML_RPC_DEBUG: 3 in logged mode
+    (real per-tensor backend assignment + RPC peer logs are the ground
+    truth the visualizer and log tails animate), 0 in performance mode
+    (perf_mode: the logging costs decode speed). Explicit 0, not unset, so
+    the agent's setdefault("3") cannot turn it back on.
 
     rdma=False (default): export GGML_RPC_NO_RDMA=1 — pure TCP RPC. A wedged
     RoCE QP (seen under heavy sustained tensor streaming on mlx4) freezes the
@@ -2155,7 +2158,8 @@ def _rpc_env_exports(machine):
     beats ordering, and old runtimes that fail CUDA init outright under
     PCI_BUS_ID (seen live: v7-era ggml on winbox) enumerate cleanly under
     a UUID list. No UUIDs -> the order pin (status quo)."""
-    pre = "GGML_SCHED_DEBUG=3 GGML_RPC_DEBUG=3 "
+    _dbg = perf_mode.debug_level()
+    pre = f"GGML_SCHED_DEBUG={_dbg} GGML_RPC_DEBUG={_dbg} "
     try:
         _vv = gpu_vendor.normalize_vendor((machine or {}).get("gpu_vendor"))
     except Exception:
@@ -2287,7 +2291,9 @@ def _device_env_exports(master):
     # copies — ground truth the flow visualizer animates. GGML_RPC_DEBUG=3:
     # same for the RPC peer itself (single-RPC models like winbox-only would
     # otherwise be silent — the host has nothing to schedule).
-    sched = "export GGML_SCHED_DEBUG=3\nexport GGML_RPC_DEBUG=3"
+    # perf_mode: 0 in performance mode (the per-node lines cost decode speed)
+    _dbg = perf_mode.debug_level()
+    sched = f"export GGML_SCHED_DEBUG={_dbg}\nexport GGML_RPC_DEBUG={_dbg}"
     rdma = ""
     if master.get("rdma"):
         if master.get("rdma_dev"):

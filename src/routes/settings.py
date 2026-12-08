@@ -37,6 +37,7 @@ async def get_settings():
             data = yaml.safe_load(f) or {}
         defaults.update(data)
     defaults["addons_plain_http"] = bool(defaults.get("addons_plain_http", True))
+    defaults["performance_mode"] = bool(defaults.get("performance_mode", False))
     defaults["skills_dir"] = str(defaults.get("skills_dir") or "").strip()
     try:
         from farm_addons import config as _addons_cfg
@@ -120,6 +121,7 @@ class AppSettingsIn(pydantic.BaseModel):
     model_sync_default_dir: str | None = None
     storage_mode: str | None = None   # shared | sync
     addons_plain_http: bool | None = None  # admin: plain LAN addon listener
+    performance_mode: bool | None = None   # admin: llama.cpp debug logging off (perf_mode)
     skills_dir: str | None = None     # central skills store (empty = default .skills)
 
 
@@ -271,6 +273,7 @@ async def save_settings(s: AppSettingsIn, r: Request):
             or s.model_sync_default_dir is not None
             or s.storage_mode is not None
             or s.addons_plain_http is not None
+            or s.performance_mode is not None
             or s.skills_dir is not None):
         raise HTTPException(404, "not found")
     # merge over the CURRENT FILE so unknown/future keys survive the write;
@@ -293,6 +296,9 @@ async def save_settings(s: AppSettingsIn, r: Request):
     engine = update.pop("engine", None)
     skills_dir = update.pop("skills_dir", None)
     plain_http = update.pop("addons_plain_http", None)
+    perf_mode_new = update.pop("performance_mode", None)
+    perf_mode_changed = False
+    perf_push = None
     # per-key UI state: scoped identities write theme and background
     # choices into THEIR access_keys ui: block instead of the shared
     # file — farm-wide state untouched.
@@ -320,6 +326,9 @@ async def save_settings(s: AppSettingsIn, r: Request):
     current.update(update)
     if plain_http is not None:
         current["addons_plain_http"] = bool(plain_http)
+    if perf_mode_new is not None:
+        perf_mode_changed = bool(perf_mode_new) != bool(current.get("performance_mode", False))
+        current["performance_mode"] = bool(perf_mode_new)
     if skills_dir is not None:
         sd = str(skills_dir).strip()
         if sd:
@@ -379,6 +388,16 @@ async def save_settings(s: AppSettingsIn, r: Request):
     # scrubs the stale copy from disk.
     current.pop("_engine_save_warnings", None)
     _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+    if perf_mode_changed:
+        # Every generated start script bakes GGML_SCHED_DEBUG/GGML_RPC_DEBUG
+        # in; re-render and re-push all of them so the new mode is on disk
+        # for the next model load (same push path as a config edit).
+        try:
+            import swap_apply
+            perf_push = await swap_apply.apply_swap_config(reason="performance_mode")
+        except Exception as exc:
+            perf_push = {"pushed": False, "error": str(exc)}
+            print(f"[perf-mode] swap push after settings save failed: {exc}")
     if "addons_plain_http" in s.model_fields_set:
         try:
             from farm_addons import plain_http as _plain
@@ -397,6 +416,12 @@ async def save_settings(s: AppSettingsIn, r: Request):
     out["hf_token_set"] = _vault.hf_token_set()
     out["farm_agent_token_set"] = _vault.farm_agent_token_set()
     out["ollama_api_key_set"] = _vault.ollama_api_key_set()
+    if perf_push is not None:
+        out["performance_push"] = {
+            "pushed": bool(perf_push.get("pushed")),
+            "models": len(perf_push.get("models") or []),
+            "error": str(perf_push.get("error") or ""),
+            "warnings": list(perf_push.get("warnings") or [])[:20]}
     if theme_event:
         import assistant_events
         assistant_events.publish(

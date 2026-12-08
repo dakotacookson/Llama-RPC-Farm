@@ -1456,6 +1456,16 @@ technical | bugs, errors, login problems</textarea></label>
           </div>
         </details>
       </div>
+      <div class="card" id="settings-perf-card" hidden>
+        <h3><i class="fa-solid fa-gauge-high"></i> Performance or logged mode</h3>
+        <div class="row">
+          <button type="button" id="set-perf-mode-toggle" class="chip-switch" aria-pressed="false" title="Admin only: switch llama.cpp debug logging off (performance) or on (logged)">
+            <span class="chip-knob"><i class="fa-solid fa-file-lines"></i></span>
+            <span class="chip-label" id="set-perf-mode-label">Logged mode</span>
+          </button>
+        </div>
+        <p class="hint" id="set-perf-mode-hint">Logged mode starts every model with llama.cpp scheduler and RPC debug logging (<code>GGML_SCHED_DEBUG</code>, <code>GGML_RPC_DEBUG</code>), which the Visualizer and Logs tabs read. Performance mode turns that logging off for faster generation and hides both tabs for everyone. Switching re-pushes every model's start script; a model that is already loaded keeps its old mode until it is reloaded.</p>
+      </div>
       <div class="card" id="settings-defaults-card">
         <details id="defaults-wrap" class="collapsible-panel">
           <summary><i class="fa-solid fa-sliders"></i> <span>Defaults</span></summary>

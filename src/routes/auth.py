@@ -68,6 +68,7 @@ async def auth_me(request: Request, response: Response):
             "models": sorted(access.view_allow() or []),
             "logged_in": bool(user) or bool(tok),
             "features": access.features_for_request(request),
+            "performance_mode": _perf_mode_on(),
             "trust_via": "session-cookie" if user else
                          ("key" if tok else
                           ("loopback" if is_console else "unauthenticated")),
@@ -550,3 +551,11 @@ async def auth_bootstrap(l: FirstLoginIn, request: Request,
                         httponly=True, samesite="lax",
                         secure=access.cookie_secure(request), path="/")
     return {"ok": True, "user": name, "session": sid, "key_created": True}
+
+
+def _perf_mode_on() -> bool:
+    try:
+        import perf_mode
+        return perf_mode.enabled()
+    except Exception:
+        return False

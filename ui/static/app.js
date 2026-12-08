@@ -6795,6 +6795,7 @@ function manifestHiddenPanels() {
   return engineManifest().hidden_panels || [];
 }
 function _featureTabAllowed(tab) {
+  if ((tab === "visualizer" || tab === "logs") && window.__me && window.__me.performance_mode) return false;
   const f = window.__me && window.__me.features;
   if (!f) return true;
   if (tab === "assistant") return !!f.assistant;
@@ -10655,6 +10656,7 @@ async function loadSettings() {
     if (skDir) skDir.value = s.skills_dir || "";
     const plainHttp = $("#set-addons-plain-http");
     if (plainHttp) plainHttp.checked = s.addons_plain_http !== false;
+    _setPerfModeUi(!!s.performance_mode);
     const skEff = $("#set-skills-dir-effective");
     if (skEff) skEff.textContent = "Effective: " + (s.skills_dir_effective || "");
     syncStorageModeUi();
@@ -20245,7 +20247,10 @@ function _applyFeatureTabs(me) {
   tab("servegroups", surfaces.serve !== false);
   tab("swapmetrics", surfaces.serve !== false);
   tab("perf", surfaces.serve !== false);
-  tab("logs", surfaces.logs !== false);
+  // performance mode: the debug logging these tabs read is off for everyone
+  const perf = !!me.performance_mode;
+  tab("visualizer", !perf);
+  tab("logs", surfaces.logs !== false && !perf);
   tab("machines", surfaces.machines !== false);
   tab("groups", surfaces.groups !== false);
   const addons = f.addons || {};
@@ -20268,6 +20273,45 @@ function _applyFeatureTabs(me) {
   _applyNavSectionVisibility();
 }
 
+/* Performance / logged mode pill (admin only, Settings). Saves at once:
+   the server re-pushes every model start script with the debug logging
+   on or off, then the Visualizer and Logs tabs hide or return. */
+function _setPerfModeUi(on) {
+  const b = $("#set-perf-mode-toggle");
+  if (!b) return;
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+  const lbl = $("#set-perf-mode-label");
+  if (lbl) lbl.textContent = on ? "Performance mode" : "Logged mode";
+  const ic = b.querySelector(".chip-knob i");
+  if (ic) ic.className = on ? "fa-solid fa-gauge-high" : "fa-solid fa-file-lines";
+}
+on("#set-perf-mode-toggle", "click", async () => {
+  const b = $("#set-perf-mode-toggle");
+  if (!b || b.disabled) return;
+  const want = b.getAttribute("aria-pressed") !== "true";
+  const hint = $("#set-perf-mode-hint");
+  b.disabled = true;
+  b.classList.add("spinning");
+  try {
+    const r = await api("POST", "/api/settings", { performance_mode: want });
+    _setPerfModeUi(!!r.performance_mode);
+    if (window.__me) window.__me.performance_mode = !!r.performance_mode;
+    _applyFeatureTabs(window.__me || { performance_mode: !!r.performance_mode, features: {} });
+    _ensureVisibleActiveTab();
+    const p = r.performance_push;
+    if (hint && p) {
+      hint.textContent = p.pushed
+        ? `${r.performance_mode ? "Performance" : "Logged"} mode on. Re-pushed ${p.models} model script(s); reload a running model to apply it.`
+        : `Saved, but the script push failed: ${p.error || "unknown error"}. Push from the Launch tab to apply.`;
+    }
+  } catch (e) {
+    if (hint) hint.textContent = "Could not change the mode: " + (e && e.message ? e.message : e);
+  } finally {
+    b.disabled = false;
+    b.classList.remove("spinning");
+  }
+});
+
 function _applyAdminTabs(me) {
   _adminTabs = !!(me && me.admin);
   const b = $("#tab-btn-terminal");
@@ -20278,6 +20322,8 @@ function _applyAdminTabs(me) {
   if (sg) sg.hidden = !_adminTabs;
   const defaults = $("#settings-defaults-card");
   if (defaults) defaults.hidden = !_adminTabs;
+  const perfCard = $("#settings-perf-card");
+  if (perfCard) perfCard.hidden = !_adminTabs;
   _applyNavSectionVisibility();
 }
 if (window.__me) { _applyAdminTabs(window.__me); _applyFeatureTabs(window.__me); }
