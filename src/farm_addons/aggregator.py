@@ -441,14 +441,47 @@ def _mcp_identity() -> str:
         return ""
 
 
+_ACTIVE_CHAT: dict = {}
+
+
+def set_active_chat(owner: str, chat_id: str) -> None:
+    owner = str(owner or "")
+    cid = str(chat_id or "").strip()[:120]
+    if owner and cid:
+        _ACTIVE_CHAT[owner] = cid
+
+
+def clear_active_chat(owner: str, chat_id: str = "") -> None:
+    owner = str(owner or "")
+    if not owner:
+        return
+    if chat_id and _ACTIVE_CHAT.get(owner) != str(chat_id):
+        return
+    _ACTIVE_CHAT.pop(owner, None)
+
+
 def _mcp_chat() -> str:
-    """Chat id the calling ACP/agent session belongs to (X-Farm-Chat)."""
+    """Chat id the calling ACP/agent session belongs to.
+
+    Prefer the X-Farm-Chat header; fall back to the owner's active chat (set
+    while an ACP chat turn runs) so a session that does not forward the header
+    still tags its boards/agents to the chat they came from."""
     try:
         import access
         h = access.request_auth_headers() or {}
         for k, v in h.items():
             if str(k).lower() == "x-farm-chat" and v:
                 return str(v).strip()[:120]
+    except Exception:
+        pass
+    try:
+        import hashlib
+        who = _mcp_identity()
+        if who:
+            owner = hashlib.sha256(("assistant:" + who).encode()).hexdigest()[:16]
+            v = _ACTIVE_CHAT.get(owner)
+            if v:
+                return str(v)[:120]
     except Exception:
         pass
     return ""

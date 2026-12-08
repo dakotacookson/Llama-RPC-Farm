@@ -10427,10 +10427,22 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             session_key = str(c.chat_id or ("adhoc-" + owner))
             new_session = False
             if hid == harness_local.LOCAL_ID:
-                async for chunk in _local_backend_stream(
-                        c, request, settings, backend_id, ws, session_key,
-                        owner, key, user, _hm):
-                    yield chunk
+                try:
+                    from farm_addons import aggregator as _agg
+                    _agg.set_active_chat(owner, session_key)
+                except Exception:
+                    _agg = None
+                try:
+                    async for chunk in _local_backend_stream(
+                            c, request, settings, backend_id, ws, session_key,
+                            owner, key, user, _hm):
+                        yield chunk
+                finally:
+                    if _agg is not None:
+                        try:
+                            _agg.clear_active_chat(owner, session_key)
+                        except Exception:
+                            pass
                 local_done = True
                 return
             sess = _ACP_SESSIONS.get((owner, session_key))
