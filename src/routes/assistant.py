@@ -5778,22 +5778,59 @@ def _todo_summary(todos: list) -> str:
 
 
 @_store_locked
-def _set_master_todos(owner: str, key: str, chat_id: str, todos: list) -> None:
+def _set_master_todos(owner: str, key: str, chat_id: str, todos: list) -> list:
+    """Merge an update into the chat's todo list instead of replacing it.
+
+    Tasks persist for the chat's lifetime: completed/cancelled items are kept,
+    an item only changes status when re-sent, new items are appended, and an
+    empty update never wipes the list. Only deleting the chat clears it."""
     try:
         data = _read_store(owner, key)
         cur = data.get("todos")
         if not isinstance(cur, dict):
             cur = {}
-        cur[chat_id or ""] = todos
+        kc = chat_id or ""
+        existing = cur.get(kc)
+        if not isinstance(existing, list):
+            existing = []
+
+        def _k(t):
+            return " ".join(str(t.get("content") or "").lower().split())
+
+        incoming = [t for t in (todos or []) if isinstance(t, dict)]
+        by_key = {}
+        for t in incoming:
+            k = _k(t)
+            if k:
+                by_key[k] = t
+        merged, seen = [], set()
+        for t in existing:
+            k = _k(t)
+            if not k:
+                continue
+            if k in by_key:
+                merged.append(by_key[k])
+            else:
+                merged.append(t)
+            seen.add(k)
+        for t in incoming:
+            k = _k(t)
+            if k and k not in seen:
+                merged.append(t)
+                seen.add(k)
+        if len(merged) > 50:
+            merged = merged[-50:]
+        cur[kc] = merged
         if len(cur) > 50:
             for k in list(cur)[:-50]:
                 cur.pop(k, None)
         data["todos"] = cur
         _write_store(owner, data, key)
         assistant_events.publish(owner, {
-            "type": "todos", "chat_id": chat_id, "todos": todos})
+            "type": "todos", "chat_id": chat_id, "todos": merged})
+        return merged
     except Exception:
-        pass
+        return todos
 
 
 def _load_master_todos(owner: str, key: str, chat_id: str) -> list:
@@ -7110,8 +7147,8 @@ async def _execute_dispatch_tool(name, args, spec, *, request, owner,
     if kind == "todos":
         todos = _normalize_todos(args)
         chat_id = getattr(c, "chat_id", "") or ""
-        _set_master_todos(owner, key, chat_id, todos)
-        return _todo_summary(todos)
+        merged = _set_master_todos(owner, key, chat_id, todos)
+        return _todo_summary(merged if isinstance(merged, list) else todos)
     if kind == "board":
         return await _handle_board_tool(
             spec.get("tool"), args, owner,
