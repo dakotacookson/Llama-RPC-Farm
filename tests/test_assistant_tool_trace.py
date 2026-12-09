@@ -56,7 +56,10 @@ def test_tool_trace_is_incremental():
     js = _appjs()
     tail = js[js.index("const live = {"):]
     fn = tail.split("const doRender = () => {", 1)[1].split("\n    };", 1)[0]
-    assert "entry.md.innerHTML = assistantMd(txt)" in fn
+    # Streaming appends plain text (never a whole-block re-render); the
+    # highlighted markdown render happens once on completion.
+    assert "entry.md.appendChild(" in fn
+    assert "document.createTextNode(txt.slice(entry.plainLen || 0))" in fn
     assert "s.trace.innerHTML = toolHtml()" not in fn
     assert "const addToolRow" in js
     assert "const updateToolRow" in js

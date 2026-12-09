@@ -214,9 +214,14 @@ def request_key(request: Request) -> str:
     if not hdr:
         hdr = (request.headers.get("x-api-key") or "").strip()
     if not hdr:
-        hdr = (request.query_params.get("api_key")
-               or request.query_params.get("key")
-               or request.query_params.get("token") or "").strip()
+        # Starlette's query_params reads scope["query_string"], which
+        # minimal test scopes omit; treat that as "no query key".
+        try:
+            qp = request.query_params
+        except KeyError:
+            qp = {}
+        hdr = (qp.get("api_key") or qp.get("key")
+               or qp.get("token") or "").strip()
     if not hdr:
         hdr = (request.cookies.get("farm_swap_key") or "").strip()
     return hdr
