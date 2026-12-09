@@ -20848,9 +20848,22 @@ function _asstFillModelSelect(id, list, withNone) {
     const first = sel.querySelector('option[value=""]');
     if (first) first.textContent = "Same as chat";
   }
-  if (cur && (all.includes(cur) || String(cur).startsWith("harness:"))) sel.value = cur;
-  else if (withNone) sel.value = "";
-  else sel.value = all[0] || "";
+  if (cur && (all.includes(cur) || String(cur).startsWith("harness:"))) {
+    sel.value = cur;
+  } else if (cur) {
+    // Keep the user's chosen model even when it is not in the current list
+    // (e.g. it was killed/unloaded). Never silently switch to a different
+    // model — show it as unavailable and let the server report it.
+    const opt = document.createElement("option");
+    opt.value = cur;
+    opt.textContent = _asstModelDisplayLabel(cur) + " · unavailable";
+    sel.appendChild(opt);
+    sel.value = cur;
+  } else if (withNone) {
+    sel.value = "";
+  } else {
+    sel.value = all[0] || "";
+  }
   _modelPickerSync(sel);
 }
 
@@ -26242,6 +26255,12 @@ async function asstSend(opts = {}) {
     _asstHarnessModel = _savedHarnessModel;
   }
   const _isHarness = !!(_savedBackend && _savedBackend !== "farm");
+  if (!_isHarness && _chatSel &&
+      (((_asst.cfg || {}).chat) || []).length &&
+      !((_asst.cfg || {}).chat || []).includes(_chatSel)) {
+    toast("Model '" + _chatSel + "' is not available — reload it or pick another.",
+          "bad", 8000);
+  }
   const harnessBackend = _isHarness ? _savedBackend : "";
   const harnessModel = _isHarness ? _savedHarnessModel : "";
   const chatModel = _isHarness
