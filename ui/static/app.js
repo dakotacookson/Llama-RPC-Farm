@@ -6795,6 +6795,7 @@ function manifestHiddenPanels() {
   return engineManifest().hidden_panels || [];
 }
 function _featureTabAllowed(tab) {
+  if ((tab === "visualizer" || tab === "logs") && window.__me && window.__me.performance_mode) return false;
   const f = window.__me && window.__me.features;
   if (!f) return true;
   if (tab === "assistant") return !!f.assistant;
@@ -9103,6 +9104,11 @@ function chatCodeHtml(code, lang) {
   if (l === "mermaid" || l === "mmd") {
     return `<pre class="mermaid">${escHtml(String(code))}</pre>`;
   }
+  // Safety cap: a pathologically large block is escaped, not highlighted.
+  if (String(code).length > 160000) {
+    const langClsBig = l ? ` language-${escHtml(l)}` : "";
+    return `<pre class="chat-code"><code class="hljs${langClsBig}">${escHtml(String(code))}</code></pre>`;
+  }
   let inner;
   try {
     if (hl && l && hl.getLanguage(l)) {
@@ -10655,6 +10661,7 @@ async function loadSettings() {
     if (skDir) skDir.value = s.skills_dir || "";
     const plainHttp = $("#set-addons-plain-http");
     if (plainHttp) plainHttp.checked = s.addons_plain_http !== false;
+    _setPerfModeUi(!!s.performance_mode);
     const skEff = $("#set-skills-dir-effective");
     if (skEff) skEff.textContent = "Effective: " + (s.skills_dir_effective || "");
     syncStorageModeUi();
@@ -20245,7 +20252,10 @@ function _applyFeatureTabs(me) {
   tab("servegroups", surfaces.serve !== false);
   tab("swapmetrics", surfaces.serve !== false);
   tab("perf", surfaces.serve !== false);
-  tab("logs", surfaces.logs !== false);
+  // performance mode: the debug logging these tabs read is off for everyone
+  const perf = !!me.performance_mode;
+  tab("visualizer", !perf);
+  tab("logs", surfaces.logs !== false && !perf);
   tab("machines", surfaces.machines !== false);
   tab("groups", surfaces.groups !== false);
   const addons = f.addons || {};
@@ -20268,6 +20278,45 @@ function _applyFeatureTabs(me) {
   _applyNavSectionVisibility();
 }
 
+/* Performance / logged mode pill (admin only, Settings). Saves at once:
+   the server re-pushes every model start script with the debug logging
+   on or off, then the Visualizer and Logs tabs hide or return. */
+function _setPerfModeUi(on) {
+  const b = $("#set-perf-mode-toggle");
+  if (!b) return;
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+  const lbl = $("#set-perf-mode-label");
+  if (lbl) lbl.textContent = on ? "Performance mode" : "Logged mode";
+  const ic = b.querySelector(".chip-knob i");
+  if (ic) ic.className = on ? "fa-solid fa-gauge-high" : "fa-solid fa-file-lines";
+}
+on("#set-perf-mode-toggle", "click", async () => {
+  const b = $("#set-perf-mode-toggle");
+  if (!b || b.disabled) return;
+  const want = b.getAttribute("aria-pressed") !== "true";
+  const hint = $("#set-perf-mode-hint");
+  b.disabled = true;
+  b.classList.add("spinning");
+  try {
+    const r = await api("POST", "/api/settings", { performance_mode: want });
+    _setPerfModeUi(!!r.performance_mode);
+    if (window.__me) window.__me.performance_mode = !!r.performance_mode;
+    _applyFeatureTabs(window.__me || { performance_mode: !!r.performance_mode, features: {} });
+    _ensureVisibleActiveTab();
+    const p = r.performance_push;
+    if (hint && p) {
+      hint.textContent = p.pushed
+        ? `${r.performance_mode ? "Performance" : "Logged"} mode on. Re-pushed ${p.models} model script(s); reload a running model to apply it.`
+        : `Saved, but the script push failed: ${p.error || "unknown error"}. Push from the Launch tab to apply.`;
+    }
+  } catch (e) {
+    if (hint) hint.textContent = "Could not change the mode: " + (e && e.message ? e.message : e);
+  } finally {
+    b.disabled = false;
+    b.classList.remove("spinning");
+  }
+});
+
 function _applyAdminTabs(me) {
   _adminTabs = !!(me && me.admin);
   const b = $("#tab-btn-terminal");
@@ -20278,6 +20327,8 @@ function _applyAdminTabs(me) {
   if (sg) sg.hidden = !_adminTabs;
   const defaults = $("#settings-defaults-card");
   if (defaults) defaults.hidden = !_adminTabs;
+  const perfCard = $("#settings-perf-card");
+  if (perfCard) perfCard.hidden = !_adminTabs;
   _applyNavSectionVisibility();
 }
 if (window.__me) { _applyAdminTabs(window.__me); _applyFeatureTabs(window.__me); }
@@ -20802,9 +20853,22 @@ function _asstFillModelSelect(id, list, withNone) {
     const first = sel.querySelector('option[value=""]');
     if (first) first.textContent = "Same as chat";
   }
-  if (cur && (all.includes(cur) || String(cur).startsWith("harness:"))) sel.value = cur;
-  else if (withNone) sel.value = "";
-  else sel.value = all[0] || "";
+  if (cur && (all.includes(cur) || String(cur).startsWith("harness:"))) {
+    sel.value = cur;
+  } else if (cur) {
+    // Keep the user's chosen model even when it is not in the current list
+    // (e.g. it was killed/unloaded). Never silently switch to a different
+    // model — show it as unavailable and let the server report it.
+    const opt = document.createElement("option");
+    opt.value = cur;
+    opt.textContent = _asstModelDisplayLabel(cur) + " · unavailable";
+    sel.appendChild(opt);
+    sel.value = cur;
+  } else if (withNone) {
+    sel.value = "";
+  } else {
+    sel.value = all[0] || "";
+  }
   _modelPickerSync(sel);
 }
 
@@ -23263,7 +23327,7 @@ function _asstReasoningHtml(src, open = false) {
 
 function _asstToolMeta(t) {
   const name = String(t?.name || "tool");
-  let args = t?.rawArgs ?? t?.args;
+  let args = (t && String(t.rawArgs || "").trim()) ? t.rawArgs : t?.args;
   if (args && typeof args === "object") {
     try { args = JSON.stringify(args); } catch (_) { args = String(args); }
   }
@@ -24463,6 +24527,32 @@ async function _asstSaveAutomation() {
 /* ---------------- Master todo list (update_todos tool) ---------------- */
 let _asstTodos = [];
 
+function _asstTodoKey(t) {
+  return String((t && t.content) || "").toLowerCase().replace(/\s+/g, " ").trim();
+}
+// Merge a todo update into the existing list so steps persist for the chat's
+// lifetime. Completed/cancelled items are kept and an empty update never wipes
+// the checklist; only deleting the chat clears it.
+function _asstMergeTodos(prev, next) {
+  const prevArr = Array.isArray(prev) ? prev : [];
+  const nextArr = Array.isArray(next) ? next : [];
+  if (!nextArr.length) return prevArr;
+  const byKey = new Map();
+  nextArr.forEach(t => { const k = _asstTodoKey(t); if (k) byKey.set(k, t); });
+  const out = [], seen = new Set();
+  prevArr.forEach(t => {
+    const k = _asstTodoKey(t);
+    if (!k) return;
+    if (byKey.has(k)) { out.push(byKey.get(k)); } else { out.push(t); }
+    seen.add(k);
+  });
+  nextArr.forEach(t => {
+    const k = _asstTodoKey(t);
+    if (k && !seen.has(k)) { out.push(t); seen.add(k); }
+  });
+  return out.slice(-50);
+}
+
 function _asstRenderTodos() {
   const box = $("#asst-todos");
   const list = $("#asst-todos-list");
@@ -24472,16 +24562,21 @@ function _asstRenderTodos() {
   const tab = document.querySelector('[data-asst-side="tasks"]');
   const pane = $("#asst-side-tasks");
   if (!box || !list) return;
-  // Tasks are chat-owned. No chat means no task list and no Tasks tab.
+  // The Tasks tab is ALWAYS available; only its contents are chat-scoped.
+  // Never hide it or drop the list here — tasks persist through the chat and
+  // are cleared only when the chat itself is deleted.
+  if (tab) tab.hidden = false;
   if (!_asst.chatId) {
-    _asstTodos = [];
-    if (tab) tab.hidden = true;
-    if (pane) pane.hidden = true;
     if (badge) { badge.hidden = true; badge.textContent = ""; }
     if (count) count.textContent = "";
+    if (label) label.textContent = "Tasks";
+    box.hidden = false;
+    box.classList.remove("all-done");
+    if (!(_asstTodos || []).length) {
+      list.innerHTML = '<div class="asst-todos-empty hint"><i class="fa-regular fa-square-check"></i> Open or start a chat to see its tasks.</div>';
+    }
     return;
   }
-  if (tab) tab.hidden = false;
   const todos = _asstTodos || [];
   const title = String(_asst.activeChatMeta?.title || "").trim();
   if (label) label.textContent = title ? "Tasks · " + title : "Tasks for this chat";
@@ -24529,11 +24624,9 @@ async function _asstLoadTodos() {
   // Chat switched while this fetch was in flight; never overwrite the new
   // chat's tasks with the previous chat's response.
   if (cid !== (_asst.chatId || "")) return;
-  // Finished runs should not leave a stale checklist behind.
-  if (rows.length && rows.every(t => t.status === "completed" || t.status === "cancelled")) {
-    rows = [];
-  }
-  _asstTodos = rows;
+  // Keep completed tasks visible; they are cleared only when the chat is
+  // deleted, not when the run finishes.
+  _asstTodos = _asstMergeTodos(_asstTodos, rows);
   _asstRenderTodos();
 }
 
@@ -26167,6 +26260,12 @@ async function asstSend(opts = {}) {
     _asstHarnessModel = _savedHarnessModel;
   }
   const _isHarness = !!(_savedBackend && _savedBackend !== "farm");
+  if (!_isHarness && _chatSel &&
+      (((_asst.cfg || {}).chat) || []).length &&
+      !((_asst.cfg || {}).chat || []).includes(_chatSel)) {
+    toast("Model '" + _chatSel + "' is not available — reload it or pick another.",
+          "bad", 8000);
+  }
   const harnessBackend = _isHarness ? _savedBackend : "";
   const harnessModel = _isHarness ? _savedHarnessModel : "";
   const chatModel = _isHarness
@@ -26571,7 +26670,17 @@ async function asstSend(opts = {}) {
       const ms = memSig();
       if (ms !== lastMemSig) { lastMemSig = ms; live.mem.innerHTML = memHtml(); }
       if (live.reasonEntry) {
-        live.reasonMd.innerHTML = _asstReasoningBodyHtml(live.reasonEntry.text);
+        const re = live.reasonEntry;
+        const rt = String(re.text || "");
+        if (rt.length !== (re.plainLen || 0)) {
+          if (rt.length < (re.plainLen || 0)) {
+            re.md.textContent = rt;
+          } else {
+            re.md.appendChild(
+              document.createTextNode(rt.slice(re.plainLen || 0)));
+          }
+          re.plainLen = rt.length;
+        }
       }
       if (live.answerEntry) {
         // Render markdown while streaming, not only at the end. Reparse on a
@@ -26580,13 +26689,17 @@ async function asstSend(opts = {}) {
         const entry = live.answerEntry;
         const txt = String(entry.text || "");
         const nowMs = performance.now();
-        if (txt.length !== entry.mdLen &&
-            (!entry.mdAt || txt.length - (entry.mdLen || 0) >= 24 ||
-             nowMs - entry.mdAt > 120)) {
-          entry.md.innerHTML = assistantMd(txt);
-          entry.mdLen = txt.length;
-          entry.mdAt = nowMs;
-          entry.rawCarry = "";
+        // Streaming: append plain text as it arrives (no whole-block
+        // re-render). This never duplicates/drops text or reflows the code
+        // box; the final highlighted markdown render happens on completion.
+        if (txt.length !== (entry.plainLen || 0)) {
+          if (txt.length < (entry.plainLen || 0)) {
+            entry.md.textContent = txt;
+          } else {
+            entry.md.appendChild(
+              document.createTextNode(txt.slice(entry.plainLen || 0)));
+          }
+          entry.plainLen = txt.length;
         }
         holder.classList.remove("thinking");
         holder.classList.add("answering");
@@ -26642,11 +26755,17 @@ async function asstSend(opts = {}) {
         startReason();
         return;
       }
-      if (ev.reasoning_done) { closeReason(); return; }
+      if (ev.reasoning_done) {
+        if (live.reasonEntry) {
+          try { live.reasonMd.innerHTML =
+            _asstReasoningBodyHtml(live.reasonEntry.text); } catch (_) {}
+        }
+        closeReason(); return;
+      }
       if (ev.todos) {
         const cid = ev.todos.chat_id || "";
         if (!cid || cid === (_asst.chatId || "")) {
-          _asstTodos = ev.todos.todos || [];
+          _asstTodos = _asstMergeTodos(_asstTodos, ev.todos.todos || []);
           _asstRenderTodos();
         }
         return;
@@ -26812,11 +26931,6 @@ async function asstSend(opts = {}) {
     holder.classList.remove("thinking");
     holder.classList.add("answering");
     renderMermaidIn(holder);
-    if (_asstTodos.length &&
-        _asstTodos.every(t => t.status === "completed" || t.status === "cancelled")) {
-      _asstTodos = [];
-      _asstRenderTodos();
-    }
     const secs = ((performance.now() - t0) / 1000).toFixed(1);
     let displayModel = model;
     if (usedModel) {
@@ -27893,7 +28007,7 @@ function _asstStartSettingsStream() {
         if (msg.type === "todos") {
           const cid = String(msg.chat_id || "");
           if (!cid || cid === (_asst.chatId || "")) {
-            _asstTodos = Array.isArray(msg.todos) ? msg.todos : [];
+            _asstTodos = _asstMergeTodos(_asstTodos, Array.isArray(msg.todos) ? msg.todos : []);
             _asstRenderTodos();
           }
           return;

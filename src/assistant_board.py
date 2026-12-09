@@ -624,6 +624,48 @@ def delete_board(owner: str, board_id: str) -> bool:
             c.close()
 
 
+def set_board_chat(owner: str, board_id: str, chat_id: str) -> None:
+    """Tag a board as belonging to a chat so deleting the chat removes it."""
+    cid = str(chat_id or "").strip()[:120]
+    bid = str(board_id or "").strip()
+    if cid and bid:
+        with _LOCK:
+            c = _conn()
+            try:
+                _meta_set(c, str(owner or ""), bid, "chat_id", cid)
+                c.commit()
+            finally:
+                c.close()
+
+
+def purge_chat(owner: str, chat_id: str) -> list:
+    """Delete the board(s) tied to a chat: the chat's own board id and any
+    board tagged with it (set_board_chat). Returns the deleted board ids."""
+    owner = str(owner or "")
+    cid = str(chat_id or "").strip()
+    if not cid:
+        return []
+    ids = {cid}
+    with _LOCK:
+        c = _conn()
+        try:
+            for r in c.execute(
+                    "SELECT chat_id FROM meta WHERE owner=? AND key='chat_id' "
+                    "AND value=?", (owner, cid)).fetchall():
+                if r and r[0]:
+                    ids.add(str(r[0]))
+        finally:
+            c.close()
+    removed = []
+    for bid in ids:
+        try:
+            if delete_board(owner, bid):
+                removed.append(bid)
+        except Exception:
+            pass
+    return removed
+
+
 def close_board(owner: str, board_id: str) -> dict:
     """Fully delete a board (including default) and all of its data.
 

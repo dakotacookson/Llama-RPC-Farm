@@ -207,16 +207,23 @@ def child_env(exe: str) -> dict:
     return env
 
 
-def farm_mcp_server(key: str, port: str = "8198") -> list:
-    """The Farm Addons MCP endpoint as an ACP HTTP MCP server (local only)."""
+def farm_mcp_server(key: str, port: str = "8198", chat_id: str = "") -> list:
+    """The Farm Addons MCP endpoint as an ACP HTTP MCP server (local only).
+
+    `chat_id` is stamped as X-Farm-Chat so boards/sub-agents the ACP agent
+    creates can be tied to, and cascade-deleted with, that chat."""
     key = str(key or "").strip()
     if not key:
         return []
+    headers = [{"name": "Authorization", "value": "Bearer " + key}]
+    cid = str(chat_id or "").strip()[:120]
+    if cid:
+        headers.append({"name": "X-Farm-Chat", "value": cid})
     return [{
         "type": "http",
         "name": "farm",
         "url": f"http://127.0.0.1:{port}/mcp",
-        "headers": [{"name": "Authorization", "value": "Bearer " + key}],
+        "headers": headers,
     }]
 
 
@@ -359,11 +366,18 @@ async def probe_models(definition: str, force: bool = False) -> dict:
     did = str(definition or "").strip()
     now = time.time()
     cached = _MODEL_CACHE.get(did)
-    if cached and not force and now - cached[0] < _MODEL_TTL:
+    # A failed/not-detected probe retries quickly (30s); a good result is
+    # cached longer. This stops an early empty probe from pinning the picker
+    # to "Auto" for the full TTL after the agent is installed/logged in.
+    ttl = 30.0 if (cached and len(cached) > 2 and cached[2]) else _MODEL_TTL
+    if cached and not force and now - cached[0] < ttl:
         return dict(cached[1])
     out = {"models": [], "current": "", "contexts": {}}
+    failed = False
     found = next((b for b in detect_backends()
                   if b.get("definition") == did), None)
+    if not found:
+        failed = True
     if found:
         import assistant_acp
         transport = LocalAcpTransport(found.get("command") or [],
@@ -412,12 +426,13 @@ async def probe_models(definition: str, force: bool = False) -> dict:
                         ctx = _model_context_value(x)
                         if ctx:
                             out["contexts"][val] = ctx
-        except Exception:
-            pass
+        except Exception as e:
+            failed = True
+            print(f"[harness] model probe failed for {did}: {e}")
         finally:
             try:
                 await transport.close()
             except Exception:
                 pass
-    _MODEL_CACHE[did] = (now, out)
+    _MODEL_CACHE[did] = (now, out, failed)
     return dict(out)

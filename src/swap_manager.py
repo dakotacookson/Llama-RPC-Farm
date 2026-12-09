@@ -1650,7 +1650,8 @@ def launch_plan(config_path=None, host_name=None):
 def _swap_env(host_name):
     """llama-swap daemon env, per GPU vendor of the host machine.
     CUDA_DEVICE_ORDER is NVIDIA-only; on AMD hosts only P2P is set.
-    GGML_SCHED_DEBUG=3 is always added (ground truth for visualizer)."""
+    GGML_SCHED_DEBUG/GGML_RPC_DEBUG are always added: 3 in logged mode
+    (ground truth for visualizer), 0 in performance mode (perf_mode)."""
     import gpu_vendor
     host = None
     try:
@@ -1660,7 +1661,9 @@ def _swap_env(host_name):
     v = gpu_vendor.normalize_vendor((host or {}).get("gpu_vendor"))
     # Generic debug flags apply to every backend/OS. Vendor env only where
     # it means something: Metal/CPU need none; AMD/Intel get their own.
-    base = {"GGML_SCHED_DEBUG": "3", "GGML_RPC_DEBUG": "3"}
+    import perf_mode
+    _dbg = perf_mode.debug_level()
+    base = {"GGML_SCHED_DEBUG": _dbg, "GGML_RPC_DEBUG": _dbg}
     if v in ("apple", "cpu"):
         return base
     if v == "amd":

@@ -113,13 +113,14 @@ _NATIVE_TOOLS = [
                             "wait for its report. It is mirrored onto a farm "
                             "Kanban card and appears in the farm Agents tab. Use "
                             "this instead of your built-in Agent tool; pick a "
-                            "role with `agent` and a board with `board_id`."),
+                            "role with `agent` and a board with `board_id`. The sub-agent "
+                            "model is the operator's configured agent "
+                            "model, never the caller's choice."),
                inputSchema={"type": "object", "properties": {
                    "task": {"type": "string", "description": "Self-contained task"},
                    "name": {"type": "string"},
                    "agent": {"type": "string",
                              "description": "Farm role id (see farm_agent_list)"},
-                   "model": {"type": "string"},
                    "board_id": {"type": "string",
                                 "description": "Kanban board to mirror the card on"},
                    "track_on_board": {"type": "boolean"},
@@ -440,6 +441,52 @@ def _mcp_identity() -> str:
         return ""
 
 
+_ACTIVE_CHAT: dict = {}
+
+
+def set_active_chat(owner: str, chat_id: str) -> None:
+    owner = str(owner or "")
+    cid = str(chat_id or "").strip()[:120]
+    if owner and cid:
+        _ACTIVE_CHAT[owner] = cid
+
+
+def clear_active_chat(owner: str, chat_id: str = "") -> None:
+    owner = str(owner or "")
+    if not owner:
+        return
+    if chat_id and _ACTIVE_CHAT.get(owner) != str(chat_id):
+        return
+    _ACTIVE_CHAT.pop(owner, None)
+
+
+def _mcp_chat() -> str:
+    """Chat id the calling ACP/agent session belongs to.
+
+    Prefer the X-Farm-Chat header; fall back to the owner's active chat (set
+    while an ACP chat turn runs) so a session that does not forward the header
+    still tags its boards/agents to the chat they came from."""
+    try:
+        import access
+        h = access.request_auth_headers() or {}
+        for k, v in h.items():
+            if str(k).lower() == "x-farm-chat" and v:
+                return str(v).strip()[:120]
+    except Exception:
+        pass
+    try:
+        import hashlib
+        who = _mcp_identity()
+        if who:
+            owner = hashlib.sha256(("assistant:" + who).encode()).hexdigest()[:16]
+            v = _ACTIVE_CHAT.get(owner)
+            if v:
+                return str(v)[:120]
+    except Exception:
+        pass
+    return ""
+
+
 _NATIVE_CATALOG: dict = {}
 
 
@@ -695,11 +742,28 @@ async def _farm_agent_tool(name: str, arguments: dict):
     settings = A._load_settings(owner, tok)
     role = str(arguments.get("agent") or "")
     assigned = str((settings.get("agent_models") or {}).get(role) or "").strip()
-    override = str(arguments.get("model") or assigned or "").strip()
-    model = str(override or settings.get("chat_model")
-                or (ctx.get("chat") or [""])[0] or "").strip()
+    prof = A._agent_profile(owner, tok, role, include_team=True)
+    # Configured model only; the calling agent cannot choose its own model.
+    override = assigned or str((prof or {}).get("model") or "").strip()
+    model = override
     if not model:
-        return _error("no chat model configured on the farm", "no_model")
+        if role:
+            return _error(
+                "No agent model is configured for role '%s'. Set it in "
+                "Harness -> Settings -> Agent models (or the TUI /agent-model)."
+                % role, "agent_model_required")
+        am = settings.get("agent_models") or {}
+        # Never fall back to an arbitrary chat model: use a configured default,
+        # else the first configured agent model. If nothing is configured, say
+        # so rather than guessing.
+        model = str(am.get("default")
+                    or next((v for v in am.values() if v), "") or "").strip()
+        override = model
+    if not model:
+        return _error(
+            "No agent model is configured. Set Harness -> Settings -> Agent "
+            "models (or the TUI /agent-model), or pass an `agent` role.",
+            "agent_model_required")
     # Pick a model that actually has a spare sub-agent slot; otherwise a
     # single-slot model reserves its only slot for the main chat.
     def _has_slot(m):
@@ -708,6 +772,11 @@ async def _farm_agent_tool(name: str, arguments: dict):
         except Exception:
             return False
     if not _has_slot(model):
+        if override:
+            return _error(
+                "the configured sub-agent model '%s' has no spare slot; "
+                "raise --parallel or use a load-balanced model" % model,
+                "no_capacity")
         alt = next((m for m in (ctx.get("chat") or []) if _has_slot(m)), None)
         if alt is None:
             return _error(
@@ -722,13 +791,9 @@ async def _farm_agent_tool(name: str, arguments: dict):
         collection=str(settings.get("collection") or ""),
         embedding_model=str(settings.get("embedding_model") or ""),
         chat_id="")
-    prof = A._agent_profile(owner, tok, role, include_team=True)
-    if prof and prof.get("model") and not override:
-        model = str(prof["model"])
-        c.model = model
     a = assistant_agents.create(owner, tok,
                                 str(arguments.get("name") or task)[:80],
-                                model, task, parent_chat="")
+                                model, task, parent_chat=_mcp_chat())
     try:
         a["max_rounds"] = A._dynamic_round_budget(model, task)
     except Exception:
@@ -817,6 +882,10 @@ async def _farm_board_tool(name: str, arguments: dict):
         b = assistant_board.create_board(owner, nm)
         try:
             assistant_board.set_current_board(owner, b["id"])
+        except Exception:
+            pass
+        try:
+            assistant_board.set_board_chat(owner, b["id"], _mcp_chat())
         except Exception:
             pass
         return _text(b)

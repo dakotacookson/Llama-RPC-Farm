@@ -2680,12 +2680,13 @@ class HarnessBackendSelectIn(pydantic.BaseModel):
 
 
 @router.get("/api/assistant/harness-backends/models")
-async def harness_backend_models(request: Request, definition: str = ""):
+async def harness_backend_models(request: Request, definition: str = "",
+                                  force: bool = False):
     did = str(definition or "").strip()
     if not did:
         raise HTTPException(400, "definition required")
     try:
-        return await harness_local.probe_models(did)
+        return await harness_local.probe_models(did, force=force)
     except Exception:
         return {"models": [], "current": ""}
 
@@ -5777,22 +5778,59 @@ def _todo_summary(todos: list) -> str:
 
 
 @_store_locked
-def _set_master_todos(owner: str, key: str, chat_id: str, todos: list) -> None:
+def _set_master_todos(owner: str, key: str, chat_id: str, todos: list) -> list:
+    """Merge an update into the chat's todo list instead of replacing it.
+
+    Tasks persist for the chat's lifetime: completed/cancelled items are kept,
+    an item only changes status when re-sent, new items are appended, and an
+    empty update never wipes the list. Only deleting the chat clears it."""
     try:
         data = _read_store(owner, key)
         cur = data.get("todos")
         if not isinstance(cur, dict):
             cur = {}
-        cur[chat_id or ""] = todos
+        kc = chat_id or ""
+        existing = cur.get(kc)
+        if not isinstance(existing, list):
+            existing = []
+
+        def _k(t):
+            return " ".join(str(t.get("content") or "").lower().split())
+
+        incoming = [t for t in (todos or []) if isinstance(t, dict)]
+        by_key = {}
+        for t in incoming:
+            k = _k(t)
+            if k:
+                by_key[k] = t
+        merged, seen = [], set()
+        for t in existing:
+            k = _k(t)
+            if not k:
+                continue
+            if k in by_key:
+                merged.append(by_key[k])
+            else:
+                merged.append(t)
+            seen.add(k)
+        for t in incoming:
+            k = _k(t)
+            if k and k not in seen:
+                merged.append(t)
+                seen.add(k)
+        if len(merged) > 50:
+            merged = merged[-50:]
+        cur[kc] = merged
         if len(cur) > 50:
             for k in list(cur)[:-50]:
                 cur.pop(k, None)
         data["todos"] = cur
         _write_store(owner, data, key)
         assistant_events.publish(owner, {
-            "type": "todos", "chat_id": chat_id, "todos": todos})
+            "type": "todos", "chat_id": chat_id, "todos": merged})
+        return merged
     except Exception:
-        pass
+        return todos
 
 
 def _load_master_todos(owner: str, key: str, chat_id: str) -> list:
@@ -7109,8 +7147,8 @@ async def _execute_dispatch_tool(name, args, spec, *, request, owner,
     if kind == "todos":
         todos = _normalize_todos(args)
         chat_id = getattr(c, "chat_id", "") or ""
-        _set_master_todos(owner, key, chat_id, todos)
-        return _todo_summary(todos)
+        merged = _set_master_todos(owner, key, chat_id, todos)
+        return _todo_summary(merged if isinstance(merged, list) else todos)
     if kind == "board":
         return await _handle_board_tool(
             spec.get("tool"), args, owner,
@@ -8197,7 +8235,7 @@ async def _run_harness_agent(agent: dict, ctx: dict, c, fwd: dict,
     try:
         await transport.start(acp.handle_frame)
         await acp.initialize()
-        mcp = harness_local.farm_mcp_server(key)
+        mcp = harness_local.farm_mcp_server(key, chat_id=str(agent.get("parent_chat") or ""))
         sid = await acp.new_session(cwd, mcp_servers=mcp)
         if harness_model:
             try:
@@ -10194,7 +10232,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 # Cookie-aware identity: the web Harness uses a session
                 # cookie, so request_key() alone is empty and the MCP server
                 # was silently omitted. _store_key resolves the cookie.
-                mcp = harness_local.farm_mcp_server(_store_key(request) or "")
+                mcp = harness_local.farm_mcp_server(_store_key(request) or "", chat_id=str(getattr(c, "chat_id", "") or ""))
                 sid = await acp.new_session(cwd, mcp_servers=mcp)
             except Exception:
                 await transport.close()
@@ -10426,10 +10464,22 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
             session_key = str(c.chat_id or ("adhoc-" + owner))
             new_session = False
             if hid == harness_local.LOCAL_ID:
-                async for chunk in _local_backend_stream(
-                        c, request, settings, backend_id, ws, session_key,
-                        owner, key, user, _hm):
-                    yield chunk
+                try:
+                    from farm_addons import aggregator as _agg
+                    _agg.set_active_chat(owner, session_key)
+                except Exception:
+                    _agg = None
+                try:
+                    async for chunk in _local_backend_stream(
+                            c, request, settings, backend_id, ws, session_key,
+                            owner, key, user, _hm):
+                        yield chunk
+                finally:
+                    if _agg is not None:
+                        try:
+                            _agg.clear_active_chat(owner, session_key)
+                        except Exception:
+                            pass
                 local_done = True
                 return
             sess = _ACP_SESSIONS.get((owner, session_key))
@@ -10946,9 +10996,9 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     hits = []
     context_ids = _doc_context_ids(c.messages)
     missing_docs = [d for d in c.pinned_docs if str(d) not in context_ids]
+    parts = []
     if c.pinned_docs and c.collection and missing_docs:
         budget = 40000
-        parts = []
         for did in list(dict.fromkeys(missing_docs))[:4]:
             try:
                 doc = await ingest.reconstruct(c.collection, str(did))
@@ -12223,7 +12273,7 @@ def _purge_chat_records(owner: str, key: str, chat_id: str) -> None:
     chat so its run cards cannot reappear."""
     if chat_id:
         try:
-            assistant_board.delete_board(owner, chat_id)
+            assistant_board.purge_chat(owner, chat_id)
         except Exception:
             pass
     try:

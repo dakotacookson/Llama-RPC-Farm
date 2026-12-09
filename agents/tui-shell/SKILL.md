@@ -135,3 +135,11 @@ the cloud-harness features:
   `farm_machine_*`, `farm_companion_*`) are server-side MCP; the TUI only needs
   `tool_update` rendering. `ask_user` permission prompts already route through
   the question modal.
+
+## Local-mode parity (required)
+
+The Go TUI also ships as the **local TUI** at
+`../llama-farm-chat-companion/local/tui/` (a copy of `tui/`). After ANY change
+under `tui/`, mirror it to `local/tui/` and rebuild both:
+`cd tui && go test ./... && go build` and the same in `local/tui`. A TUI change
+that lands only in the farm is a bug in local mode.
