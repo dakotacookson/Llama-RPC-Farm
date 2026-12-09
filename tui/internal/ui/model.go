@@ -90,6 +90,10 @@ type Model struct {
 	revealTicking bool
 	revealMsg     int
 	revealPos     int
+	mdCacheOut    string
+	mdCacheIdx    int
+	mdCacheLen    int
+	mdCacheAt     time.Time
 	genStart      time.Time
 	modelFlash    time.Time
 	toasts        []toastItem
@@ -3428,18 +3432,35 @@ func applySelectionOverlay(frame string, sr, sc, er, ec int) string {
 	return strings.Join(lines, "\n")
 }
 
-func (m *Model) renderAssistantText(text string) string {
+func (m *Model) renderAssistantText(text string, idx int, streaming bool) string {
 	var ab strings.Builder
 	head := "◆ Harness"
 	if tok := len([]rune(strings.TrimSpace(text))) / 4; tok > 0 {
 		head += fmt.Sprintf("  · ~%d tok", tok)
 	}
 	ab.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(head) + "\n")
-	r := newMarkdownRenderer(max(20, m.viewport.Width-8))
-	if out, err := r.Render(text); err == nil {
-		ab.WriteString(strings.TrimRight(out, "\n"))
+	renderBody := func() string {
+		r := newMarkdownRenderer(max(20, m.viewport.Width-8))
+		if out, err := r.Render(text); err == nil {
+			return strings.TrimRight(out, "\n")
+		}
+		return text
+	}
+	if streaming {
+		// Highlight while streaming, but re-render at most ~2.5x/sec (or every
+		// 512 bytes) instead of every frame — keeps code highlighting without
+		// the O(n^2) cost that made long code blocks crawl.
+		now := time.Now()
+		if idx != m.mdCacheIdx || len(text)-m.mdCacheLen >= 512 ||
+			now.Sub(m.mdCacheAt) >= 400*time.Millisecond {
+			m.mdCacheOut = renderBody()
+			m.mdCacheIdx = idx
+			m.mdCacheLen = len(text)
+			m.mdCacheAt = now
+		}
+		ab.WriteString(m.mdCacheOut)
 	} else {
-		ab.WriteString(text)
+		ab.WriteString(renderBody())
 	}
 	boxW := max(30, m.viewport.Width-4)
 	box := lipgloss.NewStyle().Padding(1, 1).Width(boxW).
@@ -3548,7 +3569,7 @@ func (m *Model) renderLog() string {
 						}
 						revealRemaining -= len(text)
 					}
-					b.WriteString(m.renderAssistantText(text) + "\n\n")
+					b.WriteString(m.renderAssistantText(text, idx, revealRemaining >= 0) + "\n\n")
 				}
 				si++
 			}
@@ -3561,7 +3582,7 @@ func (m *Model) renderLog() string {
 					text = text[:max(0, revealRemaining)]
 				}
 				if strings.TrimSpace(text) != "" {
-					b.WriteString(m.renderAssistantText(text) + "\n\n")
+					b.WriteString(m.renderAssistantText(text, idx, revealRemaining >= 0) + "\n\n")
 				}
 			}
 		}

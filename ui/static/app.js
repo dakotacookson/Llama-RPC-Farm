@@ -9104,6 +9104,11 @@ function chatCodeHtml(code, lang) {
   if (l === "mermaid" || l === "mmd") {
     return `<pre class="mermaid">${escHtml(String(code))}</pre>`;
   }
+  // Safety cap: a pathologically large block is escaped, not highlighted.
+  if (String(code).length > 160000) {
+    const langClsBig = l ? ` language-${escHtml(l)}` : "";
+    return `<pre class="chat-code"><code class="hljs${langClsBig}">${escHtml(String(code))}</code></pre>`;
+  }
   let inner;
   try {
     if (hl && l && hl.getLanguage(l)) {
@@ -26675,8 +26680,7 @@ async function asstSend(opts = {}) {
         const txt = String(entry.text || "");
         const nowMs = performance.now();
         if (txt.length !== entry.mdLen &&
-            (!entry.mdAt || txt.length - (entry.mdLen || 0) >= 160 ||
-             nowMs - entry.mdAt > 250)) {
+            (!entry.mdAt || nowMs - entry.mdAt > 300)) {
           entry.md.innerHTML = assistantMd(txt);
           entry.mdLen = txt.length;
           entry.mdAt = nowMs;
