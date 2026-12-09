@@ -23327,7 +23327,7 @@ function _asstReasoningHtml(src, open = false) {
 
 function _asstToolMeta(t) {
   const name = String(t?.name || "tool");
-  let args = t?.rawArgs ?? t?.args;
+  let args = (t && String(t.rawArgs || "").trim()) ? t.rawArgs : t?.args;
   if (args && typeof args === "object") {
     try { args = JSON.stringify(args); } catch (_) { args = String(args); }
   }
@@ -26670,7 +26670,17 @@ async function asstSend(opts = {}) {
       const ms = memSig();
       if (ms !== lastMemSig) { lastMemSig = ms; live.mem.innerHTML = memHtml(); }
       if (live.reasonEntry) {
-        live.reasonMd.innerHTML = _asstReasoningBodyHtml(live.reasonEntry.text);
+        const re = live.reasonEntry;
+        const rt = String(re.text || "");
+        if (rt.length !== (re.plainLen || 0)) {
+          if (rt.length < (re.plainLen || 0)) {
+            re.md.textContent = rt;
+          } else {
+            re.md.appendChild(
+              document.createTextNode(rt.slice(re.plainLen || 0)));
+          }
+          re.plainLen = rt.length;
+        }
       }
       if (live.answerEntry) {
         // Render markdown while streaming, not only at the end. Reparse on a
@@ -26745,7 +26755,13 @@ async function asstSend(opts = {}) {
         startReason();
         return;
       }
-      if (ev.reasoning_done) { closeReason(); return; }
+      if (ev.reasoning_done) {
+        if (live.reasonEntry) {
+          try { live.reasonMd.innerHTML =
+            _asstReasoningBodyHtml(live.reasonEntry.text); } catch (_) {}
+        }
+        closeReason(); return;
+      }
       if (ev.todos) {
         const cid = ev.todos.chat_id || "";
         if (!cid || cid === (_asst.chatId || "")) {
