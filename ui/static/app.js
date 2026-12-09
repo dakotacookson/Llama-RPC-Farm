@@ -26679,12 +26679,17 @@ async function asstSend(opts = {}) {
         const entry = live.answerEntry;
         const txt = String(entry.text || "");
         const nowMs = performance.now();
-        if (txt.length !== entry.mdLen &&
-            (!entry.mdAt || nowMs - entry.mdAt > 300)) {
-          entry.md.innerHTML = assistantMd(txt);
-          entry.mdLen = txt.length;
-          entry.mdAt = nowMs;
-          entry.rawCarry = "";
+        // Streaming: append plain text as it arrives (no whole-block
+        // re-render). This never duplicates/drops text or reflows the code
+        // box; the final highlighted markdown render happens on completion.
+        if (txt.length !== (entry.plainLen || 0)) {
+          if (txt.length < (entry.plainLen || 0)) {
+            entry.md.textContent = txt;
+          } else {
+            entry.md.appendChild(
+              document.createTextNode(txt.slice(entry.plainLen || 0)));
+          }
+          entry.plainLen = txt.length;
         }
         holder.classList.remove("thinking");
         holder.classList.add("answering");

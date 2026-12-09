@@ -3447,18 +3447,10 @@ func (m *Model) renderAssistantText(text string, idx int, streaming bool) string
 		return text
 	}
 	if streaming {
-		// Highlight while streaming, but re-render at most ~2.5x/sec (or every
-		// 512 bytes) instead of every frame — keeps code highlighting without
-		// the O(n^2) cost that made long code blocks crawl.
-		now := time.Now()
-		if idx != m.mdCacheIdx || len(text)-m.mdCacheLen >= 512 ||
-			now.Sub(m.mdCacheAt) >= 400*time.Millisecond {
-			m.mdCacheOut = renderBody()
-			m.mdCacheIdx = idx
-			m.mdCacheLen = len(text)
-			m.mdCacheAt = now
-		}
-		ab.WriteString(m.mdCacheOut)
+		// While streaming: show the text plainly (fast, stable, no per-frame
+		// re-highlight or reveal truncation). Render highlighted markdown once
+		// the turn completes.
+		ab.WriteString(text)
 	} else {
 		ab.WriteString(renderBody())
 	}
@@ -3521,9 +3513,6 @@ func (m *Model) renderLog() string {
 			b.WriteString(tb + "\n\n")
 		}
 		revealRemaining := -1
-		if m.revealActive && idx == m.revealMsg {
-			revealRemaining = m.revealPos
-		}
 		if len(msg.Segments) > 0 {
 			segs := orderedSegments(msg.Segments)
 			for si := 0; si < len(segs); {
@@ -3569,7 +3558,7 @@ func (m *Model) renderLog() string {
 						}
 						revealRemaining -= len(text)
 					}
-					b.WriteString(m.renderAssistantText(text, idx, revealRemaining >= 0) + "\n\n")
+					b.WriteString(m.renderAssistantText(text, idx, m.busy && idx == m.curIndex) + "\n\n")
 				}
 				si++
 			}
@@ -3582,7 +3571,7 @@ func (m *Model) renderLog() string {
 					text = text[:max(0, revealRemaining)]
 				}
 				if strings.TrimSpace(text) != "" {
-					b.WriteString(m.renderAssistantText(text, idx, revealRemaining >= 0) + "\n\n")
+					b.WriteString(m.renderAssistantText(text, idx, m.busy && idx == m.curIndex) + "\n\n")
 				}
 			}
 		}
