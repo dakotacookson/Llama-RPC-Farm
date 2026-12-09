@@ -10996,9 +10996,9 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     hits = []
     context_ids = _doc_context_ids(c.messages)
     missing_docs = [d for d in c.pinned_docs if str(d) not in context_ids]
+    parts = []
     if c.pinned_docs and c.collection and missing_docs:
         budget = 40000
-        parts = []
         for did in list(dict.fromkeys(missing_docs))[:4]:
             try:
                 doc = await ingest.reconstruct(c.collection, str(did))
