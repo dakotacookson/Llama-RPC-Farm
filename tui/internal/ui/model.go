@@ -1267,12 +1267,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case revealTickMsg:
 		if m.revealActive && m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
 			s := m.chat.Messages[m.curIndex].Content
-			step := 1
 			backlog := len(s) - m.revealPos
-			if backlog > 160 {
-				step = 4
-			} else if backlog > 60 {
-				step = 2
+			// Keep up with fast generation: drain proportionally so the
+			// reveal does not keep typing long after the model finished.
+			step := 1 + backlog/12
+			if step > 32 {
+				step = 32
 			}
 			for i := 0; i < step; i++ {
 				m.revealPos = nextRevealPos(s, m.revealPos)

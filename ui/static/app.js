@@ -26675,8 +26675,8 @@ async function asstSend(opts = {}) {
         const txt = String(entry.text || "");
         const nowMs = performance.now();
         if (txt.length !== entry.mdLen &&
-            (!entry.mdAt || txt.length - (entry.mdLen || 0) >= 24 ||
-             nowMs - entry.mdAt > 120)) {
+            (!entry.mdAt || txt.length - (entry.mdLen || 0) >= 160 ||
+             nowMs - entry.mdAt > 250)) {
           entry.md.innerHTML = assistantMd(txt);
           entry.mdLen = txt.length;
           entry.mdAt = nowMs;
