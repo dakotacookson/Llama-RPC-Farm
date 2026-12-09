@@ -327,7 +327,6 @@ var localCommands = []commandSpec{
 	{"export", "Export a session (pick, or active to path)", false},
 	{"search", "Search sessions by title", false},
 	{"model", "Switch the base chat model", false},
-	{"backend", "Switch this chat's cloud harness backend", false},
 	{"agent-model", "Assign a model to an agent role", false},
 	{"provider-catalog", "List provider presets", false},
 	{"provider-remove", "Choose a provider to remove", false},
@@ -2864,85 +2863,6 @@ func (m *Model) saveChatCmd() tea.Cmd {
 			return errMsg{err}
 		}
 		return nil
-	}
-}
-
-func (m *Model) backendCmd(fields []string) tea.Cmd {
-	if len(fields) >= 2 && strings.TrimSpace(fields[1]) != "" {
-		m.backend = strings.TrimSpace(fields[1])
-		model := ""
-		if len(fields) >= 3 {
-			model = strings.TrimSpace(fields[2])
-		}
-		if model != "" {
-			m.harnessModel = model
-		}
-		m.settings.HarnessBackend = m.backend
-		m.settings.HarnessModel = m.harnessModel
-		label := "harness backend: " + m.backend
-		if m.harnessModel != "" {
-			label += " · " + m.harnessModel
-		}
-		return tea.Batch(
-			func() tea.Msg { return noticeMsg{label} },
-			m.saveSettingsCmd("harness backend updated"))
-	}
-	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-		defer cancel()
-		var r struct {
-			Default     string `json:"default"`
-			Definitions []struct {
-				ID        string `json:"id"`
-				Label     string `json:"label"`
-				Available bool   `json:"available"`
-				Code      string `json:"code"`
-				Models    []struct {
-					Value string `json:"value"`
-					Name  string `json:"name"`
-				} `json:"models"`
-				CurrentModel string `json:"current_model"`
-			} `json:"definitions"`
-		}
-		if err := m.client.Get(ctx, "/api/assistant/harness-backends", &r); err != nil {
-			return errMsg{err}
-		}
-		cur := m.backend
-		if cur == "" {
-			cur = r.Default
-		}
-		var b strings.Builder
-		b.WriteString("harness backend: " + cur)
-		if m.harnessModel != "" {
-			b.WriteString(" · " + m.harnessModel)
-		}
-		b.WriteString("\n")
-		for _, d := range r.Definitions {
-			state := "available"
-			if !d.Available {
-				state = d.Code
-				if state == "" {
-					state = "unavailable"
-				}
-			}
-			b.WriteString("  " + d.ID + " — " + d.Label + " (" + state + ")\n")
-			if len(d.Models) > 0 {
-				names := make([]string, 0, len(d.Models))
-				for _, md := range d.Models {
-					nm := md.Name
-					if nm == "" {
-						nm = md.Value
-					}
-					if md.Value == "default" {
-						nm = "Auto (" + nm + ")"
-					}
-					names = append(names, nm)
-				}
-				b.WriteString("      models: " + strings.Join(names, ", ") + "\n")
-			}
-		}
-		b.WriteString("use /backend <id> [model]; farm is the native loop")
-		return noticeMsg{b.String()}
 	}
 }
 
@@ -6555,8 +6475,6 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		return m.retryLastCmd()
 	case "board":
 		return m.openBoardPickerCmd()
-	case "backend":
-		return m.backendCmd(fields)
 	case "agent-model", "agent-models":
 		return m.agentModelCmd(fields)
 	case "reload":
@@ -6569,7 +6487,6 @@ func (m *Model) runCommand(line string) tea.Cmd {
 const helpText = `Harness terminal commands:
   /new [title]            new chat
   /session [name]         session picker, or open by name
-  /backend [id] [model]   show or set this chat's agent harness + model
   /agent-model [role] [model]  show or set a role's model (model "-" = chat)
   /delete [name]          delete chat (empty = picker)
   /stop                   stop the current model response
