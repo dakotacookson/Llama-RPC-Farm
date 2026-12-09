@@ -213,6 +213,12 @@ def request_key(request: Request) -> str:
         hdr = hdr[7:].strip()
     if not hdr:
         hdr = (request.headers.get("x-api-key") or "").strip()
+    if not hdr:
+        hdr = (request.query_params.get("api_key")
+               or request.query_params.get("key")
+               or request.query_params.get("token") or "").strip()
+    if not hdr:
+        hdr = (request.cookies.get("farm_swap_key") or "").strip()
     return hdr
 
 
@@ -334,6 +340,21 @@ def allow_for_ip(request: Request):
 
 
 GATEWAY_PATHS = ("v1/", "models", "health", "upstream")
+
+
+def expose_swap_ui() -> bool:
+    """Proxy llama-swap's own web UI through the keyed gateway.
+
+    Default ON when the app is serving HTTPS (FARM_TLS_CERT/KEY set); override
+    with FARM_EXPOSE_SWAP_UI=1/0. The UI and its asset/API paths are still
+    key-gated (header, ?api_key=, or the farm_swap_key cookie)."""
+    v = (os.environ.get("FARM_EXPOSE_SWAP_UI") or "").strip().lower()
+    if v in ("0", "false", "no", "off"):
+        return False
+    if v in ("1", "true", "yes", "on"):
+        return True
+    return bool(os.environ.get("FARM_TLS_CERT")
+                and os.environ.get("FARM_TLS_KEY"))
 GENERATE_PATHS = ("/v1/chat/completions", "/v1/completions",
                   "/v1/embeddings", "/v1/responses", "/v1/rerank",
                   "/v1/audio/", "/v1/images/", "/v1/systemone",
@@ -533,14 +554,34 @@ async def canonical_model(mid: str) -> str:
     return mid
 
 
+@app.middleware("http")
+async def _persist_swap_ui_key(request: Request, call_next):
+    resp = await call_next(request)
+    try:
+        qk = (request.query_params.get("api_key")
+              or request.query_params.get("key") or "").strip()
+        if qk and access_keys().get(qk):
+            resp.set_cookie(
+                "farm_swap_key", qk, httponly=True, samesite="lax",
+                secure=(request.url.scheme == "https"), max_age=86400)
+    except Exception:
+        pass
+    return resp
+
+
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE",
                                          "PATCH", "OPTIONS", "HEAD"])
 async def proxy(request: Request, path: str):
-    if not path.startswith(GATEWAY_PATHS) and path not in (
-            "", "docs", "ui"):
+    _is_api = path.startswith(GATEWAY_PATHS) or path in (
+        "", "docs", "ui")
+    _ui = expose_swap_ui()
+    if not _is_api and not _ui:
         # non-API paths (UI, logs stream etc.) are a farm-facing surface —
-        # gateway only exposes the OpenAI API + health probes
+        # gateway only exposes the OpenAI API + health probes unless the
+        # swap UI proxy is enabled.
         raise _not_found()
+    if _ui and not _is_api and request_key_name(request) is None:
+        return _gate_error("/" + path, 401, "invalid or missing API key")
     allow = allow_for_ip(request)
 
     body = await request.body()
