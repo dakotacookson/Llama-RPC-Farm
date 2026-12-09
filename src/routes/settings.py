@@ -396,7 +396,7 @@ async def save_settings(s: AppSettingsIn, r: Request):
             import swap_apply
             perf_push = await swap_apply.apply_swap_config(reason="performance_mode")
         except Exception as exc:
-            perf_push = {"pushed": False, "error": str(exc)}
+            perf_push = {"pushed": False}
             print(f"[perf-mode] swap push after settings save failed: {exc}")
     if "addons_plain_http" in s.model_fields_set:
         try:
@@ -420,7 +420,8 @@ async def save_settings(s: AppSettingsIn, r: Request):
         out["performance_push"] = {
             "pushed": bool(perf_push.get("pushed")),
             "models": len(perf_push.get("models") or []),
-            "error": str(perf_push.get("error") or ""),
+            "error": "" if perf_push.get("pushed")
+                     else "script push failed; see server log",
             "warnings": list(perf_push.get("warnings") or [])[:20]}
     if theme_event:
         import assistant_events
