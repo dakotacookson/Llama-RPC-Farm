@@ -4947,6 +4947,21 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 				m.modelFlash = time.Now()
 			}
 			m.settings.ChatModel = first
+			if strings.HasPrefix(first, "harness:") {
+				rest := strings.TrimPrefix(first, "harness:")
+				parts := strings.SplitN(rest, ":", 2)
+				m.backend = parts[0]
+				if len(parts) > 1 {
+					m.harnessModel = parts[1]
+				}
+				m.settings.HarnessBackend = m.backend
+				m.settings.HarnessModel = m.harnessModel
+			} else {
+				m.backend = ""
+				m.harnessModel = ""
+				m.settings.HarnessBackend = ""
+				m.settings.HarnessModel = ""
+			}
 		case "vision":
 			m.settings.VisionModel = first
 		case "audio":
@@ -5179,12 +5194,45 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			}
 		} else if strings.HasPrefix(choice, "prov:") {
 			pid := strings.TrimPrefix(choice, "prov:")
-			lp.Title = pid + " models"
-			prefix := "prov:" + pid + ":"
-			for _, id := range m.cfgData.Chat {
-				if strings.HasPrefix(id, prefix) {
-					lp.Items = append(lp.Items, pickerItem{ID: id, Label: strings.TrimPrefix(id, prefix), Selected: id == m.settings.ChatModel})
+			return func() tea.Msg {
+				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+				defer cancel()
+				plp := &listPicker{Kind: "model-list", Title: pid + " models", Multi: false}
+				seen := map[string]bool{}
+				prefix := "prov:" + pid + ":"
+				// The provider's own model list (cfg.Chat may not carry prov:
+				// entries unless a companion is connected).
+				var out struct {
+					Providers []map[string]any `json:"providers"`
 				}
+				if err := m.client.Get(ctx, "/api/assistant/providers", &out); err == nil {
+					for _, p := range out.Providers {
+						if fmt.Sprint(p["id"]) != pid {
+							continue
+						}
+						if nm := fmt.Sprint(p["name"]); nm != "" && nm != "<nil>" {
+							plp.Title = nm + " models"
+						}
+						if raw, ok := p["models"].([]any); ok {
+							for _, x := range raw {
+								mid := fmt.Sprint(x)
+								id := prefix + mid
+								seen[id] = true
+								plp.Items = append(plp.Items, pickerItem{ID: id, Label: mid, Selected: id == m.settings.ChatModel})
+							}
+						}
+					}
+				}
+				// Fallback: any prov: entries already in cfg.Chat.
+				for _, id := range m.cfgData.Chat {
+					if strings.HasPrefix(id, prefix) && !seen[id] {
+						plp.Items = append(plp.Items, pickerItem{ID: id, Label: strings.TrimPrefix(id, prefix), Selected: id == m.settings.ChatModel})
+					}
+				}
+				if len(plp.Items) == 0 {
+					return noticeMsg{"no models for provider " + pid + " — add them in Settings → Cloud"}
+				}
+				return listPickerMsg{lp: plp}
 			}
 		}
 		if len(lp.Items) == 0 {
@@ -7652,6 +7700,23 @@ func (m *Model) agentModelCmd(fields []string) tea.Cmd {
 
 func (m *Model) setModelCmd(id string) tea.Cmd {
 	m.settings.ChatModel = id
+	if strings.HasPrefix(id, "harness:") {
+		rest := strings.TrimPrefix(id, "harness:")
+		parts := strings.SplitN(rest, ":", 2)
+		m.backend = parts[0]
+		if len(parts) > 1 {
+			m.harnessModel = parts[1]
+		}
+		m.settings.HarnessBackend = m.backend
+		m.settings.HarnessModel = m.harnessModel
+	} else {
+		// One route at a time: a farm/local/cloud model clears any harness so
+		// it is never overridden by a stale backend/harness model.
+		m.backend = ""
+		m.harnessModel = ""
+		m.settings.HarnessBackend = ""
+		m.settings.HarnessModel = ""
+	}
 	m.modelFlash = time.Now()
 	m.refresh()
 	save := func() tea.Msg {
