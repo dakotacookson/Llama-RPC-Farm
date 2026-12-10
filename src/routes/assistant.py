@@ -13009,6 +13009,7 @@ async def desktop_git_status(request: Request):
 @router.get("/api/assistant/desktop/git/diff")
 async def desktop_git_diff(request: Request, path: str = "",
                            staged: bool = False):
+    path = _safe_repo_path(path)
     return await _desktop_read_job(
         request, "vcs_diff", {"path": path, "staged": staged})
 
@@ -13985,6 +13986,15 @@ async def _auto_reindex(owner: str, key: str, ws: str) -> None:
               level=logging.WARNING)
 
 
+def _safe_repo_path(path: str) -> str:
+    p = str(path or "").strip()
+    if not p:
+        return ""
+    if p.startswith(("/", "\\")) or ".." in p.replace("\\", "/").split("/"):
+        raise HTTPException(400, "path must stay inside the workspace")
+    return p
+
+
 def _repo_workspace(owner: str, key: str, chat_id: str) -> str:
     try:
         chat = _find_chat(_read_store(owner, key), chat_id) if chat_id else {}
@@ -14020,6 +14030,7 @@ async def repo_status(request: Request, chat_id: str = ""):
 @router.get("/api/assistant/repo/diff")
 async def repo_diff(request: Request, chat_id: str = "", path: str = "",
                     staged: bool = False):
+    path = _safe_repo_path(path)
     owner = _owner(request)
     key = _store_key(request)
     ws = _repo_workspace(owner, key, chat_id)
