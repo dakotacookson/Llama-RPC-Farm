@@ -338,7 +338,6 @@ var localCommands = []commandSpec{
 	{"prompts", "List or select prompt commands", false},
 	{"terminal", "Choose terminal on or off", false},
 	{"machine", "Choose the terminal machine backend", false},
-	{"code", "Toggle code-focused mode", false},
 	{"workspace", "Show or set this chat's code workspace", false},
 	{"index", "Index a git workspace into the code lane", false},
 	{"collection", "Choose a memory collection", false},
@@ -2510,7 +2509,6 @@ func (m *Model) beginSend(text string) tea.Cmd {
 		"prompts":          m.settings.Prompts,
 		"terminal_enabled": m.settings.Terminal,
 		"collection":       m.settings.Collection,
-		"code_mode":        m.settings.CodeMode,
 		"embedding_model":  m.settings.EmbeddingModel,
 		"chat_id":          chatID,
 		"images":           images,
@@ -3697,7 +3695,7 @@ func commandCategory(name string) string {
 	case "model", "decision", "provider-catalog", "provider-remove",
 		"provider-setup", "provider-add", "provider-models", "agent-model":
 		return "Models"
-	case "skills", "mcp", "prompts", "tools", "code", "workspace", "index":
+	case "skills", "mcp", "prompts", "tools", "workspace", "index":
 		return "Tools"
 	case "terminal", "machine", "image", "attach", "artifacts",
 		"artifact-download", "artifact-delete", "memory", "collection":
@@ -4584,7 +4582,6 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
 	add("agent_profile", "Agent profile", _orDash(s.AgentProfile))
-	add("code_mode", "Code mode", _onOff(s.CodeMode))
 	add("terminal", "Terminal tool", _onOff(s.Terminal))
 	add("machine", "Terminal machine", m.currentMachineLabel())
 	add("skills", "Skills", fmt.Sprintf("%d selected", len(s.Skills)))
@@ -4901,10 +4898,6 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 				items = append(items, pickerItem{ID: x.Slug, Label: x.Slug, Desc: x.Description, Selected: sel[x.Slug]})
 			}
 			return m.openSettingsValue("prompts", "Prompt commands", true, items)
-		case "code_mode":
-			m.settings.CodeMode = !m.settings.CodeMode
-			m.listPicker = m.buildSettingsPicker()
-			return m.saveSettingsCmd("settings updated")
 		case "terminal":
 			m.settings.Terminal = !m.settings.Terminal
 			m.listPicker = m.buildSettingsPicker()
@@ -5265,12 +5258,6 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 	case "machine":
 		if len(ids) > 0 {
 			return m.setMachineCmd(ids[0])
-		}
-		return nil
-	case "code-mode":
-		if len(ids) > 0 {
-			m.settings.CodeMode = ids[0] == "on"
-			return m.saveSettingsCmd("code mode " + _onOff(m.settings.CodeMode))
 		}
 		return nil
 	case "terminal":
@@ -6279,21 +6266,6 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			}
 		}
 		return m.noticeCmd("unknown machine: " + arg)
-	case "code":
-		if arg == "" {
-			lp := &listPicker{Kind: "code-mode", Title: "Code mode"}
-			for _, v := range []string{"on", "off"} {
-				lp.Items = append(lp.Items, pickerItem{ID: v, Label: v,
-					Selected: (v == "on") == m.settings.CodeMode})
-			}
-			if !m.settings.CodeMode {
-				lp.Cursor = 1
-			}
-			return func() tea.Msg { return listPickerMsg{lp} }
-		}
-		m.settings.CodeMode = strings.EqualFold(arg, "on") ||
-			strings.EqualFold(arg, "true") || arg == "1"
-		return m.saveSettingsCmd(fmt.Sprintf("code mode %v", m.settings.CodeMode))
 	case "workspace":
 		if arg == "" {
 			return m.openSettingsEdit("chat_workspace", "Code workspace", m.chat.Workspace)
@@ -6511,7 +6483,6 @@ const helpText = `Harness terminal commands:
   /prompts [a,b]          select prompt commands
   /terminal [on|off]      terminal tool (empty = picker)
   /machine [id]           choose terminal machine backend
-  /code [on|off]          code-focused mode (empty = picker)
   /workspace [path]       set this chat's code workspace (empty = form)
   /index [path] [coll]    index a farm-host git workspace (empty = form)
   /collection <name>      memory collection
