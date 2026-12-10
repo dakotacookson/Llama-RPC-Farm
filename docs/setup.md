@@ -321,6 +321,10 @@ minutes between streamed chunks (prefill, RPC backends, memory pressure).
   automatically; check the generated script's port line.
 - **Agent token missing** — set it in the Machines tab (stored in the
   vault); generated scripts read it from `swap-secrets.env`.
+- **llama-swap disappears** — the swap gateway now self-heals: a failed
+  upstream connection launches llama-swap and retries once, and a 5s watchdog
+  restarts it when `:8080` stops answering. Failed heals back off for 30s.
+  This also restarts swap if it was stopped intentionally.
 - **llama-swap exits and stays down after a kill** — a bare SIGTERM exits
   "cleanly" and `Restart=on-failure` skips respawn; bounce the unit
   (`systemctl --user restart llama-swap`) — `./restart.sh --full` does
