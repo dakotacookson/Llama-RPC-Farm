@@ -5156,10 +5156,16 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "`run_terminal` instructions; the tool uses the farm gateway with "
             "the current key's scoping and usage accounting. Never let the "
             "decision model override an explicit user instruction.")
+    _harness_model = str(c.model or "").startswith("harness:")
     try:
-        cap_total = assistant_agents.capacity_for_model(c.model)
-        cap_sub = assistant_agents.subagent_capacity(c.model)
-        cap_ctx = assistant_agents.context_per_slot(c.model)
+        if _harness_model:
+            cap_total = assistant_agents.HARNESS_SUBAGENT_CONCURRENCY + 1
+            cap_sub = assistant_agents.HARNESS_SUBAGENT_CONCURRENCY
+            cap_ctx = 0
+        else:
+            cap_total = assistant_agents.capacity_for_model(c.model)
+            cap_sub = assistant_agents.subagent_capacity(c.model)
+            cap_ctx = assistant_agents.context_per_slot(c.model)
     except Exception:
         cap_total = cap_sub = cap_ctx = 0
     if getattr(c, "continue_turn", False):
@@ -5168,6 +5174,14 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "spawn sub-agents during this turn; the turn may be running on a "
             "fallback/handoff target and delegation would race or corrupt the "
             "ACP session. Do the work yourself.")
+    elif cap_sub > 0 and _harness_model:
+        parts.append(
+            f"Delegation: selected harness `{c.model}` supports up to {cap_sub} "
+            "farm sub-agents. Each farm sub-agent is a separate ACP session with "
+            "its own context — effectively another concurrent logged-in user "
+            "session, not Kiro's internal sub-agents. Use `spawn_agents` for "
+            "farm delegation and `wait_agents` for reports; do not count Kiro's "
+            "internal agents against this limit.")
     elif cap_sub > 0:
         ctx_bit = f" Each slot gets about {cap_ctx} tokens of context." if cap_ctx else ""
         parts.append(
@@ -9357,7 +9371,12 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
                 except Exception as e:  # noqa: BLE001
                     errors.append(f"{model}: {e}")
                     continue
-            if assistant_agents.subagent_capacity(model) <= 0:
+            if model.startswith("harness:"):
+                if (assistant_agents.active_count_for_model(owner, model)
+                        >= assistant_agents.HARNESS_SUBAGENT_CONCURRENCY):
+                    errors.append(f"{model}: harness ACP sub-agent limit reached")
+                    continue
+            elif assistant_agents.subagent_capacity(model) <= 0:
                 errors.append(f"{model}: no spare inference slots for sub-agents")
                 continue
             a = assistant_agents.create(
