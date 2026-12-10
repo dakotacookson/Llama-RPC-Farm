@@ -37,7 +37,7 @@ function renderCloud3D(canvasId, points, opts) {
     P[i * 3 + 2] = points[i].z;
     const _coll = points[i].coll || "";
     if (!collColors.has(_coll)) collColors.set(_coll, vizPal[collColors.size % vizPal.length]);
-    col[i] = collColors.get(_coll) || th.accent;
+    col[i] = points[i].color || collColors.get(_coll) || th.accent;
     lab[i] = points[i].label || "";
     collA[i] = points[i].coll || "";
     idIndex.set(_id, i);
@@ -320,7 +320,7 @@ function renderCloud3D(canvasId, points, opts) {
       P[i * 3] = p.x; P[i * 3 + 1] = p.y; P[i * 3 + 2] = p.z;
       const _coll = p.coll || "";
       if (!collColors.has(_coll)) collColors.set(_coll, vizPal[collColors.size % vizPal.length]);
-      col[i] = collColors.get(_coll) || th.accent;
+      col[i] = p.color || collColors.get(_coll) || th.accent;
       lab[i] = p.label || ""; collA[i] = p.coll || "";
       idIndex.set(_id, i);
     }

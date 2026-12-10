@@ -166,7 +166,7 @@ function renderBrain(canvasId, points, opts) {
     by[i] = s[1] * ry * 0.82 + oy;
     const _coll = points[i].coll || "";
     if (!collColors.has(_coll)) collColors.set(_coll, vizPal[collColors.size % vizPal.length]);
-    col[i] = collColors.get(_coll) || th.accent;
+    col[i] = points[i].color || collColors.get(_coll) || th.accent;
     lab[i] = points[i].label || "";
     collA[i] = points[i].coll || "";
   }
@@ -505,7 +505,7 @@ function renderBrain3D(canvasId, points, opts) {
     P[i * 3 + 2] = pz;
     const _coll = points[i].coll || "";
     if (!collColors.has(_coll)) collColors.set(_coll, vizPal[collColors.size % vizPal.length]);
-    col[i] = collColors.get(_coll) || th.accent;
+    col[i] = p.color || collColors.get(_coll) || th.accent;
     lab[i] = points[i].label || "";
     idA[i] = String(points[i].id != null ? points[i].id : i);
     collA[i] = points[i].coll || "";
