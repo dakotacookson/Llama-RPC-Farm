@@ -25702,6 +25702,10 @@ async function _asstHandleRemoteChatDeleted(ids) {
 }
 
 async function _asstNewChat(silent = false) {
+  if (_asst.busy || _asst.requestActive || _asst.streaming) {
+    toast("Finish or stop the current response before starting a new chat", "warn");
+    return;
+  }
   try { _asstTtsStop(); } catch (_) {}
   _asst.chatId = null;
   _asst.activeChatMeta = null;
@@ -25722,6 +25726,10 @@ async function _asstNewChat(silent = false) {
 
 async function _asstUndoChat() {
   if (!_asst.chatId) return;
+  if (_asst.busy || _asst.requestActive || _asst.streaming) {
+    toast("Finish or stop the current response first", "warn");
+    return;
+  }
   const msgs = _asst.history || [];
   let lastUser = -1;
   for (let i = msgs.length - 1; i >= 0; i--) {
@@ -25777,6 +25785,10 @@ async function _asstImportChat(file) {
 
 async function _asstClearChat() {
   if (!_asst.chatId) return;
+  if (_asst.busy || _asst.requestActive || _asst.streaming) {
+    toast("Finish or stop the current response first", "warn");
+    return;
+  }
   try {
     const c = await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}/clear`, {});
     _asst.history = [];
@@ -25804,6 +25816,10 @@ async function _asstDeleteChat(id = "") {
   _asst.chatList = (_asst.chatList || []).filter(c => c.id !== cid);
   if (wasActive) {
     // Local-first: remove the chat and open a fresh local chat immediately.
+    // Stop any live stream first so it cannot write into the new chat.
+    try { _asst.abort?.abort(); } catch (_) {}
+    _asst.abort = null;
+    _asst.busy = false; _asst.streaming = false; _asst.requestActive = false;
     await _asstNewChat(true);
   } else {
     _asstRenderChatList();
