@@ -18821,9 +18821,14 @@ function renderCloud3D(canvasId, points, opts) {
           if (i !== undefined) actCache.push(i);
         }
       }
-      _drawNeuronFiring(ctx, sxA, syA, actCache, th, glow, ts, 460, false,
-                        edges);
-      const lit = _boltLinksScreen(sxA, syA, actCache,
+      let act = actCache;
+      if (act.length > 120) {
+        const step = act.length / 120, sampled = [];
+        for (let k = 0; k < 120; k++) sampled.push(act[Math.floor(k * step)]);
+        act = sampled;
+      }
+      _drawNeuronFiring(ctx, sxA, syA, act, th, glow, ts, 460, false, edges);
+      const lit = _boltLinksScreen(sxA, syA, act,
         Math.min(w, h) * 0.22, edges, true);
       _drawActivityLines(ctx, sxA, syA, lit, th, glow, ts);
     }
