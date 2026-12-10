@@ -18573,7 +18573,7 @@ function renderCloud3D(canvasId, points, opts) {
   const FOCUS_ZOOM = 3.2;
   let actCache = [], actRev = -1;
   const t0 = performance.now();
-  const entrance = opts.entranceMs || 1400;
+  const entrance = (opts.entranceMs != null ? opts.entranceMs : 1400);
   const targetMs = N > 8000 ? 34 : N > 3000 ? 24 : 16;
 
   function frame(ts) {
@@ -19321,7 +19321,7 @@ function renderBrain3D(canvasId, points, opts) {
   let actCache = [], actRev = -1;
   const buckets = [[], [], []];
   const t0 = performance.now();
-  const entrance = opts.entranceMs || 1600;
+  const entrance = (opts.entranceMs != null ? opts.entranceMs : 1600);
   const targetMs = N > 8000 ? 34 : N > 3000 ? 24 : 16;
 
   function frame(ts) {
