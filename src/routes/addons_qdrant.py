@@ -6,6 +6,7 @@ key may only call collection-scoped Qdrant endpoints for its own
 collections; docker lifecycle + collection creation are admin-only.
 """
 import json
+import math
 import threading
 from typing import Any
 
@@ -520,6 +521,57 @@ def _search_edges(name, ids, vecs, k=2, batch=64):
     return edges
 
 
+def _semantic_layout(coords, pts, edges, iterations=10, alpha=0.42):
+    """Pull semantic neighbours together before the visualizer draws them.
+
+    PCA keeps global variance but often separates kNN neighbours. A short
+    Laplacian relaxation on the real kNN graph groups connected points while
+    re-normalising so the overall cloud does not collapse.
+    """
+    n = min(len(coords), len(pts))
+    if n < 3 or not edges:
+        return coords
+    ids = {str(p.get("id")): i for i, p in enumerate(pts[:n])}
+    adj = [[] for _ in range(n)]
+    for e in edges:
+        try:
+            a, b = ids[str(e[0])], ids[str(e[1])]
+        except (KeyError, IndexError):
+            continue
+        if a == b:
+            continue
+        adj[a].append(b)
+        adj[b].append(a)
+    work = [[float(c[0]), float(c[1]), float(c[2])]
+            for c in coords[:n]]
+    for _ in range(max(1, iterations)):
+        nxt = []
+        for i, c in enumerate(work):
+            nb = adj[i]
+            if not nb:
+                nxt.append(c)
+                continue
+            ax = ay = az = 0.0
+            for j in nb:
+                q = work[j]
+                ax += q[0]; ay += q[1]; az += q[2]
+            m = len(nb)
+            nxt.append([c[0] * (1 - alpha) + (ax / m) * alpha,
+                        c[1] * (1 - alpha) + (ay / m) * alpha,
+                        c[2] * (1 - alpha) + (az / m) * alpha])
+        work = nxt
+        mx = sum(c[0] for c in work) / n
+        my = sum(c[1] for c in work) / n
+        mz = sum(c[2] for c in work) / n
+        radius = max((math.hypot(c[0] - mx, c[1] - my, c[2] - mz)
+                       for c in work), default=0.0) or 1.0
+        work = [[(c[0] - mx) / radius, (c[1] - my) / radius,
+                 (c[2] - mz) / radius] for c in work]
+    if len(coords) > n:
+        work.extend(list(c) for c in coords[n:])
+    return work
+
+
 _EDGE_LOCK = threading.Lock()
 _EDGE_CACHE = {}
 
@@ -612,13 +664,14 @@ def points3d(name: str, request: Request, max: int = 20000):
     if not pts:
         return {"points": [], "count": 0, "dim": dim, "method": "none"}
     coords, method = viz.project([p["v"] for p in pts])
+    edges = _semantic_edges(name, pts)
+    coords = _semantic_layout(coords, pts, edges)
     out = []
     for i, p in enumerate(pts):
         c = list(coords[i]) if i < len(coords) else []
         c = (c + [0.0, 0.0, 0.0])[:3]  # projector may return <3 axes
         out.append({"id": p["id"], "label": p["label"],
                     "x": c[0], "y": c[1], "z": c[2]})
-    edges = _semantic_edges(name, pts)
     return {"points": out, "count": len(out), "dim": dim, "method": method,
             "edges": edges}
 
