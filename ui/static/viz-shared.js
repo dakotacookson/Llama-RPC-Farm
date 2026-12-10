@@ -29,7 +29,7 @@ function _vizMapEdges(points, raw) {
 
 
 function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks,
-                           realEdges) {
+                           realEdges, levels) {
   if (!act.length) return;
   const tt = ts || 0;
   ctx.globalCompositeOperation = "lighter";
@@ -74,27 +74,31 @@ function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks,
     }
   }
   for (const [ia, ib] of links) {
+    const lv = levels ? Math.min(levels.get(ia) || 0, levels.get(ib) || 0) : 1;
+    if (lv <= 0.01) continue;
     const dx = sx[ib] - sx[ia], dy = sy[ib] - sy[ia];
-    ctx.globalAlpha = 0.10 * glow;
+    ctx.globalAlpha = 0.10 * glow * lv;
     ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(sx[ia], sy[ia]); ctx.lineTo(sx[ib], sy[ib]); ctx.stroke();
     for (const off of [0, 0.5]) {
       const t = ((tt / 800 + ((ia + ib) % 11) * 0.09 + off) % 1);
       const px = sx[ia] + dx * t, py = sy[ia] + dy * t;
-      ctx.globalAlpha = 0.9 * glow * (0.4 + 0.6 * Math.sin(Math.PI * t));
+      ctx.globalAlpha = 0.9 * glow * (0.4 + 0.6 * Math.sin(Math.PI * t)) * lv;
       ctx.beginPath(); ctx.arc(px, py, 2.0, 0, 6.2832); ctx.fill();
     }
   }
   }
   for (const i of act) {
+    const lv = levels ? (levels.get(i) || 0) : 1;
+    if (lv <= 0.01) continue;
     const ph = (i % 13) * 0.5;
     const t = ((tt / 900 + ph) % 1);
     const rr = 3 + t * 12;
-    ctx.globalAlpha = (1 - t) * 0.30 * glow;
+    ctx.globalAlpha = (1 - t) * 0.30 * glow * lv;
     ctx.lineWidth = 1;
     ctx.beginPath(); ctx.arc(sx[i], sy[i], rr, 0, 6.2832); ctx.stroke();
     const flash = 0.65 + 0.35 * Math.sin(tt / 110 + ph * 3);
-    ctx.globalAlpha = glow * flash;
+    ctx.globalAlpha = glow * flash * lv;
     ctx.beginPath(); ctx.arc(sx[i], sy[i], 2.2 + 1.2 * flash, 0, 6.2832); ctx.fill();
   }
   ctx.globalAlpha = 1;
@@ -172,7 +176,7 @@ function _boltLinks3D(P, act, maxD, realEdges, requireBoth, allowFallback) {
   return out;
 }
 
-function _drawActivityLines(ctx, sx, sy, links, th, glow, ts) {
+function _drawActivityLines(ctx, sx, sy, links, th, glow, ts, levels) {
   if (!links || !links.length) return;
   const tt = ts || 0;
   ctx.globalCompositeOperation = "lighter";
@@ -180,13 +184,15 @@ function _drawActivityLines(ctx, sx, sy, links, th, glow, ts) {
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   for (const [a, b] of links) {
+    const lv = levels ? Math.min(levels.get(a) || 0, levels.get(b) || 0) : 1;
+    if (lv <= 0.01) continue;
     const pulse = 0.5 + 0.5 * Math.sin(tt / 260 + (a + b) % 7);
     ctx.beginPath();
     ctx.moveTo(sx[a], sy[a]); ctx.lineTo(sx[b], sy[b]);
-    ctx.globalAlpha = 0.10 * glow * (0.6 + 0.4 * pulse);
+    ctx.globalAlpha = 0.10 * glow * (0.6 + 0.4 * pulse) * lv;
     ctx.lineWidth = 5;
     ctx.stroke();
-    ctx.globalAlpha = (0.42 + 0.22 * pulse) * glow;
+    ctx.globalAlpha = (0.42 + 0.22 * pulse) * glow * lv;
     ctx.lineWidth = 1.1;
     ctx.stroke();
   }
@@ -195,7 +201,7 @@ function _drawActivityLines(ctx, sx, sy, links, th, glow, ts) {
 }
 
 
-function _drawLightning(ctx, sx, sy, act, links, th, glow, ts, opts) {
+function _drawLightning(ctx, sx, sy, act, links, th, glow, ts, opts, levels) {
   // Jagged bolts between precomputed active pairs; used by Brain mode.
   // opts.orbit routes links around the outline instead of through the middle.
   if (!act.length) return;
@@ -207,6 +213,8 @@ function _drawLightning(ctx, sx, sy, act, links, th, glow, ts, opts) {
   ctx.lineJoin = "round";
   ctx.lineCap = "round";
   for (const [ia, ib] of links) {
+    const lv = levels ? Math.min(levels.get(ia) || 0, levels.get(ib) || 0) : 1;
+    if (lv <= 0.01) continue;
     const dx = sx[ib] - sx[ia], dy = sy[ib] - sy[ia];
     const len = Math.hypot(dx, dy);
     if (len < 2) continue;
@@ -256,10 +264,10 @@ function _drawLightning(ctx, sx, sy, act, links, th, glow, ts, opts) {
       for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
       ctx.stroke();
     };
-    ctx.globalAlpha = 0.16 * glow;
+    ctx.globalAlpha = 0.16 * glow * lv;
     ctx.lineWidth = 6;
     stroke();
-    ctx.globalAlpha = (0.7 + 0.3 * Math.sin(phase * 2)) * glow;
+    ctx.globalAlpha = (0.7 + 0.3 * Math.sin(phase * 2)) * glow * lv;
     ctx.lineWidth = 1.5;
     stroke();
     if (pts.length < 2) continue;
@@ -269,13 +277,15 @@ function _drawLightning(ctx, sx, sy, act, links, th, glow, ts, opts) {
     const ft = Math.max(0, Math.min(1, t * seg - k));
     const px = pts[k][0] + (pts[k + 1][0] - pts[k][0]) * ft;
     const py = pts[k][1] + (pts[k + 1][1] - pts[k][1]) * ft;
-    ctx.globalAlpha = 0.9 * glow * (0.35 + 0.65 * Math.sin(Math.PI * t));
+    ctx.globalAlpha = 0.9 * glow * (0.35 + 0.65 * Math.sin(Math.PI * t)) * lv;
     ctx.beginPath(); ctx.arc(px, py, 1.9, 0, 6.2832); ctx.fill();
   }
   for (const i of act) {
+    const lv = levels ? (levels.get(i) || 0) : 1;
+    if (lv <= 0.01) continue;
     const ph = (i % 13) * 0.5;
     const flash = 0.5 + 0.5 * Math.sin(tt / 95 + ph * 4);
-    ctx.globalAlpha = glow * flash * 0.5;
+    ctx.globalAlpha = glow * flash * 0.5 * lv;
     ctx.beginPath(); ctx.arc(sx[i], sy[i], 1.4 + 1.3 * flash, 0, 6.2832); ctx.fill();
   }
   ctx.globalAlpha = 1;

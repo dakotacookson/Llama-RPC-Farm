@@ -520,7 +520,7 @@ function renderBrain3D(canvasId, points, opts) {
   let focusIdx = null, focusLast = null, focusAmt = 0, focusNeighbors = new Set();
   let panX = 0, panY = 0;
   const FOCUS_ZOOM = 2.2;
-  let actCache = [], actRev = -1;
+  let actLevels = new Map(), actTarget = new Set(), actRev = -1;
   const buckets = [[], [], []];
   const t0 = performance.now();
   const entrance = (opts.entranceMs != null ? opts.entranceMs : 1600);
@@ -614,7 +614,21 @@ function renderBrain3D(canvasId, points, opts) {
     const hotTarget = _vizActivityActive() ? 1 : 0;
     const fadeMs = hotTarget > glow ? 380 : 900;
     glow += (hotTarget - glow) * Math.min(1, (dt || 16) / fadeMs);
-    const hot = glow > 0.02;
+    if (actRev !== _vizRev) {
+      actRev = _vizRev;
+      actTarget = new Set();
+      for (const id of _vizActivity.ids) {
+        const i = idIndex.get(id);
+        if (i !== undefined) actTarget.add(i);
+      }
+    }
+    const fdt = dt || 16;
+    for (const [i, lv] of actLevels) {
+      const nl = lv + (actTarget.has(i) ? fdt / 320 : -fdt / 900);
+      if (nl <= 0) actLevels.delete(i); else actLevels.set(i, Math.min(1, nl));
+    }
+    for (const i of actTarget) if (!actLevels.has(i)) actLevels.set(i, 0);
+    const hot = glow > 0.02 || actLevels.size > 0;
     // faint additive halo only
     const idleCol = _desat(th.accent, 0.72);
     ctx.globalCompositeOperation = "lighter";
@@ -649,27 +663,17 @@ function renderBrain3D(canvasId, points, opts) {
       ctx.fill();
     }
     if (hot) {
-      if (actRev !== _vizRev) {
-        actRev = _vizRev;
-        actCache = [];
-        for (const id of _vizActivity.ids) {
-          const i = idIndex.get(id);
-          if (i !== undefined) actCache.push(i);
-        }
-      }
-      let act = actCache;
+      const allAct = Array.from(actLevels.keys());
+      let act = allAct;
       if (act.length > 120) {
         const step = act.length / 120, sampled = [];
         for (let k = 0; k < 120; k++) sampled.push(act[Math.floor(k * step)]);
         act = sampled;
       }
-      // Server edges are real semantic/entity links, so keep them all (the
-      // orbit routing keeps them outside the brain). Only fallback spatial
-      // edges are capped, to avoid arbitrary cross-brain chords.
       const edgeCap = (opts.edges && opts.edges.length) ? 0.85 : 0.55;
-      const bolts = _boltLinks3D(P, act, edgeCap, edges, true, false);
+      const bolts = _boltLinks3D(P, allAct, edgeCap, edges, true, false);
       _drawLightning(ctx, sxP, syP, act, bolts, th, glow, ts,
-                     { orbit: true, cx: w / 2, cy: h / 2 });
+                     { orbit: true, cx: w / 2, cy: h / 2 }, actLevels);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
