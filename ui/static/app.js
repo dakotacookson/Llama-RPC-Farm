@@ -29197,6 +29197,13 @@ setInterval(() => {
           (i === cmState.order.length - 1 ? "disabled" : "") + '>↓</button>' +
         '<button type="button" class="small danger cm-del" data-i="' + i + '" title="Remove">✕</button>' +
       "</div>").join("");
+    try {
+      (box.querySelectorAll("select.cm-sel") || []).forEach((sel) => {
+        if (typeof _modelPickerAttach === "function") {
+          _modelPickerAttach(sel, "Continue mode · model");
+        }
+      });
+    } catch (_) {}
   }
   async function cmLoad(force) {
     if (cmState.loaded && !force) return;

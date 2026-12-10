@@ -4821,6 +4821,30 @@ func _optionItems(options []string, current string, addNone bool) []pickerItem {
 	return items
 }
 
+func (m *Model) continueModelItems() []pickerItem {
+	var items []pickerItem
+	for _, id := range m.cfgData.Chat {
+		items = append(items, pickerItem{ID: id, Label: id})
+	}
+	return items
+}
+
+func (m *Model) continueOrderModelPicker(kind, title, meta string) *listPicker {
+	return &listPicker{Kind: kind, Title: title, Meta: meta, Multi: false,
+		Items: m.continueModelItems()}
+}
+
+func (m *Model) continueOrderPicker() *listPicker {
+	items := []pickerItem{}
+	for i, v := range m.settings.ContinueOrder {
+		items = append(items, pickerItem{ID: fmt.Sprintf("item:%d", i),
+			Label: fmt.Sprintf("%d. %s", i+1, v)})
+	}
+	items = append(items, pickerItem{ID: "add", Label: "＋ Add model…"})
+	return &listPicker{Kind: "continue-order", Title: "Continue order",
+		Multi: false, Items: items}
+}
+
 func (m *Model) openSettingsValue(meta, title string, multi bool, items []pickerItem) tea.Cmd {
 	lp := &listPicker{Kind: "settings-value", Meta: meta, Title: title, Multi: multi, Items: items}
 	for i, it := range lp.Items {
@@ -4906,6 +4930,70 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 		}
 	}
 	switch lp.Kind {
+	case "continue-order":
+		if len(ids) == 0 {
+			return nil
+		}
+		ch := ids[0]
+		if ch == "add" {
+			lp2 := m.continueOrderModelPicker("continue-order-add",
+				"Add continue model", "")
+			return func() tea.Msg { return listPickerMsg{lp: lp2} }
+		}
+		if strings.HasPrefix(ch, "item:") {
+			idx := strings.TrimPrefix(ch, "item:")
+			lp2 := &listPicker{Kind: "continue-order-edit", Meta: idx,
+				Title: "Edit entry", Multi: false,
+				Items: []pickerItem{
+					{ID: "up", Label: "Move up"},
+					{ID: "down", Label: "Move down"},
+					{ID: "replace", Label: "Replace model…"},
+					{ID: "remove", Label: "Remove"},
+				}}
+			return func() tea.Msg { return listPickerMsg{lp: lp2} }
+		}
+		return nil
+	case "continue-order-edit":
+		if len(ids) == 0 {
+			return nil
+		}
+		idx, _ := strconv.Atoi(lp.Meta)
+		order := m.settings.ContinueOrder
+		if idx < 0 || idx >= len(order) {
+			return nil
+		}
+		switch ids[0] {
+		case "up":
+			if idx > 0 {
+				order[idx-1], order[idx] = order[idx], order[idx-1]
+			}
+		case "down":
+			if idx+1 < len(order) {
+				order[idx+1], order[idx] = order[idx], order[idx+1]
+			}
+		case "remove":
+			order = append(order[:idx], order[idx+1:]...)
+		case "replace":
+			lp2 := m.continueOrderModelPicker("continue-order-set",
+				"Replace model", lp.Meta)
+			return func() tea.Msg { return listPickerMsg{lp: lp2} }
+		}
+		m.settings.ContinueOrder = order
+		m.listPicker = m.continueOrderPicker()
+		return m.saveSettingsCmd("continue order updated")
+	case "continue-order-add":
+		if len(ids) > 0 && ids[0] != "" {
+			m.settings.ContinueOrder = append(m.settings.ContinueOrder, ids[0])
+		}
+		m.listPicker = m.continueOrderPicker()
+		return m.saveSettingsCmd("continue order updated")
+	case "continue-order-set":
+		idx, _ := strconv.Atoi(lp.Meta)
+		if len(ids) > 0 && idx >= 0 && idx < len(m.settings.ContinueOrder) {
+			m.settings.ContinueOrder[idx] = ids[0]
+		}
+		m.listPicker = m.continueOrderPicker()
+		return m.saveSettingsCmd("continue order updated")
 	case "boards", "boards-empty":
 		if len(ids) == 0 {
 			return nil
@@ -5057,9 +5145,9 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			m.listPicker = m.buildSettingsPicker()
 			return m.saveSettingsCmd("continue mode " + _onOff(m.settings.ContinueMode))
 		case "continue_order":
-			return m.openSettingsEdit("continue_order",
-				"Continue order (comma-separated model ids)",
-				strings.Join(m.settings.ContinueOrder, ", "))
+			m.listPicker = m.continueOrderPicker()
+			m.refresh()
+			return m.animCmd()
 		case "dream_interval":
 			return m.openSettingsEdit("dream_interval",
 				"Dream interval (hours, 1-168)",
