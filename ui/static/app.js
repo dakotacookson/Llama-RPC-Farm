@@ -19813,7 +19813,8 @@ function _asstFillModelSelect(id, list, withNone) {
   let _continuePrimary = false;
   try {
     const cm = window._cmGetState ? window._cmGetState() : null;
-    _continuePrimary = id === "#asst-chat" && !!(cm && cm.enabled);
+    _continuePrimary = id === "#asst-chat" &&
+      !!(window._cmEnabled || (cm && cm.enabled));
   } catch (_) {}
   sel.innerHTML = _asstModelOptionsHtml(all, withNone || _continuePrimary,
                                          id === "#asst-chat" || id === "#asst-vision") ||
@@ -27160,6 +27161,17 @@ function _asstApplySettings(s) {
     if ([...el.options].some(o => o.value === val)) el.value = val;
   };
   setSel("#asst-chat", s.chat_model);
+  window._cmEnabled = !!s.continue_mode;
+  if (s.continue_mode && !s.chat_model && (!s.harness_backend || s.harness_backend === "farm")) {
+    const _chatPick = $("#asst-chat");
+    if (_chatPick) {
+      if (![..._chatPick.options].some(o => o.value === "")) {
+        _chatPick.insertAdjacentHTML("afterbegin", '<option value="">(Continue primary)</option>');
+      }
+      _chatPick.value = "";
+      try { _modelPickerSync(_chatPick); } catch (_) {}
+    }
+  }
   _asstHarnessBackend = String(s.harness_backend || "farm");
   _asstHarnessModel = String(s.harness_model || "");
   const _chatSel = $("#asst-chat");
@@ -28538,6 +28550,7 @@ setInterval(() => {
       } catch (_) {}
       cmState.order = Array.isArray(st.continue_order) ? st.continue_order.slice() : [];
       cmState.enabled = !!st.continue_mode;
+      window._cmEnabled = cmState.enabled;
       cmState.loaded = true;
       const en = $c("#cm-enabled");
       if (en) en.checked = cmState.enabled;
@@ -28611,6 +28624,7 @@ setInterval(() => {
   window._cmApply = (enabled, order) => {
     if (Array.isArray(order)) cmState.order = order.slice();
     if (typeof enabled === "boolean") cmState.enabled = enabled;
+    window._cmEnabled = cmState.enabled;
     if (!cmState.loaded) cmState.loaded = true;
     const en = $c("#cm-enabled");
     if (en) en.checked = cmState.enabled;
