@@ -13,6 +13,7 @@ import re
 import time
 
 import assistant_budget
+import model_retry
 from . import memory_brain
 
 INTERVAL = float(os.environ.get("FARM_EXTRACT_SECONDS", "3600") or 3600)
@@ -68,6 +69,9 @@ def _prompt(episodes):
     for i, rec in enumerate(episodes, 1):
         lines.append(f"[{i}] {str(rec.get('text') or '')[:2000]}")
     return (
+        "You are a text-only JSON producer. Do NOT call tools, functions, MCP, "
+        "or harness/agent tools; never emit tool_calls. Answer with exactly one "
+        "JSON object.\n"
         "Extract durable facts from these episodes. Return JSON only, no prose:\n"
         '{"facts":[{"statement":"...","subject":"...","predicate":"...",'
         '"object":"...","confidence":0.0,"valid_from":"YYYY-MM-DD or null",'
@@ -91,7 +95,8 @@ def _parse(text):
     return [f for f in (facts or []) if isinstance(f, dict)]
 
 
-def _default_completion(owner):
+def _default_completion(owner, model="", max_tokens=500,
+                            read_timeout=120.0):
     from assistant_chief import _owner_token, _review_completion, _target
     try:
         from routes import assistant as A
@@ -99,14 +104,23 @@ def _default_completion(owner):
         settings = A._load_settings(owner, token) if token is not None else {}
     except Exception:  # noqa: BLE001
         settings = {}
-    chosen = settings.get("extract_model") or settings.get("chat_model")
+    chosen = str(model or settings.get("extract_model")
+                 or settings.get("chat_model") or "").strip()
+    if chosen.startswith("harness:"):
+        # ACP harness models need a live chat/agent session, not a one-shot
+        # completion. Fall back to a plain chat model when one is configured.
+        alt = str(settings.get("chat_model") or "").strip()
+        chosen = alt if (alt and not alt.startswith("harness:")) else ""
+    if not chosen:
+        return None
     target = _target(owner, model=chosen)
     if not target or not target.get("base"):
         return None
 
     def run(prompt):
         return _review_completion(prompt, target["model"], target["base"],
-                                  target["headers"])
+                                  target["headers"], max_tokens=max_tokens,
+                                   read_timeout=read_timeout)
     return run
 
 
@@ -128,12 +142,18 @@ def sweep_all():
         owners = assistant_learning.assistant_owners()
     except Exception:  # noqa: BLE001
         owners = []
+    from . import memory_dream
     out = {}
     for owner in owners:
         try:
-            out[owner] = extract(owner)
+            res = extract(owner)
         except Exception:  # noqa: BLE001
             continue
+        try:
+            res["dream"] = memory_dream.run(owner)
+        except Exception:  # noqa: BLE001
+            pass
+        out[owner] = res
     return out
 
 
@@ -163,10 +183,23 @@ def extract(owner, *, completion=None, limit=None, min_confidence=None,
     if not assistant_budget.allows(owner):
         return {"facts": 0, "skipped": "budget"}
     prompt = _prompt(recs)
-    try:
-        text = completion(prompt)
-    except Exception as e:  # noqa: BLE001
-        return {"facts": 0, "error": str(e)[:200]}
+    text = ""
+    nudge = ""
+    for attempt in range(model_retry.MAX_ATTEMPTS):
+        try:
+            text = completion(prompt + nudge)
+        except Exception as e:  # noqa: BLE001
+            if attempt < model_retry.MAX_ATTEMPTS - 1 and                     model_retry.is_retryable(str(e)):
+                time.sleep(model_retry.backoff_delay(
+                    attempt, model_retry.parse_retry_after(str(e))))
+                continue
+            return {"facts": 0, "error": str(e)[:200]}
+        if _parse(text):
+            break
+        nudge = ("\n\nYour previous reply could not be parsed. Return ONLY "
+                 "the JSON object; no prose, no fences.")
+        if attempt >= 1:
+            break
     floor = float(min_confidence or MIN_CONFIDENCE)
     written = 0
     for fact in _parse(text):

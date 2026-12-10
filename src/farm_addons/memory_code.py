@@ -139,7 +139,11 @@ async def index_codebase(owner: str, workspace: str, collection: str = "",
         raise ValueError("no indexable code files found")
     sources = [{"type": "file", "path": p} for p in files]
     result = await ingest.ingest(
-        coll, model, sources, chunk_size=1200, overlap=120)
+        coll, model, sources, chunk_size=1200, overlap=120, owner=owner)
+    if result.get("stored") == "brain":
+        return {**result, "code_index": {
+            "stored": "brain", "workspace": str(workspace),
+            "root": root, "files": len(files)}}
     entry = register(owner, collection=coll, workspace=str(workspace),
                      root=root, commit=commit, files=len(files),
                      chunks=int(result.get("chunks") or 0), model=model)

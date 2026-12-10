@@ -216,6 +216,7 @@ def farm_mcp_server(key: str, port: str = "8198", chat_id: str = "") -> list:
     if not key:
         return []
     headers = [{"name": "Authorization", "value": "Bearer " + key}]
+    headers.append({"name": "X-Farm-Harness", "value": "1"})
     cid = str(chat_id or "").strip()[:120]
     if cid:
         headers.append({"name": "X-Farm-Chat", "value": cid})

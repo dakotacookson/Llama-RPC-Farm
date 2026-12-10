@@ -14,7 +14,48 @@ import (
 	"github.com/dakotacookson/llama-rpc-farm/tui/internal/api"
 )
 
-var boardColumnStatuses = []string{"backlog", "ready", "in_progress", "review", "done", "blocked"}
+var boardColumns = []string{"backlog", "ready", "in_progress", "review", "done", "blocked"}
+var boardStatuses = []string{"backlog", "ready", "in_progress", "review", "done", "blocked", "cancelled"}
+
+type boardMetaMsg struct {
+	columns  []string
+	statuses []string
+	err      error
+}
+
+func (m *Model) loadBoardMetaCmd() tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), boardActionTimeout)
+		defer cancel()
+		var out struct {
+			Columns []struct {
+				ID    string `json:"id"`
+				Label string `json:"label"`
+			} `json:"columns"`
+			Statuses []struct {
+				ID    string `json:"id"`
+				Label string `json:"label"`
+			} `json:"statuses"`
+		}
+		if err := client.Get(ctx, "/api/assistant/board/meta", &out); err != nil {
+			return boardMetaMsg{err: err}
+		}
+		cols := make([]string, 0, len(out.Columns))
+		for _, c := range out.Columns {
+			if c.ID != "" {
+				cols = append(cols, c.ID)
+			}
+		}
+		sts := make([]string, 0, len(out.Statuses))
+		for _, st := range out.Statuses {
+			if st.ID != "" {
+				sts = append(sts, st.ID)
+			}
+		}
+		return boardMetaMsg{columns: cols, statuses: sts}
+	}
+}
 
 const boardActionTimeout = 60 * time.Second
 
@@ -117,9 +158,9 @@ func indexBoard(cards []api.BoardCard) boardIndex {
 			}
 		}
 	}
-	statuses := append([]string{}, boardColumnStatuses...)
+	statuses := append([]string{}, boardColumns...)
 	seen := map[string]bool{}
-	for _, s := range boardColumnStatuses {
+	for _, s := range boardColumns {
 		seen[s] = true
 	}
 	var extra []string
@@ -224,7 +265,7 @@ func (b *boardView) moveColumn(delta int) {
 		return
 	}
 	col := 0
-	for i, st := range boardColumnStatuses {
+	for i, st := range boardColumns {
 		if st == cur.Status {
 			col = i
 		}
@@ -233,11 +274,11 @@ func (b *boardView) moveColumn(delta int) {
 	if col < 0 {
 		col = 0
 	}
-	if col >= len(boardColumnStatuses) {
-		col = len(boardColumnStatuses) - 1
+	if col >= len(boardColumns) {
+		col = len(boardColumns) - 1
 	}
 	for _, sec := range b.index.sections {
-		if sec.status == boardColumnStatuses[col] && len(sec.rows) > 0 {
+		if sec.status == boardColumns[col] && len(sec.rows) > 0 {
 			b.cursor = sec.rows[0].card.ID
 			return
 		}
@@ -389,7 +430,7 @@ func (m *Model) boardSummaryLine(b *boardView, innerW int) string {
 		counts[c.Status]++
 	}
 	var parts []string
-	for _, st := range boardColumnStatuses {
+	for _, st := range boardColumns {
 		if counts[st] > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", boardStatusLabel(st), counts[st]))
 		}
@@ -617,7 +658,7 @@ func (m *Model) openBoardCmd(scope string) tea.Cmd {
 
 func (m *Model) openBoardViewCmd(id string) tea.Cmd {
 	m.board = &boardView{scope: "all", boardID: id, loading: true}
-	return m.loadBoardCmd()
+	return tea.Batch(m.loadBoardCmd(), m.loadBoardMetaCmd())
 }
 
 func (m *Model) openBoardPickerCmd() tea.Cmd {

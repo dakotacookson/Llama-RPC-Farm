@@ -19,6 +19,7 @@ from datetime import datetime
 import httpx
 
 from farm_addons import config
+import model_retry
 
 DB_NAME = "assistant_automations.sqlite"
 _RUNNING: set[str] = set()
@@ -98,7 +99,10 @@ def _conn():
                       ("max_tokens", "INTEGER DEFAULT 0"),
                       ("last_outcome", "TEXT DEFAULT ''"),
                       ("trigger_type", "TEXT DEFAULT 'cron'"),
-                      ("trigger_event", "TEXT DEFAULT ''")):
+                      ("trigger_event", "TEXT DEFAULT ''"),
+                      ("deliver", "TEXT DEFAULT 'inbox'"),
+                      ("chat_id", "TEXT DEFAULT ''"),
+                      ("ask_options", "TEXT DEFAULT ''")):
         try: c.execute(f"ALTER TABLE jobs ADD COLUMN {col} {decl}")
         except Exception: pass
     try: c.execute("ALTER TABLE runs ADD COLUMN outcome TEXT DEFAULT ''")
@@ -163,13 +167,24 @@ def save_job(owner: str, data: dict, job_id: str = "") -> dict:
         nr = 0
     else:
         raise ValueError("unsupported trigger type")
+    deliver = str(data.get("deliver") or "inbox").strip().lower()
+    if deliver not in ("inbox", "chat", "ask"):
+        deliver = "inbox"
+    raw_opts = data.get("ask_options")
+    if isinstance(raw_opts, str):
+        ask_json = raw_opts or "[]"
+    else:
+        try:
+            ask_json = json.dumps(raw_opts or [])
+        except Exception:
+            ask_json = "[]"
     c = _conn()
     try:
         if job_id:
             c.execute("""UPDATE jobs SET name=?,cron=?,kind=?,target=?,command=?,
                 prompt=?,model=?,harness_id=?,workspace=?,offline_policy=?,
                 timeout=?,enabled=?,next_run=?,max_rounds=?,max_tokens=?,
-                trigger_type=?,trigger_event=?
+                trigger_type=?,trigger_event=?,deliver=?,chat_id=?,ask_options=?
                 WHERE id=? AND owner=?""", (
                 str(data.get("name") or "Automation")[:120], cron,
                 str(data.get("kind") or "task"), str(data.get("target") or "sandbox"),
@@ -180,13 +195,15 @@ def save_job(owner: str, data: dict, job_id: str = "") -> dict:
                 1 if data.get("enabled", True) else 0, nr,
                 max(0, min(100, int(data.get("max_rounds") or 0))),
                 max(0, min(200000, int(data.get("max_tokens") or 0))),
-                trigger_type, trigger_event, jid, owner))
+                trigger_type, trigger_event, deliver,
+                str(data.get("chat_id") or "")[:120], ask_json, jid, owner))
         else:
             c.execute("""INSERT INTO jobs
                 (id,owner,key_enc,name,cron,kind,target,command,prompt,model,
                  harness_id,workspace,offline_policy,timeout,enabled,next_run,
-                 max_rounds,max_tokens,trigger_type,trigger_event,base,user,created)
-                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                 max_rounds,max_tokens,trigger_type,trigger_event,deliver,chat_id,
+                 ask_options,base,user,created)
+                VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
                 jid, owner, str(data.get("key_enc") or ""),
                 str(data.get("name") or "Automation")[:120], cron,
                 str(data.get("kind") or "task"), str(data.get("target") or "sandbox"),
@@ -197,7 +214,8 @@ def save_job(owner: str, data: dict, job_id: str = "") -> dict:
                 1 if data.get("enabled", True) else 0, nr,
                 max(0, min(100, int(data.get("max_rounds") or 0))),
                 max(0, min(200000, int(data.get("max_tokens") or 0))),
-                trigger_type, trigger_event,
+                trigger_type, trigger_event, deliver,
+                str(data.get("chat_id") or "")[:120], ask_json,
                 str(data.get("base") or ""), str(data.get("user") or ""), now))
         c.commit()
         return get_job(owner, jid)
@@ -546,6 +564,70 @@ async def _notify(job: dict, outcome: str, summary: str, failed: bool = False):
         pass
 
 
+async def _deliver(job: dict, summary: str, outcome: str = "",
+                     failed: bool = False):
+    """Route a finished automation to chat or an ask_user question.
+
+    inbox is the default notification (handled by _notify); chat posts into an
+    existing chat_id; ask surfaces an ask_user question and waits briefly."""
+    mode = str(job.get("deliver") or "inbox").strip().lower()
+    if mode not in ("chat", "ask"):
+        return
+    owner = str(job.get("owner") or "")
+    if not owner:
+        return
+    name = str(job.get("name") or "Automation")
+    status = "failed" if failed else "succeeded"
+    text = f"**Automation · {name}** · {status}\n\n{summary}"
+    if mode == "chat":
+        cid = str(job.get("chat_id") or "").strip()
+        if not cid:
+            return
+        try:
+            from routes import assistant as A
+            import secrets_vault
+            import assistant_events
+            key = secrets_vault.decrypt_value(job.get("key_enc") or "")
+            if A._append_chat_message(owner, key, cid,
+                                      {"role": "assistant",
+                                       "content": text[:20000]}):
+                assistant_events.publish(owner, {
+                    "type": "chats", "action": "saved", "chat_id": cid})
+        except Exception:
+            pass
+        return
+    try:
+        from routes import assistant as A
+        import asyncio as _a
+        import json as _j
+        opts = []
+        try:
+            raw = job.get("ask_options") or ""
+            v = raw if isinstance(raw, list) else _j.loads(raw or "[]")
+            if isinstance(v, list):
+                opts = [str(x)[:80] for x in v][:6]
+        except Exception:
+            opts = []
+        if not opts:
+            opts = ["Acknowledge", "Stop this automation", "Snooze 1h"]
+        q = {"questions": [{
+            "header": "Automation",
+            "question": f"{name}: {str(summary)[:800]}",
+            "options": opts, "allow_custom": True}]}
+        try:
+            ans = await _a.wait_for(
+                A._ask_user_via_events(owner, q, "automation"), timeout=900)
+        except Exception:
+            ans = None
+        if ans and "stop" in str(ans).lower():
+            try:
+                set_enabled(owner, str(job.get("id") or ""), False)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
 async def run_job(job: dict) -> dict:
     jid = str(job.get("id") or "")
     if jid in _RUNNING:
@@ -602,15 +684,34 @@ async def run_job(job: dict) -> dict:
             agent["automation_id"] = jid
             aid = agent["id"]
             assistant_agents.set_status(aid, "running", started=time.time())
-            try:
-                text = await _run_agent(job, key, agent_id=aid)
-                assistant_agents.set_result(aid, text)
-                assistant_agents.set_status(aid, "done", ended=time.time(),
-                                            result=text)
-            except Exception as e:
-                assistant_agents.set_status(aid, "error", ended=time.time(),
-                                            error=str(e)[:4000])
-                raise
+            _last = None
+            for _attempt in range(3):
+                try:
+                    text = await _run_agent(job, key, agent_id=aid)
+                    assistant_agents.set_result(aid, text)
+                    assistant_agents.set_status(aid, "done", ended=time.time(),
+                                                result=text)
+                    break
+                except Exception as e:  # noqa: BLE001
+                    _last = e
+                    _steps = 0
+                    try:
+                        _steps = len((assistant_agents.get(aid) or {}).get(
+                            "steps") or [])
+                    except Exception:
+                        _steps = 1
+                    if (_attempt < 2 and _steps == 0
+                            and model_retry.is_retryable(str(e))):
+                        _live_set(jid, status="running", output=
+                                  "Transient error, retrying "
+                                  f"({_attempt + 1}/2): {str(e)[:200]}\n")
+                        await asyncio.sleep(min(2 ** _attempt, 8))
+                        continue
+                    assistant_agents.set_status(aid, "error", ended=time.time(),
+                                                error=str(e)[:4000])
+                    raise
+            else:
+                raise _last or RuntimeError("agent failed")
         else:
             raise RuntimeError("unsupported target: " + target)
         outcome = ""
@@ -621,11 +722,13 @@ async def run_job(job: dict) -> dict:
         _live_set(jid, status="succeeded", output=str(text or "")[-200000:], error="")
         _record(job, started, "succeeded", text, outcome=outcome, state=state)
         await _notify(job, outcome or "acted", summary)
+        await _deliver(job, summary, outcome or "acted")
         return {"ok": True, "output": text, "outcome": outcome}
     except Exception as e:
         _live_set(jid, status="failed", error=str(e))
         _record(job, started, "failed", "", str(e))
         await _notify(job, "failed", str(e), failed=True)
+        await _deliver(job, str(e), "failed", failed=True)
         return {"ok": False, "error": str(e)}
     finally:
         _RUNNING.discard(jid)

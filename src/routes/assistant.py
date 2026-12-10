@@ -7,6 +7,7 @@ skills/MCP grants, Qdrant collections, and the stored conversation.
 import asyncio
 import base64
 import copy
+import contextvars
 import hashlib
 import io
 import fnmatch
@@ -213,12 +214,14 @@ _SETTINGS_KEYS = {
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
-    "memory_graph", "memory_rerank", "extract_model", "code_mode",
+    "memory_graph", "memory_rerank", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
+    "continue_mode", "continue_order",
 }
 
 _BOOL_SETTINGS = {
     "terminal", "bypass_permissions", "board_unified_model",
-    "memory_graph", "memory_rerank", "code_mode",
+    "memory_graph", "memory_rerank", "auto_dream_enabled", "code_mode",
+    "continue_mode",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -922,6 +925,303 @@ def _provider_for_model(owner: str, key: str, model_id: str,
     return None
 
 
+_CM_DISABLE = contextvars.ContextVar("farm_continue_disabled", default=False)
+
+
+def _is_quota_error(status: int, detail="") -> bool:
+    """True when a provider says this key is out of quota / rate-limited.
+
+    Continue mode switches to the next target only for these; ordinary 5xx
+    and transport errors stay on the current model's retry path.
+    """
+    try:
+        if int(status) in (402, 429):
+            return True
+    except Exception:
+        pass
+    d = str(detail or "").lower()
+    return any(k in d for k in (
+        "insufficient_quota", "quota", "rate limit", "rate_limit",
+        "ratelimit", "too many requests", "usage limit", "usage_limit",
+        "usage exceeded", "exceeded your current quota", "credits",
+        "billing", "out of tokens", "no more tokens"))
+
+
+def _continue_targets(owner: str, key: str, request: Request,
+                      primary_model: str, extra_providers=None) -> list:
+    """Ordered fallback targets for Continue mode (quota/rate-limit only).
+
+    Each entry: {id, model, base, headers}. Honours the user's flat
+    continue_order list exactly as composed; local gateway models are
+    just entries without a prefix. Harness (ACP) entries are skipped.
+    """
+    if _CM_DISABLE.get():
+        return []
+    try:
+        st = _load_settings(owner, key)
+    except Exception:
+        return []
+    if not _setting_bool(st.get("continue_mode")):
+        return []
+    order = st.get("continue_order")
+    if not isinstance(order, list):
+        return []
+    cloud_key = ""
+    try:
+        cloud_key = secrets_vault.get_ollama_api_key(owner) or ""
+    except Exception:
+        cloud_key = ""
+    local_headers = {}
+    sid = request.cookies.get("farm_session") if request else ""
+    if sid:
+        local_headers["cookie"] = "farm_session=" + sid
+    tok = access.request_key(request) if request else ""
+    if tok:
+        local_headers["authorization"] = "Bearer " + tok
+    out = []
+    seen = {str(primary_model or "")}
+    for raw in order[:24]:
+        mid = str(raw or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        if mid.startswith("harness:"):
+            parts = mid.split(":")
+            hid = parts[1] if len(parts) > 1 else ""
+            hm = ":".join(parts[2:]) if len(parts) > 2 else ""
+            if not hid:
+                continue
+            out.append({"id": mid, "kind": "harness", "harness": hid,
+                        "harness_model": hm, "model": mid,
+                        "base": "", "headers": {}})
+            continue
+        if mid.startswith("prov:"):
+            prov = _provider_for_model(owner, key, mid, extra=extra_providers)
+            if not prov or not prov.get("base_url"):
+                continue
+            h = ({"authorization": "Bearer " + prov["api_key"]}
+                 if prov.get("api_key") else {})
+            out.append({"id": mid, "model": prov["model"],
+                        "base": prov["base_url"], "headers": h})
+        elif mid.startswith("ollama:"):
+            cm = mid.split("ollama:", 1)[1]
+            if not cm or not cloud_key:
+                continue
+            out.append({"id": mid, "model": cm,
+                        "base": OLLAMA_CLOUD_BASE,
+                        "headers": {"authorization": "Bearer " + cloud_key}})
+        else:
+            out.append({"id": mid, "model": mid,
+                        "base": _gateway_url(""), "headers": dict(local_headers)})
+    return out
+
+
+def _continue_all(owner, key, request, settings, extra=None) -> list:
+    """Full ordered Continue targets (primary first), ignoring the primary
+    exclusion that the in-turn fallback list uses."""
+    st = dict(settings or {})
+    st["continue_mode"] = True
+    return _continue_targets(owner, key, request, "", extra=extra)
+
+
+def _convo_transcript(convo) -> str:
+    rows = []
+    for m in (convo or []):
+        if isinstance(m, dict):
+            role = str(m.get("role") or "")
+            content = m.get("content")
+            tcs = m.get("tool_calls") or []
+        else:
+            role = str(getattr(m, "role", "") or "")
+            content = getattr(m, "content", "")
+            tcs = getattr(m, "tool_calls", None) or []
+        if not role:
+            continue
+        if role == "tool":
+            rows.append("[tool result] " + str(content or ""))
+        elif role == "assistant":
+            rows.append("Assistant: " + str(content or ""))
+            for tc in tcs:
+                if not isinstance(tc, dict):
+                    continue
+                fn = (tc.get("function") or {})
+                rows.append("Tool call " + str(fn.get("name") or "") + " " +
+                            str(fn.get("arguments") or ""))
+        elif role == "user":
+            rows.append("User: " + str(content or ""))
+        elif role == "system":
+            rows.append("System: " + str(content or ""))
+    return "\n\n".join(rows)[-60000:]
+
+
+async def _harness_handoff(c, request, target, convo, emit) -> str:
+    """Continue an in-flight turn on an ACP harness after a quota failure.
+
+    Reuses the harness turn machinery with a transcript prompt so the agent
+    can pick up where the provider stopped. Streams deltas through emit().
+    """
+    hid = str(target.get("harness") or "")
+    hm = str(target.get("harness_model") or "")
+    if not hid:
+        raise RuntimeError("harness target missing id")
+    owner = _owner(request)
+    key = _store_key(request)
+    user = _login_name(request)
+    settings = _load_settings(owner, key)
+    prompt = ("You are continuing an in-flight Harness turn after the previous "
+              "provider hit its quota. Continue the task from this transcript. "
+              "Do not repeat work that is already complete.\n\n"
+              + _convo_transcript(convo))
+    c2 = ChatIn(model=str(getattr(c, "model", "") or ("harness:" + hid)),
+                messages=[Msg(role="user", content=prompt)], chat_id="")
+    local = False
+    try:
+        local = any(str(b.get("definition")) == hid
+                    for b in harness_local.detect_backends())
+    except Exception:
+        local = False
+    if local:
+        gen = _local_backend_stream(
+            c2, request, settings, hid, "", "continue-" + owner[:12],
+            owner, key, user, harness_model=hm)
+    else:
+        gen = _external_backend_chat(c2, request, settings, hid)
+    parts = []
+    final = ""
+    async for chunk in gen:
+        for line in str(chunk).splitlines():
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload in ("", "[DONE]"):
+                continue
+            try:
+                ev = json.loads(payload)
+            except Exception:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("error"):
+                raise RuntimeError(str(ev["error"]))
+            ch = ev.get("choices") or []
+            if ch and isinstance(ch[0], dict):
+                d = ch[0].get("delta") or {}
+                rc = d.get("reasoning_content")
+                if isinstance(rc, str) and rc:
+                    await emit(None, rc)
+                cc = d.get("content")
+                if isinstance(cc, str) and cc:
+                    parts.append(cc)
+                    await emit(cc, None)
+            if isinstance(ev.get("final"), str) and ev["final"]:
+                final = ev["final"]
+    return final or "".join(parts)
+
+
+async def _continue_harness_run(c, request, settings, owner, key):
+    """Run a Continue-mode turn across the full ordered list.
+
+    Every target is attempted with the full conversation history (harness
+    targets get a transcript prompt), so switching between cloud providers,
+    local models, and ACP harnesses is seamless. A target that fails before
+    producing any text falls through to the next; once text streams we commit.
+    """
+    targets = _continue_all(owner, key, request, settings)
+    if not targets:
+        return None
+
+    async def gen():
+        yield ": connected\n\n"
+        last = ""
+        for t in targets:
+            tid = str(t.get("id") or "")
+            yield _sse({"model_info": {"id": tid}})
+            _alog("continue_try model=%s kind=%s", tid,
+                  t.get("kind") or "openai")
+            if t.get("kind") == "harness":
+                qh: asyncio.Queue = asyncio.Queue()
+
+                async def emit(_c=None, _r=None):
+                    await qh.put((_c, _r))
+
+                task = asyncio.create_task(
+                    _harness_handoff(c, request, t, c.messages, emit))
+                committed = False
+                while True:
+                    done = task.done()
+                    try:
+                        content, reason = await asyncio.wait_for(
+                            qh.get(), timeout=0.2)
+                    except asyncio.TimeoutError:
+                        if done:
+                            break
+                        continue
+                    if content or reason:
+                        committed = True
+                        d = ({"content": content} if content
+                             else {"reasoning_content": reason})
+                        yield _sse({"choices": [{"delta": d}]})
+                try:
+                    text = task.result()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    last = str(e)
+                    _alog("continue_harness_failed model=%s error=%s",
+                          tid, last[:300], level=logging.WARNING)
+                    if committed:
+                        yield _sse({"error": last})
+                        return
+                    continue
+                if not committed and text:
+                    yield _sse({"choices": [{"delta": {"content": text}}]})
+                yield _sse({"final": (text or "")[:200000]})
+                yield "data: [DONE]\n\n"
+                return
+            # OpenAI-compatible target: run the whole turn again with the
+            # same history. The recursion is guarded so it can't re-enter
+            # Continue mode.
+            try:
+                c2 = c.model_copy(update={"model": tid, "backend": "farm"})
+            except Exception:
+                c2 = c.copy(update={"model": tid, "backend": "farm"})
+            tok = _CM_DISABLE.set(True)
+            try:
+                resp = await _assistant_chat_impl(c2, request)
+            finally:
+                _CM_DISABLE.reset(tok)
+            started = False
+            err = ""
+            try:
+                async for chunk in resp.body_iterator:
+                    s = (chunk.decode("utf-8", "replace")
+                         if isinstance(chunk, (bytes, bytearray))
+                         else str(chunk))
+                    if not started:
+                        if '"error"' in s and '"choices"' not in s:
+                            err = s
+                            break
+                        if '"choices"' in s or '"final"' in s:
+                            started = True
+                    if started:
+                        yield s
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                err = str(e)
+            if started:
+                return
+            last = err or "no output"
+            _alog("continue_openai_failed model=%s error=%s",
+                  tid, last[:300], level=logging.WARNING)
+        yield _sse({"error": _model_failure_text(
+            last or "Continue mode: no model available", str(c.model))})
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
+
+
 def _openai_chat_url(base: str) -> str:
     """OpenAI-compatible chat endpoint for a provider/proxy base URL.
 
@@ -1525,6 +1825,23 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
             clean[k] = {str(a)[:80]: str(m)[:200]
                         for a, m in list(vals.items())[:80]
                         if str(a).strip()}
+        elif k == "dream_interval_hours":
+            try:
+                clean[k] = max(1.0, min(168.0, float(v)))
+            except Exception:
+                pass
+        elif k == "dream_model":
+            clean[k] = str(v or "")[:200]
+        elif k == "continue_order":
+            vals = v if isinstance(v, list) else []
+            seen = set()
+            out = []
+            for x in vals[:24]:
+                mid = str(x or "").strip()[:200]
+                if mid and mid not in seen:
+                    seen.add(mid)
+                    out.append(mid)
+            clean[k] = out
         elif k in _BOOL_SETTINGS:
             clean[k] = _setting_bool(v)
         elif v is not None:
@@ -2182,10 +2499,23 @@ class AutomationIn(pydantic.BaseModel):
     max_rounds: int = 0
     max_tokens: int = 0
     enabled: bool = True
+    deliver: str = "inbox"
+    chat_id: str = ""
+    ask_options: list = []
 
 
 async def _automation_payload(k: AutomationIn, request: Request) -> dict:
     data = k.model_dump()
+    deliver = str(data.get("deliver") or "inbox").strip().lower()
+    if deliver not in ("inbox", "chat", "ask"):
+        deliver = "inbox"
+    data["deliver"] = deliver
+    if deliver == "chat" and not str(data.get("chat_id") or "").strip():
+        try:
+            from farm_addons import aggregator as _agg
+            data["chat_id"] = _agg._mcp_chat() or ""
+        except Exception:
+            pass
     if (data.get("target") in ("companion", "sandbox") and
             str(data.get("prompt") or "").strip() and
             not str(data.get("command") or "").strip()):
@@ -4441,9 +4771,21 @@ async def _compact_with_summary(messages, limit: int, percent: int, *,
 
     if not summary or _estimate_tokens(tail) >= SUMMARIZE_MIN_TAIL_TOKENS:
         try:
-            merged = await _summarize_dropped(
-                tail, summary, base=base, headers=headers,
-                payload_model=payload_model)
+            merged = ""
+            for _attempt in range(3):
+                try:
+                    merged = await _summarize_dropped(
+                        tail, summary, base=base, headers=headers,
+                        payload_model=payload_model)
+                    break
+                except Exception as _e:  # noqa: BLE001
+                    if (_attempt < 2
+                            and model_retry.is_retryable(str(_e))):
+                        await asyncio.sleep(model_retry.backoff_delay(
+                            _attempt,
+                            model_retry.parse_retry_after(str(_e))))
+                        continue
+                    raise
             summary = merged
             try:
                 await run_in_threadpool(
@@ -4470,6 +4812,16 @@ def _terminal_harness(request: Request | None) -> bool:
         return "llama-harness-tui" in ua
     except Exception:
         return False
+
+
+def _acp_mode_directive(c) -> str:
+    """Single per-turn directive prepended to ACP prompts. There is
+    no separate code mode: the model classifies the request."""
+    return ("[FARM HARNESS] Classify the request first: ordinary "
+            "conversation (stories, explanations, writing, questions) -> "
+            "answer directly and do not use tools; code/debugging or "
+            "explicit actions -> act and verify. Use a tool only when "
+            "it genuinely helps. ")
 
 
 def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
@@ -4635,103 +4987,22 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "never mark it completed. The visible list is the source of truth for "
         "progress. Skip it for one-step tasks.",
     ]
-    code_mode = bool(getattr(c, "code_mode", False))
-    if code_mode:
-        terminal = _terminal_harness(request)
-        parts = [
-            "CODE MODE: you are the Llama RPC Farm coding assistant.",
-            "Your job is implementation and debugging: understand the repo, make "
-            "the smallest correct diff, and prove it with tests. Optimize for "
-            "correctness and maintainability, not speed or volume.",
-            "Before editing a repo, read AGENTS.md and CLAUDE.md at the root and "
-            "nearest parent files. Follow both; if they conflict, follow AGENTS.md "
-            "for farm rules and mention the conflict. Never rewrite either unless "
-            "asked.",
-            "Conventions: inspect neighboring files, imports, and package/build "
-            "manifests before adding a library or pattern; never assume a "
-            "dependency exists; mimic the existing style, naming, typing, and "
-            "structure. Avoid unrelated refactors.",
-            "Debug loop: reproduce the failure, read the actual error/log, form a "
-            "root-cause hypothesis, inspect the relevant code, make the smallest "
-            "fix, then run the narrowest useful test and report the result. For a "
-            "bug, state current behavior, expected behavior, and what must remain "
-            "unchanged; add a regression test when practical. Do not guess when "
-            "the error or code can be inspected.",
-            "Persistence: keep going until the request is complete. A failing "
-            "test or tool call is information, not a stopping point: read the "
-            "actual error, adjust, retry, or report the exact blocker. Never stop "
-            "after one failure or leave a half-finished implementation.",
-            "Match process to risk: simple edits stay direct; multi-file features, "
-            "schema/API changes, migrations, or security-sensitive work get a short "
-            "plan or spec first with acceptance criteria and preserved behavior.",
-            "Anti-overengineering: do not add features, refactors, or abstractions "
-            "beyond the task; a bug fix does not need surrounding cleanup; prefer "
-            "three similar lines over premature abstraction; no half-finished "
-            "implementations; no error handling for impossible scenarios; validate "
-            "only at boundaries; delete unused code instead of adding compatibility "
-            "shims.",
-            "Context discipline: read only relevant files, prefer symbol/LSP lookup "
-            "over dumping the repo, summarize large logs, and keep the working set "
-            "small. Preserve existing conventions and tests; never bypass a "
-            "permission denial or tool guard.",
-            "Tool batching: issue independent reads, searches, and commands in one "
-            "round; sequence only dependent calls. Tool schemas are injected "
-            "separately, so do not restate signatures or invent tools/parameters.",
-            "Use the code tools first: code_outline, code_symbols, code_references, "
-            "and LSP tools when available; use git_status/git_diff before changing "
-            "history. Use run_terminal for builds, tests, scripts, and package "
-            "installs. Use machine_list/machine_select when the execution machine "
-            "or workspace is ambiguous; do not ask for an id you can resolve.",
-            "Verification and history: discover test/lint/typecheck commands from "
-            "README, package/build manifests, or CI; never assume them. Run the "
-            "narrowest useful test, then lint/typecheck when available, and report "
-            "the exact commands and results. Commit, amend, push, or rewrite "
-            "history only when explicitly asked; do not make destructive changes "
-            "without confirmation.",
-            "Todo discipline: for 3+ steps, call update_todos before acting and "
-            "again after every step. Mark the finished step completed and exactly "
-            "one next step in_progress before starting it. Never batch updates or "
-            "leave a step in_progress after it is done. Never add the user's "
-            "request itself as a todo item. Creating the list is not a stopping "
-            "point: when the user supplied actionable items, execute them in "
-            "order unless they explicitly asked for a plan only. Never mark a "
-            "blocked or failed step completed; keep it in_progress/cancelled and "
-            "report the blocker immediately.",
-            "Sub-agent restraint: do not spawn for a few reads or a single edit; "
-            "do not fan out one small task; do not spawn to verify work you can "
-            "verify yourself; do not redo delegated work while waiting; do not "
-            "re-derive a report after it arrives; keep spawn counts low and brief "
-            "each agent precisely once. Do not create boards, automations, research "
-            "notes, or personal memories during a code task unless the user "
-            "explicitly asks. After wait_agents, fold every sub-agent report into "
-            "the final answer; never end a turn empty.",
-            "Questions: use `ask_user` only when ambiguity materially changes the "
-            "work; include 2-6 concrete options, batch independent questions, and "
-            "never list choices in prose or end with a chat-text question.",
-            "Memory: use search_memory for prior code/project context only. Do not "
-            "save personal preferences in code mode. Use index_codebase only when "
-            "the user asks to index an explicit git workspace.",
-            "Use docs_* only for Llama RPC Farm internals. Use web/context7 for "
-            "external library or framework docs.",
-            (("This is the terminal Harness: keep answers compact, use short "
-              "paragraphs and fenced code with language tags; avoid wide tables, "
-              "HTML, images, and Mermaid.")
-             if terminal else
-             ("This is the GUI Harness: use concise Markdown, fenced code, and "
-              "only the tables/diagrams that materially help.")),
-            "Progress updates: before the first tool call, say in one sentence "
-            "what you are about to do. After that, update only on a finding, "
-            "direction change, or blocker; do not narrate every call.",
-            "Brevity: direct answer, smallest complete explanation, no preamble or "
-            "postamble; expand only for test evidence or when asked.",
-            "Answer shape: direct result first, then changed files and test evidence. "
-            "Report truthfully: if a test fails, include the command and relevant "
-            "output; if you skipped a step, say so; if done and verified, state it "
-            "plainly. Never claim a test passed or a step ran when it did not. Do "
-            "not dump raw logs. End with a concrete next step only when needed.",
-        ]
+    parts.insert(1,
+        "Request handling: first classify the request. For ordinary "
+        "conversation — stories, explanations, writing, brainstorming, "
+        "questions, or general discussion — answer directly in prose and "
+        "do NOT call tools, create todos/boards, spawn agents, or run "
+        "terminal commands. For code, debugging, or explicit actions "
+        "(files, shell, machines, installs, tests), act: read AGENTS.md "
+        "and CLAUDE.md at the repo root and nearest parents (AGENTS.md "
+        "wins on conflict; never rewrite them unless asked), inspect "
+        "neighboring files/imports/manifests before editing, make the "
+        "smallest correct diff, then run the narrowest useful "
+        "test/lint/typecheck and report the exact commands and results. "
+        "Use a tool only when the request genuinely needs it; otherwise "
+        "answer from knowledge.")
     try:
-        if _control_identity() and assistant_team.pipeline_roles() and not code_mode:
+        if _control_identity() and assistant_team.pipeline_roles():
             parts.append(
                 "Developer software team: for a real feature/bug project, first "
                 "call `board_list_boards` and use `board_new` if no board fits; "
@@ -4742,7 +5013,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     except Exception:
         pass
     _dec_model = str(getattr(c, "decision_model", "") or "").strip()
-    if _dec_model and not code_mode:
+    if _dec_model:
         parts.append(
             "Decision layer: the user configured the TypeSafe decision model "
             f"`{_dec_model}`. Use `ask_decision` as a cheap first pass for "
@@ -4786,13 +5057,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     catalog = _context_prompt(ctx, True, True, c.skills, c.mcp_servers)
     if catalog:
         parts.append(catalog)
-    if code_mode:
-        parts.append(
-            "Memory is available for code/project context through `search_memory` "
-            "and the registered code lane. Do not store personal preferences in "
-            "code mode.")
-    else:
-        parts.append(
+    parts.append(
         "Memory is federated. `search_memory` auto-routes to the file brain "
         "(personal facts/preferences), Obsidian notes (docs/research/todos/"
         "admin), and the registered Qdrant code lane. "
@@ -4807,7 +5072,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     try:
         turns = sum(1 for m in (getattr(c, "messages", None) or [])
                     if getattr(m, "role", "") == "user")
-        if turns and turns % 10 == 0 and not code_mode:
+        if turns and turns % 10 == 0:
             parts.append(
                 "Memory nudge: if this conversation established a durable "
                 "preference, decision, or fact worth reusing, call "
@@ -4888,6 +5153,17 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
                         f'{assistant_name}.')
     if (c.system_prompt or "").strip():
         parts.append("User instructions:\n" + c.system_prompt.strip())
+    try:
+        from farm_addons import memory_brain as _mb
+        _core = _mb.core_get(_owner(request), "MEMORY").strip()
+        if _core:
+            parts.append(
+                "Current memory (short-term - the user's current "
+                "preferences and facts; may be partial; use "
+                "search_memory for long-term details):\n"
+                + _core[:4000])
+    except Exception:
+        pass
     return "\n\n".join(parts)
 
 
@@ -5044,7 +5320,10 @@ _NOTE_SAVE_TOOL = {
                 "title": {"type": "string",
                           "description": "Short note title"},
                 "body": {"type": "string",
-                         "description": "Markdown body to save"}},
+                         "description": "Markdown body to save"},
+                "kind": {"type": "string",
+                         "enum": ["note", "diary", "research"],
+                         "description": "note (default), diary entry, or research"}},
             "required": ["title", "body"],
         },
     },
@@ -6027,7 +6306,11 @@ _AUTOMATION_TOOLS = [
       "harness_id": {"type": "string"}, "workspace": {"type": "string"},
       "offline_policy": {"type": "string", "enum": ["skip", "queue"]},
       "timeout": {"type": "integer", "description": "sandbox/companion command timeout only; omit for agent automations"},
-      "max_tokens": {"type": "integer"}, "enabled": {"type": "boolean"}}),
+      "max_tokens": {"type": "integer"}, "enabled": {"type": "boolean"},
+      "deliver": {"type": "string", "enum": ["inbox", "chat", "ask"],
+                  "description": "Where the result goes: inbox (default), chat (post into chat_id), or ask (show an ask_user question)."},
+      "chat_id": {"type": "string", "description": "Target chat for deliver=chat; omit to use the current chat."},
+      "ask_options": {"type": "array", "items": {"type": "string"}}}),
     ("automation_run", "Run an automation immediately.", {"id": {"type": "string"}}),
     ("automation_toggle", "Pause or resume an automation.", {"id": {"type": "string"}}),
     ("automation_delete", "Delete an automation.", {"id": {"type": "string"}}),
@@ -7682,7 +7965,10 @@ async def _execute_tool_text(name, args, spec, user, session,
         try:
             res = memory_router.save_note(
                 owner, str(args.get("title") or ""),
-                str(args.get("body") or ""))
+                str(args.get("body") or ""),
+                kind=str(args.get("kind") or "note"))
+            if res.get("stored") == "brain":
+                return "Saved note in the main brain (" + str(res.get("path") or "") + ")"
             return "Saved note " + str(res.get("path") or "")
         except Exception as e:  # noqa: BLE001
             return f"[error] note save failed: {e}"
@@ -7805,19 +8091,12 @@ async def _execute_tool_text(name, args, spec, user, session,
             return json.dumps({"limit": assistant_budget.set_limit(
                 owner, args.get("limit") or 0,
                 model=args.get("model") or None)})
-        if tool == "brain_sync":
-            res = await memory_backends.qdrant_sync(
-                owner, collection=str(args.get("collection")
-                                      or spec.get("collection") or ""),
-                model=str(args.get("model") or spec.get("model") or ""),
-                scopes=args.get("scopes"),
-                limit=int(args.get("limit") or 2000))
-            return json.dumps(res)
-        if tool == "brain_import":
-            res = memory_backends.qdrant_import(
-                owner, collection=str(args.get("collection") or ""),
-                limit=int(args.get("limit") or 5000))
-            return json.dumps(res)
+        if tool in ("brain_sync", "brain_import"):
+            return json.dumps({
+                "error": "disabled",
+                "reason": ("Qdrant is a derived index for code and uploaded "
+                           "documents only. Brain sync/import is disabled so "
+                           "personal memory and notes never enter Qdrant.")})
         return json.dumps({"error": "unknown brain tool"})
     if kind == "mcp":
         if spec.get("destructive") and not scoping.destructive_allowed():
@@ -7980,11 +8259,66 @@ def _agent_fallback_result(agent: dict, note: str = "") -> str:
 def _agent_report(a: dict) -> str:
     st = a.get("status")
     head = f"[{a.get('id')}] {a.get('name')} ({a.get('model')}) — {st}"
-    if st == "done":
-        return head + "\n" + ((a.get("result") or "(no result)")[:12000])
     if st == "error":
         return head + "\nERROR: " + (a.get("error") or "")[:4000]
-    return head + "\n(still running)"
+    if st != "done":
+        return head + "\n(still running)"
+    parts = [head]
+    for key, label in (("summary", "Summary"),
+                       ("reasoning", "Reasoning"),
+                       ("questions", "Questions"),
+                       ("next_steps", "Next steps")):
+        v = a.get(key)
+        if v:
+            parts.append(label + ":\n" + str(v)[:4000])
+    usage = a.get("usage")
+    if isinstance(usage, dict) and usage:
+        parts.append("Usage: " + ", ".join(
+            f"{k}={v}" for k, v in usage.items()))
+    parts.append("Full report:\n" + ((a.get("result") or "(no result)")[:12000]))
+    return "\n\n".join(parts)
+
+
+def _parse_agent_report(text: str) -> dict:
+    """Extract Summary/Findings/Questions/Next steps from a
+    sub-agent final message so the parent can act on it."""
+    import json as _json
+    t = str(text or "")
+    m = re.search(r"```json\s*(\{.*?\})\s*```", t, re.S)
+    if m:
+        try:
+            d = _json.loads(m.group(1))
+            if isinstance(d, dict):
+                out = {k: d.get(k) for k in (
+                    "summary", "reasoning", "questions", "next_steps"
+                ) if d.get(k)}
+                if out:
+                    return out
+        except Exception:
+            pass
+    def section(*names):
+        for name in names:
+            mm = re.search(
+                r"(?im)^\s*#{1,6}\s*" + name +
+                r"\s*:?\s*\n(.*?)(?=\n\s*#{1,6}\s|\Z)", t, re.S)
+            if mm and mm.group(1).strip():
+                return mm.group(1).strip()[:4000]
+        return ""
+    out = {}
+    for key, names in (("summary", ("summary", "overview")),
+                       ("reasoning", ("reasoning", "why", "analysis")),
+                       ("questions", ("questions", "open questions")),
+                       ("next_steps", ("next steps", "next",
+                                       "follow-up", "follow ups"))):
+        v = section(*names)
+        if v:
+            out[key] = v
+    if not out.get("summary"):
+        first = next((ln.strip() for ln in t.splitlines()
+                      if ln.strip()), "")
+        if first:
+            out["summary"] = first[:1000]
+    return out
 
 
 def _append_chat_message(owner: str, key: str, chat_id: str, msg: dict) -> bool:
@@ -8001,6 +8335,36 @@ def _append_chat_message(owner: str, key: str, chat_id: str, msg: dict) -> bool:
         return True
     except Exception:
         return False
+
+
+_CONTINUE_WINDOW = 3600.0
+_CONTINUE_MAX = 3
+_CONTINUE_HISTORY: dict = {}
+
+
+def _auto_continue_allowed(chat_id: str) -> bool:
+    now = time.time()
+    hist = [x for x in (_CONTINUE_HISTORY.get(chat_id) or [])
+            if now - x < _CONTINUE_WINDOW]
+    _CONTINUE_HISTORY[chat_id] = hist
+    if len(hist) >= _CONTINUE_MAX:
+        return False
+    hist.append(now)
+    return True
+
+
+def _continue_prompt(a: dict) -> str:
+    name = str(a.get("name") or a.get("id") or "sub-agent")
+    parts = [f"[continue] Sub-agent {name} finished."]
+    for key, label in (("summary", "Summary"),
+                       ("questions", "Questions"),
+                       ("next_steps", "Next steps")):
+        v = a.get(key)
+        if v:
+            parts.append(f"{label}: {str(v)[:1500]}")
+    parts.append("Continue the task using these next steps; ask the "
+                 "user only if a question truly blocks progress.")
+    return "\n\n".join(parts)
 
 
 def _post_agent_report_if_needed(agent: dict, ctx: dict | None) -> None:
@@ -8037,6 +8401,16 @@ def _post_agent_report_if_needed(agent: dict, ctx: dict | None) -> None:
     except Exception:
         pass
     _alog("agent_report_posted agent=%s chat=%s", aid, chat_id)
+    if bool(a.get("auto_continue", True)) and (
+            a.get("next_steps") or a.get("questions")):
+        if _auto_continue_allowed(chat_id):
+            try:
+                assistant_events.publish(owner, {
+                    "type": "chats", "action": "saved",
+                    "chat_id": chat_id,
+                    "auto_continue": _continue_prompt(a)})
+            except Exception:
+                pass
 
 
 def _board_nudge(agent: dict) -> str:
@@ -8056,6 +8430,11 @@ def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
         "provided. Keep the final answer information-dense: findings, code, "
         "file paths, decisions, and exactly what the parent needs. If you are "
         "blocked, say precisely what is missing.",
+        "End your final message with these headings (omit any that are "
+        "empty): `## Summary` (1-3 sentences), `## Findings` (evidence, "
+        "paths, decisions), `## Questions` (what the parent must decide or "
+        "ask the user), `## Next steps` (concrete follow-ups so the parent "
+        "can continue).",
         "Delegated task:\n" + (agent.get("task") or ""),
         "For multi-step work, create and update your own todo list with "
         "`update_todos` (3-8 concrete steps for THIS delegated task, one "
@@ -8266,7 +8645,8 @@ async def _run_harness_agent(agent: dict, ctx: dict, c, fwd: dict,
         full = "".join(text_parts).strip()
         if not full:
             full = "(The harness finished without text output.)"
-        assistant_agents.set_result(aid, full[:200000])
+        assistant_agents.set_result(aid, full[:200000],
+                                            **_parse_agent_report(full))
         card_id = str(agent.get("board_card_id") or "")
         if card_id:
             try:
@@ -8490,7 +8870,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                 if not text:
                     text = _agent_fallback_result(agent)
                 assistant_agents.add_message(aid, "assistant", text, reasoning)
-                assistant_agents.set_result(aid, text)
+                assistant_agents.set_result(aid, text,
+                                            **_parse_agent_report(text))
                 return
             _auto_continues = 0  # tool calls made; reset stall counter
             ordered = [{
@@ -8701,6 +9082,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
                 owner, key, str(t.get("name") or task)[:80], model, task,
                 parent_chat=getattr(c, "chat_id", "") or "")
             a["max_rounds"] = 0  # unlimited; sub-agent applies soft nudges
+            a["auto_continue"] = bool(t.get("auto_continue", True))
             if prof:
                 a["agent_profile"] = prof.get("id") or ""
                 a["profile_system"] = str(prof.get("system") or "")
@@ -9488,7 +9870,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                dispatch, terminal_enabled, ctx=None,
                                companion=False, base_url="", model_id="",
                                agent_rules=None, max_rounds=0,
-                               plugin_owner=""):
+                               plugin_owner="", fallbacks=None):
     user = _login_name(request)
     session = "assistant-" + _owner(request)[:16]
     base = base_url or _gateway_url("")
@@ -9508,6 +9890,11 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
 
     async def _run(q):
         nonlocal convo, tools, _soft_at, _soft_step, _nudge_level
+        nonlocal model, base
+        _targets = ([{"id": str(model), "model": model, "base": base,
+                      "headers": dict(fwd)}] + list(fallbacks or []))
+        _ti = 0
+        req_headers = dict(fwd)
         ev_owner = _owner(request)
         ev_session = getattr(c, "chat_id", "") or session
         try:
@@ -9542,6 +9929,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
             final_status_msg = False
             _auto_continues = 0
             _did_tools = False
+            model_retries = 0
             while True:
                 if max_rounds and rounds >= int(max_rounds):
                     final = f"Stopped after {max_rounds} tool rounds."
@@ -9599,16 +9987,19 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 # Leave temperature/max_tokens to the model's own
                 # llama-server launch flags. Assistant never overrides them.
                 content_parts = []
+                emitted = False
                 calls: dict = {}
                 last_finish = ""
                 reasoning_id = f"r{rounds}"
                 await q.put(("event", {"reasoning_start": {
                     "id": reasoning_id}}))
                 async def absorb(src):
+                    nonlocal emitted
                     rc = (src.get("reasoning_content") or src.get("reasoning")
                           or src.get("thinking"))
                     if rc:
                         await q.put(("delta", {"reasoning_content": str(rc)}))
+                        emitted = True
                     cc = src.get("content")
                     if isinstance(cc, list):
                         cc = "".join(
@@ -9620,6 +10011,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         nonlocal content_streamed
                         content_streamed = True
                         await q.put(("delta", {"content": str(cc)}))
+                        emitted = True
                     for tc in (src.get("tool_calls") or []):
                         idx = tc.get("index", 0)
                         slot = calls.setdefault(
@@ -9637,53 +10029,139 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                             "name": slot.get("name") or "",
                             "arguments": slot.get("arguments") or "",
                         }}))
+                        emitted = True
 
-                async with client.stream(
-                        "POST", _openai_chat_url(base),
-                        json=payload, headers=fwd) as r:
-                    if r.status_code != 200:
-                        body = (await r.aread()).decode("utf-8", "replace")
-                        try:
-                            detail = (json.loads(body).get("error") or {}).get(
-                                "message") or body[:500]
-                        except Exception:
-                            detail = body[:500] or str(r.status_code)
-                        final = _model_failure_text(detail, model)
-                        final_status_msg = True
-                        break
-                    ctype = (r.headers.get("content-type") or "").lower()
-                    if "text/event-stream" not in ctype:
-                        # Correct fallback only for a server that ignored
-                        # stream:true and returned one JSON completion.
-                        body = await r.aread()
-                        try:
-                            ev = json.loads(body)
-                            choice = (ev.get("choices") or [{}])[0]
-                            await absorb(choice.get("message") or {})
-                        except Exception as e:  # noqa: BLE001
-                            final = f"Bad non-stream response: {e}"
+                try:
+                    async with client.stream(
+                            "POST", _openai_chat_url(base),
+                            json=payload, headers=req_headers) as r:
+                        if r.status_code != 200:
+                            body = (await r.aread()).decode("utf-8", "replace")
+                            try:
+                                detail = (json.loads(body).get("error") or {}).get(
+                                    "message") or body[:500]
+                            except Exception:
+                                detail = body[:500] or str(r.status_code)
+                            if (_is_quota_error(r.status_code, detail)
+                                    and _ti + 1 < len(_targets) and not emitted):
+                                _prev = _targets[_ti]["id"]
+                                _ti += 1
+                                _t = _targets[_ti]
+                                if _t.get("kind") == "harness":
+                                    try:
+                                        await q.put(("event", {"continue": {
+                                            "from": _prev, "to": _t["id"],
+                                            "reason": str(detail)[:200]}}))
+                                    except Exception:
+                                        pass
+                                    _alog("continue_handoff from=%s to=%s",
+                                          _prev, _t["id"], level=logging.WARNING)
+
+                                    async def _emit_h(_c=None, _r=None):
+                                        nonlocal content_streamed
+                                        if _r:
+                                            await q.put(("delta", {
+                                                "reasoning_content": _r}))
+                                        if _c:
+                                            content_parts.append(_c)
+                                            content_streamed = True
+                                            await q.put(("delta", {"content": _c}))
+                                    try:
+                                        final = await _harness_handoff(
+                                            c, request, _t, convo, _emit_h)
+                                        if not final:
+                                            final = ("(The harness finished "
+                                                     "without text output.)")
+                                    except Exception as _he:  # noqa: BLE001
+                                        final = _model_failure_text(
+                                            str(_he), _t["id"])
+                                        final_status_msg = True
+                                    break
+                                model = _t["model"]
+                                base = _t["base"]
+                                req_headers = _t["headers"]
+                                model_retries = 0
+                                try:
+                                    await q.put(("event", {"continue": {
+                                        "from": _prev, "to": _t["id"],
+                                        "reason": str(detail)[:200]}}))
+                                except Exception:
+                                    pass
+                                _alog("continue_switch from=%s to=%s "
+                                      "status=%s", _prev, _t["id"],
+                                      r.status_code, level=logging.WARNING)
+                                continue
+                            if (model_retries < model_retry.MAX_ATTEMPTS
+                                    and _is_model_retryable(detail)):
+                                model_retries += 1
+                                _alog("model_retry round=%d attempt=%d error=%s",
+                                      rounds, model_retries, str(detail)[:300],
+                                      level=logging.WARNING)
+                                convo.append({"role": "user",
+                                              "content": _model_retry_nudge(detail)})
+                                await asyncio.sleep(model_retry.backoff_delay(
+                                    model_retries - 1,
+                                    model_retry.parse_retry_after(detail)))
+                                continue
+                            final = _model_failure_text(detail, model)
                             final_status_msg = True
                             break
-                    else:
-                        # OpenAI/llama.cpp SSE contract: final text is
-                        # accumulated from choices[0].delta; the terminal
-                        # finish chunk has an empty delta, then [DONE].
-                        async for line in r.aiter_lines():
-                            t = (line or "").strip()
-                            if not t.startswith("data:"):
-                                continue
-                            data = t[5:].strip()
-                            if data == "[DONE]":
-                                break
+                        ctype = (r.headers.get("content-type") or "").lower()
+                        if "text/event-stream" not in ctype:
+                            # Correct fallback only for a server that ignored
+                            # stream:true and returned one JSON completion.
+                            body = await r.aread()
                             try:
-                                ev = json.loads(data)
-                            except Exception:
-                                continue
-                            choices = ev.get("choices") or []
-                            if choices:
-                                last_finish = (choices[0].get("finish_reason")
-                                               or last_finish)
-                                await absorb(choices[0].get("delta") or {})
+                                ev = json.loads(body)
+                                choice = (ev.get("choices") or [{}])[0]
+                                await absorb(choice.get("message") or {})
+                            except Exception as e:  # noqa: BLE001
+                                final = f"Bad non-stream response: {e}"
+                                final_status_msg = True
+                                break
+                        else:
+                            # OpenAI/llama.cpp SSE contract: final text is
+                            # accumulated from choices[0].delta; the terminal
+                            # finish chunk has an empty delta, then [DONE].
+                            async for line in r.aiter_lines():
+                                t = (line or "").strip()
+                                if not t.startswith("data:"):
+                                    continue
+                                data = t[5:].strip()
+                                if data == "[DONE]":
+                                    break
+                                try:
+                                    ev = json.loads(data)
+                                except Exception:
+                                    continue
+                                choices = ev.get("choices") or []
+                                if choices:
+                                    last_finish = (choices[0].get("finish_reason")
+                                                   or last_finish)
+                                    await absorb(choices[0].get("delta") or {})
+                    model_retries = 0
+                except asyncio.CancelledError:
+                    raise
+                except Exception as _e:  # noqa: BLE001
+                    _msg = f"{type(_e).__name__}: {_e}"
+                    _transient = isinstance(
+                        _e, (httpx.TransportError, httpx.TimeoutException))
+                    if (model_retries < model_retry.MAX_ATTEMPTS
+                            and not emitted
+                            and (_transient or _is_model_retryable(_msg))):
+                        model_retries += 1
+                        _alog("model_transport_retry round=%d attempt=%d "
+                              "error=%s", rounds, model_retries,
+                              _msg[:300], level=logging.WARNING)
+                        convo.append({"role": "user",
+                                      "content": _model_retry_nudge(_msg)})
+                        await asyncio.sleep(model_retry.backoff_delay(
+                            model_retries - 1,
+                            model_retry.parse_retry_after(_msg)))
+                        continue
+                    final = _model_failure_text(_msg, model)
+                    final_status_msg = True
+                    break
                 await q.put(("event", {"reasoning_done": {
                     "id": reasoning_id}}))
                 if not calls:
@@ -10312,6 +10790,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
         acp.set_permission_handler(perm_handler)
         last_user = next((str(m.content) for m in reversed(c.messages)
                           if getattr(m, "role", "") == "user"), "")
+        last_user = _acp_mode_directive(c) + last_user
         prompt_text = ((_machine_context(request)
                         + _farm_delegation_policy()
                         + _farm_skills_context(request)
@@ -10319,8 +10798,23 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                         + "User: " + last_user) if is_new else last_user)
         _imgs = _acp_images(list(getattr(c, "images", []) or [])
                             + ([c.image] if getattr(c, "image", "") else []))
-        prompt_task = asyncio.create_task(
-            acp.prompt(sid, prompt_text, images=_imgs))
+        pstate = {"out": False}
+
+        async def _run_prompt():
+            for _a in range(3):
+                try:
+                    return await acp.prompt(sid, prompt_text, images=_imgs)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as _e:  # noqa: BLE001
+                    if _a < 2 and not pstate["out"]:
+                        _alog("backend_local_retry backend=%s attempt=%d "
+                              "error=%s", backend_id, _a + 1,
+                              str(_e)[:300], level=logging.WARNING)
+                        await asyncio.sleep(min(2 ** _a, 8))
+                        continue
+                    raise
+        prompt_task = asyncio.create_task(_run_prompt())
         reason_open = False
         reason_num = 0
         while True:
@@ -10331,6 +10825,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
             except asyncio.TimeoutError:
                 yield ": keepalive\n\n"
                 continue
+            pstate["out"] = True
             if kind == "event":
                 yield _sse(payload)
                 continue
@@ -10548,6 +11043,7 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                                             sid)
             last_user = next((str(m.content) for m in reversed(c.messages)
                               if getattr(m, "role", "") == "user"), "")
+            last_user = _acp_mode_directive(c) + last_user
             q: asyncio.Queue = asyncio.Queue()
 
             def on_event(ev):
@@ -10556,21 +11052,36 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                 except Exception:
                     pass
 
-            prompt_task = asyncio.create_task(companion_harness.enqueue_job(
-                owner, {"kind": "backend_prompt", "session_key": session_key,
-                        "args": {"sessionId": sess["session_id"],
-                                 "text": ((_machine_context(request)
-                                           + _farm_delegation_policy()
-                                           + _farm_skills_context(request)
-                                           + _recent_transcript(c.messages)
-                                           + "User: " + last_user)
-                                          if new_session else last_user),
-                                 "harness_model": _hm,
-                                 "permission_mode": ("bypassPermissions"
-                                                     if settings.get("bypass_permissions")
-                                                     else "default")}},
-                timeout=7200, harness_id=hid, on_event=on_event))
             full_parts, reason_parts = [], []
+            pstate = {"out": False}
+            _pjob = {"kind": "backend_prompt", "session_key": session_key,
+                     "args": {"sessionId": sess["session_id"],
+                              "text": ((_machine_context(request)
+                                        + _farm_delegation_policy()
+                                        + _farm_skills_context(request)
+                                        + _recent_transcript(c.messages)
+                                        + "User: " + last_user)
+                                       if new_session else last_user),
+                              "harness_model": _hm,
+                              "permission_mode": ("bypassPermissions"
+                                                  if settings.get("bypass_permissions")
+                                                  else "default")}}
+
+            async def _external_prompt():
+                res = {}
+                for _a in range(3):
+                    res = await companion_harness.enqueue_job(
+                        owner, _pjob, timeout=7200, harness_id=hid,
+                        on_event=on_event)
+                    if (res.get("ok") or not res.get("retryable")
+                            or pstate["out"] or _a >= 2):
+                        return res
+                    _alog("backend_remote_retry backend=%s attempt=%d err=%s",
+                          backend_id, _a + 1, str(res.get("error"))[:300],
+                          level=logging.WARNING)
+                    await asyncio.sleep(min(2 ** _a, 8))
+                return res
+            prompt_task = asyncio.create_task(_external_prompt())
             used_model = ""
             perm_tasks = set()
 
@@ -10637,6 +11148,8 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
                     continue
+                if kind in ("event", "ev", "frame"):
+                    pstate["out"] = True
                 if kind == "event":
                     yield _sse(payload)
                     continue
@@ -10828,6 +11341,42 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     owner = _owner(request)
     store_key = _store_key(request)
     settings = _load_settings(owner, store_key)
+    # Continue mode: when enabled, the ordered list overrides the default
+    # chat model. Its first resolvable entry becomes the primary model and
+    # the remaining entries are the quota fallback chain.
+    try:
+        if (_setting_bool(settings.get("continue_mode"))
+                and not _CM_DISABLE.get()):
+            _order = settings.get("continue_order")
+            if isinstance(_order, list):
+                _cloud_ok = False
+                try:
+                    _cloud_ok = bool(secrets_vault.ollama_api_key_set(owner))
+                except Exception:
+                    _cloud_ok = False
+                for _mid in _order:
+                    _mid = str(_mid or "").strip()
+                    if not _mid:
+                        continue
+                    if _mid.startswith("prov:") and not _provider_for_model(
+                            owner, store_key, _mid):
+                        continue
+                    if _mid.startswith("ollama:") and not _cloud_ok:
+                        continue
+                    c.model = _mid
+                    _alog("continue_primary model=%s", _mid)
+                    break
+    except Exception:
+        pass
+    if (_setting_bool(settings.get("continue_mode"))
+            and not _CM_DISABLE.get()
+            and isinstance(settings.get("continue_order"), list)
+            and any(str(x or "").strip()
+                    for x in settings.get("continue_order"))):
+        _cm_resp = await _continue_harness_run(
+            c, request, settings, owner, store_key)
+        if _cm_resp is not None:
+            return _cm_resp
     # A chat can be pinned to an external agent harness (e.g. Claude Code).
     # Route the whole turn there; farm is the default and needs no host.
     _backend_id = str(getattr(c, "backend", "") or "").strip()
@@ -10957,7 +11506,23 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         _check_model(c.model)
         st = swap_manager.status()
         if not st.get("running"):
-            raise HTTPException(503, "swap not running — Launch All first")
+            # Local model with llama-swap stopped: start it for the user
+            # instead of blocking the turn. Cloud/provider models never get
+            # here. Give it a bounded window to come up.
+            _alog("swap_autostart model=%s", c.model, level=logging.WARNING)
+            try:
+                await run_in_threadpool(swap_manager.launch)
+            except Exception as e:  # noqa: BLE001
+                _alog("swap_autostart_failed error=%s", str(e)[:300],
+                      level=logging.WARNING)
+            for _ in range(40):
+                st = swap_manager.status()
+                if st.get("running"):
+                    break
+                await asyncio.sleep(0.5)
+            if not st.get("running"):
+                raise HTTPException(
+                    503, "llama-swap could not start — check the host logs")
 
     _alog("chat_start user=%s model=%s capability=%s msgs=%d images=%d "
           "skills=%d mcp=%d terminal=%s collection=%s",
@@ -11122,6 +11687,9 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         if tok:
             fwd["authorization"] = f"Bearer {tok}"
 
+    _continue = _continue_targets(
+        owner, _store_key(request), request, c.model,
+        extra_providers=plugin_catalog.get("providers") or [])
     _terminal = _terminal_target(owner, _store_key(request))
     companion = (_terminal == "companion") and companion_harness.connected(owner)
     farm_native_ok = (_control_identity() and _terminal == "farm")
@@ -11147,7 +11715,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
             # turn; profile "steps" no longer caps the main chat.
             max_rounds=(int(c.max_rounds) if int(getattr(c, "max_rounds", 0) or 0) > 0
                         else 0),
-            plugin_owner=owner)
+            plugin_owner=owner, fallbacks=_continue)
 
     base = (provider_base if provider else
             (OLLAMA_CLOUD_BASE if cloud else _gateway_url("")))
@@ -11157,30 +11725,79 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         "stream": True,
     }
 
+    _plain_targets = ([{"id": str(c.model),
+                        "model": (provider_model or cloud_model or c.model),
+                        "base": base, "headers": dict(fwd)}]
+                      + list(_continue or []))
+
     async def gen():
         q: asyncio.Queue = asyncio.Queue(maxsize=256)
 
         async def pump():
             timeout = httpx.Timeout(connect=10.0, read=None, write=60.0,
                                     pool=60.0)
+            _ti = 0
             try:
-                async with httpx.AsyncClient(timeout=timeout) as client:
-                    async with client.stream(
-                            "POST", _openai_chat_url(base),
-                            json=_plain_payload, headers=fwd) as up:
-                        if up.status_code != 200:
-                            body = (await up.aread()).decode()[:2000]
-                            try:
-                                detail = json.loads(body).get(
-                                    "error", {}).get("message", body)
-                            except Exception:
-                                detail = body or f"upstream {up.status_code}"
-                            await q.put(("error", _model_failure_text(detail, c.model)))
-                            return
-                        async for line in up.aiter_lines():
-                            if line.strip():
-                                await q.put(("line", line))
-                await q.put(("done", None))
+                while _ti < len(_plain_targets):
+                    _t = _plain_targets[_ti]
+                    _sent = False
+                    async with httpx.AsyncClient(timeout=timeout) as client:
+                        async with client.stream(
+                                "POST", _openai_chat_url(_t["base"]),
+                                json=dict(_plain_payload, model=_t["model"]),
+                                headers=_t["headers"]) as up:
+                            if up.status_code != 200:
+                                body = (await up.aread()).decode()[:2000]
+                                try:
+                                    detail = json.loads(body).get(
+                                        "error", {}).get("message", body)
+                                except Exception:
+                                    detail = body or f"upstream {up.status_code}"
+                                if (_is_quota_error(up.status_code, detail)
+                                        and not _sent
+                                        and _ti + 1 < len(_plain_targets)):
+                                    _nxt = _plain_targets[_ti + 1]
+                                    await q.put(("event", {"continue": {
+                                        "from": _t["id"], "to": _nxt["id"],
+                                        "reason": str(detail)[:200]}}))
+                                    if _nxt.get("kind") == "harness":
+                                        async def _emit_p(_c=None, _r=None):
+                                            if _r:
+                                                await q.put(("line", "data: " + json.dumps(
+                                                    {"choices": [{"delta": {
+                                                        "reasoning_content": _r}}]})))
+                                            if _c:
+                                                await q.put(("line", "data: " + json.dumps(
+                                                    {"choices": [{"delta": {
+                                                        "content": _c}}]})))
+                                        try:
+                                            _txt = await _harness_handoff(
+                                                c, request, _nxt, c.messages,
+                                                _emit_p)
+                                        except Exception as _he:  # noqa: BLE001
+                                            await q.put(("error", _model_failure_text(
+                                                str(_he), _nxt["id"])))
+                                            return
+                                        if _txt:
+                                            await q.put(("line", "data: " + json.dumps(
+                                                {"choices": [{"delta": {
+                                                    "content": _txt}}]})))
+                                        await q.put(("done", None))
+                                        return
+                                    _alog("continue_switch from=%s to=%s "
+                                          "status=%s", _t["id"], _nxt["id"],
+                                          up.status_code, level=logging.WARNING)
+                                    _ti += 1
+                                    continue
+                                await q.put(("error", _model_failure_text(
+                                    detail, _t["model"])))
+                                return
+                            async for line in up.aiter_lines():
+                                if line.strip():
+                                    _sent = True
+                                    await q.put(("line", line))
+                    await q.put(("done", None))
+                    return
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -11220,6 +11837,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                                 if isinstance(part, str):
                                     collected += part
                     yield value + "\n"
+                elif kind == "event":
+                    yield "data: " + json.dumps(value) + "\n\n"
                 elif kind == "error":
                     yield f"data: {json.dumps({'error': value})}\n\n"
                     break
@@ -12276,6 +12895,17 @@ def _purge_chat_records(owner: str, key: str, chat_id: str) -> None:
             assistant_board.purge_chat(owner, chat_id)
         except Exception:
             pass
+    if chat_id:
+        try:
+            from farm_addons import memory_brain as _mb
+            _mb.forget_chat(owner, chat_id)
+        except Exception:
+            pass
+        try:
+            from farm_addons import memory_dream as _md
+            _md.forget_chat(owner, chat_id)
+        except Exception:
+            pass
     try:
         data = _read_store(owner, key)
         arr = data.get("agents")
@@ -12557,7 +13187,8 @@ async def assistant_ingest(k: IngestIn, request: Request):
     try:
         result = await ingest.ingest(k.collection, k.model, sources,
                                      chunk_size=k.chunk_size,
-                                     overlap=k.overlap, distance=k.distance)
+                                     overlap=k.overlap, distance=k.distance,
+                                     owner=_owner(request))
     except ValueError as e:
         _alog("ingest_rejected collection=%s error=%s", k.collection,
               str(e)[:400], level=logging.WARNING)
@@ -12732,6 +13363,35 @@ class DocumentIn(pydantic.BaseModel):
     doc_id: str
 
 
+
+
+@router.get("/api/assistant/memory/dream/status")
+@router.post("/api/assistant/memory/dream/reset")
+async def memory_dream_reset(request: Request):
+    from farm_addons.memory_dream import reset as _reset
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    return await run_in_threadpool(
+        _reset, _owner(request), bool((body or {}).get("snapshots", True)))
+
+
+async def memory_dream_status(request: Request):
+    from farm_addons.memory_dream import status as _dream_status
+    return _dream_status(_owner(request))
+
+
+@router.post("/api/assistant/memory/dream")
+async def memory_dream_run(request: Request):
+    from farm_addons.memory_dream import run as _dream_run
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    force = bool((body or {}).get("force"))
+    return await run_in_threadpool(_dream_run, _owner(request), None, force)
+
 @router.post("/api/assistant/memory/document")
 async def memory_document(k: DocumentIn, request: Request):
     """Reconstruct a full document from its stored chunks (by doc_id)."""
@@ -12889,6 +13549,8 @@ async def brain_code_index(k: CodeIndexIn, request: Request):
 
 @router.post("/api/assistant/brain/sync")
 async def brain_sync(k: BrainSyncIn, request: Request):
+    raise HTTPException(410, "brain→Qdrant sync is disabled: "
+                        "Qdrant is for code and uploaded documents only")
     from farm_addons import memory_backends
     owner = _owner(request)
     settings = _load_settings(owner, _store_key(request))
@@ -12939,6 +13601,8 @@ async def brain_extract(request: Request):
 
 @router.post("/api/assistant/brain/import")
 async def brain_import(k: BrainImportIn, request: Request):
+    raise HTTPException(410, "brain→Qdrant sync is disabled: "
+                        "Qdrant is for code and uploaded documents only")
     from farm_addons import memory_backends
     owner = _owner(request)
     if not k.collection.strip():

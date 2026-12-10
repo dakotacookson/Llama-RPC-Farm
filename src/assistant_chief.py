@@ -366,21 +366,54 @@ def _target(owner, model=None):
         return None
 
 
-def _review_completion(prompt, model, base, headers):
+def _review_completion(prompt, model, base, headers,
+                       max_tokens=500, temperature=0.2,
+                       read_timeout=120.0):
     """One budgeted model call for the cadence review lane (patchable)."""
     import httpx
     from routes import assistant as A
-    resp = httpx.post(
-        A._openai_chat_url(base),
-        json={"model": model,
-              "messages": [{"role": "user", "content": prompt}],
-              "max_tokens": 500, "temperature": 0.2},
-        headers=headers,
-        timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0))
-    resp.raise_for_status()
-    data = resp.json() or {}
+    payload = {"model": model,
+               "messages": [{"role": "user", "content": prompt}],
+               "temperature": float(temperature)}
+    try:
+        mt = int(max_tokens)
+    except (TypeError, ValueError):
+        mt = 0
+    if mt > 0:
+        payload["max_tokens"] = mt
+    try:
+        rt = float(read_timeout)
+    except (TypeError, ValueError):
+        rt = 0.0
+    timeout = (httpx.Timeout(None) if rt <= 0 else
+               httpx.Timeout(connect=10.0, read=rt, write=30.0, pool=10.0))
+    import time as _time
+    resp = None
+    data = {}
+    for _attempt in range(4):
+        try:
+            resp = httpx.post(A._openai_chat_url(base), json=payload,
+                              headers=headers, timeout=timeout)
+            if resp.status_code in (429, 500, 502, 503, 504) and _attempt < 3:
+                _time.sleep(min(2 ** _attempt, 8))
+                continue
+            resp.raise_for_status()
+            data = resp.json() or {}
+            break
+        except (httpx.TimeoutException, httpx.TransportError):
+            if _attempt < 3:
+                _time.sleep(min(2 ** _attempt, 8))
+                continue
+            raise
+    if resp is None:
+        raise RuntimeError("review completion failed")
     choice = ((data.get("choices") or [{}])[0] or {})
-    return str((choice.get("message") or {}).get("content") or "").strip()
+    msg = choice.get("message") or {}
+    content = str(msg.get("content") or "").strip()
+    if not content:
+        content = str(msg.get("reasoning")
+                      or msg.get("reasoning_content") or "").strip()
+    return content
 
 
 def review(owner, *, force=False):
