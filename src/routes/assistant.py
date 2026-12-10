@@ -1186,13 +1186,10 @@ async def _continue_harness_run(c, request, settings, owner, key):
             except Exception:
                 c2 = c.copy(update={"model": tid, "backend": "farm"})
             tok = _CM_DISABLE.set(True)
-            try:
-                resp = await _assistant_chat_impl(c2, request)
-            finally:
-                _CM_DISABLE.reset(tok)
             started = False
             err = ""
             try:
+                resp = await _assistant_chat_impl(c2, request)
                 async for chunk in resp.body_iterator:
                     s = (chunk.decode("utf-8", "replace")
                          if isinstance(chunk, (bytes, bytearray))
@@ -1209,6 +1206,8 @@ async def _continue_harness_run(c, request, settings, owner, key):
                 raise
             except Exception as e:  # noqa: BLE001
                 err = str(e)
+            finally:
+                _CM_DISABLE.reset(tok)
             if started:
                 return
             last = err or "no output"
