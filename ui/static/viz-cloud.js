@@ -158,6 +158,8 @@ function renderCloud3D(canvasId, points, opts) {
     const fadeMs = hotTarget > glow ? 380 : 900;
     glow += (hotTarget - glow) * Math.min(1, (dt || 16) / fadeMs);
     const hot = glow > 0.02;
+    canvas._vizDebug = { hot, glow: +glow.toFixed(3), act: actCache.length,
+                         n: N, rev: _vizRev };
     // faint additive halo only
     const idleCol = _desat(th.accent, 0.72);
     ctx.globalCompositeOperation = "lighter";
