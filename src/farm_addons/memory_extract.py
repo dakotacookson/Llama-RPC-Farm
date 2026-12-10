@@ -13,6 +13,7 @@ import re
 import time
 
 import assistant_budget
+import model_retry
 from . import memory_brain
 
 INTERVAL = float(os.environ.get("FARM_EXTRACT_SECONDS", "3600") or 3600)
@@ -172,10 +173,23 @@ def extract(owner, *, completion=None, limit=None, min_confidence=None,
     if not assistant_budget.allows(owner):
         return {"facts": 0, "skipped": "budget"}
     prompt = _prompt(recs)
-    try:
-        text = completion(prompt)
-    except Exception as e:  # noqa: BLE001
-        return {"facts": 0, "error": str(e)[:200]}
+    text = ""
+    nudge = ""
+    for attempt in range(model_retry.MAX_ATTEMPTS):
+        try:
+            text = completion(prompt + nudge)
+        except Exception as e:  # noqa: BLE001
+            if attempt < model_retry.MAX_ATTEMPTS - 1 and                     model_retry.is_retryable(str(e)):
+                time.sleep(model_retry.backoff_delay(
+                    attempt, model_retry.parse_retry_after(str(e))))
+                continue
+            return {"facts": 0, "error": str(e)[:200]}
+        if _parse(text):
+            break
+        nudge = ("\n\nYour previous reply could not be parsed. Return ONLY "
+                 "the JSON object; no prose, no fences.")
+        if attempt >= 1:
+            break
     floor = float(min_confidence or MIN_CONFIDENCE)
     written = 0
     for fact in _parse(text):

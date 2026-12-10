@@ -387,10 +387,26 @@ def _review_completion(prompt, model, base, headers,
         rt = 0.0
     timeout = (httpx.Timeout(None) if rt <= 0 else
                httpx.Timeout(connect=10.0, read=rt, write=30.0, pool=10.0))
-    resp = httpx.post(A._openai_chat_url(base), json=payload,
-                      headers=headers, timeout=timeout)
-    resp.raise_for_status()
-    data = resp.json() or {}
+    import time as _time
+    resp = None
+    data = {}
+    for _attempt in range(4):
+        try:
+            resp = httpx.post(A._openai_chat_url(base), json=payload,
+                              headers=headers, timeout=timeout)
+            if resp.status_code in (429, 500, 502, 503, 504) and _attempt < 3:
+                _time.sleep(min(2 ** _attempt, 8))
+                continue
+            resp.raise_for_status()
+            data = resp.json() or {}
+            break
+        except (httpx.TimeoutException, httpx.TransportError):
+            if _attempt < 3:
+                _time.sleep(min(2 ** _attempt, 8))
+                continue
+            raise
+    if resp is None:
+        raise RuntimeError("review completion failed")
     choice = ((data.get("choices") or [{}])[0] or {})
     msg = choice.get("message") or {}
     content = str(msg.get("content") or "").strip()
