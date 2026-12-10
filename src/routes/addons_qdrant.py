@@ -624,6 +624,55 @@ def _cluster_chunks(coords, k_target=None, squeeze=0.38, iterations=8):
              (c[2] - mz) / radius] for c in out]
 
 
+def _spring_layout(coords, pts, edges, target=0.18, iterations=20, strength=0.25):
+    """Shorten semantic edges directly, then renormalise.
+
+    This is the missing piece for sparse collections: PCA/smoothing can leave
+    a few very long kNN edges, which show up as giant activity jumps. The
+    spring pass pulls only over-long edges together and keeps every point
+    distinct.
+    """
+    n = min(len(coords), len(pts))
+    if n < 3 or not edges:
+        return coords
+    ids = {str(p.get("id")): i for i, p in enumerate(pts[:n])}
+    adj = [[] for _ in range(n)]
+    for e in edges:
+        try:
+            a, b = ids[str(e[0])], ids[str(e[1])]
+        except (KeyError, IndexError):
+            continue
+        if a != b:
+            adj[a].append(b); adj[b].append(a)
+    w = [[float(c[0]), float(c[1]), float(c[2])] for c in coords[:n]]
+    for _ in range(max(1, iterations)):
+        force = [[0.0, 0.0, 0.0] for _ in range(n)]
+        for i in range(n):
+            for j in adj[i]:
+                if j <= i:
+                    continue
+                dx = w[j][0] - w[i][0]; dy = w[j][1] - w[i][1]
+                dz = w[j][2] - w[i][2]
+                dist = math.hypot(dx, dy, dz) or 1e-9
+                if dist <= target:
+                    continue
+                f = (dist - target) / dist * strength
+                force[i][0] += dx * f; force[i][1] += dy * f; force[i][2] += dz * f
+                force[j][0] -= dx * f; force[j][1] -= dy * f; force[j][2] -= dz * f
+        for i in range(n):
+            w[i][0] += force[i][0]; w[i][1] += force[i][1]; w[i][2] += force[i][2]
+        mx = sum(c[0] for c in w) / n
+        my = sum(c[1] for c in w) / n
+        mz = sum(c[2] for c in w) / n
+        radius = max((math.hypot(c[0] - mx, c[1] - my, c[2] - mz)
+                       for c in w), default=0.0) or 1.0
+        w = [[(c[0] - mx) / radius, (c[1] - my) / radius,
+              (c[2] - mz) / radius] for c in w]
+    if len(coords) > n:
+        w.extend(list(c) for c in coords[n:])
+    return w
+
+
 _EDGE_LOCK = threading.Lock()
 _EDGE_CACHE = {}
 
@@ -738,6 +787,7 @@ def _points3d_run(name: str, request: Request, max: int = 20000):
     edges = _semantic_edges(name, pts)
     coords = _semantic_layout(coords, pts, edges)
     coords = _cluster_chunks(coords)
+    coords = _spring_layout(coords, pts, edges)
     out = []
     for i, p in enumerate(pts):
         c = list(coords[i]) if i < len(coords) else []
