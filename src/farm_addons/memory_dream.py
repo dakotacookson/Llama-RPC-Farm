@@ -1,10 +1,13 @@
-"""Dream: periodic memory consolidation inside the memory subsystem.
+"""Dream: two-tier memory consolidation inside the memory subsystem.
 
-Inspired by Claude Code's auto-dream: on an interval it reasons over the
-owner's recent memories and writes inferential insights plus a MEMORY.md
-index. Per-owner opt-in (auto_dream_enabled), optional chosen model
-(dream_model) and interval (dream_interval_hours), advisory-locked, throttled,
-and it never raises: it returns a report dict.
+Short-term tier = the brain's bounded core block ``MEMORY`` (current, high-
+salience user info/preferences; strictly capped, so old items are forced out
+into long-term). Long-term tier = the brain's ``mem`` table + episodes.
+
+On an interval (opt-in) it reasons over recent chat sessions AND the brain,
+decides what is still current (short-term), what is durable (long-term), and
+which previous short-term items to evict into long-term. It never raises:
+it returns a report dict.
 """
 from __future__ import annotations
 
@@ -22,6 +25,12 @@ MIN_RECORDS = int(os.environ.get("FARM_DREAM_MIN_RECORDS", "3") or 3)
 MAX_TOKENS = int(os.environ.get("FARM_DREAM_MAX_TOKENS", "0") or 0)
 READ_TIMEOUT = float(os.environ.get("FARM_DREAM_READ_TIMEOUT", "0") or 0)
 MAX_INDEX_CHARS = int(os.environ.get("FARM_DREAM_INDEX_CHARS", "16000") or 16000)
+# Short-term tier is deliberately small so it forces eviction to long-term.
+SHORT_MAX = int(os.environ.get("FARM_DREAM_SHORT_MAX", "4000") or 4000)
+SHORT_ITEMS = int(os.environ.get("FARM_DREAM_SHORT_ITEMS", "12") or 12)
+CHAT_SESSIONS = int(os.environ.get("FARM_DREAM_CHAT_SESSIONS", "20") or 20)
+CHAT_MSGS = int(os.environ.get("FARM_DREAM_CHAT_MSGS", "40") or 40)
+CHAT_CHARS = int(os.environ.get("FARM_DREAM_CHAT_CHARS", "40000") or 40000)
 LOCK_TTL = 3600.0
 
 
@@ -137,6 +146,47 @@ def _unlock(path):
             pass
 
 
+def _chats(owner):
+    """Decrypted chat sessions for an owner (best effort)."""
+    try:
+        import assistant_chief
+        from routes import assistant as A
+        tok = assistant_chief._owner_token(str(owner))
+        if tok is None:
+            return []
+        data = A._read_store(str(owner), tok) or {}
+        chats = data.get("conversations")
+        if not chats:
+            chats = data.get("chats")
+        if isinstance(chats, dict):
+            chats = list(chats.values())
+        return chats if isinstance(chats, list) else []
+    except Exception:
+        return []
+
+
+def _chat_text(chats):
+    out, used = [], 0
+    for c in (chats or [])[:CHAT_SESSIONS]:
+        title = str(c.get("title") or c.get("id") or "chat")[:80]
+        msgs = (c.get("messages") or [])[-CHAT_MSGS:]
+        block = [f"## {title}"]
+        for m in msgs:
+            role = str(m.get("role") or "")
+            if role not in ("user", "assistant"):
+                continue
+            txt = " ".join(str(m.get("content") or "").split())
+            if not txt:
+                continue
+            block.append(f"{role}: {txt[:1200]}")
+        text = "\n".join(block)
+        if used + len(text) > CHAT_CHARS:
+            break
+        out.append(text)
+        used += len(text)
+    return "\n\n".join(out)
+
+
 def status(owner):
     owner = str(owner or "")
     st = _load(owner)
@@ -149,6 +199,10 @@ def status(owner):
         ex = _ex.status(owner)
     except Exception:
         ex = {}
+    try:
+        short = memory_brain.core_get(owner, "MEMORY")
+    except Exception:
+        short = ""
     last = float(st.get("last") or 0)
     iv = _interval(owner)
     return {
@@ -161,11 +215,13 @@ def status(owner):
         "memories": stats.get("active"),
         "episodes": stats.get("episodes"),
         "pending_episodes": ex.get("pending"),
+        "short_term_chars": len(short or ""),
+        "short_term_max": SHORT_MAX,
         "index_path": _index_path(owner) if owner else "",
     }
 
 
-def _prompt(records):
+def _prompt(records, chat_text):
     lines, used = [], 0
     for r in records:
         text = str(r.get("text") or "")[:600]
@@ -177,20 +233,30 @@ def _prompt(records):
         lines.append(line)
         used += len(line)
     return (
-        "You consolidate the user's long-term memory. Think carefully, then "
-        "reply with ONE JSON object and nothing else (no prose, no markdown "
-        "fences, no code block). Schema:\n"
-        '{"summary":"2-4 sentence synthesis",'
-        '"insights":[{"text":"standalone insight","confidence":0.0,'
-        '"basis":["<memory id>"]}],'
-        '"links":[{"a":"<id>","b":"<id>","why":"relationship"}],'
-        '"questions":["open question worth asking the user"],'
-        '"index":[{"title":"short","text":"one line"}]}\n'
-        "Rules: ground every insight in the memories and cite basis ids; merge "
-        "duplicates; flag contradictions; prefer durable, general facts over "
-        "chatter; never invent facts or include secrets. Up to 6 insights, 10 "
-        "links, 4 questions, 20 index entries. Output valid JSON only.\n\n"
-        "Memories:\n" + "\n".join(lines))
+        "You consolidate the user's memory. Maintain TWO tiers:\n"
+        "- SHORT-TERM: current, high-salience preferences and facts about the "
+        "user. Strictly limited; keep only what is truly current/relevant.\n"
+        "- LONG-TERM: durable archive for everything else.\n"
+        "Review the memory records and recent chat transcripts. Decide what is "
+        "still current (short_term), what is durable (long_term), and which "
+        "PREVIOUS short-term items are no longer current (evict -> long_term).\n"
+        "Reply with ONE JSON object and nothing else (no prose, no fences):\n"
+        '{"summary":"2-4 sentences",'
+        '"short_term":[{"text":"current preference/fact","confidence":0.0,'
+        '"basis":["<id or chat>"]}],'
+        '"long_term":[{"text":"durable fact","confidence":0.0,'
+        '"basis":["<id>"]}],'
+        '"evict":[{"text":"old short-term item no longer current"}],'
+        '"links":[{"a":"<id>","b":"<id>","why":"..."}],'
+        '"questions":["..."]}\n'
+        f"Rules: short_term <= {SHORT_ITEMS} concise standalone items; prefer "
+        "current, general user preferences/identity over chatter; long_term = "
+        "durable facts; evict = previous short-term items that are stale or "
+        "superseded (they are preserved in long_term); ground in the inputs; "
+        "never include secrets; no chatter. Output valid JSON only.\n\n"
+        "Memory records:\n" + "\n".join(lines) +
+        ("\n\nRecent chat transcripts:\n" + chat_text
+         if chat_text else "\n\nRecent chat transcripts: (none)"))
 
 
 def _parse(text):
@@ -229,43 +295,46 @@ def _parse(text):
     return {}
 
 
-def _write_index(owner, report, records):
-    lines = ["# MEMORY", ""]
-    lines.append("_Dream consolidated at " +
-                 time.strftime("%Y-%m-%d %H:%M", time.gmtime()) +
-                 f" over {len(records)} memories._")
-    ins = report.get("insights") or []
-    if ins:
-        lines += ["", "## Insights"]
-        for x in ins[:8]:
-            t = x.get("text") if isinstance(x, dict) else x
-            if t:
-                lines.append("- " + str(t)[:500])
-    qs = report.get("questions") or []
-    if qs:
-        lines += ["", "## Questions"]
-        for q in qs[:5]:
-            lines.append("- " + str(q)[:500])
-    links = report.get("links") or []
-    if links:
-        lines += ["", "## Links"]
-        for l in links[:20]:
-            if isinstance(l, dict):
-                lines.append(f"- {l.get('a')} <-> {l.get('b')}: "
-                             f"{str(l.get('why') or '')[:300]}")
-    body = "\n".join(lines)[:MAX_INDEX_CHARS]
+def _items(report, key):
+    out = []
+    for x in (report.get(key) or []):
+        t = x.get("text") if isinstance(x, dict) else x
+        t = str(t or "").strip()
+        if t:
+            out.append(t)
+    return out
+
+
+def _prev_short(owner):
+    """Bullet items from the previous short-term core block."""
+    text = memory_brain.core_get(owner, "MEMORY")
+    items = []
+    in_short = False
+    for line in str(text or "").splitlines():
+        low = line.strip().lower()
+        if low.startswith("## "):
+            in_short = "short" in low
+            continue
+        if in_short and line.strip().startswith(("- ", "* ")):
+            items.append(line.strip()[2:].strip())
+    return items
+
+
+def _write_short(owner, report):
+    items = _items(report, "short_term")[:SHORT_ITEMS]
+    if not items:
+        return ""
+    summary = str(report.get("summary") or "").strip()
+    lines = ["# MEMORY", "", "## Short-term (current)"]
+    if summary:
+        lines += ["", summary]
+    for t in items:
+        lines.append("- " + t[:500])
+    body = "\n".join(lines)[:SHORT_MAX]
     try:
-        # MEMORY.md is a brain core block: one file, versioned history, and it
-        # is never mirrored into Obsidian or semantically chunked into Qdrant.
-        memory_brain.core_set(owner, "MEMORY", body, limit=MAX_INDEX_CHARS)
+        memory_brain.core_set(owner, "MEMORY", body, limit=SHORT_MAX)
     except Exception:
         return ""
-    try:
-        orphan = os.path.join(memory_brain._dirs(owner)["base"], "MEMORY.md")
-        if os.path.isfile(orphan):
-            os.remove(orphan)
-    except OSError:
-        pass
     return _index_path(owner)
 
 
@@ -292,7 +361,9 @@ def run(owner, completion=None, force=False, now=None):
         records = memory_brain.iter_records(owner)
         records = sorted(records, key=lambda r: float(r.get("created") or 0),
                          reverse=True)[:MAX_RECORDS]
-        if len(records) < MIN_RECORDS:
+        chats = _chats(owner)
+        chat_text = _chat_text(chats)
+        if len(records) < MIN_RECORDS and not chat_text:
             return {"ok": False, "skipped": "few memories"}
         if completion is None:
             try:
@@ -310,40 +381,56 @@ def run(owner, completion=None, force=False, now=None):
         except Exception:
             pass
         try:
-            text = completion(_prompt(records))
+            text = completion(_prompt(records, chat_text))
         except Exception as e:  # noqa: BLE001
             return {"ok": False, "error": str(e)[:200]}
         report = _parse(text)
         if not report:
             return {"ok": False,
                     "error": "model returned no JSON: " + str(text or "")[:300]}
-        written = 0
-        for x in (report.get("insights") or [])[:8]:
-            t = x.get("text") if isinstance(x, dict) else x
-            if not t:
-                continue
+
+        # Evict previous short-term items that the model no longer keeps.
+        short_items = _items(report, "short_term")
+        short_norm = " \n ".join(short_items).lower()
+        evicted = [t for t in _prev_short(owner)
+                   if t and t.lower() not in short_norm]
+        evicted += _items(report, "evict")
+        long_items = _items(report, "long_term")
+
+        def _remember(text, source, importance):
             try:
                 memory_brain.remember(
                     owner, scope="org", kind="fact",
-                    text="Dream insight: " + str(t)[:1000],
-                    origin="agent", session="consolidation",
-                    importance=7, source="dream")
-                written += 1
+                    text=str(text)[:2000], origin="agent",
+                    session="consolidation", importance=importance,
+                    source=source)
+                return 1
             except Exception:
-                continue
+                return 0
+
+        written_long = 0
+        for t in long_items:
+            written_long += _remember("Dream: " + t, "dream", 6)
+        written_evict = 0
+        for t in evicted:
+            written_evict += _remember("Dream archived: " + t,
+                                       "dream-evicted", 5)
+        idx = _write_short(owner, report)
         try:
             memory_brain.consolidate(owner)
         except Exception:
             pass
-        idx = _write_index(owner, report, records)
         res = {
             "ok": True,
-            "insights": len(report.get("insights") or []),
+            "short_term": len(short_items[:SHORT_ITEMS]),
+            "short_chars": len(memory_brain.core_get(owner, "MEMORY") or ""),
+            "long_term": len(long_items),
+            "long_written": written_long,
+            "evicted": written_evict,
+            "chats": len(chats),
+            "records": len(records),
             "links": len(report.get("links") or []),
             "questions": len(report.get("questions") or []),
-            "written": written,
-            "records": len(records),
-            "model": model or "default",
             "index_path": idx,
             "summary": str(report.get("summary") or "")[:2000],
         }
