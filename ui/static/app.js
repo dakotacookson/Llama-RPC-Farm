@@ -21427,16 +21427,23 @@ async function _asstFarmBrowse(path = "") {
   });
   $("#asst-farm-use")?.addEventListener("click", async () => {
     if (!cur.abs) return;
-    if (!cid) {
-      const pv = $("#asst-farm-preview");
-      if (pv) pv.textContent = "Start a chat first, then set its workspace.";
-      return;
-    }
     try {
-      await api("POST", "/api/assistant/chats/" + encodeURIComponent(cid) + "/workspace",
+      let useId = cid || _asstChatId();
+      if (!useId) {
+        // No chat open yet: create one so the folder has somewhere to live.
+        const title = (cur.abs.split(/[\\/]/).filter(Boolean).pop() || "New chat").slice(0, 60);
+        const c = await api("POST", "/api/assistant/chats", { title: title });
+        useId = String((c && c.id) || "");
+        if (!useId) throw new Error("could not create a chat");
+        _asst.chatId = useId;
+        _asst.activeChatMeta = c;
+      }
+      await api("POST", "/api/assistant/chats/" + encodeURIComponent(useId) + "/workspace",
         { workspace: cur.abs });
       if (_asst.activeChatMeta) _asst.activeChatMeta.workspace = cur.abs;
-      close(); _asstIndexStatus();
+      close();
+      try { await _asstSelectChat(useId); } catch (_) {}
+      _asstIndexStatus();
     } catch (e) {
       const pv = $("#asst-farm-preview"); if (pv) pv.textContent = String(e.message || e);
     }
