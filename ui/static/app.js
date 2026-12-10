@@ -18279,16 +18279,22 @@ let _vizDataRev = null;
 let _vizRerenderTimer = null;
 let _vizRerendering = false;
 let _vizDataStale = false;
+let _vizRefreshing = false;
 function _scheduleVizRefresh() {
   // Data changed: append only NEW points. Never rebuild the graph here.
   _vizDataStale = true;
-  if (_vizRerenderTimer) return;
+  if (_vizRerenderTimer || _vizRefreshing) return;
   _vizRerenderTimer = setTimeout(async () => {
     _vizRerenderTimer = null;
     const canvas = document.getElementById("memory-viz-canvas");
-    if (!canvas || !canvas.offsetParent) return;
+    if (!canvas || !canvas.offsetParent) { _vizDataStale = false; return; }
+    _vizRefreshing = true;
     try { await runMemoryViz({ append: true }); } catch (_) {}
-  }, 1500);
+    finally {
+      _vizRefreshing = false;
+      if (_vizDataStale) _scheduleVizRefresh();
+    }
+  }, 3000);
 }
 async function _vizRefreshIfStale() {
   const canvas = document.getElementById("memory-viz-canvas");

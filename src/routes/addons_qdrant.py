@@ -528,7 +528,7 @@ def _semantic_edges(name, pts, k=2, batch=64):
 
 
 @router.get("/api/addons/qdrant/collections/{name}/points3d")
-async def points3d(name: str, request: Request, max: int = 20000):
+def points3d(name: str, request: Request, max: int = 20000):
     """ALL points for a collection, PCA-projected to 3D for the visualizer."""
     _check(_allow(request), name)
     cap = int(max or 20000)
