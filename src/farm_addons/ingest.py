@@ -265,7 +265,7 @@ def _existing_dim(name: str):
 async def ingest(collection: str, model: str, sources: list,
                  chunk_size: int = 900, overlap: int = 120,
                  distance: str = "Cosine", upsert_batch: int = 64,
-                 owner: str = "") -> dict:
+                 owner: str = "", max_chunks: int | None = None) -> dict:
     name = _valid_name(collection)
     model = str(model or "").strip()
     if not model:
@@ -297,10 +297,11 @@ async def ingest(collection: str, model: str, sources: list,
     if not entries:
         raise ValueError("no text extracted from the provided sources")
 
-    max_chunks = int(os.environ.get("FARM_RAG_MAX_CHUNKS", "2000"))
+    if max_chunks is None:
+        max_chunks = int(os.environ.get("FARM_RAG_MAX_CHUNKS", "2000"))
     _log.info("ingest_start collection=%s model=%s docs=%d chunks=%d",
               name, model, len(documents), len(entries))
-    if len(entries) > max_chunks:
+    if max_chunks and len(entries) > max_chunks:
         raise ValueError(
             f"document produces {len(entries)} chunks, above the "
             f"{max_chunks}-chunk ingest limit; split the file or raise "

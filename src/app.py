@@ -24,7 +24,8 @@ load_runtime_env()
 
 _BOOT_START = time.time()
 _BOOT_ID = str(int(_BOOT_START))
-_RLOG_PATH = os.path.join(data_dir(), "config", "restart.log")
+_DIAG_DIR = os.path.join(os.path.expanduser("~"), ".llama-rpc-farm")
+_RLOG_PATH = os.path.join(_DIAG_DIR, "restart.log")
 
 
 def _rlog(msg: str) -> None:
@@ -47,7 +48,7 @@ def _parent_cmdline() -> str:
 
 
 def _boot_note() -> None:
-    path = os.path.join(data_dir(), "config", "last_boot")
+    path = os.path.join(_DIAG_DIR, "last_boot")
     prev = {}
     try:
         with open(path, encoding="utf-8") as f:
@@ -714,7 +715,7 @@ async def _start_farm_addons():
     _APP_READY = True
     _rlog("[boot] ready after %.2fs" % (time.time() - _BOOT_START))
     try:
-        with open(os.path.join(data_dir(), "config", "last_boot"), "w",
+        with open(os.path.join(_DIAG_DIR, "last_boot"), "w",
                   encoding="utf-8") as f:
             f.write("start=%.3f\nready=%.3f\npid=%d\nboot=%s\n" % (
                 _BOOT_START, time.time(), os.getpid(), _BOOT_ID))
@@ -975,7 +976,7 @@ async def _client_log(request: Request):
         body = await request.body()
         if not body or len(body) > 65536:
             return {"ok": False}
-        path = os.path.join(data_dir(), "config", "client.log")
+        path = os.path.join(_DIAG_DIR, "client.log")
         try:
             if os.path.getsize(path) > 2_000_000:
                 os.replace(path, path + ".1")

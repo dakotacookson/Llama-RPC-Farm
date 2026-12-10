@@ -27,8 +27,10 @@ PORT=8199
 LOG=/tmp/llama-web.log
 _T0=$(date +%s)
 CONFIG_DIR="$SCRIPT_DIR/config"
-mkdir -p "$CONFIG_DIR" 2>/dev/null || true
-RLOG="$CONFIG_DIR/restart.log"
+DIAG_DIR="${HOME}/.llama-rpc-farm"
+mkdir -p "$CONFIG_DIR" "$DIAG_DIR" 2>/dev/null || true
+export FARM_DIAG_DIR="$DIAG_DIR"
+RLOG="$DIAG_DIR/restart.log"
 _rlog() { printf '%s [restart] %s\n' "$(date -Is 2>/dev/null || date)" "$*" >> "$RLOG" 2>/dev/null || true; }
 _rlog "invoked args=[$*] mode=${1:-full} caller=$(ps -o args= -p "$PPID" 2>/dev/null | head -c 300)"
 
@@ -219,7 +221,9 @@ MISSES = int(os.environ.get("FARM_RESTART_STOP_MISSES") or 2)
 
 def rlog(msg):
     try:
-        path = os.path.join("config", "restart.log")
+        path = os.path.join(os.environ.get("FARM_DIAG_DIR") or
+                            os.path.expanduser("~/.llama-rpc-farm"),
+                            "restart.log")
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "a", encoding="utf-8") as f:
             f.write("%s [restart] %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), msg))
