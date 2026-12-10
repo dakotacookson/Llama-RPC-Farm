@@ -166,7 +166,7 @@ function renderCloud3D(canvasId, points, opts) {
         for (let k = 0; k < 120; k++) sampled.push(act[Math.floor(k * step)]);
         act = sampled;
       }
-      const bolts = _boltLinks3D(P, allAct, 0.55, edges, false, true);
+      const bolts = _boltLinks3D(P, allAct, 0.65, edges, false, true, 400);
       const drawSet = new Set(act);
       for (const [a, b] of bolts) { drawSet.add(a); drawSet.add(b); }
       _drawNeuronFiring(ctx, sxP, syP, Array.from(drawSet), th, glow, ts,

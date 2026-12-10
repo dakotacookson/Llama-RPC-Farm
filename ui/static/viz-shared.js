@@ -147,7 +147,7 @@ function _boltLinksScreen(sx, sy, act, maxD, realEdges, requireBoth) {
 }
 
 
-function _boltLinks3D(P, act, maxD, realEdges, requireBoth, allowFallback) {
+function _boltLinks3D(P, act, maxD, realEdges, requireBoth, allowFallback, maxLinks) {
   const A = act.length, out = [], seen = new Set();
   const md2 = maxD * maxD;
   const actSet = new Set(act);
@@ -164,7 +164,7 @@ function _boltLinks3D(P, act, maxD, realEdges, requireBoth, allowFallback) {
       if (seen.has(key)) continue;
       seen.add(key);
       out.push([ia, ib]);
-      if (out.length >= 80) return out;
+      if (out.length >= (maxLinks || 80)) return out;
     }
     if (!allowFallback) return out;
   }
