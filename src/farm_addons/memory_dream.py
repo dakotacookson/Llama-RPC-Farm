@@ -19,6 +19,8 @@ INTERVAL = float(os.environ.get("FARM_DREAM_SECONDS", "86400") or 86400)
 MAX_RECORDS = int(os.environ.get("FARM_DREAM_MAX_RECORDS", "300") or 300)
 MAX_CHARS = int(os.environ.get("FARM_DREAM_MAX_CHARS", "60000") or 60000)
 MIN_RECORDS = int(os.environ.get("FARM_DREAM_MIN_RECORDS", "3") or 3)
+MAX_TOKENS = int(os.environ.get("FARM_DREAM_MAX_TOKENS", "16384") or 16384)
+READ_TIMEOUT = float(os.environ.get("FARM_DREAM_READ_TIMEOUT", "600") or 600)
 LOCK_TTL = 3600.0
 
 
@@ -174,27 +176,56 @@ def _prompt(records):
         lines.append(line)
         used += len(line)
     return (
-        "You are the farm's memory consolidator ('dream'). Reason over the "
-        "memories below and return JSON only:\n"
-        '{"summary":"...","insights":[{"text":"...","confidence":0.0,'
-        '"basis":["id"]}],"links":[{"a":"id","b":"id","why":"..."}],'
-        '"questions":["..."],"index":[{"title":"...","text":"..."}]}\n'
-        "Rules: infer only from the memories; merge duplicates; surface "
-        "contradictions; at most 8 insights, 20 links, 5 questions, 40 index "
-        "entries. Never invent facts or secrets. Short, standalone statements.\n\n"
+        "You consolidate the user's long-term memory. Think carefully, then "
+        "reply with ONE JSON object and nothing else (no prose, no markdown "
+        "fences, no code block). Schema:\n"
+        '{"summary":"2-4 sentence synthesis",'
+        '"insights":[{"text":"standalone insight","confidence":0.0,'
+        '"basis":["<memory id>"]}],'
+        '"links":[{"a":"<id>","b":"<id>","why":"relationship"}],'
+        '"questions":["open question worth asking the user"],'
+        '"index":[{"title":"short","text":"one line"}]}\n'
+        "Rules: ground every insight in the memories and cite basis ids; merge "
+        "duplicates; flag contradictions; prefer durable, general facts over "
+        "chatter; never invent facts or include secrets. Up to 6 insights, 10 "
+        "links, 4 questions, 20 index entries. Output valid JSON only.\n\n"
         "Memories:\n" + "\n".join(lines))
 
 
 def _parse(text):
-    s = str(text or "")
-    i, j = s.find("{"), s.rfind("}")
-    if i < 0 or j <= i:
+    s = str(text or "").strip()
+    if not s:
         return {}
-    try:
-        d = json.loads(s[i:j + 1])
-        return d if isinstance(d, dict) else {}
-    except ValueError:
-        return {}
+    import re as _re
+    fence = _re.search(r"```(?:json)?\s*(\{.*?\})\s*```", s, _re.S)
+    candidates = []
+    if fence:
+        candidates.append(fence.group(1))
+    i = s.find("{")
+    if i >= 0:
+        depth = 0
+        for j in range(i, len(s)):
+            ch = s[j]
+            if ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    candidates.append(s[i:j + 1])
+                    break
+        if depth != 0:
+            candidates.append(s[i:])
+    candidates.append(s[s.find("{"):s.rfind("}") + 1] if "{" in s else "")
+    for cand in candidates:
+        if not cand:
+            continue
+        try:
+            v = json.loads(cand)
+            if isinstance(v, dict):
+                return v
+        except ValueError:
+            continue
+    return {}
 
 
 def _write_index(owner, report, records):
@@ -258,7 +289,9 @@ def run(owner, completion=None, force=False, now=None):
         if completion is None:
             try:
                 from . import memory_extract as _ex
-                completion = _ex._default_completion(owner, model=model)
+                completion = _ex._default_completion(
+                    owner, model=model, max_tokens=MAX_TOKENS,
+                    read_timeout=READ_TIMEOUT)
             except Exception:
                 completion = None
         if completion is None:
@@ -274,7 +307,8 @@ def run(owner, completion=None, force=False, now=None):
             return {"ok": False, "error": str(e)[:200]}
         report = _parse(text)
         if not report:
-            return {"ok": False, "error": "model returned no JSON"}
+            return {"ok": False,
+                    "error": "model returned no JSON: " + str(text or "")[:300]}
         written = 0
         for x in (report.get("insights") or [])[:8]:
             t = x.get("text") if isinstance(x, dict) else x

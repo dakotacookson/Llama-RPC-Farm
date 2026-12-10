@@ -91,7 +91,8 @@ def _parse(text):
     return [f for f in (facts or []) if isinstance(f, dict)]
 
 
-def _default_completion(owner, model=""):
+def _default_completion(owner, model="", max_tokens=500,
+                            read_timeout=120.0):
     from assistant_chief import _owner_token, _review_completion, _target
     try:
         from routes import assistant as A
@@ -107,7 +108,8 @@ def _default_completion(owner, model=""):
 
     def run(prompt):
         return _review_completion(prompt, target["model"], target["base"],
-                                  target["headers"])
+                                  target["headers"], max_tokens=max_tokens,
+                                   read_timeout=read_timeout)
     return run
 
 

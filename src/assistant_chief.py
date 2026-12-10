@@ -366,7 +366,9 @@ def _target(owner, model=None):
         return None
 
 
-def _review_completion(prompt, model, base, headers):
+def _review_completion(prompt, model, base, headers,
+                       max_tokens=500, temperature=0.2,
+                       read_timeout=120.0):
     """One budgeted model call for the cadence review lane (patchable)."""
     import httpx
     from routes import assistant as A
@@ -374,13 +376,19 @@ def _review_completion(prompt, model, base, headers):
         A._openai_chat_url(base),
         json={"model": model,
               "messages": [{"role": "user", "content": prompt}],
-              "max_tokens": 500, "temperature": 0.2},
+              "max_tokens": int(max_tokens), "temperature": float(temperature)},
         headers=headers,
-        timeout=httpx.Timeout(connect=10.0, read=120.0, write=30.0, pool=10.0))
+        timeout=httpx.Timeout(connect=10.0, read=float(read_timeout),
+                              write=30.0, pool=10.0))
     resp.raise_for_status()
     data = resp.json() or {}
     choice = ((data.get("choices") or [{}])[0] or {})
-    return str((choice.get("message") or {}).get("content") or "").strip()
+    msg = choice.get("message") or {}
+    content = str(msg.get("content") or "").strip()
+    if not content:
+        content = str(msg.get("reasoning")
+                      or msg.get("reasoning_content") or "").strip()
+    return content
 
 
 def review(owner, *, force=False):
