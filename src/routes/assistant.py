@@ -7,6 +7,7 @@ skills/MCP grants, Qdrant collections, and the stored conversation.
 import asyncio
 import base64
 import copy
+import contextvars
 import hashlib
 import io
 import fnmatch
@@ -924,6 +925,9 @@ def _provider_for_model(owner: str, key: str, model_id: str,
     return None
 
 
+_CM_DISABLE = contextvars.ContextVar("farm_continue_disabled", default=False)
+
+
 def _is_quota_error(status: int, detail="") -> bool:
     """True when a provider says this key is out of quota / rate-limited.
 
@@ -951,6 +955,8 @@ def _continue_targets(owner: str, key: str, request: Request,
     continue_order list exactly as composed; local gateway models are
     just entries without a prefix. Harness (ACP) entries are skipped.
     """
+    if _CM_DISABLE.get():
+        return []
     try:
         st = _load_settings(owner, key)
     except Exception:
@@ -1008,6 +1014,14 @@ def _continue_targets(owner: str, key: str, request: Request,
             out.append({"id": mid, "model": mid,
                         "base": _gateway_url(""), "headers": dict(local_headers)})
     return out
+
+
+def _continue_all(owner, key, request, settings, extra=None) -> list:
+    """Full ordered Continue targets (primary first), ignoring the primary
+    exclusion that the in-turn fallback list uses."""
+    st = dict(settings or {})
+    st["continue_mode"] = True
+    return _continue_targets(owner, key, request, "", extra=extra)
 
 
 def _convo_transcript(convo) -> str:
@@ -1102,6 +1116,110 @@ async def _harness_handoff(c, request, target, convo, emit) -> str:
             if isinstance(ev.get("final"), str) and ev["final"]:
                 final = ev["final"]
     return final or "".join(parts)
+
+
+async def _continue_harness_run(c, request, settings, owner, key):
+    """Run a Continue-mode turn across the full ordered list.
+
+    Every target is attempted with the full conversation history (harness
+    targets get a transcript prompt), so switching between cloud providers,
+    local models, and ACP harnesses is seamless. A target that fails before
+    producing any text falls through to the next; once text streams we commit.
+    """
+    targets = _continue_all(owner, key, request, settings)
+    if not targets:
+        return None
+
+    async def gen():
+        yield ": connected\n\n"
+        last = ""
+        for t in targets:
+            tid = str(t.get("id") or "")
+            yield _sse({"model_info": {"id": tid}})
+            _alog("continue_try model=%s kind=%s", tid,
+                  t.get("kind") or "openai")
+            if t.get("kind") == "harness":
+                qh: asyncio.Queue = asyncio.Queue()
+
+                async def emit(_c=None, _r=None):
+                    await qh.put((_c, _r))
+
+                task = asyncio.create_task(
+                    _harness_handoff(c, request, t, c.messages, emit))
+                committed = False
+                while True:
+                    done = task.done()
+                    try:
+                        content, reason = await asyncio.wait_for(
+                            qh.get(), timeout=0.2)
+                    except asyncio.TimeoutError:
+                        if done:
+                            break
+                        continue
+                    if content or reason:
+                        committed = True
+                        d = ({"content": content} if content
+                             else {"reasoning_content": reason})
+                        yield _sse({"choices": [{"delta": d}]})
+                try:
+                    text = task.result()
+                except asyncio.CancelledError:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    last = str(e)
+                    _alog("continue_harness_failed model=%s error=%s",
+                          tid, last[:300], level=logging.WARNING)
+                    if committed:
+                        yield _sse({"error": last})
+                        return
+                    continue
+                if not committed and text:
+                    yield _sse({"choices": [{"delta": {"content": text}}]})
+                yield _sse({"final": (text or "")[:200000]})
+                yield "data: [DONE]\n\n"
+                return
+            # OpenAI-compatible target: run the whole turn again with the
+            # same history. The recursion is guarded so it can't re-enter
+            # Continue mode.
+            try:
+                c2 = c.model_copy(update={"model": tid, "backend": "farm"})
+            except Exception:
+                c2 = c.copy(update={"model": tid, "backend": "farm"})
+            tok = _CM_DISABLE.set(True)
+            try:
+                resp = await _assistant_chat_impl(c2, request)
+            finally:
+                _CM_DISABLE.reset(tok)
+            started = False
+            err = ""
+            try:
+                async for chunk in resp.body_iterator:
+                    s = (chunk.decode("utf-8", "replace")
+                         if isinstance(chunk, (bytes, bytearray))
+                         else str(chunk))
+                    if not started:
+                        if '"error"' in s and '"choices"' not in s:
+                            err = s
+                            break
+                        if '"choices"' in s or '"final"' in s:
+                            started = True
+                    if started:
+                        yield s
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:  # noqa: BLE001
+                err = str(e)
+            if started:
+                return
+            last = err or "no output"
+            _alog("continue_openai_failed model=%s error=%s",
+                  tid, last[:300], level=logging.WARNING)
+        yield _sse({"error": _model_failure_text(
+            last or "Continue mode: no model available", str(c.model))})
+
+    return StreamingResponse(gen(), media_type="text/event-stream",
+                             headers={"Cache-Control": "no-cache",
+                                      "X-Accel-Buffering": "no"})
 
 
 def _openai_chat_url(base: str) -> str:
@@ -11227,7 +11345,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     # chat model. Its first resolvable entry becomes the primary model and
     # the remaining entries are the quota fallback chain.
     try:
-        if _setting_bool(settings.get("continue_mode")):
+        if (_setting_bool(settings.get("continue_mode"))
+                and not _CM_DISABLE.get()):
             _order = settings.get("continue_order")
             if isinstance(_order, list):
                 _cloud_ok = False
@@ -11249,6 +11368,15 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                     break
     except Exception:
         pass
+    if (_setting_bool(settings.get("continue_mode"))
+            and not _CM_DISABLE.get()
+            and isinstance(settings.get("continue_order"), list)
+            and any(str(x or "").strip()
+                    for x in settings.get("continue_order"))):
+        _cm_resp = await _continue_harness_run(
+            c, request, settings, owner, store_key)
+        if _cm_resp is not None:
+            return _cm_resp
     # A chat can be pinned to an external agent harness (e.g. Claude Code).
     # Route the whole turn there; farm is the default and needs no host.
     _backend_id = str(getattr(c, "backend", "") or "").strip()
