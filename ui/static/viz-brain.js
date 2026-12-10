@@ -867,7 +867,7 @@ function renderBrain3D(canvasId, points, opts) {
       P[i * 3] = px; P[i * 3 + 1] = py; P[i * 3 + 2] = pz;
       const _coll = p.coll || "";
       if (!collColors.has(_coll)) collColors.set(_coll, vizPal[collColors.size % vizPal.length]);
-      col[i] = collColors.get(_coll) || th.accent;
+      col[i] = p.color || collColors.get(_coll) || th.accent;
       lab[i] = p.label || ""; collA[i] = p.coll || "";
       idIndex.set(_id, i);
     }
@@ -911,15 +911,18 @@ function renderBrain3D(canvasId, points, opts) {
         }
         if (!n) continue;
         ax /= n; ay /= n; az /= n;
-        let best = 0, bd = Infinity;
+        const near = [];
         for (let k = 0; k < VL; k++) {
           const dx = V[k].x - ax, dy = V[k].y - ay, dz = V[k].z - az;
           const d = dx * dx + dy * dy + dz * dz;
-          if (d < bd) { bd = d; best = k; }
+          if (near.length < 3) { near.push([d, k]); near.sort((a,b)=>a[0]-b[0]); }
+          else if (d < near[2][0]) { near[2] = [d, k]; near.sort((a,b)=>a[0]-b[0]); }
         }
-        P[i * 3] = V[best].x;
-        P[i * 3 + 1] = V[best].y;
-        P[i * 3 + 2] = V[best].z;
+        const pick = near.length
+          ? near[_vizHashInt(idA[i], near.length)][1] : 0;
+        P[i * 3] = V[pick].x;
+        P[i * 3 + 1] = V[pick].y;
+        P[i * 3 + 2] = V[pick].z;
       }
     }
     return true;
