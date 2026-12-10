@@ -163,7 +163,9 @@ function renderBrain(canvasId, points, opts) {
     const oy = Math.max(-1, Math.min(1, (points[i].y - my) / (sy * 2.2))) * regionR;
     bx[i] = s[0] * rx * 0.82 + ox;
     by[i] = s[1] * ry * 0.82 + oy;
-    col[i] = th.accent;
+    const _coll = points[i].coll || "";
+    if (!collColors.has(_coll)) collColors.set(_coll, vizPal[collColors.size % vizPal.length]);
+    col[i] = collColors.get(_coll) || th.accent;
     lab[i] = points[i].label || "";
     collA[i] = points[i].coll || "";
   }
@@ -675,7 +677,7 @@ function renderBrain3D(canvasId, points, opts) {
       const drawSet = new Set(act);
       for (const [a, b] of bolts) { drawSet.add(a); drawSet.add(b); }
       _drawLightning(ctx, sxP, syP, Array.from(drawSet), bolts, th, glow, ts,
-                     { orbit: true, cx: w / 2, cy: h / 2 }, actLevels);
+                     { orbit: true, cx: w / 2, cy: h / 2 }, actLevels, col);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
@@ -846,7 +848,10 @@ function renderBrain3D(canvasId, points, opts) {
         pz = v.z + t * (n1.z - v.z);
       }
       P[i * 3] = px; P[i * 3 + 1] = py; P[i * 3 + 2] = pz;
-      col[i] = th.accent; lab[i] = p.label || ""; collA[i] = p.coll || "";
+      const _coll = p.coll || "";
+      if (!collColors.has(_coll)) collColors.set(_coll, vizPal[collColors.size % vizPal.length]);
+      col[i] = collColors.get(_coll) || th.accent;
+      lab[i] = p.label || ""; collA[i] = p.coll || "";
       idIndex.set(_id, i);
     }
     const seenE = new Set(edges.map(([a, b]) => a < b ? a + "-" + b : b + "-" + a));

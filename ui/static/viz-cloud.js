@@ -27,6 +27,7 @@ function renderCloud3D(canvasId, points, opts) {
   const col = new Array(CAP), lab = new Array(CAP);
   const idA = new Array(CAP), collA = new Array(CAP);
   const idIndex = new Map();
+  const collColors = new Map(), vizPal = _vizPalette();
   const P = new Float32Array(CAP * 3);
   for (let i = 0; i < N; i++) {
     const _id = String(points[i].id != null ? points[i].id : i);
@@ -34,7 +35,9 @@ function renderCloud3D(canvasId, points, opts) {
     P[i * 3] = points[i].x;
     P[i * 3 + 1] = points[i].y;
     P[i * 3 + 2] = points[i].z;
-    col[i] = th.accent;
+    const _coll = points[i].coll || "";
+    if (!collColors.has(_coll)) collColors.set(_coll, vizPal[collColors.size % vizPal.length]);
+    col[i] = collColors.get(_coll) || th.accent;
     lab[i] = points[i].label || "";
     collA[i] = points[i].coll || "";
     idIndex.set(_id, i);
@@ -170,8 +173,8 @@ function renderCloud3D(canvasId, points, opts) {
       const drawSet = new Set(act);
       for (const [a, b] of bolts) { drawSet.add(a); drawSet.add(b); }
       _drawNeuronFiring(ctx, sxP, syP, Array.from(drawSet), th, glow, ts,
-                        460, false, edges, actLevels);
-      _drawActivityLines(ctx, sxP, syP, bolts, th, glow, ts, actLevels);
+                        460, false, edges, actLevels, col);
+      _drawActivityLines(ctx, sxP, syP, bolts, th, glow, ts, actLevels, col);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
@@ -315,7 +318,10 @@ function renderCloud3D(canvasId, points, opts) {
       const i = N++;
       idA[i] = _id;
       P[i * 3] = p.x; P[i * 3 + 1] = p.y; P[i * 3 + 2] = p.z;
-      col[i] = th.accent; lab[i] = p.label || ""; collA[i] = p.coll || "";
+      const _coll = p.coll || "";
+      if (!collColors.has(_coll)) collColors.set(_coll, vizPal[collColors.size % vizPal.length]);
+      col[i] = collColors.get(_coll) || th.accent;
+      lab[i] = p.label || ""; collA[i] = p.coll || "";
       idIndex.set(_id, i);
     }
     const seenE = new Set(edges.map(([a, b]) => a < b ? a + "-" + b : b + "-" + a));
