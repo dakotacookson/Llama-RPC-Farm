@@ -18503,6 +18503,29 @@ function _boltLinks3D(P, act, maxD, realEdges, requireBoth, allowFallback) {
   return out;
 }
 
+function _drawActivityLines(ctx, sx, sy, links, th, glow, ts) {
+  if (!links || !links.length) return;
+  const tt = ts || 0;
+  ctx.globalCompositeOperation = "lighter";
+  ctx.strokeStyle = th.accent;
+  ctx.lineJoin = "round";
+  ctx.lineCap = "round";
+  for (const [a, b] of links) {
+    const pulse = 0.5 + 0.5 * Math.sin(tt / 260 + (a + b) % 7);
+    ctx.beginPath();
+    ctx.moveTo(sx[a], sy[a]); ctx.lineTo(sx[b], sy[b]);
+    ctx.globalAlpha = 0.10 * glow * (0.6 + 0.4 * pulse);
+    ctx.lineWidth = 5;
+    ctx.stroke();
+    ctx.globalAlpha = (0.42 + 0.22 * pulse) * glow;
+    ctx.lineWidth = 1.1;
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  ctx.globalCompositeOperation = "source-over";
+}
+
+
 function _drawLightning(ctx, sx, sy, act, links, th, glow, ts, opts) {
   // Jagged bolts between precomputed active pairs; used by Brain mode.
   // opts.orbit routes links around the outline instead of through the middle.
@@ -18800,9 +18823,9 @@ function renderCloud3D(canvasId, points, opts) {
       }
       _drawNeuronFiring(ctx, sxA, syA, actCache, th, glow, ts, 460, false,
                         edges);
-      const bolts = _boltLinksScreen(sxA, syA, actCache,
+      const lit = _boltLinksScreen(sxA, syA, actCache,
         Math.min(w, h) * 0.22, edges, true);
-      _drawLightning(ctx, sxA, syA, actCache, bolts, th, glow, ts);
+      _drawActivityLines(ctx, sxA, syA, lit, th, glow, ts);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
