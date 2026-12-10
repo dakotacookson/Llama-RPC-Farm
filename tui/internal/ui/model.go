@@ -419,6 +419,11 @@ type automationsPickerMsg struct {
 }
 type listPickerMsg struct{ lp *listPicker }
 type providerPresetMsg struct{ preset map[string]any }
+
+type providerModelsMsg struct {
+	models []string
+	err    error
+}
 type agentsDeletedMsg struct{ n int }
 type todosMsg struct {
 	chatID string
@@ -1501,6 +1506,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case providerPresetMsg:
 		m.openProviderForm(msg.preset)
+	case providerModelsMsg:
+		if msg.err != nil {
+			m.flash("discover failed: "+msg.err.Error(), "bad")
+			return m, nil
+		}
+		if m.providerForm != nil && len(m.providerForm.Fields) >= 5 {
+			m.providerForm.Fields[4].Input.SetValue(strings.Join(msg.models, ", "))
+			m.providerForm.Fields[4].Input.CursorEnd()
+		}
+		m.flash(fmt.Sprintf("found %d model(s) — enter to save", len(msg.models)), "ok")
+		m.refresh()
+		return m, nil
 
 	case noticeMsg:
 		m.flash(msg.text, "")
@@ -1724,6 +1741,8 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			}
 			f.Fields[f.Focus].Input.Focus()
 			return m, textinput.Blink
+		case "ctrl+d":
+			return m, m.discoverProviderModelsCmd()
 		case "enter":
 			return m, m.submitProviderForm()
 		}
@@ -7178,6 +7197,36 @@ func (m *Model) createAutomationCmd(payload map[string]any) tea.Cmd {
 	}
 }
 
+func (m *Model) discoverProviderModelsCmd() tea.Cmd {
+	f := m.providerForm
+	if f == nil {
+		return nil
+	}
+	if f.Internal || len(f.Fields) < 5 {
+		return m.noticeCmd("this provider uses the farm bridge; models are preset")
+	}
+	base := strings.TrimSpace(f.Fields[2].Input.Value())
+	if f.InternalBase != "" {
+		base = f.InternalBase
+	}
+	key := strings.TrimSpace(f.Fields[3].Input.Value())
+	if base == "" {
+		return m.noticeCmd("enter a Base URL first")
+	}
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+		defer cancel()
+		var out struct {
+			Models []string `json:"models"`
+		}
+		if err := m.client.Post(ctx, "/api/assistant/providers/discover",
+			map[string]any{"base_url": base, "api_key": key}, &out); err != nil {
+			return providerModelsMsg{err: err}
+		}
+		return providerModelsMsg{models: out.Models}
+	}
+}
+
 func (m *Model) openProviderForm(existing map[string]any) {
 	name, base, key, models := "", "", "", ""
 	editID := ""
@@ -7240,7 +7289,7 @@ func renderProviderForm(f *providerForm, limit int) string {
 		title = "Cloud provider"
 	}
 	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(title) + "  " +
-		lipgloss.NewStyle().Foreground(muted).Render("tab next · enter save · esc cancel") + "\n\n")
+		lipgloss.NewStyle().Foreground(muted).Render("tab next · ctrl+d discover models · enter save · esc cancel") + "\n\n")
 	limit = max(3, min(limit, len(f.Fields)))
 	for i := 0; i < len(f.Fields); i++ {
 		if f.Fields[i].Hidden {
