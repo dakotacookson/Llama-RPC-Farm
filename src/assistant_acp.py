@@ -259,19 +259,19 @@ class AcpSession:
             self._agent_capabilities = {}
         return self._agent_capabilities
 
-    async def new_session_full(self, cwd, mcp_servers=None, meta=None):
+    async def new_session_full(self, cwd, mcp_servers=None):
         """Create a session and return the full ``session/new`` result."""
-        params = {"cwd": cwd, "mcpServers": list(mcp_servers or [])}
-        if isinstance(meta, dict):
-            params["_meta"] = meta
-        result = await self._request("session/new", params)
+        result = await self._request("session/new", {
+            "cwd": cwd,
+            "mcpServers": list(mcp_servers or []),
+        })
         if not isinstance(result, dict):
             raise AcpError("session/new returned no result")
         return result
 
-    async def new_session(self, cwd, mcp_servers=None, meta=None):
+    async def new_session(self, cwd, mcp_servers=None):
         """Create a session and return its ``sessionId``."""
-        result = await self.new_session_full(cwd, mcp_servers, meta=meta)
+        result = await self.new_session_full(cwd, mcp_servers)
         sid = result.get("sessionId")
         if sid:
             return sid

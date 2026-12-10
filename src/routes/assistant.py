@@ -11193,25 +11193,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 # cookie, so request_key() alone is empty and the MCP server
                 # was silently omitted. _store_key resolves the cookie.
                 mcp = harness_local.farm_mcp_server(_store_key(request) or "", chat_id=str(getattr(c, "chat_id", "") or ""))
-                _meta = None
-                try:
-                    _v3 = any(str(a) == "v3" for a in argv)
-                    if _v3:
-                        _meta = {"kiro": {
-                            "customAgents": [{
-                                "id": "farm",
-                                "description": "Llama RPC Farm harness",
-                                "prompt": ("You are the Llama RPC Farm harness. Use the farm MCP "
-                                           "tools for memory, boards, automations, machines, skills, "
-                                           "sub-agents, notes, and terminal access."),
-                                "tools": ["read", "write", "shell", "web", "@farm"],
-                                "includeMcpJson": False,
-                            }],
-                            "modeId": "farm",
-                        }}
-                except Exception:
-                    _meta = None
-                sid = await acp.new_session(cwd, mcp_servers=mcp, meta=_meta)
+                sid = await acp.new_session(cwd, mcp_servers=mcp)
             except Exception:
                 await transport.close()
                 raise
@@ -11227,22 +11209,20 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
         sid = entry["session_id"]
         # Make the agent itself honour the Harness bypass setting. Off means
         # Manual, so change requests surface as approvals through our modal.
-        _v3_session = any(str(a) == "v3" for a in argv)
         _mode = ("bypassPermissions"
                  if settings.get("bypass_permissions") else "default")
-        if not _v3_session:
+        try:
+            await acp.set_mode(sid, _mode)
+        except Exception:
+            pass
+        if harness_model:
             try:
-                await acp.set_mode(sid, _mode)
+                await acp.set_config_option(sid, "model", harness_model)
             except Exception:
-                pass
-            if harness_model:
                 try:
-                    await acp.set_config_option(sid, "model", harness_model)
+                    await acp.set_model(sid, harness_model)
                 except Exception:
-                    try:
-                        await acp.set_model(sid, harness_model)
-                    except Exception:
-                        pass
+                    pass
         q: asyncio.Queue = asyncio.Queue()
         try:
             from farm_addons import tool_events as _tool_events
