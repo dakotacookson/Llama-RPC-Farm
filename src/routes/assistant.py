@@ -7903,11 +7903,66 @@ def _agent_fallback_result(agent: dict, note: str = "") -> str:
 def _agent_report(a: dict) -> str:
     st = a.get("status")
     head = f"[{a.get('id')}] {a.get('name')} ({a.get('model')}) — {st}"
-    if st == "done":
-        return head + "\n" + ((a.get("result") or "(no result)")[:12000])
     if st == "error":
         return head + "\nERROR: " + (a.get("error") or "")[:4000]
-    return head + "\n(still running)"
+    if st != "done":
+        return head + "\n(still running)"
+    parts = [head]
+    for key, label in (("summary", "Summary"),
+                       ("reasoning", "Reasoning"),
+                       ("questions", "Questions"),
+                       ("next_steps", "Next steps")):
+        v = a.get(key)
+        if v:
+            parts.append(label + ":\n" + str(v)[:4000])
+    usage = a.get("usage")
+    if isinstance(usage, dict) and usage:
+        parts.append("Usage: " + ", ".join(
+            f"{k}={v}" for k, v in usage.items()))
+    parts.append("Full report:\n" + ((a.get("result") or "(no result)")[:12000]))
+    return "\n\n".join(parts)
+
+
+def _parse_agent_report(text: str) -> dict:
+    """Extract Summary/Findings/Questions/Next steps from a
+    sub-agent final message so the parent can act on it."""
+    import json as _json
+    t = str(text or "")
+    m = re.search(r"```json\s*(\{.*?\})\s*```", t, re.S)
+    if m:
+        try:
+            d = _json.loads(m.group(1))
+            if isinstance(d, dict):
+                out = {k: d.get(k) for k in (
+                    "summary", "reasoning", "questions", "next_steps"
+                ) if d.get(k)}
+                if out:
+                    return out
+        except Exception:
+            pass
+    def section(*names):
+        for name in names:
+            mm = re.search(
+                r"(?im)^\s*#{1,6}\s*" + name +
+                r"\s*:?\s*\n(.*?)(?=\n\s*#{1,6}\s|\Z)", t, re.S)
+            if mm and mm.group(1).strip():
+                return mm.group(1).strip()[:4000]
+        return ""
+    out = {}
+    for key, names in (("summary", ("summary", "overview")),
+                       ("reasoning", ("reasoning", "why", "analysis")),
+                       ("questions", ("questions", "open questions")),
+                       ("next_steps", ("next steps", "next",
+                                       "follow-up", "follow ups"))):
+        v = section(*names)
+        if v:
+            out[key] = v
+    if not out.get("summary"):
+        first = next((ln.strip() for ln in t.splitlines()
+                      if ln.strip()), "")
+        if first:
+            out["summary"] = first[:1000]
+    return out
 
 
 def _append_chat_message(owner: str, key: str, chat_id: str, msg: dict) -> bool:
@@ -7979,6 +8034,11 @@ def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
         "provided. Keep the final answer information-dense: findings, code, "
         "file paths, decisions, and exactly what the parent needs. If you are "
         "blocked, say precisely what is missing.",
+        "End your final message with these headings (omit any that are "
+        "empty): `## Summary` (1-3 sentences), `## Findings` (evidence, "
+        "paths, decisions), `## Questions` (what the parent must decide or "
+        "ask the user), `## Next steps` (concrete follow-ups so the parent "
+        "can continue).",
         "Delegated task:\n" + (agent.get("task") or ""),
         "For multi-step work, create and update your own todo list with "
         "`update_todos` (3-8 concrete steps for THIS delegated task, one "
@@ -8189,7 +8249,8 @@ async def _run_harness_agent(agent: dict, ctx: dict, c, fwd: dict,
         full = "".join(text_parts).strip()
         if not full:
             full = "(The harness finished without text output.)"
-        assistant_agents.set_result(aid, full[:200000])
+        assistant_agents.set_result(aid, full[:200000],
+                                            **_parse_agent_report(full))
         card_id = str(agent.get("board_card_id") or "")
         if card_id:
             try:
@@ -8413,7 +8474,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                 if not text:
                     text = _agent_fallback_result(agent)
                 assistant_agents.add_message(aid, "assistant", text, reasoning)
-                assistant_agents.set_result(aid, text)
+                assistant_agents.set_result(aid, text,
+                                            **_parse_agent_report(text))
                 return
             _auto_continues = 0  # tool calls made; reset stall counter
             ordered = [{

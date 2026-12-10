@@ -495,7 +495,13 @@ def _public(a: dict, detail: bool = False) -> dict:
     out["todo_total"] = len(todos)
     out["todo_done"] = sum(1 for t in todos
                            if isinstance(t, dict) and t.get("status") == "completed")
+    for k in ("summary", "questions", "next_steps", "verdict"):
+        if a.get(k):
+            out[k] = (a.get(k) if isinstance(a.get(k), str)
+                      else a.get(k))
     if detail:
+        out["reasoning"] = a.get("reasoning") or ""
+        out["usage"] = a.get("usage") or {}
         out["result"] = a.get("result") or ""
         out["backend"] = a.get("backend") or ""
         out["error"] = a.get("error") or ""
@@ -656,11 +662,16 @@ def set_todos(agent_id: str, todos: list) -> None:
     _notify(a)
 
 
-def set_result(agent_id: str, result: str) -> None:
+def set_result(agent_id: str, result: str, **fields) -> None:
     a = AGENTS.get(agent_id)
     if not a:
         return
     a["result"] = (result or "")[:200000]
+    for k in ("summary", "reasoning", "questions", "next_steps",
+              "verdict", "usage"):
+        v = fields.get(k)
+        if v:
+            a[k] = v
     a["live"] = ""
     _touch(a)
     _notify(a)
