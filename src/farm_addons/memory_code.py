@@ -153,7 +153,8 @@ def is_indexing(owner: str | None = None) -> bool:
 
 async def index_codebase(owner: str, workspace: str, collection: str = "",
                          model: str = "", *, limit: int = 800,
-                         auto: bool | None = None) -> dict:
+                         auto: bool | None = None,
+                         api_key: str = "") -> dict:
     if not model:
         raise ValueError("embedding model is required")
     owner_s = str(owner or "")
@@ -163,6 +164,14 @@ async def index_codebase(owner: str, workspace: str, collection: str = "",
         return {"skipped": "already indexing", "collection": collection}
     _INDEXING.add(owner_s)
     try:
+        try:
+            import secrets_vault
+            if api_key:
+                secrets_vault.set_auto_index_key(owner_s, api_key)
+            elif auto:
+                api_key = secrets_vault.get_auto_index_key(owner_s) or ""
+        except Exception:
+            pass
         # Do not start while the swap daemon is being reloaded: that tears
         # down the embedding model mid-ingest.
         try:
@@ -172,7 +181,8 @@ async def index_codebase(owner: str, workspace: str, collection: str = "",
         except Exception:
             pass
         return await _index_codebase_locked(
-            owner, workspace, collection, model, limit=limit, auto=auto)
+            owner, workspace, collection, model, limit=limit, auto=auto,
+            api_key=api_key)
     finally:
         _INDEXING.discard(owner_s)
         _GLOBAL_INDEX_LOCK.release()
@@ -180,7 +190,8 @@ async def index_codebase(owner: str, workspace: str, collection: str = "",
 
 async def _index_codebase_locked(owner: str, workspace: str, collection: str,
                                  model: str, *, limit: int = 800,
-                                 auto: bool | None = None) -> dict:
+                                 auto: bool | None = None,
+                                 api_key: str = "") -> dict:
     root, commit = git_root(workspace)
     coll = str(collection or "").strip() or default_collection(root)
     files = _code_files(root, max(1, min(int(limit or 800), 3000)))
@@ -189,7 +200,7 @@ async def _index_codebase_locked(owner: str, workspace: str, collection: str,
     sources = [{"type": "file", "path": p} for p in files]
     result = await ingest.ingest(
         coll, model, sources, chunk_size=1200, overlap=120, owner=owner,
-        max_chunks=0)
+        max_chunks=0, api_key=api_key)
     if result.get("stored") == "brain":
         return {**result, "code_index": {
             "stored": "brain", "workspace": str(workspace),
@@ -206,7 +217,8 @@ async def _index_codebase_locked(owner: str, workspace: str, collection: str,
 
 
 async def search_code(owner: str, query: str, *, k: int = 4,
-                      collection: str = "", model: str = "") -> list:
+                      collection: str = "", model: str = "",
+                      api_key: str = "") -> list:
     entry = active(owner)
     coll = str(collection or entry.get("collection") or "").strip()
     emb = str(model or entry.get("model") or "").strip()
@@ -214,7 +226,7 @@ async def search_code(owner: str, query: str, *, k: int = 4,
         return []
     try:
         vectors = await asyncio.wait_for(
-            ingest.embed_texts(emb, [query]), timeout=8.0)
+            ingest.embed_texts(emb, [query], api_key=api_key), timeout=8.0)
     except Exception:  # noqa: BLE001 - code search is optional
         return []
     if not vectors or not vectors[0]:

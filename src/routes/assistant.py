@@ -14143,7 +14143,19 @@ async def repo_auto(k: RepoAutoIn, request: Request):
     _save_settings(owner, {"auto_reindex": bool(k.enabled)}, key)
     if not k.enabled:
         memory_code.set_auto(owner, False)
+        try:
+            import secrets_vault
+            secrets_vault.set_auto_index_key(owner, "")
+        except Exception:
+            pass
         return {"ok": True, "enabled": False}
+    try:
+        import secrets_vault
+        _k = _req_key(request)
+        if _k:
+            secrets_vault.set_auto_index_key(owner, _k)
+    except Exception:
+        pass
     ws = _repo_workspace(owner, key, k.chat_id)
     if not ws or not os.path.exists(os.path.join(ws, ".git")):
         raise HTTPException(400, "no git workspace for this chat")
