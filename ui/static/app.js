@@ -8092,23 +8092,27 @@ async function runScan(force = false) {
     // for an unconfigured download — those rows simply don't arrive.
     // Trust but verify for older daemons: fall back to /api/models.
     const normModel = v => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+    const baseModel = v => normModel(v).replace(/(?:q\d.*|iq\d.*|bf16|f16|f32|q8_0|q4.*)$/i, "");
     const configured = m => {
-      if (m.configured !== undefined) return !!m.configured;
+      if (m.configured) return true;
       try {
         if (configuredFallbackSet?.has(m.base_path)) return true;
-        if (configuredNames?.has(normModel(m.name))) return true;
+        const n = normModel(m.name);
+        if (configuredNames?.has(n)) return true;
+        if (configuredBaseNames?.has(baseModel(m.name))) return true;
       } catch (_) {}
       return false;
     };
-    let configuredFallbackSet = null, configuredNames = null;
+    let configuredFallbackSet = null, configuredNames = null, configuredBaseNames = null;
     try {
       const configuredModels = await api("GET", "/api/models");
       configuredFallbackSet = new Set(configuredModels.map(m => (m.base_path || "")));
       configuredNames = new Set();
+      configuredBaseNames = new Set();
       for (const m of configuredModels) {
         for (const v of [m.model_id, m.name, (m.base_path || "").split("/").pop()]) {
           const n = normModel(v);
-          if (n) configuredNames.add(n);
+          if (n) { configuredNames.add(n); configuredBaseNames.add(baseModel(v)); }
         }
       }
     } catch (_) {}
