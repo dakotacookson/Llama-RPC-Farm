@@ -27015,9 +27015,15 @@ function _asstCollectSettings() {
   const _isH = !!(_asstHarnessBackend && _asstHarnessBackend !== "farm");
   const _cmS = (typeof window._cmGetState === "function")
     ? window._cmGetState() : null;
+  let _cmOrder = _cmS && Array.isArray(_cmS.order) ? _cmS.order.slice() : null;
+  if (_cmOrder && _isH && _asstHarnessModel) {
+    const autoId = "harness:" + _asstHarnessBackend;
+    const specific = autoId + ":" + _asstHarnessModel;
+    _cmOrder = _cmOrder.map(x => String(x || "") === autoId ? specific : x);
+  }
   return {
     ...(_cmS ? { continue_mode: _cmS.enabled,
-                 continue_order: _cmS.order } : {}),
+                 continue_order: _cmOrder } : {}),
     chat_model: _isH ? (_asstLastFarmModel || "") : _selChat,
     harness_backend: _asstHarnessBackend || "farm",
     harness_model: _asstHarnessModel || "",
