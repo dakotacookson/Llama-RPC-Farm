@@ -6,6 +6,7 @@ key may only call collection-scoped Qdrant endpoints for its own
 collections; docker lifecycle + collection creation are admin-only.
 """
 import json
+import threading
 from typing import Any
 
 import pydantic
@@ -483,17 +484,9 @@ async def sample_points(name: str, request: Request, limit: int = 250):
             "scanned": len(pts)}
 
 
-def _semantic_edges(name, pts, k=2, batch=64):
-    """kNN edges from the *real* vectors, scoped to one collection.
-
-    Uses Qdrant's batched search (HNSW) so we do not build an O(N^2) matrix.
-    A failed batch returns no edges; the visualizer then falls back to its
-    same-collection spatial grid.
-    """
-    ids = [str(p.get("id")) for p in pts]
-    vecs = [p.get("v") for p in pts]
+def _search_edges(name, ids, vecs, k=2, batch=64):
     edges, seen = [], set()
-    for start in range(0, len(pts), batch):
+    for start in range(0, len(ids), batch):
         searches = [{"vector": v, "limit": min(64, k + 2),
                      "with_payload": False}
                     for v in vecs[start:start + batch]]
@@ -525,6 +518,48 @@ def _semantic_edges(name, pts, k=2, batch=64):
                 if added >= k:
                     break
     return edges
+
+
+_EDGE_LOCK = threading.Lock()
+_EDGE_CACHE = {}
+
+
+def _semantic_edges(name, pts, k=2):
+    """kNN edges from the real vectors, cached and grown incrementally.
+
+    Re-scrolling all points is still needed for coordinates, but Qdrant HNSW
+    search is only run for new ids. Repeat views of an unchanged collection
+    return immediately.
+    """
+    ids = [str(p.get("id")) for p in pts]
+    vecs = [p.get("v") for p in pts]
+    sig = tuple(ids)
+    with _EDGE_LOCK:
+        cache = _EDGE_CACHE.get(name)
+        if cache and cache.get("sig") == sig:
+            return cache.get("edges") or []
+        edges = None
+        if cache:
+            known = set(cache.get("ids") or ())
+            current = set(ids)
+            if known and known.issubset(current) and len(current) > len(known):
+                new_idx = [i for i, pid in enumerate(ids) if pid not in known]
+                fresh = _search_edges(name, [ids[i] for i in new_idx],
+                                      [vecs[i] for i in new_idx], k)
+                if fresh:
+                    edges = list(cache.get("edges") or [])
+                    seen = {tuple(e) for e in edges}
+                    for e in fresh:
+                        key = (e[0], e[1]) if e[0] < e[1] else (e[1], e[0])
+                        if key not in seen:
+                            seen.add(key)
+                            edges.append([key[0], key[1]])
+        if edges is None:
+            edges = _search_edges(name, ids, vecs, k)
+        _EDGE_CACHE[name] = {"sig": sig, "ids": list(ids), "edges": edges}
+        if len(_EDGE_CACHE) > 8:
+            _EDGE_CACHE.pop(next(iter(_EDGE_CACHE)))
+        return edges
 
 
 @router.get("/api/addons/qdrant/collections/{name}/points3d")
