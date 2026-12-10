@@ -8091,13 +8091,26 @@ async function runScan(force = false) {
     // so restricted users can't mistake another view's configured model
     // for an unconfigured download — those rows simply don't arrive.
     // Trust but verify for older daemons: fall back to /api/models.
-    const configured = m => m.configured !== undefined
-      ? !!m.configured
-      : (() => { try { return !!configuredFallbackSet?.has(m.base_path); } catch (_) { return false; } })();
-    let configuredFallbackSet = null;
+    const normModel = v => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+    const configured = m => {
+      if (m.configured !== undefined) return !!m.configured;
+      try {
+        if (configuredFallbackSet?.has(m.base_path)) return true;
+        if (configuredNames?.has(normModel(m.name))) return true;
+      } catch (_) {}
+      return false;
+    };
+    let configuredFallbackSet = null, configuredNames = null;
     try {
-      configuredFallbackSet = new Set((await api("GET", "/api/models"))
-        .map(m => (m.base_path || "")));
+      const configuredModels = await api("GET", "/api/models");
+      configuredFallbackSet = new Set(configuredModels.map(m => (m.base_path || "")));
+      configuredNames = new Set();
+      for (const m of configuredModels) {
+        for (const v of [m.model_id, m.name, (m.base_path || "").split("/").pop()]) {
+          const n = normModel(v);
+          if (n) configuredNames.add(n);
+        }
+      }
     } catch (_) {}
     // ensure the fname -> model_id icon-reuse map exists even if the
     // Models list hasn't rendered yet
