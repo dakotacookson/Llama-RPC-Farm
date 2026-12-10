@@ -8110,9 +8110,15 @@ async function runScan(force = false) {
       } catch (_) {}
     }
     box.innerHTML = "";
+    // The scan list is for adding models; hide files already configured.
+    const scanModels = (data.models || []).filter(m => !configured(m));
+    if (!scanModels.length) {
+      box.innerHTML = '<div class="hint">No unconfigured model files found.</div>';
+      return;
+    }
     // group scan results by architecture, then sort each group alphabetically
     const groups = new Map();
-    for (const m of data.models) {
+    for (const m of scanModels) {
       const arch = (m.architecture || "unknown").toLowerCase();
       if (!groups.has(arch)) groups.set(arch, []);
       groups.get(arch).push(m);
