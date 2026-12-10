@@ -19,6 +19,7 @@ from datetime import datetime
 import httpx
 
 from farm_addons import config
+import model_retry
 
 DB_NAME = "assistant_automations.sqlite"
 _RUNNING: set[str] = set()
@@ -683,15 +684,34 @@ async def run_job(job: dict) -> dict:
             agent["automation_id"] = jid
             aid = agent["id"]
             assistant_agents.set_status(aid, "running", started=time.time())
-            try:
-                text = await _run_agent(job, key, agent_id=aid)
-                assistant_agents.set_result(aid, text)
-                assistant_agents.set_status(aid, "done", ended=time.time(),
-                                            result=text)
-            except Exception as e:
-                assistant_agents.set_status(aid, "error", ended=time.time(),
-                                            error=str(e)[:4000])
-                raise
+            _last = None
+            for _attempt in range(3):
+                try:
+                    text = await _run_agent(job, key, agent_id=aid)
+                    assistant_agents.set_result(aid, text)
+                    assistant_agents.set_status(aid, "done", ended=time.time(),
+                                                result=text)
+                    break
+                except Exception as e:  # noqa: BLE001
+                    _last = e
+                    _steps = 0
+                    try:
+                        _steps = len((assistant_agents.get(aid) or {}).get(
+                            "steps") or [])
+                    except Exception:
+                        _steps = 1
+                    if (_attempt < 2 and _steps == 0
+                            and model_retry.is_retryable(str(e))):
+                        _live_set(jid, status="running", output=
+                                  "Transient error, retrying "
+                                  f"({_attempt + 1}/2): {str(e)[:200]}\n")
+                        await asyncio.sleep(min(2 ** _attempt, 8))
+                        continue
+                    assistant_agents.set_status(aid, "error", ended=time.time(),
+                                                error=str(e)[:4000])
+                    raise
+            else:
+                raise _last or RuntimeError("agent failed")
         else:
             raise RuntimeError("unsupported target: " + target)
         outcome = ""

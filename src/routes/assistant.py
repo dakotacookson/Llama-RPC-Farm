@@ -4461,9 +4461,21 @@ async def _compact_with_summary(messages, limit: int, percent: int, *,
 
     if not summary or _estimate_tokens(tail) >= SUMMARIZE_MIN_TAIL_TOKENS:
         try:
-            merged = await _summarize_dropped(
-                tail, summary, base=base, headers=headers,
-                payload_model=payload_model)
+            merged = ""
+            for _attempt in range(3):
+                try:
+                    merged = await _summarize_dropped(
+                        tail, summary, base=base, headers=headers,
+                        payload_model=payload_model)
+                    break
+                except Exception as _e:  # noqa: BLE001
+                    if (_attempt < 2
+                            and model_retry.is_retryable(str(_e))):
+                        await asyncio.sleep(model_retry.backoff_delay(
+                            _attempt,
+                            model_retry.parse_retry_after(str(_e))))
+                        continue
+                    raise
             summary = merged
             try:
                 await run_in_threadpool(
@@ -9660,16 +9672,19 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 # Leave temperature/max_tokens to the model's own
                 # llama-server launch flags. Assistant never overrides them.
                 content_parts = []
+                emitted = False
                 calls: dict = {}
                 last_finish = ""
                 reasoning_id = f"r{rounds}"
                 await q.put(("event", {"reasoning_start": {
                     "id": reasoning_id}}))
                 async def absorb(src):
+                    nonlocal emitted
                     rc = (src.get("reasoning_content") or src.get("reasoning")
                           or src.get("thinking"))
                     if rc:
                         await q.put(("delta", {"reasoning_content": str(rc)}))
+                        emitted = True
                     cc = src.get("content")
                     if isinstance(cc, list):
                         cc = "".join(
@@ -9681,6 +9696,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         nonlocal content_streamed
                         content_streamed = True
                         await q.put(("delta", {"content": str(cc)}))
+                        emitted = True
                     for tc in (src.get("tool_calls") or []):
                         idx = tc.get("index", 0)
                         slot = calls.setdefault(
@@ -9698,66 +9714,90 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                             "name": slot.get("name") or "",
                             "arguments": slot.get("arguments") or "",
                         }}))
+                        emitted = True
 
-                async with client.stream(
-                        "POST", _openai_chat_url(base),
-                        json=payload, headers=fwd) as r:
-                    if r.status_code != 200:
-                        body = (await r.aread()).decode("utf-8", "replace")
-                        try:
-                            detail = (json.loads(body).get("error") or {}).get(
-                                "message") or body[:500]
-                        except Exception:
-                            detail = body[:500] or str(r.status_code)
-                        if (model_retries < model_retry.MAX_ATTEMPTS
-                                and _is_model_retryable(detail)):
-                            model_retries += 1
-                            _alog("model_retry round=%d attempt=%d error=%s",
-                                  rounds, model_retries, str(detail)[:300],
-                                  level=logging.WARNING)
-                            convo.append({"role": "user",
-                                          "content": _model_retry_nudge(detail)})
-                            await asyncio.sleep(model_retry.backoff_delay(
-                                model_retries - 1,
-                                model_retry.parse_retry_after(detail)))
-                            continue
-                        final = _model_failure_text(detail, model)
-                        final_status_msg = True
-                        break
-                    ctype = (r.headers.get("content-type") or "").lower()
-                    if "text/event-stream" not in ctype:
-                        # Correct fallback only for a server that ignored
-                        # stream:true and returned one JSON completion.
-                        body = await r.aread()
-                        try:
-                            ev = json.loads(body)
-                            choice = (ev.get("choices") or [{}])[0]
-                            await absorb(choice.get("message") or {})
-                        except Exception as e:  # noqa: BLE001
-                            final = f"Bad non-stream response: {e}"
+                try:
+                    async with client.stream(
+                            "POST", _openai_chat_url(base),
+                            json=payload, headers=fwd) as r:
+                        if r.status_code != 200:
+                            body = (await r.aread()).decode("utf-8", "replace")
+                            try:
+                                detail = (json.loads(body).get("error") or {}).get(
+                                    "message") or body[:500]
+                            except Exception:
+                                detail = body[:500] or str(r.status_code)
+                            if (model_retries < model_retry.MAX_ATTEMPTS
+                                    and _is_model_retryable(detail)):
+                                model_retries += 1
+                                _alog("model_retry round=%d attempt=%d error=%s",
+                                      rounds, model_retries, str(detail)[:300],
+                                      level=logging.WARNING)
+                                convo.append({"role": "user",
+                                              "content": _model_retry_nudge(detail)})
+                                await asyncio.sleep(model_retry.backoff_delay(
+                                    model_retries - 1,
+                                    model_retry.parse_retry_after(detail)))
+                                continue
+                            final = _model_failure_text(detail, model)
                             final_status_msg = True
                             break
-                    else:
-                        # OpenAI/llama.cpp SSE contract: final text is
-                        # accumulated from choices[0].delta; the terminal
-                        # finish chunk has an empty delta, then [DONE].
-                        async for line in r.aiter_lines():
-                            t = (line or "").strip()
-                            if not t.startswith("data:"):
-                                continue
-                            data = t[5:].strip()
-                            if data == "[DONE]":
-                                break
+                        ctype = (r.headers.get("content-type") or "").lower()
+                        if "text/event-stream" not in ctype:
+                            # Correct fallback only for a server that ignored
+                            # stream:true and returned one JSON completion.
+                            body = await r.aread()
                             try:
-                                ev = json.loads(data)
-                            except Exception:
-                                continue
-                            choices = ev.get("choices") or []
-                            if choices:
-                                last_finish = (choices[0].get("finish_reason")
-                                               or last_finish)
-                                await absorb(choices[0].get("delta") or {})
-                model_retries = 0
+                                ev = json.loads(body)
+                                choice = (ev.get("choices") or [{}])[0]
+                                await absorb(choice.get("message") or {})
+                            except Exception as e:  # noqa: BLE001
+                                final = f"Bad non-stream response: {e}"
+                                final_status_msg = True
+                                break
+                        else:
+                            # OpenAI/llama.cpp SSE contract: final text is
+                            # accumulated from choices[0].delta; the terminal
+                            # finish chunk has an empty delta, then [DONE].
+                            async for line in r.aiter_lines():
+                                t = (line or "").strip()
+                                if not t.startswith("data:"):
+                                    continue
+                                data = t[5:].strip()
+                                if data == "[DONE]":
+                                    break
+                                try:
+                                    ev = json.loads(data)
+                                except Exception:
+                                    continue
+                                choices = ev.get("choices") or []
+                                if choices:
+                                    last_finish = (choices[0].get("finish_reason")
+                                                   or last_finish)
+                                    await absorb(choices[0].get("delta") or {})
+                    model_retries = 0
+                except asyncio.CancelledError:
+                    raise
+                except Exception as _e:  # noqa: BLE001
+                    _msg = f"{type(_e).__name__}: {_e}"
+                    _transient = isinstance(
+                        _e, (httpx.TransportError, httpx.TimeoutException))
+                    if (model_retries < model_retry.MAX_ATTEMPTS
+                            and not emitted
+                            and (_transient or _is_model_retryable(_msg))):
+                        model_retries += 1
+                        _alog("model_transport_retry round=%d attempt=%d "
+                              "error=%s", rounds, model_retries,
+                              _msg[:300], level=logging.WARNING)
+                        convo.append({"role": "user",
+                                      "content": _model_retry_nudge(_msg)})
+                        await asyncio.sleep(model_retry.backoff_delay(
+                            model_retries - 1,
+                            model_retry.parse_retry_after(_msg)))
+                        continue
+                    final = _model_failure_text(_msg, model)
+                    final_status_msg = True
+                    break
                 await q.put(("event", {"reasoning_done": {
                     "id": reasoning_id}}))
                 if not calls:
@@ -10394,8 +10434,23 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                         + "User: " + last_user) if is_new else last_user)
         _imgs = _acp_images(list(getattr(c, "images", []) or [])
                             + ([c.image] if getattr(c, "image", "") else []))
-        prompt_task = asyncio.create_task(
-            acp.prompt(sid, prompt_text, images=_imgs))
+        pstate = {"out": False}
+
+        async def _run_prompt():
+            for _a in range(3):
+                try:
+                    return await acp.prompt(sid, prompt_text, images=_imgs)
+                except asyncio.CancelledError:
+                    raise
+                except Exception as _e:  # noqa: BLE001
+                    if _a < 2 and not pstate["out"]:
+                        _alog("backend_local_retry backend=%s attempt=%d "
+                              "error=%s", backend_id, _a + 1,
+                              str(_e)[:300], level=logging.WARNING)
+                        await asyncio.sleep(min(2 ** _a, 8))
+                        continue
+                    raise
+        prompt_task = asyncio.create_task(_run_prompt())
         reason_open = False
         reason_num = 0
         while True:
@@ -10406,6 +10461,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
             except asyncio.TimeoutError:
                 yield ": keepalive\n\n"
                 continue
+            pstate["out"] = True
             if kind == "event":
                 yield _sse(payload)
                 continue
@@ -10632,21 +10688,36 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                 except Exception:
                     pass
 
-            prompt_task = asyncio.create_task(companion_harness.enqueue_job(
-                owner, {"kind": "backend_prompt", "session_key": session_key,
-                        "args": {"sessionId": sess["session_id"],
-                                 "text": ((_machine_context(request)
-                                           + _farm_delegation_policy()
-                                           + _farm_skills_context(request)
-                                           + _recent_transcript(c.messages)
-                                           + "User: " + last_user)
-                                          if new_session else last_user),
-                                 "harness_model": _hm,
-                                 "permission_mode": ("bypassPermissions"
-                                                     if settings.get("bypass_permissions")
-                                                     else "default")}},
-                timeout=7200, harness_id=hid, on_event=on_event))
             full_parts, reason_parts = [], []
+            pstate = {"out": False}
+            _pjob = {"kind": "backend_prompt", "session_key": session_key,
+                     "args": {"sessionId": sess["session_id"],
+                              "text": ((_machine_context(request)
+                                        + _farm_delegation_policy()
+                                        + _farm_skills_context(request)
+                                        + _recent_transcript(c.messages)
+                                        + "User: " + last_user)
+                                       if new_session else last_user),
+                              "harness_model": _hm,
+                              "permission_mode": ("bypassPermissions"
+                                                  if settings.get("bypass_permissions")
+                                                  else "default")}}
+
+            async def _external_prompt():
+                res = {}
+                for _a in range(3):
+                    res = await companion_harness.enqueue_job(
+                        owner, _pjob, timeout=7200, harness_id=hid,
+                        on_event=on_event)
+                    if (res.get("ok") or not res.get("retryable")
+                            or pstate["out"] or _a >= 2):
+                        return res
+                    _alog("backend_remote_retry backend=%s attempt=%d err=%s",
+                          backend_id, _a + 1, str(res.get("error"))[:300],
+                          level=logging.WARNING)
+                    await asyncio.sleep(min(2 ** _a, 8))
+                return res
+            prompt_task = asyncio.create_task(_external_prompt())
             used_model = ""
             perm_tasks = set()
 
@@ -10713,6 +10784,8 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
                     continue
+                if kind in ("event", "ev", "frame"):
+                    pstate["out"] = True
                 if kind == "event":
                     yield _sse(payload)
                     continue
