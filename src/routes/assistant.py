@@ -11223,6 +11223,32 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     owner = _owner(request)
     store_key = _store_key(request)
     settings = _load_settings(owner, store_key)
+    # Continue mode: when enabled, the ordered list overrides the default
+    # chat model. Its first resolvable entry becomes the primary model and
+    # the remaining entries are the quota fallback chain.
+    try:
+        if _setting_bool(settings.get("continue_mode")):
+            _order = settings.get("continue_order")
+            if isinstance(_order, list):
+                _cloud_ok = False
+                try:
+                    _cloud_ok = bool(secrets_vault.ollama_api_key_set(owner))
+                except Exception:
+                    _cloud_ok = False
+                for _mid in _order:
+                    _mid = str(_mid or "").strip()
+                    if not _mid:
+                        continue
+                    if _mid.startswith("prov:") and not _provider_for_model(
+                            owner, store_key, _mid):
+                        continue
+                    if _mid.startswith("ollama:") and not _cloud_ok:
+                        continue
+                    c.model = _mid
+                    _alog("continue_primary model=%s", _mid)
+                    break
+    except Exception:
+        pass
     # A chat can be pinned to an external agent harness (e.g. Claude Code).
     # Route the whole turn there; farm is the default and needs no host.
     _backend_id = str(getattr(c, "backend", "") or "").strip()
