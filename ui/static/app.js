@@ -19605,7 +19605,9 @@ function renderBrain3D(canvasId, points, opts) {
         for (let k = 0; k < 120; k++) sampled.push(act[Math.floor(k * step)]);
         act = sampled;
       }
-      const bolts = _boltLinks3D(P, act, 3.2, edges);
+      // Brain activity is local-only: never draw a bolt to a distant point
+      // that merely shares a scope edge. 0.62 world units ~ adjacent surface.
+      const bolts = _boltLinks3D(P, act, 0.62, edges);
       _drawLightning(ctx, sxP, syP, act, bolts, th, glow, ts,
                      { orbit: true, cx: w / 2, cy: h / 2 });
     }
