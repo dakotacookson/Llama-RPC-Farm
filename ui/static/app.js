@@ -25930,7 +25930,7 @@ async function asstSend(opts = {}) {
       if (renderRaf) return;
       renderRaf = requestAnimationFrame(doRender);
     };
-    let sawDone = false;
+    let sawDone = false, sawFinal = false;
     const consumeLine = (ln) => {
       const t = String(ln || "").trim();
       if (!t.startsWith("data:")) return;
@@ -25943,6 +25943,11 @@ async function asstSend(opts = {}) {
         lastSeq = ev.seq;
       }
       if (ev.error) throw new Error(ev.error);
+      if (typeof ev.final === "string" && ev.final) {
+        if (!full) full = ev.final;
+        sawFinal = true;
+        return;
+      }
       if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
       if (ev.model_info) { usedModel = String(ev.model_info.id || ""); return; }
       if (ev.usage) {
@@ -26113,6 +26118,10 @@ async function asstSend(opts = {}) {
       buf += dec.decode(value, { stream: true });
       const lines = buf.split("\n"); buf = lines.pop();
       for (const ln of lines) consumeLine(ln);
+      if (sawFinal) {
+        try { await reader.cancel(); } catch (_) {}
+        break;
+      }
     }
     buf += dec.decode();
     if (buf.trim()) consumeLine(buf);
