@@ -769,11 +769,10 @@ async def _farm_agent_tool(name: str, arguments: dict):
                 "Harness -> Settings -> Agent models (or the TUI /agent-model)."
                 % role, "agent_model_required")
         am = settings.get("agent_models") or {}
-        # Never fall back to an arbitrary chat model: use a configured default,
-        # else the first configured agent model. If nothing is configured, say
-        # so rather than guessing.
-        model = str(am.get("default")
-                    or next((v for v in am.values() if v), "") or "").strip()
+        # Unlabeled agents inherit the user's SELECTED CHAT MODEL, not another
+        # role's model. A configured `default` is only a last resort.
+        model = str(settings.get("chat_model")
+                    or am.get("default") or "").strip()
         override = model
     if not model:
         return _error(
