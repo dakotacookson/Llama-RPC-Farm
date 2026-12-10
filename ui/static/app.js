@@ -10914,50 +10914,6 @@ async function loadOllamaStatus() {
   }
 }
 
-on("#set-ollama-save", "click", async (e) => {
-  const btn = e.currentTarget;
-  const inp = $("#set-ollama-key");
-  const key = (inp?.value || "").trim();
-  if (!key && !(_asst.cfg || {}).cloud_configured) {
-    toast("Paste an Ollama Cloud API key first", "warn"); return;
-  }
-  btn.disabled = true;
-  const hint = $("#set-ollama-hint");
-  if (hint) hint.textContent = "Testing Ollama Cloud…";
-  try {
-    const conc = Number($("#asst-cloud-concurrency")?.value || 3) || 3;
-    const r = await api("POST", "/api/assistant/cloud/models",
-      { api_key: key, concurrency: conc });
-    if (inp) inp.value = "";
-    const s = await api("GET", "/api/settings");
-    appSettings = s;
-    if (hint) {
-      hint.textContent = `Key saved — ${r.models.length} cloud model(s) loaded.`;
-    }
-    loadOllamaStatus();
-    toast(`Ollama Cloud ready (${r.models.length} models)`, "ok");
-  } catch (err) {
-    if (hint) hint.textContent = "Ollama Cloud: " + err.message;
-    toast(err.message, "bad");
-  }
-  btn.disabled = false;
-});
-
-on("#set-ollama-clear", "click", async (e) => {
-  const btn = e.currentTarget;
-  btn.disabled = true;
-  try {
-    await api("DELETE", "/api/assistant/cloud/models");
-    const hint = $("#set-ollama-hint");
-    if (hint) hint.textContent =
-      "Not configured — the Harness stays on local models.";
-    const usage = $("#set-ollama-usage");
-    if (usage) usage.textContent = "";
-    toast("Ollama Cloud key cleared", "warn");
-  } catch (err) { toast(err.message, "bad"); }
-  btn.disabled = false;
-});
-
 /* UX-3 (design §8): the install/uninstall buttons and their handlers are
    RETIRED — the app never executes installs anymore. src/bootstrap.py owns
    installs/uninstalls (copy-paste one-liner from the README/install docs).
@@ -27740,30 +27696,6 @@ on("#asst-budget-save", "click", async () => {
     toast("Daily token cap saved", "ok");
     _asstLoadBrain();
   } catch (e) { toast("Budget failed: " + (e.message || e), "bad"); }
-});
-on("#asst-brain-sync", "click", async () => {
-  const msg = $("#asst-brain-msg");
-  const collection = $("#asst-collection")?.value || "";
-  const model = $("#asst-embed")?.value || "";
-  if (msg) msg.textContent = "Rebuilding index…";
-  try {
-    const r = await api("POST", "/api/assistant/brain/sync",
-                        { collection, model });
-    if (msg) msg.textContent = r.error ? ("Sync: " + r.error)
-      : `Synced ${r.synced || 0}, pruned ${r.deleted || 0} → ${r.collection || collection}`;
-    _asstLoadBrain();
-  } catch (e) { if (msg) msg.textContent = "Sync failed: " + (e.message || e); }
-});
-on("#asst-brain-import", "click", async () => {
-  const msg = $("#asst-brain-msg");
-  const collection = $("#asst-collection")?.value || "";
-  if (!collection) { if (msg) msg.textContent = "Pick a collection first."; return; }
-  if (msg) msg.textContent = "Importing…";
-  try {
-    const r = await api("POST", "/api/assistant/brain/import", { collection });
-    if (msg) msg.textContent = `Imported ${r.imported || 0} record(s) from ${r.collection || collection}`;
-    _asstLoadBrain();
-  } catch (e) { if (msg) msg.textContent = "Import failed: " + (e.message || e); }
 });
 on("#asst-rerank-download", "click", async () => {
   const msg = $("#asst-brain-msg");
