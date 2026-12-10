@@ -18828,7 +18828,8 @@ function renderCloud3D(canvasId, points, opts) {
         act = sampled;
       }
       _drawNeuronFiring(ctx, sxA, syA, act, th, glow, ts, 460, false, edges);
-      const lit = _boltLinksScreen(sxA, syA, act,
+      // Lines use the full active set; only the per-point halos are sampled.
+      const lit = _boltLinksScreen(sxA, syA, actCache,
         Math.min(w, h) * 0.22, edges, true);
       _drawActivityLines(ctx, sxA, syA, lit, th, glow, ts);
     }
