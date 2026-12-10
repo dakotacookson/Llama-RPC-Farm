@@ -4961,6 +4961,9 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 	case "provider-catalog":
 		if len(ids) > 0 {
 			id := ids[0]
+			if strings.HasPrefix(id, "harness:") {
+				return m.harnessPickerCmd(strings.TrimPrefix(id, "harness:"))
+			}
 			return func() tea.Msg {
 				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 				defer cancel()
@@ -5070,64 +5073,7 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 				}
 			}
 		} else if choice == "harness" || strings.HasPrefix(choice, "harness:") {
-			wanted := strings.TrimPrefix(choice, "harness:")
-			return func() tea.Msg {
-				ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
-				defer cancel()
-				var r struct {
-					Definitions []struct {
-						ID        string `json:"id"`
-						Label     string `json:"label"`
-						Available bool   `json:"available"`
-						Models    []struct {
-							Value string `json:"value"`
-							Name  string `json:"name"`
-						} `json:"models"`
-					} `json:"definitions"`
-				}
-				if err := m.client.Get(ctx, "/api/assistant/harness-backends", &r); err != nil {
-					return errMsg{err}
-				}
-				hlp := &listPicker{Kind: "model-list", Title: "Cloud harnesses", Multi: false}
-				for _, d := range r.Definitions {
-					if !d.Available || d.ID == "farm" {
-						continue
-					}
-					if wanted != "" && d.ID != wanted {
-						continue
-					}
-					if wanted != "" && d.Label != "" {
-						hlp.Title = d.Label
-					}
-					if len(d.Models) == 0 {
-						hlp.Items = append(hlp.Items, pickerItem{
-							ID: "harness:" + d.ID, Label: d.Label,
-							Desc:     "default model",
-							Selected: m.backend == d.ID && m.harnessModel == "",
-						})
-						continue
-					}
-					for _, md := range d.Models {
-						nm := md.Name
-						if nm == "" {
-							nm = md.Value
-						}
-						label := d.Label + " · " + nm
-						if md.Value == "default" {
-							label = d.Label + " · Auto (" + nm + ")"
-						}
-						hlp.Items = append(hlp.Items, pickerItem{
-							ID:       "harness:" + d.ID + ":" + md.Value,
-							Label:    label,
-							Selected: m.backend == d.ID && m.harnessModel == md.Value,
-						})
-					}
-				}
-				if len(hlp.Items) == 0 {
-					return noticeMsg{"no cloud harness models available"}
-				}
-				return listPickerMsg{lp: hlp}
-			}
+			return m.harnessPickerCmd(strings.TrimPrefix(choice, "harness:"))
 		} else if strings.HasPrefix(choice, "catalog:") {
 			id := strings.TrimPrefix(choice, "catalog:")
 			return func() tea.Msg {
@@ -5924,6 +5870,33 @@ func (m *Model) runCommand(line string) tea.Cmd {
 					ID: fmt.Sprint(p["id"]), Label: fmt.Sprint(p["name"]),
 					Desc: desc,
 				})
+			}
+			var hb struct {
+				Definitions []struct {
+					ID        string `json:"id"`
+					Label     string `json:"label"`
+					Driver    string `json:"driver"`
+					Available bool   `json:"available"`
+				} `json:"definitions"`
+			}
+			if err := m.client.Get(ctx, "/api/assistant/harness-backends", &hb); err == nil {
+				for _, d := range hb.Definitions {
+					if !d.Available || d.ID == "" || d.ID == "farm" {
+						continue
+					}
+					label := d.Label
+					if label == "" {
+						label = d.ID
+					}
+					drv := d.Driver
+					if drv == "" {
+						drv = "ACP"
+					}
+					lp.Items = append(lp.Items, pickerItem{
+						ID: "harness:" + d.ID, Label: label,
+						Desc: "Cloud harness · " + drv,
+					})
+				}
 			}
 			return listPickerMsg{lp: lp}
 		}
@@ -7629,6 +7602,66 @@ func (m *Model) agentModelCmd(fields []string) tea.Cmd {
 		return noticeMsg{"agent " + role + ": " + model}
 	}
 	return save
+}
+
+func (m *Model) harnessPickerCmd(wanted string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		var r struct {
+			Definitions []struct {
+				ID        string `json:"id"`
+				Label     string `json:"label"`
+				Available bool   `json:"available"`
+				Models    []struct {
+					Value string `json:"value"`
+					Name  string `json:"name"`
+				} `json:"models"`
+			} `json:"definitions"`
+		}
+		if err := m.client.Get(ctx, "/api/assistant/harness-backends", &r); err != nil {
+			return errMsg{err}
+		}
+		hlp := &listPicker{Kind: "model-list", Title: "Cloud harnesses", Multi: false}
+		for _, d := range r.Definitions {
+			if !d.Available || d.ID == "farm" {
+				continue
+			}
+			if wanted != "" && d.ID != wanted {
+				continue
+			}
+			if wanted != "" && d.Label != "" {
+				hlp.Title = d.Label
+			}
+			if len(d.Models) == 0 {
+				hlp.Items = append(hlp.Items, pickerItem{
+					ID: "harness:" + d.ID, Label: d.Label,
+					Desc:     "default model",
+					Selected: m.backend == d.ID && m.harnessModel == "",
+				})
+				continue
+			}
+			for _, md := range d.Models {
+				nm := md.Name
+				if nm == "" {
+					nm = md.Value
+				}
+				label := d.Label + " · " + nm
+				if md.Value == "default" {
+					label = d.Label + " · Auto (" + nm + ")"
+				}
+				hlp.Items = append(hlp.Items, pickerItem{
+					ID:       "harness:" + d.ID + ":" + md.Value,
+					Label:    label,
+					Selected: m.backend == d.ID && m.harnessModel == md.Value,
+				})
+			}
+		}
+		if len(hlp.Items) == 0 {
+			return noticeMsg{"no cloud harness models available"}
+		}
+		return listPickerMsg{lp: hlp}
+	}
 }
 
 func (m *Model) setModelCmd(id string) tea.Cmd {
