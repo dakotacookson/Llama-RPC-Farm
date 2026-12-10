@@ -477,11 +477,6 @@ async def _loop():
                 await asyncio.to_thread(memory_extract.sweep_all)
             except Exception:  # noqa: BLE001
                 pass
-            try:
-                import memory_dream
-                await asyncio.to_thread(memory_dream.sweep_all)
-            except Exception:  # noqa: BLE001
-                pass
             last_learn = time.time()
         await asyncio.sleep(max(5.0, TICK_SECONDS))
 

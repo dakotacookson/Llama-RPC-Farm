@@ -12764,13 +12764,13 @@ class DocumentIn(pydantic.BaseModel):
 
 @router.get("/api/assistant/memory/dream/status")
 async def memory_dream_status(request: Request):
-    from memory_dream import status as _dream_status
+    from farm_addons.memory_dream import status as _dream_status
     return _dream_status(_owner(request))
 
 
 @router.post("/api/assistant/memory/dream")
 async def memory_dream_run(request: Request):
-    from memory_dream import run as _dream_run
+    from farm_addons.memory_dream import run as _dream_run
     try:
         body = await request.json()
     except Exception:

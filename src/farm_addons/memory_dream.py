@@ -1,4 +1,4 @@
-"""Dream: periodic consolidation of all of an owner's memories.
+"""Dream: periodic memory consolidation inside the memory subsystem.
 
 Inspired by Claude Code's auto-dream: on an interval it reasons over the
 owner's recent memories and writes inferential insights plus a MEMORY.md
@@ -12,7 +12,7 @@ import os
 import time
 
 import assistant_budget
-from farm_addons import memory_brain, memory_extract
+from . import memory_brain
 
 INTERVAL = float(os.environ.get("FARM_DREAM_SECONDS", "86400") or 86400)
 MAX_RECORDS = int(os.environ.get("FARM_DREAM_MAX_RECORDS", "300") or 300)
@@ -104,7 +104,8 @@ def status(owner):
     except Exception:
         stats = {}
     try:
-        ex = memory_extract.status(owner)
+        from . import memory_extract as _ex
+        ex = _ex.status(owner)
     except Exception:
         ex = {}
     last = float(st.get("last") or 0)
@@ -210,7 +211,8 @@ def run(owner, completion=None, force=False, now=None):
             return {"ok": False, "skipped": "few memories"}
         if completion is None:
             try:
-                completion = memory_extract._default_completion(owner)
+                from . import memory_extract as _ex
+                completion = _ex._default_completion(owner)
             except Exception:
                 completion = None
         if completion is None:

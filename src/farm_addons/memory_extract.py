@@ -128,12 +128,18 @@ def sweep_all():
         owners = assistant_learning.assistant_owners()
     except Exception:  # noqa: BLE001
         owners = []
+    from . import memory_dream
     out = {}
     for owner in owners:
         try:
-            out[owner] = extract(owner)
+            res = extract(owner)
         except Exception:  # noqa: BLE001
             continue
+        try:
+            res["dream"] = memory_dream.run(owner)
+        except Exception:  # noqa: BLE001
+            pass
+        out[owner] = res
     return out
 
 
