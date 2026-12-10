@@ -21,7 +21,10 @@ import httpx
 
 from . import config, qdrant
 
-DEFAULT_UPSTREAM = os.environ.get("FARM_RAG_UPSTREAM", "http://127.0.0.1:8080")
+_GATEWAY_PORT = (os.environ.get("GATEWAY_PORT")
+                 or os.environ.get("FARM_GATEWAY_PORT") or "8090")
+DEFAULT_UPSTREAM = os.environ.get(
+    "FARM_RAG_UPSTREAM", "http://127.0.0.1:" + str(_GATEWAY_PORT))
 _log = logging.getLogger("llama_farm.assistant")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _EMBED_HINTS = ("embed", "bge", "e5", "gte", "nomic", "minilm", "mxbai",
