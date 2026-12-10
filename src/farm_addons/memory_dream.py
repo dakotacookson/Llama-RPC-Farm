@@ -418,10 +418,16 @@ def _batches(units):
     return out
 
 
+_NO_TOOLS = ("You are a text-only JSON producer. Do NOT call tools, "
+             "functions, MCP, or harness/agent tools; never emit "
+             "tool_calls or tool-use directives. Answer with exactly "
+             "one JSON object and nothing else.\n\n")
+
+
 def _extract_batch(completion, text):
     prompt = (
-        "Extract memory candidates from this batch. Return ONE JSON object, "
-        "no prose, no fences:\n"
+        _NO_TOOLS + "Extract memory candidates from this batch. Return ONE "
+        "JSON object, no prose, no fences:\n"
         '{"items":[{"text":"standalone item","tier":"short|long",'
         '"confidence":0.0,"basis":["<id or chat>"]}]}\n'
         "short = current user preferences/identity/context; long = durable "
@@ -485,8 +491,8 @@ def _merge(completion, candidates, prev_short):
     if not rows:
         return None
     prompt = (
-        "Consolidate these candidate memories into TWO tiers. Reply with ONE "
-        "JSON object, no prose/fences:\n"
+        _NO_TOOLS + "Consolidate these candidate memories into TWO tiers. "
+        "Reply with ONE JSON object, no prose/fences:\n"
         '{"summary":"2-4 sentences","short_term":[{"text":"current preference/'
         'identity"}],"long_term":[{"text":"durable fact"}],'
         '"evict":[{"text":"previous short-term item no longer current"}],'
@@ -523,8 +529,8 @@ def _dedupe(completion, owner):
     lines = [f"[{str(r.get('id') or '')[:8]}] {r.get('kind')}: "
              f"{str(r.get('text') or '')[:500]}" for r in recs]
     prompt = (
-        "Find duplicate or overlapping memories. Return ONE JSON object, no "
-        "prose/fences: {\"duplicates\":[{\"keep\":\"<id>\","
+        _NO_TOOLS + "Find duplicate or overlapping memories. Return ONE JSON "
+        "object, no prose/fences: {\"duplicates\":[{\"keep\":\"<id>\","
         "\"remove\":[\"<id>\"],\"reason\":\"...\"}]}. Only merge items "
         "that state the same fact/preference; keep the clearest/most current; "
         "be conservative; never merge unrelated items.\n\nMemories:\n"

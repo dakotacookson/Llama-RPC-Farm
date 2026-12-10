@@ -5019,6 +5019,9 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			items := []pickerItem{{ID: "", Label: "(Same as chat)",
 				Desc: "inherit the chat model", Selected: m.settings.ExtractModel == ""}}
 			for _, id := range m.cfgData.Chat {
+				if strings.HasPrefix(id, "harness:") {
+					continue
+				}
 				items = append(items, pickerItem{ID: id, Label: id,
 					Selected: m.settings.ExtractModel == id})
 			}

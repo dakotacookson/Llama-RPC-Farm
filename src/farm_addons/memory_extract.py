@@ -69,6 +69,9 @@ def _prompt(episodes):
     for i, rec in enumerate(episodes, 1):
         lines.append(f"[{i}] {str(rec.get('text') or '')[:2000]}")
     return (
+        "You are a text-only JSON producer. Do NOT call tools, functions, MCP, "
+        "or harness/agent tools; never emit tool_calls. Answer with exactly one "
+        "JSON object.\n"
         "Extract durable facts from these episodes. Return JSON only, no prose:\n"
         '{"facts":[{"statement":"...","subject":"...","predicate":"...",'
         '"object":"...","confidence":0.0,"valid_from":"YYYY-MM-DD or null",'
@@ -103,6 +106,13 @@ def _default_completion(owner, model="", max_tokens=500,
         settings = {}
     chosen = str(model or settings.get("extract_model")
                  or settings.get("chat_model") or "").strip()
+    if chosen.startswith("harness:"):
+        # ACP harness models need a live chat/agent session, not a one-shot
+        # completion. Fall back to a plain chat model when one is configured.
+        alt = str(settings.get("chat_model") or "").strip()
+        chosen = alt if (alt and not alt.startswith("harness:")) else ""
+    if not chosen:
+        return None
     target = _target(owner, model=chosen)
     if not target or not target.get("base"):
         return None
