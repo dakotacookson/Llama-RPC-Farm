@@ -7,6 +7,7 @@ collections; docker lifecycle + collection creation are admin-only.
 """
 import json
 import math
+import time
 import threading
 from typing import Any
 
@@ -572,6 +573,10 @@ def _semantic_layout(coords, pts, edges, iterations=8, alpha=0.22):
     return work
 
 
+_P3D_LOCK = threading.Lock()
+_P3D_CACHE = {}
+
+
 _EDGE_LOCK = threading.Lock()
 _EDGE_CACHE = {}
 
@@ -616,6 +621,25 @@ def _semantic_edges(name, pts, k=2):
 
 @router.get("/api/addons/qdrant/collections/{name}/points3d")
 def points3d(name: str, request: Request, max: int = 20000):
+    _check(_allow(request), name)
+    key = (name, int(max or 20000))
+    now = time.time()
+    hit = _P3D_CACHE.get(key)
+    if hit and now - hit[0] < 3.0:
+        return hit[1]
+    with _P3D_LOCK:
+        hit = _P3D_CACHE.get(key)
+        if hit and time.time() - hit[0] < 3.0:
+            return hit[1]
+        result = _points3d_run(name, request, max)
+        if isinstance(result, dict) and result.get("points") is not None:
+            _P3D_CACHE[key] = (time.time(), result)
+            if len(_P3D_CACHE) > 16:
+                _P3D_CACHE.pop(next(iter(_P3D_CACHE)))
+        return result
+
+
+def _points3d_run(name: str, request: Request, max: int = 20000):
     """ALL points for a collection, PCA-projected to 3D for the visualizer."""
     _check(_allow(request), name)
     cap = int(max or 20000)
