@@ -7754,19 +7754,12 @@ async def _execute_tool_text(name, args, spec, user, session,
             return json.dumps({"limit": assistant_budget.set_limit(
                 owner, args.get("limit") or 0,
                 model=args.get("model") or None)})
-        if tool == "brain_sync":
-            res = await memory_backends.qdrant_sync(
-                owner, collection=str(args.get("collection")
-                                      or spec.get("collection") or ""),
-                model=str(args.get("model") or spec.get("model") or ""),
-                scopes=args.get("scopes"),
-                limit=int(args.get("limit") or 2000))
-            return json.dumps(res)
-        if tool == "brain_import":
-            res = memory_backends.qdrant_import(
-                owner, collection=str(args.get("collection") or ""),
-                limit=int(args.get("limit") or 5000))
-            return json.dumps(res)
+        if tool in ("brain_sync", "brain_import"):
+            return json.dumps({
+                "error": "disabled",
+                "reason": ("Qdrant is a derived index for code and uploaded "
+                           "documents only. Brain sync/import is disabled so "
+                           "personal memory and notes never enter Qdrant.")})
         return json.dumps({"error": "unknown brain tool"})
     if kind == "mcp":
         if spec.get("destructive") and not scoping.destructive_allowed():
@@ -12962,6 +12955,8 @@ async def brain_code_index(k: CodeIndexIn, request: Request):
 
 @router.post("/api/assistant/brain/sync")
 async def brain_sync(k: BrainSyncIn, request: Request):
+    raise HTTPException(410, "brain→Qdrant sync is disabled: "
+                        "Qdrant is for code and uploaded documents only")
     from farm_addons import memory_backends
     owner = _owner(request)
     settings = _load_settings(owner, _store_key(request))
@@ -13012,6 +13007,8 @@ async def brain_extract(request: Request):
 
 @router.post("/api/assistant/brain/import")
 async def brain_import(k: BrainImportIn, request: Request):
+    raise HTTPException(410, "brain→Qdrant sync is disabled: "
+                        "Qdrant is for code and uploaded documents only")
     from farm_addons import memory_backends
     owner = _owner(request)
     if not k.collection.strip():
