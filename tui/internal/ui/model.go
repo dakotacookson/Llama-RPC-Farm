@@ -2073,6 +2073,14 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.settings.ContextCompactPct = n
 			case "agent_profile":
 				m.settings.AgentProfile = val
+			case "continue_order":
+				var ids []string
+				for _, part := range strings.Split(val, ",") {
+					if p := strings.TrimSpace(part); p != "" {
+						ids = append(ids, p)
+					}
+				}
+				m.settings.ContinueOrder = ids
 			case "dream_interval":
 				fv, err := strconv.ParseFloat(val, 64)
 				if err != nil || fv < 1 || fv > 168 {
@@ -4733,6 +4741,8 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("auto_dream", "Auto-dream memory", _onOff(s.AutoDreamEnabled))
 	add("dream_model", "Dream model", _orDash(s.DreamModel))
 	add("dream_interval", "Dream interval", dreamIntervalLabel(s.DreamIntervalHours))
+	add("continue_mode", "Continue mode", _onOff(s.ContinueMode))
+	add("continue_order", "Continue order", _orDash(strings.Join(s.ContinueOrder, ", ")))
 	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
 	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
@@ -5042,6 +5052,14 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 					Selected: m.settings.DreamModel == id})
 			}
 			return m.openSettingsValue("dream_model", "Dream model", false, items)
+		case "continue_mode":
+			m.settings.ContinueMode = !m.settings.ContinueMode
+			m.listPicker = m.buildSettingsPicker()
+			return m.saveSettingsCmd("continue mode " + _onOff(m.settings.ContinueMode))
+		case "continue_order":
+			return m.openSettingsEdit("continue_order",
+				"Continue order (comma-separated model ids)",
+				strings.Join(m.settings.ContinueOrder, ", "))
 		case "dream_interval":
 			return m.openSettingsEdit("dream_interval",
 				"Dream interval (hours, 1-168)",

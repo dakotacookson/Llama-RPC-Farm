@@ -113,6 +113,8 @@ type Settings struct {
 	AutoDreamEnabled   bool              `json:"auto_dream_enabled"`
 	DreamModel         string            `json:"dream_model"`
 	DreamIntervalHours float64           `json:"dream_interval_hours"`
+	ContinueMode       bool              `json:"continue_mode"`
+	ContinueOrder      []string          `json:"continue_order"`
 	SystemPrompt       string            `json:"system_prompt"`
 	AssistantName      string            `json:"assistant_name"`
 	Skills             []string          `json:"skills"`

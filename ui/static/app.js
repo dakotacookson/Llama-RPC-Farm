@@ -29107,3 +29107,139 @@ setInterval(() => {
     if (onAssistant || settingsOpen) _asstLoadBackendPicker();
   } catch (_) {}
 }, 30000);
+
+/* ---------- Continue mode (Models → Continue mode) ---------- */
+(function () {
+  const cmState = { order: [], chat: [], enabled: false, loaded: false };
+  const $c = (sel) => document.querySelector(sel);
+  const esc = (v) => String(v == null ? "" : v)
+    .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+
+  function cmLabel(v) {
+    try { if (typeof _asstModelDisplayLabel === "function") return _asstModelDisplayLabel(v); } catch (_) {}
+    return v;
+  }
+  function cmGroup(v) {
+    v = String(v || "");
+    if (v.startsWith("ollama:")) return "Ollama Cloud";
+    if (v.startsWith("prov:")) {
+      const pid = v.slice(5).split(":")[0];
+      try { if (typeof _asstProviderLabel === "function") return _asstProviderLabel(pid); } catch (_) {}
+      return "Providers";
+    }
+    return "Local";
+  }
+  function cmOptions(cur) {
+    const seen = new Set();
+    const groups = new Map();
+    for (const v of (cmState.chat || [])) {
+      if (String(v).startsWith("harness:")) continue;
+      seen.add(v);
+      const k = cmGroup(v);
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(v);
+    }
+    let html = '<option value="">(select model)</option>';
+    for (const [k, arr] of groups) {
+      html += '<optgroup label="' + esc(k) + '">';
+      for (const v of arr) {
+        html += '<option value="' + esc(v) + '"' +
+          (v === cur ? " selected" : "") + ">" + esc(cmLabel(v)) + "</option>";
+      }
+      html += "</optgroup>";
+    }
+    if (cur && !seen.has(cur)) {
+      html += '<option value="' + esc(cur) + '" selected>' + esc(cur) +
+        " · unavailable</option>";
+    }
+    return html;
+  }
+  function cmRender() {
+    const box = $c("#cm-list");
+    if (!box) return;
+    if (!cmState.order.length) {
+      box.innerHTML = '<p class="hint">No fallbacks yet. Add the models to try ' +
+        "after the active one, in order.</p>";
+      return;
+    }
+    box.innerHTML = cmState.order.map((v, i) =>
+      '<div class="row cm-row" style="align-items:center; gap:8px">' +
+        '<span class="hint" style="width:22px; text-align:right">' + (i + 1) + '</span>' +
+        '<select class="cm-sel" style="flex:1" data-i="' + i + '">' +
+          cmOptions(v) + '</select>' +
+        '<button type="button" class="small cm-up" data-i="' + i + '" title="Move up" ' +
+          (i === 0 ? "disabled" : "") + '>↑</button>' +
+        '<button type="button" class="small cm-down" data-i="' + i + '" title="Move down" ' +
+          (i === cmState.order.length - 1 ? "disabled" : "") + '>↓</button>' +
+        '<button type="button" class="small danger cm-del" data-i="' + i + '" title="Remove">✕</button>' +
+      "</div>").join("");
+  }
+  async function cmLoad(force) {
+    if (cmState.loaded && !force) return;
+    try {
+      const [sres, cfg] = await Promise.all([
+        api("GET", "/api/assistant/settings"),
+        api("GET", "/api/assistant/config"),
+      ]);
+      const st = (sres && sres.settings) || {};
+      cmState.chat = (cfg && cfg.chat) || [];
+      cmState.order = Array.isArray(st.continue_order) ? st.continue_order.slice() : [];
+      cmState.enabled = !!st.continue_mode;
+      cmState.loaded = true;
+      const en = $c("#cm-enabled");
+      if (en) en.checked = cmState.enabled;
+      cmRender();
+    } catch (e) {
+      const st = $c("#cm-status");
+      if (st) st.textContent = "Could not load: " + (e && e.message ? e.message : e);
+    }
+  }
+  async function cmSave() {
+    const en = $c("#cm-enabled");
+    cmState.enabled = !!(en && en.checked);
+    try {
+      await api("POST", "/api/assistant/settings", {
+        settings: { continue_mode: cmState.enabled, continue_order: cmState.order },
+      });
+      const st = $c("#cm-status");
+      if (st) { st.textContent = "Saved"; setTimeout(() => { st.textContent = ""; }, 1500); }
+    } catch (e) {
+      const st = $c("#cm-status");
+      if (st) st.textContent = "Save failed: " + (e && e.message ? e.message : e);
+    }
+  }
+  document.addEventListener("click", (ev) => {
+    const nav = ev.target.closest && ev.target.closest('nav button[data-tab="continue-mode"]');
+    if (nav) { setTimeout(() => cmLoad(true), 80); return; }
+    if (ev.target.closest && ev.target.closest("#cm-add")) {
+      cmState.order.push("");
+      cmRender();
+      return;
+    }
+    if (ev.target.closest && ev.target.closest("#cm-save")) { cmSave(); return; }
+    const up = ev.target.closest && ev.target.closest("#cm-list .cm-up");
+    const dn = ev.target.closest && ev.target.closest("#cm-list .cm-down");
+    const del = ev.target.closest && ev.target.closest("#cm-list .cm-del");
+    if (up || dn) {
+      const i = parseInt((up || dn).dataset.i, 10);
+      const j = up ? i - 1 : i + 1;
+      if (j >= 0 && j < cmState.order.length) {
+        const t = cmState.order[i];
+        cmState.order[i] = cmState.order[j];
+        cmState.order[j] = t;
+        cmRender();
+      }
+    } else if (del) {
+      cmState.order.splice(parseInt(del.dataset.i, 10), 1);
+      cmRender();
+    }
+  });
+  document.addEventListener("change", (ev) => {
+    if (ev.target && ev.target.classList && ev.target.classList.contains("cm-sel")) {
+      cmState.order[parseInt(ev.target.dataset.i, 10)] = ev.target.value;
+    } else if (ev.target && ev.target.id === "cm-enabled") {
+      cmSave();
+    }
+  });
+})();

@@ -214,11 +214,13 @@ _SETTINGS_KEYS = {
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
     "memory_graph", "memory_rerank", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
+    "continue_mode", "continue_order",
 }
 
 _BOOL_SETTINGS = {
     "terminal", "bypass_permissions", "board_unified_model",
     "memory_graph", "memory_rerank", "auto_dream_enabled", "code_mode",
+    "continue_mode",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -922,6 +924,84 @@ def _provider_for_model(owner: str, key: str, model_id: str,
     return None
 
 
+def _is_quota_error(status: int, detail="") -> bool:
+    """True when a provider says this key is out of quota / rate-limited.
+
+    Continue mode switches to the next target only for these; ordinary 5xx
+    and transport errors stay on the current model's retry path.
+    """
+    try:
+        if int(status) in (402, 429):
+            return True
+    except Exception:
+        pass
+    d = str(detail or "").lower()
+    return any(k in d for k in (
+        "insufficient_quota", "quota", "rate limit", "rate_limit",
+        "ratelimit", "too many requests", "usage limit", "usage_limit",
+        "usage exceeded", "exceeded your current quota", "credits",
+        "billing", "out of tokens", "no more tokens"))
+
+
+def _continue_targets(owner: str, key: str, request: Request,
+                      primary_model: str, extra_providers=None) -> list:
+    """Ordered fallback targets for Continue mode (quota/rate-limit only).
+
+    Each entry: {id, model, base, headers}. Honours the user's flat
+    continue_order list exactly as composed; local gateway models are
+    just entries without a prefix. Harness (ACP) entries are skipped.
+    """
+    try:
+        st = _load_settings(owner, key)
+    except Exception:
+        return []
+    if not _setting_bool(st.get("continue_mode")):
+        return []
+    order = st.get("continue_order")
+    if not isinstance(order, list):
+        return []
+    cloud_key = ""
+    try:
+        cloud_key = secrets_vault.get_ollama_api_key(owner) or ""
+    except Exception:
+        cloud_key = ""
+    local_headers = {}
+    sid = request.cookies.get("farm_session") if request else ""
+    if sid:
+        local_headers["cookie"] = "farm_session=" + sid
+    tok = access.request_key(request) if request else ""
+    if tok:
+        local_headers["authorization"] = "Bearer " + tok
+    out = []
+    seen = {str(primary_model or "")}
+    for raw in order[:24]:
+        mid = str(raw or "").strip()
+        if not mid or mid in seen:
+            continue
+        seen.add(mid)
+        if mid.startswith("harness:"):
+            continue
+        if mid.startswith("prov:"):
+            prov = _provider_for_model(owner, key, mid, extra=extra_providers)
+            if not prov or not prov.get("base_url"):
+                continue
+            h = ({"authorization": "Bearer " + prov["api_key"]}
+                 if prov.get("api_key") else {})
+            out.append({"id": mid, "model": prov["model"],
+                        "base": prov["base_url"], "headers": h})
+        elif mid.startswith("ollama:"):
+            cm = mid.split("ollama:", 1)[1]
+            if not cm or not cloud_key:
+                continue
+            out.append({"id": mid, "model": cm,
+                        "base": OLLAMA_CLOUD_BASE,
+                        "headers": {"authorization": "Bearer " + cloud_key}})
+        else:
+            out.append({"id": mid, "model": mid,
+                        "base": _gateway_url(""), "headers": dict(local_headers)})
+    return out
+
+
 def _openai_chat_url(base: str) -> str:
     """OpenAI-compatible chat endpoint for a provider/proxy base URL.
 
@@ -1532,6 +1612,16 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
                 pass
         elif k == "dream_model":
             clean[k] = str(v or "")[:200]
+        elif k == "continue_order":
+            vals = v if isinstance(v, list) else []
+            seen = set()
+            out = []
+            for x in vals[:24]:
+                mid = str(x or "").strip()[:200]
+                if mid and mid not in seen:
+                    seen.add(mid)
+                    out.append(mid)
+            clean[k] = out
         elif k in _BOOL_SETTINGS:
             clean[k] = _setting_bool(v)
         elif v is not None:
@@ -9560,7 +9650,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                dispatch, terminal_enabled, ctx=None,
                                companion=False, base_url="", model_id="",
                                agent_rules=None, max_rounds=0,
-                               plugin_owner=""):
+                               plugin_owner="", fallbacks=None):
     user = _login_name(request)
     session = "assistant-" + _owner(request)[:16]
     base = base_url or _gateway_url("")
@@ -9580,6 +9670,11 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
 
     async def _run(q):
         nonlocal convo, tools, _soft_at, _soft_step, _nudge_level
+        nonlocal model, base
+        _targets = ([{"id": str(model), "model": model, "base": base,
+                      "headers": dict(fwd)}] + list(fallbacks or []))
+        _ti = 0
+        req_headers = dict(fwd)
         ev_owner = _owner(request)
         ev_session = getattr(c, "chat_id", "") or session
         try:
@@ -9719,7 +9814,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 try:
                     async with client.stream(
                             "POST", _openai_chat_url(base),
-                            json=payload, headers=fwd) as r:
+                            json=payload, headers=req_headers) as r:
                         if r.status_code != 200:
                             body = (await r.aread()).decode("utf-8", "replace")
                             try:
@@ -9727,6 +9822,25 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                     "message") or body[:500]
                             except Exception:
                                 detail = body[:500] or str(r.status_code)
+                            if (_is_quota_error(r.status_code, detail)
+                                    and _ti + 1 < len(_targets) and not emitted):
+                                _prev = _targets[_ti]["id"]
+                                _ti += 1
+                                _t = _targets[_ti]
+                                model = _t["model"]
+                                base = _t["base"]
+                                req_headers = _t["headers"]
+                                model_retries = 0
+                                try:
+                                    await q.put(("event", {"continue": {
+                                        "from": _prev, "to": _t["id"],
+                                        "reason": str(detail)[:200]}}))
+                                except Exception:
+                                    pass
+                                _alog("continue_switch from=%s to=%s "
+                                      "status=%s", _prev, _t["id"],
+                                      r.status_code, level=logging.WARNING)
+                                continue
                             if (model_retries < model_retry.MAX_ATTEMPTS
                                     and _is_model_retryable(detail)):
                                 model_retries += 1
@@ -11271,6 +11385,9 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         if tok:
             fwd["authorization"] = f"Bearer {tok}"
 
+    _continue = _continue_targets(
+        owner, _store_key(request), request, c.model,
+        extra_providers=plugin_catalog.get("providers") or [])
     _terminal = _terminal_target(owner, _store_key(request))
     companion = (_terminal == "companion") and companion_harness.connected(owner)
     farm_native_ok = (_control_identity() and _terminal == "farm")
@@ -11296,7 +11413,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
             # turn; profile "steps" no longer caps the main chat.
             max_rounds=(int(c.max_rounds) if int(getattr(c, "max_rounds", 0) or 0) > 0
                         else 0),
-            plugin_owner=owner)
+            plugin_owner=owner, fallbacks=_continue)
 
     base = (provider_base if provider else
             (OLLAMA_CLOUD_BASE if cloud else _gateway_url("")))
@@ -11306,30 +11423,55 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         "stream": True,
     }
 
+    _plain_targets = ([{"id": str(c.model),
+                        "model": (provider_model or cloud_model or c.model),
+                        "base": base, "headers": dict(fwd)}]
+                      + list(_continue or []))
+
     async def gen():
         q: asyncio.Queue = asyncio.Queue(maxsize=256)
 
         async def pump():
             timeout = httpx.Timeout(connect=10.0, read=None, write=60.0,
                                     pool=60.0)
+            _ti = 0
             try:
-                async with httpx.AsyncClient(timeout=timeout) as client:
-                    async with client.stream(
-                            "POST", _openai_chat_url(base),
-                            json=_plain_payload, headers=fwd) as up:
-                        if up.status_code != 200:
-                            body = (await up.aread()).decode()[:2000]
-                            try:
-                                detail = json.loads(body).get(
-                                    "error", {}).get("message", body)
-                            except Exception:
-                                detail = body or f"upstream {up.status_code}"
-                            await q.put(("error", _model_failure_text(detail, c.model)))
-                            return
-                        async for line in up.aiter_lines():
-                            if line.strip():
-                                await q.put(("line", line))
-                await q.put(("done", None))
+                while _ti < len(_plain_targets):
+                    _t = _plain_targets[_ti]
+                    _sent = False
+                    async with httpx.AsyncClient(timeout=timeout) as client:
+                        async with client.stream(
+                                "POST", _openai_chat_url(_t["base"]),
+                                json=dict(_plain_payload, model=_t["model"]),
+                                headers=_t["headers"]) as up:
+                            if up.status_code != 200:
+                                body = (await up.aread()).decode()[:2000]
+                                try:
+                                    detail = json.loads(body).get(
+                                        "error", {}).get("message", body)
+                                except Exception:
+                                    detail = body or f"upstream {up.status_code}"
+                                if (_is_quota_error(up.status_code, detail)
+                                        and not _sent
+                                        and _ti + 1 < len(_plain_targets)):
+                                    _nxt = _plain_targets[_ti + 1]
+                                    await q.put(("event", {"continue": {
+                                        "from": _t["id"], "to": _nxt["id"],
+                                        "reason": str(detail)[:200]}}))
+                                    _alog("continue_switch from=%s to=%s "
+                                          "status=%s", _t["id"], _nxt["id"],
+                                          up.status_code, level=logging.WARNING)
+                                    _ti += 1
+                                    continue
+                                await q.put(("error", _model_failure_text(
+                                    detail, _t["model"])))
+                                return
+                            async for line in up.aiter_lines():
+                                if line.strip():
+                                    _sent = True
+                                    await q.put(("line", line))
+                    await q.put(("done", None))
+                    return
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -11369,6 +11511,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                                 if isinstance(part, str):
                                     collected += part
                     yield value + "\n"
+                elif kind == "event":
+                    yield "data: " + json.dumps(value) + "\n\n"
                 elif kind == "error":
                     yield f"data: {json.dumps({'error': value})}\n\n"
                     break
