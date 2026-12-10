@@ -266,3 +266,35 @@ def test_prompt_cache_and_strict_tool_helpers():
     assert out[0]["function"]["strict"] is True
     assert out[0]["function"]["parameters"]["additionalProperties"] is False
     assert "strict" not in out[1]["function"]
+
+
+def test_git_fingerprint_tracks_working_tree_and_commit(tmp_path):
+    import shutil
+    import subprocess
+
+    if not shutil.which("git"):
+        import pytest
+        pytest.skip("git not installed")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+
+    def git(*args):
+        subprocess.run(["git", "-C", str(repo), *args], check=True,
+                       capture_output=True, text=True)
+
+    git("init", "-q")
+    git("-c", "user.email=a@b.c", "-c", "user.name=t", "config", "user.email", "a@b.c")
+    git("config", "user.name", "t")
+    (repo / "a.py").write_text("x = 1\n", encoding="utf-8")
+    git("add", "a.py")
+    git("commit", "-qm", "one")
+    from farm_addons import memory_code as M
+
+    fp1 = M.git_fingerprint(str(repo))
+    (repo / "a.py").write_text("x = 2\n", encoding="utf-8")
+    fp2 = M.git_fingerprint(str(repo))
+    assert fp1 != fp2
+    git("add", "a.py")
+    git("commit", "-qm", "two")
+    fp3 = M.git_fingerprint(str(repo))
+    assert fp3 != fp2

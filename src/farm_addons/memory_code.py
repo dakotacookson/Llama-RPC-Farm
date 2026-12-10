@@ -81,13 +81,26 @@ def default_collection(root: str) -> str:
     return "code-" + hashlib.sha1(root.encode("utf-8")).hexdigest()[:12]
 
 
+def git_fingerprint(root: str) -> str:
+    """HEAD + tracked working-tree state. Changes when a commit/pull/edit lands."""
+    head = _git(root, "rev-parse", "HEAD")
+    status = _git(root, "status", "--porcelain", "--untracked-files=no")
+    branch = _git(root, "rev-parse", "--abbrev-ref", "HEAD")
+    return hashlib.sha256((branch + "\n" + head + "\n" + status).encode()).hexdigest()
+
+
 def register(owner: str, *, collection: str, workspace: str, root: str,
-             commit: str, files: int, chunks: int, model: str = "") -> dict:
+             commit: str, files: int, chunks: int, model: str = "",
+             fingerprint: str = "", auto: bool | None = None) -> dict:
+    prev = active(owner)
+    if auto is None:
+        auto = bool(prev.get("auto"))
     entry = {
         "owner": str(owner or ""), "collection": collection,
         "workspace": workspace, "root": root, "commit": commit,
         "files": int(files), "chunks": int(chunks), "model": model,
-        "updated": time.time(),
+        "fingerprint": fingerprint or prev.get("fingerprint", ""),
+        "auto": bool(auto), "updated": time.time(),
     }
     with _LOCK:
         data = _load()
@@ -129,7 +142,8 @@ def _code_files(root: str, limit: int) -> list[str]:
 
 
 async def index_codebase(owner: str, workspace: str, collection: str = "",
-                         model: str = "", *, limit: int = 800) -> dict:
+                         model: str = "", *, limit: int = 800,
+                         auto: bool | None = None) -> dict:
     if not model:
         raise ValueError("embedding model is required")
     root, commit = git_root(workspace)
@@ -144,9 +158,14 @@ async def index_codebase(owner: str, workspace: str, collection: str = "",
         return {**result, "code_index": {
             "stored": "brain", "workspace": str(workspace),
             "root": root, "files": len(files)}}
+    try:
+        fp = git_fingerprint(root)
+    except Exception:
+        fp = ""
     entry = register(owner, collection=coll, workspace=str(workspace),
                      root=root, commit=commit, files=len(files),
-                     chunks=int(result.get("chunks") or 0), model=model)
+                     chunks=int(result.get("chunks") or 0), model=model,
+                     fingerprint=fp, auto=auto)
     return {**result, "code_index": entry}
 
 
@@ -192,3 +211,79 @@ async def search_code(owner: str, query: str, *, k: int = 4,
             "workspace": entry.get("workspace") or "",
         })
     return hits
+
+def all_entries() -> list:
+    with _LOCK:
+        return [dict(v) for v in (_load() or {}).values()
+                if isinstance(v, dict) and v.get("owner")]
+
+
+def set_auto(owner: str, auto: bool) -> dict:
+    with _LOCK:
+        data = _load()
+        ent = data.get(str(owner or ""))
+        if not isinstance(ent, dict):
+            return {}
+        ent["auto"] = bool(auto)
+        ent["updated"] = time.time()
+        data[str(owner or "")] = ent
+        _save(data)
+        return dict(ent)
+
+
+_WATCH_TASK = None
+_WATCH_PENDING: dict = {}
+
+
+async def _autoindex_watch(interval: float = 60.0) -> None:
+    """Reindex any auto-enabled code workspace whose git fingerprint changed.
+
+    Requires the same fingerprint on two consecutive polls (edits settle),
+    so a burst of saves does not trigger an index on every tick.
+    """
+    while True:
+        try:
+            await asyncio.sleep(max(10.0, float(interval)))
+        except asyncio.CancelledError:
+            raise
+        for ent in all_entries():
+            if not ent.get("auto"):
+                continue
+            owner = str(ent.get("owner") or "")
+            root = str(ent.get("root") or ent.get("workspace") or "")
+            if not owner or not root or not os.path.isdir(root):
+                continue
+            try:
+                fp = git_fingerprint(root)
+            except Exception:
+                continue
+            if fp == ent.get("fingerprint"):
+                _WATCH_PENDING.pop(owner, None)
+                continue
+            if _WATCH_PENDING.get(owner) != fp:
+                _WATCH_PENDING[owner] = fp
+                continue
+            try:
+                await index_codebase(owner, root, str(ent.get("collection") or ""),
+                                     str(ent.get("model") or ""), auto=True)
+                _WATCH_PENDING.pop(owner, None)
+            except Exception:
+                pass
+
+
+def start_autoindex_watch(interval: float = 60.0) -> None:
+    global _WATCH_TASK
+    if _WATCH_TASK is not None and not _WATCH_TASK.done():
+        return
+    try:
+        _WATCH_TASK = asyncio.get_running_loop().create_task(
+            _autoindex_watch(interval))
+    except RuntimeError:
+        _WATCH_TASK = None
+
+
+def stop_autoindex_watch() -> None:
+    global _WATCH_TASK
+    if _WATCH_TASK is not None:
+        _WATCH_TASK.cancel()
+        _WATCH_TASK = None

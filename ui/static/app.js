@@ -21759,7 +21759,19 @@ document.querySelectorAll('[data-asst-side="desktop"]').forEach(b =>
   b.addEventListener("click", () => setTimeout(_asstIndexStatus, 200)));
 on("#asst-git-status", "click", _asstDesktopGitStatus);
 on("#asst-git-diff", "click", _asstDesktopGitDiff);
-on("#asst-repo-auto", "change", () => _asstScheduleSave(true));
+on("#asst-repo-auto", "change", async (e) => {
+  _asstScheduleSave(true);
+  try {
+    await api("POST", "/api/assistant/repo/auto", {
+      enabled: !!e.target.checked,
+      chat_id: _asst.activeChatMeta?.id || "",
+    });
+    _asstIndexStatus();
+  } catch (err) {
+    _asstDesktopPanel("Auto-reindex: " + escHtml(String(err.message || err)));
+    if (e.target) e.target.checked = false;
+  }
+});
 on("#asst-fs-root", "click", () => _asstDesktopBrowse(""));
 on("#asst-desktop-panel", "click", (e) => {
   const dir = e.target.closest("[data-asst-browse]");

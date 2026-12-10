@@ -14056,11 +14056,42 @@ async def repo_index(k: RepoIndexIn, request: Request):
     from farm_addons import memory_code
     try:
         return await memory_code.index_codebase(
-            owner, ws, str(k.collection or ""), model)
+            owner, ws, str(k.collection or ""), model,
+            auto=_setting_bool(settings.get("auto_reindex")))
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"code index failed: {e}")
+
+
+class RepoAutoIn(pydantic.BaseModel):
+    enabled: bool = False
+    chat_id: str = ""
+
+
+@router.post("/api/assistant/repo/auto")
+async def repo_auto(k: RepoAutoIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    from farm_addons import memory_code
+    _save_settings(owner, {"auto_reindex": bool(k.enabled)}, key)
+    if not k.enabled:
+        memory_code.set_auto(owner, False)
+        return {"ok": True, "enabled": False}
+    ws = _repo_workspace(owner, key, k.chat_id)
+    if not ws or not os.path.exists(os.path.join(ws, ".git")):
+        raise HTTPException(400, "no git workspace for this chat")
+    ent = memory_code.active(owner)
+    same = bool(ent) and os.path.realpath(str(ent.get("root") or "")) == os.path.realpath(ws)
+    if same:
+        memory_code.set_auto(owner, True)
+        return {"ok": True, "enabled": True, "indexed": False}
+    settings = _load_settings(owner, key)
+    model = str(settings.get("embedding_model") or "").strip()
+    if not model:
+        raise HTTPException(400, "set an embedding model first")
+    await memory_code.index_codebase(owner, ws, "", model, auto=True)
+    return {"ok": True, "enabled": True, "indexed": True}
 
 
 @router.get("/api/assistant/repo/index/status")
