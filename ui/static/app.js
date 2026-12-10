@@ -18524,12 +18524,12 @@ async function runMemoryViz(opts) {
       const color = _vizLayerColors.get(key) || _vizColorForName(key);
       return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
     }).join("");
-    if (mode === "rings") {
+    if (mode === "city") {
       if (_canvas) {
         _canvas._vizIds = new Set(all.map(p => String(p.id)));
         _canvas._vizSig = sig;
       }
-      renderRings("memory-viz-canvas", all,
+      renderCity("memory-viz-canvas", all,
         { edges: allEdges, keepView: !!opts.keepView });
       _vizDataStale = false;
       startVizActivityPolling();
