@@ -18289,8 +18289,9 @@ document.addEventListener("click", (e) => {
 });
 
 function _vizActivityActive() {
-  return Date.now() < _vizActivity.freshUntil &&
-    (_vizActivity.ids.size > 0 || _vizActivity.colls.size > 0);
+  // Light only when specific point ids were actually read/written; a
+  // collection-level ping with no ids must not glow the whole graph.
+  return Date.now() < _vizActivity.freshUntil && _vizActivity.ids.size > 0;
 }
 function _isActive(id, coll) {
   return _vizActivity.ids.has(String(id));
