@@ -15,6 +15,11 @@
 # fuser and the old daemon is also killed by its `src/app.py` command line.
 
 set -e
+# Keep the web app responsive during PCA/layout work: OpenBLAS otherwise
+# spawns dozens of threads and starves the event loop.
+export OPENBLAS_NUM_THREADS="${OPENBLAS_NUM_THREADS:-1}"
+export OMP_NUM_THREADS="${OMP_NUM_THREADS:-1}"
+export MKL_NUM_THREADS="${MKL_NUM_THREADS:-1}"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Optional per-install environment (reverse-proxy security, gateway bind, ...)
