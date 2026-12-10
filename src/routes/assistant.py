@@ -11150,6 +11150,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
     _alog("backend_local_start backend=%s session=%s", backend_id,
           str(session_key)[:40])
     full_parts, reason_parts = [], []
+    tool_rows, tool_by_id = [], {}
     used_model = ""
     is_new = False
     completed = False
@@ -11336,11 +11337,31 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                     reason_open = False
                     yield _sse({"reasoning_done": {
                         "id": "acp-r%d" % reason_num}})
+                _tid = str(ev.get("id") or "")
+                if _tid:
+                    _tr = {"id": _tid, "name": ev.get("name") or "tool",
+                           "args": ev.get("arguments") or {},
+                           "output": None, "status": "running"}
+                    tool_by_id[_tid] = _tr
+                    tool_rows.append(_tr)
                 yield _sse({"tool_call": {
                     "name": ev.get("name") or ev.get("kind") or "tool",
                     "arguments": ev.get("arguments") or {},
                     "id": ev.get("id") or ""}})
             elif typ == "tool_update":
+                _tid = str(ev.get("id") or "")
+                _tr = tool_by_id.get(_tid)
+                if _tr is not None:
+                    if ev.get("title"):
+                        _tr["name"] = ev.get("title")
+                    if ev.get("arguments") is not None:
+                        _tr["args"] = ev.get("arguments")
+                    if ev.get("output") is not None:
+                        _tr["output"] = ev.get("output")
+                    if ev.get("status"):
+                        _tr["status"] = ev.get("status")
+                    elif ev.get("output") not in (None, ""):
+                        _tr["status"] = "completed"
                 yield _sse({"tool_update": {
                     "id": ev.get("id") or "",
                     "name": ev.get("title") or ev.get("name") or "",
@@ -11370,6 +11391,8 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 turn = {"role": "assistant", "content": full}
                 if reasoning:
                     turn["reasoning"] = reasoning
+                if tool_rows:
+                    turn["tools"] = tool_rows
                 saved.append(turn)
                 await run_in_threadpool(
                     _save_chat, owner, c.chat_id, saved, None, None, key,
