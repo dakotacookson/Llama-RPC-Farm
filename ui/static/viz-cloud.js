@@ -161,6 +161,19 @@ function renderCloud3D(canvasId, points, opts) {
       }
       ctx.fill();
     }
+    // Obsidian vault: draw its real wikilink graph even when idle.
+    if (edges.length) {
+      ctx.globalCompositeOperation = "source-over";
+      for (const [a, b] of edges) {
+        if ((collA[a] || "") !== "obsidian" || (collA[b] || "") !== "obsidian") continue;
+        const g = ctx.createLinearGradient(sxP[a], syP[a], sxP[b], syP[b]);
+        g.addColorStop(0, col[a]); g.addColorStop(1, col[b]);
+        ctx.strokeStyle = g; ctx.globalAlpha = 0.28;
+        ctx.lineWidth = 1.1;
+        ctx.beginPath(); ctx.moveTo(sxP[a], syP[a]); ctx.lineTo(sxP[b], syP[b]); ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+    }
     if (hot) {
       const allAct = Array.from(actLevels.keys());
       let act = allAct;
