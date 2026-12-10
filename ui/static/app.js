@@ -17952,6 +17952,10 @@ async function loadVizCollections(auto) {
       if (!brain) brainErr = "no brain data";
     } catch (e) { brainErr = (e && e.message) || "unavailable"; }
     const palette = _vizPalette();
+    _vizLayerColors = new Map();
+    names.forEach((n, i) => _vizLayerColors.set(n, palette[i % palette.length]));
+    if (obs) _vizLayerColors.set("obsidian", palette[names.length % palette.length]);
+    if (brain) _vizLayerColors.set("brain", palette[(names.length + (obs ? 1 : 0)) % palette.length]);
     let html = "";
     names.forEach((n, i) => {
       const color = palette[i % palette.length];
@@ -18261,6 +18265,7 @@ let _vizRev = 0;
 let _vizActivityTimer = null;
 let _vizCollectionsSig = null;
 let _vizCollectionsPolled = 0;
+let _vizLayerColors = new Map();
 let _vizDataRev = null;
 let _vizRerenderTimer = null;
 let _vizRerendering = false;
@@ -18384,7 +18389,7 @@ async function runMemoryViz(opts) {
   try {
     for (let ci = 0; ci < chosen.length; ci++) {
       const name = chosen[ci];
-      const color = palette[ci % palette.length];
+      const color = _vizLayerColors.get(name) || palette[ci % palette.length];
       const q = perColl > 0 ? `?max=${perColl}` : "";
       const r = await api("GET", `/api/addons/qdrant/collections/${encodeURIComponent(name)}/points3d${q}`);
       dim = dim || r.dim || 0;
@@ -18401,7 +18406,7 @@ async function runMemoryViz(opts) {
         const arr = (r.points || []).slice(0, perColl > 0 ? perColl : 99999);
         for (const p of arr) {
           all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
-                     color: palette[chosen.length % palette.length],
+                     color: _vizLayerColors.get("obsidian") || palette[chosen.length % palette.length],
                      id: p.id, coll: "obsidian" });
         }
         for (const e of (r.edges || [])) {
@@ -18417,7 +18422,7 @@ async function runMemoryViz(opts) {
         const q = perColl > 0 ? `?max=${perColl}` : "";
         const r = await api("GET", `/api/assistant/brain/points3d${q}`);
         const arr = r.points || [];
-        const color = palette[(chosen.length + (obsOn ? 1 : 0)) % palette.length];
+        const color = _vizLayerColors.get("brain") || palette[(chosen.length + (obsOn ? 1 : 0)) % palette.length];
         for (const p of arr) {
           all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
                      color, id: p.id, coll: "brain", group: p.group || "" });
