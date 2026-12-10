@@ -25609,7 +25609,7 @@ async function asstSend(opts = {}) {
   _asst.audio = null; _asst.images = []; _asstRenderAttachments();
 
   _asst.followStream = true;
-  let liveMeta = null, metaTimer = 0;
+  let liveMeta = null, metaTimer = 0, idleFinalTimer = 0;
   const holder = document.createElement("div");
   holder.className = "chat-msg chat-assistant";
   _asstStartThinking();
@@ -25952,7 +25952,7 @@ async function asstSend(opts = {}) {
       if (renderRaf) return;
       renderRaf = requestAnimationFrame(doRender);
     };
-    let sawDone = false, sawFinal = false, idleFinalTimer = 0;
+    let sawDone = false, sawFinal = false;
     const armIdleFinal = () => {
       if (idleFinalTimer) clearTimeout(idleFinalTimer);
       idleFinalTimer = setTimeout(() => {
