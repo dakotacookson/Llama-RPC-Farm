@@ -21114,8 +21114,13 @@ async function _asstSelectHarness(id) {
       _asstScheduleSave(true);
       toast("Using farm native terminal", "ok");
       try { _asstIndexStatus(); } catch (_) {}
+      try { _asstDesktopPanel(""); } catch (_) {}
       await api("POST", "/api/assistant/terminal-target", { target: "farm" });
-      setTimeout(() => { try { _asstIndexStatus(); } catch (_) {} }, 300);
+      try {
+        _asst.cfg = await api("GET", "/api/assistant/config");
+        _asstRenderConfig();
+      } catch (_) {}
+      try { await _asstIndexStatus(); } catch (_) {}
       return;
     }
     if (id === "none") {
@@ -21301,6 +21306,83 @@ async function _asstCodeIndex() {
     _asstDesktopPanel("Index failed: " + escHtml(String(e.message || e)));
   }
 }
+async function _asstFarmBrowse(path = "") {
+  const cid = _asst.activeChatMeta?.id || "";
+  const old = $("#asst-fs-modal"); if (old) old.remove();
+  const back = document.createElement("div");
+  back.id = "asst-fs-modal"; back.className = "modal";
+  back.innerHTML = `
+    <div class="modal-backdrop" data-fs-close></div>
+    <div class="modal-dialog asst-fs-dialog" role="dialog" aria-modal="true" aria-label="Farm workspace files">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-folder-tree"></i> Farm workspace</h3>
+        <button type="button" class="small" data-fs-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="asst-fs-body">
+        <div class="asst-fs-head"><span class="hint" id="asst-farm-crumb">/</span>
+          <button type="button" class="small" id="asst-farm-use"><i class="fa-solid fa-check"></i> Use this folder</button>
+        </div>
+        <div id="asst-farm-list" class="asst-fs-tree"><span class="hint">Loading…</span></div>
+        <div id="asst-farm-preview" class="asst-fs-preview hint"></div>
+      </div>
+    </div>`;
+  _asstMountModal(back);
+  const close = () => back.remove();
+  back.querySelectorAll("[data-fs-close]").forEach(el => el.addEventListener("click", close));
+  const list = $("#asst-farm-list"), crumb = $("#asst-farm-crumb");
+  let cur = { path: "", abs: "" };
+  const load = async (rel) => {
+    list.innerHTML = '<span class="hint">Loading…</span>';
+    try {
+      const r = await api("GET", "/api/assistant/repo/files?chat_id=" +
+        encodeURIComponent(cid) + "&path=" + encodeURIComponent(rel || ""));
+      cur = { path: r.path || "", abs: r.abs || "" };
+      crumb.textContent = (r.workspace || "") + "/" + (r.path || "");
+      const rows = ['<button type="button" class="asst-fs-row dir" data-nav=".."><i class="fa-solid fa-arrow-up"></i><span>..</span></button>'];
+      for (const e of (r.entries || [])) {
+        rows.push(`<button type="button" class="asst-fs-row ${e.type === "dir" ? "dir" : ""}" data-nav="${escHtml(e.path)}" data-file="${e.type === "file" ? "1" : ""}">` +
+          `<i class="fa-solid ${e.type === "dir" ? "fa-folder" : "fa-file"}"></i><span>${escHtml(e.name)}</span></button>`);
+      }
+      list.innerHTML = rows.join("") || '<span class="hint">Empty folder.</span>';
+    } catch (e) {
+      list.innerHTML = `<span class="status-bad">${escHtml(String(e.message || e))}</span>`;
+    }
+  };
+  list.addEventListener("click", async (ev) => {
+    const row = ev.target.closest ? ev.target.closest("[data-nav]") : null;
+    if (!row) return;
+    const nav = row.dataset.nav;
+    const rel = cur.path ? cur.path.replace(/\/+$/, "") : "";
+    let next = nav === ".."
+      ? rel.split("/").slice(0, -1).join("/")
+      : (rel ? rel + "/" : "") + nav;
+    if (row.dataset.file) {
+      try {
+        const r = await api("GET", "/api/assistant/repo/files?chat_id=" +
+          encodeURIComponent(cid) + "&path=" + encodeURIComponent(next));
+        $("#asst-farm-preview").innerHTML =
+          `<pre style="max-height:280px;overflow:auto;white-space:pre-wrap">${escHtml(r.content || "")}</pre>`;
+      } catch (e) {
+        const pv = $("#asst-farm-preview"); if (pv) pv.textContent = String(e.message || e);
+      }
+      return;
+    }
+    load(next);
+  });
+  $("#asst-farm-use")?.addEventListener("click", async () => {
+    if (!cur.abs) return;
+    try {
+      await api("POST", "/api/assistant/chats/" + encodeURIComponent(cid),
+        { workspace: cur.abs });
+      if (_asst.activeChatMeta) _asst.activeChatMeta.workspace = cur.abs;
+      close(); _asstIndexStatus();
+    } catch (e) {
+      const pv = $("#asst-farm-preview"); if (pv) pv.textContent = String(e.message || e);
+    }
+  });
+  load(path);
+}
+
 async function _asstDesktopBrowse(path = "") {
   const old = $("#asst-fs-modal");
   if (old) old.remove();
