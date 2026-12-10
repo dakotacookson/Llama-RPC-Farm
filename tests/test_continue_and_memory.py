@@ -298,3 +298,20 @@ def test_git_fingerprint_tracks_working_tree_and_commit(tmp_path):
     git("commit", "-qm", "two")
     fp3 = M.git_fingerprint(str(repo))
     assert fp3 != fp2
+
+
+def test_code_chunking_prefers_symbols_and_excludes_docs():
+    from farm_addons.ingest import chunk_code
+    from farm_addons import memory_code as M
+
+    assert ".py" in M._CODE_EXTENSIONS
+    assert ".md" not in M._CODE_EXTENSIONS
+    src = ("def alpha(x):\n    return x + 1\n\n"
+           "class Beta:\n    def gamma(self):\n        return 2\n\n"
+           "async def delta():\n    return 3\n") * 20
+    cs = chunk_code(src, 600, 60, label="pkg/mod.py")
+    assert len(cs) >= 2
+    assert all(c["headings"][0] == "pkg/mod.py" for c in cs)
+    assert any(c["headings"][-1] in ("alpha", "Beta", "delta", "module")
+               for c in cs)
+    assert max(len(c["text"]) for c in cs) >= 250

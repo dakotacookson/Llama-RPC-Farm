@@ -20,6 +20,11 @@ _EXTENSIONS = {
     ".yaml", ".yml", ".toml", ".ini", ".cfg", ".html", ".css", ".scss",
     ".vue", ".svelte", ".proto", ".graphql", ".gql",
 }
+_CODE_EXTENSIONS = {e for e in _EXTENSIONS
+                    if e not in {".md", ".json", ".yaml", ".yml",
+                                 ".toml", ".ini", ".cfg"}}
+INDEX_SCHEMA = 2
+
 _SKIP_DIRS = {
     ".git", ".hg", ".svn", "node_modules", "dist", "build", ".venv", "venv",
     "__pycache__", ".mypy_cache", ".pytest_cache", "target", ".next",
@@ -91,7 +96,8 @@ def git_fingerprint(root: str) -> str:
 
 def register(owner: str, *, collection: str, workspace: str, root: str,
              commit: str, files: int, chunks: int, model: str = "",
-             fingerprint: str = "", auto: bool | None = None) -> dict:
+             fingerprint: str = "", auto: bool | None = None,
+             schema: int | None = None) -> dict:
     prev = active(owner)
     if auto is None:
         auto = bool(prev.get("auto"))
@@ -100,7 +106,10 @@ def register(owner: str, *, collection: str, workspace: str, root: str,
         "workspace": workspace, "root": root, "commit": commit,
         "files": int(files), "chunks": int(chunks), "model": model,
         "fingerprint": fingerprint or prev.get("fingerprint", ""),
-        "auto": bool(auto), "updated": time.time(),
+        "auto": bool(auto),
+        "schema": int(schema if schema is not None
+                      else (prev.get("schema") or 0)),
+        "updated": time.time(),
     }
     with _LOCK:
         data = _load()
@@ -127,7 +136,7 @@ def _code_files(root: str, limit: int) -> list[str]:
         base = os.path.basename(lower)
         if base in _SKIP_NAMES or _SECRET_RE.search(base):
             continue
-        if os.path.splitext(lower)[1] not in _EXTENSIONS:
+        if os.path.splitext(lower)[1] not in _CODE_EXTENSIONS:
             continue
         path = os.path.join(root, name)
         try:
@@ -139,6 +148,53 @@ def _code_files(root: str, limit: int) -> list[str]:
         if len(files) >= limit:
             break
     return files
+
+
+def _points_count(coll: str) -> int:
+    try:
+        st, b = qdrant.request("GET", f"/collections/{coll}", track=False)
+        if st == 200:
+            return int((b.get("result") or {}).get("points_count") or 0)
+    except Exception:
+        pass
+    return 0
+
+
+def _changed_paths(root: str, old_commit: str):
+    changed, deleted = set(), set()
+    try:
+        out = _git(root, "diff", "--name-status", f"{old_commit}..HEAD")
+        for line in (out or "").splitlines():
+            parts = line.split("\t")
+            if len(parts) < 2:
+                continue
+            st, path = parts[0], parts[-1]
+            if st.startswith("D"):
+                deleted.add(path)
+            else:
+                changed.add(path)
+                if st.startswith("R") and len(parts) > 2:
+                    deleted.add(parts[1])
+    except Exception:
+        return None
+    try:
+        out = _git(root, "status", "--porcelain", "--untracked-files=all")
+        for line in (out or "").splitlines():
+            if len(line) < 4:
+                continue
+            st, path = line[:2], line[3:]
+            if " -> " in path:
+                old, new = path.split(" -> ", 1)
+                deleted.add(old)
+                changed.add(new)
+                continue
+            if "D" in st:
+                deleted.add(path)
+            elif st.strip():
+                changed.add(path)
+    except Exception:
+        pass
+    return changed, deleted
 
 
 _GLOBAL_INDEX_LOCK = threading.Lock()
@@ -154,7 +210,7 @@ def is_indexing(owner: str | None = None) -> bool:
 async def index_codebase(owner: str, workspace: str, collection: str = "",
                          model: str = "", *, limit: int = 800,
                          auto: bool | None = None,
-                         api_key: str = "") -> dict:
+                         api_key: str = "", full: bool = False) -> dict:
     if not model:
         raise ValueError("embedding model is required")
     owner_s = str(owner or "")
@@ -182,7 +238,7 @@ async def index_codebase(owner: str, workspace: str, collection: str = "",
             pass
         return await _index_codebase_locked(
             owner, workspace, collection, model, limit=limit, auto=auto,
-            api_key=api_key)
+            api_key=api_key, full=full)
     finally:
         _INDEXING.discard(owner_s)
         _GLOBAL_INDEX_LOCK.release()
@@ -191,16 +247,81 @@ async def index_codebase(owner: str, workspace: str, collection: str = "",
 async def _index_codebase_locked(owner: str, workspace: str, collection: str,
                                  model: str, *, limit: int = 800,
                                  auto: bool | None = None,
-                                 api_key: str = "") -> dict:
+                                 api_key: str = "", full: bool = False) -> dict:
     root, commit = git_root(workspace)
     coll = str(collection or "").strip() or default_collection(root)
     files = _code_files(root, max(1, min(int(limit or 800), 3000)))
     if not files:
         raise ValueError("no indexable code files found")
-    sources = [{"type": "file", "path": p} for p in files]
+    rel = {os.path.relpath(p, root).replace(os.sep, "/"): p for p in files}
+    prev = active(owner)
+    try:
+        prev_root = os.path.realpath(str(prev.get("root")
+                                        or prev.get("workspace") or ""))
+    except Exception:
+        prev_root = ""
+    schema_ok = int(prev.get("schema") or 0) == INDEX_SCHEMA
+    incremental = (not full and bool(prev) and prev_root == root and schema_ok
+                   and bool(prev.get("commit")))
+    changed, deleted = set(rel), set()
+    if incremental:
+        _ch = _changed_paths(root, str(prev.get("commit")))
+        if _ch is None:
+            incremental = False
+        else:
+            changed, deleted = _ch
+            changed = {p for p in changed if p in rel}
+            if not changed and not deleted:
+                try:
+                    fp = git_fingerprint(root)
+                except Exception:
+                    fp = ""
+                entry = register(owner, collection=coll,
+                                 workspace=str(workspace), root=root,
+                                 commit=commit, files=len(files),
+                                 chunks=int(prev.get("chunks") or 0),
+                                 model=model, fingerprint=fp, auto=auto,
+                                 schema=INDEX_SCHEMA)
+                return {"collection": coll, "skipped": "unchanged",
+                        "code_index": entry}
+    if not incremental and (not prev or (prev_root == root and not schema_ok)):
+        # First index or a chunking/label-schema change: the code collection
+        # is derived, so rebuild it cleanly instead of mixing old points.
+        try:
+            st, info = qdrant.collection_info(coll)
+            pts = int(((info or {}).get("result") or {}).get(
+                "points_count") or 0) if st == 200 else 0
+            if not prev or pts or not schema_ok:
+                qdrant.delete_collection(coll)
+                config.set_rag_collection_meta(coll, {})
+        except Exception:
+            pass
+    if incremental:
+        if deleted:
+            try:
+                await asyncio.to_thread(ingest.delete_sources, coll,
+                                        sorted(deleted))
+            except Exception:
+                pass
+        sources = [{"type": "file", "path": rel[p], "label": p}
+                   for p in sorted(changed)]
+        if not sources:
+            try:
+                fp = git_fingerprint(root)
+            except Exception:
+                fp = ""
+            entry = register(owner, collection=coll, workspace=str(workspace),
+                             root=root, commit=commit, files=len(files),
+                             chunks=int(prev.get("chunks") or 0), model=model,
+                             fingerprint=fp, auto=auto, schema=INDEX_SCHEMA)
+            return {"collection": coll, "skipped": "only deletions",
+                    "deleted": len(deleted), "code_index": entry}
+    else:
+        sources = [{"type": "file", "path": p, "label": r}
+                   for r, p in rel.items()]
     result = await ingest.ingest(
-        coll, model, sources, chunk_size=1200, overlap=120, owner=owner,
-        max_chunks=0, api_key=api_key)
+        coll, model, sources, chunk_size=2000, overlap=200, owner=owner,
+        max_chunks=0, api_key=api_key, code=True)
     if result.get("stored") == "brain":
         return {**result, "code_index": {
             "stored": "brain", "workspace": str(workspace),
@@ -209,11 +330,13 @@ async def _index_codebase_locked(owner: str, workspace: str, collection: str,
         fp = git_fingerprint(root)
     except Exception:
         fp = ""
+    chunks = _points_count(coll) or int(result.get("chunks") or 0)
     entry = register(owner, collection=coll, workspace=str(workspace),
                      root=root, commit=commit, files=len(files),
-                     chunks=int(result.get("chunks") or 0), model=model,
-                     fingerprint=fp, auto=auto)
-    return {**result, "code_index": entry}
+                     chunks=chunks, model=model, fingerprint=fp, auto=auto,
+                     schema=INDEX_SCHEMA)
+    return {**result, "code_index": entry, "incremental": incremental,
+            "changed": len(changed), "deleted": len(deleted)}
 
 
 async def search_code(owner: str, query: str, *, k: int = 4,
