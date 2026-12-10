@@ -55,7 +55,6 @@ function renderCloud3D(canvasId, points, opts) {
   let panX = 0, panY = 0;
   const FOCUS_ZOOM = 2.2;
   let actLevels = new Map(), actTarget = new Set(), actRev = -1;
-  const buckets = [[], [], []];
   const t0 = performance.now();
   const entrance = (opts.entranceMs != null ? opts.entranceMs : 1600);
   const targetMs = N > 8000 ? 34 : N > 3000 ? 24 : 16;
@@ -70,7 +69,6 @@ function renderCloud3D(canvasId, points, opts) {
     const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
     if (auto) view.yaw += dt * 0.00012;
     const elapsed = ts - t0;
-    const shellIn = Math.min(1, elapsed / 700);
     const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
     const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
     focusAmt += ((focusIdx != null ? 1 : 0) - focusAmt) * Math.min(1, (dt || 16) / 220);
@@ -81,41 +79,6 @@ function renderCloud3D(canvasId, points, opts) {
     const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
     bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-
-    // shell: bucket lines by depth for depth-aware alpha
-    buckets[0].length = 0; buckets[1].length = 0; buckets[2].length = 0;
-    for (let s = 0; s < segs.length; s++) {
-      const a = segs[s][0], b = segs[s][1];
-      const rax = a.x * cyaw - a.z * syaw;
-      const raz = a.x * syaw + a.z * cyaw;
-      const ray = a.y * cp - raz * sp;
-      const raz2 = a.y * sp + raz * cp;
-      const rbx = b.x * cyaw - b.z * syaw;
-      const rbz = b.x * syaw + b.z * cyaw;
-      const rby = b.y * cp - rbz * sp;
-      const rbz2 = b.y * sp + rbz * cp;
-      const pa = 3.0 / (3.0 + raz2 * 0.9), pb = 3.0 / (3.0 + rbz2 * 0.9);
-      const ax = w / 2 + panX + rax * scale * zEff * pa;
-      const ay = h / 2 + panY - ray * scale * zEff * pa;
-      const bx = w / 2 + panX + rbx * scale * zEff * pb;
-      const by = h / 2 + panY - rby * scale * zEff * pb;
-      const d = (raz2 + rbz2) / 2;
-      const bi = d < -0.25 ? 0 : d < 0.35 ? 1 : 2;
-      buckets[bi].push(ax, ay, bx, by);
-    }
-    const alphas = [0.05, 0.12, 0.24];
-    for (let bi = 0; bi < 3; bi++) {
-      const arr = buckets[bi];
-      if (!arr.length) continue;
-      ctx.strokeStyle = _rgba(th.accent, alphas[bi] * shellIn * (1 - 0.35 * glow));
-      ctx.lineWidth = bi === 2 ? 1.1 : 0.8;
-      ctx.beginPath();
-      for (let k = 0; k < arr.length; k += 4) {
-        ctx.moveTo(arr[k], arr[k + 1]);
-        ctx.lineTo(arr[k + 2], arr[k + 3]);
-      }
-      ctx.stroke();
-    }
 
     // points
     for (let i = 0; i < N; i++) {
@@ -141,8 +104,7 @@ function renderCloud3D(canvasId, points, opts) {
     } else { panX = 0; panY = 0; }
 
     const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
-    // Brain mode intentionally draws no static point-to-point lines: only the
-    // outline, the points, and activity lightning.
+    // Cloud: no brain shell; activity lines are the only links.
 
     const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
     const hotTarget = _vizActivityActive() ? 1 : 0;
