@@ -4745,6 +4745,8 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("continue_mode", "Continue mode", _onOff(s.ContinueMode))
 	add("continue_order", "Continue order", _orDash(strings.Join(s.ContinueOrder, ", ")))
 	add("parallel_tools", "Parallel tool calls", _orDash(s.ParallelTools))
+	add("prompt_cache", "Prompt caching", _orDash(s.PromptCache))
+	add("strict_tools", "Strict tool JSON", _onOff(s.StrictTools))
 	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
 	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
@@ -5142,6 +5144,17 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 					Selected: m.settings.DreamModel == id})
 			}
 			return m.openSettingsValue("dream_model", "Dream model", false, items)
+		case "prompt_cache":
+			items := []pickerItem{
+				{ID: "auto", Label: "Auto (local + OpenAI)", Selected: m.settings.PromptCache == "" || m.settings.PromptCache == "auto"},
+				{ID: "on", Label: "Always where supported", Selected: m.settings.PromptCache == "on"},
+				{ID: "off", Label: "Off", Selected: m.settings.PromptCache == "off"},
+			}
+			return m.openSettingsValue("prompt_cache", "Prompt caching", false, items)
+		case "strict_tools":
+			m.settings.StrictTools = !m.settings.StrictTools
+			m.listPicker = m.buildSettingsPicker()
+			return m.saveSettingsCmd("strict tool JSON " + _onOff(m.settings.StrictTools))
 		case "parallel_tools":
 			items := []pickerItem{
 				{ID: "auto", Label: "Auto (cloud & providers)",
@@ -5255,6 +5268,8 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			m.settings.Collection = first
 		case "extract_model":
 			m.settings.ExtractModel = first
+		case "prompt_cache":
+			m.settings.PromptCache = first
 		case "parallel_tools":
 			m.settings.ParallelTools = first
 		case "dream_model":

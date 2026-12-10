@@ -116,6 +116,8 @@ type Settings struct {
 	ContinueMode       bool              `json:"continue_mode"`
 	ContinueOrder      []string          `json:"continue_order"`
 	ParallelTools      string            `json:"parallel_tools"`
+	PromptCache        string            `json:"prompt_cache"`
+	StrictTools        bool              `json:"strict_tools"`
 	SystemPrompt       string            `json:"system_prompt"`
 	AssistantName      string            `json:"assistant_name"`
 	Skills             []string          `json:"skills"`

@@ -216,13 +216,13 @@ _SETTINGS_KEYS = {
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
     "memory_graph", "memory_rerank", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
-    "continue_mode", "continue_order", "parallel_tools",
+    "continue_mode", "continue_order", "parallel_tools", "prompt_cache", "strict_tools",
 }
 
 _BOOL_SETTINGS = {
     "terminal", "bypass_permissions", "board_unified_model",
     "memory_graph", "memory_rerank", "auto_dream_enabled", "code_mode",
-    "continue_mode",
+    "continue_mode", "strict_tools",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -1863,6 +1863,9 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
         elif k == "dream_model":
             clean[k] = str(v or "")[:200]
         elif k == "parallel_tools":
+            mode = str(v or "").strip().lower()
+            clean[k] = mode if mode in ("auto", "on", "off") else "auto"
+        elif k == "prompt_cache":
             mode = str(v or "").strip().lower()
             clean[k] = mode if mode in ("auto", "on", "off") else "auto"
         elif k == "continue_order":
@@ -7002,6 +7005,57 @@ def _parallel_tools_ok(model, settings) -> bool:
     return str(model or "").startswith(("prov:", "ollama:"))
 
 
+def _prompt_cache_mode(settings) -> str:
+    mode = str((settings or {}).get("prompt_cache") or "auto").strip().lower()
+    return mode if mode in ("auto", "on", "off") else "auto"
+
+
+def _openai_host(base: str) -> bool:
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(str(base or "")).hostname or "").lower()
+        return host == "openai.com" or host.endswith(".openai.com")
+    except Exception:
+        return False
+
+
+def _strict_tools_enabled(settings) -> bool:
+    return _setting_bool((settings or {}).get("strict_tools"))
+
+
+def _strict_tools(tools) -> list:
+    """Mark only strictly-compatible OpenAI tool schemas as strict.
+
+    OpenAI strict mode requires every property to be required plus
+    additionalProperties:false. Tools with optional args are left untouched
+    so we never force optional parameters to be present.
+    """
+    out = []
+    for t in (tools or []):
+        if not isinstance(t, dict):
+            out.append(t)
+            continue
+        fn = t.get("function") or {}
+        params = fn.get("parameters")
+        ok = False
+        if isinstance(params, dict) and params.get("type") == "object":
+            props = params.get("properties") or {}
+            req = params.get("required") or []
+            if isinstance(props, dict) and set(req) == set(props.keys()):
+                p2 = dict(params)
+                p2["additionalProperties"] = False
+                fn2 = dict(fn)
+                fn2["parameters"] = p2
+                fn2["strict"] = True
+                t2 = dict(t)
+                t2["function"] = fn2
+                out.append(t2)
+                ok = True
+        if not ok:
+            out.append(t)
+    return out
+
+
 def _safe_part(v) -> str:
     return re.sub(r"[^A-Za-z0-9_-]+", "-", str(v or ""))[:80] or "x"
 
@@ -10070,7 +10124,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                dispatch, terminal_enabled, ctx=None,
                                companion=False, base_url="", model_id="",
                                agent_rules=None, max_rounds=0,
-                               plugin_owner="", fallbacks=None):
+                               plugin_owner="", fallbacks=None,
+                               provider_kind=""):
     user = _login_name(request)
     session = "assistant-" + _owner(request)[:16]
     base = base_url or _gateway_url("")
@@ -10182,14 +10237,28 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 _journal_turn(_owner(request),
                               getattr(c, "chat_id", "") or "", model,
                               convo, "running")
+                _tsettings = _load_settings(_owner(request),
+                                            _store_key(request))
                 payload = {"model": model, "messages": convo,
                            "tools": round_tools, "tool_choice": "auto",
                            "stream": True}
+                _pcmode = _prompt_cache_mode(_tsettings)
+                if _pcmode != "off" and (provider_kind in ("", "local")
+                                         or base == _gateway_url("")):
+                    payload["cache_prompt"] = True
+                elif (_pcmode != "off" and provider_kind == "openai"
+                      and _openai_host(base)):
+                    payload["prompt_cache_key"] = "farm-" + hashlib.sha256(
+                        (str(_owner(request)) + "|" + str(model)).encode()
+                    ).hexdigest()[:24]
+                if _strict_tools_enabled(_tsettings) and provider_kind == "openai":
+                    payload["tools"] = _strict_tools(round_tools)
                 if int(getattr(c, "max_tokens", 0) or 0) > 0:
                     payload["max_tokens"] = int(c.max_tokens)
                 # Leave temperature/max_tokens to the model's own
                 # llama-server launch flags. Assistant never overrides them.
                 content_parts = []
+                _last_usage = {}
                 emitted = False
                 calls: dict = {}
                 last_finish = ""
@@ -10337,11 +10406,21 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                     ev = json.loads(data)
                                 except Exception:
                                     continue
+                                if isinstance(ev.get("usage"), dict):
+                                    _last_usage.update(ev["usage"])
                                 choices = ev.get("choices") or []
                                 if choices:
                                     last_finish = (choices[0].get("finish_reason")
                                                    or last_finish)
                                     await absorb(choices[0].get("delta") or {})
+                    if _last_usage:
+                        _cached = ((_last_usage.get("prompt_tokens_details")
+                                    or {}).get("cached_tokens")
+                                   or _last_usage.get("prompt_cache_hit_tokens")
+                                   or 0)
+                        _alog("usage model=%s prompt=%s completion=%s cached=%s",
+                              model, _last_usage.get("prompt_tokens"),
+                              _last_usage.get("completion_tokens"), _cached)
                     model_retries = 0
                 except asyncio.CancelledError:
                     raise
@@ -12032,7 +12111,9 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
             # turn; profile "steps" no longer caps the main chat.
             max_rounds=(int(c.max_rounds) if int(getattr(c, "max_rounds", 0) or 0) > 0
                         else 0),
-            plugin_owner=owner, fallbacks=_continue)
+            plugin_owner=owner, fallbacks=_continue,
+            provider_kind=(str(provider.get("kind") or "openai")
+                           if provider else ("ollama" if cloud else "local")))
 
     base = (provider_base if provider else
             (OLLAMA_CLOUD_BASE if cloud else _gateway_url("")))
@@ -12041,6 +12122,15 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         "messages": _normalize_system_first(msgs),
         "stream": True,
     }
+    _pcmode = _prompt_cache_mode(_settings)
+    _pkind = (str(provider.get("kind") or "openai") if provider
+              else ("ollama" if cloud else "local"))
+    if _pcmode != "off" and _pkind == "local":
+        _plain_payload["cache_prompt"] = True
+    elif (_pcmode != "off" and _pkind == "openai"
+          and _openai_host(base)):
+        _plain_payload["prompt_cache_key"] = "farm-" + hashlib.sha256(
+            (str(owner) + "|" + str(c.model)).encode()).hexdigest()[:24]
 
     _plain_targets = ([{"id": str(c.model),
                         "model": (provider_model or cloud_model or c.model),

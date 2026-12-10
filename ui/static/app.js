@@ -27622,7 +27622,7 @@ function _asstSelectSection(sec) {
     p.hidden = p.dataset.asstPanel !== sec;
   });
   if (sec === "memory") { try { _asstLoadBrain(); } catch (_) {} }
-  if (sec === "repo") { try { _asstRepoPaint(); } catch (_) {} }
+  if (sec === "desktop") { try { _asstRepoPaint(); } catch (_) {} }
   if (sec === "agents") {
     if (!_asstAgentRolesLoaded) { try { _asstLoadAgentRoles(); } catch (_) {} }
     else { try { _asstRenderAgentModels(); } catch (_) {} }
@@ -27884,6 +27884,8 @@ function _asstCollectSettings() {
     decision_model: v("#asst-decision") || "",
     collection: v("#asst-collection") || "",
     parallel_tools: (v("#asst-parallel-tools") || "auto"),
+    prompt_cache: (v("#asst-prompt-cache") || "auto"),
+    strict_tools: !!$("#asst-strict-tools")?.checked,
     memory_graph: !!$("#asst-memory-graph")?.checked,
     memory_rerank: !!$("#asst-memory-rerank")?.checked,
     extract_model: v("#asst-extract-model") || "",
@@ -27965,6 +27967,8 @@ function _asstApplySettings(s) {
   _asstApplyAssistantName(s.assistant_name);
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
   if (s.parallel_tools && $("#asst-parallel-tools")) $("#asst-parallel-tools").value = s.parallel_tools;
+  if (s.prompt_cache && $("#asst-prompt-cache")) $("#asst-prompt-cache").value = s.prompt_cache;
+  if ($("#asst-strict-tools")) $("#asst-strict-tools").checked = s.strict_tools === true;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
   if (Array.isArray(s.prompts)) _asst.promptsSel = new Set(s.prompts);
   if (Array.isArray(s.mcp_servers)) _asst.mcpSel = new Set(s.mcp_servers);

@@ -243,3 +243,26 @@ def test_turn_journal_roundtrip(tmp_path, monkeypatch):
     assert d["convo"][0]["content"] == "hi"
     assert d["convo"][1]["tool_calls"][0]["id"] == "c1"
     assert A._load_turn("u", "missing") == {}
+
+
+def test_prompt_cache_and_strict_tool_helpers():
+    from routes import assistant as A
+
+    assert A._prompt_cache_mode({}) == "auto"
+    assert A._prompt_cache_mode({"prompt_cache": "off"}) == "off"
+    assert A._openai_host("https://api.openai.com/v1") is True
+    assert A._openai_host("https://openrouter.ai/api") is False
+    tools = [
+        {"type": "function", "function": {
+            "name": "x", "parameters": {
+                "type": "object", "properties": {"a": {"type": "string"}},
+                "required": ["a"]}}},
+        {"type": "function", "function": {
+            "name": "y", "parameters": {
+                "type": "object", "properties": {"a": {"type": "string"}},
+                "required": []}}},
+    ]
+    out = A._strict_tools(tools)
+    assert out[0]["function"]["strict"] is True
+    assert out[0]["function"]["parameters"]["additionalProperties"] is False
+    assert "strict" not in out[1]["function"]
