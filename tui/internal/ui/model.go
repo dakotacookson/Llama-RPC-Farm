@@ -4626,7 +4626,6 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("auto_dream", "Auto-dream memory", _onOff(s.AutoDreamEnabled))
 	add("dream_model", "Dream model", _orDash(s.DreamModel))
 	add("dream_interval", "Dream interval", dreamIntervalLabel(s.DreamIntervalHours))
-	add("dream_now", "Dream — run consolidation now", "POST /memory/dream")
 	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
 	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
@@ -4937,8 +4936,6 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			return m.openSettingsEdit("dream_interval",
 				"Dream interval (hours, 1-168)",
 				fmt.Sprintf("%.0f", m.settings.DreamIntervalHours))
-		case "dream_now":
-			return m.dreamNowCmd()
 		case "skills":
 			var items []pickerItem
 			sel := map[string]bool{}
@@ -6474,12 +6471,15 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		if len(fields) < 2 {
 			lp := &listPicker{Kind: "memory-action", Title: "Memory action"}
 			for _, a := range []string{"status", "extract", "download",
-				"ensure", "create", "clear", "delete"} {
+				"dream", "ensure", "create", "clear", "delete"} {
 				lp.Items = append(lp.Items, pickerItem{ID: a, Label: a, Desc: "run memory " + a})
 			}
 			return func() tea.Msg { return listPickerMsg{lp} }
 		}
 		action := fields[1]
+		if action == "dream" {
+			return m.dreamNowCmd()
+		}
 		name := ""
 		if len(fields) > 2 {
 			name = fields[2]
