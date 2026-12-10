@@ -250,6 +250,11 @@ function _drawLightning(ctx, sx, sy, act, links, th, glow, ts, opts, levels, col
     const dx = sx[ib] - sx[ia], dy = sy[ib] - sy[ia];
     const len = Math.hypot(dx, dy);
     if (len < 2) continue;
+    if (colors) {
+      const g = ctx.createLinearGradient(sx[ia], sy[ia], sx[ib], sy[ib]);
+      g.addColorStop(0, colors[ia]); g.addColorStop(1, colors[ib]);
+      ctx.strokeStyle = g;
+    }
     const nx = -dy / len, ny = dx / len;
     const seed = ((ia * 131 + ib * 17) % 997) / 997;
     const phase = tt / 150 + seed * 6.2832;
