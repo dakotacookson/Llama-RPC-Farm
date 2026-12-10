@@ -143,3 +143,11 @@ def test_obsidian_allow_fails_closed(monkeypatch):
 
     monkeypatch.setattr(access, "request_auth_headers", boom)
     assert M._obsidian_allow() == set()
+
+
+def test_automations_disable_continue_mode():
+    import inspect
+    import assistant_automation
+
+    src = inspect.getsource(assistant_automation._run_agent)
+    assert '"no_continue": True' in src
