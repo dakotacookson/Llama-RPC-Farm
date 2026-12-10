@@ -154,6 +154,7 @@ function renderBrain(canvasId, points, opts) {
   const regionR = Math.min(rx, ry) * 0.24;
   const bx = new Float32Array(N), by = new Float32Array(N);
   const col = new Array(CAP), lab = new Array(CAP);
+  const collColors = new Map(), vizPal = _vizPalette();
   for (let i = 0; i < N; i++) {
     const c = assign[i], s = slotFor[c] || [0, 0];
     const mx = st[c].n ? st[c].x / st[c].n : 0, my = st[c].n ? st[c].y / st[c].n : 0;
@@ -449,6 +450,7 @@ function renderBrain3D(canvasId, points, opts) {
   const col = new Array(CAP), lab = new Array(CAP);
   const idA = new Array(CAP), collA = new Array(CAP);
   const idIndex = new Map();
+  const collColors = new Map(), vizPal = _vizPalette();
   const VL = Math.max(1, V.length);
   const vdir = new Array(VL);
   for (let k = 0; k < VL; k++) {
@@ -501,7 +503,9 @@ function renderBrain3D(canvasId, points, opts) {
     P[i * 3] = px;
     P[i * 3 + 1] = py;
     P[i * 3 + 2] = pz;
-    col[i] = th.accent;
+    const _coll = points[i].coll || "";
+    if (!collColors.has(_coll)) collColors.set(_coll, vizPal[collColors.size % vizPal.length]);
+    col[i] = collColors.get(_coll) || th.accent;
     lab[i] = points[i].label || "";
     idA[i] = String(points[i].id != null ? points[i].id : i);
     collA[i] = points[i].coll || "";
