@@ -12809,6 +12809,17 @@ class DocumentIn(pydantic.BaseModel):
 
 
 @router.get("/api/assistant/memory/dream/status")
+@router.post("/api/assistant/memory/dream/reset")
+async def memory_dream_reset(request: Request):
+    from farm_addons.memory_dream import reset as _reset
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    return await run_in_threadpool(
+        _reset, _owner(request), bool((body or {}).get("snapshots", True)))
+
+
 async def memory_dream_status(request: Request):
     from farm_addons.memory_dream import status as _dream_status
     return _dream_status(_owner(request))

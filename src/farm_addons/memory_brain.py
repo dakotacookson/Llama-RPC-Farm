@@ -806,6 +806,27 @@ def core_set(owner, label, value, *, limit=None) -> dict:
             "history": history}
 
 
+def reset_sources(owner, sources) -> int:
+    """Supersede all active memories whose source is one of ``sources``."""
+    owner = _safe_name(owner)
+    srcs = {str(s) for s in (sources or [])}
+    if not srcs:
+        return 0
+    c = _conn(owner)
+    try:
+        rows = c.execute(
+            "SELECT id, source FROM mem WHERE owner=? AND superseded_by IS NULL",
+            (owner,)).fetchall()
+        ids = [r["id"] for r in rows if str(r["source"] or "") in srcs]
+        for i in ids:
+            c.execute("UPDATE mem SET superseded_by='dream-reset' "
+                      "WHERE id=? AND owner=?", (i, owner))
+        c.commit()
+        return len(ids)
+    finally:
+        c.close()
+
+
 def forget_chat(owner, chat_id) -> int:
     """Supersede memories whose chat_id contains this chat (cascade delete)."""
     owner = _safe_name(owner)

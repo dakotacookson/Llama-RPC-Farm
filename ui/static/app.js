@@ -28162,6 +28162,14 @@ on("#asst-auto-dream", "change", () => { _asstScheduleSave(true); });
 on("#asst-dream-model", "change", () => { _asstScheduleSave(true); });
 on("#asst-dream-interval", "change", () => { _asstScheduleSave(true); });
 
+on("#asst-dream-reset", "click", async () => {
+  if (!confirm("Reset dream memory? This supersedes dream-derived memories, clears the short-term block, and deletes dream snapshots.")) return;
+  try {
+    const r = await api("POST", "/api/assistant/memory/dream/reset", { snapshots: true });
+    if (r && r.ok) toast(`Reset: ${r.reset_memories || 0} memorie(s), ${r.snapshots_removed || 0} snapshot(s)`, "ok");
+    else toast("Reset failed: " + ((r && r.error) || "unknown"), "bad");
+  } catch (e) { toast("Reset failed: " + (e.message || e), "bad"); }
+});
 on("#asst-dream-now", "click", async () => {
   const b = $("#asst-dream-now");
   const hint = $("#asst-dream-status");

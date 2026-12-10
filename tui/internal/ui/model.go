@@ -4581,6 +4581,29 @@ func dreamIntervalLabel(h float64) string {
 	return fmt.Sprintf("%.0f h", h)
 }
 
+func (m *Model) dreamResetCmd() tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		var out struct {
+			Ok               bool   `json:"ok"`
+			Error            string `json:"error"`
+			ResetMemories    int    `json:"reset_memories"`
+			SnapshotsRemoved int    `json:"snapshots_removed"`
+		}
+		if err := client.Post(ctx, "/api/assistant/memory/dream/reset",
+			map[string]any{"snapshots": true}, &out); err != nil {
+			return errMsg{err}
+		}
+		if out.Ok {
+			return noticeMsg{fmt.Sprintf("dream reset: %d memorie(s), %d snapshot(s)",
+				out.ResetMemories, out.SnapshotsRemoved)}
+		}
+		return noticeMsg{"dream reset failed: " + out.Error}
+	}
+}
+
 func (m *Model) dreamNowCmd() tea.Cmd {
 	client := m.client
 	return func() tea.Msg {
@@ -6471,7 +6494,7 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		if len(fields) < 2 {
 			lp := &listPicker{Kind: "memory-action", Title: "Memory action"}
 			for _, a := range []string{"status", "extract", "download",
-				"dream", "ensure", "create", "clear", "delete"} {
+				"dream", "dream-reset", "ensure", "create", "clear", "delete"} {
 				lp.Items = append(lp.Items, pickerItem{ID: a, Label: a, Desc: "run memory " + a})
 			}
 			return func() tea.Msg { return listPickerMsg{lp} }
@@ -6479,6 +6502,9 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		action := fields[1]
 		if action == "dream" {
 			return m.dreamNowCmd()
+		}
+		if action == "dream-reset" {
+			return m.dreamResetCmd()
 		}
 		name := ""
 		if len(fields) > 2 {

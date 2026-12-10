@@ -717,6 +717,45 @@ def run(owner, completion=None, force=False, now=None):
         _unlock(lock)
 
 
+def reset(owner, snapshots: bool = True) -> dict:
+    """Reset dream-derived memory: supersede dream facts, clear short-term,
+    and drop the dream state/snapshots so the next dream starts clean."""
+    owner = str(owner or "")
+    if not owner:
+        return {"ok": False, "error": "no owner"}
+    n = 0
+    try:
+        n = memory_brain.reset_sources(owner, ("dream", "dream-evicted"))
+    except Exception:
+        n = 0
+    short = False
+    try:
+        memory_brain.core_set(owner, "MEMORY", "", limit=SHORT_MAX)
+        short = True
+    except Exception:
+        short = False
+    snaps = 0
+    if snapshots:
+        try:
+            import shutil
+            root = os.path.join(memory_brain._dirs(owner)["base"],
+                                "dream", "snapshots")
+            if os.path.isdir(root):
+                snaps = len([n for n in os.listdir(root)
+                             if os.path.isdir(os.path.join(root, n))])
+                shutil.rmtree(root, ignore_errors=True)
+        except OSError:
+            snaps = 0
+    try:
+        p = _state_path(owner)
+        if os.path.exists(p):
+            os.remove(p)
+    except OSError:
+        pass
+    return {"ok": True, "reset_memories": n, "short_cleared": short,
+            "snapshots_removed": snaps}
+
+
 def sweep_all():
     try:
         import assistant_learning
