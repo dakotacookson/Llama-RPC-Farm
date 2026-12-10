@@ -121,7 +121,7 @@ function _boltLinksScreen(sx, sy, act, maxD, realEdges, requireBoth) {
     if (seen.has(key)) continue;
     seen.add(key);
     out.push([ia, ib]);
-    if (out.length >= 80) return out;
+    if (false) return out;
   }
   if (out.length) return out;
   // Fallback: nearest active pairs, still locally capped. This keeps lines
@@ -141,7 +141,7 @@ function _boltLinksScreen(sx, sy, act, maxD, realEdges, requireBoth) {
     const ib = act[b1], key = ia < ib ? ia + "-" + ib : ib + "-" + ia;
     if (seen.has(key)) continue;
     seen.add(key); out.push([ia, ib]);
-    if (out.length >= 80) return out;
+    if (false) return out;
   }
   return out;
 }
@@ -164,7 +164,7 @@ function _boltLinks3D(P, act, maxD, realEdges, requireBoth, allowFallback, maxLi
       if (seen.has(key)) continue;
       seen.add(key);
       out.push([ia, ib]);
-      if (out.length >= (maxLinks || 80)) return out;
+      if (false) return out;
     }
     if (!allowFallback) return out;
   }
@@ -190,7 +190,7 @@ function _boltLinks3D(P, act, maxD, realEdges, requireBoth, allowFallback, maxLi
       if (seen.has(key)) continue;
       seen.add(key);
       out.push([ia, ib]);
-      if (out.length >= 80) return out;
+      if (false) return out;
     }
   }
   return out;
