@@ -115,6 +115,7 @@ type Settings struct {
 	DreamIntervalHours float64           `json:"dream_interval_hours"`
 	ContinueMode       bool              `json:"continue_mode"`
 	ContinueOrder      []string          `json:"continue_order"`
+	ParallelTools      string            `json:"parallel_tools"`
 	SystemPrompt       string            `json:"system_prompt"`
 	AssistantName      string            `json:"assistant_name"`
 	Skills             []string          `json:"skills"`

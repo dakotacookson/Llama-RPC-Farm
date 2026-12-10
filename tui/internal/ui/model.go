@@ -4743,6 +4743,7 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("dream_interval", "Dream interval", dreamIntervalLabel(s.DreamIntervalHours))
 	add("continue_mode", "Continue mode", _onOff(s.ContinueMode))
 	add("continue_order", "Continue order", _orDash(strings.Join(s.ContinueOrder, ", ")))
+	add("parallel_tools", "Parallel tool calls", _orDash(s.ParallelTools))
 	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
 	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
@@ -5140,6 +5141,17 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 					Selected: m.settings.DreamModel == id})
 			}
 			return m.openSettingsValue("dream_model", "Dream model", false, items)
+		case "parallel_tools":
+			items := []pickerItem{
+				{ID: "auto", Label: "Auto (cloud & providers)",
+					Desc:     "Parallel only for provider/cloud models",
+					Selected: m.settings.ParallelTools == "" || m.settings.ParallelTools == "auto"},
+				{ID: "on", Label: "Always",
+					Selected: m.settings.ParallelTools == "on"},
+				{ID: "off", Label: "Never (sequential)",
+					Selected: m.settings.ParallelTools == "off"},
+			}
+			return m.openSettingsValue("parallel_tools", "Parallel tool calls", false, items)
 		case "continue_mode":
 			m.settings.ContinueMode = !m.settings.ContinueMode
 			m.listPicker = m.buildSettingsPicker()
@@ -5242,6 +5254,8 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			m.settings.Collection = first
 		case "extract_model":
 			m.settings.ExtractModel = first
+		case "parallel_tools":
+			m.settings.ParallelTools = first
 		case "dream_model":
 			m.settings.DreamModel = first
 		case "skills":

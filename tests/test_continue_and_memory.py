@@ -187,3 +187,42 @@ def test_local_acp_same_turn_recreate_guard():
     src = inspect.getsource(A._local_backend_stream)
     assert "_retry=False" in src
     assert "backend_local_recreate" in src
+
+
+def test_parallel_tools_gate():
+    from routes import assistant as A
+
+    assert A._parallel_tools_ok("prov:p:m", {}) is True
+    assert A._parallel_tools_ok("ollama:m", {}) is True
+    assert A._parallel_tools_ok("local-model", {}) is False
+    assert A._parallel_tools_ok("local-model", {"parallel_tools": "on"}) is True
+    assert A._parallel_tools_ok("prov:p:m", {"parallel_tools": "off"}) is False
+    assert A._parallel_tools_ok("local", {"parallel_tools": "auto"}) is False
+
+
+def test_spill_and_read_tool_output(tmp_path, monkeypatch):
+    from routes import assistant as A
+
+    monkeypatch.setattr(A.runtime_paths, "data_dir", lambda: str(tmp_path))
+    big = "x" * 20000
+    shown, meta = A._spill_show("u", "c", "run_terminal", big)
+    assert meta and meta["chars"] == 20000
+    assert "read_tool_output" in shown
+    assert len(shown) < len(big)
+    out = A._read_spill("u", {"id": meta["id"], "offset": 0, "limit": 500})
+    assert "chars: 20000" in out or "x" * 50 in out
+    assert A._read_spill("u", {"id": "deadbeef"}) .startswith("[error]")
+
+
+def test_read_tool_output_tool_registered():
+    import types
+    from routes import assistant as A
+
+    c = types.SimpleNamespace(
+        collection="", embedding_model="", skills=[], mcp_servers=[],
+        pinned_docs=[], terminal_enabled=False, system_prompt="",
+        decision_model="", model="m", chat_id="")
+    tools, dispatch = A._assistant_tool_specs(
+        {"skills": [], "mcp": [], "terminal_installed": False}, c)
+    assert "read_tool_output" in dispatch
+    assert dispatch["read_tool_output"]["kind"] == "spill"

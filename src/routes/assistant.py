@@ -215,7 +215,7 @@ _SETTINGS_KEYS = {
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
     "memory_graph", "memory_rerank", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
-    "continue_mode", "continue_order",
+    "continue_mode", "continue_order", "parallel_tools",
 }
 
 _BOOL_SETTINGS = {
@@ -1861,6 +1861,9 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
                 pass
         elif k == "dream_model":
             clean[k] = str(v or "")[:200]
+        elif k == "parallel_tools":
+            mode = str(v or "").strip().lower()
+            clean[k] = mode if mode in ("auto", "on", "off") else "auto"
         elif k == "continue_order":
             vals = v if isinstance(v, list) else []
             seen = set()
@@ -6971,6 +6974,91 @@ _DOCS_READ_TOOL = {
 }
 
 
+_PARALLEL_SAFE_TOOLS = {
+    "read", "list_dir", "glob", "grep", "read_tool_output", "explain",
+    "lsp_symbols", "lsp_workspace_symbols", "lsp_definition",
+    "lsp_references", "lsp_hover", "lsp_diagnostics",
+    "git_status", "git_diff", "git_branch_list",
+    "vcs_status", "vcs_diff", "vcs_branch_list",
+    "worktree_list", "list_snapshots", "project_context",
+    "code_outline", "code_symbols", "code_references",
+    "docs_list", "docs_read", "docs_search", "search_memory",
+    "machine_list", "search_sessions", "skill_list",
+    "mcp_list_resources", "mcp_read_resource", "mcp_list_prompts",
+    "mcp_get_prompt", "mcp_server_instructions",
+}
+_SPILL_AT = 8000
+_SPILL_HEAD = 3000
+_SPILL_TAIL = 2000
+
+
+def _parallel_tools_ok(model, settings) -> bool:
+    mode = str((settings or {}).get("parallel_tools") or "auto").strip().lower()
+    if mode in ("off", "false", "0", "no"):
+        return False
+    if mode in ("on", "true", "1", "yes"):
+        return True
+    return str(model or "").startswith(("prov:", "ollama:"))
+
+
+def _safe_part(v) -> str:
+    return re.sub(r"[^A-Za-z0-9_-]+", "-", str(v or ""))[:80] or "x"
+
+
+def _spill_tool_output(owner, chat_id, name, text) -> dict:
+    text = str(text or "")
+    try:
+        d = os.path.join(runtime_paths.data_dir(), "config", "assistant",
+                         "tool-outputs", _safe_part(owner))
+        os.makedirs(d, exist_ok=True)
+        sid = uuid.uuid4().hex
+        with open(os.path.join(d, sid + ".log"), "w", encoding="utf-8") as f:
+            f.write(f"# {name} output\n# chat: {chat_id}\n# chars: {len(text)}\n\n")
+            f.write(text)
+        return {"id": sid, "chars": len(text)}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def _spill_show(owner, chat_id, name, text):
+    text = str(text or "")
+    if len(text) <= _SPILL_AT:
+        return text, {}
+    meta = _spill_tool_output(owner, chat_id, name, text)
+    if not meta:
+        return text[:12000], {}
+    cut = len(text) - _SPILL_HEAD - _SPILL_TAIL
+    shown = (text[:_SPILL_HEAD]
+             + f"\n… [{cut} chars omitted; full output id={meta['id']} "
+               f"({meta['chars']} chars). Call read_tool_output with this id "
+               "to page through it.] …\n"
+             + text[-_SPILL_TAIL:])
+    return shown, meta
+
+
+def _read_spill(owner, args) -> str:
+    sid = re.sub(r"[^a-f0-9]", "", str(args.get("id") or ""))[:64]
+    if not sid:
+        return "[error] read_tool_output requires an id"
+    path = os.path.join(runtime_paths.data_dir(), "config", "assistant",
+                        "tool-outputs", _safe_part(owner), sid + ".log")
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return "[error] tool output not found or expired"
+    try:
+        off = max(0, int(args.get("offset") or 0))
+        lim = max(1, min(200000, int(args.get("limit") or 20000)))
+    except (TypeError, ValueError):
+        off, lim = 0, 20000
+    chunk = text[off:off + lim]
+    if off + len(chunk) < len(text):
+        chunk += (f"\n…[{len(text) - off - len(chunk)} more chars; "
+                  f"offset={off + len(chunk)}]")
+    return chunk
+
+
 def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                           companion=False, farm_native=False, review_card=""):
     tools, dispatch = [], {}
@@ -7396,6 +7484,17 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             dispatch[fname] = {"kind": "mcp", "server_id": conn.id,
                                "namespace": ns, "tool": tname,
                                "destructive": tool_is_destructive(ns, tname)}
+    tools.append({"type": "function", "function": {
+        "name": "read_tool_output",
+        "description": ("Read a slice of a tool output that was too large to "
+                        "inline. Use the id shown in a tool result's "
+                        "'full output id=' marker."),
+        "parameters": {"type": "object", "properties": {
+            "id": {"type": "string"},
+            "offset": {"type": "integer", "minimum": 0},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 200000}},
+            "required": ["id"]}}})
+    dispatch["read_tool_output"] = {"kind": "spill"}
     return tools, dispatch
 
 
@@ -10338,7 +10437,9 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 convo.append({"role": "assistant",
                               "content": "".join(content_parts),
                               "tool_calls": ordered})
-                loop_paused = False
+                _tsettings = _load_settings(_owner(request), _store_key(request))
+                _parallel = _parallel_tools_ok(model, _tsettings)
+                prepared = []
                 for tc, oidx in zip(ordered, ordered_idx):
                     fn = tc.get("function") or {}
                     name = str(fn.get("name") or "")
@@ -10352,88 +10453,104 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         parse_err = "arguments must be a JSON object"
                     if parse_err:
                         args = {}
-                        err = (f"[error] {name} arguments were not valid JSON: "
-                               f"{parse_err}. The tool was not executed.")
+                    else:
+                        try:
+                            sig = name + ":" + json.dumps(args, sort_keys=True, default=str)
+                        except Exception:
+                            sig = name + ":" + raw
+                        recent_sigs.append(sig)
+                        recent_sigs = recent_sigs[-8:]
+                        sig_counts[sig] = int(sig_counts.get(sig, 0)) + 1
+                    prepared.append({"tc": tc, "idx": oidx, "name": name,
+                                     "args": args, "parse_err": parse_err,
+                                     "spec": dispatch.get(name) or {}})
+                for p in prepared:
+                    if p["parse_err"]:
+                        err = (f"[error] {p['name']} arguments were not valid "
+                               f"JSON: {p['parse_err']}. The tool was not "
+                               "executed.")
                         await q.put(("event", {"tool_call": {
-                            "name": name, "arguments": {},
-                            "id": tc.get("id") or "", "index": oidx}}))
+                            "name": p["name"], "arguments": {},
+                            "id": p["tc"].get("id") or "",
+                            "index": p["idx"]}}))
                         await q.put(("event", {"tool_result": {
-                            "name": name, "id": tc.get("id") or "",
+                            "name": p["name"], "id": p["tc"].get("id") or "",
                             "output": err[:6000]}}))
-                        convo.append({"role": "tool",
-                                      "tool_call_id": tc.get("id") or "call",
-                                      "content": err})
-                        if fmt_retries < 2:
-                            fmt_retries += 1
-                            convo.append({"role": "user",
-                                          "content": _invalid_tool_args_nudge(
-                                              name, parse_err)})
-                        continue
+                    else:
+                        await q.put(("event", {"tool_call": {
+                            "name": p["name"], "arguments": p["args"],
+                            "id": p["tc"].get("id") or "",
+                            "index": p["idx"]}}))
+                        _alog("tool_call name=%s arg_keys=%s", p["name"],
+                              ",".join(sorted(p["args"].keys()))[:200])
+                _plock = asyncio.Lock()
+                _psem = asyncio.Semaphore(4)
+
+                async def _run_one(p):
+                    nonlocal ask_used
+                    if p["parse_err"]:
+                        return p, (f"[error] {p['name']} arguments were not "
+                                   f"valid JSON: {p['parse_err']}. The tool "
+                                   "was not executed.")
+                    name, args, spec = p["name"], p["args"], p["spec"]
                     try:
-                        sig = name + ":" + json.dumps(args, sort_keys=True, default=str)
-                    except Exception:
-                        sig = name + ":" + raw
-                    recent_sigs.append(sig)
-                    recent_sigs = recent_sigs[-8:]
-                    sig_counts[sig] = int(sig_counts.get(sig, 0)) + 1
-                    # Repeated identical tool calls are no longer a stop
-                    # condition. Stalls are handled by the soft round nudges
-                    # above; a legitimate repeat (e.g. re-reading a file) must
-                    # never pause or end the turn.
-                    await q.put(("event", {"tool_call": {
-                        "name": name, "arguments": args,
-                        "id": tc.get("id") or "",
-                        "index": oidx}}))
-                    _alog("tool_call name=%s arg_keys=%s", name,
-                          ",".join(sorted(args.keys()))[:200])
-                    spec = dispatch.get(name) or {}
-                    try:
-                        if spec.get("kind") == "ask_user":
-                            ask_used = True
-                            text = await _ask_user(args, user, q)
-                        elif spec.get("kind") == "todos":
-                            todos = _normalize_todos(args)
-                            chat_id = getattr(c, "chat_id", "") or ""
-                            _set_master_todos(_owner(request), _store_key(request),
-                                              chat_id, todos)
-                            await q.put(("event", {"todos": {
-                                "chat_id": chat_id, "todos": todos}}))
-                            text = _todo_summary(todos)
-                        elif spec.get("kind") == "board":
-                            text = await _handle_board_tool(
-                                spec.get("tool"), args, _owner(request),
-                                "", user, session)
-                        elif spec.get("kind") == "kanban":
-                            text = await _handle_kanban_tool(
-                                spec.get("tool"), args, request, _owner(request),
-                                str(args.get("chat_id") or
-                                    getattr(c, "chat_id", "") or ""))
-                        elif spec.get("kind") == "agents":
-                            text = await _handle_agent_tool(
-                                spec.get("tool"), args, ctx or {}, c, request,
-                                fwd, user, session, companion=companion)
-                        elif spec.get("kind") == "agent_bus":
-                            _run = _board_get(_owner(request),
-                                              getattr(c, "chat_id", "") or "") or {}
-                            text = await _handle_agent_bus_tool(
-                                spec.get("tool"), args, owner=_owner(request),
-                                agent=None,
-                                scope=str(_run.get("run_id")
-                                          or getattr(c, "chat_id", "") or ""),
-                                from_name="orchestrator")
-                        elif spec.get("kind") == "automation":
-                            text = await _handle_automation_tool(
-                                spec.get("tool"), args, request,
-                                str(getattr(c, "model", "") or ""))
-                        elif spec.get("kind") == "decision":
-                            text = await _handle_decision_tool(
-                                args, str(spec.get("model") or ""), request)
-                        else:
-                            text = await _execute_tool_text(
+                        async def _exec():
+                            if spec.get("kind") == "ask_user":
+                                ask_used = True
+                                return await _ask_user(args, user, q)
+                            if spec.get("kind") == "todos":
+                                todos = _normalize_todos(args)
+                                chat_id = getattr(c, "chat_id", "") or ""
+                                _set_master_todos(_owner(request),
+                                                  _store_key(request),
+                                                  chat_id, todos)
+                                await q.put(("event", {"todos": {
+                                    "chat_id": chat_id, "todos": todos}}))
+                                return _todo_summary(todos)
+                            if spec.get("kind") == "board":
+                                return await _handle_board_tool(
+                                    spec.get("tool"), args, _owner(request),
+                                    "", user, session)
+                            if spec.get("kind") == "kanban":
+                                return await _handle_kanban_tool(
+                                    spec.get("tool"), args, request,
+                                    _owner(request),
+                                    str(args.get("chat_id") or
+                                        getattr(c, "chat_id", "") or ""))
+                            if spec.get("kind") == "agents":
+                                return await _handle_agent_tool(
+                                    spec.get("tool"), args, ctx or {}, c,
+                                    request, fwd, user, session,
+                                    companion=companion)
+                            if spec.get("kind") == "agent_bus":
+                                _run = _board_get(_owner(request),
+                                                  getattr(c, "chat_id", "") or "") or {}
+                                return await _handle_agent_bus_tool(
+                                    spec.get("tool"), args,
+                                    owner=_owner(request), agent=None,
+                                    scope=str(_run.get("run_id")
+                                              or getattr(c, "chat_id", "") or ""),
+                                    from_name="orchestrator")
+                            if spec.get("kind") == "automation":
+                                return await _handle_automation_tool(
+                                    spec.get("tool"), args, request,
+                                    str(getattr(c, "model", "") or ""))
+                            if spec.get("kind") == "decision":
+                                return await _handle_decision_tool(
+                                    args, str(spec.get("model") or ""), request)
+                            if spec.get("kind") == "spill":
+                                return _read_spill(_owner(request), args)
+                            return await _execute_tool_text(
                                 name, args, spec, user, session, terminal_err,
                                 owner=_owner(request), companion=companion,
                                 permission_q=q, store_key=_store_key(request),
                                 agent_rules=agent_rules, request=request)
+                        if _parallel and name in _PARALLEL_SAFE_TOOLS:
+                            async with _psem:
+                                text = await _exec()
+                        else:
+                            async with _plock:
+                                text = await _exec()
                     except Exception as e:  # noqa: BLE001
                         import traceback
                         _alog("tool_exception name=%s error=%s trace=%s",
@@ -10441,28 +10558,50 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                               traceback.format_exc()[-2000:])
                         text = (f"[error] {name} raised "
                                 f"{type(e).__name__}: {e or '(no message)'}")
-                    _alog("tool_result name=%s chars=%d",
-                          name, len(text or ""))
+                    _alog("tool_result name=%s chars=%d", name, len(text or ""))
                     if str(text or "").startswith("[error]"):
                         _alog("tool_error name=%s detail=%s", name,
                               str(text)[:300])
-                    await q.put(("event", {"tool_result": {
-                        "name": name, "id": tc.get("id") or "",
-                        "output": text[:6000]}}))
+                    shown, spill = _spill_show(
+                        _owner(request), getattr(c, "chat_id", "") or "",
+                        name, str(text or ""))
+                    ev = {"name": name, "id": p["tc"].get("id") or "",
+                          "output": shown}
+                    if spill:
+                        ev["spill_id"] = spill["id"]
+                        ev["spill_chars"] = spill["chars"]
+                    await q.put(("event", {"tool_result": ev}))
+                    return p, shown
+                if _parallel and len(prepared) > 1:
+                    _results = await asyncio.gather(
+                        *(_run_one(p) for p in prepared))
+                else:
+                    _results = []
+                    for p in prepared:
+                        _results.append(await _run_one(p))
+                for p, text in _results:
+                    if p["parse_err"]:
+                        convo.append({"role": "tool",
+                                      "tool_call_id": p["tc"].get("id") or "call",
+                                      "content": text})
+                        if fmt_retries < 2:
+                            fmt_retries += 1
+                            convo.append({"role": "user",
+                                          "content": _invalid_tool_args_nudge(
+                                              p["name"], p["parse_err"])})
+                        continue
                     convo.append({"role": "tool",
-                                  "tool_call_id": tc.get("id") or "call",
+                                  "tool_call_id": p["tc"].get("id") or "call",
                                   "content": text})
-                    if _tool_args_retryable(name, text) and fmt_retries < 2:
+                    if _tool_args_retryable(p["name"], text) and fmt_retries < 2:
                         fmt_retries += 1
                         convo.append({"role": "user",
                                       "content": _tool_args_retry_nudge(
-                                          name, text)})
+                                          p["name"], text)})
                     elif _tool_failed(text):
                         convo.append({"role": "user",
                                       "content": _tool_failure_nudge(
-                                          name, text)})
-                if loop_paused:
-                    break
+                                          p["name"], text)})
         try:
             if final:
                 await companion_harness.broadcast_event(ev_owner, {
