@@ -55,7 +55,10 @@ const STARTING_HTML = `<!doctype html><html lang="en"><head>
   var started=Date.now(), slow=document.getElementById('slow'), msg=document.getElementById('msg');
   function poll(){
     fetch('${HEALTH}?t='+Date.now(),{cache:'no-store'})
-      .then(function(r){ if(r && (r.ok || r.status<500)){ msg.textContent='Ready — reloading…'; location.reload(); return; } throw 0; })
+      .then(function(r){ return r.json().catch(function(){return {ready:true};}).then(function(d){
+        if(r && r.status<500 && !(d && d.ready===false)){ msg.textContent='Ready — reloading…'; location.reload(); return; }
+        throw 0;
+      }); })
       .catch(function(){});
     if(Date.now()-started>12000) slow.classList.add('on');
     setTimeout(poll, 1500);

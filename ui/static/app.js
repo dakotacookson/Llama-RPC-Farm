@@ -43,6 +43,13 @@ let _farmReconnectEl = null, _farmReconnectTimer = 0, _farmReconnectAt = 0;
 /* Don't flash the reconnect overlay on transient failures in the first
    seconds after a page load/restart-reload; the app may still be settling. */
 let _farmBootQuietUntil = Date.now() + 4000;
+let _farmReloadedAt = 0;
+try { _farmReloadedAt = Number(sessionStorage.getItem("farm_reloaded_at") || 0); } catch (_) {}
+if (Date.now() - _farmReloadedAt < 20000) {
+  // Just came back from the reconnect screen: give the app real boot time
+  // instead of flashing the overlay on the first failed fetch.
+  _farmBootQuietUntil = Math.max(_farmBootQuietUntil, Date.now() + 12000);
+}
 
 function _isNetworkError(e) {
   const n = String((e && e.name) || "");
@@ -103,14 +110,17 @@ function _farmShowReconnect(opts) {
     let up = false;
     try {
       const r = await fetch("/health?t=" + Date.now(), { cache: "no-store" });
-      up = !!(r && (r.ok || r.status < 500));
+      let data = null;
+      try { data = await r.json(); } catch (_) {}
+      const ready = !(data && data.ready === false);
+      up = !!(r && (r.ok || r.status < 500) && ready);
     } catch (_) { up = false; }
     if (up) {
       upStreak++;
       // Require two consecutive healthy polls: one can catch uvicorn mid-boot
       // and reload straight back into a starting process (a second overlay).
       // For a restart, also wait until the old process actually died.
-      if (upStreak >= 2 &&
+      if (upStreak >= 3 &&
           (!restarting || sawDown || Date.now() - _farmReconnectAt > 7000)) {
         // Drop the service worker for this one navigation: its offline
         // "starting" page would otherwise race the reload and show a second
@@ -119,6 +129,7 @@ function _farmShowReconnect(opts) {
           const regs = await navigator.serviceWorker?.getRegistrations?.();
           await Promise.all((regs || []).map(r => r.unregister()));
         } catch (_) {}
+        try { sessionStorage.setItem("farm_reloaded_at", String(Date.now())); } catch (_) {}
         location.reload(); return;
       }
     } else {
@@ -152,10 +163,12 @@ function _farmScheduleReconnect() {
     const ac = new AbortController();
     const t = setTimeout(() => { try { ac.abort(); } catch (_) {} }, 2500);
     try {
-      await fetch("/health?probe=" + Date.now(),
-                  { cache: "no-store", signal: ac.signal });
-      ok = true;   // reachable (even a 5xx) — the app is up, don't reconnect
-    } catch (_) { ok = false; }   // refused/reset/timeout — genuinely down
+      const r = await fetch("/health?probe=" + Date.now(),
+                            { cache: "no-store", signal: ac.signal });
+      let data = null;
+      try { data = await r.json(); } catch (_) {}
+      ok = r.status < 500 && !(data && data.ready === false);
+    } catch (_) { ok = false; }
     finally { clearTimeout(t); }
     if (!ok) _farmShowReconnect();
   }, 1200);
