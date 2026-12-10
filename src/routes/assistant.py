@@ -12338,6 +12338,17 @@ def _purge_chat_records(owner: str, key: str, chat_id: str) -> None:
             assistant_board.purge_chat(owner, chat_id)
         except Exception:
             pass
+    if chat_id:
+        try:
+            from farm_addons import memory_brain as _mb
+            _mb.forget_chat(owner, chat_id)
+        except Exception:
+            pass
+        try:
+            from farm_addons import memory_dream as _md
+            _md.forget_chat(owner, chat_id)
+        except Exception:
+            pass
     try:
         data = _read_store(owner, key)
         arr = data.get("agents")

@@ -806,6 +806,31 @@ def core_set(owner, label, value, *, limit=None) -> dict:
             "history": history}
 
 
+def forget_chat(owner, chat_id) -> int:
+    """Supersede memories whose chat_id contains this chat (cascade delete)."""
+    owner = _safe_name(owner)
+    cid = str(chat_id or "").strip()
+    if not cid:
+        return 0
+    c = _conn(owner)
+    try:
+        rows = c.execute(
+            "SELECT id, chat_id FROM mem WHERE owner=? AND superseded_by IS NULL "
+            "AND chat_id IS NOT NULL AND chat_id != ''", (owner,)).fetchall()
+        ids = []
+        for r in rows:
+            parts = {p.strip() for p in str(r["chat_id"]).split(",") if p.strip()}
+            if cid in parts:
+                ids.append(r["id"])
+        for i in ids:
+            c.execute("UPDATE mem SET superseded_by='chat-deleted' "
+                      "WHERE id=? AND owner=?", (i, owner))
+        c.commit()
+        return len(ids)
+    finally:
+        c.close()
+
+
 def supersede(owner, old_id, by_id) -> bool:
     """Mark one memory as superseded by another (keeps audit history)."""
     owner = _safe_name(owner)

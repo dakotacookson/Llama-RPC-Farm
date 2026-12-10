@@ -243,6 +243,43 @@ def _chats_valid(owner, snapshot):
     return True
 
 
+def forget_chat(owner, chat_id):
+    """Drop a deleted chat's dream watermark and any snapshots containing it."""
+    owner = str(owner or "")
+    cid = str(chat_id or "").strip()
+    if not owner or not cid:
+        return 0
+    removed = 0
+    st = _load(owner)
+    chats = st.get("chats")
+    if isinstance(chats, dict) and cid in chats:
+        chats.pop(cid, None)
+        st["chats"] = chats
+        _save(owner, st)
+        removed += 1
+    try:
+        import shutil
+        root = os.path.join(memory_brain._dirs(owner)["base"],
+                            "dream", "snapshots")
+        for n in os.listdir(root):
+            d = os.path.join(root, n)
+            if not os.path.isdir(d):
+                continue
+            try:
+                with open(os.path.join(d, "chats.json"), encoding="utf-8") as f:
+                    data = json.load(f)
+            except (OSError, ValueError):
+                continue
+            ids = {str(x.get("id") or x.get("chat_id") or "")
+                   for x in (data if isinstance(data, list) else [])}
+            if cid in ids:
+                shutil.rmtree(d, ignore_errors=True)
+                removed += 1
+    except OSError:
+        pass
+    return removed
+
+
 def _prune_snapshots(owner, keep):
     try:
         root = os.path.join(memory_brain._dirs(owner)["base"],
@@ -628,21 +665,22 @@ def run(owner, completion=None, force=False, now=None):
         evicted += _items(report, "evict")
         long_items = _items(report, "long_term")
 
-        def _remember(text, source, importance):
+        used_ids = ",".join(sorted(used))
+        def _remember(text, source, importance, chat_id=""):
             try:
                 memory_brain.remember(
                     owner, scope="org", kind="fact",
                     text=str(text)[:2000], origin="agent",
                     session="consolidation", importance=importance,
-                    source=source)
+                    source=source, chat_id=chat_id)
                 return 1
             except Exception:
                 return 0
 
-        written_long = sum(_remember("Dream: " + t, "dream", 6)
+        written_long = sum(_remember("Dream: " + t, "dream", 6, used_ids)
                            for t in long_items)
         written_evict = sum(_remember("Dream archived: " + t,
-                                      "dream-evicted", 5)
+                                      "dream-evicted", 5, used_ids)
                             for t in evicted)
         idx = _write_short(owner, report)
         try:
