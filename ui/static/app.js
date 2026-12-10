@@ -19907,17 +19907,47 @@ async function runMemoryViz(opts) {
       const color = palette[i % palette.length];
       return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
     }).join("");
+    const edgeSubset = (pts) => {
+      const ids = new Set(pts.map(p => String(p.id)));
+      return allEdges.filter(e => ids.has(String(e[0])) || ids.has(String(e[1])));
+    };
+    const INIT = 700, STEP = 700;
+    const first = all.slice(0, Math.min(INIT, all.length));
     if (_canvas) {
-      _canvas._vizIds = new Set(all.map(p => String(p.id)));
+      _canvas._vizIds = new Set(first.map(p => String(p.id)));
       _canvas._vizSig = sig;
     }
-    if (mode === "brain") renderBrain3D("memory-viz-canvas", all, {
-      entranceMs: opts.keepView ? 0 : 1600, keepView: !!opts.keepView,
-      edges: allEdges });
-    else renderCloud3D("memory-viz-canvas", all, {
-      entranceMs: opts.keepView ? 0 : 1500, keepView: !!opts.keepView,
-      edges: allEdges });
-    _vizDataStale = false;
+    const vizOpts = {
+      entranceMs: opts.keepView ? 0 : (mode === "brain" ? 1600 : 1500),
+      keepView: !!opts.keepView, edges: edgeSubset(first),
+    };
+    if (meta && all.length > first.length) meta.textContent =
+      `${first.length}/${all.length} points · loading…`;
+    if (mode === "brain") renderBrain3D("memory-viz-canvas", first, vizOpts);
+    else renderCloud3D("memory-viz-canvas", first, vizOpts);
+    if (all.length > first.length && _canvas) {
+      const rest = all.slice(first.length);
+      const grow = () => {
+        if (!rest.length) { _vizDataStale = false; return; }
+        const chunk = rest.splice(0, STEP);
+        if (typeof _canvas._vizAppend !== "function" ||
+            !_canvas._vizAppend(chunk, edgeSubset(chunk))) {
+          setTimeout(() => runMemoryViz({ keepView: true }), 0);
+          return;
+        }
+        chunk.forEach(p => _canvas._vizIds.add(String(p.id)));
+        if (meta) meta.textContent =
+          `${all.length - rest.length}/${all.length} points · loading…`;
+        if (rest.length) setTimeout(grow, 16);
+        else {
+          _vizDataStale = false;
+          if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
+        }
+      };
+      setTimeout(grow, 30);
+    } else {
+      _vizDataStale = false;
+    }
     startVizActivityPolling();
   } catch (e) { if (meta) meta.textContent = e.message; }
 }
