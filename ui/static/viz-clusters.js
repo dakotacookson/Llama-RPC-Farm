@@ -6,6 +6,10 @@ function renderClusterMap(canvasId, points, opts) {
   if (canvas._vizRaf) { cancelAnimationFrame(canvas._vizRaf); canvas._vizRaf = 0; }
   if (canvas._vizWatch) { clearInterval(canvas._vizWatch); canvas._vizWatch = null; }
   const N = points.length;
+  const GEN = (canvas._vizGen || 0) + 1;
+  canvas._vizGen = GEN;
+  const idIndex = new Map();
+  for (let i = 0; i < N; i++) idIndex.set(String(points[i].id), i);
   const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
   const rect = canvas.getBoundingClientRect();
   const w = rect.width || 800, h = rect.height || 500;
@@ -59,7 +63,6 @@ function renderClusterMap(canvasId, points, opts) {
 
   const cols = Math.ceil(Math.sqrt(k)), rows = Math.ceil(k / cols);
   const pad = 70;
-  clusLayout:
   for (let c = 0; c < k; c++) {
     const cl = clusters[c], r = Math.floor(c / cols), col = c % cols;
     cl.cx = pad + (col + 0.5) * (w - pad*2) / cols;
@@ -91,7 +94,8 @@ function renderClusterMap(canvasId, points, opts) {
     if (actRev !== _vizRev) {
       actRev = _vizRev; actTarget = new Set();
       for (const id of _vizActivity.ids) {
-        for (let i = 0; i < N; i++) if (String(points[i].id) === id) { actTarget.add(i); break; }
+        const i = idIndex.get(String(id));
+        if (i !== undefined) actTarget.add(i);
       }
     }
     for (const [i, lv] of actLevels) {
@@ -164,7 +168,7 @@ function renderClusterMap(canvasId, points, opts) {
   canvas.style.cursor = "pointer";
   canvas._vizAppend = null;
   canvas._vizWatch = setInterval(() => {
-    if (canvas._vizGen !== (canvas._vizGen || 0)) return;
+    if (canvas._vizGen !== GEN) return;
     if (document.hidden || !canvas.offsetParent) return;
     if (performance.now() - (canvas._vizBeat || 0) < 2200) return;
     canvas._vizBeat = performance.now();
