@@ -137,7 +137,10 @@ function renderCloud3D(canvasId, points, opts) {
     bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
     const ep = Math.max(0, Math.min(1, (elapsed - 250) / 1200));
-    const edgeStep = N > 12000 ? 6 : N > 6000 ? 3 : N > 3000 ? 2 : 1;
+    let edgeStep = N > 12000 ? 8 : N > 6000 ? 6 : N > 3000 ? 4 : 1;
+    // While activity is hot, halve the ambient-edge load so the pulse
+    // animation keeps its frame rate as the cloud grows.
+    if (glow > 0.15) edgeStep *= 2;
     if (edges.length && ep > 0) {
       ctx.strokeStyle = _rgba(th.text2, 0.09 * ep);
       ctx.lineWidth = 0.6;
