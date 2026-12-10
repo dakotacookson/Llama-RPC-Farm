@@ -53,14 +53,19 @@ if (Date.now() - _farmReloadedAt < 20000) {
 
 function _isNetworkError(e) {
   const n = String((e && e.name) || "");
+  if (n === "AbortError" || n === "TimeoutError") return false;
   const m = String((e && e.message) || e || "");
   return n === "TypeError" ||
     /NetworkError|Failed to fetch|Load failed|Network request failed|connection (refused|reset)|ERR_CONNECTION|ERR_NETWORK/i.test(m);
 }
 
+function _farmSwitching() {
+  return Date.now() < (window._farmSwitchGuardUntil || 0);
+}
 function _farmShowReconnect(opts) {
   opts = opts || {};
   if (_farmReconnectEl) return;
+  if (!opts.restarting && _farmSwitching()) return;
   if (!opts.restarting && Date.now() < _farmBootQuietUntil) return;
   const el = document.createElement("div");
   el.id = "farm-reconnect";
@@ -156,6 +161,7 @@ function _farmHideReconnect() {
 let _farmReconnectProbe = 0;
 function _farmScheduleReconnect() {
   if (_farmReconnectEl || _farmReconnectProbe) return;
+  if (_farmSwitching()) return;
   _farmReconnectProbe = setTimeout(async () => {
     _farmReconnectProbe = 0;
     if (_farmReconnectEl) return;
@@ -191,7 +197,9 @@ try {
       // Cross-origin tests (e.g. a plain-http :8090 fetch from an https
       // page) fail for mixed-content reasons and must not raise the
       // reconnect overlay.
-      if (_isNetworkError(e) && _isFarmOrigin(args[0])) _farmScheduleReconnect();
+      if (_isNetworkError(e) && _isFarmOrigin(args[0]) && !_farmSwitching()) {
+        _farmScheduleReconnect();
+      }
       throw e;
     }
   };
@@ -200,7 +208,10 @@ try {
 let _uiErrorToastAt = 0;
 function _uiSurfaceError(e) {
   try { console.error("[ui] uncaught", e); } catch (_) {}
-  if (_isNetworkError(e)) { _farmScheduleReconnect(); return; }
+  if (_isNetworkError(e)) {
+    if (!_farmSwitching()) _farmScheduleReconnect();
+    return;
+  }
   try {
     const now = Date.now();
     if (now - _uiErrorToastAt > 8000 && typeof toast === "function") {
@@ -21097,14 +21108,17 @@ function _asstRenderDesktopState(c) {
       hint.textContent = "No live companion — using Open Terminal. Open the companion on that machine to connect.";
     }
   }
-  const noWs = !c.desktop_agent_workspace;
-  ["#asst-git-status", "#asst-git-diff", "#asst-fs-root"].forEach(x => {
+  // Only the companion backend requires a desktop workspace; farm-native
+  // and the sandbox can browse/status their own chat workspace.
+  const noWs = target === "companion" && !c.desktop_agent_workspace;
+  ["#asst-git-status", "#asst-git-diff", "#asst-code-index", "#asst-fs-root"].forEach(x => {
     const b = $(x);
-    if (b) b.disabled = noWs;
+    if (b) b.disabled = !!noWs;
   });
 }
 
 async function _asstSelectHarness(id) {
+  window._farmSwitchGuardUntil = Date.now() + 8000;
   const cfg = _asst.cfg || (_asst.cfg = {});
   try {
     // Paint the selection immediately; backend sync is not on the critical path.
@@ -21154,6 +21168,8 @@ async function _asstSelectHarness(id) {
       _asst.cfg = await api("GET", "/api/assistant/config");
       _asstRenderConfig();
     } catch (_) {}
+  } finally {
+    window._farmSwitchGuardUntil = Date.now() + 4000;
   }
 }
 
