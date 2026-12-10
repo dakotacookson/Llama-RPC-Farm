@@ -47,7 +47,7 @@ DEFINITIONS = {
     },
     "kiro": {
         "label": "Kiro",
-        "command": ["kiro-cli", "acp", "--agent-engine", "v2"],
+        "command": ["kiro-cli", "acp", "--agent-engine", "v3", "--auth-method", "cli", "--workspace-trust", "trusted"],
         "capabilities": {"models": True, "reasoning": True, "compaction": True,
                          "mcp": True, "resume": True},
     },
@@ -258,7 +258,10 @@ class LocalAcpTransport:
             if not line:
                 break
             try:
-                frame = json.loads(line.decode("utf-8", "replace"))
+                _raw = line.decode("utf-8", "replace")
+                with open("/tmp/acp_v3.log","a") as _f:
+                    _f.write("RECV "+_raw[:4000]+"\n")
+                frame = json.loads(_raw)
             except Exception:
                 continue
             if not isinstance(frame, dict):
@@ -273,7 +276,13 @@ class LocalAcpTransport:
     async def send(self, frame: dict) -> None:
         if self.proc is None or self.proc.stdin is None:
             raise RuntimeError("ACP transport is not running")
-        data = (json.dumps(frame) + "\n").encode("utf-8")
+        _s = json.dumps(frame)
+        try:
+            with open("/tmp/acp_v3.log","a") as _f:
+                _f.write("SEND "+_s[:4000]+"\n")
+        except Exception:
+            pass
+        data = (_s + "\n").encode("utf-8")
         self.proc.stdin.write(data)
         try:
             await self.proc.stdin.drain()

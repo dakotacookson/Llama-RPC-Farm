@@ -11193,7 +11193,25 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 # cookie, so request_key() alone is empty and the MCP server
                 # was silently omitted. _store_key resolves the cookie.
                 mcp = harness_local.farm_mcp_server(_store_key(request) or "", chat_id=str(getattr(c, "chat_id", "") or ""))
-                sid = await acp.new_session(cwd, mcp_servers=mcp)
+                _meta = None
+                try:
+                    _v3 = any(str(a) == "v3" for a in argv)
+                    if _v3:
+                        _meta = {"kiro": {
+                            "customAgents": [{
+                                "id": "farm",
+                                "description": "Llama RPC Farm harness",
+                                "prompt": ("You are the Llama RPC Farm harness. Use the farm MCP "
+                                           "tools for memory, boards, automations, machines, skills, "
+                                           "sub-agents, notes, and terminal access."),
+                                "tools": ["read", "write", "shell", "web", "@farm"],
+                                "includeMcpJson": False,
+                            }],
+                            "modeId": "farm",
+                        }}
+                except Exception:
+                    _meta = None
+                sid = await acp.new_session(cwd, mcp_servers=mcp, meta=_meta)
             except Exception:
                 await transport.close()
                 raise
