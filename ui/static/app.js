@@ -18729,6 +18729,7 @@ function renderCloud3D(canvasId, points, opts) {
   function frame(ts) {
     if (canvas._vizGen !== GEN) { raf = 0; mo.disconnect(); return; }
     if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
+    canvas._vizBeat = performance.now();
     if (lastT && ts - lastT < targetMs) {
       raf = _vizNext(canvas, frame); return;
     }
@@ -19027,6 +19028,17 @@ function renderCloud3D(canvasId, points, opts) {
     return true;
   }
   canvas._vizAppend = append;
+  if (canvas._vizWatch) clearInterval(canvas._vizWatch);
+  canvas._vizWatch = setInterval(() => {
+    if (canvas._vizGen !== GEN) {
+      clearInterval(canvas._vizWatch); canvas._vizWatch = null; return;
+    }
+    if (document.hidden || !canvas.offsetParent) return;
+    if (performance.now() - (canvas._vizBeat || 0) < 2200) return;
+    canvas._vizBeat = performance.now();
+    if (raf) cancelAnimationFrame(raf);
+    raf = _vizNext(canvas, frame);
+  }, 1200);
 
   canvas.style.cursor = "grab";
   if (raf) cancelAnimationFrame(raf);
@@ -19562,6 +19574,7 @@ function renderBrain3D(canvasId, points, opts) {
   function frame(ts) {
     if (canvas._vizGen !== GEN) { raf = 0; mo.disconnect(); return; }
     if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
+    canvas._vizBeat = performance.now();
     if (lastT && ts - lastT < targetMs) {
       raf = _vizNext(canvas, frame); return;
     }
@@ -19928,6 +19941,17 @@ function renderBrain3D(canvasId, points, opts) {
     return true;
   }
   canvas._vizAppend = append;
+  if (canvas._vizWatch) clearInterval(canvas._vizWatch);
+  canvas._vizWatch = setInterval(() => {
+    if (canvas._vizGen !== GEN) {
+      clearInterval(canvas._vizWatch); canvas._vizWatch = null; return;
+    }
+    if (document.hidden || !canvas.offsetParent) return;
+    if (performance.now() - (canvas._vizBeat || 0) < 2200) return;
+    canvas._vizBeat = performance.now();
+    if (raf) cancelAnimationFrame(raf);
+    raf = _vizNext(canvas, frame);
+  }, 1200);
 
   canvas.style.cursor = "grab";
   if (raf) cancelAnimationFrame(raf);
