@@ -17953,9 +17953,9 @@ async function loadVizCollections(auto) {
     } catch (e) { brainErr = (e && e.message) || "unavailable"; }
     const palette = _vizPalette();
     _vizLayerColors = new Map();
-    names.forEach((n, i) => _vizLayerColors.set(n, palette[i % palette.length]));
-    if (obs) _vizLayerColors.set("obsidian", palette[names.length % palette.length]);
-    if (brain) _vizLayerColors.set("brain", palette[(names.length + (obs ? 1 : 0)) % palette.length]);
+    names.forEach(n => _vizLayerColors.set(n, _vizColorForName(n)));
+    if (obs) _vizLayerColors.set("obsidian", _vizColorForName("obsidian"));
+    if (brain) _vizLayerColors.set("brain", _vizColorForName("brain"));
     let html = "";
     names.forEach((n, i) => {
       const color = palette[i % palette.length];
@@ -18052,6 +18052,25 @@ function _vizPalette() {
   const t = _themeVars();
   return [t.accent, t.ribbon, "#f472b6", "#34d399", "#fbbf24", "#fb7185",
           "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
+}
+
+function _vizColorForName(name) {
+  name = String(name || "");
+  const key = "farm-viz-layer-colors";
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (_) {}
+  if (saved[name]) return saved[name];
+  const palette = _vizPalette();
+  const used = new Set(Object.values(saved));
+  let start = _vizHashInt(name, palette.length);
+  let color = palette[start % palette.length];
+  for (let n = 0; n < palette.length; n++) {
+    const c = palette[(start + n) % palette.length];
+    if (!used.has(c)) { color = c; break; }
+  }
+  saved[name] = color;
+  try { localStorage.setItem(key, JSON.stringify(saved)); } catch (_) {}
+  return color;
 }
 
 // ---- click-to-focus detail panel (shared by Points + Brain visualizers) ----
@@ -18389,7 +18408,7 @@ async function runMemoryViz(opts) {
   try {
     for (let ci = 0; ci < chosen.length; ci++) {
       const name = chosen[ci];
-      const color = _vizLayerColors.get(name) || palette[ci % palette.length];
+      const color = _vizLayerColors.get(name) || _vizColorForName(name);
       const q = perColl > 0 ? `?max=${perColl}` : "";
       const r = await api("GET", `/api/addons/qdrant/collections/${encodeURIComponent(name)}/points3d${q}`);
       dim = dim || r.dim || 0;
@@ -18406,7 +18425,7 @@ async function runMemoryViz(opts) {
         const arr = (r.points || []).slice(0, perColl > 0 ? perColl : 99999);
         for (const p of arr) {
           all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
-                     color: _vizLayerColors.get("obsidian") || palette[chosen.length % palette.length],
+                     color: _vizLayerColors.get("obsidian") || _vizColorForName("obsidian"),
                      id: p.id, coll: "obsidian" });
         }
         for (const e of (r.edges || [])) {
@@ -18422,7 +18441,7 @@ async function runMemoryViz(opts) {
         const q = perColl > 0 ? `?max=${perColl}` : "";
         const r = await api("GET", `/api/assistant/brain/points3d${q}`);
         const arr = r.points || [];
-        const color = _vizLayerColors.get("brain") || palette[(chosen.length + (obsOn ? 1 : 0)) % palette.length];
+        const color = _vizLayerColors.get("brain") || _vizColorForName("brain");
         for (const p of arr) {
           all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
                      color, id: p.id, coll: "brain", group: p.group || "" });
