@@ -372,14 +372,23 @@ def _review_completion(prompt, model, base, headers,
     """One budgeted model call for the cadence review lane (patchable)."""
     import httpx
     from routes import assistant as A
-    resp = httpx.post(
-        A._openai_chat_url(base),
-        json={"model": model,
-              "messages": [{"role": "user", "content": prompt}],
-              "max_tokens": int(max_tokens), "temperature": float(temperature)},
-        headers=headers,
-        timeout=httpx.Timeout(connect=10.0, read=float(read_timeout),
-                              write=30.0, pool=10.0))
+    payload = {"model": model,
+               "messages": [{"role": "user", "content": prompt}],
+               "temperature": float(temperature)}
+    try:
+        mt = int(max_tokens)
+    except (TypeError, ValueError):
+        mt = 0
+    if mt > 0:
+        payload["max_tokens"] = mt
+    try:
+        rt = float(read_timeout)
+    except (TypeError, ValueError):
+        rt = 0.0
+    timeout = (httpx.Timeout(None) if rt <= 0 else
+               httpx.Timeout(connect=10.0, read=rt, write=30.0, pool=10.0))
+    resp = httpx.post(A._openai_chat_url(base), json=payload,
+                      headers=headers, timeout=timeout)
     resp.raise_for_status()
     data = resp.json() or {}
     choice = ((data.get("choices") or [{}])[0] or {})

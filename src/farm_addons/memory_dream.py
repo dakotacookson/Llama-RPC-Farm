@@ -19,8 +19,8 @@ INTERVAL = float(os.environ.get("FARM_DREAM_SECONDS", "86400") or 86400)
 MAX_RECORDS = int(os.environ.get("FARM_DREAM_MAX_RECORDS", "300") or 300)
 MAX_CHARS = int(os.environ.get("FARM_DREAM_MAX_CHARS", "60000") or 60000)
 MIN_RECORDS = int(os.environ.get("FARM_DREAM_MIN_RECORDS", "3") or 3)
-MAX_TOKENS = int(os.environ.get("FARM_DREAM_MAX_TOKENS", "16384") or 16384)
-READ_TIMEOUT = float(os.environ.get("FARM_DREAM_READ_TIMEOUT", "600") or 600)
+MAX_TOKENS = int(os.environ.get("FARM_DREAM_MAX_TOKENS", "0") or 0)
+READ_TIMEOUT = float(os.environ.get("FARM_DREAM_READ_TIMEOUT", "0") or 0)
 LOCK_TTL = 3600.0
 
 

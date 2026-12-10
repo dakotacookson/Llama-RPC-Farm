@@ -4584,7 +4584,7 @@ func dreamIntervalLabel(h float64) string {
 func (m *Model) dreamNowCmd() tea.Cmd {
 	client := m.client
 	return func() tea.Msg {
-		ctx, cancel := context.WithTimeout(context.Background(), 900*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 24*time.Hour)
 		defer cancel()
 		var out struct {
 			Ok        bool   `json:"ok"`
