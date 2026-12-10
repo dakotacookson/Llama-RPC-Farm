@@ -1441,7 +1441,7 @@ def test_memory_route_fallback_disables_thinking(monkeypatch):
     assert captured["body"]["chat_template_kwargs"]["enable_thinking"] is False
 
 
-def test_code_mode_prompt_is_focused(monkeypatch):
+def test_unified_prompt_is_focused(monkeypatch):
     import types
     monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
     monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
@@ -1451,23 +1451,14 @@ def test_code_mode_prompt_is_focused(monkeypatch):
         code_mode=True)
     out = assistant._dynamic_system_prompt(
         {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
-    assert "CODE MODE" in out
+    assert "Request handling" in out
     assert "smallest correct diff" in out
-    assert "failing test or tool call" in out
-    assert "prefer three similar lines" in out
-    assert "Report truthfully" in out
+    assert "test/lint/typecheck" in out
     assert "before the first tool call" in out
-    assert "do not spawn for a few reads" in out
     assert "Tool batching" in out
-    assert "never assume a dependency exists" in out
-    assert "test/lint/typecheck commands" in out
     assert "Tool schemas are injected separately" in out
-    assert "Brevity: direct answer" in out
     assert "Todo discipline" in out
-    assert "again after every step" in out
-    assert "Never batch updates" in out
-    assert "Never mark a blocked or failed step completed" in out
-    assert "Creating the list is not a stopping point" in out
+    assert "AGENTS.md" in out and "CLAUDE.md" in out
 
 
 def test_code_mode_setting_is_coerced_to_bool():
@@ -1522,7 +1513,7 @@ def test_code_prompt_checks_repo_instruction_files(monkeypatch):
     assert "AGENTS.md" in out and "CLAUDE.md" in out
 
 
-def test_code_mode_prompt_covers_spec_and_bugfix_workflow(monkeypatch):
+def test_unified_prompt_covers_code_workflow(monkeypatch):
     import types
     monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
     monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
@@ -1532,10 +1523,11 @@ def test_code_mode_prompt_covers_spec_and_bugfix_workflow(monkeypatch):
         code_mode=True)
     out = assistant._dynamic_system_prompt(
         {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
-    assert "current behavior" in out
-    assert "unchanged" in out
-    assert "plan or spec" in out
-    assert "Context discipline" in out
+    assert "Request handling" in out
+    assert "AGENTS.md" in out and "CLAUDE.md" in out
+    assert "neighboring files" in out
+    assert "smallest correct diff" in out
+    assert "report the exact commands and results" in out
 
 
 def test_answered_question_is_announced_to_every_client():
