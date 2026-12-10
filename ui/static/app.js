@@ -25018,12 +25018,23 @@ async function _asstDeleteChat(id = "") {
   _asst.deletedChatIds.add(cid);
   _asst.chatList = (_asst.chatList || []).filter(c => c.id !== cid);
   if (wasActive) {
-    // Stop the stream, but keep the old chat id until the DELETE returns:
-    // _asstSaveHistory() checks deletedChatIds, so the aborted turn cannot
-    // recreate or write into a freshly opened chat.
+    // Delete means delete: stop the stream and leave no active/new chat.
+    // _asstSaveHistory() also skips because the id is tombstoned.
     try { _asst.abort?.abort(); } catch (_) {}
     _asst.abort = null;
     _asst.busy = false; _asst.streaming = false; _asst.requestActive = false;
+    _asst.chatId = null;
+    _asst.activeChatMeta = null;
+    _asst.history = [];
+    _asst.pinnedDocs = [];
+    _asstTodos = [];
+    _asstAgentClose();
+    _asstAgentRows = [];
+    _asstAgentReported.clear();
+    _asstRenderTodos();
+    _asstRenderHistory();
+    _asstRenderAttachments();
+    _asstRenderAgents();
   }
   _asstRenderChatList();
   toast("Chat deleted", "warn");
@@ -25031,8 +25042,7 @@ async function _asstDeleteChat(id = "") {
   try {
     const r = await delP;
     _asst.chatList = (r.chats && r.chats.chats) || _asst.chatList;
-    if (wasActive) await _asstNewChat(true);
-    else _asstRenderChatList();
+    _asstRenderChatList();
   } catch (e) {
     toast("Could not delete chat: " + (e.message || e), "bad");
     _asst.deletedChatIds.delete(cid);

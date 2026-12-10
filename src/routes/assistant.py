@@ -2498,6 +2498,29 @@ async def delete_chat(chat_id: str, request: Request):
     ok = _delete_chat(owner, chat_id, key)
     if not ok:
         raise HTTPException(404, "chat not found")
+    # Kill the live ACP turn for this chat so it cannot keep streaming or
+    # send a late final event into a deleted conversation.
+    try:
+        turn = _ACTIVE_CHAT_TURNS.pop((owner, str(chat_id)), None)
+        if turn:
+            try:
+                turn["task"].cancel()
+            except Exception:
+                pass
+            try:
+                await turn["acp"].cancel(turn.get("sid") or "")
+            except Exception:
+                pass
+            try:
+                await _local_acp_close(turn.get("entry"))
+            except Exception:
+                pass
+            try:
+                _LOCAL_ACP.pop((owner, turn.get("session_key") or chat_id), None)
+            except Exception:
+                pass
+    except Exception:
+        pass
     assistant_agents.purge_chat(owner, chat_id)
     _purge_chat_records(owner, key, chat_id)
     assistant_events.publish(owner, {
@@ -10929,6 +10952,7 @@ def _backend_refusal_text(backend_id: str, res: dict) -> str:
 
 
 _LOCAL_ACP: dict = {}
+_ACTIVE_CHAT_TURNS: dict = {}
 _LOCAL_ACP_TTL = 7200.0
 _LOCAL_ACP_MAX = 8
 
@@ -11242,6 +11266,12 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                         _LOCAL_ACP.pop((owner, session_key), None)
                     raise
         prompt_task = asyncio.create_task(_run_prompt())
+        _active_key = (owner, str(getattr(c, "chat_id", "") or ""))
+        if getattr(c, "chat_id", ""):
+            _ACTIVE_CHAT_TURNS[_active_key] = {
+                "task": prompt_task, "acp": acp, "sid": sid,
+                "entry": entry, "session_key": session_key,
+            }
         reason_open = False
         reason_num = 0
         while True:
@@ -11345,6 +11375,11 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
         yield _sse({"error": type(e).__name__ + ": " + str(e)})
         completed = True
     finally:
+        try:
+            _active_key = (owner, str(getattr(c, "chat_id", "") or ""))
+            _ACTIVE_CHAT_TURNS.pop(_active_key, None)
+        except Exception:
+            pass
         # Never yield while the client is closing us (GeneratorExit); that
         # raised "async generator ignored GeneratorExit".
         if completed:
