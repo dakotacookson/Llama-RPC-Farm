@@ -11218,6 +11218,11 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 except Exception:
                     pass
         q: asyncio.Queue = asyncio.Queue()
+        try:
+            from farm_addons import tool_events as _tool_events
+            _tool_events.subscribe(owner, str(getattr(c, "chat_id", "") or ""), q)
+        except Exception:
+            _tool_events = None
         def on_event(ev):
             try:
                 q.put_nowait(("ev", ev))
@@ -11311,6 +11316,25 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 yield ": keepalive\n\n"
                 continue
             pstate["out"] = True
+            if kind == "tool_event":
+                try:
+                    _ev = payload if isinstance(payload, dict) else {}
+                    _tc = _ev.get("tool_call")
+                    _tr = _ev.get("tool_result")
+                    if isinstance(_tc, dict):
+                        _row = {"id": _tc.get("id") or "", "name": _tc.get("name") or "tool",
+                                "args": _tc.get("arguments") or {},
+                                "output": None, "status": "running"}
+                        tool_by_id[_row["id"]] = _row; tool_rows.append(_row)
+                    elif isinstance(_tr, dict):
+                        _row = tool_by_id.get(str(_tr.get("id") or ""))
+                        if _row is not None:
+                            _row["output"] = _tr.get("output")
+                            _row["status"] = _tr.get("status") or "completed"
+                except Exception:
+                    pass
+                yield _sse(payload)
+                continue
             if kind == "event":
                 yield _sse(payload)
                 continue
@@ -11425,6 +11449,11 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
         yield _sse({"error": type(e).__name__ + ": " + str(e)})
         completed = True
     finally:
+        try:
+            if _tool_events is not None:
+                _tool_events.unsubscribe(owner, str(getattr(c, "chat_id", "") or ""), q)
+        except Exception:
+            pass
         if prompt_task is not None and not prompt_task.done():
             prompt_task.cancel()
             try:
