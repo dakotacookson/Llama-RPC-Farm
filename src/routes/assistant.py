@@ -980,6 +980,14 @@ def _continue_targets(owner: str, key: str, request: Request,
             continue
         seen.add(mid)
         if mid.startswith("harness:"):
+            parts = mid.split(":")
+            hid = parts[1] if len(parts) > 1 else ""
+            hm = ":".join(parts[2:]) if len(parts) > 2 else ""
+            if not hid:
+                continue
+            out.append({"id": mid, "kind": "harness", "harness": hid,
+                        "harness_model": hm, "model": mid,
+                        "base": "", "headers": {}})
             continue
         if mid.startswith("prov:"):
             prov = _provider_for_model(owner, key, mid, extra=extra_providers)
@@ -1000,6 +1008,100 @@ def _continue_targets(owner: str, key: str, request: Request,
             out.append({"id": mid, "model": mid,
                         "base": _gateway_url(""), "headers": dict(local_headers)})
     return out
+
+
+def _convo_transcript(convo) -> str:
+    rows = []
+    for m in (convo or []):
+        if isinstance(m, dict):
+            role = str(m.get("role") or "")
+            content = m.get("content")
+            tcs = m.get("tool_calls") or []
+        else:
+            role = str(getattr(m, "role", "") or "")
+            content = getattr(m, "content", "")
+            tcs = getattr(m, "tool_calls", None) or []
+        if not role:
+            continue
+        if role == "tool":
+            rows.append("[tool result] " + str(content or ""))
+        elif role == "assistant":
+            rows.append("Assistant: " + str(content or ""))
+            for tc in tcs:
+                if not isinstance(tc, dict):
+                    continue
+                fn = (tc.get("function") or {})
+                rows.append("Tool call " + str(fn.get("name") or "") + " " +
+                            str(fn.get("arguments") or ""))
+        elif role == "user":
+            rows.append("User: " + str(content or ""))
+        elif role == "system":
+            rows.append("System: " + str(content or ""))
+    return "\n\n".join(rows)[-60000:]
+
+
+async def _harness_handoff(c, request, target, convo, emit) -> str:
+    """Continue an in-flight turn on an ACP harness after a quota failure.
+
+    Reuses the harness turn machinery with a transcript prompt so the agent
+    can pick up where the provider stopped. Streams deltas through emit().
+    """
+    hid = str(target.get("harness") or "")
+    hm = str(target.get("harness_model") or "")
+    if not hid:
+        raise RuntimeError("harness target missing id")
+    owner = _owner(request)
+    key = _store_key(request)
+    user = _login_name(request)
+    settings = _load_settings(owner, key)
+    prompt = ("You are continuing an in-flight Harness turn after the previous "
+              "provider hit its quota. Continue the task from this transcript. "
+              "Do not repeat work that is already complete.\n\n"
+              + _convo_transcript(convo))
+    c2 = ChatIn(model=str(getattr(c, "model", "") or ("harness:" + hid)),
+                messages=[Msg(role="user", content=prompt)], chat_id="")
+    local = False
+    try:
+        local = any(str(b.get("definition")) == hid
+                    for b in harness_local.detect_backends())
+    except Exception:
+        local = False
+    if local:
+        gen = _local_backend_stream(
+            c2, request, settings, hid, "", "continue-" + owner[:12],
+            owner, key, user, harness_model=hm)
+    else:
+        gen = _external_backend_chat(c2, request, settings, hid)
+    parts = []
+    final = ""
+    async for chunk in gen:
+        for line in str(chunk).splitlines():
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip()
+            if payload in ("", "[DONE]"):
+                continue
+            try:
+                ev = json.loads(payload)
+            except Exception:
+                continue
+            if not isinstance(ev, dict):
+                continue
+            if ev.get("error"):
+                raise RuntimeError(str(ev["error"]))
+            ch = ev.get("choices") or []
+            if ch and isinstance(ch[0], dict):
+                d = ch[0].get("delta") or {}
+                rc = d.get("reasoning_content")
+                if isinstance(rc, str) and rc:
+                    await emit(None, rc)
+                cc = d.get("content")
+                if isinstance(cc, str) and cc:
+                    parts.append(cc)
+                    await emit(cc, None)
+            if isinstance(ev.get("final"), str) and ev["final"]:
+                final = ev["final"]
+    return final or "".join(parts)
 
 
 def _openai_chat_url(base: str) -> str:
@@ -9827,6 +9929,36 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                 _prev = _targets[_ti]["id"]
                                 _ti += 1
                                 _t = _targets[_ti]
+                                if _t.get("kind") == "harness":
+                                    try:
+                                        await q.put(("event", {"continue": {
+                                            "from": _prev, "to": _t["id"],
+                                            "reason": str(detail)[:200]}}))
+                                    except Exception:
+                                        pass
+                                    _alog("continue_handoff from=%s to=%s",
+                                          _prev, _t["id"], level=logging.WARNING)
+
+                                    async def _emit_h(_c=None, _r=None):
+                                        nonlocal content_streamed
+                                        if _r:
+                                            await q.put(("delta", {
+                                                "reasoning_content": _r}))
+                                        if _c:
+                                            content_parts.append(_c)
+                                            content_streamed = True
+                                            await q.put(("delta", {"content": _c}))
+                                    try:
+                                        final = await _harness_handoff(
+                                            c, request, _t, convo, _emit_h)
+                                        if not final:
+                                            final = ("(The harness finished "
+                                                     "without text output.)")
+                                    except Exception as _he:  # noqa: BLE001
+                                        final = _model_failure_text(
+                                            str(_he), _t["id"])
+                                        final_status_msg = True
+                                    break
                                 model = _t["model"]
                                 base = _t["base"]
                                 req_headers = _t["headers"]
@@ -11458,6 +11590,30 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                                     await q.put(("event", {"continue": {
                                         "from": _t["id"], "to": _nxt["id"],
                                         "reason": str(detail)[:200]}}))
+                                    if _nxt.get("kind") == "harness":
+                                        async def _emit_p(_c=None, _r=None):
+                                            if _r:
+                                                await q.put(("line", "data: " + json.dumps(
+                                                    {"choices": [{"delta": {
+                                                        "reasoning_content": _r}}]})))
+                                            if _c:
+                                                await q.put(("line", "data: " + json.dumps(
+                                                    {"choices": [{"delta": {
+                                                        "content": _c}}]})))
+                                        try:
+                                            _txt = await _harness_handoff(
+                                                c, request, _nxt, c.messages,
+                                                _emit_p)
+                                        except Exception as _he:  # noqa: BLE001
+                                            await q.put(("error", _model_failure_text(
+                                                str(_he), _nxt["id"])))
+                                            return
+                                        if _txt:
+                                            await q.put(("line", "data: " + json.dumps(
+                                                {"choices": [{"delta": {
+                                                    "content": _txt}}]})))
+                                        await q.put(("done", None))
+                                        return
                                     _alog("continue_switch from=%s to=%s "
                                           "status=%s", _t["id"], _nxt["id"],
                                           up.status_code, level=logging.WARNING)

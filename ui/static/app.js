@@ -29149,6 +29149,29 @@ setInterval(() => {
       }
       html += "</optgroup>";
     }
+    let hs = [];
+    try { hs = (typeof _asstHarnessBackends !== "undefined" ? _asstHarnessBackends : []) || []; } catch (_) {}
+    for (const d of hs) {
+      if (!d || !d.available || !d.id) continue;
+      const base = (d.label || d.id) + (d.host ? " · " + d.host : "");
+      let rows = "";
+      const av = "harness:" + d.id;
+      seen.add(av);
+      rows += '<option value="' + esc(av) + '"' + (cur === av ? " selected" : "") +
+        ">" + esc(base + " · Auto") + "</option>";
+      for (const m of (d.models || [])) {
+        const mv = String(m.value || "");
+        if (!mv) continue;
+        const val = av + ":" + mv;
+        seen.add(val);
+        const nm = mv === "default"
+          ? "Auto" + (m.description ? " (" + m.description + ")" : "")
+          : String(m.name || mv);
+        rows += '<option value="' + esc(val) + '"' +
+          (cur === val ? " selected" : "") + ">" + esc(nm) + "</option>";
+      }
+      html += '<optgroup label="' + esc(base) + '">' + rows + "</optgroup>";
+    }
     if (cur && !seen.has(cur)) {
       html += '<option value="' + esc(cur) + '" selected>' + esc(cur) +
         " · unavailable</option>";
@@ -29184,6 +29207,9 @@ setInterval(() => {
       ]);
       const st = (sres && sres.settings) || {};
       cmState.chat = (cfg && cfg.chat) || [];
+      try {
+        if (typeof _asstLoadBackendPicker === "function") await _asstLoadBackendPicker();
+      } catch (_) {}
       cmState.order = Array.isArray(st.continue_order) ? st.continue_order.slice() : [];
       cmState.enabled = !!st.continue_mode;
       cmState.loaded = true;
