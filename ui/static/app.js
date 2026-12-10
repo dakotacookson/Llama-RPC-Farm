@@ -17925,10 +17925,16 @@ async function openGraphProvider(id) {
 const MEM_VIZ_PALETTE = ["#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24",
   "#fb7185", "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
 
-async function loadVizCollections() {
+async function loadVizCollections(auto) {
   const list = $("#memory-viz-list");
   const st = $("#memory-viz-status");
-  if (list) list.textContent = "loading…";
+  const prev = {};
+  document.querySelectorAll("[data-viz-coll]").forEach(c => {
+    prev[c.dataset.vizColl] = !!c.checked;
+  });
+  const prevObs = document.querySelector("[data-viz-obs]")?.checked;
+  const prevBrain = document.querySelector("[data-viz-brain]")?.checked;
+  if (list && !auto) list.textContent = "loading…";
   try {
     const r = await api("GET", "/api/addons/qdrant/collections");
     const names = r.collections || [];
@@ -17950,21 +17956,21 @@ async function loadVizCollections() {
     names.forEach((n, i) => {
       const color = palette[i % palette.length];
       html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
-        <input type="checkbox" data-viz-coll="${escHtml(n)}" checked>
+        <input type="checkbox" data-viz-coll="${escHtml(n)}" ${auto && n in prev ? (prev[n] ? "checked" : "") : "checked"}>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1; overflow-wrap:anywhere">${escHtml(n)}</span></label>`;
     });
     if (obs) {
       const color = palette[names.length % palette.length];
       html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
-        <input type="checkbox" data-viz-obs="1" checked>
+        <input type="checkbox" data-viz-obs="1" ${auto && prevObs !== undefined ? (prevObs ? "checked" : "") : "checked"}>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1">Obsidian vault</span></label>`;
     }
     if (brain) {
       const color = palette[(names.length + (obs ? 1 : 0)) % palette.length];
       html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
-        <input type="checkbox" data-viz-brain="1" checked>
+        <input type="checkbox" data-viz-brain="1" ${auto && prevBrain !== undefined ? (prevBrain ? "checked" : "") : "checked"}>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1">Harness brain</span></label>`;
     } else if (brainErr) {
@@ -17975,13 +17981,18 @@ async function loadVizCollections() {
     }
     if (st) st.textContent = names.length + " collections" + (obs ? " + Obsidian" : "")
       + (brain ? " + Harness brain" : (brainErr ? " + brain unavailable" : ""));
-    if (!list) return;
+    const sig = names.join("\n") + "|" + obs + "|" + brain + "|" + brainErr;
+    const added = auto && Object.keys(prev).length ? names.filter(n => !(n in prev)) : [];
+    if (auto && sig === _vizCollectionsSig) return added;
+    _vizCollectionsSig = sig;
+    if (!list) return added;
     if (!html) {
       list.innerHTML = '<span class="hint">No memory providers installed/granted.</span>';
-      return;
+      return added;
     }
     list.innerHTML = html;
-  } catch (e) { if (list) list.textContent = _friendlyError(e); }
+    return added;
+  } catch (e) { if (list) list.textContent = _friendlyError(e); return []; }
 }
 function _rgba(color, a) {
   color = String(color || "").trim();
@@ -18248,6 +18259,8 @@ function _vizRenderPointModal({ kind, coll, data }) {
 let _vizActivity = { ids: new Set(), colls: new Set(), at: 0, freshUntil: 0 };
 let _vizRev = 0;
 let _vizActivityTimer = null;
+let _vizCollectionsSig = null;
+let _vizCollectionsPolled = 0;
 let _vizDataRev = null;
 let _vizRerenderTimer = null;
 let _vizRerendering = false;
@@ -18326,6 +18339,15 @@ async function startVizActivityPolling() {
       else if (r.data_rev !== undefined && r.data_rev !== _vizDataRev) {
         _vizDataRev = r.data_rev;
         _scheduleVizRefresh();
+      }
+      if (Date.now() - _vizCollectionsPolled > 10000) {
+        _vizCollectionsPolled = Date.now();
+        loadVizCollections(true).then(added => {
+          if (added && added.length &&
+              $("#tab-addons-rag")?.classList.contains("active")) {
+            runMemoryViz({ append: true, keepView: true });
+          }
+        }).catch(() => {});
       }
     } catch (e) { /* ignore */ }
   };
