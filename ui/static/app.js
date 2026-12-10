@@ -18289,7 +18289,7 @@ function _scheduleVizRefresh() {
     const canvas = document.getElementById("memory-viz-canvas");
     if (!canvas || !canvas.offsetParent) { _vizDataStale = false; return; }
     _vizRefreshing = true;
-    try { await runMemoryViz({ append: true }); } catch (_) {}
+    try { await runMemoryViz({ append: true, keepView: true }); } catch (_) {}
     finally {
       _vizRefreshing = false;
       if (_vizDataStale) _scheduleVizRefresh();
@@ -19898,22 +19898,43 @@ async function runMemoryViz(opts) {
         counts.push(["Harness brain: " + (e.message || "unavailable"), 0]);
       }
     }
-    if (all.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
+    if (all.length < 2) {
+      if (_canvas) {
+        if (_canvas._vizRaf) { cancelAnimationFrame(_canvas._vizRaf); _canvas._vizRaf = 0; }
+        if (_canvas._vizMo) { try { _canvas._vizMo.disconnect(); } catch (_) {} _canvas._vizMo = null; }
+        const g = _canvas.getContext("2d");
+        if (g) g.clearRect(0, 0, _canvas.width, _canvas.height);
+        _canvas._vizAppend = null;
+        _canvas._vizIds = new Set();
+        _canvas._vizSig = null;
+      }
+      stopVizActivityPolling();
+      _vizDataStale = false;
+      if (meta) meta.textContent = "No points to graph.";
+      return;
+    }
     const mode = document.querySelector("#chips-viz-mode .hw-chip.active")?.dataset.vizMode || "points";
     const sig = JSON.stringify([chosen, obsOn, brainOn, maxTotal, mode]);
     if (opts.append && _canvas && _canvas._vizAppend && _canvas._vizSig === sig) {
       const known = _canvas._vizIds || new Set();
+      const allIds = new Set(all.map(p => String(p.id)));
+      let removed = 0;
+      for (const id of known) if (!allIds.has(id)) removed++;
       const fresh = all.filter(p => !known.has(String(p.id)));
-      if (!fresh.length) { _vizDataStale = false; return; }
-      const freshIds = new Set(fresh.map(p => String(p.id)));
-      const freshEdges = allEdges.filter(e =>
-        freshIds.has(String(e[0])) || freshIds.has(String(e[1])));
-      if (_canvas._vizAppend(fresh, freshEdges)) {
-        fresh.forEach(p => known.add(String(p.id)));
-        _canvas._vizIds = known;
-        if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
-        _vizDataStale = false;
-        return;
+      // Deletions cannot be appended: fall through to an in-place rebuild
+      // with the camera preserved. Additions keep the cheap append path.
+      if (!removed) {
+        if (!fresh.length) { _vizDataStale = false; return; }
+        const freshIds = new Set(fresh.map(p => String(p.id)));
+        const freshEdges = allEdges.filter(e =>
+          freshIds.has(String(e[0])) || freshIds.has(String(e[1])));
+        if (_canvas._vizAppend(fresh, freshEdges)) {
+          fresh.forEach(p => known.add(String(p.id)));
+          _canvas._vizIds = known;
+          if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
+          _vizDataStale = false;
+          return;
+        }
       }
     }
     if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
