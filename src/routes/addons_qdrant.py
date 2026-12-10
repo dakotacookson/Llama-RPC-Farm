@@ -66,10 +66,16 @@ async def rag_ingest(k: IngestIn, request: Request):
     """Chunk sources, embed them with a chosen model, upsert into Qdrant."""
     _require_admin()
     try:
+        try:
+            _key = (access.request_token_from_scope(request.scope)
+                    or access.request_key(request) or "")
+        except Exception:
+            _key = ""
         return await ingest.ingest(
             k.collection, k.model,
             [s.model_dump(exclude_none=True) for s in k.sources],
-            chunk_size=k.chunk_size, overlap=k.overlap, distance=k.distance)
+            chunk_size=k.chunk_size, overlap=k.overlap, distance=k.distance,
+            api_key=_key)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:

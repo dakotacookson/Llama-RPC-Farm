@@ -121,6 +121,15 @@ def _max_history() -> int:
 
 
 # ---------------- identity / history ----------------
+def _req_key(request) -> str:
+    """Resolve the caller's access key (Bearer/key or login cookie)."""
+    try:
+        return (access.request_token_from_scope(request.scope)
+                or access.request_key(request) or "")
+    except Exception:
+        return ""
+
+
 def _owner(request: Request) -> str:
     tok = (access.request_key(request)
            or access.request_token_from_scope(request.scope) or "").strip()
@@ -3874,7 +3883,7 @@ def _memory_ts(value):
 async def _save_memory(collection: str, model: str, content: str,
                       title: str = "", owner: str = "",
                       subject: str = "", predicate: str = "", object: str = "",
-                      valid_from=None, valid_to=None) -> str:
+                      valid_from=None, valid_to=None, api_key: str = "") -> str:
     text = str(content or "").strip()
     if not text:
         return "[error] memory content is empty"
@@ -3901,7 +3910,7 @@ async def _save_memory(collection: str, model: str, content: str,
                     + str(res.get("reason") or "ineligible"))
         except Exception as e:  # noqa: BLE001
             return f"[error] memory save failed: {e}"
-    vectors = await ingest.embed_texts(model, [text])
+    vectors = await ingest.embed_texts(model, [text], api_key=api_key)
     if not vectors or not vectors[0]:
         return "[error] embedding model returned no vector"
     pid = uuid.uuid4().hex
@@ -4113,7 +4122,7 @@ async def _recall(collection: str, model: str, query: str, k: int,
                 code_hits = []
             else:
                 code_hits = await memory_code.search_code(
-                    owner, query, k=pool_k)
+                    owner, query, k=pool_k, api_key=_req_key(request))
             if code_hits:
                 lanes.append(code_hits)
         except Exception:  # noqa: BLE001 - code search is optional
@@ -4145,7 +4154,9 @@ async def _recall(collection: str, model: str, query: str, k: int,
             legacy_timeout = max(0.1, float(os.environ.get(
                 "FARM_MEMORY_LEGACY_TIMEOUT", "8") or 8))
             vectors = await asyncio.wait_for(
-                ingest.embed_texts(model, [query]), timeout=legacy_timeout)
+                ingest.embed_texts(model, [query],
+                                   api_key=_req_key(request)),
+                timeout=legacy_timeout)
             if vectors and vectors[0]:
                 st, body = await asyncio.wait_for(
                     run_in_threadpool(
@@ -8192,7 +8203,7 @@ async def _execute_tool_text(name, args, spec, user, session,
             from farm_addons import memory_code
             res = await memory_code.index_codebase(
                 owner, workspace, str(args.get("collection") or ""),
-                str(spec.get("model") or ""))
+                str(spec.get("model") or ""), api_key=_req_key(request))
             return json.dumps(res, ensure_ascii=False)[:12000]
         except Exception as e:  # noqa: BLE001
             return f"[error] code index failed: {e}"
@@ -8226,6 +8237,7 @@ async def _execute_tool_text(name, args, spec, user, session,
                 owner=owner, subject=str(args.get("subject") or ""),
                 predicate=str(args.get("predicate") or ""),
                 object=str(args.get("object") or ""),
+                api_key=_req_key(request),
                 valid_from=args.get("valid_from"),
                 valid_to=args.get("valid_to"))
             ok = str(text).startswith("Saved")
@@ -13634,7 +13646,8 @@ async def assistant_ingest(k: IngestIn, request: Request):
         result = await ingest.ingest(k.collection, k.model, sources,
                                      chunk_size=k.chunk_size,
                                      overlap=k.overlap, distance=k.distance,
-                                     owner=_owner(request))
+                                     owner=_owner(request),
+                                     api_key=_req_key(request))
     except ValueError as e:
         _alog("ingest_rejected collection=%s error=%s", k.collection,
               str(e)[:400], level=logging.WARNING)
@@ -13712,7 +13725,8 @@ async def memory_create(k: MemoryCreateIn, request: Request):
     if not (k.model or "").strip():
         raise HTTPException(400, "embedding model is required to create a collection")
     try:
-        vectors = await ingest.embed_texts(k.model, ["hello"])
+        vectors = await ingest.embed_texts(k.model, ["hello"],
+                                           api_key=_req_key(request))
         dim = len(vectors[0]) if vectors and vectors[0] else 0
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"embedding failed: {e}")
@@ -13787,7 +13801,8 @@ async def memory_ensure(request: Request):
                 "reason": "no embedding model available"}
     model = emb[0]
     try:
-        vectors = await ingest.embed_texts(model, ["hello"])
+        vectors = await ingest.embed_texts(model, ["hello"],
+                                           api_key=_req_key(request))
         dim = len(vectors[0]) if vectors and vectors[0] else 0
     except Exception as e:  # noqa: BLE001
         return {"collection": name, "created": False, "available": True,
@@ -14100,7 +14115,8 @@ async def repo_index(k: RepoIndexIn, request: Request):
     try:
         res = await memory_code.index_codebase(
             owner, ws, str(k.collection or ""), model,
-            auto=_setting_bool(settings.get("auto_reindex")))
+            auto=_setting_bool(settings.get("auto_reindex")),
+            api_key=_req_key(request))
         _alog("repo_index_ok owner=%s ws=%s files=%s", owner, ws,
               (res.get("code_index") or {}).get("files"))
         return res
@@ -14140,7 +14156,8 @@ async def repo_auto(k: RepoAutoIn, request: Request):
     model = str(settings.get("embedding_model") or "").strip()
     if not model:
         raise HTTPException(400, "set an embedding model first")
-    await memory_code.index_codebase(owner, ws, "", model, auto=True)
+    await memory_code.index_codebase(owner, ws, "", model, auto=True,
+                                     api_key=_req_key(request))
     return {"ok": True, "enabled": True, "indexed": True}
 
 
@@ -14349,7 +14366,8 @@ async def brain_code_index(k: CodeIndexIn, request: Request):
     from farm_addons import memory_code
     try:
         return await memory_code.index_codebase(
-            owner, workspace, str(k.collection or ""), model)
+            owner, workspace, str(k.collection or ""), model,
+            api_key=_req_key(request))
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:  # noqa: BLE001
