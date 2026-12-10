@@ -76,7 +76,11 @@ function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks,
   for (const [ia, ib] of links) {
     const lv = levels ? Math.min(levels.get(ia) || 0, levels.get(ib) || 0) : 1;
     if (lv <= 0.01) continue;
-    if (colors) ctx.strokeStyle = colors[ia];
+    if (colors) {
+      const g = ctx.createLinearGradient(sx[ia], sy[ia], sx[ib], sy[ib]);
+      g.addColorStop(0, colors[ia]); g.addColorStop(1, colors[ib]);
+      ctx.strokeStyle = g;
+    }
     const dx = sx[ib] - sx[ia], dy = sy[ib] - sy[ia];
     ctx.globalAlpha = 0.10 * glow * lv;
     ctx.lineWidth = 1;
@@ -210,7 +214,11 @@ function _drawActivityLines(ctx, sx, sy, links, th, glow, ts, levels, colors) {
     const lv = levels ? Math.min(levels.get(a) || 0, levels.get(b) || 0) : 1;
     if (lv <= 0.01) continue;
     const pulse = 0.5 + 0.5 * Math.sin(tt / 260 + (a + b) % 7);
-    if (colors) ctx.strokeStyle = colors[a];
+    if (colors) {
+      const g = ctx.createLinearGradient(sx[a], sy[a], sx[b], sy[b]);
+      g.addColorStop(0, colors[a]); g.addColorStop(1, colors[b]);
+      ctx.strokeStyle = g;
+    }
     ctx.beginPath();
     ctx.moveTo(sx[a], sy[a]); ctx.lineTo(sx[b], sy[b]);
     ctx.globalAlpha = 0.10 * glow * (0.6 + 0.4 * pulse) * lv;
