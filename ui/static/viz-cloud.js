@@ -1,4 +1,4 @@
-// Point-cloud visualizer (loaded before app.js)
+// Point-cloud visualizer rebuilt on the Brain render loop
 
 function renderCloud3D(canvasId, points, opts) {
   opts = opts || {};
@@ -24,73 +24,40 @@ function renderCloud3D(canvasId, points, opts) {
     { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
   canvas._vizMo = mo;
 
-  const tx = new Float32Array(CAP), ty = new Float32Array(N), tz = new Float32Array(N);
-  const x0 = new Float32Array(CAP), y0 = new Float32Array(N), z0 = new Float32Array(N);
-  const cx = new Float32Array(CAP), cy = new Float32Array(N), cz = new Float32Array(N);
   const col = new Array(CAP), lab = new Array(CAP);
   const idA = new Array(CAP), collA = new Array(CAP);
   const idIndex = new Map();
+  const P = new Float32Array(CAP * 3);
   for (let i = 0; i < N; i++) {
-    const p = points[i];
-    const _id = String(p.id != null ? p.id : i);
+    const _id = String(points[i].id != null ? points[i].id : i);
     idA[i] = _id;
-    tx[i] = p.x; ty[i] = p.y; tz[i] = p.z;
-    const u = _vizHash01(_id, 21) * 2 - 1;
-    const a = _vizHash01(_id, 22) * Math.PI * 2;
-    const r = 1.7 + _vizHash01(_id, 23);
-    const s = Math.sqrt(1 - u * u);
-    x0[i] = r * s * Math.cos(a); y0[i] = r * s * Math.sin(a); z0[i] = r * u;
-    cx[i] = x0[i]; cy[i] = y0[i]; cz[i] = z0[i];
+    P[i * 3] = points[i].x;
+    P[i * 3 + 1] = points[i].y;
+    P[i * 3 + 2] = points[i].z;
     col[i] = th.accent;
-    lab[i] = p.label || "";
-    collA[i] = p.coll || "";
-    idIndex.set(idA[i], i);
+    lab[i] = points[i].label || "";
+    collA[i] = points[i].coll || "";
+    idIndex.set(_id, i);
   }
-  // Server supplies semantic kNN edges from the real vectors. If old data /
-  // a failed batch has no edges, fall back to same-collection spatial kNN.
-  let edges = _vizMapEdges(points, opts.edges);
-  if (!edges.length) {
-    const CELL = 0.16, K = 2, grid = new Map();
-    const gkey = (a, b, c) => a + "," + b + "," + c;
-    for (let i = 0; i < N; i++) {
-      const k = gkey(Math.floor(points[i].x / CELL), Math.floor(points[i].y / CELL), Math.floor(points[i].z / CELL));
-      let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
-    }
-    const seen = new Set();
-    for (let i = 0; i < N; i++) {
-      const ix = Math.floor(points[i].x / CELL), iy = Math.floor(points[i].y / CELL), iz = Math.floor(points[i].z / CELL);
-      const cand = [];
-      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-        const a = grid.get(gkey(ix + dx, iy + dy, iz + dz));
-        if (a) for (const j of a) if (j !== i && (points[j].coll || "") === (points[i].coll || "")) cand.push(j);
-      }
-      if (cand.length > 12) cand.sort((a, b) => {
-        const da = (points[a].x - points[i].x) ** 2 + (points[a].y - points[i].y) ** 2 + (points[a].z - points[i].z) ** 2;
-        const db = (points[b].x - points[i].x) ** 2 + (points[b].y - points[i].y) ** 2 + (points[b].z - points[i].z) ** 2;
-        return da - db;
-      });
-      for (let k = 0; k < Math.min(K, cand.length); k++) {
-        const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
-        if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
-      }
-    }
-  }
+  const edges = _vizMapEdges(points, opts.edges);
   const adj = _vizAdjacency(edges, N);
   _vizHideFocus();
 
-  const sxA = new Float32Array(CAP), syA = new Float32Array(N), dA = new Float32Array(N);
+  const sxP = new Float32Array(CAP), syP = new Float32Array(CAP), dzP = new Float32Array(CAP);
   const view = (opts.keepView && canvas._vizView) ||
-    { yaw: 0.6, pitch: -0.22, zoom: 1, hover: null };
+    { yaw: 0.7, pitch: -0.18, zoom: 1, hover: null };
   canvas._vizView = view;
   view.hover = null;
   const scale = Math.min(w, h) * 0.55;
   let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
   let suppressClick = false;
   let focusIdx = null, focusLast = null, focusAmt = 0, focusNeighbors = new Set();
+  let panX = 0, panY = 0;
   const FOCUS_ZOOM = 2.2;
   let actLevels = new Map(), actTarget = new Set(), actRev = -1;
+  const buckets = [[], [], []];
   const t0 = performance.now();
-  const entrance = (opts.entranceMs != null ? opts.entranceMs : 1400);
+  const entrance = (opts.entranceMs != null ? opts.entranceMs : 1600);
   const targetMs = N > 8000 ? 34 : N > 3000 ? 24 : 16;
 
   function frame(ts) {
@@ -101,59 +68,83 @@ function renderCloud3D(canvasId, points, opts) {
       raf = _vizNext(canvas, frame); return;
     }
     const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
-    if (auto) view.yaw += dt * 0.00013;
+    if (auto) view.yaw += dt * 0.00012;
     const elapsed = ts - t0;
+    const shellIn = Math.min(1, elapsed / 700);
     const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
     const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
-    const dist = 3.2;
     focusAmt += ((focusIdx != null ? 1 : 0) - focusAmt) * Math.min(1, (dt || 16) / 220);
     const zEff = view.zoom * (1 + (FOCUS_ZOOM - 1) * focusAmt);
-    for (let i = 0; i < N; i++) {
-      const delay = Math.min(800, i * (800 / Math.max(1, N)));
-      const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
-      const e = 1 - Math.pow(1 - tt, 3);
-      const ax = x0[i] + (tx[i] - x0[i]) * e;
-      const ay = y0[i] + (ty[i] - y0[i]) * e;
-      const az = z0[i] + (tz[i] - z0[i]) * e;
-      cx[i] = ax; cy[i] = ay; cz[i] = az;
-      const x1 = ax * cyaw - az * syaw;
-      const z1 = ax * syaw + az * cyaw;
-      const y1 = ay * cp - z1 * sp;
-      const z2 = ay * sp + z1 * cp;
-      const persp = dist / (dist + z2 * 0.6);
-      sxA[i] = w / 2 + x1 * scale * zEff * persp;
-      syA[i] = h / 2 - y1 * scale * zEff * persp;
-      dA[i] = z2;
-    }
-    // Keep the focused node centred while zoomed (fades back on exit).
-    if (focusLast != null && focusAmt > 0.001) {
-      const offx = (w / 2 - sxA[focusLast]) * focusAmt;
-      const offy = (h / 2 - syA[focusLast]) * focusAmt;
-      for (let i = 0; i < N; i++) { sxA[i] += offx; syA[i] += offy; }
-      if (focusIdx == null && focusAmt < 0.02) { focusAmt = 0; focusLast = null; }
-    }
+    if (focusIdx == null && focusAmt < 0.02) { focusAmt = 0; }
+
     ctx.clearRect(0, 0, w, h);
     const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
     bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-    const ep = Math.max(0, Math.min(1, (elapsed - 250) / 1200));
-    let edgeStep = N > 12000 ? 8 : N > 6000 ? 6 : N > 3000 ? 4 : 1;
-    // While activity is hot, halve the ambient-edge load so the pulse
-    // animation keeps its frame rate as the cloud grows.
-    if (glow > 0.15) edgeStep *= 2;
-    if (edges.length && ep > 0) {
-      ctx.strokeStyle = _rgba(th.text2, 0.09 * ep);
-      ctx.lineWidth = 0.6;
+
+    // shell: bucket lines by depth for depth-aware alpha
+    buckets[0].length = 0; buckets[1].length = 0; buckets[2].length = 0;
+    for (let s = 0; s < segs.length; s++) {
+      const a = segs[s][0], b = segs[s][1];
+      const rax = a.x * cyaw - a.z * syaw;
+      const raz = a.x * syaw + a.z * cyaw;
+      const ray = a.y * cp - raz * sp;
+      const raz2 = a.y * sp + raz * cp;
+      const rbx = b.x * cyaw - b.z * syaw;
+      const rbz = b.x * syaw + b.z * cyaw;
+      const rby = b.y * cp - rbz * sp;
+      const rbz2 = b.y * sp + rbz * cp;
+      const pa = 3.0 / (3.0 + raz2 * 0.9), pb = 3.0 / (3.0 + rbz2 * 0.9);
+      const ax = w / 2 + panX + rax * scale * zEff * pa;
+      const ay = h / 2 + panY - ray * scale * zEff * pa;
+      const bx = w / 2 + panX + rbx * scale * zEff * pb;
+      const by = h / 2 + panY - rby * scale * zEff * pb;
+      const d = (raz2 + rbz2) / 2;
+      const bi = d < -0.25 ? 0 : d < 0.35 ? 1 : 2;
+      buckets[bi].push(ax, ay, bx, by);
+    }
+    const alphas = [0.05, 0.12, 0.24];
+    for (let bi = 0; bi < 3; bi++) {
+      const arr = buckets[bi];
+      if (!arr.length) continue;
+      ctx.strokeStyle = _rgba(th.accent, alphas[bi] * shellIn * (1 - 0.35 * glow));
+      ctx.lineWidth = bi === 2 ? 1.1 : 0.8;
       ctx.beginPath();
-      for (let e = 0; e < edges.length; e += edgeStep) {
-        const a = edges[e][0], b = edges[e][1];
-        const dx = tx[a] - tx[b], dy = ty[a] - ty[b], dz = tz[a] - tz[b];
-        if (dx * dx + dy * dy + dz * dz > 0.55 * 0.55) continue;
-        ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]);
+      for (let k = 0; k < arr.length; k += 4) {
+        ctx.moveTo(arr[k], arr[k + 1]);
+        ctx.lineTo(arr[k + 2], arr[k + 3]);
       }
       ctx.stroke();
     }
 
+    // points
+    for (let i = 0; i < N; i++) {
+      const delay = Math.min(800, i * (800 / Math.max(1, N)));
+      const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
+      const e = 1 - Math.pow(1 - tt, 3);
+      const px0 = P[i * 3] * e, py0 = P[i * 3 + 1] * e,
+            pz0 = P[i * 3 + 2] * e;
+      const x1 = px0 * cyaw - pz0 * syaw;
+      const z1 = px0 * syaw + pz0 * cyaw;
+      const y1 = py0 * cp - z1 * sp;
+      const z2 = py0 * sp + z1 * cp;
+      const persp = 3.0 / (3.0 + z2 * 0.9);
+      sxP[i] = w / 2 + x1 * scale * zEff * persp;
+      syP[i] = h / 2 - y1 * scale * zEff * persp;
+      dzP[i] = z2;
+    }
+    if (focusLast != null && focusAmt > 0.001) {
+      panX = (w / 2 - sxP[focusLast]) * focusAmt;
+      panY = (h / 2 - syP[focusLast]) * focusAmt;
+      for (let i = 0; i < N; i++) { sxP[i] += panX; syP[i] += panY; }
+      if (focusIdx == null && focusAmt < 0.02) { panX = 0; panY = 0; focusLast = null; }
+    } else { panX = 0; panY = 0; }
+
+    const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
+    // Brain mode intentionally draws no static point-to-point lines: only the
+    // outline, the points, and activity lightning.
+
+    const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
     const hotTarget = _vizActivityActive() ? 1 : 0;
     const fadeMs = hotTarget > glow ? 380 : 900;
     glow += (hotTarget - glow) * Math.min(1, (dt || 16) / fadeMs);
@@ -172,32 +163,37 @@ function renderCloud3D(canvasId, points, opts) {
     }
     for (const i of actTarget) if (!actLevels.has(i)) actLevels.set(i, 0);
     const hot = glow > 0.02 || actLevels.size > 0;
-    canvas._vizDebug = { hot, glow: +glow.toFixed(3), act: actLevels.size,
-                         n: N, rev: _vizRev };
     // faint additive halo only
     const idleCol = _desat(th.accent, 0.72);
     ctx.globalCompositeOperation = "lighter";
     ctx.fillStyle = idleCol;
-    const breath = 0.9 + 0.1 * Math.sin(ts / 650);
     if (N <= 7000) {
-      ctx.globalAlpha = 0.045 * ep * breath * (1 - 0.3 * glow);
-      const gr = (N > 4000 ? 2.4 : 3.2) * breath;
+      ctx.globalAlpha = 0.045 * ep * pulse * (1 - 0.3 * glow);
       ctx.beginPath();
-      for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + gr, syA[i]); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); }
+      for (let i = 0; i < N; i++) {
+        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+        const gr = 2.0 + 2.4 * (1 - dep);
+        ctx.moveTo(sxP[i] + gr, syP[i]); ctx.arc(sxP[i], syP[i], gr, 0, 6.2832);
+      }
       ctx.fill();
     }
-    // solid cores: normal blending keeps the accent hue (no white blowout)
+    // solid cores: normal blending keeps the accent hue
     ctx.globalCompositeOperation = "source-over";
     ctx.fillStyle = idleCol;
-    ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.55 * glow);
-    const cr = N > 6000 ? 0.9 : 1.4;
+    ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.5 * glow);
     if (N > 3500) {
       for (let i = 0; i < N; i++) {
-        ctx.fillRect(sxA[i] - cr, syA[i] - cr, cr * 2, cr * 2);
+        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+        const cr = 0.8 + 1.1 * (1 - dep);
+        ctx.fillRect(sxP[i] - cr, syP[i] - cr, cr * 2, cr * 2);
       }
     } else {
       ctx.beginPath();
-      for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + cr, syA[i]); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); }
+      for (let i = 0; i < N; i++) {
+        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+        const cr = 0.8 + 1.1 * (1 - dep);
+        ctx.moveTo(sxP[i] + cr, syP[i]); ctx.arc(sxP[i], syP[i], cr, 0, 6.2832);
+      }
       ctx.fill();
     }
     if (hot) {
@@ -208,45 +204,49 @@ function renderCloud3D(canvasId, points, opts) {
         for (let k = 0; k < 120; k++) sampled.push(act[Math.floor(k * step)]);
         act = sampled;
       }
-      const lit = _boltLinksScreen(sxA, syA, allAct,
-        Math.min(w, h) * 0.22, edges, false);
+      const bolts = _boltLinks3D(P, allAct, 0.55, edges, false, true);
       const drawSet = new Set(act);
-      for (const [a, b] of lit) { drawSet.add(a); drawSet.add(b); }
-      _drawNeuronFiring(ctx, sxA, syA, Array.from(drawSet), th, glow, ts,
+      for (const [a, b] of bolts) { drawSet.add(a); drawSet.add(b); }
+      _drawNeuronFiring(ctx, sxP, syP, Array.from(drawSet), th, glow, ts,
                         460, false, edges, actLevels);
-      _drawActivityLines(ctx, sxA, syA, lit, th, glow, ts, actLevels);
+      _drawActivityLines(ctx, sxP, syP, bolts, th, glow, ts, actLevels);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
-    // Focused subgraph: the clicked node plus its direct neighbours.
+    // Focused subgraph: clicked node + its direct neighbours.
     if (focusLast != null && focusAmt > 0.01) {
       const fa = focusAmt;
-      ctx.globalCompositeOperation = "lighter";
-      ctx.strokeStyle = th.accent;
-      ctx.globalAlpha = 0.55 * fa;
-      ctx.lineWidth = 1.4;
+      // Selection-only lines: from the clicked node to its connected
+      // neighbours. Nothing is drawn unless a point is selected.
       const sel = focusIdx != null ? focusIdx : focusLast;
       if (sel != null) {
+        ctx.globalCompositeOperation = "lighter";
+        ctx.strokeStyle = th.accent;
+        ctx.globalAlpha = 0.55 * fa;
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
         for (const j of focusNeighbors) {
           if (j === sel) continue;
-          const dx = tx[sel] - tx[j], dy = ty[sel] - ty[j], dz = tz[sel] - tz[j];
+          const dx = P[sel * 3] - P[j * 3];
+          const dy = P[sel * 3 + 1] - P[j * 3 + 1];
+          const dz = P[sel * 3 + 2] - P[j * 3 + 2];
           if (dx * dx + dy * dy + dz * dz > 0.65 * 0.65) continue;
-          ctx.moveTo(sxA[sel], syA[sel]); ctx.lineTo(sxA[j], syA[j]);
+          ctx.moveTo(sxP[sel], syP[sel]); ctx.lineTo(sxP[j], syP[j]);
         }
         ctx.stroke();
       }
+      ctx.globalCompositeOperation = "lighter";
       ctx.fillStyle = th.accent;
       for (const j of focusNeighbors) {
-        ctx.globalAlpha = 0.85 * fa;
-        ctx.beginPath(); ctx.arc(sxA[j], syA[j], 2.4, 0, 6.2832); ctx.fill();
+        ctx.globalAlpha = 0.9 * fa;
+        ctx.beginPath(); ctx.arc(sxP[j], syP[j], 2.6, 0, 6.2832); ctx.fill();
       }
       if (focusIdx != null) {
         ctx.globalAlpha = 0.95 * fa;
         ctx.strokeStyle = th.text; ctx.lineWidth = 1.6;
-        ctx.beginPath(); ctx.arc(sxA[focusIdx], syA[focusIdx], 7, 0, 6.2832); ctx.stroke();
+        ctx.beginPath(); ctx.arc(sxP[focusIdx], syP[focusIdx], 7, 0, 6.2832); ctx.stroke();
         ctx.fillStyle = th.accent;
-        ctx.beginPath(); ctx.arc(sxA[focusIdx], syA[focusIdx], 3, 0, 6.2832); ctx.fill();
+        ctx.beginPath(); ctx.arc(sxP[focusIdx], syP[focusIdx], 3, 0, 6.2832); ctx.fill();
       }
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = "source-over";
@@ -254,39 +254,40 @@ function renderCloud3D(canvasId, points, opts) {
         const txt = String(lab[focusIdx] || "").slice(0, 70);
         ctx.font = "12px system-ui, sans-serif";
         const tw = Math.min(430, ctx.measureText(txt).width + 18);
-        let bx = sxA[focusIdx] + 10, by = syA[focusIdx] + 10;
-        if (bx + tw > w) bx = w - tw - 8;
-        if (by > h - 30) by = h - 34;
+        let bx2 = sxP[focusIdx] + 10, by2 = syP[focusIdx] + 10;
+        if (bx2 + tw > w) bx2 = w - tw - 8;
+        if (by2 > h - 30) by2 = h - 34;
         ctx.fillStyle = _rgba(th.surface, 0.96);
         ctx.strokeStyle = _rgba(th.accent, 0.7);
-        ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
+        ctx.fillRect(bx2, by2, tw, 24); ctx.strokeRect(bx2, by2, tw, 24);
         ctx.fillStyle = th.text; ctx.textAlign = "left";
-        ctx.fillText(txt, bx + 9, by + 16);
+        ctx.fillText(txt, bx2 + 9, by2 + 16);
       }
     }
+
     if (view.hover != null && view.hover < N) {
       const i = view.hover;
       ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.arc(sxA[i], syA[i], 5.5, 0, 6.2832); ctx.stroke();
+      ctx.beginPath(); ctx.arc(sxP[i], syP[i], 6, 0, 6.2832); ctx.stroke();
       const txt = String(lab[i] || "").slice(0, 70);
       ctx.font = "12px system-ui, sans-serif";
       const tw = Math.min(430, ctx.measureText(txt).width + 18);
-      let bx = sxA[i] + 10, by = syA[i] + 10;
-      if (bx + tw > w) bx = w - tw - 8;
-      if (by > h - 30) by = h - 34;
+      let bx2 = sxP[i] + 10, by2 = syP[i] + 10;
+      if (bx2 + tw > w) bx2 = w - tw - 8;
+      if (by2 > h - 30) by2 = h - 34;
       ctx.fillStyle = _rgba(th.surface, 0.96);
       ctx.strokeStyle = _rgba(th.accent, 0.5);
-      ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
+      ctx.fillRect(bx2, by2, tw, 24); ctx.strokeRect(bx2, by2, tw, 24);
       ctx.fillStyle = th.text; ctx.textAlign = "left";
-      ctx.fillText(txt, bx + 9, by + 16);
+      ctx.fillText(txt, bx2 + 9, by2 + 16);
     }
     raf = _vizNext(canvas, frame);
   }
 
   function pickNode(mx, my) {
-    let best = null, bd = 12 * 12;
+    let best = null, bd = 13 * 13;
     for (let i = 0; i < N; i++) {
-      const dx = sxA[i] - mx, dy = syA[i] - my, d2 = dx * dx + dy * dy;
+      const dx = sxP[i] - mx, dy = syP[i] - my, d2 = dx * dx + dy * dy;
       if (d2 < bd) { bd = d2; best = i; }
     }
     return best;
@@ -338,10 +339,8 @@ function renderCloud3D(canvasId, points, opts) {
   };
   canvas.onwheel = (e) => {
     e.preventDefault();
-    view.zoom = Math.max(0.12, Math.min(90, view.zoom * Math.exp(-e.deltaY * 0.0012)));
+    view.zoom = Math.max(0.2, Math.min(30, view.zoom * Math.exp(-e.deltaY * 0.0012)));
   };
-  // Native dblclick is unreliable here (the zoom moves the node); the click
-  // pair above opens the modal. Suppress the browser default only.
   canvas.ondblclick = (e) => { e.preventDefault(); };
   function append(newPoints, newEdges) {
     const add = (newPoints || []).filter(p => p && !idIndex.has(String(p.id)));
@@ -353,13 +352,7 @@ function renderCloud3D(canvasId, points, opts) {
       if (idIndex.has(_id)) continue;
       const i = N++;
       idA[i] = _id;
-      tx[i] = p.x; ty[i] = p.y; tz[i] = p.z;
-      const u = _vizHash01(_id, 21) * 2 - 1;
-      const a = _vizHash01(_id, 22) * Math.PI * 2;
-      const r = 1.7 + _vizHash01(_id, 23);
-      const ss = Math.sqrt(1 - u * u);
-      x0[i] = r * ss * Math.cos(a); y0[i] = r * ss * Math.sin(a); z0[i] = r * u;
-      cx[i] = x0[i]; cy[i] = y0[i]; cz[i] = z0[i];
+      P[i * 3] = p.x; P[i * 3 + 1] = p.y; P[i * 3 + 2] = p.z;
       col[i] = th.accent; lab[i] = p.label || ""; collA[i] = p.coll || "";
       idIndex.set(_id, i);
     }
@@ -379,7 +372,7 @@ function renderCloud3D(canvasId, points, opts) {
         const best = [];
         for (let j = 0; j < start; j++) {
           if ((collA[j] || "") !== (collA[i] || "")) continue;
-          const dx = tx[i]-tx[j], dy = ty[i]-ty[j], dz = tz[i]-tz[j];
+          const dx = P[i*3]-P[j*3], dy = P[i*3+1]-P[j*3+1], dz = P[i*3+2]-P[j*3+2];
           best.push([j, dx*dx+dy*dy+dz*dz]);
         }
         best.sort((a,b) => a[1]-b[1]);
@@ -391,17 +384,16 @@ function renderCloud3D(canvasId, points, opts) {
       }
     }
     if (newEdges && newEdges.length) {
-      // Cloud: place each new point at its connected neighbours.
       for (let i = start; i < N; i++) {
         const nb = adj.get(i) || [];
         if (!nb.length) continue;
         let ax = 0, ay = 0, az = 0, n = 0;
         for (const j of nb) {
           if (j === i) continue;
-          ax += tx[j]; ay += ty[j]; az += tz[j]; n++;
+          ax += P[j * 3]; ay += P[j * 3 + 1]; az += P[j * 3 + 2]; n++;
         }
         if (!n) continue;
-        tx[i] = ax / n; ty[i] = ay / n; tz[i] = az / n;
+        P[i * 3] = ax / n; P[i * 3 + 1] = ay / n; P[i * 3 + 2] = az / n;
       }
     }
     return true;
