@@ -28052,6 +28052,14 @@ function _asstStartSettingsStream() {
           } else {
             _asstRefreshChatList();
           }
+          if (msg.auto_continue && msg.chat_id === _asst.chatId &&
+              !_asst.busy && !_asst.requestActive && !_asst.streaming) {
+            const inp = $("#asst-input");
+            if (inp) { inp.value = String(msg.auto_continue); _asstAutoGrow(); }
+            toast("Sub-agent finished — continuing", "ok");
+            asstSend().catch(() => {});
+            return;
+          }
           if (msg.chat_id && msg.chat_id === _asst.chatId) {
             if (msg.action === "cleared") _asstSelectChat(msg.chat_id);
             else if (msg.action === "saved" &&

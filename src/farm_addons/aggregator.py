@@ -807,6 +807,7 @@ async def _farm_agent_tool(name: str, arguments: dict):
     a = assistant_agents.create(owner, tok,
                                 str(arguments.get("name") or task)[:80],
                                 model, task, parent_chat=_mcp_chat())
+    a["auto_continue"] = bool(arguments.get("auto_continue", True))
     try:
         a["max_rounds"] = A._dynamic_round_budget(model, task)
     except Exception:

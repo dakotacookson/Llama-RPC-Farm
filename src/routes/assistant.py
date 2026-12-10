@@ -213,7 +213,7 @@ _SETTINGS_KEYS = {
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
-    "memory_graph", "memory_rerank", "extract_model", "code_mode",
+    "memory_graph", "memory_rerank", "extract_model", "auto_dream_enabled", "code_mode",
 }
 
 _BOOL_SETTINGS = {
@@ -7981,6 +7981,36 @@ def _append_chat_message(owner: str, key: str, chat_id: str, msg: dict) -> bool:
         return False
 
 
+_CONTINUE_WINDOW = 3600.0
+_CONTINUE_MAX = 3
+_CONTINUE_HISTORY: dict = {}
+
+
+def _auto_continue_allowed(chat_id: str) -> bool:
+    now = time.time()
+    hist = [x for x in (_CONTINUE_HISTORY.get(chat_id) or [])
+            if now - x < _CONTINUE_WINDOW]
+    _CONTINUE_HISTORY[chat_id] = hist
+    if len(hist) >= _CONTINUE_MAX:
+        return False
+    hist.append(now)
+    return True
+
+
+def _continue_prompt(a: dict) -> str:
+    name = str(a.get("name") or a.get("id") or "sub-agent")
+    parts = [f"[continue] Sub-agent {name} finished."]
+    for key, label in (("summary", "Summary"),
+                       ("questions", "Questions"),
+                       ("next_steps", "Next steps")):
+        v = a.get(key)
+        if v:
+            parts.append(f"{label}: {str(v)[:1500]}")
+    parts.append("Continue the task using these next steps; ask the "
+                 "user only if a question truly blocks progress.")
+    return "\n\n".join(parts)
+
+
 def _post_agent_report_if_needed(agent: dict, ctx: dict | None) -> None:
     """Deliver a late sub-agent report into its parent chat."""
     ctx = ctx if isinstance(ctx, dict) else {}
@@ -8015,6 +8045,16 @@ def _post_agent_report_if_needed(agent: dict, ctx: dict | None) -> None:
     except Exception:
         pass
     _alog("agent_report_posted agent=%s chat=%s", aid, chat_id)
+    if bool(a.get("auto_continue", True)) and (
+            a.get("next_steps") or a.get("questions")):
+        if _auto_continue_allowed(chat_id):
+            try:
+                assistant_events.publish(owner, {
+                    "type": "chats", "action": "saved",
+                    "chat_id": chat_id,
+                    "auto_continue": _continue_prompt(a)})
+            except Exception:
+                pass
 
 
 def _board_nudge(agent: dict) -> str:
@@ -8686,6 +8726,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
                 owner, key, str(t.get("name") or task)[:80], model, task,
                 parent_chat=getattr(c, "chat_id", "") or "")
             a["max_rounds"] = 0  # unlimited; sub-agent applies soft nudges
+            a["auto_continue"] = bool(t.get("auto_continue", True))
             if prof:
                 a["agent_profile"] = prof.get("id") or ""
                 a["profile_system"] = str(prof.get("system") or "")
@@ -12718,6 +12759,24 @@ class DocumentIn(pydantic.BaseModel):
     collection: str
     doc_id: str
 
+
+
+
+@router.get("/api/assistant/memory/dream/status")
+async def memory_dream_status(request: Request):
+    from memory_dream import status as _dream_status
+    return _dream_status(_owner(request))
+
+
+@router.post("/api/assistant/memory/dream")
+async def memory_dream_run(request: Request):
+    from memory_dream import run as _dream_run
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    force = bool((body or {}).get("force"))
+    return await run_in_threadpool(_dream_run, _owner(request), None, force)
 
 @router.post("/api/assistant/memory/document")
 async def memory_document(k: DocumentIn, request: Request):

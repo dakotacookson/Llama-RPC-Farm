@@ -1431,7 +1431,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if action == "created" || action == "deleted" ||
 				action == "saved" || action == "cleared" {
 				cmds = append(cmds, m.loadChats())
-				if action == "saved" && !m.busy &&
+				ac, _ := msg.ev["auto_continue"].(string)
+				if ac != "" && fmt.Sprint(msg.ev["chat_id"]) == m.chat.ID && !m.busy {
+					cmds = append(cmds, m.beginSend(ac))
+				} else if action == "saved" && !m.busy &&
 					fmt.Sprint(msg.ev["chat_id"]) == m.chat.ID &&
 					m.chat.ID != "" {
 					cmds = append(cmds, m.loadChat(m.chat.ID))
