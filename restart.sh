@@ -25,6 +25,12 @@ if [ -f "$SCRIPT_DIR/config/runtime.env" ]; then
 fi
 PORT=8199
 LOG=/tmp/llama-web.log
+_T0=$(date +%s)
+CONFIG_DIR="$SCRIPT_DIR/config"
+mkdir -p "$CONFIG_DIR" 2>/dev/null || true
+RLOG="$CONFIG_DIR/restart.log"
+_rlog() { printf '%s [restart] %s\n' "$(date -Is 2>/dev/null || date)" "$*" >> "$RLOG" 2>/dev/null || true; }
+_rlog "invoked args=[$*] mode=${1:-full} caller=$(ps -o args= -p "$PPID" 2>/dev/null | head -c 300)"
 
 # Debounce duplicate restarts (double-click, a second tab, or a retry during the
 # ~1 min boot): a restart requested within this window is ignored, so it cannot
@@ -37,6 +43,7 @@ if [ -f "$RESTART_LOCK" ]; then
   case "$_last" in ''|*[!0-9]*) _last=0 ;; esac
   if [ $((_now - _last)) -lt "$RESTART_DEBOUNCE" ] && [ "${FARM_RESTART_FORCE:-0}" != "1" ]; then
     echo "Another restart began $((_now - _last))s ago; ignoring this duplicate (FARM_RESTART_FORCE=1 to force)."
+    _rlog "debounced: last restart ${_now}s - ${_last}s = $((_now - _last))s ago"
     exit 0
   fi
 fi
@@ -57,6 +64,32 @@ _ui_base() {
   else
     echo "http://127.0.0.1:$PORT"
   fi
+}
+
+_ui_ready() {
+  curl -sk -m 2 "https://127.0.0.1:$PORT/health" 2>/dev/null | grep -Eq '"ready"[[:space:]]*:[[:space:]]*true' && return 0
+  curl -s  -m 2 "http://127.0.0.1:$PORT/health"  2>/dev/null | grep -Eq '"ready"[[:space:]]*:[[:space:]]*true' && return 0
+  return 1
+}
+
+wait_ready() {
+  local t0=$(date +%s) limit=${FARM_RESTART_WAIT:-180} last=""
+  while :; do
+    if _ui_ready; then
+      _rlog "ready after $(( $(date +%s) - t0 ))s"
+      return 0
+    fi
+    last=$(curl -sk -m 2 "https://127.0.0.1:$PORT/health" 2>/dev/null | head -c 200)
+    if [ $(( $(date +%s) - t0 )) -ge "$limit" ]; then
+      _rlog "ready TIMEOUT after ${limit}s last=$last"
+      echo "WARNING: UI not ready after ${limit}s (last: $last)"
+      return 1
+    fi
+    if [ $(( $(date +%s) - t0 )) -gt 0 ] && [ $(( $(date +%s) - t0 )) % 10 -eq 0 ]; then
+      _rlog "waiting ready $(( $(date +%s) - t0 ))s health=$last"
+    fi
+    sleep 1
+  done
 }
 
 usage() {
@@ -175,18 +208,31 @@ start_swap() {
 
 if [ "$MODE" = "ui" ]; then
   echo "Restarting web UI only (llama-swap and models left running)..."
+  _rlog "UI-only restart: freeing port"
   free_ui_port
+  _rlog "UI-only restart: starting UI"
   start_ui
+  wait_ready || true
+  rm -f "$RESTART_LOCK" 2>/dev/null || true
+  _rlog "UI-only restart done in $(( $(date +%s) - _T0 ))s"
   echo "Serving checkout: $SCRIPT_DIR"
   echo "Done (UI-only)."
   exit 0
 fi
 
 echo "Full restart: stopping daemons/models on all machines..."
+_rlog "full restart: stop swap"
 stop_swap_local
+_rlog "full restart: stop all llama"
 stop_all_llama
+_rlog "full restart: free port"
 free_ui_port
+_rlog "full restart: start swap"
 start_swap
+_rlog "full restart: start UI"
 start_ui
+wait_ready || true
+rm -f "$RESTART_LOCK" 2>/dev/null || true
+_rlog "full restart done in $(( $(date +%s) - _T0 ))s"
 echo "Serving checkout: $SCRIPT_DIR"
 echo "Done (full)."

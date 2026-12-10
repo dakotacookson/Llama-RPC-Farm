@@ -122,11 +122,33 @@ async def restart_app(request: Request):
     # booting: otherwise a second click/tab re-runs restart.sh and kills the
     # instance the first restart just launched (the "reconnects twice" bug).
     import time as _time
+    project_root = os.path.dirname(os.path.dirname(
+        os.path.dirname(os.path.abspath(__file__))))
+
+    def _rlog(msg):
+        try:
+            path = os.path.join(project_root, "config", "restart.log")
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "a", encoding="utf-8") as f:
+                f.write("%s [api-restart] %s\n" % (
+                    _time.strftime("%Y-%m-%dT%H:%M:%S"), msg))
+        except Exception:
+            pass
+
     lock = os.path.join(tempfile.gettempdir(), "llama-web.restart.lock")
     try:
         if os.path.exists(lock) and _time.time() - os.path.getmtime(lock) < 120:
+            _rlog("duplicate ignored (lock age %.1fs) client=%r" % (
+                _time.time() - os.path.getmtime(lock),
+                request.headers.get("x-assistant-client")))
             return {"status": "already_restarting",
                     "message": "A restart was started moments ago; duplicate ignored."}
+    except Exception:
+        pass
+    try:
+        _rlog("requested client=%r ua=%r" % (
+            request.headers.get("x-assistant-client"),
+            (request.headers.get("user-agent") or "")[:100]))
     except Exception:
         pass
     try:
@@ -153,11 +175,12 @@ async def restart_app(request: Request):
     # branch below remains the fallback (and covers installs without restart.sh).
     script = os.path.join(project_root, "restart.sh")
     if os.name != "nt" and os.path.exists(script):
+        _rlog("launching %s --full (py=%s)" % (script, py))
         _sp.Popen(["/bin/bash", script, "--full"], start_new_session=True,
                   close_fds=True, stdout=_sp.DEVNULL, stderr=_sp.DEVNULL)
         return {"status": "restarting",
                 "message": "Full restart started (llama-swap + all machines). "
-                           "It will be back in ~5s at http://127.0.0.1:8199"}
+                           "It usually takes 20–30s to be ready again."}
     if os.name == "nt":
         # Windows: PowerShell — kill daemons + port owner, then start
         # detached (Start-Process survives the parent).
@@ -170,6 +193,7 @@ async def restart_app(request: Request):
             f"Start-Process -FilePath '{py}' -ArgumentList '\"{app_path}\"' "
             f"-WindowStyle Hidden -RedirectStandardOutput '{log}' -RedirectStandardError '{log}.err'"
         )
+        _rlog("launching powershell restart app=%s" % app_path)
         _sp.Popen(["powershell", "-NoProfile", "-Command", ps],
                   start_new_session=True, close_fds=True)
     else:
