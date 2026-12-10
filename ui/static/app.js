@@ -18695,7 +18695,7 @@ function renderCloud3D(canvasId, points, opts) {
   let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
   let suppressClick = false;
   let focusIdx = null, focusLast = null, focusAmt = 0, focusNeighbors = new Set();
-  const FOCUS_ZOOM = 3.2;
+  const FOCUS_ZOOM = 2.2;
   let actCache = [], actRev = -1;
   const t0 = performance.now();
   const entrance = (opts.entranceMs != null ? opts.entranceMs : 1400);
@@ -18800,7 +18800,7 @@ function renderCloud3D(canvasId, points, opts) {
       _drawNeuronFiring(ctx, sxA, syA, actCache, th, glow, ts, 460, false,
                         edges);
       const bolts = _boltLinksScreen(sxA, syA, actCache,
-        Math.min(w, h) * 0.22, edges, false);
+        Math.min(w, h) * 0.22, edges, true);
       _drawLightning(ctx, sxA, syA, actCache, bolts, th, glow, ts);
     }
     ctx.globalAlpha = 1;
@@ -18812,13 +18812,17 @@ function renderCloud3D(canvasId, points, opts) {
       ctx.strokeStyle = th.accent;
       ctx.globalAlpha = 0.55 * fa;
       ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      for (const [a, b] of edges) {
-        const aIn = a === focusLast || focusNeighbors.has(a);
-        const bIn = b === focusLast || focusNeighbors.has(b);
-        if (aIn && bIn) { ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]); }
+      const sel = focusIdx != null ? focusIdx : focusLast;
+      if (sel != null) {
+        ctx.beginPath();
+        for (const j of focusNeighbors) {
+          if (j === sel) continue;
+          const dx = tx[sel] - tx[j], dy = ty[sel] - ty[j], dz = tz[sel] - tz[j];
+          if (dx * dx + dy * dy + dz * dz > 0.65 * 0.65) continue;
+          ctx.moveTo(sxA[sel], syA[sel]); ctx.lineTo(sxA[j], syA[j]);
+        }
+        ctx.stroke();
       }
-      ctx.stroke();
       ctx.fillStyle = th.accent;
       for (const j of focusNeighbors) {
         ctx.globalAlpha = 0.85 * fa;
