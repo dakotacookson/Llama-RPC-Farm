@@ -18947,6 +18947,30 @@ function renderCloud3D(canvasId, points, opts) {
         }
       }
     }
+    if (newEdges && newEdges.length) {
+      // Snap each new point to the surface vertex nearest its connected
+      // neighbours, keeping clusters on the brain and together.
+      for (let i = start; i < N; i++) {
+        const nb = adj.get(i) || [];
+        if (!nb.length) continue;
+        let ax = 0, ay = 0, az = 0, n = 0;
+        for (const j of nb) {
+          if (j === i) continue;
+          ax += P[j * 3]; ay += P[j * 3 + 1]; az += P[j * 3 + 2]; n++;
+        }
+        if (!n) continue;
+        ax /= n; ay /= n; az /= n;
+        let best = 0, bd = Infinity;
+        for (let k = 0; k < VL; k++) {
+          const dx = V[k].x - ax, dy = V[k].y - ay, dz = V[k].z - az;
+          const d = dx * dx + dy * dy + dz * dz;
+          if (d < bd) { bd = d; best = k; }
+        }
+        P[i * 3] = V[best].x;
+        P[i * 3 + 1] = V[best].y;
+        P[i * 3 + 2] = V[best].z;
+      }
+    }
     return true;
   }
   canvas._vizAppend = append;
@@ -19823,6 +19847,21 @@ function renderBrain3D(canvasId, points, opts) {
           let ai = adj.get(i); if (!ai) { ai = []; adj.set(i, ai); } ai.push(j);
           let aj = adj.get(j); if (!aj) { aj = []; adj.set(j, aj); } aj.push(i);
         }
+      }
+    }
+    if (newEdges && newEdges.length) {
+      // Place each new point at its connected neighbours instead of a
+      // random hash spot, so semantic clusters stay together.
+      for (let i = start; i < N; i++) {
+        const nb = adj.get(i) || [];
+        if (!nb.length) continue;
+        let ax = 0, ay = 0, az = 0, n = 0;
+        for (const j of nb) {
+          if (j === i) continue;
+          ax += tx[j]; ay += ty[j]; az += tz[j]; n++;
+        }
+        if (!n) continue;
+        tx[i] = ax / n; ty[i] = ay / n; tz[i] = az / n;
       }
     }
     return true;
