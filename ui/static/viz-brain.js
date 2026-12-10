@@ -522,7 +522,8 @@ function renderBrain3D(canvasId, points, opts) {
     idIndex.set(idA[i], i);
   }
   rebuildColorGroups();
-  const edges = _brainEdges(points);
+  const edges = (opts.edges && opts.edges.length)
+    ? _vizMapEdges(points, opts.edges) : _brainEdges(points);
   const adj = _vizAdjacency(edges, N);
   _vizHideFocus();
 
