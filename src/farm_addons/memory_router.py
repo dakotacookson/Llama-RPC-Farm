@@ -40,13 +40,45 @@ def _safe(value, fallback="user") -> str:
             or fallback)
 
 
+def _obsidian_allow():
+    """Allowed Obsidian vault names for THIS key.
+
+    None = all (console / admin / memory_pools "*" / legacy); a set = exact
+    names (empty = no Obsidian access).
+    """
+    try:
+        import access
+        h = access.request_auth_headers() or {}
+        tok = str(h.get("authorization") or h.get("x-api-key") or "").strip()
+        if tok.lower().startswith("bearer "):
+            tok = tok[7:].strip()
+        if not tok:
+            return None
+        rec = access.key_record(tok)
+        if not rec:
+            return set()
+        if rec.get("admin") or rec.get("memory_all"):
+            return None
+        return (rec.get("memory") or {}).get("obsidian", set())
+    except Exception:
+        return None
+
+
 def _vault() -> str:
     try:
         from . import obsidian
         value = str(obsidian.settings().get("vault_dir") or "").strip()
     except Exception:
         value = ""
-    return value if value and os.path.isdir(value) else ""
+    if not value or not os.path.isdir(value):
+        return ""
+    allow = _obsidian_allow()
+    if allow is None:
+        return value
+    base = os.path.basename(value.rstrip("/\\"))
+    if base in allow or "*" in allow:
+        return value
+    return ""
 
 
 def notes_available() -> bool:
