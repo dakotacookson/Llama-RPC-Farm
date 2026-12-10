@@ -4831,6 +4831,17 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
                         f'{assistant_name}.')
     if (c.system_prompt or "").strip():
         parts.append("User instructions:\n" + c.system_prompt.strip())
+    try:
+        from farm_addons import memory_brain as _mb
+        _core = _mb.core_get(_owner(request), "MEMORY").strip()
+        if _core:
+            parts.append(
+                "Current memory (short-term - the user's current "
+                "preferences and facts; may be partial; use "
+                "search_memory for long-term details):\n"
+                + _core[:4000])
+    except Exception:
+        pass
     return "\n\n".join(parts)
 
 
