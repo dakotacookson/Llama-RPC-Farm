@@ -18433,14 +18433,16 @@ function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks,
 }
 
 
-function _boltLinks3D(P, act, maxD, realEdges) {
+function _boltLinks3D(P, act, maxD, realEdges, requireBoth, allowFallback) {
   const A = act.length, out = [], seen = new Set();
   const md2 = maxD * maxD;
   const actSet = new Set(act);
   if (realEdges && realEdges.length) {
     for (const e of realEdges) {
       const ia = e[0], ib = e[1];
-      if (!actSet.has(ia) && !actSet.has(ib)) continue;
+      if (requireBoth) {
+        if (!actSet.has(ia) || !actSet.has(ib)) continue;
+      } else if (!actSet.has(ia) && !actSet.has(ib)) continue;
       const i3 = ia * 3, j3 = ib * 3;
       const dx = P[i3] - P[j3], dy = P[i3+1] - P[j3+1], dz = P[i3+2] - P[j3+2];
       if (dx*dx + dy*dy + dz*dz > md2) continue;
@@ -18450,7 +18452,7 @@ function _boltLinks3D(P, act, maxD, realEdges) {
       out.push([ia, ib]);
       if (out.length >= 80) return out;
     }
-    return out;
+    if (!allowFallback) return out;
   }
   for (let a = 0; a < A; a++) {
     const ia = act[a], i3 = ia * 3;
@@ -19619,8 +19621,8 @@ function renderBrain3D(canvasId, points, opts) {
       // Server edges are real semantic/entity links, so keep them all (the
       // orbit routing keeps them outside the brain). Only fallback spatial
       // edges are capped, to avoid arbitrary cross-brain chords.
-      const edgeCap = (opts.edges && opts.edges.length) ? 5.0 : 0.62;
-      const bolts = _boltLinks3D(P, act, edgeCap, edges);
+      const edgeCap = (opts.edges && opts.edges.length) ? 1.1 : 0.62;
+      const bolts = _boltLinks3D(P, act, edgeCap, edges, true, false);
       _drawLightning(ctx, sxP, syP, act, bolts, th, glow, ts,
                      { orbit: true, cx: w / 2, cy: h / 2 });
     }
