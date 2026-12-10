@@ -12,7 +12,7 @@ import time
 _LOCK = threading.Lock()
 _EVENTS = []          # fallback only (ts, collection, ids tuple, op)
 _MAX = 2000
-_WINDOW = 30.0
+_WINDOW = 120.0
 _DATA_REV = 0
 _DIR = os.path.expanduser("~/.llama-rpc-farm")
 _PATH = os.path.join(_DIR, "activity.jsonl")
