@@ -18261,21 +18261,27 @@ let _vizActivityTimer = null;
 let _vizDataRev = null;
 let _vizRerenderTimer = null;
 let _vizRerendering = false;
+let _vizDataStale = false;
 function _scheduleVizRefresh() {
-  const canvas = document.getElementById("memory-viz-canvas");
-  if (!canvas || !canvas.offsetParent) return;
-  _vizActivity.freshUntil = Math.max(_vizActivity.freshUntil, Date.now() + 4000);
-  if (_vizRerenderTimer) return;
-  _vizRerenderTimer = setTimeout(async () => {
-    _vizRerenderTimer = null;
-    if (_vizRerendering) return;
-    const focus = document.getElementById("memory-viz-focus");
-    if (focus && focus.style.display !== "none") return;
-    _vizRerendering = true;
-    try { await runMemoryViz({ keepView: true }); } catch (_) {}
-    _vizRerendering = false;
-  }, 3500);
+  // Data changed, but a full re-render only happens on an explicit
+  // "Visualize" click or when the user returns to the page. Activity
+  // pulses keep animating on the existing graph.
+  _vizDataStale = true;
 }
+async function _vizRefreshIfStale() {
+  const canvas = document.getElementById("memory-viz-canvas");
+  if (!_vizDataStale || !canvas || !canvas.offsetParent) return;
+  _vizDataStale = false;
+  try { await runMemoryViz({ keepView: true }); } catch (_) {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) _vizRefreshIfStale();
+});
+document.addEventListener("click", (e) => {
+  if (e.target.closest && e.target.closest('nav button[data-tab="addons-rag"]')) {
+    setTimeout(_vizRefreshIfStale, 250);
+  }
+});
 
 function _vizActivityActive() {
   return Date.now() < _vizActivity.freshUntil &&
@@ -19678,6 +19684,7 @@ async function runMemoryViz(opts) {
       entranceMs: opts.keepView ? 0 : 1600, keepView: !!opts.keepView });
     else renderCloud3D("memory-viz-canvas", all, {
       entranceMs: opts.keepView ? 0 : 1500, keepView: !!opts.keepView });
+    _vizDataStale = false;
     startVizActivityPolling();
   } catch (e) { if (meta) meta.textContent = e.message; }
 }
