@@ -30,7 +30,7 @@ function renderCity(canvasId, points, opts) {
   const districts = Array.from(groups.values()).sort((a, b) => b.ids.length - a.ids.length);
   const DN = districts.length;
   const dcols = Math.ceil(Math.sqrt(DN)), drows = Math.ceil(DN / dcols);
-  const gap = 10;
+  const gap = 34;
   let cellW = 150, cellH = 150;
   for (const d of districts) {
     const n = d.ids.length;
@@ -97,74 +97,78 @@ function renderCity(canvasId, points, opts) {
     const bg = ctx.createRadialGradient(w/2, h/2, 0, w/2, h/2, Math.max(w,h)/1.05);
     bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-    // dot grid
-    const gs = 22 * Math.max(0.6, Math.min(1.8, zoom));
-    ctx.fillStyle = _rgba(th.text2, 0.10);
-    for (let x = (panX % gs); x < w; x += gs) for (let y = (panY % gs); y < h; y += gs) {
+    // asphalt grain
+    ctx.fillStyle = _rgba(th.text2, 0.035);
+    for (let i = 0; i < 420; i++) {
+      const x = ((i * 97 + 13) % 1000) / 1000 * w;
+      const y = ((i * 57 + 71) % 1000) / 1000 * h;
       ctx.fillRect(x, y, 1, 1);
     }
 
-    // district boards
+    // city blocks / sidewalks
     for (const d of districts) {
       const [x, y] = S(d.x, d.y);
       const dw = d.w * baseScale * zoom, dh = d.h * baseScale * zoom;
-      ctx.fillStyle = _rgba(d.color, 0.045);
-      ctx.strokeStyle = _rgba(d.color, 0.28);
-      ctx.lineWidth = 1;
-      roundRect(ctx, x, y, dw, dh, 7); ctx.fill(); ctx.stroke();
-      ctx.font = "600 10px system-ui, sans-serif";
-      ctx.fillStyle = _rgba(d.color, 0.85);
-      ctx.textAlign = "left";
-      ctx.fillText(d.key + " · " + d.ids.length, x + 9, y + 13);
+      ctx.fillStyle = _rgba(th.surface, 0.55);
+      ctx.strokeStyle = _rgba(th.text2, 0.30);
+      ctx.lineWidth = Math.max(1, 2 * baseScale * zoom);
+      roundRect(ctx, x, y, dw, dh, 3); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = _rgba(d.color, 0.035);
+      roundRect(ctx, x, y, dw, dh, 3); ctx.fill();
     }
 
-    // circuit traces
-    ctx.globalCompositeOperation = "lighter";
-    for (const [a, b] of edges) {
-      const pa = nodes[a], pb = nodes[b];
-      const [x1, y1] = S(pa.x, pa.y), [x2, y2] = S(pb.x, pb.y);
-      const la = actLevels.get(a) || 0, lb = actLevels.get(b) || 0;
-      const lv = Math.min(la, lb);
-      if (lv > 0.02) {
-        ctx.strokeStyle = _rgba(points[a].color || th.accent, 0.45 * lv);
-        ctx.lineWidth = 1.4;
-      } else {
-        ctx.strokeStyle = _rgba(th.text2, 0.075);
-        ctx.lineWidth = 0.7;
-      }
-      ctx.beginPath();
-      ctx.moveTo(x1, y1);
-      // orthogonal-ish circuit route
-      const mx = (x1 + x2) / 2;
-      ctx.lineTo(mx, y1); ctx.lineTo(mx, y2); ctx.lineTo(x2, y2);
-      ctx.stroke();
+    // lane markings in the street gaps
+    ctx.save();
+    ctx.strokeStyle = _rgba("#f2c94c", 0.28);
+    ctx.lineWidth = Math.max(1, 1.3 * baseScale * zoom);
+    ctx.setLineDash([10, 12]);
+    for (let c = 0; c < dcols - 1; c++) {
+      const gx = c * (cellW + gap) + cellW + gap / 2;
+      const [x1, y1] = S(gx, -gap), [x2, y2] = S(gx, worldH + gap);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
     }
-    ctx.globalCompositeOperation = "source-over";
+    for (let r = 0; r < drows - 1; r++) {
+      const gy = r * (cellH + gap) + cellH + gap / 2;
+      const [x1, y1] = S(-gap, gy), [x2, y2] = S(worldW + gap, gy);
+      ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+    }
+    ctx.restore();
 
-    // nodes (pads)
+    // buildings (top-down footprints)
+    const bs = Math.max(3, 7 * baseScale * zoom);
     for (let i = 0; i < N; i++) {
       const [x, y] = S(nodes[i].x, nodes[i].y);
       screen[i*2] = x; screen[i*2+1] = y;
       const lv = actLevels.get(i) || 0;
       const color = points[i].color || th.accent;
-      const r = 2.2;
+      const rot = (_vizHash01(points[i].id, 71) - 0.5) * 0.35;
+      ctx.save();
+      ctx.translate(x, y); ctx.rotate(rot);
+      // shadow
+      ctx.fillStyle = "rgba(0,0,0,0.35)";
+      ctx.fillRect(-bs/2 + bs*0.22, -bs/2 + bs*0.22, bs, bs);
+      // roof
+      ctx.fillStyle = lv > 0.02 ? color : _desat(color, 0.82);
+      ctx.globalAlpha = lv > 0.02 ? 0.95 : 0.72;
+      ctx.fillRect(-bs/2, -bs/2, bs, bs);
+      ctx.globalAlpha = 1;
+      // roof edge / AC unit
+      ctx.strokeStyle = _rgba(th.bg, 0.55);
+      ctx.lineWidth = Math.max(0.5, bs * 0.08);
+      ctx.strokeRect(-bs/2, -bs/2, bs, bs);
+      ctx.fillStyle = _rgba(th.surface, 0.5);
+      ctx.fillRect(-bs*0.18, -bs*0.18, bs*0.36, bs*0.36);
       if (lv > 0.02) {
         ctx.globalCompositeOperation = "lighter";
-        ctx.fillStyle = color; ctx.globalAlpha = 0.25 * lv;
-        ctx.beginPath(); ctx.arc(x, y, 7 + 7 * lv, 0, 6.2832); ctx.fill();
-        ctx.globalAlpha = 0.95 * lv;
-        ctx.beginPath(); ctx.arc(x, y, 2.6 + 1.8 * lv, 0, 6.2832); ctx.fill();
+        ctx.fillStyle = color;
+        ctx.globalAlpha = 0.22 * lv;
+        ctx.beginPath(); ctx.arc(0, 0, bs * (1.1 + lv), 0, 6.2832); ctx.fill();
         ctx.globalCompositeOperation = "source-over";
-      } else {
-        ctx.fillStyle = _desat(color, 0.78);
-        ctx.globalAlpha = 0.55;
-        ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.fill();
-        ctx.strokeStyle = _rgba(color, 0.45);
-        ctx.lineWidth = 0.7;
-        ctx.beginPath(); ctx.arc(x, y, r + 1.6, 0, 6.2832); ctx.stroke();
+        ctx.globalAlpha = 1;
       }
-      ctx.globalAlpha = 1;
+      ctx.restore();
     }
+    ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
     canvas._vizBeat = performance.now();
     raf = _vizNext(canvas, frame); canvas._vizRaf = raf;
