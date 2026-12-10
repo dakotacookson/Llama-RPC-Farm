@@ -3047,6 +3047,10 @@ technical | bugs, errors, login problems</textarea></label>
                   </div>
                   <label>Offline companion <select id="asst-auto-offline"><option value="skip">Skip</option><option value="queue">Retry while offline</option></select></label>
                   <div class="row" style="gap:8px">
+                    <label>Deliver <select id="asst-auto-deliver"><option value="inbox">Inbox notification</option><option value="chat">Post into a chat</option><option value="ask">Ask me (question)</option></select></label>
+                    <label>Chat ID <input id="asst-auto-chatid" placeholder="current chat if empty"></label>
+                  </div>
+                  <div class="row" style="gap:8px">
                     <label>Max output tokens <input id="asst-auto-tokens" type="number" min="0" step="1024" value="0" title="0 = the model's default. This limits generated output, not the context window; the context window follows the model's real size."></label>
                   </div>
                   <label class="hw-chip"><input type="checkbox" id="asst-auto-enabled" checked><span class="chip-name">Enabled</span></label>

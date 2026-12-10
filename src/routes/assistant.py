@@ -2189,10 +2189,23 @@ class AutomationIn(pydantic.BaseModel):
     max_rounds: int = 0
     max_tokens: int = 0
     enabled: bool = True
+    deliver: str = "inbox"
+    chat_id: str = ""
+    ask_options: list = []
 
 
 async def _automation_payload(k: AutomationIn, request: Request) -> dict:
     data = k.model_dump()
+    deliver = str(data.get("deliver") or "inbox").strip().lower()
+    if deliver not in ("inbox", "chat", "ask"):
+        deliver = "inbox"
+    data["deliver"] = deliver
+    if deliver == "chat" and not str(data.get("chat_id") or "").strip():
+        try:
+            from farm_addons import aggregator as _agg
+            data["chat_id"] = _agg._mcp_chat() or ""
+        except Exception:
+            pass
     if (data.get("target") in ("companion", "sandbox") and
             str(data.get("prompt") or "").strip() and
             not str(data.get("command") or "").strip()):
@@ -5957,7 +5970,11 @@ _AUTOMATION_TOOLS = [
       "harness_id": {"type": "string"}, "workspace": {"type": "string"},
       "offline_policy": {"type": "string", "enum": ["skip", "queue"]},
       "timeout": {"type": "integer", "description": "sandbox/companion command timeout only; omit for agent automations"},
-      "max_tokens": {"type": "integer"}, "enabled": {"type": "boolean"}}),
+      "max_tokens": {"type": "integer"}, "enabled": {"type": "boolean"},
+      "deliver": {"type": "string", "enum": ["inbox", "chat", "ask"],
+                  "description": "Where the result goes: inbox (default), chat (post into chat_id), or ask (show an ask_user question)."},
+      "chat_id": {"type": "string", "description": "Target chat for deliver=chat; omit to use the current chat."},
+      "ask_options": {"type": "array", "items": {"type": "string"}}}),
     ("automation_run", "Run an automation immediately.", {"id": {"type": "string"}}),
     ("automation_toggle", "Pause or resume an automation.", {"id": {"type": "string"}}),
     ("automation_delete", "Delete an automation.", {"id": {"type": "string"}}),

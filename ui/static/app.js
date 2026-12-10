@@ -24248,6 +24248,8 @@ function _asstAutoOpen(job) {
   $("#asst-auto-target").value = job?.target || "sandbox";
   $("#asst-auto-command").value = job?.command || "";
   $("#asst-auto-prompt").value = job?.prompt || "";
+  if ($("#asst-auto-deliver")) $("#asst-auto-deliver").value = job?.deliver || "inbox";
+  if ($("#asst-auto-chatid")) $("#asst-auto-chatid").value = job?.chat_id || "";
   {
     const list = (Array.isArray((_asst.cfg || {}).chat) && _asst.cfg.chat.length)
       ? _asst.cfg.chat.slice() : [];
@@ -24504,6 +24506,8 @@ async function _asstSaveAutomation() {
     target,
     command: $("#asst-auto-command")?.value || "",
     prompt: $("#asst-auto-prompt")?.value || "",
+    deliver: $("#asst-auto-deliver")?.value || "inbox",
+    chat_id: $("#asst-auto-chatid")?.value || "",
     model: $("#asst-auto-model")?.value || "",
     harness_id: $("#asst-auto-harness")?.value || "",
     workspace: $("#asst-auto-workspace")?.value || "",

@@ -7175,6 +7175,8 @@ func (m *Model) openAutomationForm() tea.Cmd {
 		{Label: "Schedule (cron)", Input: cron},
 		{Label: "Target (agent/sandbox/terminal)", Input: target},
 		{Label: "Prompt / command", Input: body},
+		{Label: "Deliver (inbox/chat/ask)", Input: newFormInput("inbox")},
+		{Label: "Chat id (for chat delivery)", Input: newFormInput("")},
 	}}
 	f.Fields[0].Input.Focus()
 	m.automationForm = f
@@ -7199,9 +7201,17 @@ func (m *Model) submitAutomationForm() tea.Cmd {
 	if target == "" {
 		target = "agent"
 	}
+	deliver := strings.TrimSpace(f.Fields[4].Input.Value())
+	chatID := strings.TrimSpace(f.Fields[5].Input.Value())
 	payload := map[string]any{
 		"name": name, "cron": cron, "kind": "task",
 		"target": target, "enabled": true,
+	}
+	if deliver != "" {
+		payload["deliver"] = deliver
+	}
+	if chatID != "" {
+		payload["chat_id"] = chatID
 	}
 	if target == "terminal" {
 		payload["command"] = text
