@@ -18433,6 +18433,27 @@ function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks,
 }
 
 
+function _boltLinksScreen(sx, sy, act, maxD, realEdges, requireBoth) {
+  if (!act.length || !realEdges || !realEdges.length) return [];
+  const out = [], seen = new Set(), actSet = new Set(act);
+  const md = maxD * maxD;
+  for (const e of realEdges) {
+    const ia = e[0], ib = e[1];
+    if (requireBoth) {
+      if (!actSet.has(ia) || !actSet.has(ib)) continue;
+    } else if (!actSet.has(ia) && !actSet.has(ib)) continue;
+    const dx = sx[ia] - sx[ib], dy = sy[ia] - sy[ib];
+    if (dx * dx + dy * dy > md) continue;
+    const key = ia < ib ? ia + "-" + ib : ib + "-" + ia;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push([ia, ib]);
+    if (out.length >= 80) return out;
+  }
+  return out;
+}
+
+
 function _boltLinks3D(P, act, maxD, realEdges, requireBoth, allowFallback) {
   const A = act.length, out = [], seen = new Set();
   const md2 = maxD * maxD;
@@ -18778,6 +18799,9 @@ function renderCloud3D(canvasId, points, opts) {
       }
       _drawNeuronFiring(ctx, sxA, syA, actCache, th, glow, ts, 460, false,
                         edges);
+      const bolts = _boltLinksScreen(sxA, syA, actCache,
+        Math.min(w, h) * 0.22, edges, false);
+      _drawLightning(ctx, sxA, syA, actCache, bolts, th, glow, ts);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
