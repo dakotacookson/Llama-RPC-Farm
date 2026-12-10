@@ -18546,9 +18546,11 @@ function _drawLightning(ctx, sx, sy, act, links, th, glow, ts, opts) {
     ctx.globalAlpha = (0.7 + 0.3 * Math.sin(phase * 2)) * glow;
     ctx.lineWidth = 1.5;
     stroke();
+    if (pts.length < 2) continue;
+    const seg = pts.length - 1;
     const t = ((tt / 650 + seed) % 1);
-    const k = Math.min(nseg - 1, Math.floor(t * nseg));
-    const ft = t * nseg - k;
+    const k = Math.min(seg - 1, Math.floor(t * seg));
+    const ft = Math.max(0, Math.min(1, t * seg - k));
     const px = pts[k][0] + (pts[k + 1][0] - pts[k][0]) * ft;
     const py = pts[k][1] + (pts[k + 1][1] - pts[k][1]) * ft;
     ctx.globalAlpha = 0.9 * glow * (0.35 + 0.65 * Math.sin(Math.PI * t));
