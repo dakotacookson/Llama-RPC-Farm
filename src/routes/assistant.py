@@ -1085,7 +1085,8 @@ async def _harness_handoff(c, request, target, convo, emit) -> str:
               + _convo_transcript(convo))
     c2 = ChatIn(model=str(getattr(c, "model", "") or ("harness:" + hid)),
                 messages=[Msg(role="user", content=prompt)],
-                chat_id=str(getattr(c, "chat_id", "") or ""))
+                chat_id=str(getattr(c, "chat_id", "") or ""),
+                continue_turn=True)
     local = False
     try:
         local = any(str(b.get("definition")) == hid
@@ -4248,6 +4249,7 @@ class ChatIn(pydantic.BaseModel):
     max_rounds: int = 0
     no_continue: bool = False
     tools_enabled: bool = True
+    continue_turn: bool = False
 
 
 def _check_model(mid: str) -> None:
@@ -5160,14 +5162,20 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         cap_ctx = assistant_agents.context_per_slot(c.model)
     except Exception:
         cap_total = cap_sub = cap_ctx = 0
-    if cap_sub > 0:
+    if getattr(c, "continue_turn", False):
+        parts.append(
+            f"Delegation: Continue mode is active for model `{c.model}`. Do NOT "
+            "spawn sub-agents during this turn; the turn may be running on a "
+            "fallback/handoff target and delegation would race or corrupt the "
+            "ACP session. Do the work yourself.")
+    elif cap_sub > 0:
         ctx_bit = f" Each slot gets about {cap_ctx} tokens of context." if cap_ctx else ""
         parts.append(
-            f"Delegation: {cap_total} inference slot(s), one reserved for chat; "
-            f"up to {cap_sub} sub-agents. Spawn only independent reasoning-heavy "
-            "work and collect reports with `wait_agents`. Sub-agents cost roughly "
-            "4-15x the tokens of a normal turn; never spawn just to fill slots." +
-            ctx_bit)
+            f"Delegation: selected model `{c.model}` has {cap_total} inference "
+            f"slot(s), one reserved for chat; up to {cap_sub} sub-agents. Spawn "
+            "only independent reasoning-heavy work and collect reports with "
+            "`wait_agents`. Sub-agents cost roughly 4-15x the tokens of a normal "
+            "turn; never spawn just to fill slots." + ctx_bit)
         parts.append(
             "Delegation restraint: do not spawn for a few reads or a single "
             "edit; do not fan out one small task; do not spawn to verify work "
@@ -5176,8 +5184,8 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "and brief each agent precisely once.")
     else:
         parts.append(
-            "Delegation: no spare inference slots beyond this chat. Do not "
-            "spawn sub-agents; do the work yourself.")
+            f"Delegation: selected model `{c.model}` has no spare inference "
+            "slots beyond this chat. Do not spawn sub-agents; do the work yourself.")
     if user:
         parts.append(f"Current user: {user}.")
     catalog = _context_prompt(ctx, True, True, c.skills, c.mcp_servers)
@@ -11833,6 +11841,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         if (_setting_bool(settings.get("continue_mode"))
                 and not _CM_DISABLE.get()
                 and not getattr(c, "no_continue", False)):
+            c.continue_turn = True
             _order = settings.get("continue_order")
             if isinstance(_order, list):
                 _cloud_ok = False
