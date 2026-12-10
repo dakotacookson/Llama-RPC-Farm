@@ -21348,9 +21348,15 @@ async function _asstCodeIndex() {
     const entry = (r && r.code_index) || {};
     _asstDesktopPanel("Indexed " + (entry.files || 0) + " files into " +
       escHtml(entry.collection || "the code lane") + ".");
+    _farmDiag("index_ok", { files: entry.files || 0,
+      collection: entry.collection || "" });
     _asstIndexStatus();
   } catch (e) {
-    _asstDesktopPanel("Index failed: " + escHtml(String(e.message || e)));
+    const msg = String(e.message || e);
+    _asstDesktopPanel("Index failed: " + escHtml(msg));
+    _farmDiag("index_error", { message: msg,
+      chat_id: _asstChatId(),
+      target: String((_asst.cfg || {}).terminal_target || "") });
   }
 }
 async function _asstFarmBrowse(path = "") {

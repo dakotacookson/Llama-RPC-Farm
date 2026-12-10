@@ -14098,12 +14098,19 @@ async def repo_index(k: RepoIndexIn, request: Request):
         raise HTTPException(400, "set an embedding model first")
     from farm_addons import memory_code
     try:
-        return await memory_code.index_codebase(
+        res = await memory_code.index_codebase(
             owner, ws, str(k.collection or ""), model,
             auto=_setting_bool(settings.get("auto_reindex")))
+        _alog("repo_index_ok owner=%s ws=%s files=%s", owner, ws,
+              (res.get("code_index") or {}).get("files"))
+        return res
     except ValueError as e:
+        _alog("repo_index_rejected owner=%s ws=%s model=%s error=%s",
+              owner, ws, model, str(e)[:300], level=logging.WARNING)
         raise HTTPException(400, str(e))
     except Exception as e:  # noqa: BLE001
+        _alog("repo_index_failed owner=%s ws=%s error=%s", owner, ws,
+              str(e)[:300], level=logging.WARNING)
         raise HTTPException(502, f"code index failed: {e}")
 
 
