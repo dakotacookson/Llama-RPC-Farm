@@ -18342,9 +18342,9 @@ async function startVizActivityPolling() {
       if ((r.collections || []).length) _vizActivity.colls = new Set(r.collections);
       if ((r.ids || []).length || (r.collections || []).length) {
         const age = Math.max(0, (r.now || Date.now()) - r.last);
-        // Only keep the brain "hot" while proxy reads are actually
-        // happening: one poll interval plus jitter, not a long tail.
-        _vizActivity.freshUntil = Date.now() + Math.max(0, 2000 - age);
+        // Bridge the gap between ingest batches / sparse reads (4–7s apart).
+        // Without this the glow died for a few seconds between batches.
+        _vizActivity.freshUntil = Date.now() + Math.max(0, 10000 - age);
       } else {
         _vizActivity.freshUntil = 0;
       }
