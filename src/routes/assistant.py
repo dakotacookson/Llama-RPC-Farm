@@ -14025,7 +14025,7 @@ async def repo_status(request: Request, chat_id: str = ""):
     if (_terminal_target(owner, key) == "companion"
             and companion_harness.connected(owner)):
         return await _desktop_read_job(request, "vcs_status", {})
-    raise HTTPException(400, "no workspace for this chat")
+    raise HTTPException(400, "no workspace set for this chat — use Browse → Use this folder")
 
 
 @router.get("/api/assistant/repo/diff")
@@ -14061,7 +14061,7 @@ async def repo_index(k: RepoIndexIn, request: Request):
     key = _store_key(request)
     ws = _repo_workspace(owner, key, k.chat_id)
     if not ws or not os.path.isdir(ws):
-        raise HTTPException(400, "no farm workspace for this chat")
+        raise HTTPException(400, "no workspace set for this chat — use Browse → Use this folder")
     settings = _load_settings(owner, key)
     model = str(settings.get("embedding_model") or "").strip()
     if not model:
@@ -14111,6 +14111,74 @@ _BROWSE_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv",
                 "dist", "build", ".next", "target"}
 
 
+_SANDBOX_BROWSE = r"""
+import os,base64,json
+p=base64.b64decode(os.environ.get("FARM_BROWSE_PATH","")).decode() or "."
+p=os.path.abspath(os.path.expanduser(p))
+if os.path.isdir(p):
+    items=[]
+    try:
+        names=sorted(os.listdir(p))
+    except Exception as e:
+        print(json.dumps({"error":str(e)})); raise SystemExit
+    for n in names[:500]:
+        f=os.path.join(p,n)
+        try: st=os.stat(f)
+        except Exception: continue
+        items.append({"name":n,"path":f,"abs":f,
+                      "type":"dir" if os.path.isdir(f) else "file",
+                      "size":st.st_size})
+    out={"type":"dir","abs":p,"entries":items}
+elif os.path.isfile(p):
+    try:
+        size=os.path.getsize(p)
+        data=open(p,"rb").read(200000)
+        try: text=data.decode("utf-8")
+        except Exception: text=data.decode("latin-1")
+        out={"type":"file","abs":p,"size":size,"content":text}
+    except Exception as e:
+        out={"error":str(e)}
+else:
+    out={"error":"not found"}
+print(json.dumps(out))
+"""
+
+
+async def _sandbox_repo_files(user: str, path: str) -> dict:
+    import base64 as _b64
+    from farm_addons import terminal
+    p = _b64.b64encode(str(path or ".").encode()).decode()
+    cmd = "FARM_BROWSE_PATH=" + p + " python3 -c '" + _SANDBOX_BROWSE + "'"
+    res = await run_in_threadpool(
+        terminal.exec_command, user, cmd, "", "assistant", 30)
+    r = res.get("result") if isinstance(res, dict) else {}
+    lines = []
+    if isinstance(r, dict):
+        for item in (r.get("output") or []):
+            if isinstance(item, dict):
+                lines.append(str(item.get("data") or item.get("text") or ""))
+            else:
+                lines.append(str(item))
+    body = "".join(lines)
+    data = {}
+    for line in reversed(body.splitlines()):
+        line = line.strip()
+        if line.startswith("{") and line.endswith("}"):
+            try:
+                data = json.loads(line)
+                break
+            except Exception:
+                continue
+    if not data:
+        raise HTTPException(400, "Open Terminal is unavailable or returned no listing")
+    if data.get("error"):
+        raise HTTPException(400, str(data["error"]))
+    data.setdefault("workspace", "")
+    data["workspace_set"] = False
+    data["backend"] = "sandbox"
+    return data
+
+
 @router.get("/api/assistant/repo/files")
 async def repo_files(request: Request, chat_id: str = "", path: str = ""):
     owner = _owner(request)
@@ -14119,6 +14187,8 @@ async def repo_files(request: Request, chat_id: str = "", path: str = ""):
     tgt = _terminal_target(owner, key)
     if tgt == "companion":
         raise HTTPException(400, "the companion workspace uses the desktop browser")
+    if tgt == "sandbox":
+        return await _sandbox_repo_files(_login_name(request), path)
     if not _control_identity() and tgt != "farm":
         raise HTTPException(403, "farm workspace browsing requires farm-native admin")
     workspace_set = bool(ws and os.path.isdir(ws))
