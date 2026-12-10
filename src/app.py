@@ -14,6 +14,14 @@ import signal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+
+
+# Load per-install runtime.env BEFORE access/gateway modules read their
+# module-level security constants. Frozen builds use the platform data dir,
+# so this also covers packaged/systemd/launchd/scheduled-task installs.
+from runtime_paths import load_runtime_env, data_dir
+load_runtime_env()
+
 _BOOT_START = time.time()
 _BOOT_ID = str(int(_BOOT_START))
 _RLOG_PATH = os.path.join(data_dir(), "config", "restart.log")
@@ -71,12 +79,6 @@ def _boot_note() -> None:
 _boot_note()
 atexit.register(lambda: _rlog("[exit] pid=%d uptime=%.1fs" % (
     os.getpid(), time.time() - _BOOT_START)))
-
-# Load per-install runtime.env BEFORE access/gateway modules read their
-# module-level security constants. Frozen builds use the platform data dir,
-# so this also covers packaged/systemd/launchd/scheduled-task installs.
-from runtime_paths import load_runtime_env, data_dir
-load_runtime_env()
 
 # Server-side Qdrant calls re-enter the PUBLIC proxy endpoint with the
 # caller's auth, so app use and external clients share one path/activity.
