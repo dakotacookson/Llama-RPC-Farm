@@ -5178,32 +5178,9 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 		return func() tea.Msg { return listPickerMsg{lp: lp} }
 	case "model-list":
 		if len(ids) > 0 {
-			id := ids[0]
-			if strings.HasPrefix(id, "harness:") {
-				rest := strings.TrimPrefix(id, "harness:")
-				parts := strings.SplitN(rest, ":", 2)
-				m.backend = parts[0]
-				if len(parts) > 1 {
-					m.harnessModel = parts[1]
-				} else {
-					m.harnessModel = ""
-				}
-				m.settings.HarnessBackend = m.backend
-				m.settings.HarnessModel = m.harnessModel
-				label := "harness: " + m.backend
-				if m.harnessModel != "" {
-					label += " · " + m.harnessModel
-				}
-				return tea.Batch(
-					func() tea.Msg { return noticeMsg{label} },
-					m.saveSettingsCmd("harness updated"))
-			}
-			m.backend = ""
-			m.harnessModel = ""
-			m.settings.HarnessBackend = "farm"
-			m.settings.HarnessModel = ""
-			m.settings.ChatModel = id
-			return m.setModelCmd(id)
+			// One route: setModelCmd handles harness vs local uniformly
+			// (sets ChatModel, backend/harness_model, saves, loads capacity).
+			return m.setModelCmd(ids[0])
 		}
 		return nil
 	case "provider-remove":

@@ -203,7 +203,7 @@ def install_npm(spec: str) -> dict:
             "format": "opencode",
             "main": str(meta.get("main") or "index.js")[:120],
             "type": str(meta.get("type") or "")[:20],
-            "package": str(meta.get("name") or pkg)[:160],
+            "package": str(meta.get("name") or pid)[:160],
             "npm_install": True,
             "enabled": True,
             "timeout_ms": 60000,

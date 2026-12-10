@@ -705,7 +705,7 @@ class IpGateMiddleware:
         for k, v in (scope.get("headers") or []):
             name = (k.decode("latin-1") if isinstance(k, bytes) else k).lower()
             if name in ("authorization", "x-api-key", "x-farm-session",
-                        "x-farm-chat", "cookie", "origin", "host",
+                        "x-farm-chat", "x-farm-harness", "cookie", "origin", "host",
                         "x-forwarded-host"):
                 auth_hdrs[name] = (v.decode("latin-1")
                                    if isinstance(v, bytes) else v)
