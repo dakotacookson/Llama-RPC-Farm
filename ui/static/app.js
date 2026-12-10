@@ -18524,17 +18524,6 @@ async function runMemoryViz(opts) {
       const color = _vizLayerColors.get(key) || _vizColorForName(key);
       return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
     }).join("");
-    if (mode === "atlas") {
-      if (_canvas) {
-        _canvas._vizIds = new Set(all.map(p => String(p.id)));
-        _canvas._vizSig = sig;
-      }
-      renderVectorAtlas("memory-viz-canvas", all,
-        { edges: allEdges, keepView: !!opts.keepView });
-      _vizDataStale = false;
-      startVizActivityPolling();
-      return;
-    }
     const edgeSubset = (pts) => {
       const ids = new Set(pts.map(p => String(p.id)));
       return allEdges.filter(e => ids.has(String(e[0])) || ids.has(String(e[1])));
