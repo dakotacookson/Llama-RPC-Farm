@@ -4998,7 +4998,10 @@ _NOTE_SAVE_TOOL = {
                 "title": {"type": "string",
                           "description": "Short note title"},
                 "body": {"type": "string",
-                         "description": "Markdown body to save"}},
+                         "description": "Markdown body to save"},
+                "kind": {"type": "string",
+                         "enum": ["note", "diary", "research"],
+                         "description": "note (default), diary entry, or research"}},
             "required": ["title", "body"],
         },
     },
@@ -7640,7 +7643,8 @@ async def _execute_tool_text(name, args, spec, user, session,
         try:
             res = memory_router.save_note(
                 owner, str(args.get("title") or ""),
-                str(args.get("body") or ""))
+                str(args.get("body") or ""),
+                kind=str(args.get("kind") or "note"))
             if res.get("stored") == "brain":
                 return "Saved note in the main brain (" + str(res.get("path") or "") + ")"
             return "Saved note " + str(res.get("path") or "")

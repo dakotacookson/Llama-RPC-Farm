@@ -44,6 +44,9 @@ def settings() -> dict:
         "binary": str(o.get("binary") or ""),
         "appimage": str(o.get("appimage") or ""),
         "manage": bool(o.get("manage", True)),
+        "notes_dir": str(o.get("notes_dir") or "notes"),
+        "diary_dir": str(o.get("diary_dir") or "Diary Entries"),
+        "research_dir": str(o.get("research_dir") or "Research"),
     }
 
 
@@ -53,7 +56,8 @@ def save_settings(patch: dict) -> dict:
     g = data.get("graph") if isinstance(data.get("graph"), dict) else {}
     o = g.get("obsidian") if isinstance(g.get("obsidian"), dict) else {}
     for k in ("vault_dir", "rest_port", "insecure_port", "api_key",
-              "install_dir", "binary", "appimage", "manage"):
+              "install_dir", "binary", "appimage", "manage",
+              "notes_dir", "diary_dir", "research_dir"):
         if k in patch and patch[k] is not None:
             o[k] = (int(patch[k]) if k in ("rest_port", "insecure_port")
                     else (bool(patch[k]) if k == "manage" else str(patch[k])))

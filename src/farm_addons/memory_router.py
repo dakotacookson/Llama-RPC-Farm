@@ -230,48 +230,81 @@ def search_notes(owner: str, query: str, *, k: int = 4,
     return hits
 
 
-def _save_note_to_brain(owner, title, body, now):
+def _save_note_to_brain(owner, title, body, now, kind="note"):
     """Obsidian is optional: keep the note in the main brain when it is absent."""
     from . import memory_brain
+    tag = "" if kind == "note" else "[" + str(kind) + "] "
     rec = memory_brain.remember(
         owner, scope="org", kind="note",
-        text=(str(title) + "\n\n" + str(body))[:12000],
-        origin="owner", session="interactive", source="note",
+        text=(tag + str(title) + "\n\n" + str(body))[:12000],
+        origin="owner", session="interactive", source=str(kind or "note"),
         importance=6)
     return {"path": "brain:" + str((rec or {}).get("id") or ""),
-            "stored": "brain", "created": now}
+            "stored": "brain", "created": now, "kind": kind}
 
 
 def save_note(owner: str, title: str, body: str, *,
-              vault: str | None = None, folder: str = "Memory") -> dict:
-    """Write a human-readable research/admin note into the Obsidian vault."""
+              vault: str | None = None, folder: str = "",
+              kind: str = "note") -> dict:
+    """Write a note/diary/research entry into the Obsidian vault.
+
+    kind=note -> <vault>/notes/<date>-<slug>.md
+    kind=diary -> <vault>/Diary Entries/diary-<date>.md (append same day)
+    kind=research -> <vault>/Research/<date>-<slug>.md
+    Falls back to the main brain when Obsidian is unavailable.
+    """
     title = str(title or "").strip()
     body = str(body or "").strip()
     if not title or not body:
         raise ValueError("title and body are required")
+    kind = str(kind or "note").strip().lower()
+    if kind not in ("note", "diary", "research"):
+        kind = "note"
     now = time.time()
     root = vault or _vault()
     if not root:
-        return _save_note_to_brain(owner, title, body, now)
-    day = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%d")
-    slug = _safe(title.lower(), "note")[:80]
-    target_dir = os.path.join(root, _safe(folder, "Memory"),
-                              _safe(owner, "user"), "notes")
-    os.makedirs(target_dir, exist_ok=True)
-    path = os.path.join(target_dir, day + "-" + slug + ".md")
-    if os.path.exists(path):
-        with open(path, "a", encoding="utf-8") as f:
-            f.write("\n\n## Update\n\n" + body + "\n")
-    else:
-        with open(path, "w", encoding="utf-8") as f:
-            f.write("---\n")
-            f.write(f"owner: {_safe(owner, 'user')}\n")
-            f.write(f"created: {datetime.fromtimestamp(now, tz=timezone.utc).isoformat()}\n")
-            f.write("tags: [farm-memory, notes]\n")
-            f.write("---\n\n")
-            f.write("# " + title + "\n\n" + body + "\n")
-    return {"path": os.path.relpath(path, root).replace("\\", "/"),
-            "absolute": path, "created": now, "stored": "obsidian"}
+        return _save_note_to_brain(owner, title, body, now, kind)
+    try:
+        from . import obsidian
+        st = obsidian.settings()
+    except Exception:
+        st = {}
+    dirs = {"note": st.get("notes_dir") or "notes",
+            "diary": st.get("diary_dir") or "Diary Entries",
+            "research": st.get("research_dir") or "Research"}
+    rel_dir = str(folder or "").strip() or dirs[kind]
+    target_dir = os.path.join(root, rel_dir)
+    try:
+        os.makedirs(target_dir, exist_ok=True)
+        dt = datetime.fromtimestamp(now, tz=timezone.utc)
+        day = dt.strftime("%Y-%m-%d")
+        slug = _safe(title.lower(), "note")[:80]
+        if kind == "diary":
+            path = os.path.join(target_dir, "diary-" + day + ".md")
+        else:
+            path = os.path.join(target_dir, day + "-" + slug + ".md")
+        if os.path.exists(path):
+            with open(path, "a", encoding="utf-8") as f:
+                if kind == "diary":
+                    f.write("\n\n## " + dt.strftime("%H:%M") + "\n\n" + body + "\n")
+                else:
+                    f.write("\n\n## Update\n\n" + body + "\n")
+        else:
+            with open(path, "w", encoding="utf-8") as f:
+                if kind == "diary":
+                    f.write(f"# Diary Entry - {dt:%B} {dt.day}, {dt.year}\n\n{body}\n")
+                else:
+                    f.write("---\n")
+                    f.write("title: " + title + "\n")
+                    f.write("owner: " + _safe(owner, "user") + "\n")
+                    f.write("created: " + dt.isoformat() + "\n")
+                    f.write("tags: [farm-" + kind + "]\n")
+                    f.write("---\n\n# " + title + "\n\n" + body + "\n")
+        return {"path": os.path.relpath(path, root).replace("\\", "/"),
+                "absolute": path, "created": now, "stored": "obsidian",
+                "kind": kind}
+    except OSError:
+        return _save_note_to_brain(owner, title, body, now, kind)
 
 
 def merge_notes(brain_hits: list, note_hits: list, *, k: int,
