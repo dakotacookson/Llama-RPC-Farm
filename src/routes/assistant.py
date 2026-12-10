@@ -1032,7 +1032,7 @@ def _continue_all(owner, key, request, settings, extra=None) -> list:
     exclusion that the in-turn fallback list uses."""
     st = dict(settings or {})
     st["continue_mode"] = True
-    return _continue_targets(owner, key, request, "", extra=extra)
+    return _continue_targets(owner, key, request, "", extra_providers=extra)
 
 
 def _convo_transcript(convo) -> str:
