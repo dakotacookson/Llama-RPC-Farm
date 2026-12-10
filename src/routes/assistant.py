@@ -11330,11 +11330,6 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
             pstate["out"] = True
             if kind == "tool_event":
                 try:
-                    with open("/tmp/tool_q.log","a") as _f:
-                        _f.write(str((owner, getattr(c,"chat_id",""), payload))[:500]+"\n")
-                except Exception:
-                    pass
-                try:
                     _ev = payload if isinstance(payload, dict) else {}
                     _tc = _ev.get("tool_call")
                     _tr = _ev.get("tool_result")
