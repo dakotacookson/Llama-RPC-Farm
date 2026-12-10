@@ -141,7 +141,7 @@ def _code_files(root: str, limit: int) -> list[str]:
     return files
 
 
-_INDEX_LOCKS: dict = {}
+_GLOBAL_INDEX_LOCK = threading.Lock()
 _INDEXING: set = set()
 
 
@@ -157,8 +157,9 @@ async def index_codebase(owner: str, workspace: str, collection: str = "",
     if not model:
         raise ValueError("embedding model is required")
     owner_s = str(owner or "")
-    lock = _INDEX_LOCKS.setdefault(owner_s, threading.Lock())
-    if not lock.acquire(blocking=False):
+    # One embedder (often parallel=1 locally) => one index job at a time
+    # across all owners, not just per user.
+    if not _GLOBAL_INDEX_LOCK.acquire(blocking=False):
         return {"skipped": "already indexing", "collection": collection}
     _INDEXING.add(owner_s)
     try:
@@ -174,7 +175,7 @@ async def index_codebase(owner: str, workspace: str, collection: str = "",
             owner, workspace, collection, model, limit=limit, auto=auto)
     finally:
         _INDEXING.discard(owner_s)
-        lock.release()
+        _GLOBAL_INDEX_LOCK.release()
 
 
 async def _index_codebase_locked(owner: str, workspace: str, collection: str,
