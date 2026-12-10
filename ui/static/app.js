@@ -18474,9 +18474,11 @@ function _boltLinks3D(P, act, maxD, realEdges) {
   return out;
 }
 
-function _drawLightning(ctx, sx, sy, act, links, th, glow, ts) {
+function _drawLightning(ctx, sx, sy, act, links, th, glow, ts, opts) {
   // Jagged bolts between precomputed active pairs; used by Brain mode.
+  // opts.orbit routes links around the outline instead of through the middle.
   if (!act.length) return;
+  opts = opts || {};
   const tt = ts || 0;
   ctx.globalCompositeOperation = "lighter";
   ctx.strokeStyle = th.accent;
@@ -18492,13 +18494,36 @@ function _drawLightning(ctx, sx, sy, act, links, th, glow, ts) {
     const phase = tt / 150 + seed * 6.2832;
     const nseg = Math.max(4, Math.min(14, Math.round(len / 24)));
     const pts = [];
-    for (let k = 0; k <= nseg; k++) {
-      const t = k / nseg;
-      const env = Math.sin(Math.PI * t);  // tapered ends
-      const j = (Math.sin(phase + k * 2.7 + seed * 13) +
-                 0.6 * Math.sin(phase * 1.7 + k * 5.1)) *
-                (2.2 + len * 0.03) * env;
-      pts.push([sx[ia] + dx * t + nx * j, sy[ia] + dy * t + ny * j]);
+    if (opts.orbit) {
+      const ox = opts.cx || 0, oy = opts.cy || 0;
+      const r1 = Math.hypot(sx[ia] - ox, sy[ia] - oy);
+      const r2 = Math.hypot(sx[ib] - ox, sy[ib] - oy);
+      const a1 = Math.atan2(sy[ia] - oy, sx[ia] - ox);
+      const a2 = Math.atan2(sy[ib] - oy, sx[ib] - ox);
+      let da = a2 - a1;
+      while (da > Math.PI) da -= Math.PI * 2;
+      while (da < -Math.PI) da += Math.PI * 2;
+      const R = Math.max(r1, r2) + 5;
+      const steps = Math.max(8, Math.min(30, Math.round(Math.abs(da) * R / 16) + 4));
+      for (let k = 0; k <= steps; k++) {
+        const t = k / steps;
+        const env = Math.sin(Math.PI * t);
+        const ang = a1 + da * t;
+        const j = (Math.sin(phase + k * 2.7 + seed * 13) +
+                   0.6 * Math.sin(phase * 1.7 + k * 5.1)) *
+                  (2.0 + len * 0.02) * env;
+        pts.push([ox + Math.cos(ang) * (R + j),
+                   oy + Math.sin(ang) * (R + j)]);
+      }
+    } else {
+      for (let k = 0; k <= nseg; k++) {
+        const t = k / nseg;
+        const env = Math.sin(Math.PI * t);  // tapered ends
+        const j = (Math.sin(phase + k * 2.7 + seed * 13) +
+                   0.6 * Math.sin(phase * 1.7 + k * 5.1)) *
+                  (2.2 + len * 0.03) * env;
+        pts.push([sx[ia] + dx * t + nx * j, sy[ia] + dy * t + ny * j]);
+      }
     }
     const stroke = () => {
       ctx.beginPath();
@@ -19580,8 +19605,9 @@ function renderBrain3D(canvasId, points, opts) {
         for (let k = 0; k < 120; k++) sampled.push(act[Math.floor(k * step)]);
         act = sampled;
       }
-      const bolts = _boltLinks3D(P, act, 2.5, edges);
-      _drawLightning(ctx, sxP, syP, act, bolts, th, glow, ts);
+      const bolts = _boltLinks3D(P, act, 3.2, edges);
+      _drawLightning(ctx, sxP, syP, act, bolts, th, glow, ts,
+                     { orbit: true, cx: w / 2, cy: h / 2 });
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
