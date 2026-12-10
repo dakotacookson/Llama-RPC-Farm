@@ -21,6 +21,21 @@ import uuid
 STATUSES = ("backlog", "ready", "in_progress", "review", "done", "blocked", "cancelled")
 COLUMNS = ("backlog", "ready", "in_progress", "review", "done", "blocked")
 STATUS_ORDER = {s: i for i, s in enumerate(STATUSES)}
+COLUMN_LABELS = {
+    "backlog": "Backlog", "ready": "Ready", "in_progress": "In progress",
+    "review": "Review", "done": "Done", "blocked": "Blocked",
+    "cancelled": "Cancelled",
+}
+
+
+def meta() -> dict:
+    """Board column/status schema for clients (single source of truth)."""
+    return {
+        "columns": [{"id": c, "label": COLUMN_LABELS.get(c, c)}
+                    for c in COLUMNS],
+        "statuses": [{"id": s, "label": COLUMN_LABELS.get(s, s)}
+                     for s in STATUSES],
+    }
 PRIORITY_MAX = 3
 
 DEFAULT_SETTINGS = {

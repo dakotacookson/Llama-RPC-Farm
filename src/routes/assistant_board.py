@@ -222,6 +222,12 @@ async def board_models(request: Request, chat_id: str = ""):
     return {"models": out}
 
 
+@router.get("/meta")
+async def board_meta():
+    _require_enabled()
+    return assistant_board.meta()
+
+
 @router.get("/activity")
 async def board_activity(request: Request, board_id: str = "",
                          chat_id: str = "", since: int = 0, limit: int = 100):

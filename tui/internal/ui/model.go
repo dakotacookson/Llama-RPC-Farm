@@ -893,6 +893,18 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.applyTheme(m.themeFamily, m.themeMode)
 
+	case boardMetaMsg:
+		if msg.err == nil {
+			if len(msg.columns) > 0 {
+				boardColumns = msg.columns
+			}
+			if len(msg.statuses) > 0 {
+				boardStatuses = msg.statuses
+			}
+			m.refresh()
+		}
+		return m, nil
+
 	case boardMsg:
 		return m.updateBoard(msg)
 
@@ -4788,7 +4800,7 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 		case "Move status":
 			lp2 := &listPicker{Kind: "board-status", Title: "Move card to",
 				Meta: id, Multi: false}
-			for _, st := range boardColumnStatuses {
+			for _, st := range boardStatuses {
 				lp2.Items = append(lp2.Items, pickerItem{ID: st, Label: st})
 			}
 			return func() tea.Msg { return listPickerMsg{lp: lp2} }

@@ -93,6 +93,15 @@
     for (var i = 0; i < COLS.length; i++) if (COLS[i][0] === s) return COLS[i][1];
     return s || "—";
   }
+  function loadMeta() {
+    return call("GET", "/api/assistant/board/meta").then(function (r) {
+      var cs = (r && r.columns) || [];
+      if (cs.length) {
+        COLS = cs.map(function (c) { return [c.id, c.label || c.id]; });
+        if (S.open) render();
+      }
+    }).catch(function () {});
+  }
   function prio(p) { return ["·", "•", "▲", "‼"][Math.max(0, Math.min(3, p | 0))] || "·"; }
   function ago(ts) {
     if (!ts) return "";
@@ -217,6 +226,7 @@
     S.root.classList.remove("hidden");
     document.getElementById("asst-shell")?.classList.add("kb-open");
     setAgentsView("board");
+    loadMeta();
     load(true);
     if (S.timer) clearInterval(S.timer);
     S.timer = setInterval(function () {
@@ -319,7 +329,8 @@
     var live = {};
     S.cards.forEach(function (c) { live[c.id] = 1; });
     Object.keys(S.sel).forEach(function (id) { if (!live[id]) delete S.sel[id]; });
-    var by = { backlog: [], ready: [], in_progress: [], review: [], done: [], blocked: [] };
+    var by = {};
+    COLS.forEach(function (col) { by[col[0]] = []; });
     var extra = {};
     S.cards.forEach(function (c) {
       var s = c.status || "backlog";
