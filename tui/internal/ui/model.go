@@ -3800,7 +3800,7 @@ func commandCategory(name string) string {
 	case "model", "decision", "provider-catalog", "provider-remove",
 		"provider-setup", "provider-add", "provider-models", "agent-model":
 		return "Models"
-	case "skills", "mcp", "prompts", "tools", "workspace", "index",
+	case "skills", "mcp", "prompts", "tools", "code", "workspace", "index",
 		"status", "repo", "diff":
 		return "Tools"
 	case "terminal", "machine", "image", "attach", "artifacts",
