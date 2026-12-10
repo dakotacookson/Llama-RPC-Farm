@@ -17958,21 +17958,21 @@ async function loadVizCollections(auto) {
     if (brain) _vizLayerColors.set("brain", _vizColorForName("brain"));
     let html = "";
     names.forEach((n, i) => {
-      const color = palette[i % palette.length];
+      const color = _vizLayerColors.get(n) || _vizColorForName(n);
       html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
         <input type="checkbox" data-viz-coll="${escHtml(n)}" ${auto && n in prev ? (prev[n] ? "checked" : "") : "checked"}>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1; overflow-wrap:anywhere">${escHtml(n)}</span></label>`;
     });
     if (obs) {
-      const color = palette[names.length % palette.length];
+      const color = _vizLayerColors.get("obsidian") || _vizColorForName("obsidian");
       html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
         <input type="checkbox" data-viz-obs="1" ${auto && prevObs !== undefined ? (prevObs ? "checked" : "") : "checked"}>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1">Obsidian vault</span></label>`;
     }
     if (brain) {
-      const color = palette[(names.length + (obs ? 1 : 0)) % palette.length];
+      const color = _vizLayerColors.get("brain") || _vizColorForName("brain");
       html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
         <input type="checkbox" data-viz-brain="1" ${auto && prevBrain !== undefined ? (prevBrain ? "checked" : "") : "checked"}>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
@@ -18494,7 +18494,8 @@ async function runMemoryViz(opts) {
     if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
     if (st) st.textContent = (chosen.length + (obsOn ? 1 : 0) + (brainOn ? 1 : 0)) + " layers";
     if (legend) legend.innerHTML = counts.map(([n, c], i) => {
-      const color = palette[i % palette.length];
+      const key = n === "Obsidian vault" ? "obsidian" : (n === "Harness brain" ? "brain" : n);
+      const color = _vizLayerColors.get(key) || _vizColorForName(key);
       return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
     }).join("");
     const edgeSubset = (pts) => {
