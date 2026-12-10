@@ -141,11 +141,45 @@ def _code_files(root: str, limit: int) -> list[str]:
     return files
 
 
+_INDEX_LOCKS: dict = {}
+_INDEXING: set = set()
+
+
+def is_indexing(owner: str | None = None) -> bool:
+    if owner is None:
+        return bool(_INDEXING)
+    return str(owner) in _INDEXING
+
+
 async def index_codebase(owner: str, workspace: str, collection: str = "",
                          model: str = "", *, limit: int = 800,
                          auto: bool | None = None) -> dict:
     if not model:
         raise ValueError("embedding model is required")
+    owner_s = str(owner or "")
+    lock = _INDEX_LOCKS.setdefault(owner_s, threading.Lock())
+    if not lock.acquire(blocking=False):
+        return {"skipped": "already indexing", "collection": collection}
+    _INDEXING.add(owner_s)
+    try:
+        # Do not start while the swap daemon is being reloaded: that tears
+        # down the embedding model mid-ingest.
+        try:
+            import swap_manager
+            while swap_manager.reload_state.get("active"):
+                await asyncio.sleep(0.5)
+        except Exception:
+            pass
+        return await _index_codebase_locked(
+            owner, workspace, collection, model, limit=limit, auto=auto)
+    finally:
+        _INDEXING.discard(owner_s)
+        lock.release()
+
+
+async def _index_codebase_locked(owner: str, workspace: str, collection: str,
+                                 model: str, *, limit: int = 800,
+                                 auto: bool | None = None) -> dict:
     root, commit = git_root(workspace)
     coll = str(collection or "").strip() or default_collection(root)
     files = _code_files(root, max(1, min(int(limit or 800), 3000)))

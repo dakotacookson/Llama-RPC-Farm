@@ -589,10 +589,19 @@ def seed_local_master():
                 # app came up, stopping the models (the "goes down again"
                 # symptom).
                 if report.get("written") and _sm.status().get("running"):
-                    res = _sm.reload_daemon_async()
-                    if res.get("error"):
-                        print(f"[boot-reconcile] daemon reload failed: "
-                              f"{res['error']}")
+                    try:
+                        from farm_addons import memory_code
+                        _indexing = memory_code.is_indexing()
+                    except Exception:
+                        _indexing = False
+                    if _indexing:
+                        print("[boot-reconcile] reload skipped: code index "
+                              "is running")
+                    else:
+                        res = _sm.reload_daemon_async()
+                        if res.get("error"):
+                            print(f"[boot-reconcile] daemon reload failed: "
+                                  f"{res['error']}")
                 print("[boot-reconcile] swap config pushed for active engine")
             except Exception as e:
                 print(f"[boot-reconcile] skipped: {e}")
