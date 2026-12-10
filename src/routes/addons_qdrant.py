@@ -577,6 +577,53 @@ _P3D_LOCK = threading.Lock()
 _P3D_CACHE = {}
 
 
+def _cluster_chunks(coords, k_target=None, squeeze=0.38, iterations=8):
+    """Pack semantically-close points into compact local chunks.
+
+    The graph layout already groups neighbours; k-means over that layout then
+    shrinks each cluster around its own centre. This avoids the uniform
+    all-around sphere look, especially for sparse collections.
+    """
+    n = len(coords)
+    if n < 12:
+        return coords
+    k = k_target or int(round(max(4, min(48, n / 80.0))))
+    k = max(2, min(k, n))
+    pts = [[float(c[0]), float(c[1]), float(c[2])] for c in coords]
+    # deterministic spread-out seeds
+    cent = [list(pts[(i * n) // k]) for i in range(k)]
+    assign = [0] * n
+    for _ in range(max(1, iterations)):
+        for i, p in enumerate(pts):
+            bi, bd = 0, float("inf")
+            for c, q in enumerate(cent):
+                dx = p[0] - q[0]; dy = p[1] - q[1]; dz = p[2] - q[2]
+                d = dx * dx + dy * dy + dz * dz
+                if d < bd: bd, bi = d, c
+            assign[i] = bi
+        sums = [[0.0, 0.0, 0.0, 0] for _ in range(k)]
+        for i, p in enumerate(pts):
+            a = assign[i]; t = sums[a]
+            t[0] += p[0]; t[1] += p[1]; t[2] += p[2]; t[3] += 1
+        for c in range(k):
+            if sums[c][3]:
+                cent[c] = [sums[c][0] / sums[c][3], sums[c][1] / sums[c][3],
+                           sums[c][2] / sums[c][3]]
+    out = []
+    for i, p in enumerate(pts):
+        c = cent[assign[i]]
+        out.append([c[0] + (p[0] - c[0]) * squeeze,
+                    c[1] + (p[1] - c[1]) * squeeze,
+                    c[2] + (p[2] - c[2]) * squeeze])
+    mx = sum(c[0] for c in out) / n
+    my = sum(c[1] for c in out) / n
+    mz = sum(c[2] for c in out) / n
+    radius = max((math.hypot(c[0] - mx, c[1] - my, c[2] - mz)
+                   for c in out), default=0.0) or 1.0
+    return [[(c[0] - mx) / radius, (c[1] - my) / radius,
+             (c[2] - mz) / radius] for c in out]
+
+
 _EDGE_LOCK = threading.Lock()
 _EDGE_CACHE = {}
 
@@ -690,6 +737,7 @@ def _points3d_run(name: str, request: Request, max: int = 20000):
     coords, method = viz.project([p["v"] for p in pts])
     edges = _semantic_edges(name, pts)
     coords = _semantic_layout(coords, pts, edges)
+    coords = _cluster_chunks(coords)
     out = []
     for i, p in enumerate(pts):
         c = list(coords[i]) if i < len(coords) else []
