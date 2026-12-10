@@ -85,6 +85,19 @@ def _visible_tools(conn):
             if scoping.tool_allowed(conn.namespace, getattr(t, "name", ""))]
 
 
+def _is_harness_caller() -> bool:
+    """True for the farm's own terminal/ACP harness.
+
+    External MCP clients (opencode, other hosts) must not see the farm
+    native tools; the harness marks itself with these headers."""
+    try:
+        import access
+        h = {str(k).lower() for k in (access.request_auth_headers() or {})}
+    except Exception:
+        return False
+    return "x-farm-harness" in h or "x-farm-chat" in h
+
+
 _NATIVE_TOOLS = [
     types.Tool(name="farm_skill_list",
                description="List the farm's own Agent Skills (name, slug, description).",
@@ -1243,7 +1256,7 @@ def build_server(manager) -> Server:
 
     @server.list_tools()
     async def list_tools() -> list:
-        tools = [
+        native_tools = [
             types.Tool(
                 name="addons_list_servers",
                 description="List MCP servers hosted by Farm Addons that you may use.",
@@ -1264,6 +1277,9 @@ def build_server(manager) -> Server:
                     "required": ["query"]},
             ),
         ]
+        # Native farm tools are for the terminal/ACP harness only; an
+        # external MCP client gets just the servers it added.
+        tools = list(native_tools) if _is_harness_caller() else []
         for conn in _visible():
             for t in _visible_tools(conn):
                 tools.append(types.Tool(
@@ -1276,6 +1292,10 @@ def build_server(manager) -> Server:
     @server.call_tool()
     async def call_tool(name: str, arguments: dict):
         arguments = arguments or {}
+        if (name.startswith(("farm_", "addons_"))
+                and not _is_harness_caller()):
+            return _error("tool is only available to the farm harness",
+                          "harness_only", tool=name)
         if name == "addons_list_servers":
             rows = [{
                 "id": c.id,
