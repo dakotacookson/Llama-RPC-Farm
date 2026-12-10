@@ -11126,6 +11126,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
     used_model = ""
     is_new = False
     completed = False
+    prompt_task = None
     try:
         entry = _LOCAL_ACP.get((owner, session_key))
         if (entry and entry.get("definition") == backend_id
@@ -11375,6 +11376,12 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
         yield _sse({"error": type(e).__name__ + ": " + str(e)})
         completed = True
     finally:
+        if prompt_task is not None and not prompt_task.done():
+            prompt_task.cancel()
+            try:
+                await prompt_task
+            except Exception:
+                pass
         try:
             _active_key = (owner, str(getattr(c, "chat_id", "") or ""))
             _ACTIVE_CHAT_TURNS.pop(_active_key, None)

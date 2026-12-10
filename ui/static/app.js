@@ -25964,17 +25964,7 @@ async function asstSend(opts = {}) {
       renderRaf = requestAnimationFrame(doRender);
     };
     let sawDone = false, sawFinal = false;
-    const armIdleFinal = () => {
-      if (idleFinalTimer) clearTimeout(idleFinalTimer);
-      idleFinalTimer = setTimeout(() => {
-        idleFinalTimer = 0;
-        if (_asst.stopRequested) return;
-        if (toolTrace.some(t => t.output == null)) return;
-        if (!full) return;
-        sawFinal = true;
-        try { reader.cancel(); } catch (_) {}
-      }, 2200);
-    };
+    const armIdleFinal = () => {};
     const consumeLine = (ln) => {
       const t = String(ln || "").trim();
       if (!t.startsWith("data:")) return;
