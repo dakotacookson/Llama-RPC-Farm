@@ -4581,6 +4581,36 @@ func dreamIntervalLabel(h float64) string {
 	return fmt.Sprintf("%.0f h", h)
 }
 
+func (m *Model) dreamNowCmd() tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 180*time.Second)
+		defer cancel()
+		var out struct {
+			Ok        bool   `json:"ok"`
+			Skipped   string `json:"skipped"`
+			Error     string `json:"error"`
+			Insights  int    `json:"insights"`
+			Questions int    `json:"questions"`
+			Written   int    `json:"written"`
+			IndexPath string `json:"index_path"`
+		}
+		if err := client.Post(ctx, "/api/assistant/memory/dream",
+			map[string]any{"force": true}, &out); err != nil {
+			return errMsg{err}
+		}
+		if out.Ok {
+			return noticeMsg{fmt.Sprintf(
+				"dream: %d insight(s), %d question(s), %d written",
+				out.Insights, out.Questions, out.Written)}
+		}
+		if out.Error != "" {
+			return noticeMsg{"dream error: " + out.Error}
+		}
+		return noticeMsg{"dream skipped: " + out.Skipped}
+	}
+}
+
 func (m *Model) buildSettingsPicker() *listPicker {
 	s := m.settings
 	lp := &listPicker{Kind: "settings", Title: "Harness settings", Multi: false}
@@ -4596,6 +4626,7 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("auto_dream", "Auto-dream memory", _onOff(s.AutoDreamEnabled))
 	add("dream_model", "Dream model", _orDash(s.DreamModel))
 	add("dream_interval", "Dream interval", dreamIntervalLabel(s.DreamIntervalHours))
+	add("dream_now", "Dream — run consolidation now", "POST /memory/dream")
 	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
 	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
@@ -4906,6 +4937,8 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			return m.openSettingsEdit("dream_interval",
 				"Dream interval (hours, 1-168)",
 				fmt.Sprintf("%.0f", m.settings.DreamIntervalHours))
+		case "dream_now":
+			return m.dreamNowCmd()
 		case "skills":
 			var items []pickerItem
 			sel := map[string]bool{}

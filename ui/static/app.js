@@ -28161,6 +28161,32 @@ on("#asst-extract-model", "change", () => { _asstScheduleSave(true); });
 on("#asst-auto-dream", "change", () => { _asstScheduleSave(true); });
 on("#asst-dream-model", "change", () => { _asstScheduleSave(true); });
 on("#asst-dream-interval", "change", () => { _asstScheduleSave(true); });
+
+on("#asst-dream-now", "click", async () => {
+  const b = $("#asst-dream-now");
+  const hint = $("#asst-dream-status");
+  if (b) b.disabled = true;
+  if (hint) hint.textContent = "dreaming\u2026";
+  try {
+    const r = await api("POST", "/api/assistant/memory/dream", { force: true });
+    if (r && r.ok) {
+      const msg = `Dream: ${r.insights || 0} insight(s), ${r.questions || 0} question(s), ${r.written || 0} written` +
+        (r.index_path ? ` \u00b7 ${r.index_path}` : "");
+      toast(msg, "ok");
+      if (hint) hint.textContent = "last dream: just now";
+    } else if (r && r.error) {
+      toast("Dream failed: " + r.error, "bad");
+      if (hint) hint.textContent = "dream failed";
+    } else {
+      const sk = (r && r.skipped) || "unknown";
+      toast("Dream skipped: " + sk, "warn");
+      if (hint) hint.textContent = "skipped: " + sk;
+    }
+  } catch (e) {
+    toast("Dream failed: " + (e.message || e), "bad");
+    if (hint) hint.textContent = "dream failed";
+  } finally { if (b) b.disabled = false; }
+});
 on("#asst-log", "scroll", () => {
   const el = $("#asst-log");
   _asst.followStream = _asstNearBottom(el, 32);
