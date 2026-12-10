@@ -48,7 +48,7 @@ function renderCloud3D(canvasId, points, opts) {
     { yaw: 0.7, pitch: -0.18, zoom: 1, hover: null };
   canvas._vizView = view;
   view.hover = null;
-  const scale = Math.min(w, h) * 0.55;
+  const scale = Math.min(w, h) * 0.42;
   let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
   let suppressClick = false;
   let focusIdx = null, focusLast = null, focusAmt = 0, focusNeighbors = new Set();
@@ -166,7 +166,7 @@ function renderCloud3D(canvasId, points, opts) {
         for (let k = 0; k < 120; k++) sampled.push(act[Math.floor(k * step)]);
         act = sampled;
       }
-      const bolts = _boltLinks3D(P, act, 0.65, edges, true, false, 80);
+      const bolts = _boltLinks3D(P, act, 0.35, edges, true, false, 80);
       const drawSet = new Set(act);
       for (const [a, b] of bolts) { drawSet.add(a); drawSet.add(b); }
       _drawNeuronFiring(ctx, sxP, syP, Array.from(drawSet), th, glow, ts,
