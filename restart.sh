@@ -190,24 +190,29 @@ stop_swap_local() {
 stop_all_llama() {
   # llama-swap's daemon shutdown does not run each model's cmdStop, so
   # remote-local llama-servers and per-port ggml-rpc-servers outlive it.
-  # Stop every farm-managed process on every machine (best-effort:
-  # offline boxes must not block the restart).
+  # Stop every farm-managed process on every machine. Poll until processes
+  # are actually gone; no per-machine stop cap.
   [ -n "$PY" ] && [ -f "$SCRIPT_DIR/src/app.py" ] || return 0
   echo "Stopping farm llama processes on all machines..."
   ( cd "$SCRIPT_DIR" && "$PY" - <<'PYEOF' ) || true
-import sys, time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+import os, sys, time, subprocess
 sys.path.insert(0, "src")
 import config_loader as cfg
 import rpc_manager
 import swap_manager
 import local_node
+
 try:
     import agent_client
 except Exception:
     agent_client = None
 
-import os
+POLL = float(os.environ.get("FARM_RESTART_STOP_POLL") or 0.5)
+PROBE = float(os.environ.get("FARM_RESTART_PROBE_TIMEOUT") or 2.0)
+RPC_T = float(os.environ.get("FARM_RESTART_STOP_RPC_TIMEOUT") or 3600.0)
+# 0 = poll until gone (no hard cap). Set a value only if you want a safety net.
+LIMIT = float(os.environ.get("FARM_RESTART_STOP_TIMEOUT") or 0)
+
 
 def rlog(msg):
     try:
@@ -218,35 +223,83 @@ def rlog(msg):
     except Exception:
         pass
 
-def one(m):
+
+def remote_count(m):
+    try:
+        d = agent_client.processes(m, timeout=PROBE)
+        c = d.get("counts") or {}
+        return sum(int(c.get(k) or 0) for k in ("rpc", "llama", "swap"))
+    except Exception:
+        return None
+
+
+def local_count(m):
+    try:
+        if os.name == "nt":
+            out = subprocess.run(
+                ["tasklist", "/FO", "CSV", "/NH"],
+                capture_output=True, text=True, timeout=5).stdout or ""
+            names = out.lower()
+            return sum(names.count(n) for n in (
+                "llama-swap", "llama-server", "ggml-rpc-server"))
+        out = subprocess.run(
+            ["pgrep", "-f", "llama-swap|llama-server|ggml-[r]pc-server"],
+            capture_output=True, text=True, timeout=5).stdout or ""
+        return len([x for x in out.splitlines() if x.strip()])
+    except Exception:
+        return 0
+
+
+kicked = {}
+
+def kick(m, name):
+    try:
+        if local_node.is_local(m):
+            rpc_manager.stop_rpc(name)
+        elif agent_client is not None:
+            agent_client.stop_all(m, timeout=RPC_T)
+        kicked[name] = True
+    except Exception as e:
+        kicked[name] = False
+        rlog("stop_rpc %s: error %s" % (name, e))
+
+
+machines = []
+for m in cfg.machines.all():
     name = m.get("name") or m.get("id") or "?"
-    t0 = time.time()
     if not local_node.is_local(m) and agent_client is not None:
         try:
-            agent_client.health(m, timeout=2.0)
+            agent_client.health(m, timeout=PROBE)
         except Exception:
-            return name, "offline/skip", time.time() - t0
-        try:
-            # Batch stop on the agent, but cap it: a wedged agent must not
-            # hold the whole restart for the default 45s.
-            res = agent_client.stop_all(m, timeout=8.0)
-            state = "ok" if res.get("ok", True) else "partial"
-            return name, state, time.time() - t0
-        except Exception as e:
-            return name, "error: %s" % e, time.time() - t0
-    try:
-        rpc_manager.stop_rpc(name)
-        return name, "ok", time.time() - t0
-    except Exception as e:
-        return name, "error: %s" % e, time.time() - t0
+            rlog("stop_rpc %s: offline/skip" % name)
+            continue
+    machines.append((m, name))
 
-machines = cfg.machines.all()
-with ThreadPoolExecutor(max_workers=8) as pool:
-    futs = [pool.submit(one, m) for m in machines]
-    for f in as_completed(futs):
-        name, state, dt = f.result()
-        print(f"[restart] stop_rpc {name}: {state} ({dt:.1f}s)")
-        rlog("stop_rpc %s: %s (%.1fs)" % (name, state, dt))
+t0 = time.time()
+import threading
+for m, name in machines:
+    threading.Thread(target=kick, args=(m, name), daemon=True).start()
+
+pending = {name: (m, time.time()) for m, name in machines}
+while pending:
+    for name in list(pending.keys()):
+        m, started = pending[name]
+        n = local_count(m) if local_node.is_local(m) else remote_count(m)
+        if n is None and kicked.get(name):
+            # Agent accepted the stop; the process list is unavailable.
+            n = 0
+        if n == 0:
+            rlog("stop_rpc %s: ok (%.1fs)" % (name, time.time() - started))
+            pending.pop(name, None)
+    if not pending:
+        break
+    if LIMIT > 0 and time.time() - t0 > LIMIT:
+        for name, (m, started) in pending.items():
+            rlog("stop_rpc %s: still running after %.1fs (giving up)" % (
+                name, time.time() - started))
+        break
+    time.sleep(POLL)
+
 try:
     for r in swap_manager.stop_custom_runtimes():
         print(f"[restart] custom {r.get('model_id')}: "
@@ -255,6 +308,7 @@ except Exception as e:
     print(f"[restart] custom runtimes: {e}")
 PYEOF
 }
+
 
 start_swap() {
   if command -v systemctl >/dev/null 2>&1 && \
