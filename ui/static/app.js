@@ -25609,6 +25609,7 @@ async function asstSend(opts = {}) {
   _asst.audio = null; _asst.images = []; _asstRenderAttachments();
 
   _asst.followStream = true;
+  let liveMeta = null, metaTimer = 0;
   const holder = document.createElement("div");
   holder.className = "chat-msg chat-assistant";
   _asstStartThinking();
@@ -25660,7 +25661,6 @@ async function asstSend(opts = {}) {
   };
 
   _asstSetStatus("generating…", "status-warn");
-  let liveMeta = null, metaTimer = 0;
   let full = "", reasoning = "", usedModel = "";
   let lastSeq = 0;
   let streamSkel = null, renderRaf = 0;
