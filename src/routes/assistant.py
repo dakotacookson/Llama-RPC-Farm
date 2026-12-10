@@ -9602,6 +9602,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
             final_status_msg = False
             _auto_continues = 0
             _did_tools = False
+            model_retries = 0
             while True:
                 if max_rounds and rounds >= int(max_rounds):
                     final = f"Stopped after {max_rounds} tool rounds."
@@ -9708,6 +9709,18 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                 "message") or body[:500]
                         except Exception:
                             detail = body[:500] or str(r.status_code)
+                        if (model_retries < model_retry.MAX_ATTEMPTS
+                                and _is_model_retryable(detail)):
+                            model_retries += 1
+                            _alog("model_retry round=%d attempt=%d error=%s",
+                                  rounds, model_retries, str(detail)[:300],
+                                  level=logging.WARNING)
+                            convo.append({"role": "user",
+                                          "content": _model_retry_nudge(detail)})
+                            await asyncio.sleep(model_retry.backoff_delay(
+                                model_retries - 1,
+                                model_retry.parse_retry_after(detail)))
+                            continue
                         final = _model_failure_text(detail, model)
                         final_status_msg = True
                         break
@@ -9744,6 +9757,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                 last_finish = (choices[0].get("finish_reason")
                                                or last_finish)
                                 await absorb(choices[0].get("delta") or {})
+                model_retries = 0
                 await q.put(("event", {"reasoning_done": {
                     "id": reasoning_id}}))
                 if not calls:
