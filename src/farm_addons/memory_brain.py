@@ -72,6 +72,17 @@ _SECRET_PATTERNS = (
 )
 
 
+
+def _track_activity(ids, op):
+    try:
+        from . import activity
+        ids = [str(i) for i in (ids or []) if i]
+        if ids:
+            activity.record("brain", ids, op)
+            activity.bump_data()
+    except Exception:
+        pass
+
 def _safe_name(value, fallback="user"):
     name = _NAME_RE.sub("-", str(value or "")).strip("-_")[:100]
     return name or fallback
@@ -344,6 +355,7 @@ def remember(owner, *, scope, kind, text, origin="agent",
     if unique:  # eval/import: identical text in different sessions must not collapse
         seed += "|" + uuid.uuid4().hex
     mid = str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
+    _track_activity([mid], "WRITE")
     eligible = _eligible(origin, session, kind)
     rec = {
         "id": mid,
@@ -496,6 +508,7 @@ def recall(owner, *, scopes, query, k=4, kinds=None, now=None,
             item = _row(row)
             item["score"] = round(score, 6)
             out.append(item)
+        _track_activity([item["id"] for item in out], "GET")
         return out
     finally:
         c.close()
@@ -814,6 +827,7 @@ def core_set(owner, label, value, *, limit=None) -> dict:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(tmp, path)
+    _track_activity(["core:" + name], "WRITE")
     return {"label": name, "chars": len(text), "limit": cap,
             "history": history}
 
