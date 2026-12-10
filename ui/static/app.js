@@ -419,7 +419,8 @@ function archIsOpen(container, key) {
 function archToggle(container, key) {
   if (!container) { container = {}; }
   if (!container._archOpen) container._archOpen = {};
-  container._archOpen[key] = !container._archOpen[key];
+  const current = archIsOpen(container, key);
+  container._archOpen[key] = !current;
   // persist to backend (fire-and-forget)
   archPersisted[key] = container._archOpen[key];
   api("POST", "/api/accordion", { key, open: container._archOpen[key] }).catch(() => {});
