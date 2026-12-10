@@ -18503,12 +18503,15 @@ function _drawLightning(ctx, sx, sy, act, links, th, glow, ts, opts) {
       let da = a2 - a1;
       while (da > Math.PI) da -= Math.PI * 2;
       while (da < -Math.PI) da += Math.PI * 2;
-      const R = Math.max(r1, r2) + 5;
-      const steps = Math.max(8, Math.min(30, Math.round(Math.abs(da) * R / 16) + 4));
+      const steps = Math.max(8, Math.min(30,
+        Math.round(Math.abs(da) * Math.max(r1, r2) / 16) + 4));
       for (let k = 0; k <= steps; k++) {
         const t = k / steps;
         const env = Math.sin(Math.PI * t);
         const ang = a1 + da * t;
+        // Endpoints are exact: radius goes r1 -> r2, with an outward-only
+        // bulge in the middle so the bolt never floats or cuts the centre.
+        const R = r1 + (r2 - r1) * t + 5 * env;
         const j = (Math.sin(phase + k * 2.7 + seed * 13) +
                    0.6 * Math.sin(phase * 1.7 + k * 5.1)) *
                   (2.0 + len * 0.02) * env;
