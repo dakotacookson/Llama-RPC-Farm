@@ -7630,6 +7630,8 @@ async def _execute_tool_text(name, args, spec, user, session,
             res = memory_router.save_note(
                 owner, str(args.get("title") or ""),
                 str(args.get("body") or ""))
+            if res.get("stored") == "brain":
+                return "Saved note in the main brain (" + str(res.get("path") or "") + ")"
             return "Saved note " + str(res.get("path") or "")
         except Exception as e:  # noqa: BLE001
             return f"[error] note save failed: {e}"
@@ -12609,7 +12611,8 @@ async def assistant_ingest(k: IngestIn, request: Request):
     try:
         result = await ingest.ingest(k.collection, k.model, sources,
                                      chunk_size=k.chunk_size,
-                                     overlap=k.overlap, distance=k.distance)
+                                     overlap=k.overlap, distance=k.distance,
+                                     owner=_owner(request))
     except ValueError as e:
         _alog("ingest_rejected collection=%s error=%s", k.collection,
               str(e)[:400], level=logging.WARNING)

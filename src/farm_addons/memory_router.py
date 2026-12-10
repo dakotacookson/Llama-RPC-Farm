@@ -230,17 +230,29 @@ def search_notes(owner: str, query: str, *, k: int = 4,
     return hits
 
 
+def _save_note_to_brain(owner, title, body, now):
+    """Obsidian is optional: keep the note in the main brain when it is absent."""
+    from . import memory_brain
+    rec = memory_brain.remember(
+        owner, scope="org", kind="note",
+        text=(str(title) + "\n\n" + str(body))[:12000],
+        origin="owner", session="interactive", source="note",
+        importance=6)
+    return {"path": "brain:" + str((rec or {}).get("id") or ""),
+            "stored": "brain", "created": now}
+
+
 def save_note(owner: str, title: str, body: str, *,
               vault: str | None = None, folder: str = "Memory") -> dict:
     """Write a human-readable research/admin note into the Obsidian vault."""
-    root = vault or _vault()
-    if not root:
-        raise ValueError("Obsidian vault is not configured")
     title = str(title or "").strip()
     body = str(body or "").strip()
     if not title or not body:
         raise ValueError("title and body are required")
     now = time.time()
+    root = vault or _vault()
+    if not root:
+        return _save_note_to_brain(owner, title, body, now)
     day = datetime.fromtimestamp(now, tz=timezone.utc).strftime("%Y-%m-%d")
     slug = _safe(title.lower(), "note")[:80]
     target_dir = os.path.join(root, _safe(folder, "Memory"),
@@ -259,7 +271,7 @@ def save_note(owner: str, title: str, body: str, *,
             f.write("---\n\n")
             f.write("# " + title + "\n\n" + body + "\n")
     return {"path": os.path.relpath(path, root).replace("\\", "/"),
-            "absolute": path, "created": now}
+            "absolute": path, "created": now, "stored": "obsidian"}
 
 
 def merge_notes(brain_hits: list, note_hits: list, *, k: int,

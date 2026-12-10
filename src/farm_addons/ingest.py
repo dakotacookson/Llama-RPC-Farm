@@ -264,7 +264,8 @@ def _existing_dim(name: str):
 
 async def ingest(collection: str, model: str, sources: list,
                  chunk_size: int = 900, overlap: int = 120,
-                 distance: str = "Cosine", upsert_batch: int = 64) -> dict:
+                 distance: str = "Cosine", upsert_batch: int = 64,
+                 owner: str = "") -> dict:
     name = _valid_name(collection)
     model = str(model or "").strip()
     if not model:
@@ -304,6 +305,32 @@ async def ingest(collection: str, model: str, sources: list,
             f"document produces {len(entries)} chunks, above the "
             f"{max_chunks}-chunk ingest limit; split the file or raise "
             "FARM_RAG_MAX_CHUNKS")
+
+    if owner:
+        try:
+            st, _b = qdrant.request("GET", "/collections", track=False)
+            qdrant_up = (st == 200)
+        except Exception:
+            qdrant_up = False
+        if not qdrant_up:
+            from . import memory_brain
+            written = 0
+            for ent in entries:
+                txt = str((ent.get("chunk") or {}).get("text") or "")
+                if not txt:
+                    continue
+                try:
+                    memory_brain.remember(
+                        owner, scope="org", kind="note",
+                        text=(str(ent.get("source") or name) + ": " + txt)[:12000],
+                        origin="agent", session="consolidation",
+                        source="rag:" + name)
+                    written += 1
+                except Exception:
+                    continue
+            return {"collection": name, "model": model,
+                    "chunks": len(entries), "upserted": 0,
+                    "stored": "brain", "written": written}
 
     # Probe the model once for the vector dimension, then embed + upsert in
     # batches so a large document has visible progress and doesn't need all
