@@ -21472,7 +21472,7 @@ async function _asstFarmBrowse(path = "") {
   $("#asst-farm-use")?.addEventListener("click", async () => {
     if (!cur.abs) return;
     try {
-      await api("POST", "/api/assistant/chats/" + encodeURIComponent(cid),
+      await api("POST", "/api/assistant/chats/" + encodeURIComponent(cid) + "/workspace",
         { workspace: cur.abs });
       if (_asst.activeChatMeta) _asst.activeChatMeta.workspace = cur.abs;
       close(); _asstIndexStatus();

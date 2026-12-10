@@ -2168,7 +2168,9 @@ def _save_chat(owner: str, chat_id: str, messages: list,
         chat = {"id": chat_id, "title": "New chat", "messages": [],
                 "pinned_docs": [], "created": now, "updated": now}
         data.setdefault("conversations", []).insert(0, chat)
-    chat["messages"] = _clean_messages(messages)
+    # A workspace-only save must never wipe an existing transcript.
+    if messages or not chat.get("messages"):
+        chat["messages"] = _clean_messages(messages)
     if title is not None:
         chat["title"] = str(title or "").strip()[:120] or "New chat"
     elif not chat.get("title") or chat.get("title") == "New chat":
@@ -2419,6 +2421,31 @@ class ChatSaveIn(pydantic.BaseModel):
     pinned_docs: list[str] | None = None
     workspace: str | None = None
     harness_id: str | None = None
+
+
+class WorkspaceIn(pydantic.BaseModel):
+    workspace: str = ""
+    harness_id: str | None = None
+
+
+@router.post("/api/assistant/chats/{chat_id}/workspace")
+async def set_chat_workspace(chat_id: str, k: WorkspaceIn, request: Request):
+    """Set ONLY the workspace (never touches the transcript)."""
+    owner = _owner(request)
+    key = _store_key(request)
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    chat["workspace"] = _clean_workspace(k.workspace)
+    if k.harness_id is not None:
+        chat["harness_id"] = _clean_harness_id(k.harness_id)
+    chat["updated"] = time.time()
+    _write_store(owner, data, key)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "saved", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
+    return _chat_view(chat, chat_id)
 
 
 @router.post("/api/assistant/chats/{chat_id}")
@@ -14061,6 +14088,9 @@ async def repo_index(k: RepoIndexIn, request: Request):
     key = _store_key(request)
     ws = _repo_workspace(owner, key, k.chat_id)
     if not ws or not os.path.isdir(ws):
+        if _terminal_target(owner, key) == "sandbox":
+            raise HTTPException(400, "Open Terminal's filesystem isn't on the farm; "
+                                "switch to Farm native or a companion to index a repo")
         raise HTTPException(400, "no workspace set for this chat — use Browse → Use this folder")
     settings = _load_settings(owner, key)
     model = str(settings.get("embedding_model") or "").strip()
