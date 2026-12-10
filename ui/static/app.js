@@ -18341,10 +18341,11 @@ async function startVizActivityPolling() {
       }
       if ((r.collections || []).length) _vizActivity.colls = new Set(r.collections);
       if ((r.ids || []).length || (r.collections || []).length) {
-        const age = Math.max(0, (r.now || Date.now()) - r.last);
-        // Bridge the gap between ingest batches / sparse reads (4–7s apart).
-        // Without this the glow died for a few seconds between batches.
-        _vizActivity.freshUntil = Date.now() + Math.max(0, 10000 - age);
+        // Follow the server's actual hot window (30s) from the last event.
+        // Fixed short bridges kept expiring between slow ingest batches.
+        const hold = Math.max(10000, (Number(r.window) || 30) * 1000);
+        _vizActivity.freshUntil = Math.max(Date.now(),
+          (Number(r.last) || Date.now()) + hold);
       } else {
         _vizActivity.freshUntil = 0;
       }
