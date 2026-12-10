@@ -4749,7 +4749,12 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("strict_tools", "Strict tool JSON", _onOff(s.StrictTools))
 	add("auto_reindex", "Auto-reindex workspace", _onOff(s.AutoReindex))
 	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
-	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
+	add("system_prompt", "System prompt (custom)", func() string {
+		if strings.TrimSpace(s.SystemPrompt) == "" {
+			return "default (built-in)"
+		}
+		return truncate(s.SystemPrompt, 60)
+	}())
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
 	add("agent_profile", "Agent profile", _orDash(s.AgentProfile))
 	add("terminal", "Terminal tool", _onOff(s.Terminal))
