@@ -301,6 +301,7 @@ type providerForm struct {
 	Preset       bool
 	Internal     bool
 	InternalBase string
+	Kind         string
 }
 
 type commandSpec struct {
@@ -7231,15 +7232,16 @@ func (m *Model) openProviderForm(existing map[string]any) {
 	name, base, key, models := "", "", "", ""
 	editID := ""
 	internal := false
+	kind := ""
 	if existing != nil {
 		editID = fmt.Sprint(existing["id"])
 		name = fmt.Sprint(existing["name"])
 		base = fmt.Sprint(existing["base_url"])
-		internal, _ = existing["internal"].(bool)
-		label := strings.ToLower(editID + " " + name)
-		if strings.Contains(label, "anthropic") || strings.Contains(label, "claude") {
+		kind = fmt.Sprint(existing["kind"])
+		if kind == "anthropic" {
 			internal = true
 		}
+		internal, _ = existing["internal"].(bool)
 		models = ""
 		if raw, ok := existing["models"].([]any); ok {
 			parts := make([]string, 0, len(raw))
@@ -7273,7 +7275,7 @@ func (m *Model) openProviderForm(existing map[string]any) {
 		title = name
 	}
 	f := &providerForm{Fields: fields, Title: title, EditID: editID,
-		Internal: internal, InternalBase: base}
+		Internal: internal, InternalBase: base, Kind: kind}
 	if base != "" {
 		f.Focus = 3
 	}
@@ -7331,8 +7333,8 @@ func (m *Model) submitProviderForm() tea.Cmd {
 			models = append(models, x)
 		}
 	}
-	if id == "" || base == "" || len(models) == 0 {
-		f.Err = "provider ID, base URL, and models are required"
+	if id == "" || base == "" {
+		f.Err = "provider ID and base URL are required"
 		m.refresh()
 		return nil
 	}
@@ -7340,6 +7342,19 @@ func (m *Model) submitProviderForm() tea.Cmd {
 	return func() tea.Msg {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
+		if len(models) == 0 {
+			var d struct {
+				Models []string `json:"models"`
+			}
+			if err := m.client.Post(ctx, "/api/assistant/providers/discover",
+				map[string]any{"base_url": base, "api_key": key}, &d); err != nil {
+				return errMsg{fmt.Errorf("could not list models at %s: %w", base, err)}
+			}
+			if len(d.Models) == 0 {
+				return noticeMsg{"no models found at " + base + " — is it running?"}
+			}
+			models = d.Models
+		}
 		var out struct {
 			Providers []map[string]any `json:"providers"`
 		}
@@ -7347,15 +7362,28 @@ func (m *Model) submitProviderForm() tea.Cmd {
 			return errMsg{err}
 		}
 		next := make([]map[string]any, 0, len(out.Providers)+1)
+		var rec map[string]any
 		for _, p := range out.Providers {
-			if fmt.Sprint(p["id"]) != id {
-				next = append(next, p)
+			if fmt.Sprint(p["id"]) == id {
+				rec = p
+				continue
 			}
+			next = append(next, p)
 		}
-		next = append(next, map[string]any{
-			"id": id, "name": name, "base_url": base, "api_key": key,
-			"models": models,
-		})
+		if rec == nil {
+			rec = map[string]any{"id": id}
+		}
+		rec["name"] = name
+		rec["base_url"] = base
+		rec["api_key"] = key
+		rec["models"] = models
+		if f.Kind != "" {
+			rec["kind"] = f.Kind
+		}
+		if f.Internal {
+			rec["internal"] = true
+		}
+		next = append(next, rec)
 		if err := m.client.Put(ctx, "/api/assistant/providers",
 			map[string]any{"providers": next}, nil); err != nil {
 			return errMsg{err}
