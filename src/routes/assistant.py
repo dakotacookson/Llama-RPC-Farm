@@ -11227,20 +11227,22 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
         sid = entry["session_id"]
         # Make the agent itself honour the Harness bypass setting. Off means
         # Manual, so change requests surface as approvals through our modal.
+        _v3_session = any(str(a) == "v3" for a in argv)
         _mode = ("bypassPermissions"
                  if settings.get("bypass_permissions") else "default")
-        try:
-            await acp.set_mode(sid, _mode)
-        except Exception:
-            pass
-        if harness_model:
+        if not _v3_session:
             try:
-                await acp.set_config_option(sid, "model", harness_model)
+                await acp.set_mode(sid, _mode)
             except Exception:
+                pass
+            if harness_model:
                 try:
-                    await acp.set_model(sid, harness_model)
+                    await acp.set_config_option(sid, "model", harness_model)
                 except Exception:
-                    pass
+                    try:
+                        await acp.set_model(sid, harness_model)
+                    except Exception:
+                        pass
         q: asyncio.Queue = asyncio.Queue()
         try:
             from farm_addons import tool_events as _tool_events
