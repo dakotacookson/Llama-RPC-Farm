@@ -21124,12 +21124,18 @@ async function _asstSelectHarness(id) {
     // Paint the selection immediately; backend sync is not on the critical path.
     if (id === "farm-native") {
       cfg.terminal_target = "farm";
+      cfg.desktop_agent_selected = "none";
+      cfg.desktop_agent_connected = false;
+      cfg.desktop_agent_workspace = "";
       _asstRenderDesktopState(cfg);
       _asstScheduleSave(true);
       toast("Using farm native terminal", "ok");
       try { _asstIndexStatus(); } catch (_) {}
       try { _asstDesktopPanel(""); } catch (_) {}
       await api("POST", "/api/assistant/terminal-target", { target: "farm" });
+      try {
+        await api("POST", "/api/assistant/companion/harnesses/select", { id: "none" });
+      } catch (_) {}
       try {
         _asst.cfg = await api("GET", "/api/assistant/config");
         _asstRenderConfig();
