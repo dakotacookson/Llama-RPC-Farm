@@ -18263,10 +18263,15 @@ let _vizRerenderTimer = null;
 let _vizRerendering = false;
 let _vizDataStale = false;
 function _scheduleVizRefresh() {
-  // Data changed, but a full re-render only happens on an explicit
-  // "Visualize" click or when the user returns to the page. Activity
-  // pulses keep animating on the existing graph.
+  // Data changed: append only NEW points. Never rebuild the graph here.
   _vizDataStale = true;
+  if (_vizRerenderTimer) return;
+  _vizRerenderTimer = setTimeout(async () => {
+    _vizRerenderTimer = null;
+    const canvas = document.getElementById("memory-viz-canvas");
+    if (!canvas || !canvas.offsetParent) return;
+    try { await runMemoryViz({ append: true }); } catch (_) {}
+  }, 1500);
 }
 async function _vizRefreshIfStale() {
   const canvas = document.getElementById("memory-viz-canvas");
@@ -18530,8 +18535,9 @@ function renderCloud3D(canvasId, points, opts) {
   opts = opts || {};
   const canvas = document.getElementById(canvasId);
   if (!canvas) return;
-  const N = points.length;
+  let N = points.length;
   if (!N) return;
+  const CAP = Math.max(N, 20000);
   if (canvas._vizRaf) { cancelAnimationFrame(canvas._vizRaf); canvas._vizRaf = 0; }
   if (canvas._vizMo) { try { canvas._vizMo.disconnect(); } catch (_) {} canvas._vizMo = null; }
   const GEN = (canvas._vizGen || 0) + 1;
@@ -18549,11 +18555,11 @@ function renderCloud3D(canvasId, points, opts) {
     { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
   canvas._vizMo = mo;
 
-  const tx = new Float32Array(N), ty = new Float32Array(N), tz = new Float32Array(N);
-  const x0 = new Float32Array(N), y0 = new Float32Array(N), z0 = new Float32Array(N);
-  const cx = new Float32Array(N), cy = new Float32Array(N), cz = new Float32Array(N);
-  const col = new Array(N), lab = new Array(N);
-  const idA = new Array(N), collA = new Array(N);
+  const tx = new Float32Array(CAP), ty = new Float32Array(N), tz = new Float32Array(N);
+  const x0 = new Float32Array(CAP), y0 = new Float32Array(N), z0 = new Float32Array(N);
+  const cx = new Float32Array(CAP), cy = new Float32Array(N), cz = new Float32Array(N);
+  const col = new Array(CAP), lab = new Array(CAP);
+  const idA = new Array(CAP), collA = new Array(CAP);
   const idIndex = new Map();
   for (let i = 0; i < N; i++) {
     const p = points[i];
@@ -18599,7 +18605,7 @@ function renderCloud3D(canvasId, points, opts) {
   const adj = _vizAdjacency(edges, N);
   _vizHideFocus();
 
-  const sxA = new Float32Array(N), syA = new Float32Array(N), dA = new Float32Array(N);
+  const sxA = new Float32Array(CAP), syA = new Float32Array(N), dA = new Float32Array(N);
   const view = (opts.keepView && canvas._vizView) ||
     { yaw: 0.6, pitch: -0.22, zoom: 1, hover: null };
   canvas._vizView = view;
@@ -18834,6 +18840,45 @@ function renderCloud3D(canvasId, points, opts) {
   // Native dblclick is unreliable here (the zoom moves the node); the click
   // pair above opens the modal. Suppress the browser default only.
   canvas.ondblclick = (e) => { e.preventDefault(); };
+  function append(newPoints) {
+    const add = (newPoints || []).filter(p => p && !idIndex.has(String(p.id)));
+    if (!add.length) return true;
+    if (N + add.length > CAP) return false;
+    const start = N;
+    for (const p of add) {
+      const _id = String(p.id != null ? p.id : N);
+      if (idIndex.has(_id)) continue;
+      const i = N++;
+      idA[i] = _id;
+      tx[i] = p.x; ty[i] = p.y; tz[i] = p.z;
+      const u = _vizHash01(_id, 21) * 2 - 1;
+      const a = _vizHash01(_id, 22) * Math.PI * 2;
+      const r = 1.7 + _vizHash01(_id, 23);
+      const ss = Math.sqrt(1 - u * u);
+      x0[i] = r * ss * Math.cos(a); y0[i] = r * ss * Math.sin(a); z0[i] = r * u;
+      cx[i] = x0[i]; cy[i] = y0[i]; cz[i] = z0[i];
+      col[i] = th.accent; lab[i] = p.label || ""; collA[i] = p.coll || "";
+      idIndex.set(_id, i);
+    }
+    for (let i = start; i < N; i++) {
+      const best = [];
+      for (let j = 0; j < start; j++) {
+        const dx = tx[i]-tx[j], dy = ty[i]-ty[j], dz = tz[i]-tz[j];
+        best.push([j, dx*dx+dy*dy+dz*dz]);
+      }
+      best.sort((a,b) => a[1]-b[1]);
+      for (const [j] of best.slice(0, 2)) {
+        edges.push([i, j]);
+        let ai = adj.get(i); if (!ai) { ai = []; adj.set(i, ai); }
+        ai.push(j);
+        let aj = adj.get(j); if (!aj) { aj = []; adj.set(j, aj); }
+        aj.push(i);
+      }
+    }
+    return true;
+  }
+  canvas._vizAppend = append;
+
   canvas.style.cursor = "grab";
   if (raf) cancelAnimationFrame(raf);
   raf = _vizNext(canvas, frame);
@@ -18992,7 +19037,7 @@ function renderBrain(canvasId, points, opts) {
   }
   const regionR = Math.min(rx, ry) * 0.24;
   const bx = new Float32Array(N), by = new Float32Array(N);
-  const col = new Array(N), lab = new Array(N);
+  const col = new Array(CAP), lab = new Array(CAP);
   for (let i = 0; i < N; i++) {
     const c = assign[i], s = slotFor[c] || [0, 0];
     const mx = st[c].n ? st[c].x / st[c].n : 0, my = st[c].n ? st[c].y / st[c].n : 0;
@@ -19013,7 +19058,7 @@ function renderBrain(canvasId, points, opts) {
   }
   const edges = _brainEdges(points);
 
-  const sxA = new Float32Array(N), syA = new Float32Array(N);
+  const sxA = new Float32Array(CAP), syA = new Float32Array(N);
   const view = { zoom: 1, px: 0, py: 0, hover: null };
   let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
   const t0 = performance.now();
@@ -19260,8 +19305,9 @@ function renderBrain3D(canvasId, points, opts) {
   opts = opts || {};
   const canvas = document.getElementById(canvasId);
   if (!canvas) return;
-  const N = points.length;
+  let N = points.length;
   if (!N) return;
+  const CAP = Math.max(N, 20000);
   if (canvas._vizRaf) { cancelAnimationFrame(canvas._vizRaf); canvas._vizRaf = 0; }
   if (canvas._vizMo) { try { canvas._vizMo.disconnect(); } catch (_) {} canvas._vizMo = null; }
   const GEN = (canvas._vizGen || 0) + 1;
@@ -19281,8 +19327,8 @@ function renderBrain3D(canvasId, points, opts) {
 
   const mesh = _brainMesh();
   const segs = mesh.segs, V = mesh.verts;
-  const col = new Array(N), lab = new Array(N);
-  const idA = new Array(N), collA = new Array(N);
+  const col = new Array(CAP), lab = new Array(CAP);
+  const idA = new Array(CAP), collA = new Array(CAP);
   const idIndex = new Map();
   const VL = Math.max(1, V.length);
   const vdir = new Array(VL);
@@ -19302,7 +19348,7 @@ function renderBrain3D(canvasId, points, opts) {
     arr.sort((a, b) => a[1] - b[1]);
     neighbors[k] = arr.slice(0, NB).map(a => a[0]);
   }
-  const P = new Float32Array(N * 3);
+  const P = new Float32Array(CAP * 3);
   for (let i = 0; i < N; i++) {
     const _id = String(points[i].id != null ? points[i].id : i);
     idA[i] = _id;
@@ -19346,7 +19392,7 @@ function renderBrain3D(canvasId, points, opts) {
   const adj = _vizAdjacency(edges, N);
   _vizHideFocus();
 
-  const sxP = new Float32Array(N), syP = new Float32Array(N), dzP = new Float32Array(N);
+  const sxP = new Float32Array(CAP), syP = new Float32Array(CAP), dzP = new Float32Array(CAP);
   const view = (opts.keepView && canvas._vizView) ||
     { yaw: 0.7, pitch: -0.18, zoom: 1, hover: null };
   canvas._vizView = view;
@@ -19634,6 +19680,66 @@ function renderBrain3D(canvasId, points, opts) {
     view.zoom = Math.max(0.2, Math.min(30, view.zoom * Math.exp(-e.deltaY * 0.0012)));
   };
   canvas.ondblclick = (e) => { e.preventDefault(); };
+  function append(newPoints) {
+    const add = (newPoints || []).filter(p => p && !idIndex.has(String(p.id)));
+    if (!add.length) return true;
+    if (N + add.length > CAP) return false;
+    const start = N;
+    for (const p of add) {
+      const _id = String(p.id != null ? p.id : N);
+      if (idIndex.has(_id)) continue;
+      const i = N++;
+      idA[i] = _id;
+      let dx = p.x, dy = p.y, dz = p.z;
+      const dm = Math.hypot(dx, dy, dz);
+      let best = _vizHashInt(_id, VL), bd = -2;
+      if (dm > 1e-6) {
+        dx /= dm; dy /= dm; dz /= dm;
+        for (let k = 0; k < VL; k++) {
+          const d = dx * vdir[k][0] + dy * vdir[k][1] + dz * vdir[k][2];
+          if (d > bd) { bd = d; best = k; }
+        }
+      }
+      const v = V[best] || { x: 0, y: 0, z: 0 };
+      const nb = neighbors[best] || [];
+      let px = v.x, py = v.y, pz = v.z;
+      if (nb.length >= 2) {
+        const n1 = V[nb[_vizHashInt(_id, nb.length)]];
+        const n2 = V[nb[_vizHashInt(_id + "b", nb.length)]];
+        let a = _vizHash01(_id, 11), b = _vizHash01(_id, 12);
+        if (a + b > 1) { a = 1 - a; b = 1 - b; }
+        px = v.x + a * (n1.x - v.x) + b * (n2.x - v.x);
+        py = v.y + a * (n1.y - v.y) + b * (n2.y - v.y);
+        pz = v.z + a * (n1.z - v.z) + b * (n2.z - v.z);
+      } else if (nb.length === 1) {
+        const n1 = V[nb[0]], t = _vizHash01(_id, 13);
+        px = v.x + t * (n1.x - v.x);
+        py = v.y + t * (n1.y - v.y);
+        pz = v.z + t * (n1.z - v.z);
+      }
+      P[i * 3] = px; P[i * 3 + 1] = py; P[i * 3 + 2] = pz;
+      col[i] = th.accent; lab[i] = p.label || ""; collA[i] = p.coll || "";
+      idIndex.set(_id, i);
+    }
+    for (let i = start; i < N; i++) {
+      const best = [];
+      for (let j = 0; j < start; j++) {
+        const dx = P[i*3]-P[j*3], dy = P[i*3+1]-P[j*3+1], dz = P[i*3+2]-P[j*3+2];
+        best.push([j, dx*dx+dy*dy+dz*dz]);
+      }
+      best.sort((a,b) => a[1]-b[1]);
+      for (const [j] of best.slice(0, 2)) {
+        edges.push([i, j]);
+        let ai = adj.get(i); if (!ai) { ai = []; adj.set(i, ai); }
+        ai.push(j);
+        let aj = adj.get(j); if (!aj) { aj = []; adj.set(j, aj); }
+        aj.push(i);
+      }
+    }
+    return true;
+  }
+  canvas._vizAppend = append;
+
   canvas.style.cursor = "grab";
   if (raf) cancelAnimationFrame(raf);
   raf = _vizNext(canvas, frame);
@@ -19648,6 +19754,7 @@ document.querySelectorAll("#chips-viz-mode .hw-chip").forEach(b => {
 
 async function runMemoryViz(opts) {
   opts = opts || {};
+  const _canvas = document.getElementById("memory-viz-canvas");
   const meta = $("#memory-viz-meta");
   const st = $("#memory-viz-status");
   const legend = $("#memory-viz-legend");
@@ -19705,13 +19812,30 @@ async function runMemoryViz(opts) {
       }
     }
     if (all.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
+    const mode = document.querySelector("#chips-viz-mode .hw-chip.active")?.dataset.vizMode || "points";
+    const sig = JSON.stringify([chosen, obsOn, brainOn, maxTotal, mode]);
+    if (opts.append && _canvas && _canvas._vizAppend && _canvas._vizSig === sig) {
+      const known = _canvas._vizIds || new Set();
+      const fresh = all.filter(p => !known.has(String(p.id)));
+      if (!fresh.length) { _vizDataStale = false; return; }
+      if (_canvas._vizAppend(fresh)) {
+        fresh.forEach(p => known.add(String(p.id)));
+        _canvas._vizIds = known;
+        if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
+        _vizDataStale = false;
+        return;
+      }
+    }
     if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
     if (st) st.textContent = (chosen.length + (obsOn ? 1 : 0) + (brainOn ? 1 : 0)) + " layers";
     if (legend) legend.innerHTML = counts.map(([n, c], i) => {
       const color = palette[i % palette.length];
       return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
     }).join("");
-    const mode = document.querySelector("#chips-viz-mode .hw-chip.active")?.dataset.vizMode || "points";
+    if (_canvas) {
+      _canvas._vizIds = new Set(all.map(p => String(p.id)));
+      _canvas._vizSig = sig;
+    }
     if (mode === "brain") renderBrain3D("memory-viz-canvas", all, {
       entranceMs: opts.keepView ? 0 : 1600, keepView: !!opts.keepView });
     else renderCloud3D("memory-viz-canvas", all, {

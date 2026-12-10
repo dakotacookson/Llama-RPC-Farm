@@ -19,7 +19,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from . import config, qdrant
+from . import activity, config, qdrant
 
 _GATEWAY_PORT = (os.environ.get("GATEWAY_PORT")
                  or os.environ.get("FARM_GATEWAY_PORT") or "8090")
@@ -450,12 +450,14 @@ async def ingest(collection: str, model: str, sources: list,
             f"collection '{name}' has vector size {existing_dim} but model "
             f"'{model}' returns dim {dim}")
 
+    fresh = False
     if status == 404 or existing_dim is None:
         if status not in (404, 0) and existing_dim is None:
             raise ValueError(f"cannot introspect existing collection '{name}'")
         cstatus, cbody = qdrant.create_collection(name, dim, distance)
         if cstatus not in (200, 201):
             raise ValueError(f"failed to create collection: {cbody}")
+        fresh = True
 
     # Keyword payload indexes keep document reconstruction (filter by doc_id)
     # and source lookups fast as a collection grows; Qdrant builds them in the
@@ -471,15 +473,16 @@ async def ingest(collection: str, model: str, sources: list,
             pass
 
     # Idempotent re-ingest: drop this document's previous chunks so a shorter
-    # revision cannot leave orphan tail chunks behind.
-    for d in documents:
-        await asyncio.to_thread(
-            qdrant.request,
-            "POST", f"/collections/{name}/points/delete?wait=true",
-            {"filter": {"should": [
-                {"key": "doc_id", "match": {"value": d["doc_id"]}},
-                # also clears legacy chunks (older schema had no doc_id)
-                {"key": "source", "match": {"value": d["source"]}}]}})
+    # revision cannot leave orphan tail chunks behind. A freshly created
+    # collection has nothing to delete (and 400+ empty deletes cost a minute).
+    if not fresh:
+        for d in documents:
+            await asyncio.to_thread(
+                qdrant.request,
+                "POST", f"/collections/{name}/points/delete?wait=true",
+                {"filter": {"should": [
+                    {"key": "doc_id", "match": {"value": d["doc_id"]}},
+                    {"key": "source", "match": {"value": d["source"]}}]}})
 
     ts = datetime.datetime.now(datetime.timezone.utc).isoformat(
         timespec="seconds")
@@ -530,6 +533,11 @@ async def ingest(collection: str, model: str, sources: list,
             {"points": points})
         if st not in (200, 201):
             raise ValueError(f"qdrant upsert failed: {body}")
+        try:
+            activity.record(name, [p.get("id") for p in points], "ingest")
+            activity.bump_data()
+        except Exception:
+            pass
         upserted += len(points)
         _log.info("ingest_batch collection=%s %d/%d ms=%d",
                   name, upserted, len(entries),
