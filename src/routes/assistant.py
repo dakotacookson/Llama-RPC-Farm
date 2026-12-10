@@ -11785,6 +11785,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     # Continue mode: when enabled, the ordered list overrides the default
     # chat model. Its first resolvable entry becomes the primary model and
     # the remaining entries are the quota fallback chain.
+    _continue_auto_harness = False
     try:
         if (_setting_bool(settings.get("continue_mode"))
                 and not _CM_DISABLE.get()
@@ -11805,12 +11806,19 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                         continue
                     if _mid.startswith("ollama:") and not _cloud_ok:
                         continue
+                    # A bare harness id means the harness's own "Auto" model.
+                    # Continue's transcript handoff is unreliable for Auto;
+                    # let the normal harness chat path handle it instead.
+                    if _mid.startswith("harness:") and _mid.count(":") == 1:
+                        _continue_auto_harness = True
+                        break
                     c.model = _mid
                     _alog("continue_primary model=%s", _mid)
                     break
     except Exception:
         pass
-    if (_setting_bool(settings.get("continue_mode"))
+    if (not _continue_auto_harness
+            and _setting_bool(settings.get("continue_mode"))
             and not _CM_DISABLE.get()
             and not getattr(c, "no_continue", False)
             and isinstance(settings.get("continue_order"), list)
