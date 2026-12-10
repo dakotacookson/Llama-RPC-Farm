@@ -19475,7 +19475,7 @@ function renderBrain3D(canvasId, points, opts) {
   let suppressClick = false;
   let focusIdx = null, focusLast = null, focusAmt = 0, focusNeighbors = new Set();
   let panX = 0, panY = 0;
-  const FOCUS_ZOOM = 3.4;
+  const FOCUS_ZOOM = 2.2;
   let actCache = [], actRev = -1;
   const buckets = [[], [], []];
   const t0 = performance.now();
@@ -19642,6 +19642,10 @@ function renderBrain3D(canvasId, points, opts) {
         ctx.beginPath();
         for (const j of focusNeighbors) {
           if (j === sel) continue;
+          const dx = P[sel * 3] - P[j * 3];
+          const dy = P[sel * 3 + 1] - P[j * 3 + 1];
+          const dz = P[sel * 3 + 2] - P[j * 3 + 2];
+          if (dx * dx + dy * dy + dz * dz > 0.95 * 0.95) continue;
           ctx.moveTo(sxP[sel], syP[sel]); ctx.lineTo(sxP[j], syP[j]);
         }
         ctx.stroke();
