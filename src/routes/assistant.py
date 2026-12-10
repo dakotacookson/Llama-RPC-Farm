@@ -11217,12 +11217,6 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 except Exception:
                     pass
         q: asyncio.Queue = asyncio.Queue()
-        try:
-            from farm_addons import tool_events as _tool_events
-            _tool_events.subscribe(owner, str(getattr(c, "chat_id", "") or ""), q)
-        except Exception:
-            _tool_events = None
-
         def on_event(ev):
             try:
                 q.put_nowait(("ev", ev))
@@ -11316,9 +11310,6 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 yield ": keepalive\n\n"
                 continue
             pstate["out"] = True
-            if kind == "tool_event":
-                yield _sse(payload)
-                continue
             if kind == "event":
                 yield _sse(payload)
                 continue
@@ -11411,11 +11402,6 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
         yield _sse({"error": type(e).__name__ + ": " + str(e)})
         completed = True
     finally:
-        try:
-            if _tool_events is not None:
-                _tool_events.unsubscribe(owner, str(getattr(c, "chat_id", "") or ""), q)
-        except Exception:
-            pass
         if prompt_task is not None and not prompt_task.done():
             prompt_task.cancel()
             try:

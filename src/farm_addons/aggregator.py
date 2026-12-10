@@ -1316,7 +1316,9 @@ def build_server(manager) -> Server:
                 ))
         return tools
 
-    async def _call_tool_impl(name: str, arguments: dict):
+    @server.call_tool()
+    async def call_tool(name2: str, arguments: dict):
+        name = name2
         arguments = arguments or {}
         if (name.startswith(("farm_", "addons_"))
                 and not _is_harness_caller()):
@@ -1396,48 +1398,6 @@ def build_server(manager) -> Server:
                 structuredContent=getattr(result, "structuredContent", None),
                 isError=True)
         return content or _text("")
-
-    @server.call_tool()
-    async def call_tool(name: str, arguments: dict):
-        import time as _time
-        import asyncio as _asyncio
-        from . import tool_events as _te
-        owner = chat = ""
-        try:
-            import hashlib
-            who = _mcp_identity()
-            owner = hashlib.sha256(("assistant:" + who).encode()).hexdigest()[:16] if who else ""
-            chat = _mcp_chat()
-        except Exception:
-            pass
-        tid = "mcp-%d" % _time.time_ns()
-        try:
-            _te.publish(owner, chat, {"tool_call": {
-                "id": tid, "name": name, "arguments": arguments or {}}})
-        except Exception:
-            pass
-        try:
-            result = await _call_tool_impl(name, arguments)
-            out = ""
-            try:
-                out = str(getattr(result, "content", "") or result)[:4000]
-            except Exception:
-                out = ""
-            try:
-                _te.publish(owner, chat, {"tool_result": {
-                    "id": tid, "name": name, "output": out,
-                    "status": "completed"}})
-            except Exception:
-                pass
-            return result
-        except Exception as e:
-            try:
-                _te.publish(owner, chat, {"tool_result": {
-                    "id": tid, "name": name, "output": str(e)[:2000],
-                    "status": "error"}})
-            except Exception:
-                pass
-            raise
 
     @server.list_resources()
     async def list_resources():

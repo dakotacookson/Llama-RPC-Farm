@@ -26099,6 +26099,8 @@ async function asstSend(opts = {}) {
         }
         if (u.output != null && u.output !== "" && u.output !== "[]") {
           row.output = typeof u.output === "string" ? u.output : JSON.stringify(u.output);
+          // Kiro sends the tool output without a terminal status.
+          if (!u.status) row.status = "completed";
         }
         const st = String(row.status || "").toLowerCase();
         if (["completed", "failed", "error"].includes(st) && row.output == null) {
