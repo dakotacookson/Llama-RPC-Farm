@@ -1316,9 +1316,7 @@ def build_server(manager) -> Server:
                 ))
         return tools
 
-    @server.call_tool()
-    async def call_tool(name2: str, arguments: dict):
-        name = name2
+    async def _call_tool_impl(name: str, arguments: dict):
         arguments = arguments or {}
         if (name.startswith(("farm_", "addons_"))
                 and not _is_harness_caller()):
@@ -1398,6 +1396,38 @@ def build_server(manager) -> Server:
                 structuredContent=getattr(result, "structuredContent", None),
                 isError=True)
         return content or _text("")
+
+    @server.call_tool()
+    async def call_tool(name2: str, arguments: dict):
+        import time as _time
+        from . import tool_events as _te
+        owner = chat = ""
+        try:
+            import hashlib
+            who = _mcp_identity()
+            owner = hashlib.sha256(("assistant:" + who).encode()).hexdigest()[:16] if who else ""
+            chat = _mcp_chat()
+        except Exception:
+            pass
+        tid = "mcp-%d" % _time.time_ns()
+        _te.publish(owner, chat, {"tool_call": {"id": tid, "name": name2,
+                                               "arguments": arguments or {}}})
+        try:
+            result = await _call_tool_impl(name2, arguments)
+            out = ""
+            try:
+                out = str(getattr(result, "content", "") or result)[:4000]
+            except Exception:
+                pass
+            _te.publish(owner, chat, {"tool_result": {"id": tid, "name": name2,
+                                                     "output": out,
+                                                     "status": "completed"}})
+            return result
+        except Exception as e:
+            _te.publish(owner, chat, {"tool_result": {"id": tid, "name": name2,
+                                                     "output": str(e)[:2000],
+                                                     "status": "error"}})
+            raise
 
     @server.list_resources()
     async def list_resources():
