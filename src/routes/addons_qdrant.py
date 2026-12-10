@@ -483,6 +483,50 @@ async def sample_points(name: str, request: Request, limit: int = 250):
             "scanned": len(pts)}
 
 
+def _semantic_edges(name, pts, k=2, batch=64):
+    """kNN edges from the *real* vectors, scoped to one collection.
+
+    Uses Qdrant's batched search (HNSW) so we do not build an O(N^2) matrix.
+    A failed batch returns no edges; the visualizer then falls back to its
+    same-collection spatial grid.
+    """
+    ids = [str(p.get("id")) for p in pts]
+    vecs = [p.get("v") for p in pts]
+    edges, seen = [], set()
+    for start in range(0, len(pts), batch):
+        searches = [{"vector": v, "limit": min(64, k + 2),
+                     "with_payload": False}
+                    for v in vecs[start:start + batch]]
+        try:
+            st, data = qdrant.request(
+                "POST", f"/collections/{name}/points/search/batch",
+                {"searches": searches}, track=False)
+        except Exception:  # noqa: BLE001
+            return []
+        if st != 200 or not isinstance(data, dict):
+            return []
+        results = data.get("result") or []
+        for off, hits in enumerate(results):
+            if start + off >= len(ids):
+                break
+            src = ids[start + off]
+            added = 0
+            for hit in hits or []:
+                dst = str(hit.get("id"))
+                if dst == src:
+                    continue
+                a, b = (src, dst) if src < dst else (dst, src)
+                key = a + "\0" + b
+                if key in seen:
+                    continue
+                seen.add(key)
+                edges.append([a, b])
+                added += 1
+                if added >= k:
+                    break
+    return edges
+
+
 @router.get("/api/addons/qdrant/collections/{name}/points3d")
 async def points3d(name: str, request: Request, max: int = 20000):
     """ALL points for a collection, PCA-projected to 3D for the visualizer."""
@@ -539,7 +583,9 @@ async def points3d(name: str, request: Request, max: int = 20000):
         c = (c + [0.0, 0.0, 0.0])[:3]  # projector may return <3 axes
         out.append({"id": p["id"], "label": p["label"],
                     "x": c[0], "y": c[1], "z": c[2]})
-    return {"points": out, "count": len(out), "dim": dim, "method": method}
+    edges = _semantic_edges(name, pts)
+    return {"points": out, "count": len(out), "dim": dim, "method": method,
+            "edges": edges}
 
 
 @router.get("/api/addons/qdrant/collections/{name}/points/{point_id}/detail")

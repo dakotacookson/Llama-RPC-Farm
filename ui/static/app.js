@@ -18112,6 +18112,23 @@ function _vizAdjacency(edges, N) {
   return adj;
 }
 
+// Map server edges (point ids) to renderer indices. Edges from different
+// layers cannot cross-connect because each layer only supplies its owns ids.
+function _vizMapEdges(points, raw) {
+  const index = new Map();
+  for (let i = 0; i < points.length; i++) index.set(String(points[i].id), i);
+  const out = [], seen = new Set();
+  for (const e of raw || []) {
+    if (!Array.isArray(e) || e.length < 2) continue;
+    const a = index.get(String(e[0])), b = index.get(String(e[1]));
+    if (a == null || b == null || a === b) continue;
+    const k = a < b ? a + "-" + b : b + "-" + a;
+    if (seen.has(k)) continue;
+    seen.add(k); out.push([a, b]);
+  }
+  return out;
+}
+
 // Click-pair detection that does not depend on the native dblclick event.
 // The first click starts the zoom/centre animation, so by the time a slow
 // double-click (Firefox) fires, the node may have moved out from under the
@@ -18578,29 +18595,33 @@ function renderCloud3D(canvasId, points, opts) {
     collA[i] = p.coll || "";
     idIndex.set(idA[i], i);
   }
-  // semantic kNN edges via 3D grid
-  const CELL = 0.16, K = 2, grid = new Map();
-  const gkey = (a, b, c) => a + "," + b + "," + c;
-  for (let i = 0; i < N; i++) {
-    const k = gkey(Math.floor(points[i].x / CELL), Math.floor(points[i].y / CELL), Math.floor(points[i].z / CELL));
-    let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
-  }
-  const edges = [], seen = new Set();
-  for (let i = 0; i < N; i++) {
-    const ix = Math.floor(points[i].x / CELL), iy = Math.floor(points[i].y / CELL), iz = Math.floor(points[i].z / CELL);
-    const cand = [];
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-      const a = grid.get(gkey(ix + dx, iy + dy, iz + dz));
-      if (a) for (const j of a) if (j !== i) cand.push(j);
+  // Server supplies semantic kNN edges from the real vectors. If old data /
+  // a failed batch has no edges, fall back to same-collection spatial kNN.
+  let edges = _vizMapEdges(points, opts.edges);
+  if (!edges.length) {
+    const CELL = 0.16, K = 2, grid = new Map();
+    const gkey = (a, b, c) => a + "," + b + "," + c;
+    for (let i = 0; i < N; i++) {
+      const k = gkey(Math.floor(points[i].x / CELL), Math.floor(points[i].y / CELL), Math.floor(points[i].z / CELL));
+      let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
     }
-    if (cand.length > 12) cand.sort((a, b) => {
-      const da = (points[a].x - points[i].x) ** 2 + (points[a].y - points[i].y) ** 2 + (points[a].z - points[i].z) ** 2;
-      const db = (points[b].x - points[i].x) ** 2 + (points[b].y - points[i].y) ** 2 + (points[b].z - points[i].z) ** 2;
-      return da - db;
-    });
-    for (let k = 0; k < Math.min(K, cand.length); k++) {
-      const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
-      if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
+    const seen = new Set();
+    for (let i = 0; i < N; i++) {
+      const ix = Math.floor(points[i].x / CELL), iy = Math.floor(points[i].y / CELL), iz = Math.floor(points[i].z / CELL);
+      const cand = [];
+      for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
+        const a = grid.get(gkey(ix + dx, iy + dy, iz + dz));
+        if (a) for (const j of a) if (j !== i && (points[j].coll || "") === (points[i].coll || "")) cand.push(j);
+      }
+      if (cand.length > 12) cand.sort((a, b) => {
+        const da = (points[a].x - points[i].x) ** 2 + (points[a].y - points[i].y) ** 2 + (points[a].z - points[i].z) ** 2;
+        const db = (points[b].x - points[i].x) ** 2 + (points[b].y - points[i].y) ** 2 + (points[b].z - points[i].z) ** 2;
+        return da - db;
+      });
+      for (let k = 0; k < Math.min(K, cand.length); k++) {
+        const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
+        if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
+      }
     }
   }
   const adj = _vizAdjacency(edges, N);
@@ -18841,7 +18862,7 @@ function renderCloud3D(canvasId, points, opts) {
   // Native dblclick is unreliable here (the zoom moves the node); the click
   // pair above opens the modal. Suppress the browser default only.
   canvas.ondblclick = (e) => { e.preventDefault(); };
-  function append(newPoints) {
+  function append(newPoints, newEdges) {
     const add = (newPoints || []).filter(p => p && !idIndex.has(String(p.id)));
     if (!add.length) return true;
     if (N + add.length > CAP) return false;
@@ -18861,19 +18882,31 @@ function renderCloud3D(canvasId, points, opts) {
       col[i] = th.accent; lab[i] = p.label || ""; collA[i] = p.coll || "";
       idIndex.set(_id, i);
     }
-    for (let i = start; i < N; i++) {
-      const best = [];
-      for (let j = 0; j < start; j++) {
-        const dx = tx[i]-tx[j], dy = ty[i]-ty[j], dz = tz[i]-tz[j];
-        best.push([j, dx*dx+dy*dy+dz*dz]);
-      }
-      best.sort((a,b) => a[1]-b[1]);
-      for (const [j] of best.slice(0, 2)) {
-        edges.push([i, j]);
-        let ai = adj.get(i); if (!ai) { ai = []; adj.set(i, ai); }
-        ai.push(j);
-        let aj = adj.get(j); if (!aj) { aj = []; adj.set(j, aj); }
-        aj.push(i);
+    const seenE = new Set(edges.map(([a, b]) => a < b ? a + "-" + b : b + "-" + a));
+    let addedE = 0;
+    for (const e of newEdges || []) {
+      const a = idIndex.get(String(e[0])), b = idIndex.get(String(e[1]));
+      if (a == null || b == null || a === b) continue;
+      const k = a < b ? a + "-" + b : b + "-" + a;
+      if (seenE.has(k)) continue;
+      seenE.add(k); edges.push([a, b]); addedE++;
+      let ai = adj.get(a); if (!ai) { ai = []; adj.set(a, ai); } ai.push(b);
+      let aj = adj.get(b); if (!aj) { aj = []; adj.set(b, aj); } aj.push(a);
+    }
+    if (!addedE) {
+      for (let i = start; i < N; i++) {
+        const best = [];
+        for (let j = 0; j < start; j++) {
+          if ((collA[j] || "") !== (collA[i] || "")) continue;
+          const dx = tx[i]-tx[j], dy = ty[i]-ty[j], dz = tz[i]-tz[j];
+          best.push([j, dx*dx+dy*dy+dz*dz]);
+        }
+        best.sort((a,b) => a[1]-b[1]);
+        for (const [j] of best.slice(0, 2)) {
+          edges.push([i, j]);
+          let ai = adj.get(i); if (!ai) { ai = []; adj.set(i, ai); } ai.push(j);
+          let aj = adj.get(j); if (!aj) { aj = []; adj.set(j, aj); } aj.push(i);
+        }
       }
     }
     return true;
@@ -19057,7 +19090,8 @@ function renderBrain(canvasId, points, opts) {
     if (!groups.has(col[i])) groups.set(col[i], []);
     groups.get(col[i]).push(i);
   }
-  const edges = _brainEdges(points);
+  const edges = (opts.edges && opts.edges.length)
+    ? _vizMapEdges(points, opts.edges) : _brainEdges(points);
 
   const sxA = new Float32Array(CAP), syA = new Float32Array(N);
   const view = { zoom: 1, px: 0, py: 0, hover: null };
@@ -19490,18 +19524,8 @@ function renderBrain3D(canvasId, points, opts) {
     } else { panX = 0; panY = 0; }
 
     const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
-    // faint semantic edges (behind the points) so connections read in Brain mode
-    if (edges.length && ep > 0 && N <= 8000) {
-      const edgeStep = N > 3000 ? 2 : 1;
-      ctx.strokeStyle = _rgba(th.text2, 0.10 * ep);
-      ctx.lineWidth = 0.6;
-      ctx.beginPath();
-      for (let e = 0; e < edges.length; e += edgeStep) {
-        const a = edges[e][0], b = edges[e][1];
-        ctx.moveTo(sxP[a], syP[a]); ctx.lineTo(sxP[b], syP[b]);
-      }
-      ctx.stroke();
-    }
+    // Brain mode intentionally draws no static point-to-point lines: only the
+    // outline, the points, and activity lightning.
 
     const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
     const hotTarget = _vizActivityActive() ? 1 : 0;
@@ -19565,16 +19589,6 @@ function renderBrain3D(canvasId, points, opts) {
     if (focusLast != null && focusAmt > 0.01) {
       const fa = focusAmt;
       ctx.globalCompositeOperation = "lighter";
-      ctx.strokeStyle = th.accent;
-      ctx.globalAlpha = 0.6 * fa;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      for (const [a, b] of edges) {
-        const aIn = a === focusLast || focusNeighbors.has(a);
-        const bIn = b === focusLast || focusNeighbors.has(b);
-        if (aIn && bIn) { ctx.moveTo(sxP[a], syP[a]); ctx.lineTo(sxP[b], syP[b]); }
-      }
-      ctx.stroke();
       ctx.fillStyle = th.accent;
       for (const j of focusNeighbors) {
         ctx.globalAlpha = 0.9 * fa;
@@ -19681,7 +19695,7 @@ function renderBrain3D(canvasId, points, opts) {
     view.zoom = Math.max(0.2, Math.min(30, view.zoom * Math.exp(-e.deltaY * 0.0012)));
   };
   canvas.ondblclick = (e) => { e.preventDefault(); };
-  function append(newPoints) {
+  function append(newPoints, newEdges) {
     const add = (newPoints || []).filter(p => p && !idIndex.has(String(p.id)));
     if (!add.length) return true;
     if (N + add.length > CAP) return false;
@@ -19722,19 +19736,31 @@ function renderBrain3D(canvasId, points, opts) {
       col[i] = th.accent; lab[i] = p.label || ""; collA[i] = p.coll || "";
       idIndex.set(_id, i);
     }
-    for (let i = start; i < N; i++) {
-      const best = [];
-      for (let j = 0; j < start; j++) {
-        const dx = P[i*3]-P[j*3], dy = P[i*3+1]-P[j*3+1], dz = P[i*3+2]-P[j*3+2];
-        best.push([j, dx*dx+dy*dy+dz*dz]);
-      }
-      best.sort((a,b) => a[1]-b[1]);
-      for (const [j] of best.slice(0, 2)) {
-        edges.push([i, j]);
-        let ai = adj.get(i); if (!ai) { ai = []; adj.set(i, ai); }
-        ai.push(j);
-        let aj = adj.get(j); if (!aj) { aj = []; adj.set(j, aj); }
-        aj.push(i);
+    const seenE = new Set(edges.map(([a, b]) => a < b ? a + "-" + b : b + "-" + a));
+    let addedE = 0;
+    for (const e of newEdges || []) {
+      const a = idIndex.get(String(e[0])), b = idIndex.get(String(e[1]));
+      if (a == null || b == null || a === b) continue;
+      const k = a < b ? a + "-" + b : b + "-" + a;
+      if (seenE.has(k)) continue;
+      seenE.add(k); edges.push([a, b]); addedE++;
+      let ai = adj.get(a); if (!ai) { ai = []; adj.set(a, ai); } ai.push(b);
+      let aj = adj.get(b); if (!aj) { aj = []; adj.set(b, aj); } aj.push(a);
+    }
+    if (!addedE) {
+      for (let i = start; i < N; i++) {
+        const best = [];
+        for (let j = 0; j < start; j++) {
+          if ((collA[j] || "") !== (collA[i] || "")) continue;
+          const dx = P[i*3]-P[j*3], dy = P[i*3+1]-P[j*3+1], dz = P[i*3+2]-P[j*3+2];
+          best.push([j, dx*dx+dy*dy+dz*dz]);
+        }
+        best.sort((a,b) => a[1]-b[1]);
+        for (const [j] of best.slice(0, 2)) {
+          edges.push([i, j]);
+          let ai = adj.get(i); if (!ai) { ai = []; adj.set(i, ai); } ai.push(j);
+          let aj = adj.get(j); if (!aj) { aj = []; adj.set(j, aj); } aj.push(i);
+        }
       }
     }
     return true;
@@ -19768,7 +19794,7 @@ async function runMemoryViz(opts) {
   const perColl = maxTotal > 0 ? Math.max(10, Math.floor(maxTotal / Math.max(1, layers))) : 0;
   if (meta) meta.textContent = "projecting…";
   const palette = _vizPalette();
-  const all = [];
+  const all = [], allEdges = [];
   let dim = 0, method = "";
   const counts = [];
   try {
@@ -19780,7 +19806,9 @@ async function runMemoryViz(opts) {
       dim = dim || r.dim || 0;
       method = r.method || method;
       const arr = r.points || [];
-      for (const p of arr) all.push({ x: p.x, y: p.y, z: p.z, label: p.label, color, id: p.id, coll: name });
+      for (const p of arr) all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
+        color, id: p.id, coll: name, group: p.group || "" });
+      for (const e of (r.edges || [])) allEdges.push(e);
       counts.push([name, arr.length]);
     }
     if (obsOn) {
@@ -19791,6 +19819,9 @@ async function runMemoryViz(opts) {
           all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
                      color: palette[chosen.length % palette.length],
                      id: p.id, coll: "obsidian" });
+        }
+        for (const e of (r.edges || [])) {
+          if (arr[e[0]] && arr[e[1]]) allEdges.push([arr[e[0]].id, arr[e[1]].id]);
         }
         counts.push(["Obsidian vault", arr.length]);
       } catch (e) {
@@ -19805,8 +19836,9 @@ async function runMemoryViz(opts) {
         const color = palette[(chosen.length + (obsOn ? 1 : 0)) % palette.length];
         for (const p of arr) {
           all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
-                     color, id: p.id, coll: "brain" });
+                     color, id: p.id, coll: "brain", group: p.group || "" });
         }
+        for (const e of (r.edges || [])) allEdges.push(e);
         counts.push(["Harness brain", arr.length]);
       } catch (e) {
         counts.push(["Harness brain: " + (e.message || "unavailable"), 0]);
@@ -19819,7 +19851,10 @@ async function runMemoryViz(opts) {
       const known = _canvas._vizIds || new Set();
       const fresh = all.filter(p => !known.has(String(p.id)));
       if (!fresh.length) { _vizDataStale = false; return; }
-      if (_canvas._vizAppend(fresh)) {
+      const freshIds = new Set(fresh.map(p => String(p.id)));
+      const freshEdges = allEdges.filter(e =>
+        freshIds.has(String(e[0])) || freshIds.has(String(e[1])));
+      if (_canvas._vizAppend(fresh, freshEdges)) {
         fresh.forEach(p => known.add(String(p.id)));
         _canvas._vizIds = known;
         if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
@@ -19838,9 +19873,11 @@ async function runMemoryViz(opts) {
       _canvas._vizSig = sig;
     }
     if (mode === "brain") renderBrain3D("memory-viz-canvas", all, {
-      entranceMs: opts.keepView ? 0 : 1600, keepView: !!opts.keepView });
+      entranceMs: opts.keepView ? 0 : 1600, keepView: !!opts.keepView,
+      edges: allEdges });
     else renderCloud3D("memory-viz-canvas", all, {
-      entranceMs: opts.keepView ? 0 : 1500, keepView: !!opts.keepView });
+      entranceMs: opts.keepView ? 0 : 1500, keepView: !!opts.keepView,
+      edges: allEdges });
     _vizDataStale = false;
     startVizActivityPolling();
   } catch (e) { if (meta) meta.textContent = e.message; }
