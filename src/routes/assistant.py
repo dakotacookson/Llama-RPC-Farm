@@ -926,6 +926,7 @@ def _provider_for_model(owner: str, key: str, model_id: str,
 
 
 _CM_DISABLE = contextvars.ContextVar("farm_continue_disabled", default=False)
+_CM_READ_TIMEOUT = contextvars.ContextVar("farm_continue_read_timeout", default=0.0)
 
 
 def _is_quota_error(status: int, detail="") -> bool:
@@ -980,7 +981,7 @@ def _continue_targets(owner: str, key: str, request: Request,
         local_headers["authorization"] = "Bearer " + tok
     out = []
     seen = {str(primary_model or "")}
-    for raw in order[:24]:
+    for raw in order[:6]:
         mid = str(raw or "").strip()
         if not mid or mid in seen:
             continue
@@ -1135,6 +1136,8 @@ async def _continue_harness_run(c, request, settings, owner, key):
         last = ""
         for t in targets:
             tid = str(t.get("id") or "")
+            _nonlocal_t = tid.startswith(("harness:", "ollama:", "prov:"))
+            _target_timeout = 600.0 if _nonlocal_t else 1800.0
             yield _sse({"model_info": {"id": tid}})
             _alog("continue_try model=%s kind=%s", tid,
                   t.get("kind") or "openai")
@@ -1147,8 +1150,22 @@ async def _continue_harness_run(c, request, settings, owner, key):
                 task = asyncio.create_task(
                     _harness_handoff(c, request, t, c.messages, emit))
                 committed = False
+                _t0 = time.monotonic()
                 while True:
                     done = task.done()
+                    if not done and (time.monotonic() - _t0) > _target_timeout:
+                        task.cancel()
+                        last = "timeout after %ds" % int(_target_timeout)
+                        _alog("continue_target_timeout model=%s", tid,
+                              level=logging.WARNING)
+                        try:
+                            await task
+                        except Exception:  # noqa: BLE001
+                            pass
+                        if committed:
+                            yield _sse({"error": last})
+                            return
+                        break
                     try:
                         content, reason = await asyncio.wait_for(
                             qh.get(), timeout=0.2)
@@ -1161,6 +1178,8 @@ async def _continue_harness_run(c, request, settings, owner, key):
                         d = ({"content": content} if content
                              else {"reasoning_content": reason})
                         yield _sse({"choices": [{"delta": d}]})
+                if task.cancelled():
+                    continue
                 try:
                     text = task.result()
                 except asyncio.CancelledError:
@@ -1186,6 +1205,7 @@ async def _continue_harness_run(c, request, settings, owner, key):
             except Exception:
                 c2 = c.copy(update={"model": tid, "backend": "farm"})
             tok = _CM_DISABLE.set(True)
+            _rtok = _CM_READ_TIMEOUT.set(600.0 if _nonlocal_t else 0.0)
             started = False
             err = ""
             try:
@@ -1207,6 +1227,7 @@ async def _continue_harness_run(c, request, settings, owner, key):
             except Exception as e:  # noqa: BLE001
                 err = str(e)
             finally:
+                _CM_READ_TIMEOUT.reset(_rtok)
                 _CM_DISABLE.reset(tok)
             if started:
                 return
@@ -3890,6 +3911,24 @@ def _rrf(lists, k=60):
     return [items[key] for key in sorted(scores, key=lambda x: -scores[x])]
 
 
+def _qdrant_lane_ok(collection, request) -> bool:
+    """Enforce memory_pools qdrant grants for any vector lane."""
+    coll = str(collection or "").strip()
+    if not coll:
+        return False
+    try:
+        allow = access.request_qdrant_allow(request)
+    except Exception:
+        allow = None
+    if allow is None:
+        return True
+    try:
+        uc = _user_collection(request)
+    except Exception:
+        uc = ""
+    return coll in allow or (bool(uc) and coll == uc)
+
+
 async def _recall(collection: str, model: str, query: str, k: int,
                   owner: str = "", scopes=None, legacy: bool = True,
                   deep: bool = False, graph: bool = False, hops: int = 1,
@@ -4026,7 +4065,12 @@ async def _recall(collection: str, model: str, query: str, k: int,
     if "code" in (route.get("lanes") or []):
         try:
             from farm_addons import memory_code
-            code_hits = await memory_code.search_code(owner, query, k=pool_k)
+            _centry = memory_code.active(owner) or {}
+            if not _qdrant_lane_ok(_centry.get("collection"), request):
+                code_hits = []
+            else:
+                code_hits = await memory_code.search_code(
+                    owner, query, k=pool_k)
             if code_hits:
                 lanes.append(code_hits)
         except Exception:  # noqa: BLE001 - code search is optional
@@ -4052,7 +4096,8 @@ async def _recall(collection: str, model: str, query: str, k: int,
     # Legacy vector collection: optional migration bridge, never a blocker.
     # The file brain is authoritative; a legacy timeout or outage must not
     # turn a successful brain recall into a failed memory search.
-    if legacy and not hits and collection and model:
+    if (legacy and not hits and collection and model
+            and _qdrant_lane_ok(collection, request)):
         try:
             legacy_timeout = max(0.1, float(os.environ.get(
                 "FARM_MEMORY_LEGACY_TIMEOUT", "8") or 8))
@@ -4122,6 +4167,7 @@ class ChatIn(pydantic.BaseModel):
     harness_model: str = ""
     harness_id: str = ""
     max_rounds: int = 0
+    no_continue: bool = False
     tools_enabled: bool = True
 
 
@@ -4257,8 +4303,10 @@ async def assistant_warm(w: WarmIn, request: Request):
             path = "/v1/chat/completions"
             payload = {"model": mid, "max_tokens": 1,
                        "messages": [{"role": "user", "content": "hi"}]}
-        timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
-                                pool=60.0)
+        timeout = httpx.Timeout(
+            connect=10.0,
+            read=float(_CM_READ_TIMEOUT.get() or 7200.0),
+            write=60.0, pool=60.0)
         last = ""
         for attempt in range(model_retry.MAX_ATTEMPTS):
             try:
@@ -10553,6 +10601,45 @@ def _backend_refusal_text(backend_id: str, res: dict) -> str:
 
 
 _LOCAL_ACP: dict = {}
+_LOCAL_ACP_TTL = 7200.0
+_LOCAL_ACP_MAX = 8
+
+
+async def _local_acp_close(entry) -> None:
+    try:
+        tr = entry.get("transport") if isinstance(entry, dict) else entry
+        if tr is not None:
+            await tr.close()
+    except Exception:
+        pass
+
+
+async def _local_acp_evict(keep=None) -> None:
+    now = time.time()
+    for k, v in list(_LOCAL_ACP.items()):
+        if k == keep:
+            continue
+        if now - float(v.get("used") or 0) > _LOCAL_ACP_TTL:
+            await _local_acp_close(v)
+            _LOCAL_ACP.pop(k, None)
+    extra = len(_LOCAL_ACP) - _LOCAL_ACP_MAX
+    if extra > 0:
+        order = sorted(_LOCAL_ACP.items(),
+                       key=lambda kv: float(kv[1].get("used") or 0))
+        for k, v in order:
+            if extra <= 0:
+                break
+            if k == keep:
+                continue
+            await _local_acp_close(v)
+            _LOCAL_ACP.pop(k, None)
+            extra -= 1
+
+
+async def close_local_acp() -> None:
+    for v in list(_LOCAL_ACP.values()):
+        await _local_acp_close(v)
+    _LOCAL_ACP.clear()
 
 
 def _recent_transcript(messages, *, limit=40, max_chars=16000) -> str:
@@ -10689,6 +10776,15 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
     completed = False
     try:
         entry = _LOCAL_ACP.get((owner, session_key))
+        if (entry and entry.get("definition") == backend_id
+                and time.time() - float(entry.get("used") or 0)
+                > _LOCAL_ACP_TTL):
+            await _local_acp_close(entry)
+            _LOCAL_ACP.pop((owner, session_key), None)
+            entry = None
+        if entry and entry.get("definition") == backend_id:
+            entry["used"] = time.time()
+            await _local_acp_evict(keep=(owner, session_key))
         if not entry or entry.get("definition") != backend_id:
             backs = harness_local.detect_backends()
             found = next((b for b in backs
@@ -10715,7 +10811,8 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 await transport.close()
                 raise
             entry = {"definition": backend_id, "transport": transport,
-                     "acp": acp, "session_id": sid, "cwd": cwd}
+                     "acp": acp, "session_id": sid, "cwd": cwd,
+                     "used": time.time()}
             _LOCAL_ACP[(owner, session_key)] = entry
             is_new = True
             if c.chat_id:
@@ -10812,6 +10909,9 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                               str(_e)[:300], level=logging.WARNING)
                         await asyncio.sleep(min(2 ** _a, 8))
                         continue
+                    if not pstate["out"]:
+                        await _local_acp_close(entry)
+                        _LOCAL_ACP.pop((owner, session_key), None)
                     raise
         prompt_task = asyncio.create_task(_run_prompt())
         reason_open = False
@@ -11345,7 +11445,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     # the remaining entries are the quota fallback chain.
     try:
         if (_setting_bool(settings.get("continue_mode"))
-                and not _CM_DISABLE.get()):
+                and not _CM_DISABLE.get()
+                and not getattr(c, "no_continue", False)):
             _order = settings.get("continue_order")
             if isinstance(_order, list):
                 _cloud_ok = False
@@ -11369,6 +11470,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         pass
     if (_setting_bool(settings.get("continue_mode"))
             and not _CM_DISABLE.get()
+            and not getattr(c, "no_continue", False)
             and isinstance(settings.get("continue_order"), list)
             and any(str(x or "").strip()
                     for x in settings.get("continue_order"))):
@@ -11561,7 +11663,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     context_ids = _doc_context_ids(c.messages)
     missing_docs = [d for d in c.pinned_docs if str(d) not in context_ids]
     parts = []
-    if c.pinned_docs and c.collection and missing_docs:
+    if (c.pinned_docs and c.collection and missing_docs
+            and _qdrant_lane_ok(c.collection, request)):
         budget = 40000
         for did in list(dict.fromkeys(missing_docs))[:4]:
             try:
@@ -11733,8 +11836,10 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         q: asyncio.Queue = asyncio.Queue(maxsize=256)
 
         async def pump():
-            timeout = httpx.Timeout(connect=10.0, read=None, write=60.0,
-                                    pool=60.0)
+            _cmt = float(_CM_READ_TIMEOUT.get() or 0.0)
+            timeout = httpx.Timeout(connect=10.0,
+                                    read=(_cmt if _cmt > 0 else None),
+                                    write=60.0, pool=60.0)
             _ti = 0
             try:
                 while _ti < len(_plain_targets):

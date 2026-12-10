@@ -623,6 +623,11 @@ async def _stop_farm_addons():
     except Exception as e:
         print(f"[farm-addons-http] shutdown failed: {e}")
     try:
+        from routes import assistant as _A
+        await _A.close_local_acp()
+    except Exception as e:
+        print(f"[assistant] ACP shutdown failed: {e}")
+    try:
         import farm_addons
         await farm_addons.shutdown()
     except Exception as e:

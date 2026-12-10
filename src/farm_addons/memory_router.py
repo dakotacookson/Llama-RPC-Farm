@@ -41,27 +41,36 @@ def _safe(value, fallback="user") -> str:
 
 
 def _obsidian_allow():
-    """Allowed Obsidian vault names for THIS key.
+    """Allowed Obsidian vault names for THIS request's identity.
 
-    None = all (console / admin / memory_pools "*" / legacy); a set = exact
-    names (empty = no Obsidian access).
+    Resolves the same session key the gate uses (Bearer/X-Api-Key, or the
+    web-login cookie / x-farm-session). Fails CLOSED: no credential, an
+    unknown key, or any error means no vault access. None = admin/all.
     """
     try:
         import access
         h = access.request_auth_headers() or {}
-        tok = str(h.get("authorization") or h.get("x-api-key") or "").strip()
-        if tok.lower().startswith("bearer "):
-            tok = tok[7:].strip()
+        scope = {"headers": [(str(k).encode(), str(v).encode())
+                             for k, v in h.items()]}
+        tok = access.request_token_from_scope(scope)
         if not tok:
-            return None
+            try:
+                if access.is_admin(None):
+                    return None
+            except Exception:
+                pass
+            return set()
         rec = access.key_record(tok)
         if not rec:
             return set()
         if rec.get("admin") or rec.get("memory_all"):
             return None
-        return (rec.get("memory") or {}).get("obsidian", set())
+        val = (rec.get("memory") or {}).get("obsidian", set())
+        if isinstance(val, str):
+            val = [val]
+        return set(val or [])
     except Exception:
-        return None
+        return set()
 
 
 def _vault() -> str:

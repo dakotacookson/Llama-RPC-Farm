@@ -1,0 +1,145 @@
+"""Unit tests for Continue mode gating and memory scoping/redaction."""
+
+import pytest
+
+
+def _fake_request():
+    class R:
+        cookies = {}
+        headers = {}
+    return R()
+
+
+def test_is_quota_error():
+    from routes import assistant as A
+
+    assert A._is_quota_error(429, "")
+    assert A._is_quota_error(402, "")
+    assert A._is_quota_error(400, "insufficient_quota")
+    assert A._is_quota_error(400, "rate limit exceeded")
+    assert A._is_quota_error(400, "You exceeded your current quota")
+    assert not A._is_quota_error(500, "internal server error")
+    assert not A._is_quota_error(404, "model not found")
+
+
+def test_continue_targets_capped_and_disabled(monkeypatch):
+    from routes import assistant as A
+
+    order = [f"model-{i}" for i in range(10)]
+    monkeypatch.setattr(
+        A, "_load_settings",
+        lambda owner, key: {"continue_mode": True, "continue_order": order})
+    monkeypatch.setattr(A, "_gateway_url", lambda path: "http://gw")
+    monkeypatch.setattr(
+        A.secrets_vault, "get_ollama_api_key", lambda owner: "")
+    targets = A._continue_targets("owner", "key", _fake_request(), "", None)
+    assert len(targets) == 6
+    assert [t["id"] for t in targets] == order[:6]
+
+    tok = A._CM_DISABLE.set(True)
+    try:
+        assert A._continue_targets(
+            "owner", "key", _fake_request(), "", None) == []
+    finally:
+        A._CM_DISABLE.reset(tok)
+
+
+def test_continue_targets_skip_unresolvable_provider(monkeypatch):
+    from routes import assistant as A
+
+    monkeypatch.setattr(
+        A, "_load_settings",
+        lambda owner, key: {"continue_mode": True,
+                            "continue_order": ["prov:p:nope",
+                                               "ollama:x", "local-a"]})
+    monkeypatch.setattr(A, "_gateway_url", lambda path: "http://gw")
+    monkeypatch.setattr(A, "_provider_for_model", lambda *a, **k: None)
+    monkeypatch.setattr(
+        A.secrets_vault, "get_ollama_api_key", lambda owner: "")
+    got = A._continue_targets("owner", "key", _fake_request(), "", None)
+    assert [t["id"] for t in got] == ["local-a"]
+
+
+def test_chat_in_no_continue_default():
+    from routes.assistant import ChatIn
+
+    assert ChatIn(model="x").no_continue is False
+    assert ChatIn(model="x", no_continue=True).no_continue is True
+
+
+def test_continue_read_timeout_default():
+    from routes import assistant as A
+
+    assert float(A._CM_READ_TIMEOUT.get() or 0.0) == 0.0
+
+
+def test_qdrant_lane_ok(monkeypatch):
+    from routes import assistant as A
+
+    monkeypatch.setattr(A.access, "request_qdrant_allow", lambda r: ["c1"])
+    monkeypatch.setattr(A, "_user_collection", lambda r: "mine")
+    assert A._qdrant_lane_ok("c1", None)
+    assert A._qdrant_lane_ok("mine", None)
+    assert not A._qdrant_lane_ok("c2", None)
+    assert not A._qdrant_lane_ok("", None)
+
+    monkeypatch.setattr(A.access, "request_qdrant_allow", lambda r: None)
+    assert A._qdrant_lane_ok("anything", None)
+
+    monkeypatch.setattr(A.access, "request_qdrant_allow", lambda r: set())
+    assert not A._qdrant_lane_ok("anything", None)
+
+
+def test_secret_redaction():
+    from farm_addons import memory_brain as B
+
+    raw = ("key sk-abcdefgh12345678 and AKIAABCDEFGHIJKLMNOP "
+           "password=hunter22 token: abcdef123456 "
+           "-----BEGIN RSA PRIVATE KEY-----\nMIIsecret\n"
+           "-----END RSA PRIVATE KEY-----")
+    out = B.redact(raw)
+    assert "sk-abcdefgh12345678" not in out
+    assert "AKIAABCDEFGHIJKLMNOP" not in out
+    assert "hunter22" not in out
+    assert "abcdef123456" not in out
+    assert "MIIsecret" not in out
+
+
+def test_forget_chat_purges_by_chat_id_and_source(tmp_path, monkeypatch):
+    monkeypatch.setenv("FARM_MEMORY_DIR", str(tmp_path))
+    from farm_addons import memory_brain as B
+
+    B.remember("u", scope="org", kind="fact", text="provenance",
+               source="dream", chat_id="abc")
+    B.remember("u", scope="org", kind="fact", text="source-only",
+               source="chat:abc")
+    B.remember("u", scope="org", kind="fact", text="other",
+               source="chat:other", chat_id="other")
+    assert B.forget_chat("u", "abc") == 2
+    assert {r["text"] for r in B.active_records("u")} == {"other"}
+
+
+def test_obsidian_allow_fails_closed(monkeypatch):
+    from farm_addons import memory_router as M
+    import access
+
+    monkeypatch.setattr(access, "request_auth_headers", lambda: {})
+    monkeypatch.setattr(access, "is_admin", lambda x: False)
+    monkeypatch.setattr(access, "request_token_from_scope", lambda s: "")
+    assert M._obsidian_allow() == set()
+
+    monkeypatch.setattr(access, "request_auth_headers",
+                        lambda: {"authorization": "Bearer k"})
+    monkeypatch.setattr(access, "request_token_from_scope", lambda s: "k")
+    monkeypatch.setattr(access, "key_record",
+                        lambda t: {"memory": {"obsidian": ["v"]}})
+    assert M._obsidian_allow() == {"v"}
+
+    monkeypatch.setattr(access, "key_record", lambda t: {"admin": True})
+    assert M._obsidian_allow() is None
+
+    def boom(*_a, **_k):
+        raise RuntimeError("nope")
+
+    monkeypatch.setattr(access, "request_auth_headers", boom)
+    assert M._obsidian_allow() == set()
