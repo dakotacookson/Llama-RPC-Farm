@@ -25660,6 +25660,7 @@ async function asstSend(opts = {}) {
   };
 
   _asstSetStatus("generating…", "status-warn");
+  let liveMeta = null, metaTimer = 0;
   let full = "", reasoning = "", usedModel = "";
   let lastSeq = 0;
   let streamSkel = null, renderRaf = 0;
@@ -25668,7 +25669,6 @@ async function asstSend(opts = {}) {
   // the partial transcript from it instead of throwing a ReferenceError.
   let timeline = [], tlText = null;
   let memHtml = () => "";
-  let liveMeta = null, metaTimer = 0;
   const t0 = performance.now();
   try {
     if (_asst.stopRequested) {
