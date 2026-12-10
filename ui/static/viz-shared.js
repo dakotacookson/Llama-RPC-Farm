@@ -107,10 +107,10 @@ function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks,
 
 
 function _boltLinksScreen(sx, sy, act, maxD, realEdges, requireBoth) {
-  if (!act.length || !realEdges || !realEdges.length) return [];
+  if (!act.length) return [];
   const out = [], seen = new Set(), actSet = new Set(act);
   const md = maxD * maxD;
-  for (const e of realEdges) {
+  for (const e of realEdges || []) {
     const ia = e[0], ib = e[1];
     if (requireBoth) {
       if (!actSet.has(ia) || !actSet.has(ib)) continue;
@@ -121,6 +121,26 @@ function _boltLinksScreen(sx, sy, act, maxD, realEdges, requireBoth) {
     if (seen.has(key)) continue;
     seen.add(key);
     out.push([ia, ib]);
+    if (out.length >= 80) return out;
+  }
+  if (out.length) return out;
+  // Fallback: nearest active pairs, still locally capped. This keeps lines
+  // visible even when semantic neighbours are not currently active.
+  const cap = Math.min(act.length, 240);
+  for (let a = 0; a < cap; a++) {
+    const ia = act[a];
+    let b1 = -1, d1 = Infinity;
+    for (let b = 0; b < cap; b++) {
+      if (b === a) continue;
+      const ib = act[b];
+      const dx = sx[ia] - sx[ib], dy = sy[ia] - sy[ib];
+      const d = dx * dx + dy * dy;
+      if (d < d1 && d <= md) { d1 = d; b1 = b; }
+    }
+    if (b1 < 0) continue;
+    const ib = act[b1], key = ia < ib ? ia + "-" + ib : ib + "-" + ia;
+    if (seen.has(key)) continue;
+    seen.add(key); out.push([ia, ib]);
     if (out.length >= 80) return out;
   }
   return out;
