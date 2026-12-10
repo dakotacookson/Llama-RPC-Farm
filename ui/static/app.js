@@ -18730,6 +18730,8 @@ function renderCloud3D(canvasId, points, opts) {
       ctx.beginPath();
       for (let e = 0; e < edges.length; e += edgeStep) {
         const a = edges[e][0], b = edges[e][1];
+        const dx = tx[a] - tx[b], dy = ty[a] - ty[b], dz = tz[a] - tz[b];
+        if (dx * dx + dy * dy + dz * dz > 0.55 * 0.55) continue;
         ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]);
       }
       ctx.stroke();
@@ -19645,7 +19647,7 @@ function renderBrain3D(canvasId, points, opts) {
       // Server edges are real semantic/entity links, so keep them all (the
       // orbit routing keeps them outside the brain). Only fallback spatial
       // edges are capped, to avoid arbitrary cross-brain chords.
-      const edgeCap = (opts.edges && opts.edges.length) ? 1.1 : 0.62;
+      const edgeCap = (opts.edges && opts.edges.length) ? 0.85 : 0.55;
       const bolts = _boltLinks3D(P, act, edgeCap, edges, true, false);
       _drawLightning(ctx, sxP, syP, act, bolts, th, glow, ts,
                      { orbit: true, cx: w / 2, cy: h / 2 });
@@ -19669,7 +19671,7 @@ function renderBrain3D(canvasId, points, opts) {
           const dx = P[sel * 3] - P[j * 3];
           const dy = P[sel * 3 + 1] - P[j * 3 + 1];
           const dz = P[sel * 3 + 2] - P[j * 3 + 2];
-          if (dx * dx + dy * dy + dz * dz > 0.95 * 0.95) continue;
+          if (dx * dx + dy * dy + dz * dz > 0.65 * 0.65) continue;
           ctx.moveTo(sxP[sel], syP[sel]); ctx.lineTo(sxP[j], syP[j]);
         }
         ctx.stroke();

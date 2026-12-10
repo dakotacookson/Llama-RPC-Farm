@@ -521,7 +521,7 @@ def _search_edges(name, ids, vecs, k=2, batch=64):
     return edges
 
 
-def _semantic_layout(coords, pts, edges, iterations=4, alpha=0.22):
+def _semantic_layout(coords, pts, edges, iterations=8, alpha=0.22):
     """Pull semantic neighbours together before the visualizer draws them.
 
     PCA keeps global variance but often separates kNN neighbours. A short
