@@ -14472,6 +14472,13 @@ async def brain_record(request: Request, id: str):
     from farm_addons import memory_brain
     owner = _owner(request)
     rid = str(id or "")
+    try:
+        from farm_addons import activity
+        if rid:
+            activity.record("brain", [rid], "GET")
+            activity.bump_data()
+    except Exception:
+        pass
     if rid.startswith("core:"):
         label = rid[5:]
         text = memory_brain.core_get(owner, label)

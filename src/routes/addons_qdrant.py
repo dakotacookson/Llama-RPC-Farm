@@ -158,6 +158,7 @@ def _allow(request):
             from routes.assistant import _user_collection
             allow = set(allow)
             allow.add(_user_collection(request))
+            allow.add("brain")
         except Exception:
             pass
     return allow
