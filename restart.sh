@@ -176,7 +176,9 @@ stop_swap_local() {
   # (Restart=on-failure), so the unit is bounced explicitly when present.
   if command -v systemctl >/dev/null 2>&1 && \
      systemctl --user list-unit-files 2>/dev/null | grep -q "^llama-swap.service"; then
+    local _s0=$(date +%s)
     systemctl --user stop llama-swap 2>/dev/null || true
+    _rlog "llama-swap stopped in $(( $(date +%s) - _s0 ))s"
     pkill llama-server 2>/dev/null || echo "llama-server not running"
   elif command -v pkill >/dev/null 2>&1; then
     pkill llama-swap 2>/dev/null || echo "llama-swap not running"
@@ -212,6 +214,7 @@ PROBE = float(os.environ.get("FARM_RESTART_PROBE_TIMEOUT") or 2.0)
 RPC_T = float(os.environ.get("FARM_RESTART_STOP_RPC_TIMEOUT") or 3600.0)
 # 0 = poll until gone (no hard cap). Set a value only if you want a safety net.
 LIMIT = float(os.environ.get("FARM_RESTART_STOP_TIMEOUT") or 0)
+MISSES = int(os.environ.get("FARM_RESTART_STOP_MISSES") or 4)
 
 
 def rlog(msg):
@@ -226,9 +229,11 @@ def rlog(msg):
 
 def remote_count(m):
     try:
-        d = agent_client.processes(m, timeout=PROBE)
-        c = d.get("counts") or {}
-        return sum(int(c.get(k) or 0) for k in ("rpc", "llama", "swap"))
+        # Lightweight lists only: /processes also runs nvidia-smi for the
+        # GPU panel, which made polling slow and timed out on winbox.
+        rpc = agent_client.rpc_list(m, timeout=PROBE) or []
+        llama = agent_client.llama_list(m, timeout=PROBE) or []
+        return len(rpc) + len(llama)
     except Exception:
         return None
 
@@ -275,12 +280,26 @@ for m in cfg.machines.all():
             continue
     machines.append((m, name))
 
+def _custom_stops():
+    try:
+        for r in swap_manager.stop_custom_runtimes():
+            msg = ("custom %s: %s" % (
+                r.get("model_id"),
+                "stopped" if r.get("killed") else
+                (r.get("error") or "still running")))
+            print("[restart] " + msg)
+            rlog(msg)
+    except Exception as e:
+        rlog("custom runtimes: %s" % e)
+
 t0 = time.time()
 import threading
+threading.Thread(target=_custom_stops, daemon=True).start()
 for m, name in machines:
     threading.Thread(target=kick, args=(m, name), daemon=True).start()
 
 pending = {name: (m, time.time()) for m, name in machines}
+misses = {}
 while pending:
     for name in list(pending.keys()):
         m, started = pending[name]
@@ -288,6 +307,28 @@ while pending:
         if n is None and kicked.get(name):
             # Agent accepted the stop; the process list is unavailable.
             n = 0
+        if n is None:
+            # Agent is not answering process queries. Re-probe health; a
+            # truly unreachable box must not block the restart. Otherwise
+            # allow a few polls for the stop request to land, then drop it.
+            alive = False
+            if agent_client is not None and not local_node.is_local(m):
+                try:
+                    agent_client.health(m, timeout=PROBE)
+                    alive = True
+                except Exception:
+                    alive = False
+            if not alive:
+                rlog("stop_rpc %s: unreachable, skipping" % name)
+                pending.pop(name, None)
+                continue
+            misses[name] = misses.get(name, 0) + 1
+            if misses[name] >= MISSES:
+                rlog("stop_rpc %s: no process data after %d polls, skipping" % (
+                    name, misses[name]))
+                pending.pop(name, None)
+            continue
+        misses.pop(name, None)
         if n == 0:
             rlog("stop_rpc %s: ok (%.1fs)" % (name, time.time() - started))
             pending.pop(name, None)
@@ -300,12 +341,6 @@ while pending:
         break
     time.sleep(POLL)
 
-try:
-    for r in swap_manager.stop_custom_runtimes():
-        print(f"[restart] custom {r.get('model_id')}: "
-              f"{'stopped' if r.get('killed') else r.get('error') or 'still running'}")
-except Exception as e:
-    print(f"[restart] custom runtimes: {e}")
 PYEOF
 }
 
@@ -314,8 +349,18 @@ start_swap() {
   if command -v systemctl >/dev/null 2>&1 && \
      systemctl --user list-unit-files 2>/dev/null | grep -q "^llama-swap.service"; then
     echo "Relaunching llama-swap via systemd..."
-    systemctl --user start llama-swap
-    sleep 1
+    local t0=$(date +%s) i=0
+    systemctl --user start llama-swap 2>/dev/null || true
+    while ! systemctl --user is-active --quiet llama-swap 2>/dev/null; do
+      sleep 0.1
+      i=$((i + 1))
+      if [ "$i" -ge 300 ]; then
+        echo "WARNING: llama-swap did not become active"
+        _rlog "llama-swap not active after 30s"
+        break
+      fi
+    done
+    _rlog "llama-swap active after $(( $(date +%s) - t0 ))s"
   fi
 }
 
