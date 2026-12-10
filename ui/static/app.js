@@ -25018,20 +25018,21 @@ async function _asstDeleteChat(id = "") {
   _asst.deletedChatIds.add(cid);
   _asst.chatList = (_asst.chatList || []).filter(c => c.id !== cid);
   if (wasActive) {
-    // Local-first: remove the chat and open a fresh local chat immediately.
-    // Stop any live stream first so it cannot write into the new chat.
+    // Stop the stream, but keep the old chat id until the DELETE returns:
+    // _asstSaveHistory() checks deletedChatIds, so the aborted turn cannot
+    // recreate or write into a freshly opened chat.
     try { _asst.abort?.abort(); } catch (_) {}
     _asst.abort = null;
     _asst.busy = false; _asst.streaming = false; _asst.requestActive = false;
-    await _asstNewChat(true);
-  } else {
-    _asstRenderChatList();
   }
+  _asstRenderChatList();
   toast("Chat deleted", "warn");
+  const delP = api("DELETE", `/api/assistant/chats/${encodeURIComponent(cid)}`);
   try {
-    const r = await api("DELETE", `/api/assistant/chats/${encodeURIComponent(cid)}`);
+    const r = await delP;
     _asst.chatList = (r.chats && r.chats.chats) || _asst.chatList;
-    _asstRenderChatList();
+    if (wasActive) await _asstNewChat(true);
+    else _asstRenderChatList();
   } catch (e) {
     toast("Could not delete chat: " + (e.message || e), "bad");
     _asst.deletedChatIds.delete(cid);
