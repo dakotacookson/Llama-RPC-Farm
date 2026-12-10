@@ -238,7 +238,8 @@ try {
           message: String((e && e.message) || e || "").slice(0, 300),
           at: Date.now() };
         if (!isDiag) _farmDiag("fetch_fail", _farmLastFail);
-        if (!isDiag && !_farmSwitching()) _farmScheduleReconnect();
+        const isStream = /\/stream(\?|$)/.test(u) || u.indexOf("/ws/") >= 0;
+        if (!isDiag && !isStream && !_farmSwitching()) _farmScheduleReconnect();
       }
       throw e;
     }
