@@ -226,3 +226,20 @@ def test_read_tool_output_tool_registered():
         {"skills": [], "mcp": [], "terminal_installed": False}, c)
     assert "read_tool_output" in dispatch
     assert dispatch["read_tool_output"]["kind"] == "spill"
+
+
+def test_turn_journal_roundtrip(tmp_path, monkeypatch):
+    from routes import assistant as A
+
+    monkeypatch.setattr(A.runtime_paths, "data_dir", lambda: str(tmp_path))
+    A._journal_turn("u", "chat-1", "model-x",
+                    [{"role": "user", "content": "hi"},
+                     {"role": "assistant", "content": "",
+                      "tool_calls": [{"id": "c1"}]}],
+                    "running")
+    d = A._load_turn("u", "chat-1")
+    assert d["status"] == "running"
+    assert d["model"] == "model-x"
+    assert d["convo"][0]["content"] == "hi"
+    assert d["convo"][1]["tool_calls"][0]["id"] == "c1"
+    assert A._load_turn("u", "missing") == {}

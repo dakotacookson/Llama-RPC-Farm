@@ -25629,6 +25629,7 @@ async function _asstSelectChat(id) {
   try {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
     _asst.activeChatMeta = c;
+    _asstTurnCheck(id);
     _asst.chatId = c.id;
     _asst.history = c.messages || [];
     _asst.pinnedDocs = c.pinned_docs || [];
@@ -25651,6 +25652,33 @@ async function _asstSelectChat(id) {
   }
 }
 
+async function _asstTurnCheck(id) {
+  const btn = $("#asst-resume");
+  if (!btn) return;
+  if (!id) { btn.hidden = true; return; }
+  try {
+    const r = await api("GET", "/api/assistant/turns/" + encodeURIComponent(id));
+    btn.dataset.chatId = id;
+    btn.hidden = !(r && r.resumable);
+  } catch (_) { btn.hidden = true; }
+}
+async function _asstResumeTurn() {
+  const btn = $("#asst-resume");
+  const id = (btn && btn.dataset.chatId) || _asst.activeChatMeta?.id || "";
+  if (!id) return;
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Resuming…'; }
+  try {
+    const resp = await fetch("/api/assistant/turns/" + encodeURIComponent(id) + "/resume",
+      { method: "POST", credentials: "include", headers: _addonsAuthHeaders({}) });
+    if (resp.body) {
+      const rd = resp.body.getReader();
+      for (;;) { const { done } = await rd.read(); if (done) break; }
+    }
+  } catch (_) {}
+  try { await _asstSelectChat(id); } catch (_) {}
+  if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-play"></i> Resume'; }
+  _asstTurnCheck(id);
+}
 async function _asstLoadChats() {
   try {
     const r = await api("GET", "/api/assistant/chats");
@@ -27535,6 +27563,53 @@ function _asstCloseSettings() {
     try { _asstSettingsTrigger?.focus?.(); } catch (_) {}
   }, 160);
 }
+function _asstRepoChatId() {
+  return String(_asst.activeChatMeta?.id || "");
+}
+function _asstRepoWs() {
+  return String(_asst.activeChatMeta?.workspace || "").trim();
+}
+function _asstRepoOut(text) {
+  const el = $("#asst-repo-out");
+  if (el) el.textContent = String(text == null ? "" : text).slice(0, 200000);
+}
+function _asstRepoPaint() {
+  const el = $("#asst-repo-ws");
+  if (!el) return;
+  const ws = _asstRepoWs();
+  el.textContent = "Workspace: " + (ws || "none — set it with /workspace or the picker");
+}
+(async function () {
+  const q = (s) => document.querySelector(s);
+  if (!q("#asst-repo-status")) return;
+  q("#asst-repo-status").addEventListener("click", async () => {
+    _asstRepoOut("Loading status…");
+    try {
+      const r = await api("GET", "/api/assistant/repo/status?chat_id=" +
+        encodeURIComponent(_asstRepoChatId()));
+      _asstRepoOut((r && (r.output || r.detail)) || JSON.stringify(r, null, 2));
+    } catch (e) { _asstRepoOut("Status failed: " + (e.message || e)); }
+  });
+  q("#asst-repo-diff").addEventListener("click", async () => {
+    _asstRepoOut("Loading diff…");
+    try {
+      const path = String(q("#asst-repo-path")?.value || "").trim();
+      const r = await api("GET", "/api/assistant/repo/diff?chat_id=" +
+        encodeURIComponent(_asstRepoChatId()) +
+        (path ? "&path=" + encodeURIComponent(path) : ""));
+      _asstRepoOut((r && (r.output || r.detail)) || JSON.stringify(r, null, 2));
+    } catch (e) { _asstRepoOut("Diff failed: " + (e.message || e)); }
+  });
+  q("#asst-repo-index").addEventListener("click", async () => {
+    _asstRepoOut("Indexing…");
+    try {
+      const r = await api("POST", "/api/assistant/repo/index", {
+        chat_id: _asstRepoChatId(),
+      });
+      _asstRepoOut(JSON.stringify(r, null, 2));
+    } catch (e) { _asstRepoOut("Index failed: " + (e.message || e)); }
+  });
+})();
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("#asst-settings-modal")?.classList.contains("hidden")) {
     _asstCloseSettings();
@@ -27547,6 +27622,7 @@ function _asstSelectSection(sec) {
     p.hidden = p.dataset.asstPanel !== sec;
   });
   if (sec === "memory") { try { _asstLoadBrain(); } catch (_) {} }
+  if (sec === "repo") { try { _asstRepoPaint(); } catch (_) {} }
   if (sec === "agents") {
     if (!_asstAgentRolesLoaded) { try { _asstLoadAgentRoles(); } catch (_) {} }
     else { try { _asstRenderAgentModels(); } catch (_) {} }
@@ -27767,6 +27843,7 @@ async function _asstLoadBackendPicker() {
 }
 
 
+on("#asst-resume", "click", _asstResumeTurn);
 on("#asst-settings-btn", "click", _asstOpenSettings);
 on("#asst-settings-close", "click", _asstCloseSettings);
 on("#asst-settings-done", "click", _asstCloseSettings);

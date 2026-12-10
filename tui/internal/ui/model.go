@@ -3798,7 +3798,8 @@ func commandCategory(name string) string {
 	case "model", "decision", "provider-catalog", "provider-remove",
 		"provider-setup", "provider-add", "provider-models", "agent-model":
 		return "Models"
-	case "skills", "mcp", "prompts", "tools", "workspace", "index":
+	case "skills", "mcp", "prompts", "tools", "workspace", "index",
+		"status", "repo", "diff":
 		return "Tools"
 	case "terminal", "machine", "image", "attach", "artifacts",
 		"artifact-download", "artifact-delete", "memory", "collection":
@@ -6017,6 +6018,39 @@ func (m *Model) indexCodeCmd(ws, coll string) tea.Cmd {
 	}
 }
 
+func (m *Model) repoStatusCmd() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := m.client.Get(ctx, "/api/assistant/repo/status?chat_id="+urlQuery(m.chat.ID), &out); err != nil {
+			return errMsg{err}
+		}
+		text := fmt.Sprint(out["output"])
+		return noticeMsg{"repo status:\n" + truncate(text, 4000)}
+	}
+}
+
+func (m *Model) repoDiffCmd(path string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		p := "/api/assistant/repo/diff?chat_id=" + urlQuery(m.chat.ID)
+		if strings.TrimSpace(path) != "" {
+			p += "&path=" + url.QueryEscape(strings.TrimSpace(path))
+		}
+		var out map[string]any
+		if err := m.client.Get(ctx, p, &out); err != nil {
+			return errMsg{err}
+		}
+		text := fmt.Sprint(out["output"])
+		if strings.TrimSpace(text) == "" {
+			text = "(no changes)"
+		}
+		return noticeMsg{"repo diff:\n" + truncate(text, 4000)}
+	}
+}
+
 func (m *Model) runCommand(line string) tea.Cmd {
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
@@ -6571,6 +6605,10 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			return m.openWorkspacePickerCmd()
 		}
 		return m.setWorkspaceCmd(strings.TrimSpace(arg))
+	case "status", "repo":
+		return m.repoStatusCmd()
+	case "diff":
+		return m.repoDiffCmd(arg)
 	case "index":
 		if arg == "" {
 			return m.openSettingsEdit("code_index", "Index workspace [collection]", m.chat.Workspace)

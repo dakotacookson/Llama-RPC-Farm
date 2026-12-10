@@ -2891,6 +2891,7 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <span id="asst-machine-chip" class="asst-machine-chip" title="Current machine"><i class="fa-solid fa-server"></i><span>Farm</span></span>
         <span id="asst-status" class="serving-ind">idle</span>
+        <button class="small" id="asst-resume" hidden title="Resume the interrupted turn"><i class="fa-solid fa-play"></i> Resume</button>
         <button class="small" id="asst-settings-btn" title="Harness settings" aria-label="Harness settings"><i class="fa-solid fa-gear"></i> Settings</button>
         <button class="small" id="asst-notif-btn" title="Notifications" aria-label="Notifications"><i class="fa-solid fa-bell"></i> <span id="asst-notif-badge" class="badge" hidden>0</span></button>
       </div>
@@ -3158,6 +3159,7 @@ technical | bugs, errors, login problems</textarea></label>
                 <button type="button" class="hw-chip" data-asst-sec="agents"><i class="fa-solid fa-robot"></i> Agent models</button>
                 <button type="button" class="hw-chip" data-asst-sec="context"><i class="fa-solid fa-puzzle-piece"></i> Context</button>
                 <button type="button" class="hw-chip" data-asst-sec="memory"><i class="fa-solid fa-brain"></i> Memory</button>
+                <button type="button" class="hw-chip" data-asst-sec="repo"><i class="fa-solid fa-code-branch"></i> Repo</button>
                 <button type="button" class="hw-chip" data-asst-sec="generation"><i class="fa-solid fa-sliders"></i> Generation</button>
                 <button type="button" class="hw-chip" data-asst-sec="desktop"><i class="fa-solid fa-desktop"></i> Machine</button>
                 <button type="button" class="hw-chip" data-asst-sec="cloud" hidden><i class="fa-solid fa-cloud"></i> Cloud API</button>
@@ -3275,6 +3277,17 @@ technical | bugs, errors, login problems</textarea></label>
                   </div>
                   <div class="hint" style="margin-top:6px">Memory is <b>tool-driven</b>: the assistant calls <code>search_memory</code> when a request needs stored context. <b>Auto-dream</b> periodically consolidates stored memories into insights.</div>
 
+                </div>
+                <div class="asst-sec" data-asst-panel="repo" hidden>
+                  <h3>Repo</h3>
+                  <p class="hint" id="asst-repo-ws">Workspace: —</p>
+                  <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center">
+                    <button type="button" class="small" id="asst-repo-status"><i class="fa-solid fa-list-check"></i> Status</button>
+                    <button type="button" class="small" id="asst-repo-diff"><i class="fa-solid fa-file-diff"></i> Diff</button>
+                    <button type="button" class="small" id="asst-repo-index"><i class="fa-solid fa-database"></i> Index now</button>
+                    <input id="asst-repo-path" placeholder="path (optional)" style="width:180px">
+                  </div>
+                  <pre id="asst-repo-out" style="margin-top:10px; max-height:340px; overflow:auto; white-space:pre-wrap; font:12px/1.5 ui-monospace,monospace; background:var(--inset); padding:10px; border-radius:8px"></pre>
                 </div>
                 <div class="asst-sec" data-asst-panel="generation" hidden>
                   <h3>Generation</h3>

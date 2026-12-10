@@ -18,6 +18,7 @@ import os
 import platform
 import re
 import secrets
+import subprocess
 import threading
 import time
 import uuid
@@ -10021,6 +10022,50 @@ def _convo_with_tools(msgs):
     return out
 
 
+def _turn_path(owner: str, chat_id: str) -> str:
+    return os.path.join(runtime_paths.data_dir(), "config", "assistant",
+                        "turns", _safe_part(owner),
+                        _safe_part(chat_id) + ".json")
+
+
+def _journal_turn(owner: str, chat_id: str, model: str, convo,
+                  status: str, final: str = "") -> None:
+    chat_id = str(chat_id or "").strip()
+    if not chat_id:
+        return
+    try:
+        rows = []
+        for m in (convo or []):
+            if not isinstance(m, dict):
+                continue
+            row = {k: m.get(k) for k in
+                   ("role", "content", "tool_calls", "tool_call_id")
+                   if m.get(k) is not None}
+            rows.append(row)
+        rows = rows[-600:]
+        path = _turn_path(owner, chat_id)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"owner": owner, "chat_id": chat_id,
+                       "model": str(model or ""), "status": status,
+                       "updated": time.time(),
+                       "final": str(final or "")[:200000],
+                       "convo": rows}, f)
+        os.replace(tmp, path)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _load_turn(owner: str, chat_id: str) -> dict:
+    try:
+        with open(_turn_path(owner, chat_id), "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else {}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
 async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                dispatch, terminal_enabled, ctx=None,
                                companion=False, base_url="", model_id="",
@@ -10134,6 +10179,9 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                    if (t.get("function") or {}).get("name")
                                    != "ask_user"]
                 convo = _normalize_system_first(convo)
+                _journal_turn(_owner(request),
+                              getattr(c, "chat_id", "") or "", model,
+                              convo, "running")
                 payload = {"model": model, "messages": convo,
                            "tools": round_tools, "tool_choice": "auto",
                            "stream": True}
@@ -10616,6 +10664,9 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         except Exception:
             pass
         ctx["turn_done"] = True
+        _journal_turn(_owner(request), getattr(c, "chat_id", "") or "",
+                      model, convo,
+                      "failed" if final_status_msg else "done", final)
         await q.put(("done", (final, content_streamed, final_status_msg)))
 
     async def _stream():
@@ -13792,6 +13843,130 @@ async def brain_status(request: Request):
 async def brain_metrics(request: Request):
     """Live save/recall reliability and latency for this identity."""
     return memory_metrics.snapshot(_owner(request))
+
+
+def _repo_workspace(owner: str, key: str, chat_id: str) -> str:
+    try:
+        chat = _find_chat(_read_store(owner, key), chat_id) if chat_id else {}
+    except Exception:
+        chat = {}
+    return str((chat or {}).get("workspace") or "").strip()
+
+
+def _git_run(ws: str, args: list) -> dict:
+    try:
+        r = subprocess.run(["git", "-C", ws] + args, capture_output=True,
+                           text=True, timeout=25)
+        return {"ok": r.returncode == 0,
+                "output": (r.stdout or r.stderr or "")[:40000]}
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "output": "git failed: " + str(e)[:300]}
+
+
+@router.get("/api/assistant/repo/status")
+async def repo_status(request: Request, chat_id: str = ""):
+    owner = _owner(request)
+    key = _store_key(request)
+    ws = _repo_workspace(owner, key, chat_id)
+    if ws and os.path.isdir(ws):
+        data = await run_in_threadpool(
+            _git_run, ws, ["status", "--porcelain=v1", "--branch"])
+        return {"backend": "farm", "workspace": ws, **data}
+    if companion_harness.connected(owner):
+        return await _desktop_read_job(request, "vcs_status", {})
+    raise HTTPException(400, "no workspace for this chat")
+
+
+@router.get("/api/assistant/repo/diff")
+async def repo_diff(request: Request, chat_id: str = "", path: str = "",
+                    staged: bool = False):
+    owner = _owner(request)
+    key = _store_key(request)
+    ws = _repo_workspace(owner, key, chat_id)
+    if ws and os.path.isdir(ws):
+        args = ["diff"]
+        if staged:
+            args.append("--staged")
+        if path:
+            args += ["--", path]
+        data = await run_in_threadpool(_git_run, ws, args)
+        return {"backend": "farm", "workspace": ws, **data}
+    if companion_harness.connected(owner):
+        return await _desktop_read_job(
+            request, "vcs_diff", {"path": path, "staged": staged})
+    raise HTTPException(400, "no workspace for this chat")
+
+
+class RepoIndexIn(pydantic.BaseModel):
+    chat_id: str = ""
+    collection: str = ""
+
+
+@router.post("/api/assistant/repo/index")
+async def repo_index(k: RepoIndexIn, request: Request):
+    owner = _owner(request)
+    key = _store_key(request)
+    ws = _repo_workspace(owner, key, k.chat_id)
+    if not ws or not os.path.isdir(ws):
+        raise HTTPException(400, "no farm workspace for this chat")
+    settings = _load_settings(owner, key)
+    model = str(settings.get("embedding_model") or "").strip()
+    if not model:
+        raise HTTPException(400, "set an embedding model first")
+    from farm_addons import memory_code
+    try:
+        return await memory_code.index_codebase(
+            owner, ws, str(k.collection or ""), model)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"code index failed: {e}")
+
+
+@router.get("/api/assistant/repo/index/status")
+async def repo_index_status(request: Request):
+    from farm_addons import memory_code
+    try:
+        return {"active": memory_code.active(_owner(request)) or {}}
+    except Exception:
+        return {"active": {}}
+
+
+@router.get("/api/assistant/turns/{chat_id}")
+async def get_turn(chat_id: str, request: Request):
+    owner = _owner(request)
+    data = _load_turn(owner, chat_id)
+    if not data:
+        return {"resumable": False}
+    age = time.time() - float(data.get("updated") or 0)
+    status = str(data.get("status") or "done")
+    if status == "running" and age > 180:
+        status = "interrupted"
+    return {"resumable": status in ("running", "interrupted"),
+            "status": status, "model": data.get("model") or "",
+            "updated": data.get("updated"), "age_s": age,
+            "messages": len(data.get("convo") or [])}
+
+
+@router.post("/api/assistant/turns/{chat_id}/resume")
+async def resume_turn(chat_id: str, request: Request):
+    owner = _owner(request)
+    data = _load_turn(owner, chat_id)
+    if not data:
+        raise HTTPException(404, "no saved turn for this chat")
+    if str(data.get("status") or "") == "done":
+        raise HTTPException(400, "that turn already finished")
+    convo = data.get("convo") or []
+    transcript = _convo_transcript(convo)
+    if not transcript.strip():
+        raise HTTPException(400, "saved turn has no transcript")
+    prompt = ("Continue the interrupted Harness turn from this transcript. "
+              "Do not repeat completed tool calls; pick up where it stopped."
+              "\n\n" + transcript)
+    c = ChatIn(model=str(data.get("model") or ""), chat_id=chat_id,
+               messages=[Msg(role="user", content=prompt)])
+    _journal_turn(owner, chat_id, c.model, convo, "running")
+    return await _assistant_chat_impl(c, request)
 
 
 @router.post("/api/assistant/brain/code/index")
