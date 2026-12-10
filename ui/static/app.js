@@ -21100,7 +21100,9 @@ async function _asstSelectHarness(id) {
       _asstRenderDesktopState(cfg);
       _asstScheduleSave(true);
       toast("Using farm native terminal", "ok");
+      try { _asstIndexStatus(); } catch (_) {}
       await api("POST", "/api/assistant/terminal-target", { target: "farm" });
+      setTimeout(() => { try { _asstIndexStatus(); } catch (_) {} }, 300);
       return;
     }
     if (id === "none") {
@@ -21256,13 +21258,19 @@ async function _asstIndexStatus() {
   const el = $("#asst-index-status");
   if (!el) return;
   try {
-    const r = await api("GET", "/api/assistant/repo/index/status");
+    const r = await api("GET", "/api/assistant/repo/index/status?chat_id=" +
+      encodeURIComponent(_asst.activeChatMeta?.id || ""));
     const a = (r && r.active) || {};
-    const ws = String(_asst.activeChatMeta?.workspace || "").trim();
-    el.textContent = (ws ? "workspace: " + ws + " · " : "workspace: not set · ") +
-      (a.collection
-        ? "code index: " + a.collection + " · " + (a.files || 0) + " files"
-        : "code index: not built");
+    const tgt = String((_asst.cfg || {}).terminal_target || (r && r.target) || "sandbox");
+    const ws = String((r && r.workspace) || _asst.activeChatMeta?.workspace || "").trim();
+    let label = "workspace: not set";
+    if (ws) label = "workspace: " + ws;
+    if (ws && r && r.workspace_ok === false && tgt !== "companion") {
+      label += " (not accessible on this machine)";
+    }
+    el.textContent = label + " · " + (a.collection
+      ? "code index: " + a.collection + " · " + (a.files || 0) + " files"
+      : "code index: not built");
   } catch (_) { el.textContent = ""; }
 }
 async function _asstCodeIndex() {

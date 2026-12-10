@@ -14166,12 +14166,18 @@ async def repo_files(request: Request, chat_id: str = "", path: str = ""):
 
 
 @router.get("/api/assistant/repo/index/status")
-async def repo_index_status(request: Request):
+async def repo_index_status(request: Request, chat_id: str = ""):
+    owner = _owner(request)
+    key = _store_key(request)
     from farm_addons import memory_code
     try:
-        return {"active": memory_code.active(_owner(request)) or {}}
+        active = memory_code.active(owner) or {}
     except Exception:
-        return {"active": {}}
+        active = {}
+    ws = _repo_workspace(owner, key, chat_id)
+    return {"active": active, "workspace": ws,
+            "workspace_ok": bool(ws and os.path.isdir(ws)),
+            "target": _terminal_target(owner, key)}
 
 
 @router.get("/api/assistant/turns/{chat_id}")
