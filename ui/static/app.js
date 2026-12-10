@@ -20891,8 +20891,9 @@ function _asstRefreshModelSelects() {
   _asstFillModelSelect("#asst-embed", c.embedding, true);
   _asstFillModelSelect("#asst-decision", c.decision, true);
   _asstFillModelSelect("#asst-extract-model", c.chat, true);
+  _asstFillModelSelect("#asst-dream-model", c.chat, true);
   _asstAnnotateVisionSelects();
-  [["#asst-chat", "Chat model"], ["#asst-extract-model", "Extraction model"],
+  [["#asst-chat", "Chat model"], ["#asst-extract-model", "Extraction model"], ["#asst-dream-model", "Dream model"],
    ["#asst-vision", "Vision model"],
    ["#asst-audio", "Audio model"], ["#asst-tts", "TTS model"],
    ["#asst-embed", "Embedding model"],
@@ -20935,6 +20936,7 @@ function _asstRenderConfig() {
   _asst.farmPlugins = Array.isArray(c.installed_plugins) ? c.installed_plugins : [];
   _asstFillModelSelect("#asst-chat", c.chat);
   _asstFillModelSelect("#asst-extract-model", c.chat, true);
+  _asstFillModelSelect("#asst-dream-model", c.chat, true);
   const agentLabel = $("#asst-agent-label");
   if (agentLabel) agentLabel.hidden = !c.desktop_agent;
   _asstLoadCommands();
@@ -27799,6 +27801,9 @@ function _asstCollectSettings() {
     memory_graph: !!$("#asst-memory-graph")?.checked,
     memory_rerank: !!$("#asst-memory-rerank")?.checked,
     extract_model: v("#asst-extract-model") || "",
+    auto_dream_enabled: !!$("#asst-auto-dream")?.checked,
+    dream_model: v("#asst-dream-model") || "",
+    dream_interval_hours: Number($("#asst-dream-interval")?.value) || 0,
     system_prompt: v("#asst-system") || "",
     assistant_name: v("#asst-name") || "",
     skills: _asstSelectedSkills(),
@@ -27867,6 +27872,9 @@ function _asstApplySettings(s) {
   if (s.memory_graph != null && $("#asst-memory-graph")) $("#asst-memory-graph").checked = !!s.memory_graph;
   if (s.memory_rerank != null && $("#asst-memory-rerank")) $("#asst-memory-rerank").checked = !!s.memory_rerank;
   if ($("#asst-extract-model")) $("#asst-extract-model").value = s.extract_model || "";
+  if (s.auto_dream_enabled != null && $("#asst-auto-dream")) $("#asst-auto-dream").checked = !!s.auto_dream_enabled;
+  if ($("#asst-dream-model")) $("#asst-dream-model").value = s.dream_model || "";
+  if ($("#asst-dream-interval")) $("#asst-dream-interval").value = s.dream_interval_hours || "";
   if (s.assistant_name != null && $("#asst-name")) $("#asst-name").value = s.assistant_name;
   _asstApplyAssistantName(s.assistant_name);
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
@@ -28146,6 +28154,9 @@ on("#asst-compaction-mode", "change", () => { _asstScheduleSave(true); });
 on("#asst-memory-graph", "change", () => { _asstScheduleSave(true); });
 on("#asst-memory-rerank", "change", () => { _asstScheduleSave(true); });
 on("#asst-extract-model", "change", () => { _asstScheduleSave(true); });
+on("#asst-auto-dream", "change", () => { _asstScheduleSave(true); });
+on("#asst-dream-model", "change", () => { _asstScheduleSave(true); });
+on("#asst-dream-interval", "change", () => { _asstScheduleSave(true); });
 on("#asst-log", "scroll", () => {
   const el = $("#asst-log");
   _asst.followStream = _asstNearBottom(el, 32);

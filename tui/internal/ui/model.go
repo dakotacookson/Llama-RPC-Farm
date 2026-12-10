@@ -1989,6 +1989,14 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.settings.ContextCompactPct = n
 			case "agent_profile":
 				m.settings.AgentProfile = val
+			case "dream_interval":
+				fv, err := strconv.ParseFloat(val, 64)
+				if err != nil || fv < 1 || fv > 168 {
+					e.Err = "enter hours between 1 and 168"
+					m.refresh()
+					return m, nil
+				}
+				m.settings.DreamIntervalHours = fv
 			case "chat_workspace":
 				if val == "" {
 					e.Err = "workspace cannot be empty"
@@ -4566,6 +4574,13 @@ func _onOff(v bool) string {
 
 // buildSettingsPicker is the highlightable Harness settings menu. Each row
 // opens a themed editor; editing returns here so you can change many settings.
+func dreamIntervalLabel(h float64) string {
+	if h <= 0 {
+		return "24 h (default)"
+	}
+	return fmt.Sprintf("%.0f h", h)
+}
+
 func (m *Model) buildSettingsPicker() *listPicker {
 	s := m.settings
 	lp := &listPicker{Kind: "settings", Title: "Harness settings", Multi: false}
@@ -4581,6 +4596,9 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("memory_graph", "Temporal graph recall", _onOff(s.MemoryGraph))
 	add("memory_rerank", "Rerank recall", _onOff(s.MemoryRerank))
 	add("extract_model", "Extraction model", _orDash(s.ExtractModel))
+	add("auto_dream", "Auto-dream memory", _onOff(s.AutoDreamEnabled))
+	add("dream_model", "Dream model", _orDash(s.DreamModel))
+	add("dream_interval", "Dream interval", dreamIntervalLabel(s.DreamIntervalHours))
 	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
 	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
@@ -4871,6 +4889,26 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 					Selected: m.settings.ExtractModel == id})
 			}
 			return m.openSettingsValue("extract_model", "Extraction model", false, items)
+		case "auto_dream":
+			m.settings.AutoDreamEnabled = !m.settings.AutoDreamEnabled
+			m.listPicker = m.buildSettingsPicker()
+			return m.saveSettingsCmd("settings updated")
+		case "dream_model":
+			items := []pickerItem{{ID: "",
+				Label:    "(default: extraction/chat model)",
+				Selected: m.settings.DreamModel == ""}}
+			for _, id := range m.cfgData.Chat {
+				if strings.HasPrefix(id, "harness:") {
+					continue
+				}
+				items = append(items, pickerItem{ID: id, Label: id,
+					Selected: m.settings.DreamModel == id})
+			}
+			return m.openSettingsValue("dream_model", "Dream model", false, items)
+		case "dream_interval":
+			return m.openSettingsEdit("dream_interval",
+				"Dream interval (hours, 1-168)",
+				fmt.Sprintf("%.0f", m.settings.DreamIntervalHours))
 		case "skills":
 			var items []pickerItem
 			sel := map[string]bool{}
@@ -4961,6 +4999,8 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			m.settings.Collection = first
 		case "extract_model":
 			m.settings.ExtractModel = first
+		case "dream_model":
+			m.settings.DreamModel = first
 		case "skills":
 			m.settings.Skills = ids
 		case "mcp":

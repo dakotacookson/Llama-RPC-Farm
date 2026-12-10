@@ -213,12 +213,12 @@ _SETTINGS_KEYS = {
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
-    "memory_graph", "memory_rerank", "extract_model", "auto_dream_enabled", "code_mode",
+    "memory_graph", "memory_rerank", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
 }
 
 _BOOL_SETTINGS = {
     "terminal", "bypass_permissions", "board_unified_model",
-    "memory_graph", "memory_rerank", "code_mode",
+    "memory_graph", "memory_rerank", "auto_dream_enabled", "code_mode",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -1525,6 +1525,13 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
             clean[k] = {str(a)[:80]: str(m)[:200]
                         for a, m in list(vals.items())[:80]
                         if str(a).strip()}
+        elif k == "dream_interval_hours":
+            try:
+                clean[k] = max(1.0, min(168.0, float(v)))
+            except Exception:
+                pass
+        elif k == "dream_model":
+            clean[k] = str(v or "")[:200]
         elif k in _BOOL_SETTINGS:
             clean[k] = _setting_bool(v)
         elif v is not None:

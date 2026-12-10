@@ -2,8 +2,9 @@
 
 Inspired by Claude Code's auto-dream: on an interval it reasons over the
 owner's recent memories and writes inferential insights plus a MEMORY.md
-index. Opt-in (auto_dream_enabled), advisory-locked, throttled, and it never
-raises: it returns a report dict.
+index. Per-owner opt-in (auto_dream_enabled), optional chosen model
+(dream_model) and interval (dream_interval_hours), advisory-locked, throttled,
+and it never raises: it returns a report dict.
 """
 from __future__ import annotations
 
@@ -21,10 +22,26 @@ MIN_RECORDS = int(os.environ.get("FARM_DREAM_MIN_RECORDS", "3") or 3)
 LOCK_TTL = 3600.0
 
 
-def enabled() -> bool:
+def _settings(owner):
+    try:
+        import assistant_chief
+        from routes import assistant as A
+        tok = assistant_chief._owner_token(str(owner))
+        if tok is not None:
+            return A._load_settings(str(owner), tok) or {}
+    except Exception:
+        pass
+    return {}
+
+
+def enabled(owner="") -> bool:
     env = os.environ.get("FARM_AUTO_DREAM")
     if env is not None and str(env).strip() != "":
         return str(env).strip().lower() in ("1", "true", "yes", "on")
+    if owner:
+        s = _settings(str(owner))
+        if "auto_dream_enabled" in s:
+            return bool(s.get("auto_dream_enabled"))
     try:
         import yaml
         import settings_store
@@ -33,6 +50,27 @@ def enabled() -> bool:
         return bool(data.get("auto_dream_enabled", False))
     except Exception:
         return False
+
+
+def _interval(owner="") -> float:
+    if owner:
+        s = _settings(str(owner))
+        try:
+            hours = float(s.get("dream_interval_hours") or 0)
+            if hours > 0:
+                return max(3600.0, min(168.0 * 3600.0, hours * 3600.0))
+        except (TypeError, ValueError):
+            pass
+    return INTERVAL
+
+
+def _model(owner="") -> str:
+    if not owner:
+        return ""
+    try:
+        return str(_settings(str(owner)).get("dream_model") or "").strip()
+    except Exception:
+        return ""
 
 
 def _state_path(owner):
@@ -109,12 +147,14 @@ def status(owner):
     except Exception:
         ex = {}
     last = float(st.get("last") or 0)
+    iv = _interval(owner)
     return {
-        "enabled": enabled(),
+        "enabled": enabled(owner),
+        "model": _model(owner),
+        "interval": iv,
         "last_dream_at": last,
         "last_report": st.get("report") or {},
-        "interval": INTERVAL,
-        "next_due": (last + INTERVAL) if last else 0,
+        "next_due": (last + iv) if last else 0,
         "memories": stats.get("active"),
         "episodes": stats.get("episodes"),
         "pending_episodes": ex.get("pending"),
@@ -194,12 +234,18 @@ def run(owner, completion=None, force=False, now=None):
     owner = str(owner or "")
     if not owner:
         return {"ok": False, "skipped": "no owner"}
-    if not force and not enabled():
+    if not force and not enabled(owner):
         return {"ok": False, "skipped": "disabled"}
     now = float(now or time.time())
+    iv = _interval(owner)
     st = _load(owner)
-    if not force and now - float(st.get("last") or 0) < INTERVAL:
+    if not force and now - float(st.get("last") or 0) < iv:
         return {"ok": False, "skipped": "throttled"}
+    model = _model(owner)
+    if str(model).startswith("harness:"):
+        return {"ok": False,
+                "skipped": "harness model not supported for dream; "
+                           "pick a farm/cloud model"}
     lock = _lock(owner)
     if lock is None:
         return {"ok": False, "skipped": "locked"}
@@ -212,7 +258,7 @@ def run(owner, completion=None, force=False, now=None):
         if completion is None:
             try:
                 from . import memory_extract as _ex
-                completion = _ex._default_completion(owner)
+                completion = _ex._default_completion(owner, model=model)
             except Exception:
                 completion = None
         if completion is None:
@@ -255,6 +301,7 @@ def run(owner, completion=None, force=False, now=None):
             "questions": len(report.get("questions") or []),
             "written": written,
             "records": len(records),
+            "model": model or "default",
             "index_path": idx,
             "summary": str(report.get("summary") or "")[:2000],
         }

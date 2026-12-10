@@ -3226,6 +3226,11 @@ technical | bugs, errors, login problems</textarea></label>
                       <span id="asst-rerank-status" class="hint"></span>
                       <button type="button" class="small" id="asst-rerank-download" hidden><i class="fa-solid fa-download"></i> Download ONNX model</button>
                     </div>
+                    <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
+                      <label class="hw-chip" title="Periodically consolidate memories into insights (uses the dream model)"><input type="checkbox" id="asst-auto-dream"><span class="chip-name">auto-dream</span></label>
+                      <label>Dream model <select id="asst-dream-model"><option value="">Same as extraction/chat</option></select></label>
+                      <label>Every <input id="asst-dream-interval" type="number" min="1" max="168" step="1" style="width:80px"> h</label>
+                    </div>
                     <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center">
                       <input id="asst-budget-limit" type="number" min="0" placeholder="daily token cap (0 = ∞)" style="width:190px">
                       <button class="small" id="asst-budget-save">Set budget</button>

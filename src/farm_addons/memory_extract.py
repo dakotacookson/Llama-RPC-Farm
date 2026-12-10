@@ -91,7 +91,7 @@ def _parse(text):
     return [f for f in (facts or []) if isinstance(f, dict)]
 
 
-def _default_completion(owner):
+def _default_completion(owner, model=""):
     from assistant_chief import _owner_token, _review_completion, _target
     try:
         from routes import assistant as A
@@ -99,7 +99,8 @@ def _default_completion(owner):
         settings = A._load_settings(owner, token) if token is not None else {}
     except Exception:  # noqa: BLE001
         settings = {}
-    chosen = settings.get("extract_model") or settings.get("chat_model")
+    chosen = str(model or settings.get("extract_model")
+                 or settings.get("chat_model") or "").strip()
     target = _target(owner, model=chosen)
     if not target or not target.get("base"):
         return None
