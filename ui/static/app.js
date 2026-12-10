@@ -21202,6 +21202,16 @@ function _asstDesktopPanel(html) {
 }
 
 async function _asstDesktopGitStatus() {
+  const tgt = String((_asst.cfg || {}).terminal_target || "sandbox");
+  if (tgt !== "companion") {
+    _asstDesktopPanel("Loading git status…");
+    try {
+      const r = await api("GET", "/api/assistant/repo/status?chat_id=" +
+        encodeURIComponent(_asst.activeChatMeta?.id || ""));
+      _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(r.output || "(clean)")}</pre>`);
+    } catch (e) { _asstDesktopPanel("Status: " + escHtml(String(e.message || e))); }
+    return;
+  }
   _asstDesktopPanel("Loading git status…");
   try {
     const d = await api("GET", "/api/assistant/desktop/git/status");
@@ -21212,14 +21222,6 @@ async function _asstDesktopGitStatus() {
         `<code>${escHtml(f.status)}</code> ${escHtml(f.path)}`).join("<br>")
         : "<br>No changes."));
   } catch (e) {
-    try {
-      const r = await api("GET", "/api/assistant/repo/status?chat_id=" +
-        encodeURIComponent(_asst.activeChatMeta?.id || ""));
-      if (r && r.output != null) {
-        _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(r.output)}</pre>`);
-        return;
-      }
-    } catch (_) {}
     const m = String(e.message || e);
     _asstDesktopPanel(/not a git repo|not a git repository|exit status 128/i.test(m)
       ? "This workspace is not a Git repository. Choose a repo folder to use Status/Diff/Index."
@@ -21228,19 +21230,21 @@ async function _asstDesktopGitStatus() {
 }
 
 async function _asstDesktopGitDiff() {
+  const tgt = String((_asst.cfg || {}).terminal_target || "sandbox");
+  if (tgt !== "companion") {
+    _asstDesktopPanel("Loading diff…");
+    try {
+      const r = await api("GET", "/api/assistant/repo/diff?chat_id=" +
+        encodeURIComponent(_asst.activeChatMeta?.id || ""));
+      _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(r.output || "(no diff)")}</pre>`);
+    } catch (e) { _asstDesktopPanel("Diff: " + escHtml(String(e.message || e))); }
+    return;
+  }
   _asstDesktopPanel("Loading diff…");
   try {
     const d = await api("GET", "/api/assistant/desktop/git/diff");
     _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(d.diff || "(no diff)")}</pre>`);
   } catch (e) {
-    try {
-      const r = await api("GET", "/api/assistant/repo/diff?chat_id=" +
-        encodeURIComponent(_asst.activeChatMeta?.id || ""));
-      if (r && r.output != null) {
-        _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(r.output || "(no diff)")}</pre>`);
-        return;
-      }
-    } catch (_) {}
     const m = String(e.message || e);
     _asstDesktopPanel(/not a git repo|not a git repository|exit status 128/i.test(m)
       ? "This workspace is not a Git repository. Choose a repo folder to use Status/Diff/Index."
@@ -21254,9 +21258,11 @@ async function _asstIndexStatus() {
   try {
     const r = await api("GET", "/api/assistant/repo/index/status");
     const a = (r && r.active) || {};
-    el.textContent = a.collection
-      ? "code index: " + a.collection + " · " + (a.files || 0) + " files"
-      : "code index: not built for this machine";
+    const ws = String(_asst.activeChatMeta?.workspace || "").trim();
+    el.textContent = (ws ? "workspace: " + ws + " · " : "workspace: not set · ") +
+      (a.collection
+        ? "code index: " + a.collection + " · " + (a.files || 0) + " files"
+        : "code index: not built");
   } catch (_) { el.textContent = ""; }
 }
 async function _asstCodeIndex() {
@@ -21747,7 +21753,10 @@ on("#asst-log", "click", (e) => {
 });
 on("#asst-harness-cards", "click", (e) => {
   const card = e.target.closest("[data-harness-id]");
-  if (card) _asstSelectHarness(card.dataset.harnessId);
+  if (card) {
+    _asstSelectHarness(card.dataset.harnessId);
+    setTimeout(() => { try { _asstIndexStatus(); } catch (_) {} }, 300);
+  }
 });
 on("#asst-harness-cards", "keydown", (e) => {
   if (e.key !== "Enter" && e.key !== " ") return;
@@ -21772,7 +21781,11 @@ on("#asst-repo-auto", "change", async (e) => {
     if (e.target) e.target.checked = false;
   }
 });
-on("#asst-fs-root", "click", () => _asstDesktopBrowse(""));
+on("#asst-fs-root", "click", () => {
+  const tgt = String((_asst.cfg || {}).terminal_target || "sandbox");
+  if (tgt === "companion") _asstDesktopBrowse("");
+  else _asstFarmBrowse("");
+});
 on("#asst-desktop-panel", "click", (e) => {
   const dir = e.target.closest("[data-asst-browse]");
   if (dir) { _asstDesktopBrowse(dir.dataset.asstBrowse); return; }

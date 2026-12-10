@@ -14022,7 +14022,8 @@ async def repo_status(request: Request, chat_id: str = ""):
         data = await run_in_threadpool(
             _git_run, ws, ["status", "--porcelain=v1", "--branch"])
         return {"backend": "farm", "workspace": ws, **data}
-    if companion_harness.connected(owner):
+    if (_terminal_target(owner, key) == "companion"
+            and companion_harness.connected(owner)):
         return await _desktop_read_job(request, "vcs_status", {})
     raise HTTPException(400, "no workspace for this chat")
 
@@ -14042,7 +14043,8 @@ async def repo_diff(request: Request, chat_id: str = "", path: str = "",
             args += ["--", path]
         data = await run_in_threadpool(_git_run, ws, args)
         return {"backend": "farm", "workspace": ws, **data}
-    if companion_harness.connected(owner):
+    if (_terminal_target(owner, key) == "companion"
+            and companion_harness.connected(owner)):
         return await _desktop_read_job(
             request, "vcs_diff", {"path": path, "staged": staged})
     raise HTTPException(400, "no workspace for this chat")
@@ -14103,6 +14105,64 @@ async def repo_auto(k: RepoAutoIn, request: Request):
         raise HTTPException(400, "set an embedding model first")
     await memory_code.index_codebase(owner, ws, "", model, auto=True)
     return {"ok": True, "enabled": True, "indexed": True}
+
+
+_BROWSE_SKIP = {".git", "node_modules", "__pycache__", ".venv", "venv",
+                "dist", "build", ".next", "target"}
+
+
+@router.get("/api/assistant/repo/files")
+async def repo_files(request: Request, chat_id: str = "", path: str = ""):
+    owner = _owner(request)
+    key = _store_key(request)
+    ws = _repo_workspace(owner, key, chat_id)
+    if not ws or not os.path.isdir(ws):
+        raise HTTPException(400, "no farm workspace for this chat")
+    if _terminal_target(owner, key) == "companion":
+        raise HTTPException(400, "the companion workspace uses the desktop browser")
+    if not _control_identity() and _terminal_target(owner, key) != "farm":
+        raise HTTPException(403, "farm workspace browsing requires farm-native admin")
+    rel = _safe_repo_path(path)
+    root = os.path.realpath(ws)
+    target = os.path.realpath(os.path.join(root, rel))
+    if not (target == root or target.startswith(root + os.sep)):
+        raise HTTPException(400, "path must stay inside the workspace")
+    if os.path.isdir(target):
+        entries = []
+        try:
+            names = sorted(os.listdir(target))
+        except OSError as e:
+            raise HTTPException(400, f"cannot list folder: {e}")
+        for name in names:
+            if name in _BROWSE_SKIP:
+                continue
+            full = os.path.join(target, name)
+            try:
+                st = os.stat(full)
+            except OSError:
+                continue
+            entries.append({
+                "name": name,
+                "path": os.path.relpath(full, root).replace(os.sep, "/"),
+                "abs": full,
+                "type": "dir" if os.path.isdir(full) else "file",
+                "size": int(st.st_size), "mtime": st.st_mtime})
+            if len(entries) >= 500:
+                break
+        entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower()))
+        return {"workspace": root, "path": rel, "abs": target,
+                "type": "dir", "entries": entries}
+    if os.path.isfile(target):
+        try:
+            size = os.path.getsize(target)
+            with open(target, "rb") as f:
+                raw = f.read(200_000)
+        except OSError as e:
+            raise HTTPException(400, f"cannot read file: {e}")
+        return {"workspace": root, "path": rel, "abs": target,
+                "type": "file", "size": size,
+                "content": raw.decode("utf-8", "replace")}
+    raise HTTPException(404, "path not found")
 
 
 @router.get("/api/assistant/repo/index/status")
