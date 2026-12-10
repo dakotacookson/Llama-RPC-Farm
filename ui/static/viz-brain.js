@@ -451,16 +451,6 @@ function renderBrain3D(canvasId, points, opts) {
   const idA = new Array(CAP), collA = new Array(CAP);
   const idIndex = new Map();
   const collColors = new Map(), vizPal = _vizPalette();
-  const colorGroups = new Map();
-  function rebuildColorGroups() {
-    colorGroups.clear();
-    for (let i = 0; i < N; i++) {
-      const c = col[i] || th.accent;
-      let g = colorGroups.get(c);
-      if (!g) { g = []; colorGroups.set(c, g); }
-      g.push(i);
-    }
-  }
   const VL = Math.max(1, V.length);
   const vdir = new Array(VL);
   for (let k = 0; k < VL; k++) {
@@ -521,7 +511,6 @@ function renderBrain3D(canvasId, points, opts) {
     collA[i] = points[i].coll || "";
     idIndex.set(idA[i], i);
   }
-  rebuildColorGroups();
   const edges = (opts.edges && opts.edges.length)
     ? _vizMapEdges(points, opts.edges) : _brainEdges(points);
   const adj = _vizAdjacency(edges, N);
@@ -648,40 +637,36 @@ function renderBrain3D(canvasId, points, opts) {
     for (const i of actTarget) if (!actLevels.has(i)) actLevels.set(i, 0);
     const hot = glow > 0.02 || actLevels.size > 0;
     // faint additive halo only
+    const idleCol = _desat(th.accent, 0.72);
     ctx.globalCompositeOperation = "lighter";
+    ctx.fillStyle = idleCol;
     if (N <= 7000) {
       ctx.globalAlpha = 0.045 * ep * pulse * (1 - 0.3 * glow);
-      for (const [color, ids] of colorGroups) {
-        ctx.fillStyle = _desat(color, 0.72);
-        ctx.beginPath();
-        for (const i of ids) {
-          const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
-          const gr = 2.0 + 2.4 * (1 - dep);
-          ctx.moveTo(sxP[i] + gr, syP[i]); ctx.arc(sxP[i], syP[i], gr, 0, 6.2832);
-        }
-        ctx.fill();
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) {
+        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+        const gr = 2.0 + 2.4 * (1 - dep);
+        ctx.moveTo(sxP[i] + gr, syP[i]); ctx.arc(sxP[i], syP[i], gr, 0, 6.2832);
       }
+      ctx.fill();
     }
-    // solid cores: normal blending keeps each collection hue
     ctx.globalCompositeOperation = "source-over";
+    ctx.fillStyle = idleCol;
     ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.5 * glow);
-    for (const [color, ids] of colorGroups) {
-      ctx.fillStyle = _desat(color, 0.72);
-      if (N > 3500) {
-        for (const i of ids) {
-          const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
-          const cr = 0.8 + 1.1 * (1 - dep);
-          ctx.fillRect(sxP[i] - cr, syP[i] - cr, cr * 2, cr * 2);
-        }
-      } else {
-        ctx.beginPath();
-        for (const i of ids) {
-          const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
-          const cr = 0.8 + 1.1 * (1 - dep);
-          ctx.moveTo(sxP[i] + cr, syP[i]); ctx.arc(sxP[i], syP[i], cr, 0, 6.2832);
-        }
-        ctx.fill();
+    if (N > 3500) {
+      for (let i = 0; i < N; i++) {
+        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+        const cr = 0.8 + 1.1 * (1 - dep);
+        ctx.fillRect(sxP[i] - cr, syP[i] - cr, cr * 2, cr * 2);
       }
+    } else {
+      ctx.beginPath();
+      for (let i = 0; i < N; i++) {
+        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
+        const cr = 0.8 + 1.1 * (1 - dep);
+        ctx.moveTo(sxP[i] + cr, syP[i]); ctx.arc(sxP[i], syP[i], cr, 0, 6.2832);
+      }
+      ctx.fill();
     }
     if (hot) {
       const allAct = Array.from(actLevels.keys());
@@ -873,8 +858,7 @@ function renderBrain3D(canvasId, points, opts) {
       lab[i] = p.label || ""; collA[i] = p.coll || "";
       idIndex.set(_id, i);
     }
-    rebuildColorGroups();
-    const seenE = new Set(edges.map(([a, b]) => a < b ? a + "-" + b : b + "-" + a));
+      const seenE = new Set(edges.map(([a, b]) => a < b ? a + "-" + b : b + "-" + a));
     let addedE = 0;
     for (const e of newEdges || []) {
       const a = idIndex.get(String(e[0])), b = idIndex.get(String(e[1]));
