@@ -75,6 +75,60 @@ app.add_middleware(CORSMiddleware,
 # disconnects cancel the upstream pull, and the gateway is LAN/VPN-only.
 client = httpx.AsyncClient(base_url=UPSTREAM, timeout=httpx.Timeout(None, connect=30.0, read=None, write=600.0))
 
+_swap_heal_lock = None
+_swap_heal_next = 0.0
+
+
+def _upstream_port_open():
+    import socket
+    try:
+        host = UPSTREAM.split("//", 1)[1].split("/", 1)[0]
+        h, _, port = host.rpartition(":")
+        with socket.create_connection((h or "127.0.0.1", int(port or 80)), 0.4):
+            return True
+    except Exception:
+        return False
+
+
+async def _ensure_swap_up():
+    """Bring llama-swap back once, then wait briefly for :8080."""
+    global _swap_heal_lock, _swap_heal_next
+    if _upstream_port_open():
+        return True
+    now = time.monotonic()
+    if now < _swap_heal_next:
+        return False
+    if _swap_heal_lock is None:
+        _swap_heal_lock = asyncio.Lock()
+    async with _swap_heal_lock:
+        if _upstream_port_open():
+            return True
+        try:
+            import swap_manager
+            await asyncio.to_thread(swap_manager.launch)
+        except Exception:
+            _swap_heal_next = time.monotonic() + 30
+            return False
+        for _ in range(40):
+            if _upstream_port_open():
+                _swap_heal_next = 0
+                return True
+            await asyncio.sleep(0.5)
+    _swap_heal_next = time.monotonic() + 30
+    return False
+
+
+@app.on_event("startup")
+async def _start_swap_watchdog():
+    async def loop():
+        while True:
+            await asyncio.sleep(5)
+            if not _upstream_port_open():
+                await _ensure_swap_up()
+    asyncio.create_task(loop())
+
+
+
 # Cold model loads pull multi-GB weights off the network at once; several
 # starting together starve the NAS link (and small NIC RX rings) and stall
 # the whole farm. Admit ONE cold start at a time; warm models never wait.
@@ -118,12 +172,19 @@ async def _cold_send(upstream_req, key: str):
     before the body streams — weight loads serialize, inference does not.
     A 5xx is not cached as warm: the caller may retry a still-starting model.
     """
+    async def _send(req):
+        try:
+            return await client.send(req, stream=True)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError):
+            if await _ensure_swap_up():
+                return await client.send(req, stream=True)
+            raise
     if not key or await _is_warm(key):
-        return await client.send(upstream_req, stream=True)
+        return await _send(upstream_req)
     async with _cold_load_lock:
         if await _is_warm(key):
-            return await client.send(upstream_req, stream=True)
-        resp = await client.send(upstream_req, stream=True)
+            return await _send(upstream_req)
+        resp = await _send(upstream_req)
         if resp.status_code < 500:
             _warm_cache[key] = time.monotonic()
         return resp
