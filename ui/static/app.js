@@ -21353,7 +21353,8 @@ async function _asstFarmBrowse(path = "") {
       const r = await api("GET", "/api/assistant/repo/files?chat_id=" +
         encodeURIComponent(cid) + "&path=" + encodeURIComponent(rel || ""));
       cur = { path: r.path || "", abs: r.abs || "" };
-      crumb.textContent = (r.workspace || "") + "/" + (r.path || "");
+      crumb.textContent = (r.workspace || "") + "/" + (r.path || "") +
+        (r.workspace_set === false ? "  (choose a folder to set this chat's workspace)" : "");
       const rows = ['<button type="button" class="asst-fs-row dir" data-nav=".."><i class="fa-solid fa-arrow-up"></i><span>..</span></button>'];
       for (const e of (r.entries || [])) {
         rows.push(`<button type="button" class="asst-fs-row ${e.type === "dir" ? "dir" : ""}" data-nav="${escHtml(e.path)}" data-file="${e.type === "file" ? "1" : ""}">` +

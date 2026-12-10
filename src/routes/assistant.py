@@ -14116,12 +14116,18 @@ async def repo_files(request: Request, chat_id: str = "", path: str = ""):
     owner = _owner(request)
     key = _store_key(request)
     ws = _repo_workspace(owner, key, chat_id)
-    if not ws or not os.path.isdir(ws):
-        raise HTTPException(400, "no farm workspace for this chat")
-    if _terminal_target(owner, key) == "companion":
+    tgt = _terminal_target(owner, key)
+    if tgt == "companion":
         raise HTTPException(400, "the companion workspace uses the desktop browser")
-    if not _control_identity() and _terminal_target(owner, key) != "farm":
+    if not _control_identity() and tgt != "farm":
         raise HTTPException(403, "farm workspace browsing requires farm-native admin")
+    workspace_set = bool(ws and os.path.isdir(ws))
+    if not workspace_set:
+        # No chat workspace yet: let farm-native/admin pick one. Start at the
+        # service user's home (or /) instead of refusing to open the browser.
+        ws = os.path.expanduser("~")
+        if not os.path.isdir(ws):
+            ws = "/"
     rel = _safe_repo_path(path)
     root = os.path.realpath(ws)
     target = os.path.realpath(os.path.join(root, rel))
@@ -14150,8 +14156,9 @@ async def repo_files(request: Request, chat_id: str = "", path: str = ""):
             if len(entries) >= 500:
                 break
         entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower()))
-        return {"workspace": root, "path": rel, "abs": target,
-                "type": "dir", "entries": entries}
+        return {"workspace": root, "workspace_set": workspace_set,
+                "path": rel, "abs": target, "type": "dir",
+                "entries": entries}
     if os.path.isfile(target):
         try:
             size = os.path.getsize(target)
@@ -14159,8 +14166,8 @@ async def repo_files(request: Request, chat_id: str = "", path: str = ""):
                 raw = f.read(200_000)
         except OSError as e:
             raise HTTPException(400, f"cannot read file: {e}")
-        return {"workspace": root, "path": rel, "abs": target,
-                "type": "file", "size": size,
+        return {"workspace": root, "workspace_set": workspace_set,
+                "path": rel, "abs": target, "type": "file", "size": size,
                 "content": raw.decode("utf-8", "replace")}
     raise HTTPException(404, "path not found")
 
