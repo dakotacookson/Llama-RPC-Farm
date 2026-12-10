@@ -214,7 +214,7 @@ PROBE = float(os.environ.get("FARM_RESTART_PROBE_TIMEOUT") or 2.0)
 RPC_T = float(os.environ.get("FARM_RESTART_STOP_RPC_TIMEOUT") or 3600.0)
 # 0 = poll until gone (no hard cap). Set a value only if you want a safety net.
 LIMIT = float(os.environ.get("FARM_RESTART_STOP_TIMEOUT") or 0)
-MISSES = int(os.environ.get("FARM_RESTART_STOP_MISSES") or 4)
+MISSES = int(os.environ.get("FARM_RESTART_STOP_MISSES") or 2)
 
 
 def rlog(msg):
