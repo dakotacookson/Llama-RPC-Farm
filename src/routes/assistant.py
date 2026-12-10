@@ -11352,7 +11352,23 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         _check_model(c.model)
         st = swap_manager.status()
         if not st.get("running"):
-            raise HTTPException(503, "swap not running — Launch All first")
+            # Local model with llama-swap stopped: start it for the user
+            # instead of blocking the turn. Cloud/provider models never get
+            # here. Give it a bounded window to come up.
+            _alog("swap_autostart model=%s", c.model, level=logging.WARNING)
+            try:
+                await run_in_threadpool(swap_manager.launch)
+            except Exception as e:  # noqa: BLE001
+                _alog("swap_autostart_failed error=%s", str(e)[:300],
+                      level=logging.WARNING)
+            for _ in range(40):
+                st = swap_manager.status()
+                if st.get("running"):
+                    break
+                await asyncio.sleep(0.5)
+            if not st.get("running"):
+                raise HTTPException(
+                    503, "llama-swap could not start — check the host logs")
 
     _alog("chat_start user=%s model=%s capability=%s msgs=%d images=%d "
           "skills=%d mcp=%d terminal=%s collection=%s",

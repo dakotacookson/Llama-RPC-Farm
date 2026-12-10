@@ -27791,7 +27791,11 @@ function _asstCollectSettings() {
   const v = (id) => $(id)?.value;
   const _selChat = v("#asst-chat") || "";
   const _isH = !!(_asstHarnessBackend && _asstHarnessBackend !== "farm");
+  const _cmS = (typeof window._cmGetState === "function")
+    ? window._cmGetState() : null;
   return {
+    ...(_cmS ? { continue_mode: _cmS.enabled,
+                 continue_order: _cmS.order } : {}),
     chat_model: _isH ? (_asstLastFarmModel || "") : _selChat,
     harness_backend: _asstHarnessBackend || "farm",
     harness_model: _asstHarnessModel || "",
@@ -27912,6 +27916,13 @@ function _asstApplySettings(s) {
   _asstUpdateFeatureGates();
   _asstUpdateMemoryUi();
   _asstUpdateContextBudget();
+  try {
+    if ((s.continue_mode !== undefined || Array.isArray(s.continue_order))
+        && typeof window._cmApply === "function") {
+      window._cmApply(!!s.continue_mode,
+                Array.isArray(s.continue_order) ? s.continue_order : []);
+    }
+  } catch (_) {}
 }
 
 let _asstSpEl = null;
@@ -29234,6 +29245,7 @@ setInterval(() => {
     try {
       await api("POST", "/api/assistant/settings", {
         settings: { continue_mode: cmState.enabled, continue_order: cmState.order },
+        client_id: (typeof _asst !== "undefined" && _asst.clientId) || "",
       });
       const st = $c("#cm-status");
       if (st) { st.textContent = "Saved"; setTimeout(() => { st.textContent = ""; }, 1500); }
@@ -29276,5 +29288,16 @@ setInterval(() => {
       cmSave();
     }
   });
+  window._cmGetState = () => (cmState.loaded
+    ? { enabled: !!(($c("#cm-enabled") || {}).checked),
+        order: cmState.order.slice() } : null);
+  window._cmApply = (enabled, order) => {
+    if (Array.isArray(order)) cmState.order = order.slice();
+    if (typeof enabled === "boolean") cmState.enabled = enabled;
+    if (!cmState.loaded) cmState.loaded = true;
+    const en = $c("#cm-enabled");
+    if (en) en.checked = cmState.enabled;
+    cmRender();
+  };
   setTimeout(() => cmLoad(true), 800);
 })();
