@@ -1138,7 +1138,7 @@ async def _continue_harness_run(c, request, settings, owner, key):
             tid = str(t.get("id") or "")
             _nonlocal_t = tid.startswith(("harness:", "ollama:", "prov:"))
             _target_timeout = 600.0 if _nonlocal_t else 1800.0
-            yield _sse({"model_info": {"id": tid}})
+            mi_sent = False
             _alog("continue_try model=%s kind=%s", tid,
                   t.get("kind") or "openai")
             if t.get("kind") == "harness":
@@ -1175,6 +1175,9 @@ async def _continue_harness_run(c, request, settings, owner, key):
                         continue
                     if content or reason:
                         committed = True
+                        if not mi_sent:
+                            mi_sent = True
+                            yield _sse({"model_info": {"id": tid}})
                         d = ({"content": content} if content
                              else {"reasoning_content": reason})
                         yield _sse({"choices": [{"delta": d}]})
@@ -1193,6 +1196,9 @@ async def _continue_harness_run(c, request, settings, owner, key):
                         return
                     continue
                 if not committed and text:
+                    if not mi_sent:
+                        mi_sent = True
+                        yield _sse({"model_info": {"id": tid}})
                     yield _sse({"choices": [{"delta": {"content": text}}]})
                 yield _sse({"final": (text or "")[:200000]})
                 yield "data: [DONE]\n\n"
@@ -1221,6 +1227,9 @@ async def _continue_harness_run(c, request, settings, owner, key):
                         if '"choices"' in s or '"final"' in s:
                             started = True
                     if started:
+                        if not mi_sent:
+                            mi_sent = True
+                            yield _sse({"model_info": {"id": tid}})
                         yield s
             except asyncio.CancelledError:
                 raise
@@ -10765,7 +10774,7 @@ def _farm_skills_context(request, *, budget=24000) -> str:
 
 async def _local_backend_stream(c, request, settings, backend_id, ws,
                                 session_key, owner, key, user,
-                                harness_model=""):
+                                harness_model="", _retry=True):
     """Run one turn on an ACP agent hosted by the farm master itself."""
     yield ": connected\n\n"
     _alog("backend_local_start backend=%s session=%s", backend_id,
@@ -10996,6 +11005,22 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
     except asyncio.CancelledError:
         raise
     except Exception as e:  # noqa: BLE001
+        if not full_parts and not reason_parts and _retry:
+            # The ACP process/session may have died. Drop it and retry the
+            # turn once on a freshly spawned session, same turn, full history.
+            try:
+                await _local_acp_close(_LOCAL_ACP.get((owner, session_key)))
+            except Exception:
+                pass
+            _LOCAL_ACP.pop((owner, session_key), None)
+            _alog("backend_local_recreate backend=%s error=%s",
+                  backend_id, str(e)[:300], level=logging.WARNING)
+            completed = False
+            async for chunk in _local_backend_stream(
+                    c, request, settings, backend_id, ws, session_key,
+                    owner, key, user, harness_model, _retry=False):
+                yield chunk
+            return
         _alog("backend_local_error backend=%s error=%s", backend_id,
               str(e)[:400], level=logging.WARNING)
         yield _sse({"error": type(e).__name__ + ": " + str(e)})

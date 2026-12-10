@@ -717,6 +717,10 @@ class IpGateMiddleware:
         access.set_request_auth({k: v for k, v in auth_hdrs.items()
                                  if k not in ("origin", "host",
                                               "x-forwarded-host")})
+        try:
+            access.set_request_peer(scope.get("client"))
+        except Exception:
+            pass
         authed = access.restrict_if_foreign(scope)
         try:
             # Strict auth: every /api and /ws path needs a real credential

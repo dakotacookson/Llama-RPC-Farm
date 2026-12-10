@@ -151,3 +151,39 @@ def test_automations_disable_continue_mode():
 
     src = inspect.getsource(assistant_automation._run_agent)
     assert '"no_continue": True' in src
+
+
+def test_harness_native_tools_require_trust(monkeypatch):
+    from farm_addons import aggregator
+    import access
+
+    monkeypatch.setattr(access, "request_auth_headers",
+                        lambda: {"x-farm-harness": "1"})
+    monkeypatch.setattr(access, "request_peer", lambda: ("203.0.113.9", 5555))
+    monkeypatch.setattr(access, "current_key_record",
+                        lambda: {"name": "scoped-user"})
+    assert aggregator._is_harness_caller() is False
+
+    monkeypatch.setattr(access, "current_key_record",
+                        lambda: {"admin": True})
+    assert aggregator._is_harness_caller() is True
+
+    monkeypatch.setattr(access, "current_key_record",
+                        lambda: {"native_tools": True})
+    assert aggregator._is_harness_caller() is True
+
+    monkeypatch.setattr(access, "request_peer", lambda: ("127.0.0.1", 1))
+    monkeypatch.setattr(access, "current_key_record", lambda: {})
+    assert aggregator._is_harness_caller() is True
+
+    monkeypatch.setattr(access, "request_auth_headers", lambda: {})
+    assert aggregator._is_harness_caller() is False
+
+
+def test_local_acp_same_turn_recreate_guard():
+    import inspect
+    from routes import assistant as A
+
+    src = inspect.getsource(A._local_backend_stream)
+    assert "_retry=False" in src
+    assert "backend_local_recreate" in src

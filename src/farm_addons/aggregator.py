@@ -95,7 +95,31 @@ def _is_harness_caller() -> bool:
         h = {str(k).lower() for k in (access.request_auth_headers() or {})}
     except Exception:
         return False
-    return "x-farm-harness" in h or "x-farm-chat" in h
+    if "x-farm-harness" not in h and "x-farm-chat" not in h:
+        return False
+    # A client-settable header alone must never unlock native farm tools.
+    # Trust it only from the farm host's own loopback MCP server, or from a
+    # remote caller whose key is admin / explicitly granted native_tools.
+    peer = None
+    try:
+        peer = access.request_peer()
+    except Exception:
+        peer = None
+    host = ""
+    try:
+        host = str((peer or ("", 0))[0] or "")
+    except Exception:
+        host = str(peer or "")
+    if host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"):
+        return True
+    if not host:
+        return True  # in-process/console callers carry no ASGI peer
+    try:
+        rec = access.current_key_record() or {}
+    except Exception:
+        rec = {}
+    return bool(rec.get("admin") or rec.get("native_tools")
+                or rec.get("memory_all"))
 
 
 _NATIVE_TOOLS = [
