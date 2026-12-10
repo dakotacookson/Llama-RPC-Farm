@@ -11223,6 +11223,12 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
             _tool_events.subscribe(owner, str(getattr(c, "chat_id", "") or ""), q)
         except Exception:
             _tool_events = None
+        try:
+            from farm_addons import aggregator as _agg_chat
+            if getattr(c, "chat_id", ""):
+                _agg_chat.set_active_chat(owner, str(c.chat_id))
+        except Exception:
+            _agg_chat = None
         def on_event(ev):
             try:
                 q.put_nowait(("ev", ev))
@@ -11452,6 +11458,11 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
         try:
             if _tool_events is not None:
                 _tool_events.unsubscribe(owner, str(getattr(c, "chat_id", "") or ""), q)
+        except Exception:
+            pass
+        try:
+            if _agg_chat is not None and getattr(c, "chat_id", ""):
+                _agg_chat.clear_active_chat(owner, str(c.chat_id))
         except Exception:
             pass
         if prompt_task is not None and not prompt_task.done():
