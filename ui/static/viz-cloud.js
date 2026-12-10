@@ -208,10 +208,12 @@ function renderCloud3D(canvasId, points, opts) {
         for (let k = 0; k < 120; k++) sampled.push(act[Math.floor(k * step)]);
         act = sampled;
       }
-      _drawNeuronFiring(ctx, sxA, syA, act, th, glow, ts, 460, false, edges,
-                        actLevels);
       const lit = _boltLinksScreen(sxA, syA, allAct,
         Math.min(w, h) * 0.22, edges, false);
+      const drawSet = new Set(act);
+      for (const [a, b] of lit) { drawSet.add(a); drawSet.add(b); }
+      _drawNeuronFiring(ctx, sxA, syA, Array.from(drawSet), th, glow, ts,
+                        460, false, edges, actLevels);
       _drawActivityLines(ctx, sxA, syA, lit, th, glow, ts, actLevels);
     }
     ctx.globalAlpha = 1;
