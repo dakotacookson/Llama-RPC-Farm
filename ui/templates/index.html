@@ -3070,10 +3070,13 @@ technical | bugs, errors, login problems</textarea></label>
                 <div class="row" style="gap:4px; margin-top:8px; flex-wrap:wrap">
                   <button type="button" class="small" id="asst-git-status"><i class="fa-solid fa-code-branch"></i> Status</button>
                   <button type="button" class="small" id="asst-git-diff"><i class="fa-solid fa-file-diff"></i> Diff</button>
+                  <button type="button" class="small" id="asst-code-index"><i class="fa-solid fa-database"></i> Index now</button>
+                  <label class="hw-chip" title="Reindex this git workspace shortly after edits"><input type="checkbox" id="asst-repo-auto"><span class="chip-name">auto-reindex</span></label>
                   <button type="button" class="small" id="asst-fs-root"><i class="fa-solid fa-folder-tree"></i> Browse</button>
                 </div>
+                <div id="asst-index-status" class="hint" style="margin-top:6px"></div>
                 <div id="asst-desktop-panel" class="hint" style="margin-top:8px"></div>
-                <div class="hint" style="margin-top:6px">Status and Diff only work when the companion workspace is a Git repository. Browse works for any folder. These are desktop-workspace tools; the Open Terminal sandbox uses its own files and Artifacts.</div>
+                <div class="hint" style="margin-top:6px">Status, Diff, and Index require a Git workspace (farm workspace or the companion workspace). Browse works for any folder. Index builds the Qdrant code lane for the active workspace; auto-reindex runs after edits when enabled.</div>
               </div>
             </details>
           </div>
@@ -3313,17 +3316,6 @@ technical | bugs, errors, login problems</textarea></label>
                     <input type="checkbox" id="asst-bypass-perms">
                     <span class="asst-tool-body"><span class="asst-tool-name" style="color:var(--bad)">Full bypass — trust every tool action</span><span class="asst-tool-desc">Skip all machine permission approvals, including edits, shell, plugins, skills, and MCP resources. Only enable on a machine and account you fully trust.</span></span>
                   </label>
-                  <div style="border:1px solid var(--border-soft); border-radius:9px; background:var(--inset); padding:10px 12px; margin-top:10px">
-                    <div class="hint" style="font-weight:600; margin-bottom:4px"><i class="fa-solid fa-code-branch"></i> Repo</div>
-                    <p class="hint" id="asst-repo-ws" style="margin:0 0 8px">Workspace: —</p>
-                    <div class="row" style="gap:6px; flex-wrap:wrap; align-items:center">
-                      <button type="button" class="small" id="asst-repo-status"><i class="fa-solid fa-list-check"></i> Status</button>
-                      <button type="button" class="small" id="asst-repo-diff"><i class="fa-solid fa-file-diff"></i> Diff</button>
-                      <button type="button" class="small" id="asst-repo-index"><i class="fa-solid fa-database"></i> Index now</button>
-                      <input id="asst-repo-path" placeholder="path (optional)" style="width:180px">
-                    </div>
-                    <pre id="asst-repo-out" style="margin-top:10px; max-height:300px; overflow:auto; white-space:pre-wrap; font:12px/1.5 ui-monospace,monospace; background:var(--panel,#171a20); padding:10px; border-radius:8px"></pre>
-                  </div>
                   <div class="hint" style="margin-top:8px">Saved approvals</div>
                   <div id="asst-perm-rules" class="hint">No saved approvals.</div>
                   <button type="button" class="small danger" id="asst-perm-clear"><i class="fa-solid fa-eraser"></i> Clear approvals</button>

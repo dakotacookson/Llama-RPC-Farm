@@ -216,13 +216,13 @@ _SETTINGS_KEYS = {
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
     "memory_graph", "memory_rerank", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
-    "continue_mode", "continue_order", "parallel_tools", "prompt_cache", "strict_tools",
+    "continue_mode", "continue_order", "parallel_tools", "prompt_cache", "strict_tools", "auto_reindex",
 }
 
 _BOOL_SETTINGS = {
     "terminal", "bypass_permissions", "board_unified_model",
     "memory_graph", "memory_rerank", "auto_dream_enabled", "code_mode",
-    "continue_mode", "strict_tools",
+    "continue_mode", "strict_tools", "auto_reindex",
 }
 
 # Direct Ollama Cloud inference for the Assistant only. The provider key lives
@@ -10686,6 +10686,15 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                         text = (f"[error] {name} raised "
                                 f"{type(e).__name__}: {e or '(no message)'}")
                     _alog("tool_result name=%s chars=%d", name, len(text or ""))
+                    if (not str(text or "").startswith("[error]")
+                            and name in ("write", "edit", "patch")):
+                        try:
+                            _maybe_auto_reindex(_owner(request),
+                                                _store_key(request),
+                                                getattr(c, "chat_id", "") or "",
+                                                name)
+                        except Exception:
+                            pass
                     if str(text or "").startswith("[error]"):
                         _alog("tool_error name=%s detail=%s", name,
                               str(text)[:300])
@@ -13933,6 +13942,47 @@ async def brain_status(request: Request):
 async def brain_metrics(request: Request):
     """Live save/recall reliability and latency for this identity."""
     return memory_metrics.snapshot(_owner(request))
+
+
+_AUTO_INDEX_LAST: dict = {}
+
+
+def _maybe_auto_reindex(owner: str, key: str, chat_id: str, name: str) -> None:
+    chat_id = str(chat_id or "").strip()
+    if not chat_id:
+        return
+    try:
+        if not _setting_bool(_load_settings(owner, key).get("auto_reindex")):
+            return
+    except Exception:
+        return
+    ws = _repo_workspace(owner, key, chat_id)
+    if not ws or not os.path.exists(os.path.join(ws, ".git")):
+        return
+    now = time.time()
+    k = (owner, chat_id)
+    if now - float(_AUTO_INDEX_LAST.get(k) or 0) < 30:
+        return
+    _AUTO_INDEX_LAST[k] = now
+    try:
+        asyncio.create_task(_auto_reindex(owner, key, ws))
+    except Exception:
+        pass
+
+
+async def _auto_reindex(owner: str, key: str, ws: str) -> None:
+    try:
+        st = _load_settings(owner, key)
+        model = str(st.get("embedding_model") or "").strip()
+        if not model:
+            return
+        from farm_addons import memory_code
+        res = await memory_code.index_codebase(owner, ws, "", model)
+        _alog("auto_reindex ws=%s files=%s", ws,
+              (res.get("code_index") or {}).get("files"))
+    except Exception as e:  # noqa: BLE001
+        _alog("auto_reindex_failed ws=%s error=%s", ws, str(e)[:300],
+              level=logging.WARNING)
 
 
 def _repo_workspace(owner: str, key: str, chat_id: str) -> str:

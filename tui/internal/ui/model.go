@@ -4747,6 +4747,7 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("parallel_tools", "Parallel tool calls", _orDash(s.ParallelTools))
 	add("prompt_cache", "Prompt caching", _orDash(s.PromptCache))
 	add("strict_tools", "Strict tool JSON", _onOff(s.StrictTools))
+	add("auto_reindex", "Auto-reindex workspace", _onOff(s.AutoReindex))
 	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
 	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
@@ -5151,6 +5152,10 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 				{ID: "off", Label: "Off", Selected: m.settings.PromptCache == "off"},
 			}
 			return m.openSettingsValue("prompt_cache", "Prompt caching", false, items)
+		case "auto_reindex":
+			m.settings.AutoReindex = !m.settings.AutoReindex
+			m.listPicker = m.buildSettingsPicker()
+			return m.saveSettingsCmd("auto-reindex " + _onOff(m.settings.AutoReindex))
 		case "strict_tools":
 			m.settings.StrictTools = !m.settings.StrictTools
 			m.listPicker = m.buildSettingsPicker()

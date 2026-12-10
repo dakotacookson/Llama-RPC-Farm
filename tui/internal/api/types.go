@@ -118,6 +118,7 @@ type Settings struct {
 	ParallelTools      string            `json:"parallel_tools"`
 	PromptCache        string            `json:"prompt_cache"`
 	StrictTools        bool              `json:"strict_tools"`
+	AutoReindex        bool              `json:"auto_reindex"`
 	SystemPrompt       string            `json:"system_prompt"`
 	AssistantName      string            `json:"assistant_name"`
 	Skills             []string          `json:"skills"`
