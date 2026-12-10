@@ -3217,7 +3217,7 @@ technical | bugs, errors, login problems</textarea></label>
                   <h3>Memory</h3>
                   <div id="asst-memory-status" class="hint" style="margin-bottom:8px">checking…</div>
 
-                  <div style="border:1px solid var(--border-soft); border-radius:9px; background:var(--inset); padding:10px 12px; margin-bottom:10px">
+                  <div hidden style="border:1px solid var(--border-soft); border-radius:9px; background:var(--inset); padding:10px 12px; margin-bottom:10px">
                     <div id="asst-brain-status" class="hint">brain: checking…</div>
                     <div id="asst-brain-budget" class="hint" style="margin-top:4px"></div>
                     <div id="asst-brain-scopes" class="hint" style="margin-top:4px"></div>
@@ -3230,11 +3230,6 @@ technical | bugs, errors, login problems</textarea></label>
                       <span id="asst-rerank-status" class="hint"></span>
                       <button type="button" class="small" id="asst-rerank-download" hidden><i class="fa-solid fa-download"></i> Download ONNX model</button>
                     </div>
-                    <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
-                      <label class="hw-chip" title="Periodically consolidate memories into insights (uses the dream model)"><input type="checkbox" id="asst-auto-dream"><span class="chip-name">auto-dream</span></label>
-                      <label>Dream model <select id="asst-dream-model"><option value="">Same as extraction/chat</option></select></label>
-                      <label>Every <input id="asst-dream-interval" type="number" min="1" max="168" step="1" style="width:80px"> h</label>
-                    </div>
                     <div class="row" style="gap:6px; margin-top:8px; flex-wrap:wrap; align-items:center">
                       <input id="asst-budget-limit" type="number" min="0" placeholder="daily token cap (0 = ∞)" style="width:190px">
                       <button class="small" id="asst-budget-save">Set budget</button>
@@ -3246,6 +3241,12 @@ technical | bugs, errors, login problems</textarea></label>
                     <div id="asst-brain-msg" class="hint" style="margin-top:6px"></div>
                   </div>
 
+                    <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
+                      <label class="hw-chip" title="Periodically consolidate memories into insights (uses the dream model)"><input type="checkbox" id="asst-auto-dream"><span class="chip-name">auto-dream</span></label>
+                      <label>Dream model <select id="asst-dream-model"><option value="">Same as extraction/chat</option></select></label>
+                      <label>Every <input id="asst-dream-interval" type="number" min="1" max="168" step="1" style="width:80px"> h</label>
+                    </div>
+
                   <label>Memory collection <select id="asst-collection"><option value="">(none)</option></select></label>
                   <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
                     <input id="asst-new-collection" placeholder="new collection name" style="flex:1; min-width:140px">
@@ -3255,7 +3256,7 @@ technical | bugs, errors, login problems</textarea></label>
                     <button class="small danger" id="asst-clear-memory"><i class="fa-solid fa-eraser"></i> Clear collection</button>
                     <button class="small danger" id="asst-delete-memory"><i class="fa-solid fa-trash"></i> Delete collection</button>
                   </div>
-                  <div class="hint" style="margin-top:6px">Memory is <b>tool-driven</b>: the assistant calls <code>search_memory</code> when a request needs stored context. The file store is the source of truth; the selected Qdrant collection is a derived index. <b>Clear/Delete</b> affect only that collection.</div>
+                  <div class="hint" style="margin-top:6px">Memory is <b>tool-driven</b>: the assistant calls <code>search_memory</code> when a request needs stored context. <b>Auto-dream</b> periodically consolidates stored memories into insights.</div>
 
                 </div>
                 <div class="asst-sec" data-asst-panel="generation" hidden>
