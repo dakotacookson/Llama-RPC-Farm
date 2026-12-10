@@ -87,3 +87,18 @@ def test_maybe_auto_install_frozen_only(monkeypatch):
     monkeypatch.setattr(app_ss.sys, "frozen", True, raising=False)
     app_ss.maybe_auto_install([])
     assert called == ["install"]
+
+def test_agent_windows_task_starts_at_boot(monkeypatch):
+    calls = []
+    monkeypatch.setattr(agent_ss.shutil, "which", lambda n: "/" + n)
+    monkeypatch.setattr(
+        agent_ss, "_run",
+        lambda args, timeout=30: calls.append(args) or
+        type("R", (), {"returncode": 1 if "show" in args else 0,
+                       "stdout": "", "stderr": ""})())
+    agent_ss._windows_install()
+    flat = [" ".join(map(str, c)) for c in calls]
+    assert any("/SC ONSTART" in c for c in flat)
+    assert any("/RU SYSTEM" in c for c in flat)
+    assert any("LlamaPeerAgent" in c for c in flat)
+
