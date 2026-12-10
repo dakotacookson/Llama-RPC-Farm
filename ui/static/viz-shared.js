@@ -48,7 +48,7 @@ function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks,
       seen.add(key);
       const dx = sx[ib2] - sx[ia2], dy = sy[ib2] - sy[ia2];
       if (Math.hypot(dx, dy) <= maxDist) links.push([ia2, ib2]);
-      if (links.length >= 80) break;
+      // no cap: draw every real active edge
     }
   } else {
     for (let a = 0; a < A; a++) {
