@@ -19809,8 +19809,18 @@ function _asstFillModelSelect(id, list, withNone) {
   if (!sel) return;
   const cur = sel.value;
   const all = list || [];
-  sel.innerHTML = _asstModelOptionsHtml(all, withNone, id === "#asst-chat" || id === "#asst-vision") ||
+  let _continuePrimary = false;
+  try {
+    const cm = window._cmGetState ? window._cmGetState() : null;
+    _continuePrimary = id === "#asst-chat" && !!(cm && cm.enabled);
+  } catch (_) {}
+  sel.innerHTML = _asstModelOptionsHtml(all, withNone || _continuePrimary,
+                                         id === "#asst-chat" || id === "#asst-vision") ||
     '<option value="">(none)</option>';
+  if (_continuePrimary) {
+    const first = sel.querySelector('option[value=""]');
+    if (first) first.textContent = "(Continue primary)";
+  }
   if (id === "#asst-extract-model") {
     const first = sel.querySelector('option[value=""]');
     if (first) first.textContent = "Same as chat";
@@ -19826,7 +19836,7 @@ function _asstFillModelSelect(id, list, withNone) {
     opt.textContent = _asstModelDisplayLabel(cur) + " · unavailable";
     sel.appendChild(opt);
     sel.value = cur;
-  } else if (withNone) {
+  } else if (withNone || _continuePrimary) {
     sel.value = "";
   } else {
     sel.value = all[0] || "";
