@@ -29210,8 +29210,9 @@ setInterval(() => {
     }
   }
   document.addEventListener("click", (ev) => {
-    const nav = ev.target.closest && ev.target.closest('nav button[data-tab="continue-mode"]');
-    if (nav) { setTimeout(() => cmLoad(true), 80); return; }
+    const opened = ev.target.closest && ev.target.closest(
+      '#asst-settings-btn, [data-asst-sec="models"], [data-asst-goto="models"]');
+    if (opened) { setTimeout(() => cmLoad(true), 120); }
     if (ev.target.closest && ev.target.closest("#cm-add")) {
       cmState.order.push("");
       cmRender();
@@ -29242,4 +29243,5 @@ setInterval(() => {
       cmSave();
     }
   });
+  setTimeout(() => cmLoad(true), 800);
 })();

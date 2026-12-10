@@ -72,7 +72,6 @@
         </button>
         <div class="nav-sec-body">
         <button data-tab="models" title="Models"><i class="fa-solid fa-cube"></i><span>Models</span></button>
-        <button data-tab="continue-mode" title="Continue mode — provider fallback order"><i class="fa-solid fa-arrow-down-long"></i><span>Continue mode</span></button>
         <button data-tab="downloads" title="Model Sources & Downloads"><i class="fa-solid fa-cloud-arrow-down"></i><span>Downloads</span></button></div>
       </div>
       <div class="nav-sec collapsible" data-nav-open="1">
@@ -752,25 +751,6 @@
       <div class="card" id="model-test-card">
         <h3>Model check</h3>
         <div id="model-test-results"><p class="hint">Per-model buttons above: Check is instant static validation with no side effects. Tune loads and benches the real artifact and saves the winner. Tune restarts RPC peers, so don't run one while serving traffic.</p></div>
-      </div>
-    </section>
-    <!-- Continue mode -->
-    <section id="tab-continue-mode" class="tab">
-      <h2>Continue mode</h2>
-      <p class="hint">Rolling fallback for Harness chat. When the active provider reports a quota or rate limit, the turn continues on the next model in this list without losing your message. Local models are just entries here — put them anywhere, usually last.</p>
-      <div class="card form">
-        <div class="row" style="align-items:center; gap:10px">
-          <label style="display:flex; align-items:center; gap:8px; cursor:pointer">
-            <input type="checkbox" id="cm-enabled" style="width:auto"> Enable Continue mode
-          </label>
-        </div>
-        <div id="cm-list" style="display:flex; flex-direction:column; gap:8px; margin-top:10px"></div>
-        <div class="row" style="align-items:center; gap:10px; margin-top:10px">
-          <button type="button" class="small" id="cm-add"><i class="fa-solid fa-plus"></i> Add model</button>
-          <button type="button" class="small" id="cm-save"><i class="fa-solid fa-floppy-disk"></i> Save</button>
-          <span class="hint" id="cm-status"></span>
-        </div>
-        <p class="hint" style="margin-top:8px">Switches only on quota/rate-limit responses (402/429 / "insufficient quota" / "rate limit"). Timeouts and server errors keep the normal retry behavior. The order is exactly top-to-bottom.</p>
       </div>
     </section>
     <!-- Downloads -->
@@ -3208,6 +3188,19 @@ technical | bugs, errors, login problems</textarea></label>
                   <label>Embedding (memory) <select id="asst-embed"></select></label>
                   <label>Decision <select id="asst-decision"></select></label>
                   <p class="hint" style="margin:-4px 0 4px">Optional first-pass layer for sorting, ranking, and routing. The Harness uses it when a decision has 2–8 concrete options, then falls back to the chat or automation model when confidence is low.</p>
+                  <div class="asst-continue-card" style="border:1px solid var(--border-soft); border-radius:9px; background:var(--inset); padding:10px 12px; margin-top:10px">
+                    <div class="hint" style="font-weight:600; margin-bottom:4px"><i class="fa-solid fa-arrow-down-long"></i> Continue mode</div>
+                    <p class="hint" style="margin:0 0 8px">When the active provider reports a quota or rate limit, continue the same turn on the next model below. Local models can be any entry; order is top-to-bottom.</p>
+                    <label style="display:flex; align-items:center; gap:8px; cursor:pointer">
+                      <input type="checkbox" id="cm-enabled" style="width:auto"> Enable Continue mode
+                    </label>
+                    <div id="cm-list" style="display:flex; flex-direction:column; gap:8px; margin-top:10px"></div>
+                    <div class="row" style="align-items:center; gap:10px; margin-top:10px">
+                      <button type="button" class="small" id="cm-add"><i class="fa-solid fa-plus"></i> Add model</button>
+                      <button type="button" class="small" id="cm-save"><i class="fa-solid fa-floppy-disk"></i> Save</button>
+                      <span class="hint" id="cm-status"></span>
+                    </div>
+                  </div>
                 </div>
                 <div class="asst-sec" data-asst-panel="agents" hidden>
                   <h3>Agent models</h3>
