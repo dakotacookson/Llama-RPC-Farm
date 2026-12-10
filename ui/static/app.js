@@ -27181,6 +27181,15 @@ async function _asstIngestDocs(quiet = false) {
 on("#asst-loading-retry", "click", () => { _asst.loaded = false; loadAssistant(); });
 on("#asst-send", "click", asstSend);
 on("#asst-input", "keydown", (e) => {
+  if (e.key === "Escape") {
+    // Esc stops the active turn without touching the input or history.
+    const b = $("#asst-stop-btn");
+    if (_asst.busy && _asst.requestActive && b) {
+      e.preventDefault();
+      b.click();
+    }
+    return;
+  }
   if (e.key === "Enter" && !e.shiftKey) {
     e.preventDefault();
     asstSend();

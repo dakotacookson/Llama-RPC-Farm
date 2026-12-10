@@ -4477,8 +4477,15 @@ func (m *Model) removeLastQueued() {
 	}
 	removed := m.queue[len(m.queue)-1]
 	m.queue = m.queue[:len(m.queue)-1]
-	m.notice = fmt.Sprintf("removed queued message · %s (%d left)",
-		truncate(removed, 50), len(m.queue))
+	// Return the queued prompt to the input instead of dropping it, so
+	// Esc never loses what the user typed.
+	if cur := m.input.Value(); strings.TrimSpace(cur) == "" {
+		m.input.SetValue(removed)
+	} else {
+		m.input.SetValue(removed + "\n" + cur)
+	}
+	m.input.CursorEnd()
+	m.notice = "queued message returned to input"
 	m.refresh()
 }
 

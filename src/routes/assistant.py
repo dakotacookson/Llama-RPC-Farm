@@ -4472,6 +4472,20 @@ def _terminal_harness(request: Request | None) -> bool:
         return False
 
 
+def _acp_mode_directive(c) -> str:
+    """Per-turn mode note prepended to ACP prompts so toggling code
+    mode takes effect immediately without starting a new session."""
+    if bool(getattr(c, "code_mode", False)):
+        return ("[FARM MODE: CODE] Coding/debugging mode this turn: "
+                "inspect the repo, make the smallest correct change, "
+                "and verify it. ")
+    return ("[FARM MODE: NORMAL CHAT] Reply conversationally and "
+            "directly. Do not call tools, run terminal commands, "
+            "create todos, spawn agents, or use the board unless the "
+            "user explicitly asks for an action or the answer needs "
+            "data only a tool can provide. ")
+
+
 def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     """Build the assistant system prompt from THIS user's live capabilities.
 
@@ -4636,6 +4650,15 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "progress. Skip it for one-step tasks.",
     ]
     code_mode = bool(getattr(c, "code_mode", False))
+    if not code_mode:
+        parts.insert(1,
+            "Conversation-first: unless the user explicitly asks for an "
+            "action, operation, data lookup, or file/shell work, treat "
+            "this as ordinary chat. For stories, explanations, writing, "
+            "brainstorming, and general questions, answer directly in "
+            "prose and do NOT call tools, create todos or boards, spawn "
+            "agents, or run terminal commands. Use a tool only when the "
+            "request genuinely needs it.")
     if code_mode:
         terminal = _terminal_harness(request)
         parts = [
@@ -10312,6 +10335,7 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
         acp.set_permission_handler(perm_handler)
         last_user = next((str(m.content) for m in reversed(c.messages)
                           if getattr(m, "role", "") == "user"), "")
+        last_user = _acp_mode_directive(c) + last_user
         prompt_text = ((_machine_context(request)
                         + _farm_delegation_policy()
                         + _farm_skills_context(request)
@@ -10548,6 +10572,7 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                                             sid)
             last_user = next((str(m.content) for m in reversed(c.messages)
                               if getattr(m, "role", "") == "user"), "")
+            last_user = _acp_mode_directive(c) + last_user
             q: asyncio.Queue = asyncio.Queue()
 
             def on_event(ev):
