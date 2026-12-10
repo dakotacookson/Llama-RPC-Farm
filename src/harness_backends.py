@@ -88,7 +88,7 @@ DEFAULT_SETTINGS = {
             "driver": "acp",
             "enabled": True,
             "experimental": True,
-            "command": ["kiro-cli", "acp", "--agent-engine", "v3", "--auth-method", "cli", "--workspace-trust", "trusted"],
+            "command": ["kiro-cli", "acp", "--agent-engine", "v2"],
             "install_hint": "install Kiro CLI (https://kiro.dev/docs/cli/)",
             "login_hint": "kiro-cli login",
             "capabilities": {"models": True, "reasoning": True,
