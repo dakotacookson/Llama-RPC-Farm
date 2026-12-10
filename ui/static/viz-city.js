@@ -1,4 +1,4 @@
-// City visualizer — districts, buildings, roads and activity, with pan/zoom.
+// City visualizer — top-down circuit-board grid with districts, traces and activity.
 function renderCity(canvasId, points, opts) {
   opts = opts || {};
   const canvas = document.getElementById(canvasId);
@@ -18,52 +18,65 @@ function renderCity(canvasId, points, opts) {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const th = _themeVars();
 
-  // Normalize world positions and build districts.
-  let minx = Infinity, maxx = -Infinity, miny = Infinity, maxy = -Infinity;
-  for (const p of points) {
-    minx = Math.min(minx, +p.x || 0); maxx = Math.max(maxx, +p.x || 0);
-    miny = Math.min(miny, +p.y || 0); maxy = Math.max(maxy, +p.y || 0);
-  }
-  const span = Math.max(1e-9, maxx - minx, maxy - miny);
-  const wx = p => (((+p.x || 0) - (minx + maxx) / 2) / span) * 100;
-  const wy = p => (((+p.y || 0) - (miny + maxy) / 2) / span) * 100;
-
-  const districts = new Map();
-  const edgeList = [];
-  const edgeIndex = new Map();
-  for (let i = 0; i < N; i++) edgeIndex.set(String(points[i].id), i);
-  for (const [a, b] of (opts.edges || [])) {
-    const ia = edgeIndex.get(String(a)), ib = edgeIndex.get(String(b));
-    if (ia !== undefined && ib !== undefined && ia !== ib) edgeList.push([ia, ib]);
-  }
+  // Pack districts into a board grid, then points into local grids.
+  const groups = new Map();
   for (let i = 0; i < N; i++) {
     const p = points[i];
     const k = String(p.group || p.coll || "memory");
-    let d = districts.get(k);
-    if (!d) { d = { key: k, color: p.color || th.accent, ids: [] }; districts.set(k, d); }
-    d.ids.push(i);
+    let g = groups.get(k);
+    if (!g) { g = { key: k, color: p.color || th.accent, ids: [] }; groups.set(k, g); }
+    g.ids.push(i);
   }
-  for (const d of districts.values()) {
-    d.cx = 0; d.cy = 0;
-    for (const i of d.ids) { d.cx += wx(points[i]); d.cy += wy(points[i]); }
-    d.cx /= d.ids.length; d.cy /= d.ids.length;
+  const districts = Array.from(groups.values()).sort((a, b) => b.ids.length - a.ids.length);
+  const DN = districts.length;
+  const dcols = Math.ceil(Math.sqrt(DN)), drows = Math.ceil(DN / dcols);
+  const gap = 10;
+  let cellW = 150, cellH = 150;
+  for (const d of districts) {
+    const n = d.ids.length;
+    const lc = Math.max(1, Math.ceil(Math.sqrt(n)));
+    d.lc = lc; d.lr = Math.ceil(n / lc);
+    d.w = Math.max(70, d.lc * 14 + 24);
+    d.h = Math.max(55, d.lr * 14 + 30);
+    cellW = Math.max(cellW, d.w + 24);
+    cellH = Math.max(cellH, d.h + 24);
   }
-
-  const buildings = points.map((p, i) => {
-    const h = 3 + _vizHash01(p.id, 61) * 10;
-    return { i, x: wx(p), y: wy(p), h, w: 1.7, d: 1.7 };
+  const worldW = dcols * cellW + (dcols - 1) * gap;
+  const worldH = drows * cellH + (drows - 1) * gap;
+  const nodes = new Array(N);
+  districts.forEach((d, di) => {
+    const dc = di % dcols, dr = Math.floor(di / dcols);
+    d.x = dc * (cellW + gap);
+    d.y = dr * (cellH + gap);
+    d.cx = d.x + cellW / 2; d.cy = d.y + cellH / 2;
+    const lc = d.lc, lr = d.lr;
+    const padx = 16, pady = 22;
+    const stepX = lc > 1 ? (Math.min(d.w - padx * 2, 120) / (lc - 1)) : 0;
+    const stepY = lr > 1 ? (Math.min(d.h - pady * 2, 120) / (lr - 1)) : 0;
+    d.ids.forEach((i, n) => {
+      const c = n % lc, r = Math.floor(n / lc);
+      const px = d.x + padx + c * stepX + (lc === 1 ? (d.w - padx*2)/2 : 0);
+      const py = d.y + pady + r * stepY + (lr === 1 ? (d.h - pady*2)/2 : 0);
+      nodes[i] = { x: px, y: py };
+    });
   });
-  const iso = (x, y, z) => [ (x - y) * 0.866, (x + y) * 0.5 - z ];
+
+  // Edges in this point set.
+  const edgeIndex = new Map();
+  for (let i = 0; i < N; i++) edgeIndex.set(String(points[i].id), i);
+  const edges = [];
+  for (const [a, b] of (opts.edges || [])) {
+    const ia = edgeIndex.get(String(a)), ib = edgeIndex.get(String(b));
+    if (ia !== undefined && ib !== undefined && ia !== ib) edges.push([ia, ib]);
+  }
 
   let zoom = 1, panX = 0, panY = 0, drag = null;
-  let raf = 0, lastT = 0, actRev = -1, actTarget = new Set(), actLevels = new Map();
+  const baseScale = Math.min((w - 70) / worldW, (h - 70) / worldH);
   const screen = new Float32Array(N * 2);
-  const baseScale = Math.min(w, h) * 0.52 / 100;
-  function project(x, y, z) {
-    const [px, py] = iso(x, y, z);
-    return [w/2 + panX + px * baseScale * zoom,
-            h/2 + panY + py * baseScale * zoom];
-  }
+  let raf = 0, lastT = 0, actRev = -1, actTarget = new Set(), actLevels = new Map();
+  const S = (x, y) => [w/2 + panX + (x - worldW/2) * baseScale * zoom,
+                       h/2 + panY + (y - worldH/2) * baseScale * zoom];
+
   function frame(ts) {
     if (canvas._vizGen !== GEN) return;
     const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
@@ -81,85 +94,99 @@ function renderCity(canvasId, points, opts) {
     for (const i of actTarget) if (!actLevels.has(i)) actLevels.set(i, 0);
 
     ctx.clearRect(0, 0, w, h);
-    const bg = ctx.createLinearGradient(0, 0, 0, h);
+    const bg = ctx.createRadialGradient(w/2, h/2, 0, w/2, h/2, Math.max(w,h)/1.05);
     bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
     ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-
-    // district plates + labels
-    for (const d of districts.values()) {
-      let r = 8;
-      for (const i of d.ids) r = Math.max(r, Math.hypot(wx(points[i]) - d.cx, wy(points[i]) - d.cy));
-      const [cx, cy] = project(d.cx, d.cy, 0);
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.scale(1.9 * baseScale * zoom, 0.95 * baseScale * zoom);
-      ctx.beginPath(); ctx.arc(0, 0, r + 4, 0, 6.2832);
-      ctx.fillStyle = _rgba(d.color, 0.07);
-      ctx.fill();
-      ctx.strokeStyle = _rgba(d.color, 0.25); ctx.lineWidth = 1 / (baseScale * zoom); ctx.stroke();
-      ctx.restore();
-      ctx.font = "600 11px system-ui, sans-serif";
-      ctx.fillStyle = _rgba(d.color, 0.9);
-      ctx.textAlign = "center";
-      ctx.fillText(d.key + " · " + d.ids.length, cx, cy + 18);
+    // dot grid
+    const gs = 22 * Math.max(0.6, Math.min(1.8, zoom));
+    ctx.fillStyle = _rgba(th.text2, 0.10);
+    for (let x = (panX % gs); x < w; x += gs) for (let y = (panY % gs); y < h; y += gs) {
+      ctx.fillRect(x, y, 1, 1);
     }
 
-    // roads
-    ctx.strokeStyle = _rgba(th.text2, 0.10);
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    for (const [a, b] of edgeList) {
-      const [x1, y1] = project(buildings[a].x, buildings[a].y, 0);
-      const [x2, y2] = project(buildings[b].x, buildings[b].y, 0);
-      ctx.moveTo(x1, y1); ctx.lineTo(x2, y2);
+    // district boards
+    for (const d of districts) {
+      const [x, y] = S(d.x, d.y);
+      const dw = d.w * baseScale * zoom, dh = d.h * baseScale * zoom;
+      ctx.fillStyle = _rgba(d.color, 0.045);
+      ctx.strokeStyle = _rgba(d.color, 0.28);
+      ctx.lineWidth = 1;
+      roundRect(ctx, x, y, dw, dh, 7); ctx.fill(); ctx.stroke();
+      ctx.font = "600 10px system-ui, sans-serif";
+      ctx.fillStyle = _rgba(d.color, 0.85);
+      ctx.textAlign = "left";
+      ctx.fillText(d.key + " · " + d.ids.length, x + 9, y + 13);
     }
-    ctx.stroke();
 
-    // buildings: draw far-to-near
-    const order = buildings.slice().sort((a, b) => (a.x + a.y) - (b.x + b.y));
-    for (const b of order) {
-      const p = points[b.i];
-      const lv = actLevels.get(b.i) || 0;
-      const hh = b.h * (1 + lv * 0.8);
-      const [bx, by] = project(b.x, b.y, 0);
-      const [tx, ty] = project(b.x, b.y, hh);
-      const s = baseScale * zoom;
-      const bw = Math.max(1.5, b.w * s * 0.9);
-      const color = p.color || th.accent;
-      const body = _desat(color, lv > 0.02 ? 0.25 : 0.8);
-      ctx.globalAlpha = lv > 0.02 ? 0.85 : 0.55;
-      ctx.fillStyle = body;
-      ctx.fillRect(bx - bw / 2, ty, bw, Math.max(2, by - ty));
-      // roof
-      ctx.globalAlpha = lv > 0.02 ? 0.95 : 0.6;
-      ctx.fillStyle = color;
+    // circuit traces
+    ctx.globalCompositeOperation = "lighter";
+    for (const [a, b] of edges) {
+      const pa = nodes[a], pb = nodes[b];
+      const [x1, y1] = S(pa.x, pa.y), [x2, y2] = S(pb.x, pb.y);
+      const la = actLevels.get(a) || 0, lb = actLevels.get(b) || 0;
+      const lv = Math.min(la, lb);
+      if (lv > 0.02) {
+        ctx.strokeStyle = _rgba(points[a].color || th.accent, 0.45 * lv);
+        ctx.lineWidth = 1.4;
+      } else {
+        ctx.strokeStyle = _rgba(th.text2, 0.075);
+        ctx.lineWidth = 0.7;
+      }
       ctx.beginPath();
-      ctx.moveTo(bx, ty - bw * 0.35);
-      ctx.lineTo(bx + bw * 0.7, ty);
-      ctx.lineTo(bx, ty + bw * 0.35);
-      ctx.lineTo(bx - bw * 0.7, ty);
-      ctx.closePath(); ctx.fill();
+      ctx.moveTo(x1, y1);
+      // orthogonal-ish circuit route
+      const mx = (x1 + x2) / 2;
+      ctx.lineTo(mx, y1); ctx.lineTo(mx, y2); ctx.lineTo(x2, y2);
+      ctx.stroke();
+    }
+    ctx.globalCompositeOperation = "source-over";
+
+    // nodes (pads)
+    for (let i = 0; i < N; i++) {
+      const [x, y] = S(nodes[i].x, nodes[i].y);
+      screen[i*2] = x; screen[i*2+1] = y;
+      const lv = actLevels.get(i) || 0;
+      const color = points[i].color || th.accent;
+      const r = 2.2;
       if (lv > 0.02) {
         ctx.globalCompositeOperation = "lighter";
-        ctx.globalAlpha = 0.35 * lv;
-        ctx.beginPath(); ctx.arc(bx, ty, bw * (1.2 + lv), 0, 6.2832); ctx.fill();
+        ctx.fillStyle = color; ctx.globalAlpha = 0.25 * lv;
+        ctx.beginPath(); ctx.arc(x, y, 7 + 7 * lv, 0, 6.2832); ctx.fill();
+        ctx.globalAlpha = 0.95 * lv;
+        ctx.beginPath(); ctx.arc(x, y, 2.6 + 1.8 * lv, 0, 6.2832); ctx.fill();
         ctx.globalCompositeOperation = "source-over";
+      } else {
+        ctx.fillStyle = _desat(color, 0.78);
+        ctx.globalAlpha = 0.55;
+        ctx.beginPath(); ctx.arc(x, y, r, 0, 6.2832); ctx.fill();
+        ctx.strokeStyle = _rgba(color, 0.45);
+        ctx.lineWidth = 0.7;
+        ctx.beginPath(); ctx.arc(x, y, r + 1.6, 0, 6.2832); ctx.stroke();
       }
-      screen[b.i*2] = bx; screen[b.i*2+1] = ty;
       ctx.globalAlpha = 1;
     }
+    ctx.globalCompositeOperation = "source-over";
     canvas._vizBeat = performance.now();
     raf = _vizNext(canvas, frame); canvas._vizRaf = raf;
   }
 
-  canvas.onwheel = (e) => { e.preventDefault(); zoom = Math.max(0.15, Math.min(25, zoom * Math.exp(-e.deltaY * 0.0012))); };
+  function roundRect(c, x, y, ww, hh, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + ww, y, x + ww, y + hh, r);
+    c.arcTo(x + ww, y + hh, x, y + hh, r);
+    c.arcTo(x, y + hh, x, y, r);
+    c.arcTo(x, y, x + ww, y, r);
+    c.closePath();
+  }
+
+  canvas.onwheel = (e) => { e.preventDefault(); zoom = Math.max(0.2, Math.min(30, zoom * Math.exp(-e.deltaY * 0.0012))); };
   canvas.onmousedown = (e) => { drag = { x: e.clientX, y: e.clientY, px: panX, py: panY }; canvas.style.cursor = "grabbing"; };
-  const endDrag = () => { drag = null; canvas.style.cursor = "grab"; };
-  window.addEventListener("mouseup", endDrag);
+  window.addEventListener("mouseup", () => { drag = null; canvas.style.cursor = "grab"; });
   canvas.onmousemove = (e) => { if (!drag) return; panX = drag.px + e.clientX - drag.x; panY = drag.py + e.clientY - drag.y; };
   canvas.onclick = (e) => {
     const r = canvas.getBoundingClientRect(), mx = e.clientX - r.left, my = e.clientY - r.top;
-    let best = null, bd = 12;
+    let best = null, bd = 10;
     for (let i = 0; i < N; i++) {
       const d = Math.hypot(screen[i*2]-mx, screen[i*2+1]-my);
       if (d < bd) { bd = d; best = i; }
