@@ -29254,6 +29254,11 @@ setInterval(() => {
       if (st) st.textContent = "Save failed: " + (e && e.message ? e.message : e);
     }
   }
+  let cmSaveTimer = 0;
+  function cmAutoSave() {
+    clearTimeout(cmSaveTimer);
+    cmSaveTimer = setTimeout(() => { cmSave(); }, 400);
+  }
   document.addEventListener("click", (ev) => {
     const opened = ev.target.closest && ev.target.closest(
       '#asst-settings-btn, [data-asst-sec="models"], [data-asst-goto="models"]');
@@ -29261,6 +29266,7 @@ setInterval(() => {
     if (ev.target.closest && ev.target.closest("#cm-add")) {
       cmState.order.push("");
       cmRender();
+      cmAutoSave();
       return;
     }
     if (ev.target.closest && ev.target.closest("#cm-save")) { cmSave(); return; }
@@ -29275,15 +29281,18 @@ setInterval(() => {
         cmState.order[i] = cmState.order[j];
         cmState.order[j] = t;
         cmRender();
+        cmAutoSave();
       }
     } else if (del) {
       cmState.order.splice(parseInt(del.dataset.i, 10), 1);
       cmRender();
+      cmAutoSave();
     }
   });
   document.addEventListener("change", (ev) => {
     if (ev.target && ev.target.classList && ev.target.classList.contains("cm-sel")) {
       cmState.order[parseInt(ev.target.dataset.i, 10)] = ev.target.value;
+      cmAutoSave();
     } else if (ev.target && ev.target.id === "cm-enabled") {
       cmSave();
     }
