@@ -18049,14 +18049,15 @@ function _themeVars() {
 }
 
 function _vizPalette() {
-  const t = _themeVars();
-  return [t.accent, t.ribbon, "#f472b6", "#34d399", "#fbbf24", "#fb7185",
-          "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
+  // Perceptually separated hues (no near-duplicate greens/purples).
+  return ["#ff4d8d", "#2fbf71", "#ffb020", "#4d8dff",
+          "#b06cff", "#18c7d8", "#ff7a45", "#e04fd2",
+          "#8fd14f", "#ff5c5c", "#6ee7ff", "#c9a227"];
 }
 
 function _vizColorForName(name) {
   name = String(name || "");
-  const key = "farm-viz-layer-colors";
+  const key = "farm-viz-layer-colors-v2";
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (_) {}
   if (saved[name]) return saved[name];
