@@ -18268,10 +18268,12 @@ function _scheduleVizRefresh() {
   _vizRerenderTimer = setTimeout(async () => {
     _vizRerenderTimer = null;
     if (_vizRerendering) return;
+    const focus = document.getElementById("memory-viz-focus");
+    if (focus && focus.style.display !== "none") return;
     _vizRerendering = true;
-    try { await runMemoryViz(); } catch (_) {}
+    try { await runMemoryViz({ keepView: true }); } catch (_) {}
     _vizRerendering = false;
-  }, 1800);
+  }, 3500);
 }
 
 function _vizActivityActive() {
@@ -18473,6 +18475,19 @@ function _vizNext(canvas, frame) {
   return id;
 }
 
+function _vizHash01(v, salt) {
+  const str = String(v == null ? "" : v) + ":" + String(salt || 0);
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return (h >>> 0) / 4294967296;
+}
+function _vizHashInt(v, n) {
+  return Math.floor(_vizHash01(v, 7) * Math.max(1, n | 0)) % Math.max(1, n | 0);
+}
+
 function renderCloud3D(canvasId, points, opts) {
   opts = opts || {};
   const canvas = document.getElementById(canvasId);
@@ -18504,14 +18519,17 @@ function renderCloud3D(canvasId, points, opts) {
   const idIndex = new Map();
   for (let i = 0; i < N; i++) {
     const p = points[i];
+    const _id = String(p.id != null ? p.id : i);
+    idA[i] = _id;
     tx[i] = p.x; ty[i] = p.y; tz[i] = p.z;
-    const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, r = 1.7 + Math.random();
+    const u = _vizHash01(_id, 21) * 2 - 1;
+    const a = _vizHash01(_id, 22) * Math.PI * 2;
+    const r = 1.7 + _vizHash01(_id, 23);
     const s = Math.sqrt(1 - u * u);
     x0[i] = r * s * Math.cos(a); y0[i] = r * s * Math.sin(a); z0[i] = r * u;
     cx[i] = x0[i]; cy[i] = y0[i]; cz[i] = z0[i];
     col[i] = th.accent;
     lab[i] = p.label || "";
-    idA[i] = String(p.id != null ? p.id : i);
     collA[i] = p.coll || "";
     idIndex.set(idA[i], i);
   }
@@ -18544,7 +18562,10 @@ function renderCloud3D(canvasId, points, opts) {
   _vizHideFocus();
 
   const sxA = new Float32Array(N), syA = new Float32Array(N), dA = new Float32Array(N);
-  const view = { yaw: 0.6, pitch: -0.22, zoom: 1, hover: null };
+  const view = (opts.keepView && canvas._vizView) ||
+    { yaw: 0.6, pitch: -0.22, zoom: 1, hover: null };
+  canvas._vizView = view;
+  view.hover = null;
   const scale = Math.min(w, h) * 0.55;
   let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
   let suppressClick = false;
@@ -18944,7 +18965,6 @@ function renderBrain(canvasId, points, opts) {
     by[i] = s[1] * ry * 0.82 + oy;
     col[i] = th.accent;
     lab[i] = points[i].label || "";
-    idA[i] = String(points[i].id != null ? points[i].id : i);
     collA[i] = points[i].coll || "";
   }
   const groups = new Map();
@@ -19245,9 +19265,11 @@ function renderBrain3D(canvasId, points, opts) {
   }
   const P = new Float32Array(N * 3);
   for (let i = 0; i < N; i++) {
+    const _id = String(points[i].id != null ? points[i].id : i);
+    idA[i] = _id;
     let dx = points[i].x, dy = points[i].y, dz = points[i].z;
     const dm = Math.hypot(dx, dy, dz);
-    let best = i % VL, bd = -2;
+    let best = _vizHashInt(_id, VL), bd = -2;
     if (dm > 1e-6) {
       dx /= dm; dy /= dm; dz /= dm;
       for (let k = 0; k < VL; k++) {
@@ -19259,15 +19281,15 @@ function renderBrain3D(canvasId, points, opts) {
     const nb = neighbors[best] || [];
     let px = v.x, py = v.y, pz = v.z;
     if (nb.length >= 2) {
-      const n1 = V[nb[Math.floor(Math.random() * nb.length)]];
-      const n2 = V[nb[Math.floor(Math.random() * nb.length)]];
-      let a = Math.random(), b = Math.random();
+      const n1 = V[nb[_vizHashInt(_id, nb.length)]];
+      const n2 = V[nb[_vizHashInt(_id + "b", nb.length)]];
+      let a = _vizHash01(_id, 11), b = _vizHash01(_id, 12);
       if (a + b > 1) { a = 1 - a; b = 1 - b; }
       px = v.x + a * (n1.x - v.x) + b * (n2.x - v.x);
       py = v.y + a * (n1.y - v.y) + b * (n2.y - v.y);
       pz = v.z + a * (n1.z - v.z) + b * (n2.z - v.z);
     } else if (nb.length === 1) {
-      const n1 = V[nb[0]], t = Math.random();
+      const n1 = V[nb[0]], t = _vizHash01(_id, 13);
       px = v.x + t * (n1.x - v.x);
       py = v.y + t * (n1.y - v.y);
       pz = v.z + t * (n1.z - v.z);
@@ -19286,7 +19308,10 @@ function renderBrain3D(canvasId, points, opts) {
   _vizHideFocus();
 
   const sxP = new Float32Array(N), syP = new Float32Array(N), dzP = new Float32Array(N);
-  const view = { yaw: 0.7, pitch: -0.18, zoom: 1, hover: null };
+  const view = (opts.keepView && canvas._vizView) ||
+    { yaw: 0.7, pitch: -0.18, zoom: 1, hover: null };
+  canvas._vizView = view;
+  view.hover = null;
   const scale = Math.min(w, h) * 0.33;
   let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
   let suppressClick = false;
@@ -19582,7 +19607,8 @@ document.querySelectorAll("#chips-viz-mode .hw-chip").forEach(b => {
   });
 });
 
-async function runMemoryViz() {
+async function runMemoryViz(opts) {
+  opts = opts || {};
   const meta = $("#memory-viz-meta");
   const st = $("#memory-viz-status");
   const legend = $("#memory-viz-legend");
@@ -19647,8 +19673,10 @@ async function runMemoryViz() {
       return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
     }).join("");
     const mode = document.querySelector("#chips-viz-mode .hw-chip.active")?.dataset.vizMode || "points";
-    if (mode === "brain") renderBrain3D("memory-viz-canvas", all, { entranceMs: 1600 });
-    else renderCloud3D("memory-viz-canvas", all, { entranceMs: 1500 });
+    if (mode === "brain") renderBrain3D("memory-viz-canvas", all, {
+      entranceMs: opts.keepView ? 0 : 1600, keepView: !!opts.keepView });
+    else renderCloud3D("memory-viz-canvas", all, {
+      entranceMs: opts.keepView ? 0 : 1500, keepView: !!opts.keepView });
     startVizActivityPolling();
   } catch (e) { if (meta) meta.textContent = e.message; }
 }
