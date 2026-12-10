@@ -18330,34 +18330,49 @@ async function startVizActivityPolling() {
   _vizActivityTimer = setInterval(tick, 1500);
 }
 
-function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks) {
+function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks,
+                           realEdges) {
   if (!act.length) return;
   const tt = ts || 0;
   ctx.globalCompositeOperation = "lighter";
   ctx.strokeStyle = th.accent;
   ctx.fillStyle = th.accent;
   if (drawLinks) {
-  // links: each active -> its 2 nearest active neighbours
+  // links: only REAL graph edges incident to an active point.
   const links = [], seen = new Set(), A = act.length;
-  for (let a = 0; a < A; a++) {
-    const ia = act[a];
-    let b1 = -1, d1 = Infinity, b2 = -1, d2 = Infinity;
-    for (let b = 0; b < A; b++) {
-      if (b === a) continue;
-      const ib = act[b];
-      const dx = sx[ia] - sx[ib], dy = sy[ia] - sy[ib];
-      const d = dx * dx + dy * dy;
-      if (d < d1) { d2 = d1; b2 = b1; d1 = d; b1 = b; }
-      else if (d < d2) { d2 = d; b2 = b; }
-    }
-    for (const b of [b1, b2]) {
-      if (b < 0) continue;
-      const ia2 = act[a], ib2 = act[b];
+  const actSet = new Set(act);
+  if (realEdges && realEdges.length) {
+    for (const e of realEdges) {
+      const ia2 = e[0], ib2 = e[1];
+      if (!actSet.has(ia2) && !actSet.has(ib2)) continue;
       const key = ia2 < ib2 ? ia2 + "-" + ib2 : ib2 + "-" + ia2;
       if (seen.has(key)) continue;
       seen.add(key);
       const dx = sx[ib2] - sx[ia2], dy = sy[ib2] - sy[ia2];
       if (Math.hypot(dx, dy) <= maxDist) links.push([ia2, ib2]);
+      if (links.length >= 80) break;
+    }
+  } else {
+    for (let a = 0; a < A; a++) {
+      const ia = act[a];
+      let b1 = -1, d1 = Infinity, b2 = -1, d2 = Infinity;
+      for (let b = 0; b < A; b++) {
+        if (b === a) continue;
+        const ib = act[b];
+        const dx = sx[ia] - sx[ib], dy = sy[ia] - sy[ib];
+        const d = dx * dx + dy * dy;
+        if (d < d1) { d2 = d1; b2 = b1; d1 = d; b1 = b; }
+        else if (d < d2) { d2 = d; b2 = b; }
+      }
+      for (const b of [b1, b2]) {
+        if (b < 0) continue;
+        const ia2 = act[a], ib2 = act[b];
+        const key = ia2 < ib2 ? ia2 + "-" + ib2 : ib2 + "-" + ia2;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const dx = sx[ib2] - sx[ia2], dy = sy[ib2] - sy[ia2];
+        if (Math.hypot(dx, dy) <= maxDist) links.push([ia2, ib2]);
+      }
     }
   }
   for (const [ia, ib] of links) {
@@ -18389,9 +18404,25 @@ function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks) {
 }
 
 
-function _boltLinks3D(P, act, maxD) {
+function _boltLinks3D(P, act, maxD, realEdges) {
   const A = act.length, out = [], seen = new Set();
   const md2 = maxD * maxD;
+  const actSet = new Set(act);
+  if (realEdges && realEdges.length) {
+    for (const e of realEdges) {
+      const ia = e[0], ib = e[1];
+      if (!actSet.has(ia) && !actSet.has(ib)) continue;
+      const i3 = ia * 3, j3 = ib * 3;
+      const dx = P[i3] - P[j3], dy = P[i3+1] - P[j3+1], dz = P[i3+2] - P[j3+2];
+      if (dx*dx + dy*dy + dz*dz > md2) continue;
+      const key = ia < ib ? ia + "-" + ib : ib + "-" + ia;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push([ia, ib]);
+      if (out.length >= 80) return out;
+    }
+    return out;
+  }
   for (let a = 0; a < A; a++) {
     const ia = act[a], i3 = ia * 3;
     let b1 = -1, d1 = Infinity, b2 = -1, d2 = Infinity;
@@ -18677,7 +18708,8 @@ function renderCloud3D(canvasId, points, opts) {
           if (i !== undefined) actCache.push(i);
         }
       }
-      _drawNeuronFiring(ctx, sxA, syA, actCache, th, glow, ts, 460, false);
+      _drawNeuronFiring(ctx, sxA, syA, actCache, th, glow, ts, 460, false,
+                        edges);
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = "source-over";
@@ -19477,7 +19509,7 @@ function renderBrain3D(canvasId, points, opts) {
         for (let k = 0; k < 120; k++) sampled.push(act[Math.floor(k * step)]);
         act = sampled;
       }
-      const bolts = _boltLinks3D(P, act, 2.5);
+      const bolts = _boltLinks3D(P, act, 2.5, edges);
       _drawLightning(ctx, sxP, syP, act, bolts, th, glow, ts);
     }
     ctx.globalAlpha = 1;
