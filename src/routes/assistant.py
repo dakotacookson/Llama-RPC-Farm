@@ -14254,17 +14254,21 @@ async def repo_files(request: Request, chat_id: str = "", path: str = ""):
                 st = os.stat(full)
             except OSError:
                 continue
+            is_dir = os.path.isdir(full)
             entries.append({
                 "name": name,
                 "path": os.path.relpath(full, root).replace(os.sep, "/"),
                 "abs": full,
-                "type": "dir" if os.path.isdir(full) else "file",
+                "type": "dir" if is_dir else "file",
+                "git": bool(is_dir and os.path.exists(
+                    os.path.join(full, ".git"))),
                 "size": int(st.st_size), "mtime": st.st_mtime})
             if len(entries) >= 500:
                 break
         entries.sort(key=lambda e: (e["type"] != "dir", e["name"].lower()))
         return {"workspace": root, "workspace_set": workspace_set,
                 "path": rel, "abs": target, "type": "dir",
+                "git": os.path.exists(os.path.join(target, ".git")),
                 "entries": entries}
     if os.path.isfile(target):
         try:

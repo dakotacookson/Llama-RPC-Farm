@@ -21398,6 +21398,8 @@ async function _asstFarmBrowse(path = "") {
       }
       crumb.textContent = (sandbox ? "sandbox: " : "") +
         ((r.workspace || "") + "/" + (r.path || "")).replace(/\/+$/, "/") +
+        (r.git === false && !sandbox && (r.path || "").length
+          ? "  (not a git repo — Index needs a repo)" : "") +
         (r.workspace_set === false && !sandbox
           ? "  (choose a folder to set this chat's workspace)" : "");
       const rows = ['<button type="button" class="asst-fs-row dir" data-nav=".."><i class="fa-solid fa-arrow-up"></i><span>..</span></button>'];
