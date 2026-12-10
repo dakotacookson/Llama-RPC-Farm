@@ -25615,6 +25615,27 @@ async function asstSend(opts = {}) {
   holder.innerHTML = _asstThinkingHtml();
   $("#asst-log").appendChild(holder);
   $("#asst-log").scrollTop = $("#asst-log").scrollHeight;
+  {
+    let label = model || "model";
+    if (_isHarness) {
+      const def = (_asstHarnessBackends || []).find(d => d.id === harnessBackend);
+      let mname = "";
+      if (harnessModel) {
+        const hit = (def && def.models || []).find(x => String(x.value) === harnessModel);
+        mname = hit ? (hit.name || hit.value) : harnessModel;
+      }
+      label = (def ? (def.label || def.id) : harnessBackend)
+        + (mname ? " · " + mname : " · Auto");
+    }
+    liveMeta = document.createElement("div");
+    liveMeta.className = "chat-meta";
+    liveMeta.textContent = `${label} · 0.0s`;
+    holder.appendChild(liveMeta);
+    metaTimer = setInterval(() => {
+      if (!liveMeta || !liveMeta.isConnected) return;
+      liveMeta.textContent = `${label} · ${((performance.now() - t0) / 1000).toFixed(1)}s`;
+    }, 500);
+  }
 
   const body = {
     model, capability,
@@ -25647,6 +25668,7 @@ async function asstSend(opts = {}) {
   // the partial transcript from it instead of throwing a ReferenceError.
   let timeline = [], tlText = null;
   let memHtml = () => "";
+  let liveMeta = null, metaTimer = 0;
   const t0 = performance.now();
   try {
     if (_asst.stopRequested) {
@@ -26181,10 +26203,13 @@ async function asstSend(opts = {}) {
       displayModel = (def ? (def.label || def.id) : harnessBackend)
         + (mname ? " · " + mname : " · Auto");
     }
-    const meta = document.createElement("div");
-    meta.className = "chat-meta";
-    meta.textContent = `${displayModel} · ${secs}s`;
-    holder.appendChild(meta);
+    if (!liveMeta || !liveMeta.isConnected) {
+      liveMeta = document.createElement("div");
+      liveMeta.className = "chat-meta";
+      holder.appendChild(liveMeta);
+    }
+    if (metaTimer) { clearInterval(metaTimer); metaTimer = 0; }
+    liveMeta.textContent = `${displayModel} · ${secs}s`;
     const segPayload = segments.map(seg => seg.type === "tool"
       ? { type: "tool", name: (seg.row && seg.row.name) || "tool",
           args: (seg.row && (seg.row.rawArgs || seg.row.args)) || "",
@@ -26286,6 +26311,7 @@ async function asstSend(opts = {}) {
       toast(msg, "bad");
     }
   } finally {
+    if (metaTimer) { clearInterval(metaTimer); metaTimer = 0; }
     const stopped = _asst.stopRequested;
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     _asstAskClose();
