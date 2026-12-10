@@ -176,6 +176,7 @@ type Model struct {
 	started          bool
 	cfgLoaded        bool
 	exitHint         bool
+	switchTo         string
 	queue            []string
 	listPicker       *listPicker
 	board            *boardView
@@ -344,6 +345,7 @@ var thinkPhrases = []string{"Thinking", "Pondering", "Brainstorming",
 	"Working through it", "Formulating a plan", "Checking the details"}
 
 var localCommands = []commandSpec{
+	{"mode", "Switch app mode: /mode local | /mode farm", true},
 	{"new", "Start a new chat", false},
 	{"session", "Open a session picker, or open by name", false},
 	{"delete", "Delete a session (pick, or by name)", false},
@@ -6123,6 +6125,22 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		return m.noticeCmd("already in the main chat")
 	case "quit", "q":
 		return tea.Quit
+	case "mode":
+		mode := strings.ToLower(strings.TrimSpace(arg))
+		if mode == "" {
+			return m.noticeCmd("usage: /mode local | /mode farm")
+		}
+		if mode == modeFarm {
+			return m.noticeCmd("already in farm mode")
+		}
+		if mode != modeLocal {
+			return m.noticeCmd("unknown mode: use /mode local or /mode farm")
+		}
+		if err := writeMode(modeLocal); err != nil {
+			return m.noticeCmd(err.Error())
+		}
+		m.switchTo = modeLocal
+		return tea.Quit
 	case "new":
 		return m.newChatCmd(arg)
 	case "session":
@@ -9295,3 +9313,5 @@ func truncate(s string, n int) string {
 func RenderHelp() string { return helpText }
 
 var _ = panel
+
+func (m *Model) SwitchedTo() string { return m.switchTo }
