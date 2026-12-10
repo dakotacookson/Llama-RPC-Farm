@@ -1,36 +1,45 @@
-"""Dream: two-tier memory consolidation inside the memory subsystem.
+"""Dream: two-tier memory consolidation with batching, retries, and watermarks.
 
 Short-term tier = the brain's bounded core block ``MEMORY`` (current, high-
-salience user info/preferences; strictly capped, so old items are forced out
-into long-term). Long-term tier = the brain's ``mem`` table + episodes.
+salience user info/preferences; capped, so old items are forced out into
+long-term). Long-term tier = the brain's ``mem`` table + episodes.
 
-On an interval (opt-in) it reasons over recent chat sessions AND the brain,
-decides what is still current (short-term), what is durable (long-term), and
-which previous short-term items to evict into long-term. It never raises:
-it returns a report dict.
+Design goals:
+- Read **only new** chat messages since the last dream (per-chat watermark),
+  so unchanged chats are never re-added.
+- Never send one giant prompt: extract candidates from **batches**, then run a
+  final consolidation over the candidates.
+- Self-heal: retry transient model failures/parse errors, fall back to the
+  candidates if the final merge fails, keep the previous short-term block on
+  failure, and only advance the watermark on success.
 """
 from __future__ import annotations
 
 import json
+import logging
 import os
 import time
 
 import assistant_budget
 from . import memory_brain
 
+_log = logging.getLogger("farm.dream")
+
 INTERVAL = float(os.environ.get("FARM_DREAM_SECONDS", "86400") or 86400)
 MAX_RECORDS = int(os.environ.get("FARM_DREAM_MAX_RECORDS", "300") or 300)
-MAX_CHARS = int(os.environ.get("FARM_DREAM_MAX_CHARS", "60000") or 60000)
 MIN_RECORDS = int(os.environ.get("FARM_DREAM_MIN_RECORDS", "3") or 3)
 MAX_TOKENS = int(os.environ.get("FARM_DREAM_MAX_TOKENS", "0") or 0)
 READ_TIMEOUT = float(os.environ.get("FARM_DREAM_READ_TIMEOUT", "0") or 0)
 MAX_INDEX_CHARS = int(os.environ.get("FARM_DREAM_INDEX_CHARS", "16000") or 16000)
-# Short-term tier is deliberately small so it forces eviction to long-term.
 SHORT_MAX = int(os.environ.get("FARM_DREAM_SHORT_MAX", "4000") or 4000)
 SHORT_ITEMS = int(os.environ.get("FARM_DREAM_SHORT_ITEMS", "12") or 12)
 CHAT_SESSIONS = int(os.environ.get("FARM_DREAM_CHAT_SESSIONS", "20") or 20)
 CHAT_MSGS = int(os.environ.get("FARM_DREAM_CHAT_MSGS", "40") or 40)
-CHAT_CHARS = int(os.environ.get("FARM_DREAM_CHAT_CHARS", "40000") or 40000)
+BATCH_CHARS = int(os.environ.get("FARM_DREAM_BATCH_CHARS", "12000") or 12000)
+BATCH_ITEMS = int(os.environ.get("FARM_DREAM_BATCH_ITEMS", "40") or 40)
+MAX_BATCHES = int(os.environ.get("FARM_DREAM_MAX_BATCHES", "8") or 8)
+RETRIES = int(os.environ.get("FARM_DREAM_RETRIES", "3") or 3)
+SNAPSHOTS = int(os.environ.get("FARM_DREAM_SNAPSHOTS", "5") or 5)
 LOCK_TTL = 3600.0
 
 
@@ -147,7 +156,6 @@ def _unlock(path):
 
 
 def _chats(owner):
-    """Decrypted chat sessions for an owner (best effort)."""
     try:
         import assistant_chief
         from routes import assistant as A
@@ -165,26 +173,111 @@ def _chats(owner):
         return []
 
 
-def _chat_text(chats):
-    out, used = [], 0
+def _chats_new(owner, state, chats=None):
+    """Return (text, new_seen, used) for ONLY new messages per chat.
+
+    The watermark is a per-chat message count. Unchanged chats contribute
+    nothing, so they are never re-added just because they still exist.
+    """
+    chats = _chats(owner) if chats is None else chats
+    seen = state.get("chats") if isinstance(state.get("chats"), dict) else {}
+    live = set()
+    out, new_seen, used = [], {}, set()
     for c in (chats or [])[:CHAT_SESSIONS]:
-        title = str(c.get("title") or c.get("id") or "chat")[:80]
-        msgs = (c.get("messages") or [])[-CHAT_MSGS:]
-        block = [f"## {title}"]
-        for m in msgs:
+        cid = str(c.get("id") or c.get("chat_id") or "")
+        if not cid:
+            continue
+        live.add(cid)
+        msgs = c.get("messages") or []
+        prev = seen.get(cid) if isinstance(seen.get(cid), dict) else {}
+        try:
+            count = int(prev.get("count") or 0)
+        except (TypeError, ValueError):
+            count = 0
+        if count > len(msgs):  # chat was cleared/truncated
+            count = 0
+        new = msgs[count:]
+        if not new:
+            new_seen[cid] = {"count": len(msgs)}
+            continue
+        lines = []
+        for m in new[-CHAT_MSGS:]:
             role = str(m.get("role") or "")
             if role not in ("user", "assistant"):
                 continue
             txt = " ".join(str(m.get("content") or "").split())
-            if not txt:
-                continue
-            block.append(f"{role}: {txt[:1200]}")
-        text = "\n".join(block)
-        if used + len(text) > CHAT_CHARS:
-            break
-        out.append(text)
-        used += len(text)
-    return "\n\n".join(out)
+            if txt:
+                lines.append(role + ": " + txt[:1200])
+        if lines:
+            title = str(c.get("title") or cid)[:80]
+            out.append("## " + title + "\n" + "\n".join(lines))
+            used.add(cid)
+        new_seen[cid] = {"count": len(msgs)}
+    # drop watermarks for chats that no longer exist
+    for cid in list(seen.keys()):
+        if cid not in live and cid not in new_seen:
+            continue
+    return "\n\n".join(out), new_seen, used
+
+
+def _chats_valid(owner, snapshot):
+    """True if every chat that contributed text still exists and did not shrink.
+
+    Guards against the user deleting/clearing a chat mid-dream: we abort the
+    run before writing so nothing is remembered from a removed conversation.
+    """
+    if not snapshot:
+        return True
+    try:
+        chats = _chats(owner)
+    except Exception:
+        return False
+    cur = {}
+    for c in chats or []:
+        cid = str(c.get("id") or c.get("chat_id") or "")
+        if cid:
+            cur[cid] = len(c.get("messages") or [])
+    for cid, n in snapshot.items():
+        if cid not in cur or cur[cid] < int(n):
+            return False
+    return True
+
+
+def _prune_snapshots(owner, keep):
+    try:
+        root = os.path.join(memory_brain._dirs(owner)["base"],
+                            "dream", "snapshots")
+        names = sorted(n for n in os.listdir(root)
+                       if os.path.isdir(os.path.join(root, n)))
+        for n in names[:-max(1, int(keep))]:
+            import shutil
+            shutil.rmtree(os.path.join(root, n), ignore_errors=True)
+    except OSError:
+        pass
+
+
+def _snapshot(owner, run_id, chats, records, prev_short):
+    """Copy the dream inputs so a deletion/failure never loses the source."""
+    base = os.path.join(memory_brain._dirs(owner)["base"],
+                        "dream", "snapshots", run_id)
+    try:
+        os.makedirs(base, exist_ok=True)
+        with open(os.path.join(base, "chats.json"), "w", encoding="utf-8") as f:
+            json.dump(chats or [], f, ensure_ascii=False, default=str)
+        with open(os.path.join(base, "memories.json"), "w", encoding="utf-8") as f:
+            json.dump(records or [], f, ensure_ascii=False, default=str)
+        with open(os.path.join(base, "short_term.md"), "w", encoding="utf-8") as f:
+            f.write("\n".join("- " + p for p in (prev_short or [])) + "\n")
+        with open(os.path.join(base, "meta.json"), "w", encoding="utf-8") as f:
+            json.dump({"owner": owner, "started": time.time(),
+                       "chats": len(chats or []),
+                       "memories": len(records or []),
+                       "short_term": len(prev_short or [])},
+                      f, ensure_ascii=False)
+        _prune_snapshots(owner, SNAPSHOTS)
+        return base
+    except OSError:
+        return ""
 
 
 def status(owner):
@@ -194,11 +287,6 @@ def status(owner):
         stats = memory_brain.stats(owner)
     except Exception:
         stats = {}
-    try:
-        from . import memory_extract as _ex
-        ex = _ex.status(owner)
-    except Exception:
-        ex = {}
     try:
         short = memory_brain.core_get(owner, "MEMORY")
     except Exception:
@@ -214,49 +302,11 @@ def status(owner):
         "next_due": (last + iv) if last else 0,
         "memories": stats.get("active"),
         "episodes": stats.get("episodes"),
-        "pending_episodes": ex.get("pending"),
         "short_term_chars": len(short or ""),
         "short_term_max": SHORT_MAX,
+        "chats_seen": len(st.get("chats") or {}),
         "index_path": _index_path(owner) if owner else "",
     }
-
-
-def _prompt(records, chat_text):
-    lines, used = [], 0
-    for r in records:
-        text = str(r.get("text") or "")[:600]
-        if not text:
-            continue
-        line = f"[{str(r.get('id') or '')[:8]}] {r.get('kind')}: {text}"
-        if used + len(line) > MAX_CHARS:
-            break
-        lines.append(line)
-        used += len(line)
-    return (
-        "You consolidate the user's memory. Maintain TWO tiers:\n"
-        "- SHORT-TERM: current, high-salience preferences and facts about the "
-        "user. Strictly limited; keep only what is truly current/relevant.\n"
-        "- LONG-TERM: durable archive for everything else.\n"
-        "Review the memory records and recent chat transcripts. Decide what is "
-        "still current (short_term), what is durable (long_term), and which "
-        "PREVIOUS short-term items are no longer current (evict -> long_term).\n"
-        "Reply with ONE JSON object and nothing else (no prose, no fences):\n"
-        '{"summary":"2-4 sentences",'
-        '"short_term":[{"text":"current preference/fact","confidence":0.0,'
-        '"basis":["<id or chat>"]}],'
-        '"long_term":[{"text":"durable fact","confidence":0.0,'
-        '"basis":["<id>"]}],'
-        '"evict":[{"text":"old short-term item no longer current"}],'
-        '"links":[{"a":"<id>","b":"<id>","why":"..."}],'
-        '"questions":["..."]}\n'
-        f"Rules: short_term <= {SHORT_ITEMS} concise standalone items; prefer "
-        "current, general user preferences/identity over chatter; long_term = "
-        "durable facts; evict = previous short-term items that are stale or "
-        "superseded (they are preserved in long_term); ground in the inputs; "
-        "never include secrets; no chatter. Output valid JSON only.\n\n"
-        "Memory records:\n" + "\n".join(lines) +
-        ("\n\nRecent chat transcripts:\n" + chat_text
-         if chat_text else "\n\nRecent chat transcripts: (none)"))
 
 
 def _parse(text):
@@ -295,6 +345,75 @@ def _parse(text):
     return {}
 
 
+def _call(completion, prompt, attempts=RETRIES):
+    """Call the model with retries; return a parsed dict or None."""
+    last = None
+    for i in range(max(1, attempts)):
+        try:
+            text = completion(prompt)
+        except Exception as e:  # noqa: BLE001
+            last = e
+            _log.warning("dream call failed (attempt %d/%d): %s",
+                         i + 1, attempts, str(e)[:200])
+            time.sleep(min(2 ** i, 8))
+            continue
+        rep = _parse(text)
+        if rep:
+            return rep
+        last = ValueError("no JSON")
+        _log.warning("dream returned no JSON (attempt %d/%d): %s",
+                     i + 1, attempts, str(text or "")[:200])
+        time.sleep(min(2 ** i, 8))
+    _log.warning("dream call gave up: %s", str(last)[:200])
+    return None
+
+
+def _batches(units):
+    out, cur, size = [], [], 0
+    for u in units:
+        if cur and (size + len(u) > BATCH_CHARS or len(cur) >= BATCH_ITEMS):
+            out.append("\n".join(cur))
+            cur, size = [], 0
+        cur.append(u)
+        size += len(u)
+    if cur:
+        out.append("\n".join(cur))
+    return out
+
+
+def _extract_batch(completion, text):
+    prompt = (
+        "Extract memory candidates from this batch. Return ONE JSON object, "
+        "no prose, no fences:\n"
+        '{"items":[{"text":"standalone item","tier":"short|long",'
+        '"confidence":0.0,"basis":["<id or chat>"]}]}\n'
+        "short = current user preferences/identity/context; long = durable "
+        "facts/decisions; skip chatter, narration, secrets, and duplicates.\n\n"
+        "Batch:\n" + text)
+    rep = _call(completion, prompt)
+    if not rep:
+        return []
+    items = rep.get("items")
+    if not isinstance(items, list):
+        items = []
+        for tier, key in (("short", "short_term"), ("long", "long_term")):
+            for t in _items(rep, key):
+                items.append({"text": t, "tier": tier})
+    out = []
+    for x in items:
+        if not isinstance(x, dict):
+            continue
+        t = str(x.get("text") or "").strip()
+        if not t:
+            continue
+        tier = str(x.get("tier") or "long").strip().lower()
+        out.append({"text": t[:2000],
+                    "tier": "short" if tier == "short" else "long",
+                    "confidence": x.get("confidence"),
+                    "basis": x.get("basis") or []})
+    return out
+
+
 def _items(report, key):
     out = []
     for x in (report.get(key) or []):
@@ -306,10 +425,8 @@ def _items(report, key):
 
 
 def _prev_short(owner):
-    """Bullet items from the previous short-term core block."""
     text = memory_brain.core_get(owner, "MEMORY")
-    items = []
-    in_short = False
+    items, in_short = [], False
     for line in str(text or "").splitlines():
         low = line.strip().lower()
         if low.startswith("## "):
@@ -318,6 +435,82 @@ def _prev_short(owner):
         if in_short and line.strip().startswith(("- ", "* ")):
             items.append(line.strip()[2:].strip())
     return items
+
+
+def _merge(completion, candidates, prev_short):
+    seen, rows = set(), []
+    for c in candidates:
+        t = str(c.get("text") or "").strip()
+        if not t or t.lower() in seen:
+            continue
+        seen.add(t.lower())
+        rows.append("- [" + str(c.get("tier") or "long") + "] " + t[:600])
+    if not rows:
+        return None
+    prompt = (
+        "Consolidate these candidate memories into TWO tiers. Reply with ONE "
+        "JSON object, no prose/fences:\n"
+        '{"summary":"2-4 sentences","short_term":[{"text":"current preference/'
+        'identity"}],"long_term":[{"text":"durable fact"}],'
+        '"evict":[{"text":"previous short-term item no longer current"}],'
+        '"links":[{"a":"id","b":"id","why":"..."}],"questions":["..."]}\n'
+        "Rules: short_term = at most " + str(SHORT_ITEMS) +
+        " concise current items about the user; long_term = everything durable; "
+        "evict = previous short-term items that are stale/superseded; merge "
+        "duplicates; never include secrets.\n\n"
+        "Candidates:\n" + "\n".join(rows[:300]) +
+        "\n\nPrevious short-term:\n" +
+        ("\n".join("- " + p for p in prev_short) or "(none)"))
+    rep = _call(completion, prompt)
+    if rep:
+        return rep
+    # Fallback: use the candidates directly so a merge failure still advances.
+    short = [c["text"] for c in candidates if c.get("tier") == "short"][:SHORT_ITEMS]
+    long = [c["text"] for c in candidates if c.get("tier") != "short"]
+    joined = " \n ".join(short).lower()
+    evict = [p for p in prev_short if p and p.lower() not in joined]
+    _log.warning("dream merge failed; using candidate fallback")
+    return {"summary": "", "short_term": short, "long_term": long,
+            "evict": evict, "links": [], "questions": []}
+
+
+def _dedupe(completion, owner):
+    """AI pass: read active long-term memories and supersede duplicates."""
+    try:
+        recs = memory_brain.active_records(owner)[:300]
+    except Exception:
+        return 0
+    if len(recs) < 2:
+        return 0
+    idmap = {str(r.get("id") or "")[:8]: str(r.get("id") or "") for r in recs}
+    lines = [f"[{str(r.get('id') or '')[:8]}] {r.get('kind')}: "
+             f"{str(r.get('text') or '')[:500]}" for r in recs]
+    prompt = (
+        "Find duplicate or overlapping memories. Return ONE JSON object, no "
+        "prose/fences: {\"duplicates\":[{\"keep\":\"<id>\","
+        "\"remove\":[\"<id>\"],\"reason\":\"...\"}]}. Only merge items "
+        "that state the same fact/preference; keep the clearest/most current; "
+        "be conservative; never merge unrelated items.\n\nMemories:\n"
+        + "\n".join(lines))
+    rep = _call(completion, prompt)
+    if not rep:
+        return 0
+    removed = 0
+    for grp in (rep.get("duplicates") or [])[:50]:
+        if not isinstance(grp, dict):
+            continue
+        kid = idmap.get(str(grp.get("keep") or "")[:8])
+        if not kid:
+            continue
+        for rid in (grp.get("remove") or [])[:50]:
+            oid = idmap.get(str(rid)[:8])
+            if oid and oid != kid:
+                try:
+                    if memory_brain.supersede(owner, oid, kid):
+                        removed += 1
+                except Exception:
+                    pass
+    return removed
 
 
 def _write_short(owner, report):
@@ -358,13 +551,6 @@ def run(owner, completion=None, force=False, now=None):
     if lock is None:
         return {"ok": False, "skipped": "locked"}
     try:
-        records = memory_brain.iter_records(owner)
-        records = sorted(records, key=lambda r: float(r.get("created") or 0),
-                         reverse=True)[:MAX_RECORDS]
-        chats = _chats(owner)
-        chat_text = _chat_text(chats)
-        if len(records) < MIN_RECORDS and not chat_text:
-            return {"ok": False, "skipped": "few memories"}
         if completion is None:
             try:
                 from . import memory_extract as _ex
@@ -380,20 +566,65 @@ def run(owner, completion=None, force=False, now=None):
                 return {"ok": False, "skipped": "budget"}
         except Exception:
             pass
-        try:
-            text = completion(_prompt(records, chat_text))
-        except Exception as e:  # noqa: BLE001
-            return {"ok": False, "error": str(e)[:200]}
-        report = _parse(text)
-        if not report:
-            return {"ok": False,
-                    "error": "model returned no JSON: " + str(text or "")[:300]}
 
-        # Evict previous short-term items that the model no longer keeps.
+        chats = _chats(owner)
+        records = memory_brain.iter_records(owner)
+        records = sorted(records, key=lambda r: float(r.get("created") or 0),
+                         reverse=True)[:MAX_RECORDS]
+        prev_short = _prev_short(owner)
+        run_id = time.strftime("%Y%m%d-%H%M%S") + "-" + str(os.getpid())
+        snap = _snapshot(owner, run_id, chats, records, prev_short)
+        chat_text, new_seen, used = _chats_new(owner, st, chats)
+        if len(records) < MIN_RECORDS and not chat_text:
+            return {"ok": False, "skipped": "few memories"}
+
+        units = []
+        for r in records:
+            text = str(r.get("text") or "")[:600]
+            if text:
+                units.append(f"[{str(r.get('id') or '')[:8]}] "
+                             f"{r.get('kind')}: {text}")
+        if chat_text:
+            units.append("Chat transcripts:\n" + chat_text)
+        batches = _batches(units)
+
+        candidates, used_batches, failed_batches = [], 0, 0
+        for b in batches[:max(1, MAX_BATCHES)]:
+            try:
+                if not assistant_budget.allows(owner):
+                    break
+            except Exception:
+                pass
+            items = _extract_batch(completion, b)
+            used_batches += 1
+            if items:
+                candidates += items
+            else:
+                failed_batches += 1
+        if not candidates:
+            _save(owner, {**st, "attempt": now,
+                          "report": {"ok": False,
+                                     "error": "no candidates extracted",
+                                     "batches": used_batches,
+                                     "failed_batches": failed_batches}})
+            return {"ok": False, "error": "no candidates extracted",
+                    "batches": used_batches,
+                    "failed_batches": failed_batches}
+
+        report = _merge(completion, candidates, prev_short)
+        if not report:
+            return {"ok": False, "error": "merge failed"}
+        # A chat may have been deleted/cleared while we were thinking.
+        used_counts = {cid: (new_seen.get(cid) or {}).get("count")
+                       for cid in used}
+        if not _chats_valid(owner, used_counts):
+            _log.warning("dream aborted: a used chat changed/deleted mid-dream")
+            return {"ok": False,
+                    "skipped": "chats changed during dream; will retry"}
+
         short_items = _items(report, "short_term")
-        short_norm = " \n ".join(short_items).lower()
-        evicted = [t for t in _prev_short(owner)
-                   if t and t.lower() not in short_norm]
+        joined = " \n ".join(short_items).lower()
+        evicted = [t for t in prev_short if t and t.lower() not in joined]
         evicted += _items(report, "evict")
         long_items = _items(report, "long_term")
 
@@ -408,18 +639,21 @@ def run(owner, completion=None, force=False, now=None):
             except Exception:
                 return 0
 
-        written_long = 0
-        for t in long_items:
-            written_long += _remember("Dream: " + t, "dream", 6)
-        written_evict = 0
-        for t in evicted:
-            written_evict += _remember("Dream archived: " + t,
-                                       "dream-evicted", 5)
+        written_long = sum(_remember("Dream: " + t, "dream", 6)
+                           for t in long_items)
+        written_evict = sum(_remember("Dream archived: " + t,
+                                      "dream-evicted", 5)
+                            for t in evicted)
         idx = _write_short(owner, report)
         try:
             memory_brain.consolidate(owner)
         except Exception:
             pass
+        deduped = 0
+        try:
+            deduped = _dedupe(completion, owner)
+        except Exception:
+            deduped = 0
         res = {
             "ok": True,
             "short_term": len(short_items[:SHORT_ITEMS]),
@@ -427,14 +661,19 @@ def run(owner, completion=None, force=False, now=None):
             "long_term": len(long_items),
             "long_written": written_long,
             "evicted": written_evict,
-            "chats": len(chats),
+            "deduped": deduped,
+            "chats_seen": len(new_seen),
+            "chat_text": bool(chat_text),
             "records": len(records),
+            "batches": used_batches,
+            "failed_batches": failed_batches,
             "links": len(report.get("links") or []),
             "questions": len(report.get("questions") or []),
             "index_path": idx,
+            "snapshot": snap,
             "summary": str(report.get("summary") or "")[:2000],
         }
-        _save(owner, {"last": now, "report": res})
+        _save(owner, {"last": now, "chats": new_seen, "report": res})
         return res
     finally:
         _unlock(lock)

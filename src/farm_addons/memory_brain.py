@@ -806,6 +806,20 @@ def core_set(owner, label, value, *, limit=None) -> dict:
             "history": history}
 
 
+def supersede(owner, old_id, by_id) -> bool:
+    """Mark one memory as superseded by another (keeps audit history)."""
+    owner = _safe_name(owner)
+    c = _conn(owner)
+    try:
+        cur = c.execute(
+            "UPDATE mem SET superseded_by=? WHERE id=? AND owner=? "
+            "AND superseded_by IS NULL", (str(by_id), str(old_id), owner))
+        c.commit()
+        return cur.rowcount > 0
+    finally:
+        c.close()
+
+
 def consolidate(owner, *, scope=None, kinds=None) -> dict:
     owner = _safe_name(owner)
     now = time.time()
