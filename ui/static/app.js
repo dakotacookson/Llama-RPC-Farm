@@ -18298,9 +18298,10 @@ document.addEventListener("click", (e) => {
 });
 
 function _vizActivityActive() {
-  // Light only when specific point ids were actually read/written; a
-  // collection-level ping with no ids must not glow the whole graph.
-  return Date.now() < _vizActivity.freshUntil && _vizActivity.ids.size > 0;
+  // Follow the last known ids. Do not use a client-side timer: polls can be
+  // late while the server is busy, and a timer made the lights fade even
+  // though activity ids were still present.
+  return _vizActivity.ids.size > 0;
 }
 function _isActive(id, coll) {
   return _vizActivity.ids.has(String(id));
