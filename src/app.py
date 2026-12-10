@@ -425,6 +425,13 @@ def stop_swap_gateway():
 @app.on_event("startup")
 def seed_local_master():
     """The machine running this app is the default master node."""
+    _seed_t0 = time.time()
+    _seed_last = [_seed_t0]
+
+    def _seed_step(name):
+        now = time.time()
+        _rlog("[seed] %s %.2fs" % (name, now - _seed_last[0]))
+        _seed_last[0] = now
     # Frozen/portable builds start with an empty data dir: create config/,
     # generated/, model/usage dirs and minimal defaults before anything
     # reads them. Best-effort, never blocks boot.
@@ -435,6 +442,7 @@ def seed_local_master():
         settings_persister.ensure_private(settings_store.SETTINGS_FILE)
     except Exception:
         pass
+    _seed_step("layout")
     # Agent tokens/passwords belong in the vault, never in machines.yaml.
     # Trigger the write boundary BEFORE any startup write so a legacy value
     # is vaulted rather than dropped by an unrelated rewrite.
@@ -442,13 +450,16 @@ def seed_local_master():
         cfg.migrate_machine_secrets()
     except Exception:
         pass
+    _seed_step("migrate_machine_secrets")
     # SSH-era machine logins are never used; remove them from the vault.
     try:
         import secrets_vault as _sv
         _sv.purge_legacy_machine_passwords()
     except Exception:
         pass
+    _seed_step("purge_legacy_passwords")
     local_node.ensure_local_master()
+    _seed_step("ensure_local_master")
     try:
         from machine_tokens import (
             _ensure_farm_agent_token, migrate_missing_agent_tokens,
@@ -478,6 +489,7 @@ def seed_local_master():
             threading.Thread(target=_rotate_bg, daemon=True).start()
     except Exception:
         pass
+    _seed_step("agent_tokens")
     # Peer-credential self-heal. Machines are added/removed/re-paired live;
     # the launch scripts read tokens from the on-disk sidecar (not the
     # vault), so keep the two in sync and classify each agent token. A stale
@@ -510,7 +522,9 @@ def seed_local_master():
         _peer_threading.Thread(target=_peer_heal_bg, daemon=True).start()
     except Exception as e:
         print(f"[peer-heal] disabled: {e}")
+    _seed_step("peer_heal_thread")
     start_swap_gateway()
+    _seed_step("start_swap_gateway")
     # Secure RPC: start master-side mTLS client proxies for configured
     # endpoints. Off by default; when rpc_security=off this stops any
     # stale proxies. Runs before the swap reconcile so the first model
@@ -527,9 +541,12 @@ def seed_local_master():
         except Exception as e:
             print(f"[rpc-tls] refresh skipped: {e}")
     try:
-        _secure_rpc_refresh()
+        import threading as _rpc_threading
+        _rpc_threading.Thread(target=_secure_rpc_refresh, daemon=True,
+                              name="rpc-tls-refresh").start()
     except Exception:
         pass
+    _seed_step("secure_rpc_refresh_started")
     # DEC-17: one-time stamp of `engine` on legacy group entries (both
     # collections) so existing groups keep rendering under their engine.
     # Best-effort: a locked/read-only config dir never blocks boot.
@@ -537,6 +554,8 @@ def seed_local_master():
         cfg.migrate_group_engines()
     except Exception:
         pass
+    _seed_step("migrate_group_engines")
+    _seed_step("pre_engine_reconcile")
     # Engine reconcile at boot: whatever engine settings.yaml names is the
     # source of truth, so the swap host's config file (per-engine, DEC-03)
     # must be regenerated from the CURRENT model configs before anyone

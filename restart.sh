@@ -207,14 +207,33 @@ try:
 except Exception:
     agent_client = None
 
+import os
+
+def rlog(msg):
+    try:
+        path = os.path.join("config", "restart.log")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("%s [restart] %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), msg))
+    except Exception:
+        pass
+
 def one(m):
     name = m.get("name") or m.get("id") or "?"
     t0 = time.time()
     if not local_node.is_local(m) and agent_client is not None:
         try:
             agent_client.health(m, timeout=2.0)
-        except Exception as e:
+        except Exception:
             return name, "offline/skip", time.time() - t0
+        try:
+            # Batch stop on the agent, but cap it: a wedged agent must not
+            # hold the whole restart for the default 45s.
+            res = agent_client.stop_all(m, timeout=8.0)
+            state = "ok" if res.get("ok", True) else "partial"
+            return name, state, time.time() - t0
+        except Exception as e:
+            return name, "error: %s" % e, time.time() - t0
     try:
         rpc_manager.stop_rpc(name)
         return name, "ok", time.time() - t0
@@ -227,6 +246,7 @@ with ThreadPoolExecutor(max_workers=8) as pool:
     for f in as_completed(futs):
         name, state, dt = f.result()
         print(f"[restart] stop_rpc {name}: {state} ({dt:.1f}s)")
+        rlog("stop_rpc %s: %s (%.1fs)" % (name, state, dt))
 try:
     for r in swap_manager.stop_custom_runtimes():
         print(f"[restart] custom {r.get('model_id')}: "
