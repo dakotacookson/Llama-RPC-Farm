@@ -3,6 +3,11 @@ import asyncio
 import os
 import time
 
+def _hf():
+    import hf_downloader
+    return hf_downloader
+
+
 import pydantic
 from fastapi import APIRouter, HTTPException
 
@@ -13,7 +18,6 @@ import path_resolver
 from runtime_paths import data_dir
 from hf_icons import _load_model_icons, _save_model_icons
 import hf_browse
-import hf_downloader
 
 BASE_DIR = data_dir()
 
@@ -31,12 +35,12 @@ class DownloadIn(pydantic.BaseModel):
 
 @router.get("/api/downloads")
 async def list_downloads():
-    return hf_downloader.all_jobs()
+    return _hf().all_jobs()
 
 
 @router.get("/api/downloads/stores")
 async def download_stores():
-    return hf_downloader.list_stores()
+    return _hf().list_stores()
 
 
 @router.post("/api/downloads")
@@ -66,13 +70,13 @@ async def start_download(d: DownloadIn):
 
 @router.post("/api/downloads/{job_id}/cancel")
 async def cancel_download(job_id: str):
-    return hf_downloader.cancel(job_id)
+    return _hf().cancel(job_id)
 
 
 @router.post("/api/downloads/{job_id}/retry")
 async def retry_download(job_id: str):
     try:
-        return hf_downloader.retry(job_id)
+        return _hf().retry(job_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
