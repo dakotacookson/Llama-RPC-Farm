@@ -19627,6 +19627,21 @@ function renderBrain3D(canvasId, points, opts) {
     // Focused subgraph: clicked node + its direct neighbours.
     if (focusLast != null && focusAmt > 0.01) {
       const fa = focusAmt;
+      // Selection-only lines: from the clicked node to its connected
+      // neighbours. Nothing is drawn unless a point is selected.
+      const sel = focusIdx != null ? focusIdx : focusLast;
+      if (sel != null) {
+        ctx.globalCompositeOperation = "lighter";
+        ctx.strokeStyle = th.accent;
+        ctx.globalAlpha = 0.55 * fa;
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        for (const j of focusNeighbors) {
+          if (j === sel) continue;
+          ctx.moveTo(sxP[sel], syP[sel]); ctx.lineTo(sxP[j], syP[j]);
+        }
+        ctx.stroke();
+      }
       ctx.globalCompositeOperation = "lighter";
       ctx.fillStyle = th.accent;
       for (const j of focusNeighbors) {
