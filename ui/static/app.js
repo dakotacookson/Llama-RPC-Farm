@@ -25952,7 +25952,18 @@ async function asstSend(opts = {}) {
       if (renderRaf) return;
       renderRaf = requestAnimationFrame(doRender);
     };
-    let sawDone = false, sawFinal = false;
+    let sawDone = false, sawFinal = false, idleFinalTimer = 0;
+    const armIdleFinal = () => {
+      if (idleFinalTimer) clearTimeout(idleFinalTimer);
+      idleFinalTimer = setTimeout(() => {
+        idleFinalTimer = 0;
+        if (_asst.stopRequested) return;
+        if (toolTrace.some(t => t.output == null)) return;
+        if (!full) return;
+        sawFinal = true;
+        try { reader.cancel(); } catch (_) {}
+      }, 2200);
+    };
     const consumeLine = (ln) => {
       const t = String(ln || "").trim();
       if (!t.startsWith("data:")) return;
@@ -25967,6 +25978,7 @@ async function asstSend(opts = {}) {
       if (ev.error) throw new Error(ev.error);
       if (typeof ev.final === "string" && ev.final) {
         if (!full) full = ev.final;
+        if (idleFinalTimer) { clearTimeout(idleFinalTimer); idleFinalTimer = 0; }
         sawFinal = true;
         return;
       }
@@ -26036,6 +26048,7 @@ async function asstSend(opts = {}) {
         render(); return;
       }
       if (ev.tool_call) {
+        if (idleFinalTimer) { clearTimeout(idleFinalTimer); idleFinalTimer = 0; }
         const tc = ev.tool_call;
         let row = (tc.id && toolTrace.find(t => t.streamId === tc.id))
           || toolTrace.find(t => t.output == null &&
@@ -26131,6 +26144,7 @@ async function asstSend(opts = {}) {
         if (!live.answerEntry) startAnswer();
         live.answerEntry.text += cc;
         _asstTtsStream(cc);          // speak complete sentences as they arrive
+        armIdleFinal();
       }
       if (cc || rd) render();
     };
@@ -26311,6 +26325,7 @@ async function asstSend(opts = {}) {
       toast(msg, "bad");
     }
   } finally {
+    if (idleFinalTimer) { clearTimeout(idleFinalTimer); idleFinalTimer = 0; }
     if (metaTimer) { clearInterval(metaTimer); metaTimer = 0; }
     const stopped = _asst.stopRequested;
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
