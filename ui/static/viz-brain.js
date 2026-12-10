@@ -671,7 +671,10 @@ function renderBrain3D(canvasId, points, opts) {
         act = sampled;
       }
       const edgeCap = (opts.edges && opts.edges.length) ? 0.85 : 0.55;
-      const bolts = _boltLinks3D(P, allAct, edgeCap, edges, true, false);
+      let bolts = _boltLinks3D(P, allAct, edgeCap, edges, true, false);
+      if (focusIdx != null) {
+        bolts = bolts.filter(([a, b]) => a === focusIdx || b === focusIdx);
+      }
       const drawSet = new Set(act);
       for (const [a, b] of bolts) { drawSet.add(a); drawSet.add(b); }
       _drawLightning(ctx, sxP, syP, Array.from(drawSet), bolts, th, glow, ts,
