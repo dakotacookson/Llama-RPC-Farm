@@ -817,6 +817,11 @@ async def point_detail(name: str, point_id: str, request: Request):
         res = res[0] if res else None
     if not isinstance(res, dict):
         raise HTTPException(404, "point not found")
+    try:
+        activity.record(name, [str(point_id)], "GET")
+        activity.bump_data()
+    except Exception:
+        pass
     payload = res.get("payload") or {}
     vec = res.get("vector")
     if isinstance(vec, dict):
