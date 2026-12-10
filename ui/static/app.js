@@ -25629,7 +25629,15 @@ async function asstSend(opts = {}) {
   $("#asst-log").scrollTop = $("#asst-log").scrollHeight;
   {
     let label = model || "model";
-    if (_isHarness) {
+    const _cmInit = (typeof window._cmGetState === "function")
+      ? window._cmGetState() : null;
+    const _cmFirst = _cmInit && _cmInit.enabled && Array.isArray(_cmInit.order)
+      ? _cmInit.order.map(x => String(x || "").trim()).find(Boolean) : "";
+    if (_cmFirst) {
+      let _cmLabel = _cmFirst;
+      try { _cmLabel = _asstModelDisplayLabel(_cmFirst) || _cmFirst; } catch (_) {}
+      label = "Continue · " + _cmLabel;
+    } else if (_isHarness) {
       const def = (_asstHarnessBackends || []).find(d => d.id === harnessBackend);
       let mname = "";
       if (harnessModel) {
