@@ -21,6 +21,7 @@ MAX_CHARS = int(os.environ.get("FARM_DREAM_MAX_CHARS", "60000") or 60000)
 MIN_RECORDS = int(os.environ.get("FARM_DREAM_MIN_RECORDS", "3") or 3)
 MAX_TOKENS = int(os.environ.get("FARM_DREAM_MAX_TOKENS", "0") or 0)
 READ_TIMEOUT = float(os.environ.get("FARM_DREAM_READ_TIMEOUT", "0") or 0)
+MAX_INDEX_CHARS = int(os.environ.get("FARM_DREAM_INDEX_CHARS", "16000") or 16000)
 LOCK_TTL = 3600.0
 
 
@@ -100,7 +101,7 @@ def _save(owner, data):
 
 
 def _index_path(owner):
-    return os.path.join(memory_brain._dirs(owner)["base"], "MEMORY.md")
+    return os.path.join(memory_brain._dirs(owner)["core"], "MEMORY.md")
 
 
 def _lock(owner):
@@ -252,12 +253,19 @@ def _write_index(owner, report, records):
             if isinstance(l, dict):
                 lines.append(f"- {l.get('a')} <-> {l.get('b')}: "
                              f"{str(l.get('why') or '')[:300]}")
-    body = "\n".join(lines)[:64 * 1024]
+    body = "\n".join(lines)[:MAX_INDEX_CHARS]
     try:
-        with open(_index_path(owner), "w", encoding="utf-8") as f:
-            f.write(body + "\n")
-    except OSError:
+        # MEMORY.md is a brain core block: one file, versioned history, and it
+        # is never mirrored into Obsidian or semantically chunked into Qdrant.
+        memory_brain.core_set(owner, "MEMORY", body, limit=MAX_INDEX_CHARS)
+    except Exception:
         return ""
+    try:
+        orphan = os.path.join(memory_brain._dirs(owner)["base"], "MEMORY.md")
+        if os.path.isfile(orphan):
+            os.remove(orphan)
+    except OSError:
+        pass
     return _index_path(owner)
 
 
