@@ -18830,8 +18830,10 @@ function renderCloud3D(canvasId, points, opts) {
       }
       _drawNeuronFiring(ctx, sxA, syA, act, th, glow, ts, 460, false, edges);
       // Lines use the full active set; only the per-point halos are sampled.
+      // One active endpoint is enough: draw from each lit point to its
+      // semantic neighbours, capped locally.
       const lit = _boltLinksScreen(sxA, syA, actCache,
-        Math.min(w, h) * 0.22, edges, true);
+        Math.min(w, h) * 0.22, edges, false);
       _drawActivityLines(ctx, sxA, syA, lit, th, glow, ts);
     }
     ctx.globalAlpha = 1;
