@@ -18057,12 +18057,14 @@ function _vizPalette() {
 
 function _vizColorForName(name) {
   name = String(name || "");
+  if (name === "obsidian") return "#ffd60a";  // ink/notes: reserved yellow
   const key = "farm-viz-layer-colors-v2";
   let saved = {};
   try { saved = JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (_) {}
   if (saved[name]) return saved[name];
   const palette = _vizPalette();
   const used = new Set(Object.values(saved));
+  used.add("#ffd60a");  // reserved for Obsidian
   let start = _vizHashInt(name, palette.length);
   let color = palette[start % palette.length];
   for (let n = 0; n < palette.length; n++) {
