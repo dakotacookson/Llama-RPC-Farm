@@ -1117,6 +1117,9 @@ async def _harness_handoff(c, request, target, convo, emit) -> str:
                 continue
             if ev.get("error"):
                 raise RuntimeError(str(ev["error"]))
+            if any(k in ev for k in ("tool_call", "tool_update", "tool_result")):
+                await emit(None, None, ev)
+                continue
             ch = ev.get("choices") or []
             if ch and isinstance(ch[0], dict):
                 d = ch[0].get("delta") or {}
@@ -1157,8 +1160,8 @@ async def _continue_harness_run(c, request, settings, owner, key):
             if t.get("kind") == "harness":
                 qh: asyncio.Queue = asyncio.Queue()
 
-                async def emit(_c=None, _r=None):
-                    await qh.put((_c, _r))
+                async def emit(_c=None, _r=None, _ev=None):
+                    await qh.put((_c, _r, _ev))
 
                 task = asyncio.create_task(
                     _harness_handoff(c, request, t, c.messages, emit))
@@ -1180,11 +1183,14 @@ async def _continue_harness_run(c, request, settings, owner, key):
                             return
                         break
                     try:
-                        content, reason = await asyncio.wait_for(
+                        content, reason, tool_ev = await asyncio.wait_for(
                             qh.get(), timeout=0.2)
                     except asyncio.TimeoutError:
                         if done:
                             break
+                        continue
+                    if tool_ev:
+                        yield _sse(tool_ev)
                         continue
                     if content or reason:
                         committed = True
@@ -11323,6 +11329,11 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 continue
             pstate["out"] = True
             if kind == "tool_event":
+                try:
+                    with open("/tmp/tool_q.log","a") as _f:
+                        _f.write(str((owner, getattr(c,"chat_id",""), payload))[:500]+"\n")
+                except Exception:
+                    pass
                 try:
                     _ev = payload if isinstance(payload, dict) else {}
                     _tc = _ev.get("tool_call")
