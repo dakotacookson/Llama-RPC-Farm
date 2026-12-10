@@ -112,19 +112,32 @@ else
   PY="$(command -v python3)"
 fi
 
+_port_free() {
+  ! (ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null) | grep -q ":$PORT "
+}
+
+_wait_port_free() {
+  local i=0
+  while [ "$i" -lt 50 ]; do
+    _port_free && return 0
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
 free_ui_port() {
   # fuser kills the :8199 owner without pkill -f matching this script.
   fuser -k "$PORT"/tcp >/dev/null 2>&1 || echo "port $PORT free"
-  sleep 1
+  _wait_port_free || true
   # belt+braces: fuser can miss (not installed / different netns) and a stale
   # daemon from an old checkout may serve stale UI. This script's own command
   # line ("restart.sh") does not contain "src/app.py", so it cannot self-match.
   pkill -f "src/app.py" 2>/dev/null || true
-  sleep 1
-  if (ss -ltn 2>/dev/null || netstat -ltn 2>/dev/null) | grep -q ":$PORT "; then
+  if ! _wait_port_free; then
     echo "WARNING: port $PORT still bound after kill — old daemon may serve stale UI"
     fuser -k "$PORT"/tcp >/dev/null 2>&1 || true
-    sleep 1
+    _wait_port_free || true
   fi
 }
 
@@ -141,7 +154,11 @@ start_ui() {
   else
     nohup "$PY" "$SCRIPT_DIR/src/app.py" >> "$LOG" 2>&1 &
   fi
-  sleep 2
+  i=0
+  while [ "$i" -lt 50 ] && ! _ui_up; do
+    sleep 0.1
+    i=$((i + 1))
+  done
   if _ui_up; then
     echo "Web UI running at $(_ui_base)"
   else
@@ -178,16 +195,38 @@ stop_all_llama() {
   [ -n "$PY" ] && [ -f "$SCRIPT_DIR/src/app.py" ] || return 0
   echo "Stopping farm llama processes on all machines..."
   ( cd "$SCRIPT_DIR" && "$PY" - <<'PYEOF' ) || true
-import sys
+import sys, time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 sys.path.insert(0, "src")
 import config_loader as cfg
 import rpc_manager
 import swap_manager
-for m in cfg.machines.all():
+import local_node
+try:
+    import agent_client
+except Exception:
+    agent_client = None
+
+def one(m):
+    name = m.get("name") or m.get("id") or "?"
+    t0 = time.time()
+    if not local_node.is_local(m) and agent_client is not None:
+        try:
+            agent_client.health(m, timeout=2.0)
+        except Exception as e:
+            return name, "offline/skip", time.time() - t0
     try:
-        rpc_manager.stop_rpc(m["name"])
+        rpc_manager.stop_rpc(name)
+        return name, "ok", time.time() - t0
     except Exception as e:
-        print(f"[restart] stop_rpc {m.get('name')}: {e}")
+        return name, "error: %s" % e, time.time() - t0
+
+machines = cfg.machines.all()
+with ThreadPoolExecutor(max_workers=8) as pool:
+    futs = [pool.submit(one, m) for m in machines]
+    for f in as_completed(futs):
+        name, state, dt = f.result()
+        print(f"[restart] stop_rpc {name}: {state} ({dt:.1f}s)")
 try:
     for r in swap_manager.stop_custom_runtimes():
         print(f"[restart] custom {r.get('model_id')}: "

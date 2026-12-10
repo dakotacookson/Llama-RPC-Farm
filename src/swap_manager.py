@@ -873,14 +873,20 @@ def stop_custom_model(model_id):
 
 
 def stop_custom_runtimes():
-    """Best-effort stop of every configured custom runtime."""
-    out = []
+    """Best-effort stop of every configured custom runtime (parallel)."""
+    mids = []
     for model in cfg.list_models():
         if (model.get("runtime") or "") != "custom":
             continue
-        mid = model.get("model_id") or model.get("_file") or ""
-        out.append(stop_custom_model(mid))
-    return out
+        mids.append(model.get("model_id") or model.get("_file") or "")
+    if not mids:
+        return []
+    try:
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=min(8, len(mids))) as pool:
+            return list(pool.map(stop_custom_model, mids))
+    except Exception:
+        return [stop_custom_model(mid) for mid in mids]
 
 
 def launch_plan(config_path=None, host_name=None):

@@ -112,6 +112,7 @@ templates.env.auto_reload = True  # pick up index.html edits without a restart
 app = FastAPI(title="Llama RPC Farm",
               docs_url=None, redoc_url=None, openapi_url=None)
 
+_IMPORT_T0 = time.time()
 from routes.auth import router as auth_router
 from routes.sso import router as sso_router
 from routes.chat import router as chat_router
@@ -149,10 +150,19 @@ from routes.addons_qdrant import router as addons_qdrant_router
 from routes.addons_graph import router as addons_graph_router
 from routes.skills_host import router as skills_host_router
 from routes.terminal import router as terminal_router
+_IMPORT_ASST = time.time()
 from routes.assistant import router as assistant_router
 from routes.assistant_board import router as assistant_board_router
+try:
+    _rlog("[boot] assistant route imports %.2fs" % (time.time() - _IMPORT_ASST))
+except Exception:
+    pass
 from routes.endpoints import router as endpoints_router
 from routes.addons_terminal import router as addons_terminal_router
+try:
+    _rlog("[boot] all route imports %.2fs" % (time.time() - _IMPORT_T0))
+except Exception:
+    pass
 from routes.addons_plugins import router as addons_plugins_router
 
 for _router in (flow_router, hf_router, hardware_router, files_router,
@@ -1051,7 +1061,10 @@ if __name__ == "__main__":
     # moment. Retrying up to ~10s keeps the legal restart path working;
     # a process STILL holding :8199 after that is a long-lived orphan,
     # and that exact shape is what must never boot.
-    _deadline = time.time() + 10.0
+    # TIME_WAIT does not block a REUSEADDR bind; only a live listener does.
+    # A live listener means another instance — fail fast instead of waiting 10s.
+    _deadline = time.time() + 4.0
+    _probe_t0 = time.time()
     _bound = False
     while True:
         _probe = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
@@ -1081,6 +1094,12 @@ if __name__ == "__main__":
               file=sys.stderr, flush=True)
         _rlog("[boot] abort: port 8199 owned by another instance")
         raise SystemExit(2)
+    try:
+        _wait = time.time() - _probe_t0
+        if _wait > 1.0:
+            _rlog("[boot] port 8199 bind waited %.1fs" % _wait)
+    except Exception:
+        pass
     try:
         import provider_bridge
         provider_bridge.start()
