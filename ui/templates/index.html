@@ -3191,8 +3191,9 @@ technical | bugs, errors, login problems</textarea></label>
                   <div class="asst-continue-card" style="border:1px solid var(--border-soft); border-radius:9px; background:var(--inset); padding:10px 12px; margin-top:10px">
                     <div class="hint" style="font-weight:600; margin-bottom:4px"><i class="fa-solid fa-arrow-down-long"></i> Continue mode</div>
                     <p class="hint" style="margin:0 0 8px">When the active provider reports a quota or rate limit, continue the same turn on the next model below. Local models can be any entry; order is top-to-bottom.</p>
-                    <label style="display:flex; align-items:center; gap:8px; cursor:pointer">
-                      <input type="checkbox" id="cm-enabled" style="width:auto"> Enable Continue mode
+                    <label class="hw-chip" title="Roll over to the next model on quota/rate limits" style="align-self:flex-start">
+                      <input type="checkbox" id="cm-enabled">
+                      <span class="chip-name">Enable Continue mode</span>
                     </label>
                     <div id="cm-list" style="display:flex; flex-direction:column; gap:8px; margin-top:10px"></div>
                     <div class="row" style="align-items:center; gap:10px; margin-top:10px">
