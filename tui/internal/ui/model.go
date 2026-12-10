@@ -181,6 +181,7 @@ type Model struct {
 	board            *boardView
 	artifactSources  map[string]string
 	filePicker       *filePicker
+	wsPicker         *wsPicker
 	automationForm   *automationForm
 	providerForm     *providerForm
 	settingsEdit     *settingsEdit
@@ -278,6 +279,32 @@ type filePicker struct {
 	Cursor   int
 	Selected map[string]bool
 	Marked   map[string]bool
+}
+
+type wsEntry struct {
+	Name  string
+	Path  string
+	IsDir bool
+	Use   bool
+	Up    bool
+}
+
+type wsPicker struct {
+	Title   string
+	Path    string
+	Parent  string
+	Machine string
+	Entries []wsEntry
+	Cursor  int
+	Err     string
+}
+
+type wsDirMsg struct {
+	machine string
+	path    string
+	parent  string
+	entries []wsEntry
+	err     error
 }
 
 type formField struct {
@@ -1548,6 +1575,23 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.pushToast("exported "+filepath.Base(msg.path), "ok")
 		cmds = append(cmds, func() tea.Msg { return layoutMsg{} })
 
+	case wsDirMsg:
+		if msg.err != nil {
+			if msg.machine != "" {
+				m.notice = "machine browse unavailable; trying local…"
+				return m, m.loadWsDirCmd("", msg.path)
+			}
+			m.wsPicker = nil
+			m.notice = "workspace browse failed: " + msg.err.Error() +
+				" — use /workspace <path>"
+			m.refresh()
+			return m, nil
+		}
+		m.wsPicker = &wsPicker{Title: "Workspace", Path: msg.path,
+			Parent: msg.parent, Machine: msg.machine, Entries: msg.entries}
+		m.refresh()
+		return m, nil
+
 	case errMsg:
 		if m.loginBusy {
 			m.loginBusy = false
@@ -1788,6 +1832,46 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		var cmd tea.Cmd
 		f.Fields[f.Focus].Input, cmd = f.Fields[f.Focus].Input.Update(msg)
 		return m, cmd
+	}
+	if m.wsPicker != nil {
+		p := m.wsPicker
+		switch k {
+		case "esc":
+			m.wsPicker = nil
+			m.refresh()
+			return m, nil
+		case "up":
+			if p.Cursor > 0 {
+				p.Cursor--
+			}
+			m.refresh()
+			return m, nil
+		case "down":
+			if p.Cursor < len(p.Entries)-1 {
+				p.Cursor++
+			}
+			m.refresh()
+			return m, nil
+		case "left", "backspace":
+			if p.Parent != "" && p.Parent != p.Path {
+				return m, m.loadWsDirCmd(p.Machine, p.Parent)
+			}
+			return m, nil
+		case "enter":
+			if p.Cursor >= 0 && p.Cursor < len(p.Entries) {
+				e := p.Entries[p.Cursor]
+				if e.Use {
+					return m, m.setWorkspaceCmd(p.Path)
+				}
+				if e.IsDir {
+					return m, m.loadWsDirCmd(p.Machine, e.Path)
+				}
+			}
+			return m, m.setWorkspaceCmd(p.Path)
+		case "s", " ":
+			return m, m.setWorkspaceCmd(p.Path)
+		}
+		return m, nil
 	}
 	if m.filePicker != nil {
 		fp := m.filePicker
@@ -6361,7 +6445,7 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		return m.noticeCmd("unknown machine: " + arg)
 	case "workspace":
 		if arg == "" {
-			return m.openSettingsEdit("chat_workspace", "Code workspace", m.chat.Workspace)
+			return m.openWorkspacePickerCmd()
 		}
 		return m.setWorkspaceCmd(strings.TrimSpace(arg))
 	case "index":
@@ -7163,6 +7247,90 @@ func (fp *filePicker) allowed(name string) bool {
 		return ext == ".json"
 	}
 	return true
+}
+
+func (m *Model) workspaceMachine() string {
+	hid := strings.TrimSpace(m.settings.DesktopHarness)
+	if hid == "" {
+		return ""
+	}
+	for _, h := range m.cfgData.DesktopHarnesses {
+		if h.ID == hid && h.Online {
+			if strings.TrimSpace(h.Name) != "" {
+				return strings.TrimSpace(h.Name)
+			}
+			return h.ID
+		}
+	}
+	return ""
+}
+
+func (m *Model) openWorkspacePickerCmd() tea.Cmd {
+	path := strings.TrimSpace(m.chat.Workspace)
+	if path == "" {
+		path = "~"
+	}
+	return m.loadWsDirCmd(m.workspaceMachine(), path)
+}
+
+func (m *Model) loadWsDirCmd(machine, path string) tea.Cmd {
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		q := "/api/fs/browse?path=" + urlQuery(path)
+		if machine != "" {
+			q += "&machine=" + urlQuery(machine)
+		}
+		var out struct {
+			Path    string `json:"path"`
+			Parent  string `json:"parent"`
+			Entries []struct {
+				Name  string `json:"name"`
+				Path  string `json:"path"`
+				IsDir bool   `json:"is_dir"`
+			} `json:"entries"`
+		}
+		if err := client.Get(ctx, q, &out); err != nil {
+			return wsDirMsg{machine: machine, path: path, err: err}
+		}
+		ents := []wsEntry{{Name: "✓ Use this folder", Path: out.Path, Use: true}}
+		if out.Parent != "" && out.Parent != out.Path {
+			ents = append(ents, wsEntry{Name: "..", Path: out.Parent, IsDir: true, Up: true})
+		}
+		for _, e := range out.Entries {
+			ents = append(ents, wsEntry{Name: e.Name, Path: e.Path, IsDir: e.IsDir})
+		}
+		return wsDirMsg{machine: machine, path: out.Path, parent: out.Parent, entries: ents}
+	}
+}
+
+func renderWsPicker(p *wsPicker, limit int) string {
+	var b strings.Builder
+	title := "Workspace"
+	b.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render(title) +
+		"  " + lipgloss.NewStyle().Foreground(muted).Render(p.Path) + "\n")
+	hint := "enter open/use · s use this folder · ← up · esc cancel"
+	if p.Machine != "" {
+		hint = "machine " + p.Machine + " · " + hint
+	}
+	b.WriteString(lipgloss.NewStyle().Foreground(muted).Render(hint) + "\n\n")
+	for i, e := range p.Entries {
+		mark := "  "
+		if i == p.Cursor {
+			mark = "▸ "
+		}
+		label := e.Name
+		if e.IsDir && !e.Use && !e.Up {
+			label += "/"
+		}
+		line := mark + label
+		if i == p.Cursor {
+			line = highlightSelected(line)
+		}
+		b.WriteString(line + "\n")
+	}
+	return strings.TrimRight(b.String(), "\n")
 }
 
 func renderFilePicker(fp *filePicker, limit int) string {
@@ -8062,6 +8230,8 @@ func (m *Model) modal() (string, bool) {
 		content = renderSettingsEdit(m.settingsEdit)
 	case m.providerForm != nil:
 		content = renderProviderForm(m.providerForm, limit)
+	case m.wsPicker != nil:
+		content = renderWsPicker(m.wsPicker, limit)
 	case m.filePicker != nil:
 		content = renderFilePicker(m.filePicker, limit)
 	case m.listPicker != nil:
