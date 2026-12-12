@@ -760,9 +760,21 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
         pass
     try:
         from farm_addons import agents as _agent_mem_store
+        from farm_addons import agent_groups as _agent_groups
         _gone = _agent_mem_store.deleted_defaults()
         if _gone:
             out = [p for p in out if str(p.get("id") or "") not in _gone]
+        for p in out:
+            aid = str(p.get("id") or "").strip()
+            groups = _agent_groups.for_agent(aid) if aid else []
+            p["groups"] = [str(g.get("id") or "") for g in groups]
+            if groups:
+                p["permissions"] = list(p.get("permissions") or []) + [
+                    x for g in groups for x in (g.get("permissions") or [])]
+                extra = _agent_groups.instructions_for(aid)
+                if extra:
+                    p["system"] = (str(p.get("system") or "").rstrip() +
+                                   "\n\n" + extra).strip()
         for p in out:
             aid = str(p.get("id") or "").strip()
             if aid:

@@ -16663,6 +16663,88 @@ async function saveAddonsAgentModel() {
   }
 }
 
+let _addonsAgentGroups = [];
+let _addonsGroupEditing = "";
+
+async function loadAddonsAgentGroups() {
+  const host = $("#addons-agent-groups-list");
+  if (!host) return;
+  try {
+    const r = await api("GET", "/api/addons/agent-groups");
+    _addonsAgentGroups = r.groups || [];
+    host.innerHTML = _addonsAgentGroups.map(g => `
+      <div class="skill-card" style="margin-bottom:6px">
+        <div class="mcp-row">
+          <div style="flex:1;min-width:0">
+            <b>${escHtml(g.name || g.id)}</b> <span class="hint">${escHtml(g.id)}</span>
+            <div class="hint">${escHtml(g.description || "")}</div>
+            <div class="hint">${escHtml((g.agents || []).join(", ") || "no agents")}</div>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="small" data-group-edit="${escHtml(g.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
+            <button class="small danger" data-group-del="${escHtml(g.id)}"><i class="fa-solid fa-trash"></i> Delete</button>
+          </div>
+        </div>
+      </div>`).join("") || '<span class="hint">No groups yet.</span>';
+    host.querySelectorAll("[data-group-edit]").forEach(b => b.onclick = () => {
+      const g = _addonsAgentGroups.find(x => String(x.id) === b.dataset.groupEdit) || {};
+      _addonsGroupEditing = String(g.id || "");
+      $("#addons-agent-group-name").value = g.name || g.id || "";
+      $("#addons-agent-group-desc").value = g.description || "";
+      $("#addons-agent-group-agents").value = (g.agents || []).join(", ");
+      $("#addons-agent-group-instructions").value = g.instructions || "";
+      const edit = (g.permissions || []).find(x => x.action === "edit");
+      const shell = (g.permissions || []).find(x => x.action === "shell");
+      $("#addons-agent-group-edit").value = edit ? edit.effect : "ask";
+      $("#addons-agent-group-shell").value = shell ? shell.effect : "ask";
+    });
+    host.querySelectorAll("[data-group-del]").forEach(b => b.onclick = async () => {
+      if (!await uiConfirm(`Delete agent group '${b.dataset.groupDel}'?`)) return;
+      try {
+        await api("DELETE", `/api/addons/agent-groups/${encodeURIComponent(b.dataset.groupDel)}`);
+        toast("group deleted", "ok");
+        loadAddonsAgentGroups();
+      } catch (e) { toast(e.message || String(e), "bad"); }
+    });
+  } catch (e) {
+    host.innerHTML = `<span class="status-bad">${escHtml(e.message || String(e))}</span>`;
+  }
+}
+
+function _addonsGroupClear() {
+  _addonsGroupEditing = "";
+  ["#addons-agent-group-name", "#addons-agent-group-desc",
+   "#addons-agent-group-agents", "#addons-agent-group-instructions"].forEach(id => {
+    const el = $(id); if (el) el.value = "";
+  });
+  $("#addons-agent-group-edit").value = "ask";
+  $("#addons-agent-group-shell").value = "ask";
+  const msg = $("#addons-agent-group-msg"); if (msg) msg.textContent = "";
+}
+
+async function saveAddonsAgentGroup() {
+  const name = $("#addons-agent-group-name")?.value.trim() || "";
+  const id = _addonsGroupEditing || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const agents = ($("#addons-agent-group-agents")?.value || "").split(",").map(x => x.trim()).filter(Boolean);
+  const permissions = [];
+  const edit = $("#addons-agent-group-edit")?.value || "ask";
+  const shell = $("#addons-agent-group-shell")?.value || "ask";
+  if (edit !== "ask") permissions.push({ action: "edit", resource: "*", effect: edit });
+  if (shell !== "ask") permissions.push({ action: "shell", resource: "*", effect: shell });
+  const msg = $("#addons-agent-group-msg");
+  if (!name) { if (msg) msg.textContent = "group name required"; return; }
+  try {
+    await api("POST", "/api/addons/agent-groups", {
+      id, name, description: $("#addons-agent-group-desc")?.value || "",
+      agents, permissions, instructions: $("#addons-agent-group-instructions")?.value || "",
+    });
+    if (msg) msg.textContent = "saved";
+    _addonsGroupClear();
+    loadAddonsAgentGroups();
+    loadAddonsAgents();
+  } catch (e) { if (msg) msg.textContent = e.message || String(e); }
+}
+
 async function loadAddonsAgents() {
   const statusEl = $("#addons-agents-status");
   const host = $("#addons-agents-list");
@@ -16735,6 +16817,7 @@ async function loadAddonsAgents() {
     if (serve) serve.value = _addonsAgentsScopedUrl ||
       r.agents_plain_url || (location.origin + (r.agents_url || "/agents"));
     renderAddonsAgents(_addonsAgentsList);
+    loadAddonsAgentGroups();
   } catch (e) {
     if (statusEl) statusEl.textContent = "error";
     if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
@@ -17335,6 +17418,8 @@ on("#addons-skills-clients-close", "click", () => $("#addons-skills-clients-moda
 on("#addons-skills-clients-backdrop", "click", () => $("#addons-skills-clients-modal")?.classList.add("hidden"));
 on("#addons-skills-clients-copy", "click", () => copyText(_addonsSkillsClientsText));
 on("#addons-skills-clients-download", "click", addonsDownloadSkillsClients);
+on("#addons-agent-group-save", "click", saveAddonsAgentGroup);
+on("#addons-agent-group-clear", "click", _addonsGroupClear);
 on("#addons-agents-create", "click", addonsCreateAgent);
 on("#addons-agents-refresh", "click", loadAddonsAgents);
 function _addonsRenderVarHighlight() {

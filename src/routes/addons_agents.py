@@ -1,13 +1,14 @@
 """Farm Addons: private custom agents (/api/addons/agents/*). No catalog."""
 import json
 import os
+import re
 
 import pydantic
 from fastapi import APIRouter, HTTPException, Request
 
 import access
 import assistant_team
-from farm_addons import agents, plain_http
+from farm_addons import agents, agent_groups, plain_http
 from routes import agents_host
 
 router = APIRouter()
@@ -134,6 +135,47 @@ async def list_agents(r: Request):
             "agents_scoped_url": scoped,
             "agents_plain_url": (plain + "/agents") if plain else "",
             "agents_plain_scoped_url": (plain + scoped) if (plain and scoped) else ""}
+
+class AgentGroupIn(pydantic.BaseModel):
+    id: str = ""
+    name: str = ""
+    description: str = ""
+    agents: list[str] = []
+    permissions: list[dict] = []
+    instructions: str = ""
+
+
+@router.get("/api/addons/agent-groups")
+async def list_agent_groups(r: Request):
+    _actor(r)
+    return {"groups": agent_groups.list_groups()}
+
+
+@router.post("/api/addons/agent-groups")
+async def save_agent_group(k: AgentGroupIn, r: Request):
+    actor = _actor(r)
+    if not actor["admin"]:
+        raise HTTPException(403, "admin required")
+    data = k.model_dump()
+    if not data.get("id"):
+        data["id"] = re.sub(r"[^a-z0-9]+", "-",
+                            str(data.get("name") or "").lower()).strip("-")[:60]
+    try:
+        g = agent_groups.save_group(data)
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "group": g}
+
+
+@router.delete("/api/addons/agent-groups/{gid}")
+async def delete_agent_group(gid: str, r: Request):
+    actor = _actor(r)
+    if not actor["admin"]:
+        raise HTTPException(403, "admin required")
+    if not agent_groups.delete_group(gid):
+        raise HTTPException(404, "not found")
+    return {"ok": True}
+
 
 @router.post("/api/addons/agents")
 async def create_agent(k: AgentIn, r: Request):
