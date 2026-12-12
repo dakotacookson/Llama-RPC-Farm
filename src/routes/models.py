@@ -840,6 +840,7 @@ class TuneStartIn(pydantic.BaseModel):
     try_mtp_off: bool = True
     port: int = 18399
     force_probe: bool = False  # Cascade models: re-probe even when a cached report matches
+    ctx_size: int | None = None  # Cascade models: the page's Context field (else the saved ctx-size)
 
 
 @router.post("/api/models/{model_id}/tune/start")
@@ -855,7 +856,7 @@ async def tune_start(model_id: str, t: TuneStartIn):
     try:
         return await run_in_threadpool(
             tuner.start_tune, model_id, t.target_tps, t.port, t.try_mtp_off,
-            t.force_probe)
+            t.force_probe, t.ctx_size)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

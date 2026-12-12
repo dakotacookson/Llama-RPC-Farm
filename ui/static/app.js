@@ -6684,7 +6684,12 @@ async function tuneStart(modelId, btn) {
   box.innerHTML = `<p>Tune ${escHtml(modelId)} starting… (restarts RPC peers!)</p>`;
   try {
     // no target_tps: server picks topology default (25 local, 20 RPC)
-    await api("POST", `/api/models/${encodeURIComponent(modelId)}/tune/start`, { try_mtp_off: true });
+    // the Context field on the page, when this model's form is open (Cascade plans for it)
+    const formId = ($("#model-original-id")?.value || $("#mo-id")?.value || "").trim();
+    const ctxField = parseInt($("#flag-ctx-size")?.value, 10);
+    const body = { try_mtp_off: true };
+    if (formId === modelId && ctxField > 0) body.ctx_size = ctxField;
+    await api("POST", `/api/models/${encodeURIComponent(modelId)}/tune/start`, body);
   } catch (err) { box.innerHTML = `<p class="status-bad">Tune failed to start: ${escHtml(err.message)}</p>`; return; }
   const t0 = Date.now();
   document.getElementById("tune-overlay")?.remove();

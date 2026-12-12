@@ -87,11 +87,11 @@ def test_start_tune_hands_cascade_models_to_cascade(monkeypatch):
     model = {"model_id": "c", "servers": ["aibox1"], "llama_bin": "/opt/c/llama-cascade-server"}
     monkeypatch.setattr(tuner.cfg, "get_model", lambda mid: dict(model))
     seen = {}
-    monkeypatch.setattr(cascade_tune, "start", lambda mid, port, force: seen.update(mid=mid, port=port, force=force)
-                        or {"model_id": mid, "state": "running", "engine": "cascade"})
-    out = tuner.start_tune("c", port=18500, force_probe=True)
+    monkeypatch.setattr(cascade_tune, "start", lambda mid, port, force, ctx=None: seen.update(
+        mid=mid, port=port, force=force, ctx=ctx) or {"model_id": mid, "state": "running", "engine": "cascade"})
+    out = tuner.start_tune("c", port=18500, force_probe=True, ctx_size=65536)
     assert out["engine"] == "cascade"
-    assert seen == {"mid": "c", "port": 18500, "force": True}
+    assert seen == {"mid": "c", "port": 18500, "force": True, "ctx": 65536}
 
 
 def test_start_tune_keeps_llama_server_models_on_the_staged_search(monkeypatch):
@@ -252,8 +252,32 @@ def test_every_stock_stage_has_a_progress_share():
 
 def test_cascade_tune_needs_a_context_size(monkeypatch):
     monkeypatch.setattr(cascade_tune.cfg, "get_model", lambda mid: {"model_id": mid, "flags": {"jinja": True}})
-    with pytest.raises(ValueError, match="ctx-size"):
+    with pytest.raises(ValueError, match="fill in Context"):
         cascade_tune.start("no-ctx", 18399)
     assert cascade_tune.context_size({"flags": {"ctx-size": 65536}}) == 65536
     assert cascade_tune.context_size({"flags": {"-c": "8192"}}) == 8192
     assert cascade_tune.context_size({"flags": {"ctx-size": 0}}) == 0
+
+
+def test_the_pages_context_field_wins_and_is_saved_with_the_plan(monkeypatch):
+    monkeypatch.setattr(cascade_tune.cfg, "get_model", lambda mid: {"model_id": mid, "flags": {"-c": 4096}})
+    started = {}
+
+    class T:
+        def __init__(self, target, args, daemon):
+            started["args"] = args
+
+        def start(self):
+            pass
+    monkeypatch.setattr(cascade_tune.threading, "Thread", T)
+    tuner._JOBS.pop("ctx-page", None)
+    try:
+        cascade_tune.start("ctx-page", 18399, ctx="65536")
+        assert started["args"][-1] == 65536
+        cascade_tune.start("ctx-saved", 18399)
+        assert started["args"][-1] == 4096
+    finally:
+        tuner._JOBS.pop("ctx-page", None)
+        tuner._JOBS.pop("ctx-saved", None)
+    m = cascade_tune.with_context({"flags": {"-c": 4096, "jinja": True}}, 65536)
+    assert m["flags"] == {"jinja": True, "ctx-size": 65536}

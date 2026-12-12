@@ -546,11 +546,17 @@ def context_size(model):
     return 0
 
 
-def start(model_id, port, force_probe=False, use_all=False):
+def start(model_id, port, force_probe=False, use_all=False, ctx=None):
+    """ctx: the context size to plan for (the page's Context field); else the model's saved ctx-size"""
     import tuner
-    if not context_size(cfg.get_model(model_id)):
-        raise ValueError("Cascade Tune plans for the context size you choose: set ctx-size in the model's flags "
-                         "(Common flags) and save, then press Tune")
+    try:
+        ctx = int(ctx or 0)
+    except (TypeError, ValueError):
+        ctx = 0
+    ctx = ctx if ctx > 0 else context_size(cfg.get_model(model_id))
+    if not ctx:
+        raise ValueError("Cascade Tune plans for the context size you choose: fill in Context (Common flags), "
+                         "then press Tune")
     with tuner._JOB_LOCK:
         if tuner._JOBS.get(model_id, {}).get("state") == "running":
             return tuner.job_status(model_id)
@@ -558,14 +564,25 @@ def start(model_id, port, force_probe=False, use_all=False):
         tuner._JOBS[model_id] = {"model_id": model_id, "state": "running", "engine": "cascade", "log": [],
                                  "progress": {"pct": 1, "step": "starting", "items": {}},
                                  "port": port}
-    t = threading.Thread(target=_worker, args=(model_id, port, force_probe, use_all), daemon=True)
+    t = threading.Thread(target=_worker, args=(model_id, port, force_probe, use_all, ctx), daemon=True)
     with tuner._JOB_LOCK:
         tuner._JOBS[model_id]["thread"] = t
     t.start()
     return tuner.job_status(model_id)
 
 
-def _worker(model_id, port, force_probe, use_all=False):
+def with_context(model, ctx):
+    """the model with its context size set to ctx (any spelling of the flag replaced)"""
+    if not ctx:
+        return model
+    model = dict(model)
+    flags = {k: v for k, v in (model.get("flags") or {}).items() if k not in ("ctx-size", "--ctx-size", "c", "-c")}
+    flags["ctx-size"] = int(ctx)
+    model["flags"] = flags
+    return model
+
+
+def _worker(model_id, port, force_probe, use_all=False, ctx_override=None):
     import local_node
     import rpc_manager
     import tuner
@@ -588,6 +605,7 @@ def _worker(model_id, port, force_probe, use_all=False):
         if model is None:
             finish("done", ok=False, detail=f"model '{model_id}' not found")
             return
+        model = with_context(model, ctx_override)
         master, peers = rpc_manager._split_servers(model.get("servers"))
         if not local_node.is_local(master) or master.get("os", "linux") == "windows":
             finish("done", ok=False, detail=f"the main Cascade machine is the swap host (Linux); '{master['name']}' "
@@ -655,6 +673,7 @@ def _worker(model_id, port, force_probe, use_all=False):
         if model is None:
             finish("done", ok=False, detail=f"model '{model_id}' was deleted during the tune")
             return
+        model = with_context(model, ctx_override)
         progress(90, "saving the plan into the model")
         model = apply_plan(model, plan, machines, labels, read_scripts(out_dir))
         cfg.save_model(model_id, model)
