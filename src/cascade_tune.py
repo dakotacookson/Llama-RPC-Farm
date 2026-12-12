@@ -376,10 +376,8 @@ def probe_peer(model_id, model, peer, cdir, force, log, cancelled):
             data = r.read()
         json.loads(data)
     finally:
-        try:
-            agent_client.custom_stop(peer, port)
-        except Exception:
-            pass
+        import cascade_launch
+        cascade_launch.stop_on_peer(peer, port, model_id, cascade_launch.PROBE_MATCH)
     with open(local + ".tmp", "wb") as f:
         f.write(data)
     os.replace(local + ".tmp", local)

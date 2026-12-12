@@ -89,6 +89,12 @@ unchanged.
    when the main server exits or llama-swap stops the model, every stage is stopped by port (also in cmdStop).
    Peers run Cascade stages, never ggml-rpc-server.
 
+**Stopping.** Cancel, per-model evict, Evict all, Stop all and the restart script stop what a model runs on other
+machines through one cleanup (`swap_manager.stop_model_runtime`): Cascade stages and tune probes, each matched by its own
+command line (`--cascade-stage-listen 0.0.0.0:PORT`, `--cascade-probe-out report.json.tmp`) with its whole process tree,
+a stock model's per-model rpc-servers, a custom runtime's server. It runs after llama-swap's unload, so leftovers of a
+crash or a hard kill go too. A Cascade model's swap script also has a `--stop` mode, which its cmdStop runs.
+
 **Binary override per box** (model form, advanced): `llama_bins: {machine: path}` sets the server binary this
 model runs on that box, for any engine: the llama-server a single-box model starts on a peer, and a Cascade stage. A
 Windows box needs its own path when the model's binary is a Linux path. Empty boxes use the model's binary (Linux) or

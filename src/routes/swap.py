@@ -543,14 +543,19 @@ async def swap_evict(model_id: str):
     res = results[0] if len(results) == 1 else {"ok": True, "replicas": results}
     if custom is not None:
         res = {**res, "custom": custom}
+    elif model is not None:
+        # what the model runs on other machines (Cascade stages, rpc-servers),
+        # also when a crash or a hard kill skipped its cmdStop
+        res = {**res, "stopped": await run_in_threadpool(swap_manager.stop_model_runtime, model_id)}
     return res
 
 
 @router.post("/api/swap/evict-all")
 async def swap_evict_all():
-    custom = await run_in_threadpool(swap_manager.stop_custom_runtimes)
     st = swap_manager.status()
     if not st.get("running"):
+        # nothing to unload, but leftovers on other machines still go
+        await run_in_threadpool(swap_manager.stop_all_model_runtimes)
         raise HTTPException(status_code=503, detail="swap not running")
     host = cfg.machines.require(st["host"])
     is_local = local_node.is_local(host)
@@ -566,6 +571,9 @@ async def swap_evict_all():
         except Exception as e:
             return {"ok": False, "error": str(e)}
     out = await run_in_threadpool(do)
+    # after the unload: every model's processes on other machines (custom
+    # runtimes, Cascade stages and probes, rpc-servers)
+    custom = await run_in_threadpool(swap_manager.stop_all_model_runtimes)
     if isinstance(out, dict):
         out = {**out, "custom": custom}
     return out

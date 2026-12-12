@@ -872,6 +872,69 @@ def stop_custom_model(model_id):
                 "port": port, "killed": False, "error": str(e)}
 
 
+def stop_model_runtime(model_id):
+    """Stop what one model runs on other machines, whatever its engine:
+    a custom runtime's server, a Cascade model's stages (and any of its
+    probes), a stock model's per-model rpc-servers. llama-swap's unload
+    stops the server it started; this also catches what a hard kill,
+    a crash or an older run left behind. Returns a list of results."""
+    import rpc_manager
+    import cascade_launch
+    import cascade_tune
+    try:
+        model = cfg.get_model(model_id)
+    except Exception:
+        model = None
+    if model is None:
+        return [{"model_id": model_id, "killed": False, "error": "model not found"}]
+    if (model.get("runtime") or "") == "custom":
+        return [stop_custom_model(model_id)]
+    machines = {m["name"]: m for m in cfg.machines.all()}
+    out = []
+    try:
+        _master, peers = rpc_manager._split_servers(model.get("servers") or [])
+    except Exception:
+        peers = [machines[n] for n in (model.get("servers") or []) if n in machines and
+                 not local_node.is_local(machines[n])]
+    if cascade_tune.is_cascade_model(model):
+        for r in cascade_launch.stop_model(model, machines):
+            out.append({"model_id": model_id, **r})
+        planned = {s.get("machine") for s in (model.get("cascade_plan") or {}).get("stages") or []}
+        for p in peers:
+            # probes run on the stage port; a planned stage on it was stopped above
+            if p["name"] in planned:
+                continue
+            port = cascade_tune.stage_port(model_id, p["name"])
+            out.append({"model_id": model_id, "machine": p["name"],
+                        **cascade_launch.stop_on_peer(p, port, model_id, cascade_launch.PROBE_MATCH)})
+        return out
+    try:
+        ports = rpc_manager._model_rpc_ports(model, peers)
+    except Exception as e:
+        return [{"model_id": model_id, "killed": False, "error": str(e)}]
+    for (pname, _group), port in ports.items():
+        try:
+            res = rpc_manager.stop_rpc(pname, port)
+            out.append({"model_id": model_id, "machine": pname, "port": port,
+                        **(res if isinstance(res, dict) else {"result": res})})
+        except Exception as e:
+            out.append({"model_id": model_id, "machine": pname, "port": port,
+                        "killed": False, "error": str(e)})
+    return out
+
+
+def stop_all_model_runtimes():
+    """stop_model_runtime for every model (Stop all, Evict all, restart):
+    every model's processes on other machines, in parallel."""
+    from concurrent.futures import ThreadPoolExecutor
+    ids = [m.get("model_id") for m in cfg.list_models() if m.get("model_id")]
+    out = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for res in pool.map(stop_model_runtime, ids):
+            out.extend(res)
+    return out
+
+
 def stop_custom_runtimes():
     """Best-effort stop of every configured custom runtime."""
     out = []
@@ -1197,11 +1260,8 @@ def launch_plan(config_path=None, host_name=None):
             script_mids.add(mid_for_key)
             models[key] = {
                 "cmd": f"/bin/bash -c 'source \"{scripts_dir}/swap-secrets.env\" 2>/dev/null; exec /bin/bash \"{scripts_dir}/{script_name}\" \"${{PORT}}\"'"}
-            _cascade_stop = cascade_launch.cmdstop(
-                deploy_model, peer_objs, _agent_curl_prefix, _agent_base, _agent_token_var)
-            if _cascade_stop:
-                models[key]["cmdStop"] = _wrap_cmdstop(
-                    mid_for_key, _cascade_stop, force=True)
+            models[key]["cmdStop"] = _wrap_cmdstop(
+                mid_for_key, cascade_launch.cmdstop(scripts_dir, script_name), force=True)
         elif host_os in ("linux", "macos"):
             script_name = f"start-{mid_for_key}.sh"
             if peer_objs:

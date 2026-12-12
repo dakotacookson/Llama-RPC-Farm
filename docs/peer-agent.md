@@ -151,7 +151,7 @@ the same typed agent endpoints on every OS.
 | `POST /llama/start` | `{port, args, env, state_key}` → start/reuse `llama-server` |
 | `POST /llama/stop` | `{port, state_key}` → kill that port + recorded rolled ports |
 | `POST /llama/stop-all` | stop llama-swap, llama-server, and all RPC servers |
-| `POST /custom/start`, `/custom/stop` | typed custom runtime script (`.sh`, `.cmd`, `.bat`, `.ps1`) on a port; `as_user: true` runs it in the logged-in user's session on a Windows agent that runs as SYSTEM (their profile and saved network logins; a no-op elsewhere; older agents ignore it) |
+| `POST /custom/start`, `/custom/stop` | typed custom runtime script (`.sh`, `.cmd`, `.bat`, `.ps1`) on a port; `as_user: true` runs it in the logged-in user's session on a Windows agent that runs as SYSTEM (their profile and saved network logins; a no-op elsewhere; older agents ignore it). `/custom/stop` runs the given stop script or a `STOP-*` sibling, never the start script (agents up to 3.0.37 reran the start script when no stop script was given, so the farm always names one) |
 | `POST /agent/update` | in-place upgrade from a verified wheel; restarts itself |
 | `GET /llama/list` | running native `llama-server` processes |
 | `GET /llama/status?port=N` | 200 while loading/running, 404 when gone |

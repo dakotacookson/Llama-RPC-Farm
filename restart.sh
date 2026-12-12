@@ -291,7 +291,7 @@ for m in cfg.machines.all():
 
 def _custom_stops():
     try:
-        for r in swap_manager.stop_custom_runtimes():
+        for r in swap_manager.stop_all_model_runtimes():
             msg = ("custom %s: %s" % (
                 r.get("model_id"),
                 "stopped" if r.get("killed") else

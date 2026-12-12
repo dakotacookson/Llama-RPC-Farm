@@ -56,6 +56,51 @@ def stage_payload(stage, model_id):
     return body
 
 
+def stage_match(port):
+    """a command-line piece only the Cascade stage on this port has"""
+    return f"--cascade-stage-listen 0.0.0.0:{int(port)}"
+
+
+PROBE_MATCH = "--cascade-probe-out report.json.tmp"  # every farm probe (run from its model folder) and only those
+
+
+def noop_stop_payload(os_name, model_id):
+    """/files/write body for a stop script that does nothing. /custom/stop is always given it: an agent asked to stop
+    without a stop script of its own runs the START script it has on file for the port (agent <= 3.0.37), which
+    started a fresh stage or probe on every stop"""
+    win = os_name == "windows"
+    mod = ntpath if win else posixpath
+    path = mod.join("%USERPROFILE%" if win else "~", *PEER_DIR.split("/"), model_id or "farm",
+                    "STOP-noop.cmd" if win else "STOP-noop.sh")
+    body = {"path": path, "text": "@exit /b 0\r\n" if win else "#!/bin/sh\nexit 0\n", "create_parents": True}
+    if not win:
+        body["mode"] = 0o755
+    return body
+
+
+def stop_on_peer(peer, port, model_id, match):
+    """stop a Cascade process on a peer through its agent: the process the agent started on this port (its whole
+    tree) and every process whose command line contains match. Returns the agent's answer, or {"error": ...}"""
+    import agent_client
+    try:
+        nb = noop_stop_payload(peer.get("os", "linux"), model_id)
+        w = agent_client.file_write(peer, nb["path"], nb["text"], mode=nb.get("mode"), create_parents=True)
+        return agent_client.custom_stop(peer, int(port), stop_script=w.get("path") or "", stop_match=[match])
+    except Exception as e:
+        return {"error": str(e), "port": int(port)}
+
+
+def stop_model(model, machines):
+    """stop every stage of a planned Cascade model on its peers; machines: name -> machine config"""
+    out = []
+    mid = model.get("model_id") or ""
+    for s in (model.get("cascade_plan") or {}).get("stages") or []:
+        peer = machines.get(s.get("machine"))
+        if peer:
+            out.append({"machine": peer["name"], **stop_on_peer(peer, s["port"], mid, stage_match(s["port"]))})
+    return out
+
+
 def _peers_by_name(peers):
     return {p["name"]: p for p in peers}
 
@@ -71,7 +116,7 @@ def render(model_cfg, master, peers):
         raise ValueError(f"{mid}: the Cascade plan has stages on {', '.join(missing)}, which are not among the "
                          f"model's machines: re-run Tune")
     files = {}
-    cases = {"base": [], "tls": [], "token": [], "port": [], "file": []}
+    cases = {"base": [], "tls": [], "token": [], "port": [], "file": [], "noop": []}
     for i, s in enumerate(stages):
         p = by_name[s["machine"]]
         fname = f"cascade-{mid}-stage-{i}.json"
@@ -81,6 +126,9 @@ def render(model_cfg, master, peers):
         cases["token"].append((str(i), "${" + rpc_manager._agent_token_var(p["name"]) + ":-}"))
         cases["port"].append((str(i), str(int(s["port"]))))
         cases["file"].append((str(i), fname))
+        nfile = f"cascade-{mid}-stop-noop-{i}.json"
+        files[nfile] = json.dumps(noop_stop_payload(p.get("os", "linux"), mid))
+        cases["noop"].append((str(i), nfile))
 
     def case_fn(name, pairs):
         lines = [f'{name}() {{ case "$1" in']
@@ -106,6 +154,7 @@ N_STAGES={len(stages)}
 {case_fn("agent_token_of", cases["token"])}
 {case_fn("stage_port_of", cases["port"])}
 {case_fn("stage_file_of", cases["file"])}
+{case_fn("stop_noop_of", cases["noop"])}
 AGENT_CA={tls["ca"]}
 AGENT_CERT={tls["cert"]}
 AGENT_KEY={tls["key"]}
@@ -122,9 +171,15 @@ agent_curl() {{
     curl -fsS -H "Authorization: Bearer $token" "$@" "$base$path"
   fi
 }}
+json_path() {{ grep -o '"path": *"[^"]*"' | head -1 | sed 's/^"path": *"//; s/"$//'; }}
 stage_stop() {{
+  # a do-nothing stop script is always named: without one the agent reruns the stage's start script
+  local port; port="$(stage_port_of "$1")"
+  local noop; noop="$(agent_curl "$1" "/files/write" --max-time 30 -H "Content-Type: application/json" \\
+    --data-binary @"$HERE/$(stop_noop_of "$1")" 2>/dev/null | json_path)"
   agent_curl "$1" "/custom/stop" --max-time 60 -H "Content-Type: application/json" \\
-    --data-binary '{{"port":'"$(stage_port_of "$1")"'}}' >/dev/null 2>&1 || true
+    --data-binary '{{"port":'"$port"',"stop_script":"'"$noop"'","stop_match":["--cascade-stage-listen 0.0.0.0:'"$port"'"]}}' \\
+    >/dev/null 2>&1 || true
 }}
 stop_stages() {{
   local i
@@ -133,6 +188,11 @@ stop_stages() {{
   done
   STARTED=()
 }}
+if [[ "${{1:-}}" == "--stop" ]]; then
+  # llama-swap's cmdStop and the farm's stop buttons: every stage of this model, started by this run or not
+  for (( i=0; i<N_STAGES; i++ )); do stage_stop "$i"; done
+  exit 0
+fi
 trap stop_stages EXIT
 for (( i=0; i<N_STAGES; i++ )); do
   port="$(stage_port_of "$i")"
@@ -142,7 +202,7 @@ for (( i=0; i<N_STAGES; i++ )); do
   fi
   out="$(agent_curl "$i" "/files/write" --max-time 60 -H "Content-Type: application/json" \\
     --data-binary @"$HERE/$(stage_file_of "$i")")" || {{ echo "!!! could not write the stage script ($(agent_base_of "$i"))" >&2; exit 1; }}
-  path="$(printf '%s' "$out" | grep -o '"path": *"[^"]*"' | head -1 | sed 's/^"path": *"//; s/"$//')"
+  path="$(printf '%s' "$out" | json_path)"
   echo ">>> starting Cascade stage $i on $(agent_base_of "$i") port $port"
   agent_curl "$i" "/custom/start" --max-time 90 -H "Content-Type: application/json" \\
     --data-binary '{{"script":"'"$path"'","port":'"$port"',"as_user":true}}' >/dev/null || {{ echo "!!! stage $i did not start" >&2; exit 1; }}
@@ -174,15 +234,7 @@ exit $STATUS
     return script, files
 
 
-def cmdstop(model_cfg, peers, curl_prefix, agent_base, token_var):
-    """llama-swap's cmdStop: stop this model's stages by port (a hard kill can skip the start script's trap)"""
-    by_name = _peers_by_name(peers)
-    cmds = []
-    for s in (model_cfg.get("cascade_plan") or {}).get("stages") or []:
-        p = by_name.get(s["machine"])
-        if not p:
-            continue
-        cmds.append(f'{curl_prefix(p)} --max-time 60 -H "Authorization: Bearer ${{{token_var(p["name"])}}}" '
-                    f'-H "Content-Type: application/json" --data-binary \'{{"port":{int(s["port"])}}}\' '
-                    f'"{agent_base(p)}/custom/stop" >/dev/null 2>&1 || true')
-    return " ; ".join(cmds) if cmds else None
+def cmdstop(scripts_dir, script_name):
+    """llama-swap's cmdStop: the start script's --stop mode stops every stage of the model (a hard kill can skip the
+    start script's own EXIT trap)"""
+    return f'/bin/bash "{scripts_dir}/{script_name}" --stop'

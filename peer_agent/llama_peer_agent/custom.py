@@ -238,14 +238,14 @@ def stop(config: AgentConfig, port: int, state_key=None,
     port = int(port)
     provided = str(stop_script or stop_bat or "").strip()
     start_script = _read_start_script(config, port)
+    # the given stop script, else a STOP-* sibling of it or of the start
+    # script; never the start script itself (that started the process
+    # again on every stop)
     candidates = []
-    for base in (provided, start_script, provided):
-        if not base:
-            continue
-        derived = _derive_stop_script(base)
-        for cand in (base, derived):
-            if cand and cand not in candidates:
-                candidates.append(cand)
+    for cand in (provided, _derive_stop_script(provided),
+                 _derive_stop_script(start_script)):
+        if cand and cand != start_script and cand not in candidates:
+            candidates.append(cand)
     stop_script = next((c for c in candidates if os.path.isfile(c)),
                        candidates[0] if candidates else "")
     stop_script_ran = False

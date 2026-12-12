@@ -1,0 +1,106 @@
+"""Stopping a model's processes everywhere: the agent's /custom/stop never reruns a start script, Cascade stages and
+probes are stopped by a safe agent call, and one per-model cleanup serves evict, evict all, stop all and restart for
+stock, Cascade and custom models alike."""
+import os
+import sys
+
+import pytest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "peer_agent"))
+
+from llama_peer_agent import custom  # noqa: E402
+from llama_peer_agent.config import AgentConfig  # noqa: E402
+
+import cascade_launch  # noqa: E402
+import swap_manager  # noqa: E402
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX scripts")
+def test_agent_stop_never_reruns_the_start_script(tmp_path):
+    cfg = AgentConfig(token="t", state_dir=str(tmp_path / "state"), file_roots=[str(tmp_path)])
+    marker = tmp_path / "started-again"
+    start = tmp_path / "probe.sh"
+    start.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    start.chmod(0o755)
+    port = 51999
+    custom._script_path(cfg, port).parent.mkdir(parents=True, exist_ok=True)
+    custom._script_path(cfg, port).write_text(str(start))
+    out = custom.stop(cfg, port)
+    assert not marker.exists() and out["stop_script_ran"] is False
+    # a STOP- sibling of the start script still runs
+    ran = tmp_path / "stop-ran"
+    stop = tmp_path / "STOP-probe.sh"
+    stop.write_text(f"#!/bin/sh\ntouch {ran}\n")
+    stop.chmod(0o755)
+    custom._script_path(cfg, port).write_text(str(start))
+    out = custom.stop(cfg, port)
+    assert ran.exists() and not marker.exists() and out["stop_script"] == str(stop)
+
+
+def test_peer_stop_always_names_a_stop_script_and_a_match(monkeypatch):
+    import agent_client
+    calls = []
+    monkeypatch.setattr(agent_client, "file_write",
+                        lambda m, path, text, mode=None, create_parents=False: calls.append(("w", path, text, mode))
+                        or {"path": "/home/u/.cache/llama-farm-cascade/m/STOP-noop.sh"})
+    monkeypatch.setattr(agent_client, "custom_stop",
+                        lambda m, port, stop_script=None, stop_match=None: calls.append(("s", port, stop_script,
+                                                                                         stop_match)) or {"killed": True})
+    out = cascade_launch.stop_on_peer({"name": "b3", "os": "linux"}, 51373, "m", cascade_launch.stage_match(51373))
+    assert out == {"killed": True}
+    assert calls[0][1] == "~/.cache/llama-farm-cascade/m/STOP-noop.sh" and calls[0][3] == 0o755
+    assert calls[1] == ("s", 51373, "/home/u/.cache/llama-farm-cascade/m/STOP-noop.sh",
+                        ["--cascade-stage-listen 0.0.0.0:51373"])
+    win = cascade_launch.noop_stop_payload("windows", "m")
+    assert win["path"].startswith("%USERPROFILE%\\") and win["text"] == "@exit /b 0\r\n" and "mode" not in win
+
+
+def test_peer_stop_reports_an_unreachable_agent(monkeypatch):
+    import agent_client
+
+    def boom(*a, **k):
+        raise OSError("agent down")
+    monkeypatch.setattr(agent_client, "file_write", boom)
+    out = cascade_launch.stop_on_peer({"name": "b3"}, 51000, "m", cascade_launch.PROBE_MATCH)
+    assert out["error"] == "agent down" and out["port"] == 51000
+
+
+def _cascade_model():
+    return {"model_id": "cm", "llama_bin": "/opt/c/llama-cascade-server", "servers": ["box1", "b3", "win"],
+            "cascade_plan": {"stages": [{"machine": "b3", "port": 51373, "os": "linux"}]}}
+
+
+def test_one_cleanup_per_model_for_every_engine(monkeypatch):
+    import cascade_tune
+    import rpc_manager
+    machines = {"box1": {"name": "box1", "role": "master"}, "b3": {"name": "b3", "os": "linux"},
+                "win": {"name": "win", "os": "windows"}}
+    models = {"cm": _cascade_model(),
+              "stock": {"model_id": "stock", "llama_bin": "/opt/llama-server", "servers": ["box1", "b3"]},
+              "cust": {"model_id": "cust", "runtime": "custom"}}
+    monkeypatch.setattr(swap_manager.cfg, "get_model", lambda mid: models.get(mid))
+    monkeypatch.setattr(swap_manager.cfg, "machines", type("M", (), {"all": staticmethod(lambda: list(machines.values()))}))
+    monkeypatch.setattr(rpc_manager, "_split_servers",
+                        lambda servers, master_name=None: (machines["box1"], [machines[s] for s in servers[1:]]))
+    stops = []
+    monkeypatch.setattr(cascade_launch, "stop_on_peer",
+                        lambda peer, port, mid, match: stops.append((peer["name"], port, match)) or {"killed": True})
+    monkeypatch.setattr(rpc_manager, "_model_rpc_ports", lambda model, peers: {("b3", "gpu"): 51010})
+    monkeypatch.setattr(rpc_manager, "stop_rpc", lambda name, port=None: stops.append(("rpc", name, port)) or {"ok": 1})
+    monkeypatch.setattr(swap_manager, "stop_custom_model", lambda mid: {"model_id": mid, "killed": True})
+
+    out = swap_manager.stop_model_runtime("cm")
+    assert ("b3", 51373, "--cascade-stage-listen 0.0.0.0:51373") in stops
+    # a peer with no planned stage still loses any probe left on its stage port
+    assert ("win", cascade_tune.stage_port("cm", "win"), cascade_launch.PROBE_MATCH) in stops
+    assert all(r["model_id"] == "cm" for r in out)
+
+    stops.clear()
+    assert swap_manager.stop_model_runtime("stock")[0]["port"] == 51010 and stops == [("rpc", "b3", 51010)]
+    assert swap_manager.stop_model_runtime("cust") == [{"model_id": "cust", "killed": True}]
+    assert swap_manager.stop_model_runtime("gone")[0]["error"] == "model not found"
+
+
+def test_launch_script_stop_mode_and_cmdstop():
+    assert cascade_launch.cmdstop("/s", "start-cm.sh") == '/bin/bash "/s/start-cm.sh" --stop'

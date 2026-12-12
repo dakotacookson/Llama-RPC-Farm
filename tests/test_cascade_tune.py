@@ -208,12 +208,16 @@ def test_launch_starts_stages_through_agents_then_the_main(stub_cfg, monkeypatch
     m = _planned()
     assert cascade_launch.applies(m)
     text, files = cascade_launch.render(m, dict(A1), [dict(A3), dict(WIN)])
-    assert sorted(files) == ["cascade-big-stage-0.json", "cascade-big-stage-1.json"]
+    assert sorted(files) == ["cascade-big-stage-0.json", "cascade-big-stage-1.json",
+                             "cascade-big-stop-noop-0.json", "cascade-big-stop-noop-1.json"]
     import json as _json
     p0, p1 = _json.loads(files["cascade-big-stage-0.json"]), _json.loads(files["cascade-big-stage-1.json"])
     assert p0["path"].endswith("stage-51003.sh") and p0["text"] == "#!/bin/sh\nexec stage3\n" and p0["mode"] == 0o755
     assert p1["path"].endswith("stage-51002.cmd") and "mode" not in p1
     assert "/custom/start" in text and "/custom/stop" in text and "trap stop_stages EXIT" in text
+    # every stop names a do-nothing stop script and the stage's own command-line match; --stop stops them all
+    assert '"stop_script":"' in text and "--cascade-stage-listen 0.0.0.0:" in text
+    assert text.index('"--stop"') < text.index("trap stop_stages EXIT")
     assert "${AGENT_TOKEN_BOX3:-}" in text and "${AGENT_TOKEN_WINB:-}" in text
     main = next(l for l in text.split("\n") if "llama-cascade-server" in l)
     assert "--rpc" not in text and "--tensor-split" not in text

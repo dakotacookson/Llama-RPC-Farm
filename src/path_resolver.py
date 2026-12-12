@@ -53,11 +53,33 @@ def resolve(path, platform=None):
     return f"{root}/{remainder}"
 
 
+def _store_alias(path):
+    """store:// alias of a concrete path under a known store root (whole
+    folder names only), or None"""
+    if not path or path.startswith(PREFIX):
+        return None
+    p = path.replace("\\", "/")
+    for name, roots in _load_stores().items():
+        for root in (roots or {}).values():
+            r = (root or "").replace("\\", "/").rstrip("/")
+            if not r:
+                continue
+            same = (p.lower().startswith(r.lower() + "/") if r.startswith("//") or ":" in r[:3]
+                    else p.startswith(r + "/"))
+            if same:
+                return f"{PREFIX}{name}/{p[len(r) + 1:]}"
+    return None
+
+
 def resolve_for(path, machine_os=None):
     """Resolve a store:// path for the OS of the machine that will consume
     it. machine_os is "linux" | "windows" | "macos" (from the machine
-    config); defaults to the platform this app is running on."""
-    return resolve(path, machine_os or LOCAL_PLATFORM)
+    config); defaults to the platform this app is running on. A concrete
+    path under a known store root (e.g. the Linux mount) is translated
+    too, so a model saved with an absolute path still opens on a Windows
+    box."""
+    alias = _store_alias(path)
+    return resolve(alias or path, machine_os or LOCAL_PLATFORM)
 
 
 def resolve_local(path, machine_os=None):

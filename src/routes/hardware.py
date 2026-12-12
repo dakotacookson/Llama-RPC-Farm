@@ -179,7 +179,7 @@ async def stop_all_rpc():
     with ThreadPoolExecutor(max_workers=len(names) or 1) as pool:
         results = list(pool.map(rpc_manager.stop_rpc, names))
     try:
-        custom = await run_in_threadpool(swap_manager.stop_custom_runtimes)
+        custom = await run_in_threadpool(swap_manager.stop_all_model_runtimes)
     except Exception as e:
         custom = [{"machine": "custom", "killed": False, "error": str(e)}]
     for r in custom:
