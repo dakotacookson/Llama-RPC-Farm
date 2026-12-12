@@ -5136,7 +5136,9 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
                 "Memory: when the user tells you a durable preference or fact, "
                 "or asks you to remember something, call save_memory. When past "
                 "details matter, call search_memory. Use memory only for things "
-                "worth remembering; do not narrate the memory call in character.")
+                "worth remembering; do not narrate the memory call in character. "
+                "This memory exception overrides any earlier instruction that "
+                "says not to use tools.")
             lines.append(
                 "Do not use other tools, todos, boards, sub-agents, automations, "
                 "or status updates unless the user explicitly steps out of the "
