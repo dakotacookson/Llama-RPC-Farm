@@ -45,6 +45,22 @@ def _guard(actor):
     return check
 
 
+def _assistant():
+    from routes import assistant as A
+    return A
+
+
+def _primary_ids():
+    try:
+        return {str(p.get("id") or "") for p in _assistant()._BUILTIN_AGENTS}
+    except Exception:
+        return set()
+
+
+def _readonly(slug: str) -> bool:
+    return agents.is_builtin(slug) or str(slug or "") in _primary_ids()
+
+
 def _claim(actor, slug):
     if actor["token"]:
         agents.set_owner(slug, actor["token"], actor["name"])
@@ -84,23 +100,30 @@ class ContentIn(pydantic.BaseModel):
 async def list_agents(r: Request):
     actor = _actor(r)
     out = []
-    if actor["admin"]:
-        for p in assistant_team.team_profiles():
-            out.append({
-                "id": p["id"], "name": p.get("name") or p["id"],
-                "description": p.get("description") or "",
-                "model": p.get("model") or "", "builtin": True,
-                "owner_name": "farm", "custom": False,
-                "isolated": bool(agents.isolation(p["id"])),
-            })
-    for p in agents.list_agents(actor["token"], admin=actor["admin"]):
+    try:
+        A = _assistant()
+        owner = A._owner(r)
+        key = A._store_key(r)
+        profiles = A._agent_profiles(owner, key, include_team=True)
+    except Exception:
+        profiles = []
+    seen = set()
+    for p in profiles:
+        sid = str(p.get("id") or "").strip()
+        if not sid or sid in seen:
+            continue
+        seen.add(sid)
+        custom = bool(p.get("custom"))
         out.append({
-            "id": p["id"], "name": p.get("name") or p["id"],
+            "id": sid,
+            "name": p.get("name") or sid,
             "description": p.get("description") or "",
-            "model": p.get("model") or "", "builtin": False,
-            "owner_name": p.get("owner_name") or "",
-            "isolated": bool(p.get("isolated", True)),
-            "custom": True,
+            "model": p.get("model") or "",
+            "builtin": not custom,
+            "owner_name": (p.get("owner_name") or ("farm" if not custom else "")),
+            "custom": custom,
+            "isolated": bool(agents.isolation(sid)),
+            "prompt_sections": agents.prompt_sections(sid),
         })
     out.sort(key=lambda x: (not x["builtin"], x["id"]))
     tok = actor["token"]
@@ -111,7 +134,6 @@ async def list_agents(r: Request):
             "agents_scoped_url": scoped,
             "agents_plain_url": (plain + "/agents") if plain else "",
             "agents_plain_scoped_url": (plain + scoped) if (plain and scoped) else ""}
-
 
 @router.post("/api/addons/agents")
 async def create_agent(k: AgentIn, r: Request):
@@ -138,15 +160,24 @@ async def export_agents(r: Request):
 @router.get("/api/addons/agents/{slug}")
 async def get_agent(slug: str, r: Request):
     actor = _actor(r)
-    if agents.is_builtin(slug):
+    if _readonly(slug):
         if not actor["admin"]:
             raise HTTPException(404, "not found")
+        text = ""
         path = os.path.join(str(agents._builtin_dir()), slug + ".md")
         try:
             text = open(path, encoding="utf-8").read()
         except OSError:
-            raise HTTPException(404, "not found")
-        prof = agents._profile(slug, text)
+            pass
+        try:
+            if text:
+                prof = agents._profile(slug, text)
+            else:
+                A = _assistant()
+                prof = A._agent_profile(A._owner(r), A._store_key(r), slug,
+                                        include_team=True) or {"id": slug}
+        except Exception:
+            prof = {"id": slug}
         return {"slug": slug, "builtin": True, "content": text,
                 "name": prof.get("name") or slug,
                 "description": prof.get("description") or "",
@@ -179,7 +210,7 @@ async def get_agent(slug: str, r: Request):
 @router.patch("/api/addons/agents/{slug}")
 async def patch_agent(slug: str, k: AgentPatchIn, r: Request):
     actor = _actor(r)
-    if agents.is_builtin(slug) and not actor["admin"]:
+    if _readonly(slug) and not actor["admin"]:
         raise HTTPException(403, "built-in agent is read-only")
     own = agents.owner_of(slug)
     oid = agents.owner_id(actor["token"]) if actor["token"] else ""
@@ -218,7 +249,7 @@ class IsolationIn(pydantic.BaseModel):
 @router.post("/api/addons/agents/{slug}/isolation")
 async def set_agent_isolation(slug: str, k: IsolationIn, r: Request):
     actor = _actor(r)
-    if agents.is_builtin(slug) and not actor["admin"]:
+    if _readonly(slug) and not actor["admin"]:
         raise HTTPException(403, "built-in agent isolation is admin-only")
     own = agents.owner_of(slug)
     oid = agents.owner_id(actor["token"]) if actor["token"] else ""
@@ -234,7 +265,7 @@ async def set_agent_isolation(slug: str, k: IsolationIn, r: Request):
 @router.delete("/api/addons/agents/{slug}")
 async def delete_agent(slug: str, r: Request):
     actor = _actor(r)
-    if agents.is_builtin(slug):
+    if _readonly(slug):
         raise HTTPException(403, "built-in agent is read-only")
     own = agents.owner_of(slug)
     oid = agents.owner_id(actor["token"]) if actor["token"] else ""
