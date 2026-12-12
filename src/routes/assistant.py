@@ -757,9 +757,12 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
             aid = str(p.get("id") or "").strip()
             groups = _agent_groups.for_agent(aid) if aid else []
             p["groups"] = [str(g.get("id") or "") for g in groups]
-            p["capabilities"] = sorted({
-                str(x) for g in groups for x in (g.get("capabilities") or [])
-                if str(x).strip()})
+            caps = {k: True for k in _agent_mem_store.CAPABILITIES}
+            for g in groups:
+                for k in (g.get("capabilities") or []):
+                    caps[str(k)] = True
+            caps.update(_agent_mem_store.capabilities(aid))
+            p["capabilities"] = caps
             if groups:
                 p["permissions"] = list(p.get("permissions") or []) + [
                     x for g in groups for x in (g.get("permissions") or [])]
@@ -846,7 +849,7 @@ def _expand_command(text: str, owner: str, key: str, extra=None) -> tuple:
 def _mcp_prompt_commands(ctx: dict, selected=None) -> list:
     out = []
     sel = set(selected) if selected is not None else None
-    for row in (ctx.get("mcp") or []):
+    for row in ((ctx.get("mcp") or []) if _cap("mcp") else []):
         ns = str(row.get("namespace") or "")
         if not ns or (sel is not None and ns not in sel):
             continue
@@ -7339,11 +7342,16 @@ def _read_spill(owner, args) -> str:
 def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                           companion=False, farm_native=False, review_card=""):
     tools, dispatch = [], {}
-    for spec, name in ((_DOCS_LIST_TOOL, "docs_list"),
-                       (_DOCS_SEARCH_TOOL, "docs_search"),
-                       (_DOCS_READ_TOOL, "docs_read")):
-        tools.append(spec)
-        dispatch[name] = {"kind": "docs", "op": name}
+    caps = getattr(c, "agent_capabilities", None)
+    caps = caps if isinstance(caps, dict) else {}
+    def _cap(name):
+        return caps.get(name, True) is not False
+    if _cap("docs"):
+        for spec, name in ((_DOCS_LIST_TOOL, "docs_list"),
+                           (_DOCS_SEARCH_TOOL, "docs_search"),
+                           (_DOCS_READ_TOOL, "docs_read")):
+            tools.append(spec)
+            dispatch[name] = {"kind": "docs", "op": name}
     # Final-review agents submit a verdict instead of using the interactive
     # board tools. Offered only when this agent is bound to a review card.
     if review_card:
@@ -7355,12 +7363,13 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
     tools.append(_TODOS_TOOL)
     dispatch["update_todos"] = {"kind": "todos"}
     # Shared run board + contract (Phase 0 coordination).
-    for spec, name in ((_BOARD_POST_TOOL, "board_post"),
-                       (_BOARD_READ_TOOL, "board_read")):
-        tools.append(spec)
-        dispatch[name] = {"kind": "board", "tool": name}
-    if (not for_subagent
-            or "kanban" in (getattr(c, "agent_capabilities", None) or [])):
+    if _cap("board"):
+        for spec, name in ((_BOARD_POST_TOOL, "board_post"),
+                           (_BOARD_READ_TOOL, "board_read")):
+            tools.append(spec)
+            dispatch[name] = {"kind": "board", "tool": name}
+    if _cap("kanban") and (not for_subagent
+            or caps.get("kanban", True) is not False):
         tools.append(_CONTRACT_TOOL)
         dispatch["contract_set"] = {"kind": "board", "tool": "contract_set"}
         for spec, name in _KANBAN_TOOLS:
@@ -7384,7 +7393,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
     tools.append(_ASK_USER_TOOL)
     dispatch["ask_user"] = {"kind": "ask_user" if not for_subagent
                             else "ask_user_events"}
-    if not for_subagent:
+    if not for_subagent and _cap("automations"):
         for name, desc, props in _AUTOMATION_TOOLS:
             tools.append({"type": "function", "function": {
                 "name": name, "description": desc,
@@ -7447,7 +7456,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                 "limit": {"type": "integer", "minimum": 1, "maximum": 50}},
                 "required": ["q"]}}})
         dispatch["search_sessions"] = {"kind": "session_search"}
-    if allow_agents and not for_subagent:
+    if allow_agents and not for_subagent and _cap("subagents"):
         for spec, name in ((_SPAWN_AGENTS_TOOL, "spawn_agents"),
                            (_WAIT_AGENTS_TOOL, "wait_agents"),
                            (_CANCEL_AGENT_TOOL, "cancel_agent")):
@@ -7713,7 +7722,8 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
     # Sub-agents may recall scoped context but never write durable memory.
     # Durable promotion is the chat's job (and, later, a gated background
     # consolidation pass); a worker that can save is a poisoning vector.
-    tools.append(_MEMORY_TOOL)
+    if _cap("memory"):
+        tools.append(_MEMORY_TOOL)
     try:
         _allowed_scopes = (access.current_key_record() or {}).get(
             "memory_scopes")
@@ -7731,7 +7741,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         "scopes": _agent_mem.get("read") if for_subagent else None,
         "notes_folder": str(_agent_mem.get("obsidian_folder") or ""),
     }
-    if not for_subagent:
+    if not for_subagent and _cap("memory"):
         tools.append(_MEMORY_SAVE_TOOL)
         _mw = _agent_mem.get("write") if isinstance(_agent_mem.get("write"), list) else []
         dispatch["save_memory"] = {

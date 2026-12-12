@@ -74,6 +74,32 @@ def prompt_sections(slug: str) -> dict:
     return val if isinstance(val, dict) else {}
 
 
+CAPABILITIES = ("board", "kanban", "automations", "subagents",
+                "memory", "terminal", "mcp", "code", "docs")
+
+
+def capabilities(slug: str) -> dict:
+    with _OWNERS_LOCK:
+        rec = _meta_load().get(str(slug or "")) or {}
+    val = rec.get("capabilities")
+    return val if isinstance(val, dict) else {}
+
+
+def set_capabilities(slug: str, values: dict) -> dict:
+    slug = str(slug or "").strip()
+    if not _SLUG_RE.match(slug):
+        raise ValueError("invalid agent id")
+    clean = {str(k): bool(v) for k, v in (values or {}).items()
+             if str(k).strip()}
+    with _OWNERS_LOCK:
+        data = _meta_load()
+        rec = data.get(slug) if isinstance(data.get(slug), dict) else {}
+        rec["capabilities"] = clean
+        data[slug] = rec
+        _meta_save(data)
+    return clean
+
+
 def deleted_defaults() -> set:
     with _OWNERS_LOCK:
         rec = _meta_load().get("_defaults") or {}

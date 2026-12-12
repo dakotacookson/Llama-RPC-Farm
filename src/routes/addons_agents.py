@@ -62,6 +62,18 @@ def _readonly(slug: str) -> bool:
     return agents.is_builtin(slug) or str(slug or "") in _primary_ids()
 
 
+def _caps(slug: str) -> dict:
+    caps = {k: True for k in agents.CAPABILITIES}
+    try:
+        for g in agent_groups.for_agent(slug):
+            for k in (g.get("capabilities") or []):
+                caps[str(k)] = True
+    except Exception:
+        pass
+    caps.update(agents.capabilities(slug))
+    return caps
+
+
 def _claim(actor, slug):
     if actor["token"]:
         agents.set_owner(slug, actor["token"], actor["name"])
@@ -81,6 +93,7 @@ class AgentPatchIn(pydantic.BaseModel):
     edit: str | None = None
     terminal: str | None = None
     isolated: bool | None = None
+    capabilities: dict | None = None
     prompt_sections: dict | None = None
 
 
@@ -124,6 +137,7 @@ async def list_agents(r: Request):
             "owner_name": (p.get("owner_name") or ("farm" if not custom else "")),
             "custom": custom,
             "isolated": bool(agents.isolation(sid)),
+            "capabilities": _caps(sid),
             "prompt_sections": agents.prompt_sections(sid),
         })
     out.sort(key=lambda x: (not x["builtin"], x["id"]))
@@ -230,6 +244,7 @@ async def get_agent(slug: str, r: Request):
                 "terminal": _perm(prof, "shell", "deny"),
                 "model": prof.get("model") or "",
                 "isolated": agents.isolation(slug),
+                "capabilities": _caps(slug),
                 "prompt_sections": agents.prompt_sections(slug)}
     rec = agents.get_agent(slug, actor["token"], admin=actor["admin"])
     if not rec:
@@ -248,6 +263,7 @@ async def get_agent(slug: str, r: Request):
             "terminal": _perm(prof, "shell", "ask"),
             "model": prof.get("model") or "",
             "isolated": agents.isolation(slug),
+            "capabilities": _caps(slug),
             "prompt_sections": agents.prompt_sections(slug)}
 
 
@@ -273,6 +289,8 @@ async def patch_agent(slug: str, k: AgentPatchIn, r: Request):
             slug, name=k.name, description=k.description, body=k.body,
             edit=k.edit, terminal=k.terminal, isolated=k.isolated,
             guard=_guard(actor), allow_builtin=_readonly(slug), base=base)
+        if k.capabilities is not None:
+            agents.set_capabilities(slug, k.capabilities)
         if k.prompt_sections is not None:
             agents.set_prompt_sections(slug, k.prompt_sections)
     except Exception as e:

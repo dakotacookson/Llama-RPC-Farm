@@ -2439,6 +2439,20 @@ technical | bugs, errors, login problems</textarea></label>
               <button type="button" class="hw-chip" id="addons-agent-edit-isolated" data-on="1" aria-pressed="true" title="Isolate this agent's brain, Obsidian, and Qdrant memory"><i class="fa-solid fa-shield-halved"></i><span class="chip-name">Isolated memory</span></button>
             </div>
             <div style="margin-top:12px">
+              <div class="hint" style="margin-bottom:6px">Tool access</div>
+              <div class="row" id="addons-agent-capabilities" style="gap:6px;flex-wrap:wrap">
+                <button type="button" class="hw-chip active" data-capability="board"><span class="chip-name">Board</span></button>
+                <button type="button" class="hw-chip active" data-capability="kanban"><span class="chip-name">Kanban</span></button>
+                <button type="button" class="hw-chip active" data-capability="automations"><span class="chip-name">Automations</span></button>
+                <button type="button" class="hw-chip active" data-capability="subagents"><span class="chip-name">Sub-agents</span></button>
+                <button type="button" class="hw-chip active" data-capability="memory"><span class="chip-name">Memory</span></button>
+                <button type="button" class="hw-chip active" data-capability="terminal"><span class="chip-name">Terminal</span></button>
+                <button type="button" class="hw-chip active" data-capability="mcp"><span class="chip-name">MCP</span></button>
+                <button type="button" class="hw-chip active" data-capability="code"><span class="chip-name">Code/files</span></button>
+                <button type="button" class="hw-chip active" data-capability="docs"><span class="chip-name">Docs</span></button>
+              </div>
+            </div>
+            <div style="margin-top:12px">
               <div class="hint" style="margin-bottom:6px">Insert variable at cursor</div>
               <div class="row" id="addons-agent-prompt-sections" style="gap:6px;flex-wrap:wrap">
                 <button type="button" class="hw-chip" data-prompt-var="assistant_name"><span class="chip-name">{% raw %}{{assistant_name}}{% endraw %}</span></button>

@@ -16614,6 +16614,11 @@ async function addonsAgentEdit(slug) {
     if (el) { el.value = value; el.disabled = ro; }
   }
   _addonsRenderVarHighlight();
+  document.querySelectorAll("#addons-agent-capabilities [data-capability]").forEach((b) => {
+    const on = (data.capabilities || {})[b.dataset.capability] !== false;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
   const iso = $("#addons-agent-edit-isolated");
   if (iso) {
     const on = data.isolated !== false && (item.isolated !== false);
@@ -16663,6 +16668,9 @@ async function saveAddonsAgentModel() {
         edit: $("#addons-agent-edit-policy")?.value || "ask",
         terminal: $("#addons-agent-edit-terminal")?.value || "ask",
         isolated: $("#addons-agent-edit-isolated")?.dataset.on === "1",
+        capabilities: Object.fromEntries(
+          [...document.querySelectorAll("#addons-agent-capabilities [data-capability]")]
+            .map((b) => [b.dataset.capability, b.classList.contains("active")])),
       });
     }
     const map = { ..._addonsAssigned };
@@ -17478,6 +17486,12 @@ function _addonsRenderVarHighlight() {
              '<span class="prompt-var">{{$1}}</span>');
 }
 on("#addons-agent-edit-body", "input", _addonsRenderVarHighlight);
+on("#addons-agent-capabilities", "click", (e) => {
+  const b = e.target.closest("[data-capability]");
+  if (!b || b.disabled) return;
+  b.classList.toggle("active");
+  b.setAttribute("aria-pressed", b.classList.contains("active") ? "true" : "false");
+});
 on("#addons-agent-prompt-sections", "click", (e) => {
   const b = e.target.closest("[data-prompt-var]");
   if (!b || b.disabled) return;
