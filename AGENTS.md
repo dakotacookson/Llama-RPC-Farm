@@ -1180,7 +1180,7 @@ anything that runs shell commands:
 - Tune on a Cascade model: probe every selected machine at once (the swap host locally, peers through
   `/custom/start`), plan with `cascade-plan.py`, then hand the result back. From the form it tunes the UNSAVED form
   (`TuneStartIn.model`) and returns `winner.apply` for the page to fill in; it saves and pushes nothing. Without a
-  form (API, scripts) it saves the plan and pushes swap scripts. The context is the user's (form field or saved
+  form (the models table's Tune, API, scripts) it saves the plan and pushes swap scripts. The context is the user's (form field or saved
   `ctx-size`); Tune refuses without one. Recommend placement stays the stock estimate.
 - Save keeps a `cascade_plan` only while `plan.placement` (binary, machines, chips, split, ctx) still matches;
   otherwise it drops the plan AND the flags the plan added (`strip_plan_flags`).
