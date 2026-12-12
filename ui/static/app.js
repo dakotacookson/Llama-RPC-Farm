@@ -25912,8 +25912,15 @@ async function _asstLoadChats() {
   try {
     const r = await api("GET", "/api/assistant/chats");
     _asst.chatList = r.chats || [];
-    // Always open a fresh local chat. History is not created on the server
-    // until the user sends the first message.
+    const current = String(_asst.chatId || "");
+    const restore = (_asst.chatList.find(c => String(c.id) === current)
+                     || _asst.chatList[0]);
+    if (restore && restore.id && !_asst.busy && !_asst.requestActive) {
+      // Restore the last/current chat instead of silently opening a blank
+      // one after a reload or reconnect. New Chat clears chatId explicitly.
+      await _asstSelectChat(String(restore.id));
+      return;
+    }
     _asst.chatId = null;
     _asst.activeChatMeta = null;
     _asst.history = [];
@@ -27046,10 +27053,15 @@ async function asstSend(opts = {}) {
         lastSeq = ev.seq;
       }
       if (ev.error) throw new Error(ev.error);
-      if (typeof ev.final === "string" && ev.final) {
-        if (!full) full = ev.final;
+      if (Object.prototype.hasOwnProperty.call(ev, "final")) {
+        if (typeof ev.final === "string" && ev.final && !full) full = ev.final;
         if (idleFinalTimer) { clearTimeout(idleFinalTimer); idleFinalTimer = 0; }
+        // `final` is the server's structured terminal frame; `[DONE]` follows
+        // immediately. Mark the turn complete here so a read boundary between
+        // the two frames cannot be mistaken for a dropped connection and
+        // trigger an automatic retry that erases the finished turn.
         sawFinal = true;
+        sawDone = true;
         return;
       }
       if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
