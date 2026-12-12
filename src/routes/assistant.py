@@ -760,6 +760,9 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
         pass
     try:
         from farm_addons import agents as _agent_mem_store
+        _gone = _agent_mem_store.deleted_defaults()
+        if _gone:
+            out = [p for p in out if str(p.get("id") or "") not in _gone]
         for p in out:
             aid = str(p.get("id") or "").strip()
             if aid:

@@ -160,6 +160,8 @@ async def export_agents(r: Request):
 @router.get("/api/addons/agents/{slug}")
 async def get_agent(slug: str, r: Request):
     actor = _actor(r)
+    if slug in agents.deleted_defaults():
+        raise HTTPException(404, "not found")
     if _readonly(slug):
         if not actor["admin"]:
             raise HTTPException(404, "not found")
@@ -211,16 +213,24 @@ async def get_agent(slug: str, r: Request):
 async def patch_agent(slug: str, k: AgentPatchIn, r: Request):
     actor = _actor(r)
     if _readonly(slug) and not actor["admin"]:
-        raise HTTPException(403, "built-in agent is read-only")
+        raise HTTPException(403, "built-in agent is admin-only")
     own = agents.owner_of(slug)
     oid = agents.owner_id(actor["token"]) if actor["token"] else ""
     if not actor["admin"] and (not own or own.get("owner") != oid):
         raise HTTPException(403, "you can only edit your own custom agents")
+    base = None
+    if _readonly(slug):
+        try:
+            A = _assistant()
+            base = A._agent_profile(A._owner(r), A._store_key(r), slug,
+                                    include_team=True)
+        except Exception:
+            base = None
     try:
         agents.update_agent(
             slug, name=k.name, description=k.description, body=k.body,
             edit=k.edit, terminal=k.terminal, isolated=k.isolated,
-            guard=_guard(actor))
+            guard=_guard(actor), allow_builtin=_readonly(slug), base=base)
         if k.prompt_sections is not None:
             agents.set_prompt_sections(slug, k.prompt_sections)
     except Exception as e:
@@ -265,12 +275,12 @@ async def set_agent_isolation(slug: str, k: IsolationIn, r: Request):
 @router.delete("/api/addons/agents/{slug}")
 async def delete_agent(slug: str, r: Request):
     actor = _actor(r)
-    if _readonly(slug):
-        raise HTTPException(403, "built-in agent is read-only")
+    if _readonly(slug) and not actor["admin"]:
+        raise HTTPException(403, "built-in agent is admin-only")
     own = agents.owner_of(slug)
     oid = agents.owner_id(actor["token"]) if actor["token"] else ""
     if not actor["admin"] and (not own or own.get("owner") != oid):
         raise HTTPException(403, "you can only delete your own custom agents")
-    if not agents.delete_agent(slug):
+    if not agents.delete_agent(slug, allow_builtin=_readonly(slug)):
         raise HTTPException(404, "not found")
     return {"ok": True}

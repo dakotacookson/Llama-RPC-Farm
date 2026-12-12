@@ -16526,7 +16526,7 @@ function renderAddonsAgents(list) {
           <button class="small" data-agent-view="${escHtml(a.id)}"><i class="fa-solid fa-eye"></i> View</button>
           <button class="small" data-agent-edit="${escHtml(a.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
           <button class="small" data-agent-isolation="${escHtml(a.id)}" data-isolated="${a.isolated === false ? "0" : "1"}" title="Isolate this agent's brain, Obsidian, and Qdrant memory"><i class="fa-solid fa-shield-halved"></i> ${a.isolated === false ? "Shared memory" : "Isolated memory"}</button>
-          ${a.builtin ? "" : `<button class="small danger" data-agent-del="${escHtml(a.id)}"><i class="fa-solid fa-trash"></i> Delete</button>`}
+          <button class="small danger" data-agent-del="${escHtml(a.id)}"><i class="fa-solid fa-trash"></i> Delete</button>
         </div>
       </div>
     </div>`;
@@ -16578,7 +16578,7 @@ async function addonsAgentEdit(slug) {
   try { data = await api("GET", `/api/addons/agents/${encodeURIComponent(slug)}`); } catch (_) {}
   const item = _addonsAgentsList.find(a => String(a.id) === String(slug)) || {};
   const role = _addonsAgentRoles.find(r => String(r.id) === String(slug)) || {};
-  const ro = !!item.builtin;
+  const ro = false;
   for (const [id, value] of [
     ["#addons-agent-edit-name", data.name || item.name || slug],
     ["#addons-agent-edit-description", data.description || item.description || ""],
@@ -16631,7 +16631,7 @@ async function saveAddonsAgentModel() {
   const item = _addonsAgentsList.find(a => String(a.id) === String(_addonsEditing)) || {};
   const value = sel ? sel.value : "";
   try {
-    if (!item.builtin) {
+    {
       await api("PATCH", `/api/addons/agents/${encodeURIComponent(_addonsEditing)}`, {
         name: $("#addons-agent-edit-name")?.value || "",
         description: $("#addons-agent-edit-description")?.value || "",

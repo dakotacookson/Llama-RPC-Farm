@@ -51,7 +51,9 @@ def test_builtin_agents_are_read_only(client):
     assert any(a["id"] == "developer" and a["builtin"]
                for a in r.json()["agents"])
     r = client.delete("/api/addons/agents/developer")
-    assert r.status_code == 403
+    assert r.status_code == 200
+    assert all(a["id"] != "developer"
+               for a in client.get("/api/addons/agents").json()["agents"])
 
 
 def test_agent_isolation_toggle_is_owner_scoped(client):
