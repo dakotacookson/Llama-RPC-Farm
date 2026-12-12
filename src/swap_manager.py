@@ -1184,7 +1184,25 @@ def launch_plan(config_path=None, host_name=None):
                 f"{mid_for_key}: MLX runtime ignores RPC peers "
                 f"(single machine only)")
             peer_objs = []
-        if host_os in ("linux", "macos"):
+        import cascade_launch
+        cascade = host_os in ("linux", "macos") and cascade_launch.applies(deploy_model)
+        if cascade:
+            # a Cascade model planned by Tune: its peers run Cascade stages
+            # (the planner's scripts, started through their agents), not
+            # ggml-rpc-server; the main server runs here (cascade_launch.py)
+            script_name = f"start-{mid_for_key}.sh"
+            text, extra = cascade_launch.render(deploy_model, master, peer_objs)
+            scripts[script_name] = text
+            scripts.update(extra)
+            script_mids.add(mid_for_key)
+            models[key] = {
+                "cmd": f"/bin/bash -c 'source \"{scripts_dir}/swap-secrets.env\" 2>/dev/null; exec /bin/bash \"{scripts_dir}/{script_name}\" \"${{PORT}}\"'"}
+            _cascade_stop = cascade_launch.cmdstop(
+                deploy_model, peer_objs, _agent_curl_prefix, _agent_base, _agent_token_var)
+            if _cascade_stop:
+                models[key]["cmdStop"] = _wrap_cmdstop(
+                    mid_for_key, _cascade_stop, force=True)
+        elif host_os in ("linux", "macos"):
             script_name = f"start-{mid_for_key}.sh"
             if peer_objs:
                 scripts[script_name] = rpc_manager._render_rpc(

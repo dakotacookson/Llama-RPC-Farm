@@ -151,7 +151,7 @@ the same typed agent endpoints on every OS.
 | `POST /llama/start` | `{port, args, env, state_key}` → start/reuse `llama-server` |
 | `POST /llama/stop` | `{port, state_key}` → kill that port + recorded rolled ports |
 | `POST /llama/stop-all` | stop llama-swap, llama-server, and all RPC servers |
-| `POST /custom/start`, `/custom/stop` | typed custom Windows `.bat` runtime |
+| `POST /custom/start`, `/custom/stop` | typed custom runtime script (`.sh`, `.cmd`, `.bat`, `.ps1`) on a port; `as_user: true` runs it in the logged-in user's session on a Windows agent that runs as SYSTEM (their profile and saved network logins; a no-op elsewhere; older agents ignore it) |
 | `POST /agent/update` | in-place upgrade from a verified wheel; restarts itself |
 | `GET /llama/list` | running native `llama-server` processes |
 | `GET /llama/status?port=N` | 200 while loading/running, 404 when gone |
@@ -163,6 +163,19 @@ agent is a one-time platform-package step.
 Mutating calls are validated and return the same shape as the master's
 step reports. Stop-all is explicit and restricted to the known llama
 process names; per-port operations remain the preferred path.
+
+### The user's home and session on a SYSTEM agent (Windows)
+
+The Windows installer starts the agent at boot as SYSTEM. Processes it starts then see SYSTEM's profile
+(`C:\Windows\System32\config\systemprofile`) and none of the user's saved network logins, so an engine that
+opens a model on a network share itself (a Cascade stage, a native llama-server) cannot read it.
+
+- `~` and `%USERPROFILE%` in file requests mean the logged-in console user's profile when the agent runs as SYSTEM,
+  and that profile is an allowed file root. `--user-home DIR` / `PEER_AGENT_USER_HOME` set it explicitly. Linux,
+  macOS and agents running as a user are unchanged.
+- `/custom/start` with `as_user: true` starts the script in the console user's session with the user's token and
+  environment (`winuser.popen_as_user`: WTSQueryUserToken + CreateProcessAsUserW). The farm sends it for Cascade
+  probes and stages. With no one logged in the request fails with a clear error instead of running as SYSTEM.
 
 ## Master integration
 

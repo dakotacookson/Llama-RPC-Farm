@@ -6644,7 +6644,8 @@ async function tuneStart(modelId, btn) {
     try {
       const s = await api("GET", `/api/models/${encodeURIComponent(modelId)}/tune/status`);
       const log = (s.log || []).slice(-15).map(l => escHtml(l)).join("\n");
-      const w = s.winner ? `ctx=${s.winner["ctx-size"]} kv=${s.winner.kv} mtp=${s.winner.mtp}${s.winner.mtp_n ? "/n" + s.winner.mtp_n : ""} split=${s.winner.split || "fit"} ub=${s.winner.ubatch} fa=${s.winner.flash} ${s.winner.tps} tok/s headroom=${s.winner.min_free_gb ?? "?"}GB ${s.winner.safe ? "SAFE" : "UNSAFE"}` : "";
+      const w = s.winner && s.winner.engine === "cascade" ? `Cascade ${s.winner.summary}${s.winner.probe_cached ? " (probe report reused)" : ""}`
+        : s.winner ? `ctx=${s.winner["ctx-size"]} kv=${s.winner.kv} mtp=${s.winner.mtp}${s.winner.mtp_n ? "/n" + s.winner.mtp_n : ""} split=${s.winner.split || "fit"} ub=${s.winner.ubatch} fa=${s.winner.flash} ${s.winner.tps} tok/s headroom=${s.winner.min_free_gb ?? "?"}GB ${s.winner.safe ? "SAFE" : "UNSAFE"}` : "";
       box.innerHTML = `<p>Tune ${escHtml(modelId)}: <b>${escHtml(s.state)}</b>`
         + (s.winner ? ` — WINNER ${escHtml(w)} (saved)` : "")
         + (s.detail ? ` — ${escHtml(s.detail)}` : "")
@@ -6654,7 +6655,8 @@ async function tuneStart(modelId, btn) {
         clearInterval(_tuneTimer); _tuneTimer = null;
         const rb = $("#tune-reload");
         if (rb) rb.onclick = () => loadModels();
-        if (s.ok && s.winner) toast(`Tuned ${modelId}: ctx ${s.winner["ctx-size"]} split ${s.winner.split || "fit"} ub ${s.winner.ubatch} ${s.winner.tps} tok/s`, "ok");
+        if (s.ok && s.winner) toast(s.winner.engine === "cascade" ? `Tuned ${modelId} (Cascade): ${s.winner.summary}`
+          : `Tuned ${modelId}: ctx ${s.winner["ctx-size"]} split ${s.winner.split || "fit"} ub ${s.winner.ubatch} ${s.winner.tps} tok/s`, "ok");
       }
     } catch (err) { /* keep polling */ }
   }, 5000);
@@ -8054,13 +8056,18 @@ async function recommendPlacement(){
   try{
     const res = await api("POST", "/api/models/recommend", {
       base_path: path, servers, allow_ram: true, mmproj,
+      // Cascade models: plan from the machines' cached probe reports
+      model_id: ($("#mo-id")?.value || "").trim(),
+      llama_bin: ($("#mo-llama-bin")?.value || "").trim(),
     });
     await applyRecommendation(res);
     const lines = (res.reasons || []).slice();
     for(const w of (res.warnings || [])) lines.push("⚠ " + w);
     const title = `Recommended placement — ${(res.servers || []).join(", ") || "no hardware"}`;
     uiNotice(title, lines);
-    toast(`Applied ${res.single_box ? "single-box" : "multi-box RPC"} placement${res.fits ? "" : " (does not fit!)"}`, res.fits ? "ok" : "warn", 8000);
+    const kind = res.engine === "cascade" ? (res.single_box ? "single-box Cascade" : "multi-box Cascade")
+      : (res.single_box ? "single-box" : "multi-box RPC");
+    toast(`Applied ${kind} placement${res.fits ? "" : " (does not fit!)"}`, res.fits ? "ok" : "warn", 8000);
   }catch(err){
     toast(err.message || "recommendation failed", "bad");
   }finally{

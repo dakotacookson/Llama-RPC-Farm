@@ -9,6 +9,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from . import winuser
 from .config import AgentConfig
 
 
@@ -18,6 +19,9 @@ class AgentFileError(RuntimeError):
 
 def _roots(config: AgentConfig) -> list[Path]:
     roots = [Path.home()] + [Path(p).expanduser() for p in config.model_roots]
+    home = winuser.user_home(config)
+    if home != Path.home():
+        roots.append(home)
     roots += [Path(p).expanduser() for p in config.file_roots]
     out = []
     for root in roots:
@@ -33,11 +37,14 @@ def _path(config: AgentConfig, raw, write=False) -> Path:
         raise AgentFileError("path is required")
     if "\x00" in raw:
         raise AgentFileError("invalid path")
-    expanded = (raw.replace("%USERPROFILE%", str(Path.home()))
-                .replace("$env:USERPROFILE", str(Path.home())))
+    home = winuser.user_home(config)
+    expanded = (raw.replace("%USERPROFILE%", str(home))
+                .replace("$env:USERPROFILE", str(home)))
+    if expanded == "~" or expanded.startswith(("~/", "~\\")):
+        expanded = str(home) + expanded[1:]
     p = Path(os.path.expandvars(expanded)).expanduser()
     if not p.is_absolute():
-        p = Path.home() / p
+        p = home / p
     try:
         p = p.resolve(strict=False)
     except OSError as e:

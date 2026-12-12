@@ -178,12 +178,13 @@ class AgentConfig:
     discovery: bool = True
     discovery_host: str = DEFAULT_HOST
     discovery_port: int = DEFAULT_DISCOVERY_PORT
+    user_home: str = ""
 
     @classmethod
     def from_env(cls, token=None, host=None, port=None, rpc_bin=None,
                  llama_bin=None, log_dir=None, state_dir=None,
                  model_roots=None, discovery=None, discovery_host=None,
-                 discovery_port=None, file_roots=None):
+                 discovery_port=None, file_roots=None, user_home=None):
         roots = list(model_roots or [])
         if not roots:
             roots = [p for p in (os.environ.get("PEER_AGENT_MODEL_ROOTS") or "")
@@ -220,6 +221,8 @@ class AgentConfig:
             discovery_port=(int(discovery_port) if discovery_port is not None
                             else _int_env("PEER_AGENT_DISCOVERY_PORT",
                                           DEFAULT_DISCOVERY_PORT)),
+            user_home=(user_home if user_home is not None
+                       else os.environ.get("PEER_AGENT_USER_HOME") or ""),
         )
 
 

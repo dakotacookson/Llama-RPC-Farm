@@ -720,16 +720,22 @@ def _pick_port(wanted):
 
 
 def start_tune(model_id, target_tps=None, port=18399,
-               try_mtp_off=True):
+               try_mtp_off=True, force_probe=False):
     """Background tune: math estimate -> staged live search
     (ctx, then MTP, then ubatch, then fallbacks). Saves winner.
-    target None = topology default (25 local single-box, 20 over RPC)."""
+    target None = topology default (25 local single-box, 20 over RPC).
+    A model whose llama_bin is the Cascade server is tuned by Cascade's own
+    probe + planner instead (cascade_tune); force_probe re-probes even when
+    a cached probe report matches."""
     import rpc_manager  # deferred: imports config_loader too
     model = cfg.get_model(model_id)
     if model is None:
         raise ValueError(f"model '{model_id}' not found")
     if not model.get("servers"):
         raise ValueError("no servers selected — pick hardware in the form first")
+    import cascade_tune
+    if cascade_tune.is_cascade_bin(model.get("llama_bin")):
+        return cascade_tune.start(model_id, port, force_probe)
     if target_tps is None:
         try:
             _master, _peers = rpc_manager._split_servers(model.get("servers"))

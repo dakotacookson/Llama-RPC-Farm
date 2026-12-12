@@ -788,6 +788,27 @@ class RecommendPlacementIn(pydantic.BaseModel):
     allow_ram: bool = True
     cache_type: str = "q8_0"
     mmproj: str = ""
+    model_id: str = ""     # Cascade: whose cached probe reports to plan from
+    llama_bin: str = ""    # the Cascade server -> plan from measured hardware
+
+
+def _cascade_recommend(r):
+    """Cascade models: plan over the cached probe reports of the selected
+    machines (all machines when none are selected). None when the binary is
+    not Cascade's or nothing was probed yet (the size-based recommender
+    answers then)."""
+    import cascade_tune
+    if not (cascade_tune.is_cascade_bin(r.llama_bin) and r.model_id):
+        return None
+    machines = cfg.machines.all()
+    if r.servers:
+        wanted = set(r.servers)
+        machines = [m for m in machines if m.get("name") in wanted] or machines
+    import local_node
+    master = next((m for m in machines if local_node.is_local(m)), None)
+    if master is None:
+        return None
+    return cascade_tune.recommend(r.model_id, master, machines, r.target_ctx, r.llama_bin)
 
 
 @router.post("/api/models/recommend")
@@ -799,9 +820,18 @@ async def recommend_placement(r: RecommendPlacementIn):
     """
     import placement
     try:
-        return await run_in_threadpool(
+        measured = await run_in_threadpool(_cascade_recommend, r)
+        if measured is not None:
+            return measured
+        res = await run_in_threadpool(
             placement.recommend, r.base_path, r.servers, r.target_ctx,
             r.allow_ram, r.cache_type, r.mmproj)
+        import cascade_tune
+        if cascade_tune.is_cascade_bin(r.llama_bin) and isinstance(res, dict):
+            res.setdefault("warnings", []).append(
+                "Cascade: no probe reports yet, so this is the size-based estimate; "
+                "press Tune to measure the selected machines, then Recommend plans from the measurements")
+        return res
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -810,6 +840,7 @@ class TuneStartIn(pydantic.BaseModel):
     target_tps: float | None = None  # None = topology default (25 local, 20 RPC)
     try_mtp_off: bool = True
     port: int = 18399
+    force_probe: bool = False  # Cascade models: re-probe even when a cached report matches
 
 
 @router.post("/api/models/{model_id}/tune/start")
@@ -824,7 +855,8 @@ async def tune_start(model_id: str, t: TuneStartIn):
         raise HTTPException(status_code=404, detail=f"model '{model_id}' not found (did you delete it? re-save the form first)")
     try:
         return await run_in_threadpool(
-            tuner.start_tune, model_id, t.target_tps, t.port, t.try_mtp_off)
+            tuner.start_tune, model_id, t.target_tps, t.port, t.try_mtp_off,
+            t.force_probe)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

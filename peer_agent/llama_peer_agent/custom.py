@@ -17,6 +17,7 @@ import sys
 import time
 from pathlib import Path
 
+from . import winuser
 from .config import AgentConfig
 
 _MATCH_RE = re.compile(r"^[A-Za-z0-9_.: \\-]+$")
@@ -300,7 +301,10 @@ def stop(config: AgentConfig, port: int, state_key=None,
 
 def start(config: AgentConfig, script: str, port: int, log=None,
           workdir=None, stop_script=None, stop_bat=None,
-          stop_match=None, stop_names=None) -> dict:
+          stop_match=None, stop_names=None, as_user=False) -> dict:
+    """as_user: on a Windows agent running as SYSTEM, run the script in the
+    logged-in user's session (their profile and saved network logins), as
+    engines that open a model on a network share need. Elsewhere a no-op."""
     script = str(script or "").strip()
     if not script or not os.path.isabs(script):
         raise AgentCustomError("start script must be an absolute path")
@@ -321,6 +325,16 @@ def start(config: AgentConfig, script: str, port: int, log=None,
         logp = Path.home() / f"custom-{port}.log"
     logp.parent.mkdir(parents=True, exist_ok=True)
     cwd = str(workdir) if workdir else (os.path.dirname(script) or None)
+    if as_user and winuser.is_system():
+        try:
+            pid = winuser.popen_as_user(_script_command(script), cwd, str(logp))
+        except OSError as e:
+            raise AgentCustomError(f"failed to start script as the logged-in user: {e}") from e
+        pidp = _pid_path(config, port)
+        pidp.parent.mkdir(parents=True, exist_ok=True)
+        pidp.write_text(str(pid), encoding="utf-8")
+        _script_path(config, port).write_text(script, encoding="utf-8")
+        return {"pid": pid, "port": port, "log": str(logp), "as_user": True}
     logf = open(logp, "a", encoding="utf-8")
     try:
         kwargs = {

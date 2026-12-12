@@ -65,6 +65,33 @@ through the peer agent's `/speedtest` endpoint (7-day cached in
 `config/net_speed_cache.json`). Used by estimates to model RPC hop
 costs. A failed probe degrades gracefully to 0; there is no shell path.
 
+## Cascade models
+
+A model whose `llama_bin` is the Cascade server (`llama-cascade-server`, `.exe` on Windows) is tuned by Cascade's
+own probe and planner instead of the staged search (`src/cascade_tune.py`); any other binary takes the flow above,
+unchanged.
+
+1. **Probe every selected machine at once**, each with only the cards ticked for it: the swap host locally with the
+   command it serves the model with, every peer through its agent (a probe script started with `/custom/start` on
+   the stage port, `as_user`, the report read back with `/files/read`). Each report is cached per machine under a
+   key of its command, model file, binary and cards; a re-tune re-probes only what changed (`force_probe` re-probes
+   all). The Cascade binary on a peer: the model's `cascade_bins: {machine: path}`, the machine's `cascade_bin`, the
+   model's own `llama_bin` path (Linux), `~/cascade-engine/build/bin`, then the machine's llama bin folder.
+2. **Plan one layout over all the reports** (`cascade-plan.py --json --scripts`, found next to the binary, in the
+   source tree it was built in, or at `CASCADE_PLAN`): which machine runs which layers on which card, which experts
+   stay in RAM (only on machines whose RAM chip is ticked), the draft settings. The swap host is the main machine.
+   Machines the plan does not need are dropped from the model.
+3. **Save it into the model**: the main machine's flags (the plan's `--cascade-*` flags; the override-tensor rules a
+   previous plan added are replaced), the chips in plan order with their layer counts (`device_order`,
+   `tensor_split`, shown in the form), and `cascade_plan` with each peer's stage script. ctx-size is never changed.
+4. **Push the swap scripts.** A Cascade model's start script (`src/cascade_launch.py`) writes each peer's stage
+   script to it, starts it through the agent, waits until every stage listens, then runs the main server here;
+   when the main server exits or llama-swap stops the model, every stage is stopped by port (also in cmdStop).
+   Peers run Cascade stages, never ggml-rpc-server.
+
+**Recommend placement** on a Cascade model plans over the machines' cached probe reports and fills the form from
+the measured plan; with no reports yet it gives the size-based recommendation and says to press Tune first.
+
 ## Where results land
 
 Winning flags (ubatch, batch, cache types, flash, split) are merged into

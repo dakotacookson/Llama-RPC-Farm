@@ -28,6 +28,9 @@ def main(argv=None) -> int:
                     help="repeatable model store root reported by /capabilities")
     ap.add_argument("--file-root", action="append", default=None,
                     help="repeatable extra root allowed for file operations")
+    ap.add_argument("--user-home", default=None,
+                    help="home that ~ and %%USERPROFILE%% mean in file requests (default: the agent's own; a "
+                         "Windows agent running as SYSTEM uses the logged-in user's profile)")
     ap.add_argument("--no-discovery", action="store_true",
                     help="disable the UDP discovery responder")
     ap.add_argument("--discovery-host", default=None,
@@ -60,7 +63,7 @@ def main(argv=None) -> int:
             discovery=(False if args.no_discovery else None),
             discovery_host=args.discovery_host,
             discovery_port=args.discovery_port,
-            file_roots=args.file_root)
+            file_roots=args.file_root, user_home=args.user_home)
     except ValueError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
