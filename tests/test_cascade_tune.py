@@ -198,7 +198,8 @@ def test_peer_probe_scripts_record_the_exit_code():
     assert "\r\n" in win
     # the output goes to a file of the script's own, whatever the agent does with its log
     assert "--cascade-probe-out report.json.tmp >probe.out 2>&1" in lin and "rm -f probe.exit report.json.tmp probe.out" in lin
-    assert "--cascade-probe-out report.json.tmp >probe.out 2>&1" in win and "del /q probe.exit report.json.tmp probe.out" in win
+    assert "--cascade-probe-out report.json.tmp --log-file probe.out >probe.console.out 2>&1" in win
+    assert "del /q probe.exit report.json.tmp probe.out probe.console.out" in win
 
 
 def test_script_env_reads_sh_and_cmd():
@@ -367,3 +368,61 @@ def test_probe_start_names_the_noop_stop_script(monkeypatch):
     monkeypatch.setattr(cascade_launch, "stop_on_peer", lambda *a, **k: {})
     cascade_tune.probe_peer("m", {}, A3, str(__import__("tempfile").mkdtemp()), True, lambda s: None, lambda: False)
     assert starts[0]["stop_script"] == "/h/STOP-noop.sh" and starts[0]["stop_match"] == [cascade_launch.PROBE_MATCH]
+
+
+def test_windows_stage_scripts_write_their_own_log():
+    text = '@echo off\r\nsetlocal\r\nC:\\c\\llama-cascade-server.exe --cascade-stage --cascade-stage-listen 0.0.0.0:51124 %*\r\n'
+    out = cascade_launch.with_log_file(text, "stage-51124.log")
+    assert '--cascade-stage-listen 0.0.0.0:51124 --log-file "%~dp0stage-51124.log" %*' in out
+    assert cascade_launch.with_log_file(out, "x.log") == out  # once only
+    body = cascade_launch.stage_payload({"os": "windows", "port": 51124, "machine": "winb", "script": text}, "m")
+    assert "--log-file" in body["text"] and "mode" not in body
+    lin = cascade_launch.stage_payload({"os": "linux", "port": 51124, "machine": "b3", "script": "#!/bin/sh\nexec x\n"}, "m")
+    assert "--log-file" not in lin["text"]
+
+
+def test_one_failed_probe_stops_the_others(stub_cfg, monkeypatch):
+    """the first machine to fail stops every other probe; the error names that machine only"""
+    import threading as th
+    stub_cfg.update({"box1": dict(A1), "box3": dict(A3)})
+    model = {"model_id": "m", "llama_bin": "/c/llama-cascade-server", "servers": ["box1", "box3"],
+             "flags": {"ctx-size": 4096}}
+    monkeypatch.setattr(cascade_tune.cfg, "get_model", lambda mid: dict(model))
+    import local_node
+    import tuner as tuner_mod
+    monkeypatch.setattr(local_node, "is_local", lambda m: m.get("name") == "box1")
+    monkeypatch.setattr(cascade_tune, "_probe_model", lambda m, rules: m)
+    monkeypatch.setattr(cascade_tune, "cache_dir", lambda: str(__import__("tempfile").mkdtemp()))
+    stopped = th.Event()
+
+    def master(model_id, m, mach, port, cdir, force, log, stop):
+        while not stop():
+            cascade_tune.time.sleep(0.05)
+        stopped.set()
+        raise cascade_tune.CascadeTuneError("probe cancelled")
+
+    def peer(model_id, m, p, cdir, force, log, stop):
+        raise cascade_tune.CascadeTuneError("box3: probe failed (exit 1): CUDA error: out of memory")
+
+    monkeypatch.setattr(cascade_tune, "probe_master", master)
+    monkeypatch.setattr(cascade_tune, "probe_peer", peer)
+    done = {}
+    monkeypatch.setattr(tuner_mod, "_cancelled", lambda mid: False)
+    monkeypatch.setattr(tuner_mod, "_log", lambda mid, msg: None)
+    monkeypatch.setattr(tuner_mod, "set_progress", lambda *a, **k: None)
+    with tuner_mod._JOB_LOCK:
+        tuner_mod._JOBS["m"] = {"state": "running", "log": []}
+    orig = tuner_mod._JOBS["m"]
+    cascade_tune._worker("m", 18399, False, ctx_override=4096)
+    assert stopped.is_set()
+    assert orig.get("ok") is False and "out of memory" in orig.get("detail", "") and "cancelled" not in orig["detail"]
+
+
+def test_cascade_refuses_what_it_does_not_serve():
+    cbin = "/c/llama-cascade-server"
+    assert cascade_tune.unserved_features({"flags": {"mmproj": "/m/mmproj.gguf", "embeddings": True}}) == [
+        "image or audio input (mmproj)", "embeddings"]
+    with pytest.raises(ValueError, match="does not serve image or audio input"):
+        cascade_tune.check_servable({"llama_bin": cbin, "flags": {"mmproj": "/m/p.gguf"}})
+    cascade_tune.check_servable({"llama_bin": cbin, "flags": {"ctx-size": 4096, "embeddings": False}})
+    cascade_tune.check_servable({"llama_bin": "/opt/llama-server", "flags": {"mmproj": "/m/p.gguf"}})  # stock: fine

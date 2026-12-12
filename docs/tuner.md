@@ -102,6 +102,16 @@ command line (`--cascade-stage-listen 0.0.0.0:PORT`, `--cascade-probe-out report
 a stock model's per-model rpc-servers, a custom runtime's server. It runs after llama-swap's unload, so leftovers of a
 crash or a hard kill go too. A Cascade model's swap script also has a `--stop` mode, which its cmdStop runs.
 
+**A tune ends with the farm.** Every probe and trial server a tune starts (here or on a peer) is recorded in
+`tune-procs.json` while it runs; a restart (UI-only or full) stops them all, and so does the app when it starts, for
+anything left by a crash. A page reloaded mid-tune reopens its progress, and a form tune still fills the form.
+
+**Failures.** One machine's probe failing fails the tune: the other machines stop probing at once, and the tune log
+shows the failed probe's last output lines with the line that explains it. Peer probes write `probe.out` next to
+their script; on Windows the engine writes it itself (`--log-file`), because a process an agent starts has no
+console (the engine drops a console window made only for it, so no stray Ctrl+C can stop it). Windows stage
+servers log to `stage-<port>.log` next to their script.
+
 **Binary override per box** (model form, advanced): `llama_bins: {machine: path}` sets the server binary this
 model runs on that box, for any engine: the llama-server a single-box model starts on a peer, and a Cascade stage. A
 Windows box needs its own path when the model's binary is a Linux path. Empty boxes use the model's binary (Linux) or

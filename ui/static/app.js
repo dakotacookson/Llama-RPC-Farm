@@ -6720,7 +6720,13 @@ async function tuneStart(modelId, btn, formModel) {
     if (formModel) body.model = formModel;
     await api("POST", `/api/models/${encodeURIComponent(modelId)}/tune/start`, body);
   } catch (err) { box.innerHTML = `<p class="status-bad">Tune failed to start: ${escHtml(err.message)}</p>`; return; }
-  const t0 = Date.now();
+  tuneFollow(modelId, formModel, Date.now());
+}
+
+// follow a running tune: the progress overlay, the log under the form, and at the end the result
+// (into the form for a Cascade form tune). A reloaded page calls it again for tunes still running.
+function tuneFollow(modelId, formModel, t0) {
+  const box = $("#model-test-results");
   document.getElementById("tune-overlay")?.remove();
   tuneOverlay(modelId, null, t0);
   if (_tuneTimer) clearInterval(_tuneTimer);
@@ -6731,7 +6737,7 @@ async function tuneStart(modelId, btn, formModel) {
       const log = (s.log || []).slice(-15).map(l => escHtml(l)).join("\n");
       const w = s.winner && s.winner.engine === "cascade" ? `Cascade ${s.winner.summary}${s.winner.probe_cached ? " (probe report reused)" : ""}`
         : s.winner ? `ctx=${s.winner["ctx-size"]} kv=${s.winner.kv} mtp=${s.winner.mtp}${s.winner.mtp_n ? "/n" + s.winner.mtp_n : ""} split=${s.winner.split || "fit"} ub=${s.winner.ubatch} fa=${s.winner.flash} ${s.winner.tps} tok/s headroom=${s.winner.min_free_gb ?? "?"}GB ${s.winner.safe ? "SAFE" : "UNSAFE"}` : "";
-      box.innerHTML = `<p>Tune ${escHtml(modelId)}: <b>${escHtml(s.state)}</b>`
+      if (box) box.innerHTML = `<p>Tune ${escHtml(modelId)}: <b>${escHtml(s.state)}</b>`
         + (s.winner ? ` — WINNER ${escHtml(w)} (${s.winner.apply ? "in the form, not saved yet" : "saved"})` : "")
         + (s.detail ? ` — ${escHtml(s.detail)}` : "")
         + `</p><pre>${log}</pre>`
@@ -6741,6 +6747,10 @@ async function tuneStart(modelId, btn, formModel) {
         const rb = $("#tune-reload");
         if (rb) rb.onclick = () => loadModels();
         if (s.ok && s.winner && s.winner.apply && formModel) {
+          if (($("#model-original-id")?.value || $("#mo-id")?.value || "").trim() !== modelId) {
+            // a reloaded page: open the model's form first, as the tune was started from it
+            modelFormLoad(formModel, !!(await api("GET", "/api/models").then(r => (r.models || r).some(x => x.model_id === modelId)).catch(() => false)));
+          }
           applyTuneToForm(formModel, s.winner.apply);
           toast(`Tune result is in the form for ${modelId}: review it, then Save to keep it`, "ok", 12000);
         } else if (s.ok && s.winner) toast(s.winner.engine === "cascade" ? `Tuned ${modelId} (Cascade): ${s.winner.summary}`
@@ -6749,6 +6759,16 @@ async function tuneStart(modelId, btn, formModel) {
     } catch (err) { /* keep polling */ }
   }, 5000);
 }
+
+// a page reloaded mid-tune picks the tune back up
+async function tuneResume() {
+  try {
+    const r = await api("GET", "/api/tune/running");
+    const t = (r.tunes || [])[0];
+    if (t) tuneFollow(t.model_id, t.form || null, t.started ? t.started * 1000 : Date.now());
+  } catch (e) { /* no tune or no access: nothing to resume */ }
+}
+window.addEventListener("DOMContentLoaded", () => setTimeout(tuneResume, 1200));
 
 on("#model-tune", "click", async (e) => {
   // Cascade: tune the form as it is (nothing saved or pushed); the result

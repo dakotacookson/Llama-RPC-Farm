@@ -242,6 +242,7 @@ def _cmd_quote(a):
 
 
 PROBE_OUT = "probe.out"
+PROBE_CONSOLE_OUT = "probe.console.out"
 
 
 def peer_probe_script(peer, bin_path, args, env, report_name="report.json.tmp", exit_name="probe.exit"):
@@ -249,10 +250,14 @@ def peer_probe_script(peer, bin_path, args, env, report_name="report.json.tmp", 
     exit_name and its output in PROBE_OUT next to the script, whatever the agent does with its own log, so the farm
     can tell success from failure and show why"""
     if _peer_os(peer) == "windows":
-        lines = ["@echo off", "setlocal", 'cd /d "%~dp0"', f"del /q {exit_name} {report_name} {PROBE_OUT} 2>nul"]
+        # the probe writes its own log: started by an agent it may have no console, and a console Windows opens for
+        # it does not take cmd's redirect (the redirect file gets what cmd itself prints)
+        lines = ["@echo off", "setlocal", 'cd /d "%~dp0"',
+                 f"del /q {exit_name} {report_name} {PROBE_OUT} {PROBE_CONSOLE_OUT} 2>nul"]
         lines += [f'set "{k}={str(v).replace("%", "%%")}"' for k, v in sorted(env.items())]
         lines.append(" ".join(_cmd_quote(x) for x in [bin_path, "--cascade-probe"] + list(args)
-                              + ["--cascade-probe-out", report_name]) + f" >{PROBE_OUT} 2>&1")
+                              + ["--cascade-probe-out", report_name, "--log-file", PROBE_OUT])
+                     + f" >{PROBE_CONSOLE_OUT} 2>&1")
         lines.append(f">{exit_name} echo %ERRORLEVEL%")
         return "\r\n".join(lines) + "\r\n"
     lines = ["#!/bin/bash", 'cd "$(dirname "$0")" || exit 1', f"rm -f {exit_name} {report_name} {PROBE_OUT}"]
@@ -429,7 +434,9 @@ def probe_peer(model_id, model, peer, cdir, force, log, cancelled):
             code = r.read().decode("utf-8", "replace").strip()
         if code != "0":
             raise _fail(peer["name"], f"probe failed (exit {code})", f"{out_path} on the peer",
-                        _peer_tail(peer, out_path) or _peer_tail(peer, log_path), log)
+                        "\n".join(t for t in (_peer_tail(peer, out_path),
+                                              _peer_tail(peer, _peer_path(peer, d, PROBE_CONSOLE_OUT)) if win else "")
+                                   if t) or _peer_tail(peer, log_path), log)
         try:
             with agent_client.file_read_stream(peer, report_path, timeout=300) as r:
                 data = r.read()
@@ -559,6 +566,31 @@ def script_env(text):
     return env
 
 
+_UNSERVED = (("mmproj", "image or audio input (mmproj)"), ("embeddings", "embeddings"), ("embedding", "embeddings"),
+             ("reranking", "reranking"), ("rerank", "reranking"), ("pooling", "embeddings (pooling)"))
+
+
+def unserved_features(model):
+    """what a model asks for that the Cascade server does not serve (README: Known gaps): [] when none"""
+    flags = (model or {}).get("flags") or {}
+    out = []
+    for key, what in _UNSERVED:
+        v = flags.get(key, flags.get("--" + key))
+        if v not in (None, False, "", "none") and what not in out:
+            out.append(what)
+    return out
+
+
+def check_servable(model):
+    """raise ValueError when a Cascade model asks for what Cascade does not serve"""
+    if not is_cascade_bin((model or {}).get("llama_bin")):
+        return
+    missing = unserved_features(model)
+    if missing:
+        raise ValueError(f"the Cascade server does not serve {', '.join(missing)}: remove those flags, or use a stock "
+                         f"llama-server binary for this model")
+
+
 APPLY_FIELDS = ("servers", "device_order", "tensor_split", "tensor_split_mode", "flags", "cascade_plan")
 
 
@@ -633,6 +665,7 @@ def start(model_id, port, force_probe=False, use_all=False, ctx=None, model=None
     model: the form as it is on the page; the tune then saves nothing and puts the result in winner["apply"]
     for the form. Without it the saved model is tuned and the result saved (scripts, the API)."""
     import tuner
+    check_servable(model if model is not None else cfg.get_model(model_id))
     try:
         ctx = int(ctx or 0)
     except (TypeError, ValueError):
@@ -647,7 +680,8 @@ def start(model_id, port, force_probe=False, use_all=False, ctx=None, model=None
         port = tuner._pick_port(port)
         tuner._JOBS[model_id] = {"model_id": model_id, "state": "running", "engine": "cascade", "log": [],
                                  "progress": {"pct": 1, "step": "starting", "items": {}},
-                                 "port": port}
+                                 "port": port, "started": time.time(),
+                                 "form": model}  # the page's unsaved form: a reloaded page puts the result back in it
     t = threading.Thread(target=_worker, args=(model_id, port, force_probe, use_all, ctx, model), daemon=True)
     with tuner._JOB_LOCK:
         tuner._JOBS[model_id]["thread"] = t
@@ -703,6 +737,9 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
 
         names = [master["name"]] + [p["name"] for p in peers]
         finished = []
+        # one machine failing fails the tune: the others stop at once rather than probe on for minutes
+        failed = threading.Event()
+        stop = lambda: cancelled() or failed.is_set()
 
         def run(fn, m, *a):
             progress(items={m["name"]: "probing"})
@@ -710,18 +747,24 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
                 results[m["name"]] = fn(*a)
                 progress(items={m["name"]: "probe reused" if results[m["name"]][1] else "probed"})
             except Exception as e:
-                errors.append(str(e))
-                log(f"FAILED {e}")
-                progress(items={m["name"]: "failed"})
+                if failed.is_set() and not cancelled() and "probe cancelled" in str(e):
+                    progress(items={m["name"]: "stopped"})  # stopped because another machine failed
+                else:
+                    errors.append(str(e))
+                    log(f"FAILED {e}")
+                    if not cancelled():
+                        log("stopping the other machines' probes: the tune needs every machine")
+                    failed.set()
+                    progress(items={m["name"]: "failed"})
             finished.append(m["name"])
             progress(5 + 70 * len(finished) // len(names),
                      f"probing: {len(finished)} of {len(names)} machines done")
 
         threads = [threading.Thread(target=run, args=(probe_master, master, model_id, pmodel, master, port, cdir,
-                                                      force_probe, log, cancelled), daemon=True)]
+                                                      force_probe, log, stop), daemon=True)]
         for p in peers:
             threads.append(threading.Thread(target=run, args=(probe_peer, p, model_id, pmodel, p, cdir, force_probe,
-                                                              log, cancelled), daemon=True))
+                                                              log, stop), daemon=True))
         log(f"probing {len(threads)} machine(s) at once: {', '.join(names)}")
         progress(5, f"probing {len(names)} machines at once (minutes per machine on the first run)")
         for t in threads:

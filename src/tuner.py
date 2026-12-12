@@ -399,7 +399,16 @@ def job_status(model_id):
     j = _job(model_id)
     if not j:
         return {"model_id": model_id, "state": "idle"}
-    return {k: v for k, v in j.items() if k != "thread"}
+    return {k: v for k, v in j.items() if k not in ("thread", "form")}
+
+
+def running_tunes():
+    """tunes still running, for a page that was reloaded mid-tune: it reopens their progress, and puts a form
+    tune's result back into the form it was started from"""
+    with _JOB_LOCK:
+        return [{"model_id": mid, "engine": j.get("engine", "stock"), "started": j.get("started"),
+                 "form": j.get("form")}
+                for mid, j in _JOBS.items() if j.get("state") == "running"]
 
 
 def _wait_healthy(port, timeout_s=900, interval_s=3):
@@ -755,7 +764,7 @@ def start_tune(model_id, target_tps=None, port=18399,
             return job_status(model_id)
         port = _pick_port(port)
         _JOBS[model_id] = {"model_id": model_id, "state": "running",
-                           "log": [], "target_tps": target_tps, "port": port,
+                           "log": [], "target_tps": target_tps, "port": port, "started": time.time(),
                            "progress": {"pct": 1, "step": "starting", "items": {}}}
     _log(model_id, f"tune port {port}")
     t = threading.Thread(target=_tune_worker,

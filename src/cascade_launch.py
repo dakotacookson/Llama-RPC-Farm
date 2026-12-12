@@ -48,9 +48,28 @@ def _stage_file(stage, model_id):
     return mod.join(home, *PEER_DIR.split("/"), model_id, f"stage-{stage['port']}{'.cmd' if win else '.sh'}")
 
 
+def with_log_file(cmd_text, log_name):
+    """a Windows .cmd with --log-file added to its command line (the line ending in %*, else the last one): a
+    background Cascade process on Windows has no console to write to, so it writes its own log next to the script"""
+    if not cmd_text.strip() or "--log-file" in cmd_text:
+        return cmd_text
+    lines = cmd_text.replace("\r\n", "\n").split("\n")
+    arg = f'--log-file "%~dp0{log_name}"'
+    idx = next((i for i in range(len(lines) - 1, -1, -1) if lines[i].rstrip().endswith(" %*")), None)
+    if idx is not None:
+        lines[idx] = lines[idx].rstrip()[:-3] + f" {arg} %*"
+    else:
+        idx = max(i for i, x in enumerate(lines) if x.strip())
+        lines[idx] = lines[idx].rstrip() + f" {arg}"
+    return "\r\n".join(lines)
+
+
 def stage_payload(stage, model_id):
     """the /files/write body that puts a stage script on its peer"""
-    body = {"path": _stage_file(stage, model_id), "text": stage.get("script") or "", "create_parents": True}
+    text = stage.get("script") or ""
+    if stage.get("os") == "windows":
+        text = with_log_file(text, f"stage-{int(stage.get('port') or 0)}.log")
+    body = {"path": _stage_file(stage, model_id), "text": text, "create_parents": True}
     if stage.get("os") != "windows":
         body["mode"] = 0o755
     return body

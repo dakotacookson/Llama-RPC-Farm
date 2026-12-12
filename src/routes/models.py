@@ -349,6 +349,11 @@ async def save_model(m: ModelConfigIn, request: Request):
     mid = (m.model_id or "").strip()
     if not mid:
         raise HTTPException(status_code=400, detail="model_id is required")
+    import cascade_tune
+    try:
+        cascade_tune.check_servable({"llama_bin": m.llama_bin, "flags": m.flags or {}})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     # Snapshot the on-disk variant labels BEFORE saving so we can tell which
     # variants this request just created (and grant only those).
     _model_file = os.path.join(cfg.MODELS_DIR, f"{mid}.yaml")
@@ -871,6 +876,12 @@ async def tune_start(model_id: str, t: TuneStartIn):
             t.force_probe, t.ctx_size, t.model)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/api/tune/running")
+async def tune_running():
+    import tuner
+    return {"tunes": tuner.running_tunes()}
 
 
 @router.get("/api/models/{model_id}/tune/status")
