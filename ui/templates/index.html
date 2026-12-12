@@ -2420,13 +2420,13 @@ technical | bugs, errors, login problems</textarea></label>
             <div style="margin-top:12px">
               <div class="hint" style="margin-bottom:6px">Insert variable at cursor</div>
               <div class="row" id="addons-agent-prompt-sections" style="gap:6px;flex-wrap:wrap">
-                <button type="button" class="hw-chip" data-prompt-var="assistant_name"><span class="chip-name">{{assistant_name}}</span></button>
-                <button type="button" class="hw-chip" data-prompt-var="user"><span class="chip-name">{{user}}</span></button>
-                <button type="button" class="hw-chip" data-prompt-var="model"><span class="chip-name">{{model}}</span></button>
-                <button type="button" class="hw-chip" data-prompt-var="profile.id"><span class="chip-name">{{profile.id}}</span></button>
-                <button type="button" class="hw-chip" data-prompt-var="profile.name"><span class="chip-name">{{profile.name}}</span></button>
-                <button type="button" class="hw-chip" data-prompt-var="memory.collection"><span class="chip-name">{{memory.collection}}</span></button>
-                <button type="button" class="hw-chip" data-prompt-var="memory.mode"><span class="chip-name">{{memory.mode}}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="assistant_name"><span class="chip-name">{% raw %}{{assistant_name}}{% endraw %}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="user"><span class="chip-name">{% raw %}{{user}}{% endraw %}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="model"><span class="chip-name">{% raw %}{{model}}{% endraw %}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="profile.id"><span class="chip-name">{% raw %}{{profile.id}}{% endraw %}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="profile.name"><span class="chip-name">{% raw %}{{profile.name}}{% endraw %}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="memory.collection"><span class="chip-name">{% raw %}{{memory.collection}}{% endraw %}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="memory.mode"><span class="chip-name">{% raw %}{{memory.mode}}{% endraw %}</span></button>
               </div>
             </div>
             <div class="row" style="gap:8px; align-items:center; margin-top:14px">
