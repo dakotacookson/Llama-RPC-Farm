@@ -394,7 +394,10 @@ var localCommands = []commandSpec{
 }
 
 type layoutMsg struct{}
-type chatsMsg struct{ chats []api.Chat }
+type chatsMsg struct {
+	chats  []api.Chat
+	active string
+}
 type configMsg struct{ cfg api.Config }
 type settingsMsg struct{ settings api.Settings }
 type chatLoadedMsg struct{ chat api.Chat }
@@ -605,7 +608,7 @@ func (m *Model) loadChats() tea.Cmd {
 		if err := m.client.Get(ctx, "/api/assistant/chats", &out); err != nil {
 			return errMsg{err}
 		}
-		return chatsMsg{out.Chats}
+		return chatsMsg{out.Chats, out.Active}
 	}
 }
 
@@ -860,9 +863,13 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.pushToast("restored an interrupted message — /retry to resend", "warn")
 			}
 			found := false
-			if m.opts.Chat != "" {
+			want := m.opts.Chat
+			if want == "" {
+				want = msg.active
+			}
+			if want != "" {
 				for _, c := range m.chats {
-					if c.ID == m.opts.Chat {
+					if c.ID == want {
 						m.chat = c
 						found = true
 						break
