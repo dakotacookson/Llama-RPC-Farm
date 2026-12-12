@@ -100,6 +100,15 @@ def _clean_capabilities(vals) -> dict:
     return {str(x).strip(): True for x in (vals or []) if str(x).strip()}
 
 
+def style_for(slug: str) -> str:
+    val = ""
+    for g in for_agent(slug):
+        s = str(g.get("style") or "").strip().lower()
+        if s:
+            val = s
+    return val
+
+
 def capabilities_for(slug: str) -> dict:
     out = {}
     for g in for_agent(slug):
@@ -115,6 +124,7 @@ def save_group(data: dict) -> dict:
         "id": gid,
         "name": str(data.get("name") or gid).strip()[:120],
         "description": str(data.get("description") or "").strip()[:2000],
+        "style": str(data.get("style") or "").strip().lower()[:40],
         "agents": [str(x).strip()[:100] for x in (data.get("agents") or [])
                    if str(x).strip()],
         "permissions": _clean_permissions(data.get("permissions")),

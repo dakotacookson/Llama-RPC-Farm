@@ -2388,6 +2388,7 @@ technical | bugs, errors, login problems</textarea></label>
           <input id="addons-agent-group-new-desc" placeholder="Description" style="flex:1; min-width:200px">
           <select id="addons-agent-group-new-edit" title="Group edit policy"><option value="ask">edit: ask</option><option value="allow">edit: allow</option><option value="deny">edit: deny</option></select>
           <select id="addons-agent-group-new-shell" title="Group shell policy"><option value="ask">shell: ask</option><option value="allow">shell: allow</option><option value="deny">shell: deny</option></select>
+          <select id="addons-agent-group-new-style" title="Group style"><option value="">Inherit from group</option><option value="general">general</option><option value="engineering">engineering</option><option value="roleplay">roleplay</option><option value="research">research</option><option value="writing">writing</option><option value="review">review</option></select>
         </div>
         <input id="addons-agent-group-new-agents" placeholder="Agent IDs, comma separated" style="width:100%;box-sizing:border-box;margin-top:8px">
         <div class="hint" style="margin-top:10px">Tool access inherited by member agents</div>
@@ -2420,6 +2421,7 @@ technical | bugs, errors, login problems</textarea></label>
           <input id="addons-agent-group-desc" placeholder="Description" style="flex:1; min-width:200px">
           <select id="addons-agent-group-edit" title="Group edit policy"><option value="ask">edit: ask</option><option value="allow">edit: allow</option><option value="deny">edit: deny</option></select>
           <select id="addons-agent-group-shell" title="Group shell policy"><option value="ask">shell: ask</option><option value="allow">shell: allow</option><option value="deny">shell: deny</option></select>
+          <select id="addons-agent-group-style" title="Group style"><option value="">Inherit from group</option><option value="general">general</option><option value="engineering">engineering</option><option value="roleplay">roleplay</option><option value="research">research</option><option value="writing">writing</option><option value="review">review</option></select>
         </div>
         <input id="addons-agent-group-agents" placeholder="Agent IDs, comma separated" style="width:100%;box-sizing:border-box;margin-top:8px">
         <div class="hint" style="margin-top:10px">Tool access inherited by member agents</div>
@@ -2455,6 +2457,7 @@ technical | bugs, errors, login problems</textarea></label>
           <select id="addons-agents-terminal" title="Terminal/shell policy">
             <option value="ask">terminal: ask</option><option value="allow">terminal: allow</option><option value="deny">terminal: deny</option>
           </select>
+          <select id="addons-agents-style" title="Agent style"><option value="">General</option><option value="general">general</option><option value="engineering">engineering</option><option value="roleplay">roleplay</option><option value="research">research</option><option value="writing">writing</option><option value="review">review</option></select>
         </div>
         <textarea id="addons-agents-body" rows="6" placeholder="Role prompt — responsibilities, rules, output format" style="width:100%; box-sizing:border-box; margin-top:8px"></textarea>
         <div class="row" style="gap:8px; align-items:center; margin-top:8px">
@@ -2482,6 +2485,7 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="row" style="gap:8px; flex-wrap:wrap; margin-top:10px">
               <label>Edit policy <select id="addons-agent-edit-policy"><option value="allow">allow</option><option value="ask">ask</option><option value="deny">deny</option></select></label>
               <label>Shell policy <select id="addons-agent-edit-terminal"><option value="allow">allow</option><option value="ask">ask</option><option value="deny">deny</option></select></label>
+              <label>Style <select id="addons-agent-edit-style"><option value="">Inherit from group</option><option value="general">general</option><option value="engineering">engineering</option><option value="roleplay">roleplay</option><option value="research">research</option><option value="writing">writing</option><option value="review">review</option></select></label>
               <button type="button" class="hw-chip" id="addons-agent-edit-isolated" data-on="1" aria-pressed="true" title="Isolate this agent's brain, Obsidian, and Qdrant memory"><i class="fa-solid fa-shield-halved"></i><span class="chip-name">Isolated memory</span></button>
             </div>
             <div style="margin-top:12px">

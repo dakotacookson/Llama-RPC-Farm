@@ -78,6 +78,9 @@ CAPABILITIES = ("board", "kanban", "automations", "subagents",
                 "memory", "terminal", "mcp", "code", "docs",
                 "skills", "machines")
 
+STYLES = ("general", "engineering", "roleplay", "research", "writing",
+          "review")
+
 
 CAPABILITY_TOOLS = {
     "docs": ["docs_list", "docs_search", "docs_read"],
@@ -98,6 +101,31 @@ CAPABILITY_TOOLS = {
                "skill_delete", "skill_import", "skill_curate"],
     "machines": ["machine_list", "machine_select"],
 }
+
+
+def style(slug: str) -> str:
+    with _OWNERS_LOCK:
+        rec = _meta_load().get(str(slug or "")) or {}
+    return str(rec.get("style") or "").strip().lower()
+
+
+def set_style(slug: str, value: str) -> str:
+    slug = str(slug or "").strip()
+    if not _SLUG_RE.match(slug):
+        raise ValueError("invalid agent id")
+    val = str(value or "").strip().lower()
+    if val and val not in STYLES:
+        raise ValueError("unknown style")
+    with _OWNERS_LOCK:
+        data = _meta_load()
+        rec = data.get(slug) if isinstance(data.get(slug), dict) else {}
+        if val:
+            rec["style"] = val
+        else:
+            rec.pop("style", None)
+        data[slug] = rec
+        _meta_save(data)
+    return val
 
 
 def capabilities(slug: str) -> dict:
@@ -339,6 +367,7 @@ def _profile(slug: str, text: str) -> dict:
         "name": str(meta.get("name") or _title(slug, body)),
         "mode": "subagent",
         "description": str(meta.get("description") or ""),
+        "style": str(meta.get("style") or "").strip().lower(),
         "system": body.strip(),
         "model": "" if str(meta.get("model") or "").lower() in (
             "", "inherit") else str(meta.get("model") or ""),
@@ -362,6 +391,7 @@ def list_agents(token: str = "", admin: bool = False) -> list:
         except OSError:
             continue
         p = _profile(slug, text)
+        p["style"] = style(slug) or p.get("style") or ""
         p["owner_name"] = own.get("name") or ""
         p["isolated"] = isolation(slug)
         out.append(p)

@@ -104,6 +104,7 @@ class AgentPatchIn(pydantic.BaseModel):
     edit: str | None = None
     terminal: str | None = None
     isolated: bool | None = None
+    style: str | None = None
     capabilities: dict | None = None
     prompt_sections: dict | None = None
 
@@ -115,6 +116,7 @@ class AgentIn(pydantic.BaseModel):
     model: str = ""
     edit: str = "ask"
     terminal: str = "ask"
+    style: str = ""
 
 
 class ContentIn(pydantic.BaseModel):
@@ -148,6 +150,8 @@ async def list_agents(r: Request):
             "owner_name": (p.get("owner_name") or ("farm" if not custom else "")),
             "custom": custom,
             "isolated": bool(agents.isolation(sid)),
+            "style": (agents.style(sid)
+                      or agent_groups.style_for(sid)),
             "capabilities": _caps(sid),
             "prompt_sections": agents.prompt_sections(sid),
         })
@@ -171,6 +175,8 @@ async def list_agents(r: Request):
             "owner_name": p.get("owner_name") or "",
             "custom": True,
             "isolated": bool(agents.isolation(sid)),
+            "style": (agents.style(sid)
+                      or agent_groups.style_for(sid)),
             "capabilities": _caps(sid),
             "prompt_sections": agents.prompt_sections(sid),
         })
@@ -191,6 +197,7 @@ class AgentGroupIn(pydantic.BaseModel):
     agents: list[str] = []
     permissions: list[dict] = []
     capabilities: dict | list = {}
+    style: str = ""
     instructions: str = ""
 
 
@@ -235,6 +242,8 @@ async def create_agent(k: AgentIn, r: Request):
         slug = agents.create_agent(
             k.name, k.description, k.body, model=k.model,
             edit=k.edit, terminal=k.terminal, guard=_guard(actor))
+        if k.style:
+            agents.set_style(slug, k.style)
     except Exception as e:
         raise HTTPException(400, str(e))
     _claim(actor, slug)
@@ -281,6 +290,8 @@ async def get_agent(slug: str, r: Request):
                 "terminal": _perm(prof, "shell", "deny"),
                 "model": prof.get("model") or "",
                 "isolated": agents.isolation(slug),
+                "style": (agents.style(slug)
+                          or agent_groups.style_for(slug)),
                 "capabilities": _caps(slug),
                 "capability_group_defaults": _group_caps(slug),
                 "capability_overrides": agents.capabilities(slug),
@@ -302,6 +313,8 @@ async def get_agent(slug: str, r: Request):
             "terminal": _perm(prof, "shell", "ask"),
             "model": prof.get("model") or "",
             "isolated": agents.isolation(slug),
+            "style": (agents.style(slug)
+                      or agent_groups.style_for(slug)),
             "capabilities": _caps(slug),
             "capability_group_defaults": _group_caps(slug),
             "capability_overrides": agents.capabilities(slug),
@@ -372,6 +385,8 @@ async def patch_agent(slug: str, k: AgentPatchIn, r: Request):
             agents.set_capabilities(slug, k.capabilities)
         if k.prompt_sections is not None:
             agents.set_prompt_sections(slug, k.prompt_sections)
+        if k.style is not None:
+            agents.set_style(slug, k.style)
     except Exception as e:
         raise HTTPException(400, str(e))
     return {"ok": True, "slug": slug}

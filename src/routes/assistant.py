@@ -750,6 +750,9 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
             caps.update(_agent_groups.capabilities_for(aid))
             caps.update(_agent_mem_store.capabilities(aid))
             p["capabilities"] = caps
+            p["style"] = (_agent_mem_store.style(aid)
+                          or _agent_groups.style_for(aid)
+                          or str(p.get("style") or ""))
             if groups:
                 p["permissions"] = list(p.get("permissions") or []) + [
                     x for g in groups for x in (g.get("permissions") or [])]
@@ -5098,6 +5101,29 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         def repl(m):
             return str(vals.get(m.group(1), m.group(0)))
         return _re.sub(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}", repl, text or "")
+    _style = str((_profile or {}).get("style") or "").strip().lower()
+    if _style in ("roleplay", "narrative"):
+        _persona = str((_profile or {}).get("system") or "").strip()
+        if not _persona:
+            _persona = ("You are a character in a collaborative roleplay. "
+                        "Stay in character and write the scene from the "
+                        "character's point of view.")
+        lines = [
+            _render_vars(_persona),
+            "Roleplay mode: stay in character. Do not break the scene to "
+            "explain, summarize, analyze, or give meta-commentary.",
+            "Write narrative prose with concrete sensory detail and dialogue. "
+            "Use long, flowing paragraphs where the scene calls for it.",
+            "Length: 2-4 paragraphs or end at a natural scene beat, whichever "
+            "comes first. Do not pad, recap, or continue indefinitely just "
+            "because you can. Stop when the beat lands.",
+            "Do not use tools, todos, boards, sub-agents, automations, memory "
+            "writes, or status updates unless the user explicitly steps out "
+            "of the scene and asks for an action.",
+        ]
+        if user:
+            lines.append(f"Current user: {user}.")
+        return "\n\n".join(lines)
     parts = [
         "You are the Llama RPC Farm assistant. Be concise, practical, and honest "
         "about what you can access. Use a tool only when it is available and "
