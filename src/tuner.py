@@ -1151,21 +1151,27 @@ def probe_link_mbps(machine, size_mb=32):
     return mbps
 
 
+def has_avx(flags):
+    """whether a CPU flags list (lscpu / cpuinfo, space separated) has AVX"""
+    return "avx" in str(flags or "").split()
+
+
 def virt_info(machine=None):
     """Virtualization + CPU truth for a box (Proxmox/KVM guests lie about
     PCIe link state and hide cpufreq — measured Mbps is truth, vPCIe is
     not). Returns dict; best-effort, never raises."""
     import subprocess
-    info = {"virt": "", "cpu": "", "rebar": ""}
+    info = {"virt": "", "cpu": "", "rebar": "", "avx": None}
     import local_node as _ln
     if machine is not None and not _ln.is_local(machine):
         try:
             d = agent_client.system_detail(machine)
+            flags = str(d.get("cpu_flags") or "")
             return {
                 "virt": d.get("virt") or "bare?",
-                "cpu": (str(d.get("cpu_model") or "") + " " +
-                        str(d.get("cpu_flags") or ""))[:160],
+                "cpu": (str(d.get("cpu_model") or "") + " " + flags)[:160],
                 "rebar": d.get("rebar") or "",
+                "avx": has_avx(flags) if flags else None,
             }
         except Exception:
             return info
@@ -1187,6 +1193,8 @@ def virt_info(machine=None):
                           for e in _js.loads(cpu).get("lscpu", [])}
                 info["cpu"] = (fields.get("Model name", "") + " " +
                                fields.get("Flags", ""))[:160]
+                if fields.get("Flags"):
+                    info["avx"] = has_avx(fields["Flags"])
             except Exception:
                 pass
         # Resizable BAR: large VRAM windows need it for full-speed access
@@ -1951,11 +1959,10 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
                        f"KV pairs tested (uniform q8/f16/q4 + k4-f16 mixes)")
         for _vn, _vi in (est.get("virt") or {}).items():
             _fl = _vi.get("cpu", "")
-            import re as _re2
-            _avx = bool(_re2.search(r"(^|\s)avx(\s|$)", _fl))
+            _avx = _vi.get("avx")
             _log(model_id, f"virt {_vn}: {_vi.get('virt') or '?'} "
                            f"cpu={(_fl.split('  ')[0] if _fl else '?')[:40]} "
-                           f"avx={'yes' if _avx else 'NO (set Proxmox CPU type to host!)'} "
+                           f"avx={'?' if _avx is None else 'yes' if _avx else 'NO (set the VM CPU type to host)'} "
                                f"rebar={_vi.get('rebar') or '?'}")
         has_mtp = bool(d.get("has_mtp"))  # file carries MTP tensors
         # exact fit verdict from llama.cpp itself (llama-fit-params):
