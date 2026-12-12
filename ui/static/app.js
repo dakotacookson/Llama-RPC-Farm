@@ -6487,7 +6487,9 @@ async function loadModels() {
       };
       tr.querySelector('[data-act="check"]').onclick = (e) => testModel(m.model_id, e.currentTarget);
       const tuneBtn = tr.querySelector('[data-act="tune"]');
-      if (tuneBtn) tuneBtn.onclick = (e) => tuneStart(m.model_id, e.currentTarget);
+      // Cascade: open the model's form and tune it there, so the result lands in the form for the user to Save
+      if (tuneBtn) tuneBtn.onclick = (e) => isCascadeBinPath(m.llama_bin) ? tuneInForm(m)
+        : tuneStart(m.model_id, e.currentTarget);
       tr.querySelector('[data-act="delfiles"]').onclick = async (e) => {
         const btn = e.currentTarget;
         if (!armed(btn, "Delete files")) return;
@@ -6679,6 +6681,19 @@ function tuneOverlay(modelId, s, t0) {
     const c = back.querySelector("#to-cancel"); if (c) c.remove();
     back.querySelector("#to-hide").textContent = "Close";
   }
+}
+
+// models list Tune on a Cascade model: open its form, wait until its hardware chips are on it, then the form's Tune
+async function tuneInForm(m) {
+  selectedModelId = m.model_id;
+  const chipList = $("#mo-servers-chip-list");
+  if (chipList) chipList._loadedFor = null;
+  modelFormLoad(m, true);
+  for (let i = 0; i < 100 && !(chipList && chipList._loadedFor === m.model_id); i++) {
+    await new Promise(r => setTimeout(r, 100));
+  }
+  if (!chipList || chipList._loadedFor !== m.model_id) { toast("The model form did not load: open it and press Tune there", "bad"); return; }
+  $("#model-tune").click();
 }
 
 // put a Cascade Tune result into the model form (unsaved): the user reviews it and presses Save
@@ -6922,6 +6937,7 @@ async function renderModelServers(m) {
 
   chipList._selectedHardware = selectedHardware;
   chipList._machinesData = machines;
+  chipList._loadedFor = m.model_id || "";
   chipList.querySelectorAll("input[type=checkbox]").forEach(cb => {
     cb.onchange = () => {
       if (cb.checked) selectedHardware.add(cb.value);
