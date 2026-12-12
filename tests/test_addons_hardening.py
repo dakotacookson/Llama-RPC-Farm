@@ -120,7 +120,7 @@ def test_chunk_text_overlaps():
 
 
 def test_ingest_rejects_dim_mismatch(monkeypatch):
-    async def fake_embed(model, texts, batch=32):
+    async def fake_embed(model, texts, batch=32, **_kw):
         return [[1.0, 2.0, 3.0] for _ in texts]
 
     monkeypatch.setattr(ingest, "embed_texts", fake_embed)

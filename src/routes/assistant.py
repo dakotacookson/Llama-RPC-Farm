@@ -5162,27 +5162,28 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "`run_terminal` instructions; the tool uses the farm gateway with "
             "the current key's scoping and usage accounting. Never let the "
             "decision model override an explicit user instruction.")
-    _harness_model = str(c.model or "").startswith("harness:")
+    _model = getattr(c, "model", None)  # a config without a model still gets a prompt
+    _harness_model = str(_model or "").startswith("harness:")
     try:
         if _harness_model:
             cap_total = assistant_agents.HARNESS_SUBAGENT_CONCURRENCY + 1
             cap_sub = assistant_agents.HARNESS_SUBAGENT_CONCURRENCY
             cap_ctx = 0
         else:
-            cap_total = assistant_agents.capacity_for_model(c.model)
-            cap_sub = assistant_agents.subagent_capacity(c.model)
-            cap_ctx = assistant_agents.context_per_slot(c.model)
+            cap_total = assistant_agents.capacity_for_model(_model)
+            cap_sub = assistant_agents.subagent_capacity(_model)
+            cap_ctx = assistant_agents.context_per_slot(_model)
     except Exception:
         cap_total = cap_sub = cap_ctx = 0
     if getattr(c, "continue_turn", False):
         parts.append(
-            f"Delegation: Continue mode is active for model `{c.model}`. Do NOT "
+            f"Delegation: Continue mode is active for model `{_model}`. Do NOT "
             "spawn sub-agents during this turn; the turn may be running on a "
             "fallback/handoff target and delegation would race or corrupt the "
             "ACP session. Do the work yourself.")
     elif cap_sub > 0 and _harness_model:
         parts.append(
-            f"Delegation: selected harness `{c.model}` supports up to {cap_sub} "
+            f"Delegation: selected harness `{_model}` supports up to {cap_sub} "
             "farm sub-agents. Each farm sub-agent is a separate ACP session with "
             "its own context — effectively another concurrent logged-in user "
             "session, not Kiro's internal sub-agents. Use `spawn_agents` for "
@@ -5191,7 +5192,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     elif cap_sub > 0:
         ctx_bit = f" Each slot gets about {cap_ctx} tokens of context." if cap_ctx else ""
         parts.append(
-            f"Delegation: selected model `{c.model}` has {cap_total} inference "
+            f"Delegation: selected model `{_model}` has {cap_total} inference "
             f"slot(s), one reserved for chat; up to {cap_sub} sub-agents. Spawn "
             "only independent reasoning-heavy work and collect reports with "
             "`wait_agents`. Sub-agents cost roughly 4-15x the tokens of a normal "
@@ -5204,7 +5205,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "and brief each agent precisely once.")
     else:
         parts.append(
-            f"Delegation: selected model `{c.model}` has no spare inference "
+            f"Delegation: selected model `{_model}` has no spare inference "
             "slots beyond this chat. Do not spawn sub-agents; do the work yourself.")
     if user:
         parts.append(f"Current user: {user}.")
