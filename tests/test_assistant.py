@@ -1621,3 +1621,10 @@ def test_chat_input_accepts_agent_runtime_fields():
     c.agent_capabilities = {"memory": False}
     assert c.agent_memory["mode"] == "isolated"
     assert c.agent_capabilities["memory"] is False
+
+
+def test_all_false_capabilities_disable_tools():
+    assert assistant._caps_disable_tools({"memory": False, "terminal": False})
+    assert not assistant._caps_disable_tools({"memory": False, "terminal": True})
+    assert not assistant._caps_disable_tools({})
+    assert not assistant._caps_disable_tools(None)

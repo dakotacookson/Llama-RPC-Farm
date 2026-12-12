@@ -4338,6 +4338,12 @@ class ChatIn(pydantic.BaseModel):
     agent_capabilities: dict = {}
 
 
+def _caps_disable_tools(caps) -> bool:
+    """True only for an explicit, non-empty all-false capability map."""
+    return (isinstance(caps, dict) and bool(caps)
+            and not any(bool(v) for v in caps.values()))
+
+
 def _check_model(mid: str) -> None:
     if not mid:
         raise HTTPException(400, "model is required")
@@ -9204,10 +9210,13 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
         headers = fwd
     c.agent_memory = agent.get("memory") or {}
     c.agent_capabilities = agent.get("capabilities") or []
-    tools, dispatch = _assistant_tool_specs(
-        ctx, c, allow_agents=False, for_subagent=True, companion=companion,
-        farm_native=bool(ctx.get("farm_native")),
-        review_card=str(agent.get("review_card_id") or ""))
+    if _caps_disable_tools(c.agent_capabilities):
+        tools, dispatch = [], {}
+    else:
+        tools, dispatch = _assistant_tool_specs(
+            ctx, c, allow_agents=False, for_subagent=True, companion=companion,
+            farm_native=bool(ctx.get("farm_native")),
+            review_card=str(agent.get("review_card_id") or ""))
     system = _agent_system_prompt(agent, ctx, c)
     if str(agent.get("profile_system") or "").strip():
         system += ("\n\nAgent profile (" +
@@ -9227,7 +9236,7 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     _agent_task = str(agent.get("task") or "")
     # Soft, escalating "keep going" nudges instead of a hard round cap.
     _soft_at = (_dynamic_round_budget(model, _agent_task)
-                if _max_rounds <= 0 else 0)
+                if (_max_rounds <= 0 and tools) else 0)
     _soft_step = max(15, _soft_at // 2) if _soft_at else 0
     _nudge_level = 0
     _auto_continues = 0
@@ -9366,7 +9375,7 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                     rounds += 1
                     continue
                 text = (text or "").strip()
-                if _looks_like_premature_stop(text) and _auto_continues < 6:
+                if tools and _looks_like_premature_stop(text) and _auto_continues < 6:
                     # Narrated the next step without calling a tool — keep the
                     # sub-agent going instead of ending it mid-task.
                     _auto_continues += 1
@@ -10554,8 +10563,10 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                 _tsettings = _load_settings(_owner(request),
                                             _store_key(request))
                 payload = {"model": model, "messages": convo,
-                           "tools": round_tools, "tool_choice": "auto",
                            "stream": True}
+                if round_tools:
+                    payload["tools"] = round_tools
+                    payload["tool_choice"] = "auto"
                 _pcmode = _prompt_cache_mode(_tsettings)
                 if _pcmode != "off" and (provider_kind in ("", "local")
                                          or base == _gateway_url("")):
@@ -10843,7 +10854,7 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                   rounds, len(_pending_todos))
                             final = ""
                             continue
-                        if ((_looks_like_premature_stop(final)
+                        if tools and ((_looks_like_premature_stop(final)
                              or (_did_tools and _short_unfinished(final)))
                                 and _auto_continues < 8):
                             # The model narrated the next step instead of doing
@@ -12501,6 +12512,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     companion = (_terminal == "companion") and companion_harness.connected(owner)
     farm_native_ok = (_control_identity() and _terminal == "farm")
     ctx["farm_native"] = farm_native_ok
+    if _caps_disable_tools(getattr(c, "agent_capabilities", None)):
+        c.tools_enabled = False
     if getattr(c, "tools_enabled", True):
         tools, dispatch = _assistant_tool_specs(
             ctx, c, companion=companion, farm_native=farm_native_ok)
