@@ -313,7 +313,8 @@ def _grant_models_to_current_key(request, tokens) -> None:
 def _keep_cascade_plan(mid, data):
     """The form does not send the plan Tune saved (cascade_plan): keep it while
     the placement it was made for is unchanged (same Cascade binary, machines,
-    chips and split); a changed placement drops it until the next Tune."""
+    chips and split); a changed placement drops it, with the flags it added,
+    until the next Tune."""
     try:
         old = cfg.get_model(mid) or {}
     except Exception:
@@ -328,6 +329,8 @@ def _keep_cascade_plan(mid, data):
             and str(data.get("tensor_split") or "") == str(old.get("tensor_split") or ""))
     if same:
         data["cascade_plan"] = plan
+    else:
+        data["flags"] = cascade_tune.strip_plan_flags(data.get("flags") or {}, plan.get("ot_rules") or [])
 
 
 @router.post("/api/models")

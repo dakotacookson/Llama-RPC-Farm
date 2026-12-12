@@ -70,8 +70,14 @@ def test_save_keeps_the_plan_only_while_the_placement_is_unchanged(monkeypatch):
     data = dict(same)
     routes_models._keep_cascade_plan("m", data)
     assert data["cascade_plan"] == old["cascade_plan"]
+    rule = "^blk\\.(20|21)\\.=CPU"
+    old["cascade_plan"]["ot_rules"] = [rule]
+    flags = {"ctx-size": 65536, "cascade-gpu-layers": "CUDA0=0-19", "cascade-remote": "1=192.0.2.12:51000",
+             "override-tensor": f"per_layer_token_embd=CPU,{rule}"}
     for change in ({"device_order": "aibox1-CUDA0"}, {"tensor_split": "24,24"},
                    {"servers": ["aibox1"]}, {"llama_bin": "/opt/llama-server"}):
-        data = dict(same, **change)
+        data = dict(same, flags=dict(flags), **change)
         routes_models._keep_cascade_plan("m", data)
         assert "cascade_plan" not in data, change
+        # the plan's flags go with it; the user's own stay
+        assert data["flags"] == {"ctx-size": 65536, "override-tensor": "per_layer_token_embd=CPU"}, change
