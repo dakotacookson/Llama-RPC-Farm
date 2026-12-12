@@ -196,6 +196,13 @@ stop_swap_local() {
   fi
 }
 
+stop_tunes() {
+  # a restart ends every running tune: stop what they started (probes, trial servers, here and on peers).
+  # The new app does it again at start-up for anything started after this ran.
+  [ -n "$PY" ] && [ -f "$SCRIPT_DIR/src/tune_procs.py" ] || return 0
+  ( cd "$SCRIPT_DIR/src" && timeout 120 "$PY" -c 'import tune_procs; tune_procs.kill_all(log=lambda m: print("[restart] " + m))' ) || true
+}
+
 stop_all_llama() {
   # llama-swap's daemon shutdown does not run each model's cmdStop, so
   # remote-local llama-servers and per-port ggml-rpc-servers outlive it.
@@ -375,6 +382,8 @@ start_swap() {
 
 if [ "$MODE" = "ui" ]; then
   echo "Restarting web UI only (llama-swap and models left running)..."
+  _rlog "UI-only restart: stopping tunes"
+  stop_tunes
   _rlog "UI-only restart: freeing port"
   free_ui_port
   _rlog "UI-only restart: starting UI"
@@ -390,6 +399,8 @@ fi
 echo "Full restart: stopping daemons/models on all machines..."
 _rlog "full restart: stop swap"
 stop_swap_local
+_rlog "full restart: stop tunes"
+stop_tunes
 _rlog "full restart: stop all llama"
 stop_all_llama
 _rlog "full restart: free port"

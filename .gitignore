@@ -112,3 +112,4 @@ generated/terminal/
 
 # Cascade probe reports and logs (cascade_tune.cache_dir)
 /cascade-probe/
+/tune-procs.json

@@ -1524,6 +1524,8 @@ def _run_trial(model_id, trial, port, label, path_map=None):
                 ["bash", "-c", cmd],
                 stdout=blog, stderr=subprocess.STDOUT,
                 start_new_session=True)
+        import tune_procs
+        tune_procs.track_local(model_id, proc.pid)
         try:
             up, dead_tail = False, ""
             for _ in range(150):
@@ -1596,6 +1598,7 @@ def _run_trial(model_id, trial, port, label, path_map=None):
                     proc.kill()
                 except Exception:
                     pass
+            tune_procs.untrack_local(proc.pid)
             try:
                 blog.close()
             except Exception:

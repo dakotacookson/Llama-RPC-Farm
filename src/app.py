@@ -424,6 +424,20 @@ def stop_swap_gateway():
 
 
 @app.on_event("startup")
+def stop_leftover_tunes():
+    """a tune's probes and trial servers outlive the app that started them (a restart, a crash): stop them"""
+    import threading
+
+    def _run():
+        try:
+            import tune_procs
+            tune_procs.kill_all(log=lambda m: _rlog("[tune] " + m))
+        except Exception as e:
+            _rlog("[tune] leftover stop failed: %s" % e)
+    threading.Thread(target=_run, daemon=True).start()
+
+
+@app.on_event("startup")
 def seed_local_master():
     """The machine running this app is the default master node."""
     _seed_t0 = time.time()

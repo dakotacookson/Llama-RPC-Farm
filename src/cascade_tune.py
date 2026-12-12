@@ -407,6 +407,8 @@ def probe_peer(model_id, model, peer, cdir, force, log, cancelled):
     log_path, out_path = _peer_path(peer, d, "probe.log"), _peer_path(peer, d, PROBE_OUT)
     log(f"{peer['name']}: probing with {bin_path} on {', '.join(gpus) or 'CPU'} (output on the peer: {out_path})")
     import cascade_launch
+    import tune_procs
+    tune_procs.track_peer(model_id, peer["name"], port, cascade_launch.PROBE_MATCH)
     agent_client.custom_start(peer, script=script, port=port, log=log_path, as_user=True,
                               stop_script=cascade_launch.noop_stop_script(peer, model_id),
                               stop_match=[cascade_launch.PROBE_MATCH])
@@ -436,8 +438,8 @@ def probe_peer(model_id, model, peer, cdir, force, log, cancelled):
             raise _fail(peer["name"], f"probe exited 0 but its report is unusable ({e})", f"{out_path} on the peer",
                         _peer_tail(peer, out_path), log) from e
     finally:
-        import cascade_launch
         cascade_launch.stop_on_peer(peer, port, model_id, cascade_launch.PROBE_MATCH)
+        tune_procs.untrack_peer(peer["name"], port)
     with open(local + ".tmp", "wb") as f:
         f.write(data)
     os.replace(local + ".tmp", local)
@@ -484,18 +486,27 @@ def _run_logged(cmd, model_id, timeout_s, log_path, cancelled):
     Returns the exit code, or None when stopped."""
     with open(log_path, "w") as out:
         p = subprocess.Popen(cmd, stdout=out, stderr=subprocess.STDOUT, start_new_session=True)
-        t0 = time.time()
-        while p.poll() is None:
-            if cancelled() or time.time() - t0 > timeout_s:
-                os.killpg(p.pid, signal.SIGTERM)
-                try:
-                    p.wait(timeout=20)
-                except subprocess.TimeoutExpired:
-                    os.killpg(p.pid, signal.SIGKILL)
-                    p.wait()
-                return None
-            time.sleep(2)
-        return p.returncode
+        import tune_procs
+        tune_procs.track_local(model_id, p.pid)
+        try:
+            return _wait_logged(p, timeout_s, cancelled)
+        finally:
+            tune_procs.untrack_local(p.pid)
+
+
+def _wait_logged(p, timeout_s, cancelled):
+    t0 = time.time()
+    while p.poll() is None:
+        if cancelled() or time.time() - t0 > timeout_s:
+            os.killpg(p.pid, signal.SIGTERM)
+            try:
+                p.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                os.killpg(p.pid, signal.SIGKILL)
+                p.wait()
+            return None
+        time.sleep(2)
+    return p.returncode
 
 
 # ---------------- plan ----------------
