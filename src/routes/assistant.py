@@ -4056,7 +4056,8 @@ async def _recall(collection: str, model: str, query: str, k: int,
                   owner: str = "", scopes=None, legacy: bool = True,
                   deep: bool = False, graph: bool = False, hops: int = 1,
                   rerank: bool = False, as_of=None, request=None,
-                  decision_model: str = "", workspace: str = "") -> list:
+                  decision_model: str = "", workspace: str = "",
+                  notes_folder: str = "") -> list:
     if not query:
         return []
     k = max(1, min(int(k or 4), 12))
@@ -4180,7 +4181,8 @@ async def _recall(collection: str, model: str, query: str, k: int,
             lanes = []
     if "notes" in (route.get("lanes") or []):
         try:
-            notes = memory_router.search_notes(owner, query, k=pool_k)
+            notes = memory_router.search_notes(
+                owner, query, k=pool_k, folder=notes_folder)
             if notes:
                 lanes.append(notes)
         except Exception:  # noqa: BLE001 - notes are optional
@@ -7652,14 +7654,17 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             "memory_scopes")
     except Exception:  # noqa: BLE001
         _allowed_scopes = None
+    _agent_mem = getattr(c, "agent_memory", None) or {} if for_subagent else {}
     dispatch["search_memory"] = {
         "kind": "memory",
-        "collection": c.collection,
+        "collection": str(_agent_mem.get("collection") or c.collection or ""),
         "model": c.embedding_model,
         "private": not for_subagent,
         "legacy": not for_subagent,
         "deep": not for_subagent,
         "allowed_scopes": _allowed_scopes,
+        "scopes": _agent_mem.get("read") if for_subagent else None,
+        "notes_folder": str(_agent_mem.get("obsidian_folder") or ""),
     }
     if not for_subagent:
         tools.append(_MEMORY_SAVE_TOOL)
@@ -8421,10 +8426,11 @@ async def _execute_tool_text(name, args, spec, user, session,
         n = max(1, min(n, 12))
         if not query:
             return "[error] missing memory query"
-        base = (["private:" + str(owner), "org:" + str(owner),
-                 "board:*", "run:*"]
-                if spec.get("private") else
-                ["org:" + str(owner), "team:" + str(owner)])
+        base = (spec.get("scopes")
+                or (["private:" + str(owner), "org:" + str(owner),
+                     "board:*", "run:*"]
+                    if spec.get("private") else
+                    ["org:" + str(owner), "team:" + str(owner)]))
         allowed = spec.get("allowed_scopes")
         scopes = [s for s in base if _scope_allowed(s, allowed)]
         if not scopes:
@@ -8445,7 +8451,8 @@ async def _execute_tool_text(name, args, spec, user, session,
                 rerank=bool(mem_settings.get("memory_rerank")),
                 as_of=_memory_ts(args.get("as_of")),
                 request=request,
-                decision_model=str(mem_settings.get("decision_model") or ""))
+                decision_model=str(mem_settings.get("decision_model") or ""),
+                notes_folder=str(spec.get("notes_folder") or ""))
             memory_metrics.record_recall(
                 owner, hits=len(mh), ok=True,
                 ms=(time.monotonic() - started) * 1000.0)
@@ -9102,6 +9109,7 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     else:
         base = _gateway_url("")
         headers = fwd
+    c.agent_memory = agent.get("memory") or {}
     tools, dispatch = _assistant_tool_specs(
         ctx, c, allow_agents=False, for_subagent=True, companion=companion,
         farm_native=bool(ctx.get("farm_native")),
@@ -9501,6 +9509,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
                 a["agent_profile"] = prof.get("id") or ""
                 a["profile_system"] = str(prof.get("system") or "")
                 a["agent_rules"] = prof.get("permissions") or []
+                a["memory"] = prof.get("memory") or {}
             if run:
                 a["run_id"] = run.get("run_id") or ""
                 a["board_dir"] = run.get("dir") or ""
@@ -9806,6 +9815,7 @@ async def _board_spawn_card(card: dict, owner: str, key: str, user: str,
         a["agent_profile"] = prof.get("id") or ""
         a["profile_system"] = str(prof.get("system") or "")
         a["agent_rules"] = prof.get("permissions") or []
+        a["memory"] = prof.get("memory") or {}
     try:
         a["max_identical"] = int(
             board_settings.get("max_identical_steps") or 6)
@@ -10072,6 +10082,7 @@ def _spawn_review_agent(agent: dict, ctx: dict, c, fwd: dict, user: str,
     rev["agent_profile"] = "code-reviewer"
     rev["profile_system"] = str(prof.get("system") or "")
     rev["agent_rules"] = prof.get("permissions") or []
+    rev["memory"] = prof.get("memory") or {}
     rev["max_rounds"] = 0  # unlimited; review agent applies soft nudges
     assistant_agents.spawn(
         rev, lambda ag, ctx=ctx: _run_review_agent(
