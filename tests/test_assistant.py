@@ -1628,3 +1628,9 @@ def test_all_false_capabilities_disable_tools():
     assert not assistant._caps_disable_tools({"memory": False, "terminal": True})
     assert not assistant._caps_disable_tools({})
     assert not assistant._caps_disable_tools(None)
+
+
+def test_style_max_tokens_caps_roleplay():
+    assert assistant._style_max_tokens("roleplay") == 512
+    assert assistant._style_max_tokens("writing") == 1024
+    assert assistant._style_max_tokens("general") == 0

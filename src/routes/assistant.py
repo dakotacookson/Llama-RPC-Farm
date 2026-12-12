@@ -647,6 +647,17 @@ async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
     return f"[denied] user rejected {action} on '{resource}'"
 
 
+_STYLE_MAX_TOKENS = {
+    "roleplay": 512,
+    "writing": 1024,
+    "review": 1024,
+}
+
+
+def _style_max_tokens(style: str) -> int:
+    return int(_STYLE_MAX_TOKENS.get(str(style or "").strip().lower(), 0))
+
+
 _BUILTIN_AGENTS = []
 
 _BUILTIN_COMMANDS = [
@@ -5114,9 +5125,10 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "explain, summarize, analyze, or give meta-commentary.",
             "Write narrative prose with concrete sensory detail and dialogue. "
             "Use long, flowing paragraphs where the scene calls for it.",
-            "Length: 2-4 paragraphs or end at a natural scene beat, whichever "
-            "comes first. Do not pad, recap, or continue indefinitely just "
-            "because you can. Stop when the beat lands.",
+            "Length: 2-4 paragraphs, roughly 180-300 words, or end at a "
+            "natural scene beat, whichever comes first. Hard cap: 512 tokens. "
+            "Do not pad, recap, or continue indefinitely just because you can. "
+            "Stop when the beat lands.",
             "Do not use tools, todos, boards, sub-agents, automations, memory "
             "writes, or status updates unless the user explicitly steps out "
             "of the scene and asks for an action.",
@@ -12328,6 +12340,10 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     c.agent_memory = _pmem if str(_pmem.get("mode") or "") == "isolated" else {}
     c.prompt_sections = (profile or {}).get("prompt_sections") or {}
     c.agent_capabilities = (profile or {}).get("capabilities") or []
+    if not int(getattr(c, "max_tokens", 0) or 0):
+        _style_cap = _style_max_tokens((profile or {}).get("style"))
+        if _style_cap:
+            c.max_tokens = _style_cap
     provider = _provider_for_model(
         owner, store_key, c.model,
         extra=plugin_catalog.get("providers") or [])
@@ -12572,6 +12588,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         "messages": _normalize_system_first(msgs),
         "stream": True,
     }
+    if int(getattr(c, "max_tokens", 0) or 0) > 0:
+        _plain_payload["max_tokens"] = int(c.max_tokens)
     _pcmode = _prompt_cache_mode(_settings)
     _pkind = (str(provider.get("kind") or "openai") if provider
               else ("ollama" if cloud else "local"))
