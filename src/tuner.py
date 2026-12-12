@@ -537,12 +537,36 @@ def _local_file_cache(model_id, *raw_paths, target_os="linux",
                 continue
             _log(model_id, f"local cache: copying {os.path.basename(orig)} "
                            f"({size/1024**3:.1f}GB) to SSD...")
-            shutil.copyfile(orig, dest)
+            if not _copy_cancellable(model_id, orig, dest):
+                _log(model_id, "local cache: copy stopped, the tune was cancelled")
+                return mapping
             mapping[orig] = dest
             _log(model_id, "local cache: copy done")
         except Exception as e:
             _log(model_id, f"local cache copy failed: {e} — using network path")
     return mapping
+
+
+def _copy_cancellable(model_id, src, dest, chunk=64 << 20):
+    """copy src to dest through dest.part, checking for a cancel between chunks: a multi-GB copy must not make
+    Cancel wait for it. False (nothing left behind) when the tune was cancelled."""
+    part = dest + ".part"
+    try:
+        with open(src, "rb") as fi, open(part, "wb") as fo:
+            while True:
+                if _cancelled(model_id):
+                    break
+                b = fi.read(chunk)
+                if not b:
+                    os.replace(part, dest)
+                    return True
+                fo.write(b)
+    except BaseException:
+        if os.path.exists(part):
+            os.remove(part)
+        raise
+    os.remove(part)
+    return False
 
 
 def _bench_tps(port, timeout=120):
@@ -2307,8 +2331,12 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
         trial, label = _apply_variant(base, {})
         load_ok, b = _run_trial(model_id, trial, port, f"stage1 baseline {label}", path_map=pmap)
         if not load_ok or not b.get("ok"):
-            finish("done", ok=False,
-                   detail="baseline failed to load/bench; check log (likely OOM/split)")
+            if _cancelled(model_id):
+                finish("cancelled", ok=False, detail="cancelled by user; nothing saved")
+                _log(model_id, "cancelled — nothing saved")
+            else:
+                finish("done", ok=False,
+                       detail="baseline failed to load/bench; check log (likely OOM/split)")
             return
         consider(b, f"stage1 baseline {label}", trial)
         _baseline_pp = float(b.get("pp_tps") or 0)

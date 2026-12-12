@@ -179,3 +179,18 @@ def test_avx_is_read_from_the_whole_flags_list():
     assert tuner.has_avx(flags)
     assert not tuner.has_avx("fpu vme sse sse2 avx512f")
     assert not tuner.has_avx("")
+
+
+def test_ssd_copy_stops_on_cancel_and_leaves_nothing(tmp_path, monkeypatch):
+    import tuner
+    src = tmp_path / "m.gguf"
+    src.write_bytes(b"x" * 1000)
+    dest = str(tmp_path / "cache-m.gguf")
+    assert tuner._copy_cancellable("m", str(src), dest, chunk=100)
+    assert open(dest, "rb").read() == src.read_bytes()
+    calls = iter([False, False, True])
+    monkeypatch.setattr(tuner, "_cancelled", lambda mid: next(calls))
+    dest2 = str(tmp_path / "cache-m2.gguf")
+    assert not tuner._copy_cancellable("m", str(src), dest2, chunk=100)
+    assert not (tmp_path / "cache-m2.gguf").exists()
+    assert not (tmp_path / "cache-m2.gguf.part").exists()
