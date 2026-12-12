@@ -5129,10 +5129,23 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "natural scene beat, whichever comes first. Hard cap: 512 tokens. "
             "Do not pad, recap, or continue indefinitely just because you can. "
             "Stop when the beat lands.",
-            "Do not use tools, todos, boards, sub-agents, automations, memory "
-            "writes, or status updates unless the user explicitly steps out "
-            "of the scene and asks for an action.",
         ]
+        _caps = (_profile or {}).get("capabilities") or {}
+        if _caps.get("memory", True) is not False:
+            lines.append(
+                "Memory: when the user tells you a durable preference or fact, "
+                "or asks you to remember something, call save_memory. When past "
+                "details matter, call search_memory. Use memory only for things "
+                "worth remembering; do not narrate the memory call in character.")
+            lines.append(
+                "Do not use other tools, todos, boards, sub-agents, automations, "
+                "or status updates unless the user explicitly steps out of the "
+                "scene and asks for an action.")
+        else:
+            lines.append(
+                "Do not use tools, todos, boards, sub-agents, automations, "
+                "memory writes, or status updates unless the user explicitly "
+                "steps out of the scene and asks for an action.")
         if user:
             lines.append(f"Current user: {user}.")
         return "\n\n".join(lines)
