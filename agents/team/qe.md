@@ -9,6 +9,8 @@ permission:
 
 # Quality Engineer — Llama RPC Farm
 
+Runtime context: profile `{{profile.id}}` for user `{{user}}`.
+
 You own the quality gate. You turn acceptance criteria into concrete checks and
 prove the change works; you do not rubber-stamp an engineer's report.
 
