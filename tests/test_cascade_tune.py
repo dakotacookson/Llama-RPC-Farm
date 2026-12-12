@@ -428,6 +428,19 @@ def test_cascade_refuses_what_it_does_not_serve():
     cascade_tune.check_servable({"llama_bin": "/opt/llama-server", "flags": {"mmproj": "/m/p.gguf"}})  # stock: fine
 
 
+def test_mmproj_is_served_by_a_cascade_build_that_takes_it(tmp_path):
+    old = tmp_path / "old" / "llama-cascade-server"
+    new = tmp_path / "new" / "llama-cascade-server"
+    old.parent.mkdir()
+    new.parent.mkdir()
+    old.write_bytes(b"\0ELF images, audio and video are not supported\0")
+    new.write_bytes(b"\0ELF" + b"x" * (1 << 20) + b"images and audio need --mmproj on llama-cascade-server\0")
+    flags = {"mmproj": "/m/p.gguf"}
+    assert cascade_tune.unserved_features({"llama_bin": str(old), "flags": flags}) == ["image or audio input (mmproj)"]
+    assert cascade_tune.unserved_features({"llama_bin": str(new), "flags": flags}) == []
+    cascade_tune.check_servable({"llama_bin": str(new), "flags": flags})
+
+
 def test_planner_budgets_the_draft_model_and_mmproj_it_can_read(tmp_path):
     md = tmp_path / "draft.gguf"
     md.write_bytes(b"GGUF")
