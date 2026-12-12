@@ -16589,12 +16589,6 @@ async function addonsAgentEdit(slug) {
     const el = $(id);
     if (el) { el.value = value; el.disabled = ro; }
   }
-  document.querySelectorAll("#addons-agent-prompt-sections [data-prompt-section]").forEach((b) => {
-    const on = (data.prompt_sections || {})[b.dataset.promptSection] !== false;
-    b.classList.toggle("active", on);
-    b.setAttribute("aria-pressed", on ? "true" : "false");
-    b.disabled = ro;
-  });
   const iso = $("#addons-agent-edit-isolated");
   if (iso) {
     const on = data.isolated !== false && (item.isolated !== false);
@@ -16644,9 +16638,6 @@ async function saveAddonsAgentModel() {
         edit: $("#addons-agent-edit-policy")?.value || "ask",
         terminal: $("#addons-agent-edit-terminal")?.value || "ask",
         isolated: $("#addons-agent-edit-isolated")?.dataset.on === "1",
-        prompt_sections: Object.fromEntries(
-          [...document.querySelectorAll("#addons-agent-prompt-sections [data-prompt-section]")]
-            .map((b) => [b.dataset.promptSection, b.classList.contains("active")])),
       });
     }
     const map = { ..._addonsAssigned };
@@ -17346,10 +17337,15 @@ on("#addons-skills-clients-download", "click", addonsDownloadSkillsClients);
 on("#addons-agents-create", "click", addonsCreateAgent);
 on("#addons-agents-refresh", "click", loadAddonsAgents);
 on("#addons-agent-prompt-sections", "click", (e) => {
-  const b = e.target.closest("[data-prompt-section]");
+  const b = e.target.closest("[data-prompt-var]");
   if (!b || b.disabled) return;
-  b.classList.toggle("active");
-  b.setAttribute("aria-pressed", b.classList.contains("active") ? "true" : "false");
+  const ta = $("#addons-agent-edit-body");
+  if (!ta) return;
+  const token = "{{" + b.dataset.promptVar + "}}";
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? start;
+  ta.setRangeText(token, start, end, "end");
+  ta.focus();
 });
 on("#addons-agent-edit-isolated", "click", (e) => {
   const b = e.currentTarget;

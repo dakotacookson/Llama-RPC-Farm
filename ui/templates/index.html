@@ -2418,20 +2418,15 @@ technical | bugs, errors, login problems</textarea></label>
               <button type="button" class="hw-chip" id="addons-agent-edit-isolated" data-on="1" aria-pressed="true" title="Isolate this agent's brain, Obsidian, and Qdrant memory"><i class="fa-solid fa-shield-halved"></i><span class="chip-name">Isolated memory</span></button>
             </div>
             <div style="margin-top:12px">
-              <div class="hint" style="margin-bottom:6px">Prompt sections</div>
+              <div class="hint" style="margin-bottom:6px">Insert variable at cursor</div>
               <div class="row" id="addons-agent-prompt-sections" style="gap:6px;flex-wrap:wrap">
-                <button type="button" class="hw-chip active" data-prompt-section="assistant_name"><span class="chip-name">Name</span></button>
-                <button type="button" class="hw-chip active" data-prompt-section="tools"><span class="chip-name">Tools</span></button>
-                <button type="button" class="hw-chip active" data-prompt-section="memory"><span class="chip-name">Memory</span></button>
-                <button type="button" class="hw-chip active" data-prompt-section="terminal"><span class="chip-name">Terminal</span></button>
-                <button type="button" class="hw-chip active" data-prompt-section="delegation"><span class="chip-name">Delegation</span></button>
-                <button type="button" class="hw-chip active" data-prompt-section="user_instructions"><span class="chip-name">User instructions</span></button>
-                <button type="button" class="hw-chip active" data-prompt-section="core_memory"><span class="chip-name">Core memory</span></button>
-                <button type="button" class="hw-chip active" data-prompt-section="vision"><span class="chip-name">Vision</span></button>
-                <button type="button" class="hw-chip active" data-prompt-section="desktop"><span class="chip-name">Desktop</span></button>
-                <button type="button" class="hw-chip active" data-prompt-section="native_code"><span class="chip-name">Native code</span></button>
-                <button type="button" class="hw-chip active" data-prompt-section="pinned_docs"><span class="chip-name">Pinned docs</span></button>
-                <button type="button" class="hw-chip active" data-prompt-section="current_user"><span class="chip-name">Current user</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="assistant_name"><span class="chip-name">{{assistant_name}}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="user"><span class="chip-name">{{user}}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="model"><span class="chip-name">{{model}}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="profile.id"><span class="chip-name">{{profile.id}}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="profile.name"><span class="chip-name">{{profile.name}}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="memory.collection"><span class="chip-name">{{memory.collection}}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="memory.mode"><span class="chip-name">{{memory.mode}}</span></button>
               </div>
             </div>
             <div class="row" style="gap:8px; align-items:center; margin-top:14px">
