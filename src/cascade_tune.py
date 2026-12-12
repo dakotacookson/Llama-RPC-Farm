@@ -582,7 +582,8 @@ def script_env(text):
     return env
 
 
-_UNSERVED = (("mmproj", "image or audio input (mmproj)"), ("embeddings", "embeddings"), ("embedding", "embeddings"),
+# --mmproj is not listed: Cascade builds with media input serve it, older ones answer image requests with a 400
+_UNSERVED = (("embeddings", "embeddings"), ("embedding", "embeddings"),
              ("reranking", "reranking"), ("rerank", "reranking"), ("pooling", "embeddings (pooling)"))
 
 

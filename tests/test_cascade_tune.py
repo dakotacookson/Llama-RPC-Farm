@@ -420,10 +420,10 @@ def test_one_failed_probe_stops_the_others(stub_cfg, monkeypatch):
 
 def test_cascade_refuses_what_it_does_not_serve():
     cbin = "/c/llama-cascade-server"
-    assert cascade_tune.unserved_features({"flags": {"mmproj": "/m/mmproj.gguf", "embeddings": True}}) == [
-        "image or audio input (mmproj)", "embeddings"]
-    with pytest.raises(ValueError, match="does not serve image or audio input"):
-        cascade_tune.check_servable({"llama_bin": cbin, "flags": {"mmproj": "/m/p.gguf"}})
+    assert cascade_tune.unserved_features({"flags": {"mmproj": "/m/mmproj.gguf", "embeddings": True}}) == ["embeddings"]
+    with pytest.raises(ValueError, match="does not serve embeddings"):
+        cascade_tune.check_servable({"llama_bin": cbin, "flags": {"mmproj": "/m/p.gguf", "embeddings": True}})
+    cascade_tune.check_servable({"llama_bin": cbin, "flags": {"mmproj": "/m/p.gguf"}})
     cascade_tune.check_servable({"llama_bin": cbin, "flags": {"ctx-size": 4096, "embeddings": False}})
     cascade_tune.check_servable({"llama_bin": "/opt/llama-server", "flags": {"mmproj": "/m/p.gguf"}})  # stock: fine
 
