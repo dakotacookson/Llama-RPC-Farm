@@ -248,3 +248,12 @@ def test_every_stock_stage_has_a_progress_share():
     assert stages <= set(tuner.STAGE_PCT)
     pcts = [tuner.STAGE_PCT[k] for k in tuner.STAGE_PCT]
     assert all(0 < x < 100 for x in pcts)
+
+
+def test_cascade_tune_needs_a_context_size(monkeypatch):
+    monkeypatch.setattr(cascade_tune.cfg, "get_model", lambda mid: {"model_id": mid, "flags": {"jinja": True}})
+    with pytest.raises(ValueError, match="ctx-size"):
+        cascade_tune.start("no-ctx", 18399)
+    assert cascade_tune.context_size({"flags": {"ctx-size": 65536}}) == 65536
+    assert cascade_tune.context_size({"flags": {"-c": "8192"}}) == 8192
+    assert cascade_tune.context_size({"flags": {"ctx-size": 0}}) == 0

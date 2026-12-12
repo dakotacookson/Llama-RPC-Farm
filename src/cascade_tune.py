@@ -533,8 +533,24 @@ def apply_plan(model, plan, machines, labels, scripts):
 
 # ---------------- the tune job ----------------
 
+def context_size(model):
+    """the context size the user set for the model (flags ctx-size / c), or 0"""
+    flags = (model or {}).get("flags") or {}
+    for k in ("ctx-size", "--ctx-size", "c", "-c"):
+        try:
+            v = int(str(flags.get(k) or 0).strip())
+        except ValueError:
+            continue
+        if v > 0:
+            return v
+    return 0
+
+
 def start(model_id, port, force_probe=False, use_all=False):
     import tuner
+    if not context_size(cfg.get_model(model_id)):
+        raise ValueError("Cascade Tune plans for the context size you choose: set ctx-size in the model's flags "
+                         "(Common flags) and save, then press Tune")
     with tuner._JOB_LOCK:
         if tuner._JOBS.get(model_id, {}).get("state") == "running":
             return tuner.job_status(model_id)
