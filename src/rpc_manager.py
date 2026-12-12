@@ -336,8 +336,8 @@ def _bin_subdir(machine, binary):
 # first or llama-swap respawns llama-server models right back.
 # Patterns use the [b]racket trick so the pattern text doesn't match
 # the killing shell's own command line (pkill -f self-match).
-LINUX_LLAMA_PATTERN = "llama-[s]wap|llama-[s]erver|ggml-[r]pc-server"
-WIN_LLAMA_PROCESSES = ["llama-swap.exe", "llama-server.exe", "ggml-rpc-server.exe"]
+LINUX_LLAMA_PATTERN = "llama-[s]wap|llama-[s]erver|llama-[c]ascade-server|ggml-[r]pc-server"
+WIN_LLAMA_PROCESSES = ["llama-swap.exe", "llama-server.exe", "llama-cascade-server.exe", "ggml-rpc-server.exe"]
 
 
 # ---------------- live RPC control over the peer agent ----------------
@@ -483,7 +483,7 @@ def stop_rpc(machine_name, port=None, use_agent=True):
         # verify: any of them still running?
         code, out, _ = run(
             "powershell -NoProfile -Command \"(Get-Process -Name "
-            "llama-swap,llama-server,ggml-rpc-server -ErrorAction SilentlyContinue)"
+            "llama-swap,llama-server,llama-cascade-server,ggml-rpc-server -ErrorAction SilentlyContinue)"
             ".Count\"")
         still = False
         try:
@@ -563,14 +563,14 @@ def stop_llama_server_port(machine_name, port, use_agent=True):
     if is_win:
         ps_kill = (
             "$c=0; foreach ($x in (Get-CimInstance Win32_Process)) { "
-            f"if ($x.Name -like 'llama-server*' -and "
+            f"if (($x.Name -like 'llama-server*' -or $x.Name -like 'llama-cascade-server*') -and "
             f"((' ' + $x.CommandLine + ' ') -like '* --port {port} *')) "
             "{ Stop-Process -Id $x.ProcessId -Force; $c++ } }; $c")
         code, out, err = run('powershell -NoProfile -Command "' + ps_kill + '"')
         still = True
         ps_count = (
             "$c=0; foreach ($x in (Get-CimInstance Win32_Process)) { "
-            f"if ($x.Name -like 'llama-server*' -and "
+            f"if (($x.Name -like 'llama-server*' -or $x.Name -like 'llama-cascade-server*') -and "
             f"((' ' + $x.CommandLine + ' ') -like '* --port {port} *')) "
             "{ $c++ } }; $c")
         for _ in range(5):
@@ -589,7 +589,7 @@ def stop_llama_server_port(machine_name, port, use_agent=True):
                             "stdout": out, "stderr": err}]}
     user = (machine.get("username") or "").strip()
     uspec = f"-u {user} " if user else ""
-    pat = f"llama-[s]erver.*{_port_match_re(port)}"
+    pat = f"llama-(cascade-)?[s]erver.*{_port_match_re(port)}"
     code, out, err = run(f'pkill {uspec}-f "{pat}"')
     still = True
     for _ in range(5):
@@ -1147,8 +1147,8 @@ def has_live_llama(machine_name, use_agent=True):
             if machine.get("os") == "macos":
                 p = _sp.run(["ps", "-axc", "-o", "comm"], capture_output=True,
                             text=True, timeout=8)
-                return "llama-server" in (p.stdout or "")
-            p = _sp.run(["pgrep", "-f", "llama-[s]erver"], capture_output=True,
+                return any(n in (p.stdout or "") for n in ("llama-server", "llama-cascade-se"))
+            p = _sp.run(["pgrep", "-f", "llama-(cascade-)?[s]erver"], capture_output=True,
                         timeout=8)
             return p.returncode == 0
         except (OSError, _sp.SubprocessError):

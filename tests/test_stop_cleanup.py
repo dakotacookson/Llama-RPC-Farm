@@ -104,3 +104,12 @@ def test_one_cleanup_per_model_for_every_engine(monkeypatch):
 
 def test_launch_script_stop_mode_and_cmdstop():
     assert cascade_launch.cmdstop("/s", "start-cm.sh") == '/bin/bash "/s/start-cm.sh" --stop'
+
+
+def test_stop_all_matches_the_cascade_server_by_name():
+    import re
+    import rpc_manager
+    pat = re.compile(rpc_manager.LINUX_LLAMA_PATTERN)
+    for cmd in ("/r/llama-cascade-server -m q.gguf --port 5803", "/b/llama-server -m q.gguf", "/b/ggml-rpc-server -p 50052"):
+        assert pat.search(cmd), cmd
+    assert "llama-cascade-server.exe" in rpc_manager.WIN_LLAMA_PROCESSES
