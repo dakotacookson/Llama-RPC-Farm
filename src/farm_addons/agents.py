@@ -75,7 +75,29 @@ def prompt_sections(slug: str) -> dict:
 
 
 CAPABILITIES = ("board", "kanban", "automations", "subagents",
-                "memory", "terminal", "mcp", "code", "docs")
+                "memory", "terminal", "mcp", "code", "docs",
+                "skills", "machines")
+
+
+CAPABILITY_TOOLS = {
+    "docs": ["docs_list", "docs_search", "docs_read"],
+    "board": ["board_post", "board_read"],
+    "kanban": ["contract_set", "software_team", "board_*", "chief_*",
+               "learning_*", "brain_*"],
+    "automations": ["automation_*", "ask_decision", "prompt_create",
+                    "prompt_update", "prompt_delete", "prompt_import",
+                    "agent_create", "agent_update", "agent_delete",
+                    "agent_import", "search_sessions"],
+    "subagents": ["spawn_agents", "wait_agents", "cancel_agent"],
+    "memory": ["search_memory", "save_memory", "save_note", "index_codebase"],
+    "terminal": ["run_terminal"],
+    "mcp": ["mcp__*"],
+    "code": ["read", "list_dir", "glob", "grep", "write", "edit", "patch",
+             "code_*", "lsp_*", "git_*", "worktree_*", "plugin_*"],
+    "skills": ["skill", "skill_list", "skill_create", "skill_update",
+               "skill_delete", "skill_import", "skill_curate"],
+    "machines": ["machine_list", "machine_select"],
+}
 
 
 def capabilities(slug: str) -> dict:

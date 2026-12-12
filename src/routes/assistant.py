@@ -685,7 +685,7 @@ def _agents_addon_allowed(key: str) -> bool:
     try:
         rec = access.key_record(key)
         if not rec:
-            return False
+            return True
         feats = access.features_for_record(rec)
         return bool((feats.get("addons") or {}).get("agents", False))
     except Exception:
@@ -699,7 +699,7 @@ def _agents_allow(key: str):
     try:
         rec = access.key_record(key)
         if not rec:
-            return set()
+            return None
         if rec.get("admin"):
             return None
         allowed = rec.get("agents")
@@ -7405,12 +7405,13 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         if _dec_model:
             tools.append(_DECISION_TOOL)
             dispatch["ask_decision"] = {"kind": "decision", "model": _dec_model}
-        for name, desc, props in _SKILL_WRITE_TOOLS:
-            tools.append({"type": "function", "function": {
-                "name": name, "description": desc,
-                "parameters": {"type": "object", "properties": props,
-                               "required": (["slug"] if name in ("skill_update", "skill_delete") else (["path"] if name == "skill_import" else ["name", "description"]))}}})
-            dispatch[name] = {"kind": "skill_write", "tool": name}
+        if _cap("skills"):
+            for name, desc, props in _SKILL_WRITE_TOOLS:
+                tools.append({"type": "function", "function": {
+                    "name": name, "description": desc,
+                    "parameters": {"type": "object", "properties": props,
+                                   "required": (["slug"] if name in ("skill_update", "skill_delete") else (["path"] if name == "skill_import" else ["name", "description"]))}}})
+                dispatch[name] = {"kind": "skill_write", "tool": name}
         tools.append({"type": "function", "function": {
             "name": "prompt_import",
             "description": "Import existing prompt files from the desktop workspace without rewriting them. Requires user approval. If import reports errors, relay them; do not recreate the prompt unless the user explicitly asks.",
@@ -7441,13 +7442,14 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                                             else (["path"] if name == "agent_import"
                                                   else ["name", "description", "body"]))}}})
             dispatch[name] = {"kind": "agent_write", "tool": name}
-        tools.append({"type": "function", "function": {
-            "name": "skill_curate",
-            "description": "Scan installed Skills and return read-only curation proposals (duplicates, stale, weak descriptions).",
-            "parameters": {"type": "object", "properties": {
-                "stale_days": {"type": "integer", "minimum": 1, "maximum": 3650}},
-                "required": []}}})
-        dispatch["skill_curate"] = {"kind": "skill_curate"}
+        if _cap("skills"):
+            tools.append({"type": "function", "function": {
+                "name": "skill_curate",
+                "description": "Scan installed Skills and return read-only curation proposals (duplicates, stale, weak descriptions).",
+                "parameters": {"type": "object", "properties": {
+                    "stale_days": {"type": "integer", "minimum": 1, "maximum": 3650}},
+                    "required": []}}})
+            dispatch["skill_curate"] = {"kind": "skill_curate"}
         tools.append({"type": "function", "function": {
             "name": "search_sessions",
             "description": "Search this user's saved chat sessions by text and return matching snippets.",
@@ -7468,18 +7470,18 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                        (_READ_AGENT_MESSAGES_TOOL, "read_agent_messages")):
         tools.append(spec)
         dispatch[name] = {"kind": "agent_bus", "tool": name}
-    if not for_subagent:
+    if not for_subagent and _cap("machines"):
         tools.append(_MACHINE_LIST_TOOL)
         dispatch["machine_list"] = {"kind": "machine", "op": "list"}
         tools.append(_MACHINE_SELECT_TOOL)
         dispatch["machine_select"] = {"kind": "machine", "op": "select"}
-    if c.terminal_enabled and (companion or farm_native or
-                               ctx.get("terminal_installed")):
+    if _cap("terminal") and c.terminal_enabled and (
+            companion or farm_native or ctx.get("terminal_installed")):
         tools.append(_TERMINAL_TOOL)
         dispatch["run_terminal"] = {"kind": "terminal",
                                     "farm_native": bool(farm_native)}
-    if (ctx.get("desktop_agent_connected") or farm_native or
-            ctx.get("terminal_installed")):
+    if _cap("code") and (ctx.get("desktop_agent_connected") or farm_native
+            or ctx.get("terminal_installed")):
         ws = (ctx.get("desktop_agent_workspace") or
               (os.path.expanduser("~") if farm_native else "selected backend home"))
         fs_tools = [
@@ -7638,7 +7640,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                 "parameters": schema}})
             dispatch[full] = {"kind": "plugin", "plugin": pid,
                               "tool": tname}
-    if ctx.get("skills"):
+    if _cap("skills") and ctx.get("skills"):
         selected = set(c.skills) if c.skills is not None else None
         slugs = [str(x.get("slug")) for x in ctx["skills"]
                  if x.get("slug") and (selected is None or
@@ -7667,7 +7669,8 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                     "required": ["slug"]}}})
             dispatch["skill"] = {"kind": "skill", "slugs": slugs}
     # Minimal MCP resources/prompts (tools are already exposed above).
-    if any(row.get("status") == "connected" for row in (ctx.get("mcp") or [])):
+    if _cap("mcp") and any(row.get("status") == "connected"
+                          for row in (ctx.get("mcp") or [])):
         tools.append({"type": "function", "function": {
             "name": "mcp_list_resources",
             "description": "List resources from a connected MCP server.",
@@ -7759,7 +7762,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             dispatch["index_codebase"] = {
                 "kind": "code_index", "model": c.embedding_model}
     sel = set(c.mcp_servers) if c.mcp_servers is not None else None
-    for row in (ctx.get("mcp") or []):
+    for row in ((ctx.get("mcp") or []) if _cap("mcp") else []):
         ns = str(row.get("namespace") or "")
         if not ns or (sel is not None and ns not in sel):
             continue

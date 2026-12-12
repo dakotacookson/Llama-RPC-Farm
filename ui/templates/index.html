@@ -2401,7 +2401,9 @@ technical | bugs, errors, login problems</textarea></label>
         <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
           <select id="addons-agent-edit-select" style="min-width:280px"></select>
           <button class="small" id="addons-agent-edit-open"><i class="fa-solid fa-pen"></i> Open editor</button>
+          <button class="small" id="addons-agent-access-check"><i class="fa-solid fa-shield-halved"></i> Check tool access</button>
         </div>
+        <pre id="addons-agent-access-out" class="log-box hidden" style="white-space:pre-wrap;max-height:40vh;overflow:auto;margin-top:8px"></pre>
       </div>
       <div class="card" data-agent-pane="list">
         <h3 style="margin:0 0 8px">Serve agents to other tools</h3>
@@ -2463,6 +2465,8 @@ technical | bugs, errors, login problems</textarea></label>
                 <button type="button" class="hw-chip active" data-capability="mcp"><span class="chip-name">MCP</span></button>
                 <button type="button" class="hw-chip active" data-capability="code"><span class="chip-name">Code/files</span></button>
                 <button type="button" class="hw-chip active" data-capability="docs"><span class="chip-name">Docs</span></button>
+                <button type="button" class="hw-chip active" data-capability="skills"><span class="chip-name">Skills</span></button>
+                <button type="button" class="hw-chip active" data-capability="machines"><span class="chip-name">Machines</span></button>
               </div>
             </div>
             <div style="margin-top:12px">

@@ -140,6 +140,29 @@ async def list_agents(r: Request):
             "capabilities": _caps(sid),
             "prompt_sections": agents.prompt_sections(sid),
         })
+    try:
+        allow = A._agents_allow(actor["token"]) if actor["token"] else None
+    except Exception:
+        allow = None
+    for p in agents.list_agents(actor["token"], admin=actor["admin"]):
+        sid = str(p.get("id") or "").strip()
+        if not sid or sid in seen or sid in agents.deleted_defaults():
+            continue
+        if allow is not None and sid not in allow:
+            continue
+        seen.add(sid)
+        out.append({
+            "id": sid,
+            "name": p.get("name") or sid,
+            "description": p.get("description") or "",
+            "model": p.get("model") or "",
+            "builtin": False,
+            "owner_name": p.get("owner_name") or "",
+            "custom": True,
+            "isolated": bool(agents.isolation(sid)),
+            "capabilities": _caps(sid),
+            "prompt_sections": agents.prompt_sections(sid),
+        })
     out.sort(key=lambda x: (not x["builtin"], x["id"]))
     tok = actor["token"]
     plain = plain_http.base_url(r) if plain_http.enabled() else ""
@@ -265,6 +288,42 @@ async def get_agent(slug: str, r: Request):
             "isolated": agents.isolation(slug),
             "capabilities": _caps(slug),
             "prompt_sections": agents.prompt_sections(slug)}
+
+
+@router.get("/api/addons/agents/{slug}/access")
+async def agent_access(slug: str, r: Request):
+    actor = _actor(r)
+    if slug in agents.deleted_defaults():
+        raise HTTPException(404, "not found")
+    if not agents.get_agent(slug, actor["token"], admin=actor["admin"]) \
+            and not _readonly(slug):
+        raise HTTPException(404, "not found")
+    caps = _caps(slug)
+    actual = []
+    try:
+        import types
+        A = _assistant()
+        c = types.SimpleNamespace(
+            collection="caps-probe", embedding_model="caps-probe",
+            terminal_enabled=True, mcp_servers=None, decision_model="caps-probe",
+            skills=None, plugin_tools=None, agent_memory={},
+            agent_capabilities=caps)
+        ctx = {"terminal_installed": True, "desktop_agent_connected": True,
+               "desktop_agent_workspace": "/tmp", "desktop_plugin_tools": [],
+               "skills": [{"slug": "probe", "name": "Probe",
+                           "description": "probe"}],
+               "mcp": [{"namespace": "probe", "status": "connected",
+                        "tools": [{"name": "probe"}],
+                        "instructions": "probe"}]}
+        specs, _ = A._assistant_tool_specs(ctx, c)
+        actual = sorted({t["function"]["name"] for t in specs})
+    except Exception as e:  # noqa: BLE001
+        actual = [f"probe failed: {e}"]
+    return {"slug": slug, "capabilities": caps, "actual_tools": actual,
+            "tools": [{"capability": cap,
+                       "enabled": caps.get(cap, True) is not False,
+                       "tools": list(tools)}
+                      for cap, tools in agents.CAPABILITY_TOOLS.items()]}
 
 
 @router.patch("/api/addons/agents/{slug}")

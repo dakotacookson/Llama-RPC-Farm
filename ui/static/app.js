@@ -17505,6 +17505,25 @@ on("#addons-agent-edit-open", "click", () => {
   const slug = $("#addons-agent-edit-select")?.value || "";
   if (slug) addonsAgentEdit(slug);
 });
+on("#addons-agent-access-check", "click", async () => {
+  const slug = $("#addons-agent-edit-select")?.value || "";
+  const out = $("#addons-agent-access-out");
+  if (!slug || !out) return;
+  out.classList.remove("hidden");
+  out.textContent = "Checking…";
+  try {
+    const data = await api("GET", `/api/addons/agents/${encodeURIComponent(slug)}/access`);
+    const lines = [`Tool access for ${slug}`, ""];
+    for (const row of (data.tools || [])) {
+      lines.push(`${row.enabled ? "ON " : "OFF"}  ${row.capability}: ${row.tools.join(", ")}`);
+    }
+    lines.push("", "Actually advertised tools:");
+    for (const n of (data.actual_tools || [])) lines.push("  " + n);
+    out.textContent = lines.join("\n");
+  } catch (e) {
+    out.textContent = "Access check failed: " + (e.message || e);
+  }
+});
 on("#addons-agents-create", "click", addonsCreateAgent);
 on("#addons-agents-refresh", "click", loadAddonsAgents);
 function _addonsRenderVarHighlight() {
