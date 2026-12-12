@@ -113,3 +113,30 @@ def test_stop_all_matches_the_cascade_server_by_name():
     for cmd in ("/r/llama-cascade-server -m q.gguf --port 5803", "/b/llama-server -m q.gguf", "/b/ggml-rpc-server -p 50052"):
         assert pat.search(cmd), cmd
     assert "llama-cascade-server.exe" in rpc_manager.WIN_LLAMA_PROCESSES
+
+
+def test_stop_all_matches_configured_binaries_by_path(monkeypatch):
+    import re
+    import rpc_manager
+    monkeypatch.setattr(rpc_manager.cfg, "list_models", lambda: [
+        {"llama_bin": "/opt/my builds/srv+1.0/serve"},
+        {"llama_bin": "~/bin/x", "llama_bins": {"winb": "C:\\llama\\srv.exe", "b3": "/usr/local/bin/qq"}},
+        {"llama_bin": "relative/srv"}])
+    bins = rpc_manager.configured_server_bins()
+    assert "/opt/my builds/srv+1.0/serve" in bins and "/usr/local/bin/qq" in bins and "relative/srv" not in bins
+    pat = rpc_manager.linux_llama_pattern()
+    assert re.search(pat, "/opt/my builds/srv+1.0/serve -m a.gguf --port 9")
+    assert re.search(pat, "/usr/local/bin/qq")
+    assert not re.search(pat, "/opt/my builds/srv+1.0/server2 -m a")  # another binary
+    assert not re.search(pat, "/usr/bin/tail /usr/local/bin/qq.log")  # mentions the path, does not run it
+    assert not re.search(pat, "sh -c pkill -f '" + pat + "'")  # the shell running pkill
+    assert "srv.exe" not in pat  # Windows paths are not Linux patterns
+
+
+def test_swap_stop_collects_every_server_under_llama_swap(monkeypatch):
+    import subprocess
+    import swap_manager
+    ps = "\n".join(["  1     0 systemd", " 10     1 /home/u/.local/bin/llama-swap", " 11    10 bash",
+                    " 12    11 my-renamed-server", " 13    10 /opt/x/other-bin", " 20     1 unrelated", " 21    20 child"])
+    monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=ps))
+    assert swap_manager._swap_descendants() == [11, 12, 13]

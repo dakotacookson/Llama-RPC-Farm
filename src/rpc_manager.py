@@ -337,6 +337,36 @@ def _bin_subdir(machine, binary):
 # Patterns use the [b]racket trick so the pattern text doesn't match
 # the killing shell's own command line (pkill -f self-match).
 LINUX_LLAMA_PATTERN = "llama-[s]wap|llama-[s]erver|llama-[c]ascade-server|ggml-[r]pc-server"
+def configured_server_bins():
+    """every server binary path the model configs name (llama_bin, and llama_bins per box): what a cleanup must
+    catch even when the binary is renamed or the user's own build. Expanded, absolute, de-duplicated."""
+    out = set()
+    try:
+        models = cfg.list_models()
+    except Exception:
+        return []
+    for m in models:
+        paths = [m.get("llama_bin")] + list((m.get("llama_bins") or {}).values())
+        for p in paths:
+            p = os.path.expanduser(str(p or "").strip())
+            if p and (os.path.isabs(p) or re.match(r"^[A-Za-z]:[\\/]", p)):
+                out.add(p)
+    return sorted(out)
+
+
+def _path_pattern(path):
+    """an ERE for pkill -f/pgrep -f that matches a command line starting with this binary, and not the shell running
+    pkill (the last character in brackets)"""
+    head, last = path[:-1], path[-1]
+    return "^" + re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", head) + "[" + ("\\" if last == "\\" else "") + last + "]( |$)"
+
+
+def linux_llama_pattern():
+    """the fixed names plus every configured binary path"""
+    pats = [LINUX_LLAMA_PATTERN] + [_path_pattern(p) for p in configured_server_bins() if not re.match(r"^[A-Za-z]:", p)]
+    return "|".join(pats)
+
+
 WIN_LLAMA_PROCESSES = ["llama-swap.exe", "llama-server.exe", "llama-cascade-server.exe", "ggml-rpc-server.exe"]
 
 
@@ -497,13 +527,14 @@ def stop_rpc(machine_name, port=None, use_agent=True):
         # one pkill pass over all three, ordered; 1 = nothing matched is fine
         user = (machine.get("username") or "").strip()
         uspec = f"-u {user} " if user else ""  # local master: no -u
-        code, out, err = run(f'pkill {uspec}-f "{LINUX_LLAMA_PATTERN}"')
+        pattern = linux_llama_pattern()
+        code, out, err = run(f"pkill {uspec}-f '{pattern}'")
         results.append(("llama-*", code, out, err))
         # verify they're actually gone (pkill is async)
         still = True
         for _ in range(5):
             time.sleep(0.5)
-            vcode, vout, _ = run(f'pgrep {uspec}-f "{LINUX_LLAMA_PATTERN}"')
+            vcode, vout, _ = run(f"pgrep {uspec}-f '{pattern}'")
             if vcode != 0:  # pgrep exit 1 = no matches = all dead
                 still = False
                 break

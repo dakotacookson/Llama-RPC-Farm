@@ -2538,8 +2538,68 @@ def launch(binary=None, listen_port=None, config_path=None,
     return report
 
 
+def _swap_descendants():
+    """pids of every process under the local llama-swap daemon(s): the servers it started, whatever their binary is
+    called. Linux and macOS (ps); [] elsewhere or on error."""
+    import subprocess
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "comm="],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    parent, roots = {}, []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3 or not parts[0].isdigit() or not parts[1].isdigit():
+            continue
+        pid, ppid = int(parts[0]), int(parts[1])
+        parent[pid] = ppid
+        if os.path.basename(parts[2].strip()) == "llama-swap":
+            roots.append(pid)
+    tree = set(roots)
+    grew = True
+    while grew:
+        grew = False
+        for pid, ppid in parent.items():
+            if ppid in tree and pid not in tree:
+                tree.add(pid)
+                grew = True
+    return sorted(tree - set(roots))
+
+
+def _stop_pids(pids, grace_s=5.0):
+    """SIGTERM the pids still alive, then SIGKILL what is left after grace_s"""
+    import signal
+    import time as _t
+    alive = []
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            alive.append(pid)
+        except OSError:
+            pass
+    deadline = _t.time() + grace_s
+    while alive and _t.time() < deadline:
+        _t.sleep(0.2)
+        alive = [p for p in alive if _pid_alive(p)]
+    for pid in alive:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def stop():
-    """Stop the llama-swap daemon on the host (peers stay up)."""
+    """Stop the llama-swap daemon on the host (peers stay up), and every server it started, whatever its binary is
+    called: they would otherwise be orphaned with their memory."""
     host = get_host(load_settings()["host_name"])
     os_type = host.get("os", "linux")
     if not local_node.is_local(host):
@@ -2552,11 +2612,12 @@ def stop():
             return {"host": host["name"], "stopped": False,
                     "detail": f"agent error: {e}"}
     if os_type == "windows":
-        code, out, err = _run(host, "taskkill /F /IM llama-swap.exe",
+        code, out, err = _run(host, "taskkill /F /T /IM llama-swap.exe",
                               timeout=20)
         killed = _wait_gone(host)
         return {"host": host["name"], "stopped": killed,
                 "detail": (out or err or "")[-300:]}
+    tree = _swap_descendants()
     if os_type == "macos":
         # no systemctl / pkill on macOS: kill by exact binary name (BSD ps
         # shows the command basename with `ps -axc -o pid,comm`)
@@ -2564,12 +2625,16 @@ def stop():
                    'for p in $(ps -axc -o pid,comm | awk \'$2=="llama-swap"'
                    '{print $1}\'); do kill -9 "$p" 2>/dev/null; done; true',
              timeout=15)
-        return {"host": host["name"], "stopped": _wait_gone(host)}
+        gone = _wait_gone(host)
+        _stop_pids(tree)
+        return {"host": host["name"], "stopped": gone}
     _run(host, "systemctl --user stop llama-swap 2>/dev/null; "
                "systemctl --user disable llama-swap 2>/dev/null; true",
          timeout=20)
     _run(host, 'pkill -f "llama-[s]wap"; true', timeout=15)
-    return {"host": host["name"], "stopped": _wait_gone(host)}
+    gone = _wait_gone(host)
+    _stop_pids(tree)
+    return {"host": host["name"], "stopped": gone}
 
 
 # Reload tracking for the save hook (polled by the UI).

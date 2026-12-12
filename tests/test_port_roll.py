@@ -415,7 +415,7 @@ def test_stop_llama_server_port_pattern_anchored(monkeypatch, stub_cfg):
     # launcher renders --port last; trailing-space-only never matched there,
     # observed live: cmdStop returned rc=1 on a healthy server, VRAM held)
     assert any("--port 8081( |$)" in c for c in captured), captured
-    assert any("llama-[s]erver" in c for c in captured), captured
+    assert any("llama-(cascade-)?[s]erver" in c for c in captured), captured  # stock and Cascade servers
     assert not any("ggml" in c or "rpc-server" in c for c in captured), \
         captured
 
