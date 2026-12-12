@@ -4800,9 +4800,14 @@ def _flush_agent_context(agent: dict, dropped) -> None:
         pass
     try:
         from farm_addons import memory_brain
+        mem = agent.get("memory") or {}
+        write = mem.get("write") if isinstance(mem.get("write"), list) else []
+        scope = str((write or [""])[0] or "").strip()
+        if not scope:
+            scope = "run:" + str(agent.get("run_id") or aid or "run")
         memory_brain.remember(
             agent.get("owner") or "",
-            scope="run:" + str(agent.get("run_id") or aid or "run"),
+            scope=scope,
             kind="episode",
             text=memory_brain.redact(text)[:8000],
             origin="agent",
