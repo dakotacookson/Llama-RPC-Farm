@@ -82,6 +82,7 @@ class ModelConfigIn(pydantic.BaseModel):
     expose: dict = {}
     flags: dict = {}
     llama_bins: dict = {}            # per-box binary override {machine: path} (a Windows box needs its own path)
+    cascade_plan: dict | None = None  # Cascade: the plan Tune put in the form (kept only while the placement matches)
     # custom runtime (external server, e.g. winbox .bat passthrough):
     # round-trips verbatim so custom models are editable/deletable saved
     # configs like any other model; validated below on save.
@@ -311,23 +312,33 @@ def _grant_models_to_current_key(request, tokens) -> None:
 
 
 def _keep_cascade_plan(mid, data):
-    """The form does not send the plan Tune saved (cascade_plan): keep it while
-    the placement it was made for is unchanged (same Cascade binary, machines,
-    chips and split); a changed placement drops it, with the flags it added,
-    until the next Tune."""
-    try:
-        old = cfg.get_model(mid) or {}
-    except Exception:
-        return
-    plan = old.get("cascade_plan")
+    """Keep a Cascade plan only while the placement it was made for still
+    holds: same Cascade binary, machines, chips, split and context. The plan
+    comes from the form (Tune put it there) or, for a form that does not
+    carry it, from the saved model. A plan that no longer fits is dropped
+    with the flags it added, until the next Tune."""
+    import cascade_tune
+    posted = data.pop("cascade_plan", None)
+    plan = posted
+    if not plan:
+        try:
+            plan = (cfg.get_model(mid) or {}).get("cascade_plan")
+        except Exception:
+            plan = None
     if not plan:
         return
-    import cascade_tune
-    same = (cascade_tune.is_cascade_bin(data.get("llama_bin"))
-            and sorted(data.get("servers") or []) == sorted(old.get("servers") or [])
-            and (data.get("device_order") or "") == (old.get("device_order") or "")
-            and str(data.get("tensor_split") or "") == str(old.get("tensor_split") or ""))
-    if same:
+    want = plan.get("placement")
+    if want is None:
+        # plans from before placement was recorded: compare with the saved model
+        try:
+            old = cfg.get_model(mid) or {}
+        except Exception:
+            old = {}
+        want = cascade_tune.placement_of(old)
+        want["ctx"] = cascade_tune.context_size(data)
+    have = cascade_tune.placement_of(data)
+    if cascade_tune.is_cascade_bin(data.get("llama_bin")) and all(
+            have[k] == want.get(k) for k in ("servers", "device_order", "tensor_split", "ctx")):
         data["cascade_plan"] = plan
     else:
         data["flags"] = cascade_tune.strip_plan_flags(data.get("flags") or {}, plan.get("ot_rules") or [])
@@ -841,6 +852,7 @@ class TuneStartIn(pydantic.BaseModel):
     port: int = 18399
     force_probe: bool = False  # Cascade models: re-probe even when a cached report matches
     ctx_size: int | None = None  # Cascade models: the page's Context field (else the saved ctx-size)
+    model: dict | None = None    # Cascade models: the form as it is on the page; the result goes back to the form, unsaved
 
 
 @router.post("/api/models/{model_id}/tune/start")
@@ -851,12 +863,12 @@ async def tune_start(model_id: str, t: TuneStartIn):
             status_code=400,
             detail=f"'{model_id}' is a tuner scratch config — save the form "
                    f"first (it auto-saves under the proper model id) then tune")
-    if cfg.get_model(model_id) is None:
+    if t.model is None and cfg.get_model(model_id) is None:
         raise HTTPException(status_code=404, detail=f"model '{model_id}' not found (did you delete it? re-save the form first)")
     try:
         return await run_in_threadpool(
             tuner.start_tune, model_id, t.target_tps, t.port, t.try_mtp_off,
-            t.force_probe, t.ctx_size)
+            t.force_probe, t.ctx_size, t.model)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

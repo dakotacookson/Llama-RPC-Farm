@@ -5300,6 +5300,7 @@ function modelFormLoad(m, isEdit) {
   applyTensorModeUI();
   $("#mo-llama-bin").value = m.llama_bin || "";
   _moBoxBins = Object.assign({}, m.llama_bins || {});
+  _moCascadePlan = m.cascade_plan || null;
   renderMoBoxBins();
   if (!m.llama_bin) getAppSettings().then(s => {
     if (!$("#mo-llama-bin").value) {
@@ -6160,7 +6161,8 @@ async function applyPreset(kind){
 }
 // presets removed per user request — Quick presets row deleted from template
 
-async function saveModelForm(btn, skipArm = false) {
+// collectOnly: return the form as a model (validated) without saving it: Cascade Tune works on the page as it is
+async function saveModelForm(btn, skipArm = false, collectOnly = false) {
   // scratch ids (tuner leftovers) always resolve to their proper model:
   // tuning in the edit space saves a real config, never a tmp one
   const rawId = $("#mo-id").value.trim();
@@ -6171,8 +6173,8 @@ async function saveModelForm(btn, skipArm = false) {
   }
   // are you sure — blank overwrite destroyed Huihui-35B before, so guard saves
   const isEdit = !!$("#model-original-id").value.trim();
-  if (isEdit && !skipArm && !armed(btn, "Save")) return null;
-  btn.disabled = true; const origLabel = btn.textContent; btn.textContent = "saving…";
+  if (isEdit && !skipArm && !collectOnly && !armed(btn, "Save")) return null;
+  btn.disabled = true; const origLabel = btn.textContent; btn.textContent = collectOnly ? "starting…" : "saving…";
   syncCommonFlagsToRows();
   const mode = $("#mo-tensor-mode").value;
   const chipList = $("#mo-servers-chip-list");
@@ -6242,6 +6244,7 @@ async function saveModelForm(btn, skipArm = false) {
     fit_ram_allow: parseInt($("#mo-fit-ram-allow").value, 10) || 0,
     llama_bin: $("#mo-llama-bin").value.trim(),
     llama_bins: collectBoxBins(),
+    cascade_plan: _moCascadePlan,
     servers: Array.from(machineNames),
     group: grp,
     pinned: $("#mo-pinned")?.checked || false,
@@ -6309,6 +6312,7 @@ async function saveModelForm(btn, skipArm = false) {
   } else {
     data.custom = null;
   }
+  if (collectOnly) { btn.disabled = false; btn.textContent = origLabel; return data; }
   let ok = false;
   try {
     const saved = await api("POST", "/api/models", data);
@@ -6666,7 +6670,7 @@ function tuneOverlay(modelId, s, t0) {
   const bar = back.querySelector("#to-bar");
   bar.style.width = pct + "%";
   bar.style.background = running ? "var(--accent,#4c8bf5)" : (s.ok ? "var(--ok,#3a3)" : "var(--bad,#c33)");
-  back.querySelector("#to-step").textContent = running ? (p.step || "starting") : (s.ok ? (s.winner && (s.winner.summary || `${s.winner.tps} tok/s`)) || "saved" : (s.detail || s.state));
+  back.querySelector("#to-step").textContent = running ? (p.step || "starting") : (s.ok ? ((s.winner && s.winner.apply) ? "Result is in the form: review it, then Save. " : "") + ((s.winner && (s.winner.summary || `${s.winner.tps} tok/s`)) || "saved") : (s.detail || s.state));
   back.querySelector("#to-pct").textContent = `${pct}% · ${el}`;
   back.querySelector("#to-items").innerHTML = Object.entries(p.items || {}).map(([k, v]) =>
     `<span class="hw-chip" style="cursor:default">${escHtml(k)}: ${escHtml(v)}</span>`).join("");
@@ -6677,7 +6681,16 @@ function tuneOverlay(modelId, s, t0) {
   }
 }
 
-async function tuneStart(modelId, btn) {
+// put a Cascade Tune result into the model form (unsaved): the user reviews it and presses Save
+function applyTuneToForm(form, apply) {
+  const merged = Object.assign({}, form, apply);
+  const origId = $("#model-original-id")?.value || "";
+  modelFormLoad(merged, !!origId);
+  if ($("#model-original-id")) $("#model-original-id").value = origId;
+  _moCascadePlan = apply.cascade_plan || null;
+}
+
+async function tuneStart(modelId, btn, formModel) {
   const box = $("#model-test-results");
   if (!box) { toast("UI stale — hard-refresh", "bad"); return; }
   // single click starts (no two-click arm: Tune IS the confirm)
@@ -6689,6 +6702,7 @@ async function tuneStart(modelId, btn) {
     const ctxField = parseInt($("#flag-ctx-size")?.value, 10);
     const body = { try_mtp_off: true };
     if (formId === modelId && ctxField > 0) body.ctx_size = ctxField;
+    if (formModel) body.model = formModel;
     await api("POST", `/api/models/${encodeURIComponent(modelId)}/tune/start`, body);
   } catch (err) { box.innerHTML = `<p class="status-bad">Tune failed to start: ${escHtml(err.message)}</p>`; return; }
   const t0 = Date.now();
@@ -6703,7 +6717,7 @@ async function tuneStart(modelId, btn) {
       const w = s.winner && s.winner.engine === "cascade" ? `Cascade ${s.winner.summary}${s.winner.probe_cached ? " (probe report reused)" : ""}`
         : s.winner ? `ctx=${s.winner["ctx-size"]} kv=${s.winner.kv} mtp=${s.winner.mtp}${s.winner.mtp_n ? "/n" + s.winner.mtp_n : ""} split=${s.winner.split || "fit"} ub=${s.winner.ubatch} fa=${s.winner.flash} ${s.winner.tps} tok/s headroom=${s.winner.min_free_gb ?? "?"}GB ${s.winner.safe ? "SAFE" : "UNSAFE"}` : "";
       box.innerHTML = `<p>Tune ${escHtml(modelId)}: <b>${escHtml(s.state)}</b>`
-        + (s.winner ? ` — WINNER ${escHtml(w)} (saved)` : "")
+        + (s.winner ? ` — WINNER ${escHtml(w)} (${s.winner.apply ? "in the form, not saved yet" : "saved"})` : "")
         + (s.detail ? ` — ${escHtml(s.detail)}` : "")
         + `</p><pre>${log}</pre>`
         + (s.state === "running" ? "" : `<div class="row"><button class="small" id="tune-reload">Reload models</button></div>`);
@@ -6711,7 +6725,10 @@ async function tuneStart(modelId, btn) {
         clearInterval(_tuneTimer); _tuneTimer = null;
         const rb = $("#tune-reload");
         if (rb) rb.onclick = () => loadModels();
-        if (s.ok && s.winner) toast(s.winner.engine === "cascade" ? `Tuned ${modelId} (Cascade): ${s.winner.summary}`
+        if (s.ok && s.winner && s.winner.apply && formModel) {
+          applyTuneToForm(formModel, s.winner.apply);
+          toast(`Tune result is in the form for ${modelId}: review it, then Save to keep it`, "ok", 12000);
+        } else if (s.ok && s.winner) toast(s.winner.engine === "cascade" ? `Tuned ${modelId} (Cascade): ${s.winner.summary}`
           : `Tuned ${modelId}: ctx ${s.winner["ctx-size"]} split ${s.winner.split || "fit"} ub ${s.winner.ubatch} ${s.winner.tps} tok/s`, "ok");
       }
     } catch (err) { /* keep polling */ }
@@ -6719,7 +6736,15 @@ async function tuneStart(modelId, btn) {
 }
 
 on("#model-tune", "click", async (e) => {
-  // NEW-model flow: save current inputs as the config first, then tune it.
+  // Cascade: tune the form as it is (nothing saved or pushed); the result
+  // comes back into the form for the user to review and Save
+  if (isCascadeBinPath($("#mo-llama-bin")?.value)) {
+    const data = await saveModelForm(e.currentTarget, true, true);
+    if (!data) return;  // validation failed, toast already shown
+    tuneStart(data.model_id, null, data);
+    return;
+  }
+  // stock: save current inputs as the config first, then tune it.
   // (skip the Save two-click arm — Tune is explicit enough)
   const mid = await saveModelForm(e.currentTarget, true);
   if (!mid) return;  // validation failed, toast already shown
@@ -6822,6 +6847,11 @@ function renderDeviceOrderPreview(container, machines){
 // per-box binary override: the server binary this model runs on each selected peer box (a Windows box needs its own
 // path); empty = the binary above on Linux boxes, else the box's default
 let _moBoxBins = {};
+let _moCascadePlan = null;  // the Cascade plan the form carries (loaded, or put there by Tune); Save validates it
+function isCascadeBinPath(p) {
+  const base = String(p || "").trim().split(/[\\/]/).pop().toLowerCase();
+  return base === "llama-cascade-server" || base === "llama-cascade-server.exe";
+}
 function renderMoBoxBins() {
   const row = $("#mo-box-bins-row"), box = $("#mo-box-bins");
   if (!row || !box) return;

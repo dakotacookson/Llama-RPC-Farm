@@ -487,6 +487,16 @@ def script_env(text):
     return env
 
 
+APPLY_FIELDS = ("servers", "device_order", "tensor_split", "tensor_split_mode", "flags", "cascade_plan")
+
+
+def placement_of(model):
+    """the parts of a model a Cascade plan depends on"""
+    return {"llama_bin": str(model.get("llama_bin") or ""), "servers": sorted(model.get("servers") or []),
+            "device_order": str(model.get("device_order") or ""), "tensor_split": str(model.get("tensor_split") or ""),
+            "ctx": context_size(model)}
+
+
 def apply_plan(model, plan, machines, labels, scripts):
     """the model with the plan saved into it: flags, chips in plan order with their layer counts, cascade_plan.
     machines: the planner's machine order (main first)."""
@@ -526,6 +536,8 @@ def apply_plan(model, plan, machines, labels, scripts):
         "experts_in_ram": plan.get("experts_in_ram") or {}, "reads_from_storage": plan.get("reads_from_storage") or [],
     }
     model["servers"] = used
+    # what the plan was made for: a save keeps the plan only while the form still says this
+    model["cascade_plan"]["placement"] = placement_of(model)
     return model
 
 
@@ -544,14 +556,16 @@ def context_size(model):
     return 0
 
 
-def start(model_id, port, force_probe=False, use_all=False, ctx=None):
-    """ctx: the context size to plan for (the page's Context field); else the model's saved ctx-size"""
+def start(model_id, port, force_probe=False, use_all=False, ctx=None, model=None):
+    """ctx: the context size to plan for (the page's Context field); else the model's own ctx-size.
+    model: the form as it is on the page; the tune then saves nothing and puts the result in winner["apply"]
+    for the form. Without it the saved model is tuned and the result saved (scripts, the API)."""
     import tuner
     try:
         ctx = int(ctx or 0)
     except (TypeError, ValueError):
         ctx = 0
-    ctx = ctx if ctx > 0 else context_size(cfg.get_model(model_id))
+    ctx = ctx if ctx > 0 else context_size(model if model is not None else cfg.get_model(model_id))
     if not ctx:
         raise ValueError("Cascade Tune plans for the context size you choose: fill in Context (Common flags), "
                          "then press Tune")
@@ -562,7 +576,7 @@ def start(model_id, port, force_probe=False, use_all=False, ctx=None):
         tuner._JOBS[model_id] = {"model_id": model_id, "state": "running", "engine": "cascade", "log": [],
                                  "progress": {"pct": 1, "step": "starting", "items": {}},
                                  "port": port}
-    t = threading.Thread(target=_worker, args=(model_id, port, force_probe, use_all, ctx), daemon=True)
+    t = threading.Thread(target=_worker, args=(model_id, port, force_probe, use_all, ctx, model), daemon=True)
     with tuner._JOB_LOCK:
         tuner._JOBS[model_id]["thread"] = t
     t.start()
@@ -580,7 +594,7 @@ def with_context(model, ctx):
     return model
 
 
-def _worker(model_id, port, force_probe, use_all=False, ctx_override=None):
+def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_model=None):
     import local_node
     import rpc_manager
     import tuner
@@ -599,7 +613,7 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None):
         finish("done", ok=False, detail="another Tune is already running: try again after it finishes")
         return
     try:
-        model = cfg.get_model(model_id)
+        model = dict(form_model, model_id=model_id) if form_model is not None else cfg.get_model(model_id)
         if model is None:
             finish("done", ok=False, detail=f"model '{model_id}' not found")
             return
@@ -667,20 +681,33 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None):
             finish("done", ok=False, detail=f"planner failed: {(pr.stderr or pr.stdout).strip()[-400:]}")
             return
         plan = json.loads(pr.stdout.strip().splitlines()[-1])
-        model = cfg.get_model(model_id)
-        if model is None:
-            finish("done", ok=False, detail=f"model '{model_id}' was deleted during the tune")
-            return
-        model = with_context(model, ctx_override)
-        progress(90, "saving the plan into the model")
+        if form_model is None:
+            model = cfg.get_model(model_id)
+            if model is None:
+                finish("done", ok=False, detail=f"model '{model_id}' was deleted during the tune")
+                return
+            model = with_context(model, ctx_override)
         model = apply_plan(model, plan, machines, labels, read_scripts(out_dir))
-        cfg.save_model(model_id, model)
+        if form_model is None:
+            progress(90, "saving the plan into the model")
+            cfg.save_model(model_id, model)
         cp = model["cascade_plan"]
         layout = ", ".join(f"{x['machine']}:{x['card']} {x['first']}-{x['last']}" for x in cp["layout"])
         summary = (f"layers {layout}, predicted {plan['ms']:.1f} ms per step at {plan.get('at') or ctx} tokens"
                    + (f"; {', '.join(s['machine'] for s in cp['stages'])} run stages" if cp["stages"] else ""))
         if cp["reads_from_storage"]:
             summary += "; WARNING: some weights are read from storage (does not fit in VRAM + RAM)"
+        winner = {"engine": "cascade", "summary": summary, "ms": plan["ms"],
+                  "layout": cp["layout"], "servers": model["servers"],
+                  "device_order": model["device_order"], "tensor_split": model["tensor_split"],
+                  "probe_cached": all(r[1] for r in results.values()),
+                  "ctx-size": (model.get("flags") or {}).get("ctx-size")}
+        if form_model is not None:
+            # the form gets the result; the user saves it (nothing saved, no swap push)
+            winner["apply"] = {k: model.get(k) for k in APPLY_FIELDS}
+            log(f"plan: {summary}; in the form: review it and Save")
+            finish("done", ok=True, winner=winner)
+            return
         log(f"plan: {summary}; saved")
         try:
             import swap_manager
@@ -689,11 +716,7 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None):
             log(f"swap scripts pushed ({len(pushed.get('written', []))} files): the next load serves the plan")
         except Exception as e:
             log(f"swap push failed: {e}: relaunch swap from the UI to pick up the plan")
-        finish("done", ok=True, winner={"engine": "cascade", "summary": summary, "ms": plan["ms"],
-                                        "layout": cp["layout"], "servers": model["servers"],
-                                        "device_order": model["device_order"], "tensor_split": model["tensor_split"],
-                                        "probe_cached": all(r[1] for r in results.values()),
-                                        "ctx-size": (model.get("flags") or {}).get("ctx-size")})
+        finish("done", ok=True, winner=winner)
     except Exception as e:
         finish("done", ok=False, detail=f"cascade tune failed: {e}")
     finally:

@@ -87,7 +87,7 @@ def test_start_tune_hands_cascade_models_to_cascade(monkeypatch):
     model = {"model_id": "c", "servers": ["aibox1"], "llama_bin": "/opt/c/llama-cascade-server"}
     monkeypatch.setattr(tuner.cfg, "get_model", lambda mid: dict(model))
     seen = {}
-    monkeypatch.setattr(cascade_tune, "start", lambda mid, port, force, ctx=None: seen.update(
+    monkeypatch.setattr(cascade_tune, "start", lambda mid, port, force, ctx=None, model=None: seen.update(
         mid=mid, port=port, force=force, ctx=ctx) or {"model_id": mid, "state": "running", "engine": "cascade"})
     out = tuner.start_tune("c", port=18500, force_probe=True, ctx_size=65536)
     assert out["engine"] == "cascade"
@@ -277,11 +277,43 @@ def test_the_pages_context_field_wins_and_is_saved_with_the_plan(monkeypatch):
     tuner._JOBS.pop("ctx-page", None)
     try:
         cascade_tune.start("ctx-page", 18399, ctx="65536")
-        assert started["args"][-1] == 65536
+        assert started["args"][-2] == 65536 and started["args"][-1] is None
         cascade_tune.start("ctx-saved", 18399)
-        assert started["args"][-1] == 4096
+        assert started["args"][-2] == 4096
     finally:
         tuner._JOBS.pop("ctx-page", None)
         tuner._JOBS.pop("ctx-saved", None)
     m = cascade_tune.with_context({"flags": {"-c": 4096, "jinja": True}}, 65536)
     assert m["flags"] == {"jinja": True, "ctx-size": 65536}
+
+
+def test_form_tune_starts_from_the_unsaved_form(monkeypatch):
+    monkeypatch.setattr(tuner.cfg, "get_model", lambda mid: None)  # never saved
+    seen = {}
+    monkeypatch.setattr(cascade_tune, "start", lambda mid, port, force, ctx=None, model=None: seen.update(
+        mid=mid, model=model) or {"model_id": mid, "state": "running"})
+    form = {"model_id": "new", "servers": ["aibox1"], "llama_bin": "/opt/c/llama-cascade-server",
+            "flags": {"ctx-size": 131072}}
+    tuner.start_tune("new", form_model=form)
+    assert seen["mid"] == "new" and seen["model"]["flags"]["ctx-size"] == 131072
+    # a stock binary in the form keeps the saved-model flow
+    form["llama_bin"] = "/opt/llama-server"
+    with pytest.raises(ValueError, match="not found"):
+        tuner.start_tune("new", form_model=form)
+
+
+def test_save_keeps_a_form_plan_only_while_its_placement_holds():
+    from routes import models as routes_models
+    base = {"model_id": "m", "llama_bin": "/opt/c/llama-cascade-server", "servers": ["aibox1", "winbox"],
+            "device_order": "aibox1-CUDA0,winbox-CUDA1", "tensor_split": "20,28",
+            "flags": {"ctx-size": 131072, "cascade-split": "20", "jinja": True}}
+    plan = {"stages": [], "ot_rules": [], "placement": cascade_tune.placement_of(base)}
+    data = dict(base, flags=dict(base["flags"]), cascade_plan=plan)
+    routes_models._keep_cascade_plan("m", data)
+    assert data["cascade_plan"] is plan
+    for change in ({"tensor_split": "24,24"}, {"flags": {"ctx-size": 65536, "cascade-split": "20"}},
+                   {"servers": ["aibox1"]}):
+        data = dict(base, cascade_plan=plan, **change)
+        data["flags"] = dict(data["flags"])
+        routes_models._keep_cascade_plan("m", data)
+        assert "cascade_plan" not in data and "cascade-split" not in data["flags"], change

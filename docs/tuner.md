@@ -71,6 +71,13 @@ A model whose `llama_bin` is the Cascade server (`llama-cascade-server`, `.exe` 
 own probe and planner instead of the staged search (`src/cascade_tune.py`); any other binary takes the flow above,
 unchanged.
 
+From the model form, Tune works on the form as it is on the page: nothing is saved or pushed first. When it
+finishes, the result (machines, chips, split weights, split mode, flags and the plan) is put into the form, and the
+user reviews it and presses Save. Save keeps the plan only while the binary, machines, chips, split and context still
+match what it was made for; otherwise it drops the plan and the flags it added. A tune started without a form (a
+script, the API, the models table) tunes the saved model and saves the result as in steps 3-4. Stock tuning is
+unchanged: it saves the form first and saves its winner.
+
 1. **Probe every selected machine at once**, each with only the cards ticked for it: the swap host locally with the
    command it serves the model with, every peer through its agent (a probe script started with `/custom/start` on
    the stage port, `as_user`, the report read back with `/files/read`). Each report is cached per machine under a
