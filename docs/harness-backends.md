@@ -71,9 +71,18 @@ advertises the definition, the farm shows it for granted keys, and its own ACP
 | `opencode` | `opencode acp` | OpenCode install |
 
 Kiro V3 selects models through ACP `session/set_config_option`; V2 uses
-`session/set_model`. The farm reads whichever `configOptions` the adapter
-reports. Codex/Copilot/Cursor/Antigravity follow the same ACP contract as
-Claude Code for sessions, permissions, MCP, and image prompts where advertised.
+`session/set_model`. **Farm currently pins Kiro ACP to v2** (`--agent-engine v2`):
+Kiro CLI 3.x defaults ACP to KAS/V3, whose agent projection, auth callback and
+MCP readiness contract are not yet implemented by the farm bridge. A V3 session
+can start, but it does not emit model output here. Codex/Copilot/Cursor/Antigravity
+follow the same ACP contract as Claude Code for sessions, permissions, MCP, and
+image prompts where advertised.
+
+ACP `tool_call` / `tool_call_update` events are forwarded to the chat SSE and
+persisted with the turn. Kiro reports shell/tool calls this way; farm MCP calls
+are visible through the same event path. Continue mode wraps the ordered
+fallback chain and deliberately disables sub-agent spawning during a handoff
+turn.
 
 **BackendInstance** — advertised by a connected host (no secrets):
 

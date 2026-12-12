@@ -1197,3 +1197,25 @@ def test_info_reports_nic_mac_and_stable_agent_id(monkeypatch, tmp_path):
     assert (tmp_path / "agent.id").read_text().strip() == body["agent_id"]
     # stable across calls
     assert p.info(c)["agent_id"] == body["agent_id"]
+
+
+def test_env_file_override(monkeypatch, tmp_path):
+    from llama_peer_agent import config as agent_cfg
+
+    p = tmp_path / "custom.env"
+    monkeypatch.setenv("PEER_AGENT_ENV_FILE", str(p))
+    assert agent_cfg.env_file_path() == p
+
+
+def test_env_file_migrates_legacy(monkeypatch, tmp_path):
+    from llama_peer_agent import config as agent_cfg
+
+    new = tmp_path / "shared" / "agent.env"
+    old = tmp_path / "old" / "agent.env"
+    old.parent.mkdir(parents=True)
+    old.write_text("PEER_AGENT_TOKEN_SHA256=abc\n", encoding="utf-8")
+    monkeypatch.setattr(agent_cfg, "env_file_path", lambda: new)
+    monkeypatch.setattr(agent_cfg, "_legacy_env_paths", lambda: [old])
+    p = agent_cfg._ensure_env_file()
+    assert p == new
+    assert new.read_text(encoding="utf-8") == old.read_text(encoding="utf-8")

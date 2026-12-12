@@ -2,6 +2,7 @@
 from dataclasses import dataclass, field
 import hashlib
 import os
+import shutil
 import uuid
 import sys
 from pathlib import Path
@@ -12,17 +13,72 @@ DEFAULT_DISCOVERY_PORT = 8199
 
 
 def env_file_path() -> Path:
+    """Where the agent token digest lives.
+
+    Windows uses a machine-wide path (ProgramData) so a boot-start SYSTEM
+    task and an interactive logon see the SAME digest. Per-user APPDATA made
+    a reboot come up unpaired (401) once the task ran as another account.
+    """
+    override = str(os.environ.get("PEER_AGENT_ENV_FILE") or "").strip()
+    if override:
+        return Path(override).expanduser()
     if os.name == "nt":
-        base = Path(os.environ.get("APPDATA") or Path.home())
-    else:
-        base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
+        base = os.environ.get("PROGRAMDATA") or r"C:\ProgramData"
+        return Path(base) / "llama-peer-agent" / "agent.env"
+    base = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config"))
     return base / "llama-peer-agent" / "agent.env"
+
+
+def _legacy_env_paths() -> list:
+    """Old per-user locations to migrate from (APPDATA / home / exe dir)."""
+    cands = []
+    if os.name == "nt":
+        for base in (os.environ.get("APPDATA"),
+                     os.environ.get("LOCALAPPDATA"),
+                     os.environ.get("USERPROFILE")):
+            if base:
+                cands.append(Path(base) / "llama-peer-agent" / "agent.env")
+        if getattr(sys, "frozen", False):
+            try:
+                cands.append(Path(sys.executable).resolve().parent
+                             / "agent.env")
+            except OSError:
+                pass
+    else:
+        base = Path(os.environ.get("XDG_CONFIG_HOME")
+                    or (Path.home() / ".config"))
+        cands.append(base / "llama-peer-agent" / "agent.env")
+    return cands
+
+
+def _ensure_env_file() -> Path:
+    """Return the token file, copying a legacy per-user digest if needed."""
+    p = env_file_path()
+    try:
+        if p.exists():
+            return p
+    except OSError:
+        return p
+    for old in _legacy_env_paths():
+        try:
+            if old == p or not old.exists():
+                continue
+            p.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(old, p)
+            try:
+                os.chmod(p, 0o600)
+            except OSError:
+                pass
+            return p
+        except OSError:
+            continue
+    return p
 
 
 def load_env_file() -> None:
     """Load PEER_AGENT_* values written by pairing/install; real env wins."""
     try:
-        for line in env_file_path().read_text(encoding="utf-8").splitlines():
+        for line in _ensure_env_file().read_text(encoding="utf-8").splitlines():
             line = line.strip()
             if not line or line.startswith("#") or "=" not in line:
                 continue
@@ -44,7 +100,7 @@ def save_token(token: str) -> None:
     The agent only needs to verify the bearer token, so the reusable
     plaintext secret is never kept on the peer after enrollment/rotation.
     """
-    p = env_file_path()
+    p = _ensure_env_file()
     p.parent.mkdir(parents=True, exist_ok=True)
     lines = []
     try:
@@ -68,7 +124,7 @@ def migrate_plaintext_env_file() -> str:
     Returns the plaintext token so a running config can authenticate this
     boot; the value is not written back to disk.
     """
-    p = env_file_path()
+    p = _ensure_env_file()
     try:
         lines = p.read_text(encoding="utf-8").splitlines()
     except OSError:
@@ -122,12 +178,13 @@ class AgentConfig:
     discovery: bool = True
     discovery_host: str = DEFAULT_HOST
     discovery_port: int = DEFAULT_DISCOVERY_PORT
+    user_home: str = ""
 
     @classmethod
     def from_env(cls, token=None, host=None, port=None, rpc_bin=None,
                  llama_bin=None, log_dir=None, state_dir=None,
                  model_roots=None, discovery=None, discovery_host=None,
-                 discovery_port=None, file_roots=None):
+                 discovery_port=None, file_roots=None, user_home=None):
         roots = list(model_roots or [])
         if not roots:
             roots = [p for p in (os.environ.get("PEER_AGENT_MODEL_ROOTS") or "")
@@ -164,6 +221,8 @@ class AgentConfig:
             discovery_port=(int(discovery_port) if discovery_port is not None
                             else _int_env("PEER_AGENT_DISCOVERY_PORT",
                                           DEFAULT_DISCOVERY_PORT)),
+            user_home=(user_home if user_home is not None
+                       else os.environ.get("PEER_AGENT_USER_HOME") or ""),
         )
 
 

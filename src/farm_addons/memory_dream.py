@@ -38,6 +38,7 @@ CHAT_MSGS = int(os.environ.get("FARM_DREAM_CHAT_MSGS", "40") or 40)
 BATCH_CHARS = int(os.environ.get("FARM_DREAM_BATCH_CHARS", "12000") or 12000)
 BATCH_ITEMS = int(os.environ.get("FARM_DREAM_BATCH_ITEMS", "40") or 40)
 MAX_BATCHES = int(os.environ.get("FARM_DREAM_MAX_BATCHES", "8") or 8)
+_MAX_RUNTIME = 20 * 60
 RETRIES = int(os.environ.get("FARM_DREAM_RETRIES", "3") or 3)
 SNAPSHOTS = int(os.environ.get("FARM_DREAM_SNAPSHOTS", "5") or 5)
 LOCK_TTL = 3600.0
@@ -593,6 +594,7 @@ def run(owner, completion=None, force=False, now=None):
     lock = _lock(owner)
     if lock is None:
         return {"ok": False, "skipped": "locked"}
+    _t0 = time.time()
     try:
         if completion is None:
             try:
@@ -632,7 +634,13 @@ def run(owner, completion=None, force=False, now=None):
         batches = _batches(units)
 
         candidates, used_batches, failed_batches = [], 0, 0
+        timed_out = False
         for b in batches[:max(1, MAX_BATCHES)]:
+            if time.time() - _t0 > _MAX_RUNTIME:
+                timed_out = True
+                _log.warning("dream runtime cap hit after %.0fs",
+                             time.time() - _t0)
+                break
             try:
                 if not assistant_budget.allows(owner):
                     break
@@ -652,7 +660,8 @@ def run(owner, completion=None, force=False, now=None):
                                      "failed_batches": failed_batches}})
             return {"ok": False, "error": "no candidates extracted",
                     "batches": used_batches,
-                    "failed_batches": failed_batches}
+                    "failed_batches": failed_batches,
+                    "timed_out": timed_out}
 
         report = _merge(completion, candidates, prev_short)
         if not report:

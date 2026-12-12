@@ -169,3 +169,28 @@ def test_history_log_includes_pp_and_score(tmp_path, monkeypatch):
     text = (tmp_path / "tune-history.csv").read_text()
     assert "pp_tps" in text
     assert "141.4" in text
+
+
+def test_avx_is_read_from_the_whole_flags_list():
+    import tuner
+    flags = ("fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr sse sse2 ht "
+             "syscall nx mmxext fxsr_opt pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology cpuid extd_apicid "
+             "tsc_known_freq pni pclmulqdq ssse3 fma cx16 sse4_1 sse4_2 x2apic movbe popcnt aes xsave avx f16c avx2")
+    assert tuner.has_avx(flags)
+    assert not tuner.has_avx("fpu vme sse sse2 avx512f")
+    assert not tuner.has_avx("")
+
+
+def test_ssd_copy_stops_on_cancel_and_leaves_nothing(tmp_path, monkeypatch):
+    import tuner
+    src = tmp_path / "m.gguf"
+    src.write_bytes(b"x" * 1000)
+    dest = str(tmp_path / "cache-m.gguf")
+    assert tuner._copy_cancellable("m", str(src), dest, chunk=100)
+    assert open(dest, "rb").read() == src.read_bytes()
+    calls = iter([False, False, True])
+    monkeypatch.setattr(tuner, "_cancelled", lambda mid: next(calls))
+    dest2 = str(tmp_path / "cache-m2.gguf")
+    assert not tuner._copy_cancellable("m", str(src), dest2, chunk=100)
+    assert not (tmp_path / "cache-m2.gguf").exists()
+    assert not (tmp_path / "cache-m2.gguf.part").exists()

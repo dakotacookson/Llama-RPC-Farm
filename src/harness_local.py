@@ -47,7 +47,7 @@ DEFINITIONS = {
     },
     "kiro": {
         "label": "Kiro",
-        "command": ["kiro-cli", "acp"],
+        "command": ["kiro-cli", "acp", "--agent-engine", "v2"],
         "capabilities": {"models": True, "reasoning": True, "compaction": True,
                          "mcp": True, "resume": True},
     },

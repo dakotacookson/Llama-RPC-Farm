@@ -468,11 +468,16 @@ def install_verify(machine, path, args=None, timeout=130.0) -> dict:
 
 def custom_start(machine, bat=None, port=8080, log=None, workdir=None,
                  stop_bat=None, stop_match=None, stop_names=None,
-                 script=None, stop_script=None, timeout=60.0) -> dict:
+                 script=None, stop_script=None, as_user=False,
+                 timeout=60.0) -> dict:
     start = script or bat
     stop = stop_script or stop_bat
     body = {"script": start, "port": int(port), "log": log,
             "workdir": workdir}
+    if as_user:
+        # Windows agent running as SYSTEM: run in the logged-in user's
+        # session (older agents ignore the field)
+        body["as_user"] = True
     if stop:
         body["stop_script"] = str(stop)
     if stop_match:

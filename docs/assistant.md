@@ -301,11 +301,16 @@ native shell).
 
 A companion that stops answering is never allowed to hang a turn. Chat
 preparation gives its plugin catalog a ~1 s budget; if it does not reply, the
-farm marks that harness offline, deselects it so other backends can be used,
-closes its live channel so it reconnects, and continues without its plugin
-tools. The next successful poll/WebSocket registration clears the offline
-state and it can be selected again. This is server-side, so it applies to the
-web Harness, the TUI, and mobile clients on Linux, Windows, and macOS alike.
+farm marks that harness offline and closes its live channel so it reconnects.
+The **selection is kept** and offline companions stay listed, so a saved
+machine backend does not disappear or silently switch to Open Terminal/farm.
+A command that needs the offline backend fails explicitly, naming the backend
+and stating that no command was run; the next successful poll/WebSocket
+registration clears the offline state. `run_terminal` and the file tools accept
+an optional `machine` argument for a one-call override (`sandbox`, `farm`/
+`farm-host`/`native`, or a companion id/name) without changing the session's
+selected machine. This is server-side, so it applies to the web Harness, the
+TUI, and mobile clients on Linux, Windows, and macOS alike.
 
 ## Sub-agents
 

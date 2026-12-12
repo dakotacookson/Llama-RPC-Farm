@@ -872,6 +872,69 @@ def stop_custom_model(model_id):
                 "port": port, "killed": False, "error": str(e)}
 
 
+def stop_model_runtime(model_id):
+    """Stop what one model runs on other machines, whatever its engine:
+    a custom runtime's server, a Cascade model's stages (and any of its
+    probes), a stock model's per-model rpc-servers. llama-swap's unload
+    stops the server it started; this also catches what a hard kill,
+    a crash or an older run left behind. Returns a list of results."""
+    import rpc_manager
+    import cascade_launch
+    import cascade_tune
+    try:
+        model = cfg.get_model(model_id)
+    except Exception:
+        model = None
+    if model is None:
+        return [{"model_id": model_id, "killed": False, "error": "model not found"}]
+    if (model.get("runtime") or "") == "custom":
+        return [stop_custom_model(model_id)]
+    machines = {m["name"]: m for m in cfg.machines.all()}
+    out = []
+    try:
+        _master, peers = rpc_manager._split_servers(model.get("servers") or [])
+    except Exception:
+        peers = [machines[n] for n in (model.get("servers") or []) if n in machines and
+                 not local_node.is_local(machines[n])]
+    if cascade_tune.is_cascade_model(model):
+        for r in cascade_launch.stop_model(model, machines):
+            out.append({"model_id": model_id, **r})
+        planned = {s.get("machine") for s in (model.get("cascade_plan") or {}).get("stages") or []}
+        for p in peers:
+            # probes run on the stage port; a planned stage on it was stopped above
+            if p["name"] in planned:
+                continue
+            port = cascade_tune.stage_port(model_id, p["name"])
+            out.append({"model_id": model_id, "machine": p["name"],
+                        **cascade_launch.stop_on_peer(p, port, model_id, cascade_launch.PROBE_MATCH)})
+        return out
+    try:
+        ports = rpc_manager._model_rpc_ports(model, peers)
+    except Exception as e:
+        return [{"model_id": model_id, "killed": False, "error": str(e)}]
+    for (pname, _group), port in ports.items():
+        try:
+            res = rpc_manager.stop_rpc(pname, port)
+            out.append({"model_id": model_id, "machine": pname, "port": port,
+                        **(res if isinstance(res, dict) else {"result": res})})
+        except Exception as e:
+            out.append({"model_id": model_id, "machine": pname, "port": port,
+                        "killed": False, "error": str(e)})
+    return out
+
+
+def stop_all_model_runtimes():
+    """stop_model_runtime for every model (Stop all, Evict all, restart):
+    every model's processes on other machines, in parallel."""
+    from concurrent.futures import ThreadPoolExecutor
+    ids = [m.get("model_id") for m in cfg.list_models() if m.get("model_id")]
+    out = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        for res in pool.map(stop_model_runtime, ids):
+            out.extend(res)
+    return out
+
+
 def stop_custom_runtimes():
     """Best-effort stop of every configured custom runtime."""
     out = []
@@ -1184,7 +1247,22 @@ def launch_plan(config_path=None, host_name=None):
                 f"{mid_for_key}: MLX runtime ignores RPC peers "
                 f"(single machine only)")
             peer_objs = []
-        if host_os in ("linux", "macos"):
+        import cascade_launch
+        cascade = host_os in ("linux", "macos") and cascade_launch.applies(deploy_model)
+        if cascade:
+            # a Cascade model planned by Tune: its peers run Cascade stages
+            # (the planner's scripts, started through their agents), not
+            # ggml-rpc-server; the main server runs here (cascade_launch.py)
+            script_name = f"start-{mid_for_key}.sh"
+            text, extra = cascade_launch.render(deploy_model, master, peer_objs)
+            scripts[script_name] = text
+            scripts.update(extra)
+            script_mids.add(mid_for_key)
+            models[key] = {
+                "cmd": f"/bin/bash -c 'source \"{scripts_dir}/swap-secrets.env\" 2>/dev/null; exec /bin/bash \"{scripts_dir}/{script_name}\" \"${{PORT}}\"'"}
+            models[key]["cmdStop"] = _wrap_cmdstop(
+                mid_for_key, cascade_launch.cmdstop(scripts_dir, script_name), force=True)
+        elif host_os in ("linux", "macos"):
             script_name = f"start-{mid_for_key}.sh"
             if peer_objs:
                 scripts[script_name] = rpc_manager._render_rpc(
@@ -2460,8 +2538,68 @@ def launch(binary=None, listen_port=None, config_path=None,
     return report
 
 
+def _swap_descendants():
+    """pids of every process under the local llama-swap daemon(s): the servers it started, whatever their binary is
+    called. Linux and macOS (ps); [] elsewhere or on error."""
+    import subprocess
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=", "-o", "ppid=", "-o", "comm="],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    parent, roots = {}, []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) < 3 or not parts[0].isdigit() or not parts[1].isdigit():
+            continue
+        pid, ppid = int(parts[0]), int(parts[1])
+        parent[pid] = ppid
+        if os.path.basename(parts[2].strip()) == "llama-swap":
+            roots.append(pid)
+    tree = set(roots)
+    grew = True
+    while grew:
+        grew = False
+        for pid, ppid in parent.items():
+            if ppid in tree and pid not in tree:
+                tree.add(pid)
+                grew = True
+    return sorted(tree - set(roots))
+
+
+def _stop_pids(pids, grace_s=5.0):
+    """SIGTERM the pids still alive, then SIGKILL what is left after grace_s"""
+    import signal
+    import time as _t
+    alive = []
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM)
+            alive.append(pid)
+        except OSError:
+            pass
+    deadline = _t.time() + grace_s
+    while alive and _t.time() < deadline:
+        _t.sleep(0.2)
+        alive = [p for p in alive if _pid_alive(p)]
+    for pid in alive:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+
+
+def _pid_alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
 def stop():
-    """Stop the llama-swap daemon on the host (peers stay up)."""
+    """Stop the llama-swap daemon on the host (peers stay up), and every server it started, whatever its binary is
+    called: they would otherwise be orphaned with their memory."""
     host = get_host(load_settings()["host_name"])
     os_type = host.get("os", "linux")
     if not local_node.is_local(host):
@@ -2474,11 +2612,12 @@ def stop():
             return {"host": host["name"], "stopped": False,
                     "detail": f"agent error: {e}"}
     if os_type == "windows":
-        code, out, err = _run(host, "taskkill /F /IM llama-swap.exe",
+        code, out, err = _run(host, "taskkill /F /T /IM llama-swap.exe",
                               timeout=20)
         killed = _wait_gone(host)
         return {"host": host["name"], "stopped": killed,
                 "detail": (out or err or "")[-300:]}
+    tree = _swap_descendants()
     if os_type == "macos":
         # no systemctl / pkill on macOS: kill by exact binary name (BSD ps
         # shows the command basename with `ps -axc -o pid,comm`)
@@ -2486,12 +2625,16 @@ def stop():
                    'for p in $(ps -axc -o pid,comm | awk \'$2=="llama-swap"'
                    '{print $1}\'); do kill -9 "$p" 2>/dev/null; done; true',
              timeout=15)
-        return {"host": host["name"], "stopped": _wait_gone(host)}
+        gone = _wait_gone(host)
+        _stop_pids(tree)
+        return {"host": host["name"], "stopped": gone}
     _run(host, "systemctl --user stop llama-swap 2>/dev/null; "
                "systemctl --user disable llama-swap 2>/dev/null; true",
          timeout=20)
     _run(host, 'pkill -f "llama-[s]wap"; true', timeout=15)
-    return {"host": host["name"], "stopped": _wait_gone(host)}
+    gone = _wait_gone(host)
+    _stop_pids(tree)
+    return {"host": host["name"], "stopped": gone}
 
 
 # Reload tracking for the save hook (polled by the UI).

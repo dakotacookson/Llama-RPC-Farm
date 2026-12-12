@@ -52,13 +52,36 @@ _LOCK = threading.RLock()
 _NAME_RE = re.compile(r"[^A-Za-z0-9_-]+")
 _TOKEN_RE = re.compile(r"[a-z0-9_]+")
 _SECRET_PATTERNS = (
+    (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?"
+                r"-----END [A-Z ]*PRIVATE KEY-----", re.S),
+     "[private key redacted]"),
+    (re.compile(r"AKIA[0-9A-Z]{16}"), "AKIA***"),
+    (re.compile(r"(?i)aws_secret_access_key\s*[:=]\s*\S+"),
+     "aws_secret_access_key=***"),
+    (re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"), "xox-***"),
+    (re.compile(r"AIza[0-9A-Za-z_-]{35}"), "AIza***"),
+    (re.compile(r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}"
+                r"\.[A-Za-z0-9_-]{10,}"), "jwt.***"),
     (re.compile(r"sk-[A-Za-z0-9_-]{8,}"), "sk-***"),
     (re.compile(r"hf_[A-Za-z0-9_-]{8,}"), "hf_***"),
     (re.compile(r"github_pat_[A-Za-z0-9_]{8,}"), "github_pat_***"),
     (re.compile(r"ghp_[A-Za-z0-9]{8,}"), "ghp_***"),
     (re.compile(r"(?i)(bearer\s+)\S+"), r"\1***"),
+    (re.compile(r"(?i)(password|passwd|secret|api[_-]?key|token)"
+                r"\s*[:=]\s*['\"]?[^\s'\"]{6,}"), r"\1=***"),
 )
 
+
+
+def _track_activity(ids, op):
+    try:
+        from . import activity
+        ids = [str(i) for i in (ids or []) if i]
+        if ids:
+            activity.record("brain", ids, op)
+            activity.bump_data()
+    except Exception:
+        pass
 
 def _safe_name(value, fallback="user"):
     name = _NAME_RE.sub("-", str(value or "")).strip("-_")[:100]
@@ -332,6 +355,7 @@ def remember(owner, *, scope, kind, text, origin="agent",
     if unique:  # eval/import: identical text in different sessions must not collapse
         seed += "|" + uuid.uuid4().hex
     mid = str(uuid.uuid5(uuid.NAMESPACE_URL, seed))
+    _track_activity([mid], "WRITE")
     eligible = _eligible(origin, session, kind)
     rec = {
         "id": mid,
@@ -484,6 +508,7 @@ def recall(owner, *, scopes, query, k=4, kinds=None, now=None,
             item = _row(row)
             item["score"] = round(score, 6)
             out.append(item)
+        _track_activity([item["id"] for item in out], "GET")
         return out
     finally:
         c.close()
@@ -802,6 +827,7 @@ def core_set(owner, label, value, *, limit=None) -> dict:
         with open(tmp, "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(tmp, path)
+    _track_activity(["core:" + name], "WRITE")
     return {"label": name, "chars": len(text), "limit": cap,
             "history": history}
 
@@ -836,12 +862,16 @@ def forget_chat(owner, chat_id) -> int:
     c = _conn(owner)
     try:
         rows = c.execute(
-            "SELECT id, chat_id FROM mem WHERE owner=? AND superseded_by IS NULL "
-            "AND chat_id IS NOT NULL AND chat_id != ''", (owner,)).fetchall()
+            "SELECT id, chat_id, source FROM mem WHERE owner=? "
+            "AND superseded_by IS NULL", (owner,)).fetchall()
         ids = []
         for r in rows:
-            parts = {p.strip() for p in str(r["chat_id"]).split(",") if p.strip()}
-            if cid in parts:
+            parts = {p.strip() for p in str(r["chat_id"] or "").split(",")
+                     if p.strip()}
+            src = str(r["source"] or "")
+            # Provenance-carrying facts, plus older facts whose source still
+            # embeds the chat id (chat:<id>, conversation:<id>, …).
+            if cid in parts or (src and cid in src):
                 ids.append(r["id"])
         for i in ids:
             c.execute("UPDATE mem SET superseded_by='chat-deleted' "

@@ -1171,3 +1171,31 @@ anything that runs shell commands:
   unless `allow_any` is set explicitly. Tests: `tests/test_sso.py` (fake
   IdP with a real RSA key) and `tests/test_farmctl.py::test_sso_*`.
 
+
+## 2026-12-12 Cascade engine models (`cascade_tune.py`, `cascade_launch.py`, `tune_procs.py`)
+
+- A model whose binary is `llama-cascade-server` (`cascade_tune.is_cascade_bin`) is a Cascade model; every other
+  model keeps the stock paths untouched. Cascade runs standalone; the farm only taps in through the probe report
+  JSON and `cascade-plan.py --json`. Never make Cascade depend on the farm.
+- Tune on a Cascade model: probe every selected machine at once (the swap host locally, peers through
+  `/custom/start`), plan with `cascade-plan.py`, then hand the result back. From the form it tunes the UNSAVED form
+  (`TuneStartIn.model`) and returns `winner.apply` for the page to fill in; it saves and pushes nothing. Without a
+  form (API, scripts) it saves the plan and pushes swap scripts. The context is the user's (form field or saved
+  `ctx-size`); Tune refuses without one. Recommend placement stays the stock estimate.
+- Save keeps a `cascade_plan` only while `plan.placement` (binary, machines, chips, split, ctx) still matches;
+  otherwise it drops the plan AND the flags the plan added (`strip_plan_flags`).
+- Per-box binary override: `llama_bins: {machine: path}` (generic, not Cascade-only); Windows boxes need it.
+  Lookup order in `find_peer_bin`. Model paths on the NAS store are translated per OS by `path_resolver.resolve_for`.
+- Agents up to 3.0.37 run the LAST script started on a port as the "stop" step of `/custom/start` and
+  `/custom/stop` when no stop script is named: every start and stop names the do-nothing
+  `STOP-noop.{sh,cmd}` (`cascade_launch.noop_stop_script`) plus a command-line match, or probes/stages start twice.
+- Every process a tune starts is recorded in `tune-procs.json` (`tune_procs.track_*`); restart.sh (UI-only and
+  full) and app start-up stop them all. Evict, Evict all, Stop all and Restart stop each model's peer processes
+  for any engine (`swap_manager.stop_model_runtime` / `stop_all_model_runtimes`).
+- One failed probe fails the tune and stops the other machines' probes at once; its last output lines go to the
+  tune log. Peer probes write `probe.out` next to the script; on Windows the engine writes it itself
+  (`--log-file`), as an agent-started process has no console (the engine releases a console made only for it).
+- Cascade does not serve mmproj (image/audio input), embeddings or reranking: save and Tune refuse those
+  (`cascade_tune.check_servable`).
+- Tests: `tests/test_cascade_tune.py`, `test_stop_cleanup.py`, `test_tune_procs.py`, `test_box_bin_override.py`.
+  Never run the farm test suite while probes or speed tests run: it stops them.

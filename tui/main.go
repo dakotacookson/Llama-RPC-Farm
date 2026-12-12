@@ -280,6 +280,12 @@ func main() {
 	// Restore the terminal's default foreground/background after the TUI.
 	fmt.Print("\x1b]110\x07\x1b]111\x07")
 	if m, ok := final.(*ui.Model); ok {
+		if m.SwitchedTo() == modeLocal && os.Getenv("LRF_LAUNCHER") == "1" {
+			os.Exit(modeSwitchExit)
+		}
+		if m.SwitchedTo() == modeLocal {
+			fmt.Println("\nMode saved as local. Start it with: lrf")
+		}
 		if cmd := m.ExitResumeCommand(); cmd != "" {
 			fmt.Println("\nResume this chat: " + cmd)
 		}

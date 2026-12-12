@@ -81,6 +81,8 @@ class ModelConfigIn(pydantic.BaseModel):
     lb_max_inflight: int = 1         # soft per-replica cap
     expose: dict = {}
     flags: dict = {}
+    llama_bins: dict = {}            # per-box binary override {machine: path} (a Windows box needs its own path)
+    cascade_plan: dict | None = None  # Cascade: the plan Tune put in the form (kept only while the placement matches)
     # custom runtime (external server, e.g. winbox .bat passthrough):
     # round-trips verbatim so custom models are editable/deletable saved
     # configs like any other model; validated below on save.
@@ -309,11 +311,49 @@ def _grant_models_to_current_key(request, tokens) -> None:
         pass
 
 
+def _keep_cascade_plan(mid, data):
+    """Keep a Cascade plan only while the placement it was made for still
+    holds: same Cascade binary, machines, chips, split and context. The plan
+    comes from the form (Tune put it there) or, for a form that does not
+    carry it, from the saved model. A plan that no longer fits is dropped
+    with the flags it added, until the next Tune."""
+    import cascade_tune
+    posted = data.pop("cascade_plan", None)
+    plan = posted
+    if not plan:
+        try:
+            plan = (cfg.get_model(mid) or {}).get("cascade_plan")
+        except Exception:
+            plan = None
+    if not plan:
+        return
+    want = plan.get("placement")
+    if want is None:
+        # plans from before placement was recorded: compare with the saved model
+        try:
+            old = cfg.get_model(mid) or {}
+        except Exception:
+            old = {}
+        want = cascade_tune.placement_of(old)
+        want["ctx"] = cascade_tune.context_size(data)
+    have = cascade_tune.placement_of(data)
+    if cascade_tune.is_cascade_bin(data.get("llama_bin")) and all(
+            have[k] == want.get(k) for k in ("servers", "device_order", "tensor_split", "ctx")):
+        data["cascade_plan"] = plan
+    else:
+        data["flags"] = cascade_tune.strip_plan_flags(data.get("flags") or {}, plan.get("ot_rules") or [])
+
+
 @router.post("/api/models")
 async def save_model(m: ModelConfigIn, request: Request):
     mid = (m.model_id or "").strip()
     if not mid:
         raise HTTPException(status_code=400, detail="model_id is required")
+    import cascade_tune
+    try:
+        cascade_tune.check_servable({"llama_bin": m.llama_bin, "flags": m.flags or {}})
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     # Snapshot the on-disk variant labels BEFORE saving so we can tell which
     # variants this request just created (and grant only those).
     _model_file = os.path.join(cfg.MODELS_DIR, f"{mid}.yaml")
@@ -445,6 +485,11 @@ async def save_model(m: ModelConfigIn, request: Request):
                             detail="Load balancing needs selected hardware on at least one machine")
     try:
         data = m.model_dump()
+        data["llama_bins"] = {k: str(v).strip() for k, v in (data.get("llama_bins") or {}).items()
+                              if isinstance(k, str) and str(v or "").strip()}
+        if not data["llama_bins"]:
+            data.pop("llama_bins", None)
+        _keep_cascade_plan(mid, data)
         if data.get("load_balance"):
             try:
                 conc = max(1, int(data.get("lb_max_inflight") or 1))
@@ -810,6 +855,9 @@ class TuneStartIn(pydantic.BaseModel):
     target_tps: float | None = None  # None = topology default (25 local, 20 RPC)
     try_mtp_off: bool = True
     port: int = 18399
+    force_probe: bool = False  # Cascade models: re-probe even when a cached report matches
+    ctx_size: int | None = None  # Cascade models: the page's Context field (else the saved ctx-size)
+    model: dict | None = None    # Cascade models: the form as it is on the page; the result goes back to the form, unsaved
 
 
 @router.post("/api/models/{model_id}/tune/start")
@@ -820,13 +868,20 @@ async def tune_start(model_id: str, t: TuneStartIn):
             status_code=400,
             detail=f"'{model_id}' is a tuner scratch config — save the form "
                    f"first (it auto-saves under the proper model id) then tune")
-    if cfg.get_model(model_id) is None:
+    if t.model is None and cfg.get_model(model_id) is None:
         raise HTTPException(status_code=404, detail=f"model '{model_id}' not found (did you delete it? re-save the form first)")
     try:
         return await run_in_threadpool(
-            tuner.start_tune, model_id, t.target_tps, t.port, t.try_mtp_off)
+            tuner.start_tune, model_id, t.target_tps, t.port, t.try_mtp_off,
+            t.force_probe, t.ctx_size, t.model)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/api/tune/running")
+async def tune_running():
+    import tuner
+    return {"tunes": tuner.running_tunes()}
 
 
 @router.get("/api/models/{model_id}/tune/status")

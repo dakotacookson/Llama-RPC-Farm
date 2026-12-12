@@ -39,7 +39,8 @@ def test_index_codebase_git_guard_and_secret_filter(monkeypatch, tmp_path):
         "o", str(repo), model="nomic", limit=20))
     assert res["code_index"]["collection"] == seen["collection"]
     names = [x.rsplit("/", 1)[-1] for x in seen["sources"]]
-    assert "app.py" in names and "README.md" in names
+    assert "app.py" in names
+    assert "README.md" not in names  # code-only index: docs and config are left out
     assert ".env" not in names
     assert "secret_token.py" not in names
     assert mc.active("o")["commit"]
@@ -59,7 +60,7 @@ def test_search_code_uses_registered_collection(monkeypatch, tmp_path):
         "collection": "code-x", "model": "nomic", "commit": "abc",
         "workspace": "/repo"})
 
-    async def fake_embed(model, texts):
+    async def fake_embed(model, texts, **_kw):
         return [[0.1, 0.2]]
 
     def fake_request(method, path, body):

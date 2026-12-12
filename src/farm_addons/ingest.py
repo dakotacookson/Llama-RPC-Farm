@@ -19,9 +19,12 @@ from urllib.parse import urlparse
 
 import httpx
 
-from . import config, qdrant
+from . import activity, config, qdrant
 
-DEFAULT_UPSTREAM = os.environ.get("FARM_RAG_UPSTREAM", "http://127.0.0.1:8080")
+_GATEWAY_PORT = (os.environ.get("GATEWAY_PORT")
+                 or os.environ.get("FARM_GATEWAY_PORT") or "8090")
+DEFAULT_UPSTREAM = os.environ.get(
+    "FARM_RAG_UPSTREAM", "http://127.0.0.1:" + str(_GATEWAY_PORT))
 _log = logging.getLogger("llama_farm.assistant")
 _NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$")
 _EMBED_HINTS = ("embed", "bge", "e5", "gte", "nomic", "minilm", "mxbai",
@@ -62,7 +65,7 @@ async def embedding_models() -> list:
 
 
 async def _embed_batch(client, model: str, chunk: list,
-                       attempts: int = 8) -> list:
+                       attempts: int = 8, api_key: str = "") -> list:
     """Embed one batch, tolerating a cold-starting llama-swap model.
 
     An unloaded embedding model is started by llama-swap on first request.
@@ -73,8 +76,11 @@ async def _embed_batch(client, model: str, chunk: list,
     last = None
     for attempt in range(attempts):
         try:
+            _h = ({"authorization": "Bearer " + api_key}
+                  if api_key else None)
             r = await client.post(_upstream() + "/v1/embeddings",
-                                  json={"model": model, "input": chunk})
+                                  json={"model": model, "input": chunk},
+                                  headers=_h)
             if r.status_code >= 500:
                 last = RuntimeError(
                     f"embedding upstream {r.status_code}: "
@@ -101,7 +107,8 @@ async def _embed_batch(client, model: str, chunk: list,
     raise last or RuntimeError("embedding failed")
 
 
-async def embed_texts(model: str, texts: list, batch: int = 32) -> list:
+async def embed_texts(model: str, texts: list, batch: int = 32,
+                      api_key: str = "") -> list:
     vectors = []
     # Cold model loads can legitimately take a long time (NAS weights,
     # CPU-only peers). Keep the request alive instead of cutting at 2 min.
@@ -111,7 +118,8 @@ async def embed_texts(model: str, texts: list, batch: int = 32) -> list:
     async with httpx.AsyncClient(timeout=timeout) as client:
         for i in range(0, len(texts), batch):
             chunk = texts[i:i + batch]
-            vectors.extend(await _embed_batch(client, model, chunk))
+            vectors.extend(await _embed_batch(client, model, chunk,
+                                              api_key=api_key))
     return vectors
 
 
@@ -195,6 +203,92 @@ def chunk_document(text: str, size: int = 900, overlap: int = 120) -> list:
     return chunks
 
 
+
+_SYMBOL_LINE = re.compile(
+    r"^\s*(?:async\s+)?(?:def|class|function|func|fn|interface|struct|"
+    r"type|enum|impl|module|namespace|export|public|private|protected|"
+    r"static)\b")
+_SYMBOL_NAME = re.compile(
+    r"\b(?:def|class|function|func|fn|interface|struct|type|enum|module|"
+    r"namespace|impl)\s+([A-Za-z_$][\w$-]*)")
+
+
+def _symbol_name(line: str) -> str:
+    m = _SYMBOL_NAME.search(line or "")
+    return m.group(1) if m else "module"
+
+
+def chunk_code(text: str, size: int = 2000, overlap: int = 200,
+               label: str = "") -> list:
+    """Structure-aware code chunking: prefer function/class boundaries.
+
+    Targets ~size chars (~500 tokens for code), 10% overlap, and stamps each
+    chunk with its file path + symbol so the embedding text carries context.
+    """
+    text = re.sub(r"\r\n?", "\n", text or "")
+    if not text.strip():
+        return []
+    size = max(256, int(size))
+    overlap = max(0, min(int(overlap), size // 2))
+    lines = text.splitlines(keepends=True)
+    chunks, buf = [], []
+    buf_len = start = pos = idx = 0
+    symbol = "module"
+    pending = None
+
+    def flush(end):
+        nonlocal buf, buf_len, idx
+        if not buf:
+            return
+        piece = "".join(buf)
+        if piece.strip():
+            heads = ([label, symbol] if label else [symbol])
+            chunks.append({"text": piece, "start": start, "end": end,
+                           "index": idx, "headings": heads})
+            idx += 1
+
+    for line in lines:
+        is_sym = bool(_SYMBOL_LINE.match(line))
+        if is_sym:
+            pending = _symbol_name(line)
+        if buf and ((is_sym and buf_len >= int(size * 0.4))
+                    or buf_len + len(line) > size):
+            flush(pos)
+            tail = "".join(buf)[-overlap:] if overlap else ""
+            buf = [tail] if tail else []
+            buf_len = len(tail)
+            start = pos - len(tail)
+            if is_sym:
+                symbol = pending or symbol
+        if not buf and is_sym:
+            symbol = pending or symbol
+        buf.append(line)
+        buf_len += len(line)
+        pos += len(line)
+    flush(pos)
+    if not chunks and text.strip():
+        chunks = [{"text": text, "start": 0, "end": len(text), "index": 0,
+                   "headings": ([label] if label else ["module"])}]
+    for i, c in enumerate(chunks):
+        a = chunks[max(0, i - 1)]["start"]
+        b = chunks[min(len(chunks) - 1, i + 1)]["end"]
+        c["context"] = text[a:b]
+    return chunks
+
+
+def delete_sources(name: str, labels: list) -> dict:
+    """Delete vector points for removed code files (by payload source)."""
+    vals = [str(x) for x in (labels or []) if str(x).strip()][:1000]
+    if not vals:
+        return {"deleted": 0}
+    filt = {"should": [{"key": "source", "match": {"value": v}}
+                       for v in vals]}
+    st, body = qdrant.request(
+        "POST", f"/collections/{name}/points/delete?wait=true",
+        {"filter": filt}, track=False)
+    return {"status": st, "deleted": len(vals), "body": body}
+
+
 def _embed_text(chunk: dict) -> str:
     """Embed the heading lineage with the chunk (best practice: put the
     hierarchy in the embedded text, not only in payload)."""
@@ -225,8 +319,9 @@ async def _read_source(src: dict) -> list:
         path = os.path.expanduser(str(src.get("path") or ""))
         if not path or not os.path.isfile(path):
             raise ValueError(f"file not found: {path or '(empty)'}")
+        label = src.get("label") or os.path.basename(path)
         with open(path, "r", encoding="utf-8", errors="replace") as f:
-            return [(os.path.basename(path), f.read())]
+            return [(label, f.read())]
     if typ == "url":
         url = str(src.get("url") or "")
         if urlparse(url).scheme not in ("http", "https"):
@@ -265,7 +360,8 @@ def _existing_dim(name: str):
 async def ingest(collection: str, model: str, sources: list,
                  chunk_size: int = 900, overlap: int = 120,
                  distance: str = "Cosine", upsert_batch: int = 64,
-                 owner: str = "") -> dict:
+                 owner: str = "", max_chunks: int | None = None,
+                 api_key: str = "", code: bool = False) -> dict:
     name = _valid_name(collection)
     model = str(model or "").strip()
     if not model:
@@ -283,7 +379,8 @@ async def ingest(collection: str, model: str, sources: list,
     for label, text in docs:
         doc_id = hashlib.sha256(f"{name}:{label}".encode()).hexdigest()[:16]
         content_hash = hashlib.sha256((text or "").encode()).hexdigest()[:16]
-        cs = chunk_document(text, chunk_size, overlap)
+        cs = (chunk_code(text, chunk_size, overlap, label=label)
+              if code else chunk_document(text, chunk_size, overlap))
         if not cs:
             continue
         title = (cs[0]["headings"][0] if cs[0]["headings"]
@@ -297,10 +394,11 @@ async def ingest(collection: str, model: str, sources: list,
     if not entries:
         raise ValueError("no text extracted from the provided sources")
 
-    max_chunks = int(os.environ.get("FARM_RAG_MAX_CHUNKS", "2000"))
+    if max_chunks is None:
+        max_chunks = int(os.environ.get("FARM_RAG_MAX_CHUNKS", "0"))
     _log.info("ingest_start collection=%s model=%s docs=%d chunks=%d",
               name, model, len(documents), len(entries))
-    if len(entries) > max_chunks:
+    if max_chunks and len(entries) > max_chunks:
         raise ValueError(
             f"document produces {len(entries)} chunks, above the "
             f"{max_chunks}-chunk ingest limit; split the file or raise "
@@ -335,7 +433,8 @@ async def ingest(collection: str, model: str, sources: list,
     # Probe the model once for the vector dimension, then embed + upsert in
     # batches so a large document has visible progress and doesn't need all
     # vectors in memory before the first Qdrant write.
-    probe = await embed_texts(model, [_embed_text(entries[0]["chunk"])])
+    probe = await embed_texts(model, [_embed_text(entries[0]["chunk"])],
+                              api_key=api_key)
     if not probe or not probe[0]:
         raise ValueError("embedding endpoint returned no vectors")
     dim = len(probe[0])
@@ -351,12 +450,14 @@ async def ingest(collection: str, model: str, sources: list,
             f"collection '{name}' has vector size {existing_dim} but model "
             f"'{model}' returns dim {dim}")
 
+    fresh = False
     if status == 404 or existing_dim is None:
         if status not in (404, 0) and existing_dim is None:
             raise ValueError(f"cannot introspect existing collection '{name}'")
         cstatus, cbody = qdrant.create_collection(name, dim, distance)
         if cstatus not in (200, 201):
             raise ValueError(f"failed to create collection: {cbody}")
+        fresh = True
 
     # Keyword payload indexes keep document reconstruction (filter by doc_id)
     # and source lookups fast as a collection grows; Qdrant builds them in the
@@ -372,15 +473,16 @@ async def ingest(collection: str, model: str, sources: list,
             pass
 
     # Idempotent re-ingest: drop this document's previous chunks so a shorter
-    # revision cannot leave orphan tail chunks behind.
-    for d in documents:
-        await asyncio.to_thread(
-            qdrant.request,
-            "POST", f"/collections/{name}/points/delete?wait=true",
-            {"filter": {"should": [
-                {"key": "doc_id", "match": {"value": d["doc_id"]}},
-                # also clears legacy chunks (older schema had no doc_id)
-                {"key": "source", "match": {"value": d["source"]}}]}})
+    # revision cannot leave orphan tail chunks behind. A freshly created
+    # collection has nothing to delete (and 400+ empty deletes cost a minute).
+    if not fresh:
+        for d in documents:
+            await asyncio.to_thread(
+                qdrant.request,
+                "POST", f"/collections/{name}/points/delete?wait=true",
+                {"filter": {"should": [
+                    {"key": "doc_id", "match": {"value": d["doc_id"]}},
+                    {"key": "source", "match": {"value": d["source"]}}]}})
 
     ts = datetime.datetime.now(datetime.timezone.utc).isoformat(
         timespec="seconds")
@@ -390,7 +492,8 @@ async def ingest(collection: str, model: str, sources: list,
         batch_entries = entries[i:i + step]
         _t_batch = time.monotonic()
         vectors = await embed_texts(
-            model, [_embed_text(e["chunk"]) for e in batch_entries])
+            model, [_embed_text(e["chunk"]) for e in batch_entries],
+            api_key=api_key)
         if len(vectors) != len(batch_entries) or not vectors:
             raise ValueError("embedding endpoint returned an unexpected "
                              f"number of vectors ({len(vectors)} for "
@@ -430,6 +533,11 @@ async def ingest(collection: str, model: str, sources: list,
             {"points": points})
         if st not in (200, 201):
             raise ValueError(f"qdrant upsert failed: {body}")
+        try:
+            activity.record(name, [p.get("id") for p in points], "ingest")
+            activity.bump_data()
+        except Exception:
+            pass
         upserted += len(points)
         _log.info("ingest_batch collection=%s %d/%d ms=%d",
                   name, upserted, len(entries),

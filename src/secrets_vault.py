@@ -638,6 +638,30 @@ def delete_web_session(sid):
 
 
 # ---------------- farm-wide agent token (one token for all agents) ---------
+def auto_index_env_key(owner):
+    return f"AUTO_INDEX_{_safe_id(owner)}_KEY_ENC"
+
+
+def set_auto_index_key(owner, plain):
+    """Store the caller's access key for background auto-reindex."""
+    key = auto_index_env_key(owner)
+    if plain:
+        set_env_value(key, encrypt_value(plain))
+    else:
+        delete_env_value(key)
+
+
+def get_auto_index_key(owner):
+    enc = (os.environ.get(auto_index_env_key(owner)) or "").strip()
+    if not enc:
+        return ""
+    try:
+        val = decrypt_value(enc)
+    except Exception:
+        return ""
+    return "" if _looks_fernet(val) else val
+
+
 def set_farm_agent_token(plain):
     """Shared token used by every agent when no per-machine token is set."""
     if plain and plain.strip():

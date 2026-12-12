@@ -11,7 +11,7 @@ config/swap.yaml
 config/swap_groups.yaml
 config/models/*.yaml
 config/model_icons.json
-generated/tune-history.csv
+generated/tune-history.csv*
 generated/model_meta_cache.json
 generated/tune-priors.json
 generated/net-probe.json
@@ -109,3 +109,8 @@ generated/qdrant/
 
 # Open Terminal per-user runtime data
 generated/terminal/
+
+# Cascade probe reports and logs (cascade_tune.cache_dir)
+/cascade-probe/
+/tune-procs.json
+/tune-cache/

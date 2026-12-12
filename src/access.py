@@ -119,6 +119,8 @@ _key_admin: contextvars.ContextVar = contextvars.ContextVar(
 # re-enter the public Qdrant proxy endpoint with the caller's identity.
 _request_auth: contextvars.ContextVar = contextvars.ContextVar(
     "access_request_auth", default=None)
+_request_peer: contextvars.ContextVar = contextvars.ContextVar(
+    "access_request_peer", default=None)
 
 # strict/unrestricted chip synced from the request's key record (see
 # set_key_unrestricted) — admins_unrestricted legacy path reads it too
@@ -515,8 +517,18 @@ def request_auth_headers() -> dict:
     return dict(_request_auth.get() or {})
 
 
+def set_request_peer(peer) -> None:
+    """Store the ASGI client (host, port) for THIS request."""
+    _request_peer.set(peer)
+
+
+def request_peer():
+    return _request_peer.get()
+
+
 def reset_request_auth() -> None:
     _request_auth.set(None)
+    _request_peer.set(None)
 
 
 def request_token_from_scope(scope) -> str:

@@ -176,6 +176,7 @@ type Model struct {
 	started          bool
 	cfgLoaded        bool
 	exitHint         bool
+	switchTo         string
 	queue            []string
 	listPicker       *listPicker
 	board            *boardView
@@ -344,6 +345,7 @@ var thinkPhrases = []string{"Thinking", "Pondering", "Brainstorming",
 	"Working through it", "Formulating a plan", "Checking the details"}
 
 var localCommands = []commandSpec{
+	{"mode", "Switch app mode: /mode local | /mode farm", true},
 	{"new", "Start a new chat", false},
 	{"session", "Open a session picker, or open by name", false},
 	{"delete", "Delete a session (pick, or by name)", false},
@@ -1188,10 +1190,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.chats = append([]api.Chat{msg.chat}, m.chats...)
 			}
 		}
-		// Restore the session's machine backend. The farm only reports
-		// CONNECTED companions, so a saved-but-offline backend will not be in
-		// the list: in that case warn and fall back to the Open Terminal
-		// sandbox. Wait until config is loaded so we don't warn on startup.
+		// Restore the session's machine backend. Offline companions are also
+		// reported now, so keep the saved backend and let it reconnect instead
+		// of silently switching to the Open Terminal sandbox. Wait until config
+		// is loaded so we don't warn on startup.
 		if hid := strings.TrimSpace(msg.chat.HarnessID); hid != "" && hid != "none" && m.cfgLoaded {
 			name := ""
 			online := false
@@ -1202,15 +1204,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					break
 				}
 			}
-			if online {
-				cmds = append(cmds, m.setMachineCmd("companion:"+hid))
-			} else {
-				if name != "" {
-					m.notice = fmt.Sprintf("machine backend %q isn't available — switched to Open Terminal sandbox", name)
-				} else {
-					m.notice = "machine backend isn't available — switched to Open Terminal sandbox"
+			// Keep the saved backend even when it is not in the list yet (farm
+			// restarted, companion reconnecting): selecting it creates a
+			// placeholder, so it comes back as soon as that harness reappears.
+			cmds = append(cmds, m.setMachineCmd("companion:"+hid))
+			if !online {
+				label := name
+				if label == "" {
+					label = "companion"
 				}
-				cmds = append(cmds, m.setMachineCmd("sandbox"))
+				m.notice = fmt.Sprintf("machine backend %q is offline — it will reconnect", label)
 			}
 		}
 		m.toolTrace = nil
@@ -3798,7 +3801,8 @@ func commandCategory(name string) string {
 	case "model", "decision", "provider-catalog", "provider-remove",
 		"provider-setup", "provider-add", "provider-models", "agent-model":
 		return "Models"
-	case "skills", "mcp", "prompts", "tools", "workspace", "index":
+	case "skills", "mcp", "prompts", "tools", "code", "workspace", "index",
+		"status", "repo", "diff":
 		return "Tools"
 	case "terminal", "machine", "image", "attach", "artifacts",
 		"artifact-download", "artifact-delete", "memory", "collection":
@@ -3899,15 +3903,9 @@ func (m *Model) chatAvailable(c api.Chat) bool {
 	if hid == "" || hid == "none" {
 		return true
 	}
-	if !m.cfgLoaded {
-		return true // config not loaded yet: don't grey everything out
-	}
-	for _, h := range m.cfgData.DesktopHarnesses {
-		if h.ID == hid {
-			return h.Online
-		}
-	}
-	return false
+	// A saved machine backend stays openable even while offline: the farm
+	// keeps the selection and falls back per-call until the companion returns.
+	return true
 }
 
 func (m *Model) chatSelectableAt(i int) bool {
@@ -4743,8 +4741,17 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("dream_interval", "Dream interval", dreamIntervalLabel(s.DreamIntervalHours))
 	add("continue_mode", "Continue mode", _onOff(s.ContinueMode))
 	add("continue_order", "Continue order", _orDash(strings.Join(s.ContinueOrder, ", ")))
+	add("parallel_tools", "Parallel tool calls", _orDash(s.ParallelTools))
+	add("prompt_cache", "Prompt caching", _orDash(s.PromptCache))
+	add("strict_tools", "Strict tool JSON", _onOff(s.StrictTools))
+	add("auto_reindex", "Auto-reindex workspace", _onOff(s.AutoReindex))
 	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
-	add("system_prompt", "System prompt", _orDash(truncate(s.SystemPrompt, 60)))
+	add("system_prompt", "System prompt (custom)", func() string {
+		if strings.TrimSpace(s.SystemPrompt) == "" {
+			return "default (built-in)"
+		}
+		return truncate(s.SystemPrompt, 60)
+	}())
 	add("compact", "Context compact %", fmt.Sprintf("%d%%", s.ContextCompactPct))
 	add("agent_profile", "Agent profile", _orDash(s.AgentProfile))
 	add("terminal", "Terminal tool", _onOff(s.Terminal))
@@ -5140,6 +5147,32 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 					Selected: m.settings.DreamModel == id})
 			}
 			return m.openSettingsValue("dream_model", "Dream model", false, items)
+		case "prompt_cache":
+			items := []pickerItem{
+				{ID: "auto", Label: "Auto (local + OpenAI)", Selected: m.settings.PromptCache == "" || m.settings.PromptCache == "auto"},
+				{ID: "on", Label: "Always where supported", Selected: m.settings.PromptCache == "on"},
+				{ID: "off", Label: "Off", Selected: m.settings.PromptCache == "off"},
+			}
+			return m.openSettingsValue("prompt_cache", "Prompt caching", false, items)
+		case "auto_reindex":
+			m.settings.AutoReindex = !m.settings.AutoReindex
+			m.listPicker = m.buildSettingsPicker()
+			return m.saveSettingsCmd("auto-reindex " + _onOff(m.settings.AutoReindex))
+		case "strict_tools":
+			m.settings.StrictTools = !m.settings.StrictTools
+			m.listPicker = m.buildSettingsPicker()
+			return m.saveSettingsCmd("strict tool JSON " + _onOff(m.settings.StrictTools))
+		case "parallel_tools":
+			items := []pickerItem{
+				{ID: "auto", Label: "Auto (cloud & providers)",
+					Desc:     "Parallel only for provider/cloud models",
+					Selected: m.settings.ParallelTools == "" || m.settings.ParallelTools == "auto"},
+				{ID: "on", Label: "Always",
+					Selected: m.settings.ParallelTools == "on"},
+				{ID: "off", Label: "Never (sequential)",
+					Selected: m.settings.ParallelTools == "off"},
+			}
+			return m.openSettingsValue("parallel_tools", "Parallel tool calls", false, items)
 		case "continue_mode":
 			m.settings.ContinueMode = !m.settings.ContinueMode
 			m.listPicker = m.buildSettingsPicker()
@@ -5242,6 +5275,10 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			m.settings.Collection = first
 		case "extract_model":
 			m.settings.ExtractModel = first
+		case "prompt_cache":
+			m.settings.PromptCache = first
+		case "parallel_tools":
+			m.settings.ParallelTools = first
 		case "dream_model":
 			m.settings.DreamModel = first
 		case "skills":
@@ -6003,6 +6040,39 @@ func (m *Model) indexCodeCmd(ws, coll string) tea.Cmd {
 	}
 }
 
+func (m *Model) repoStatusCmd() tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		var out map[string]any
+		if err := m.client.Get(ctx, "/api/assistant/repo/status?chat_id="+urlQuery(m.chat.ID), &out); err != nil {
+			return errMsg{err}
+		}
+		text := fmt.Sprint(out["output"])
+		return noticeMsg{"repo status:\n" + truncate(text, 4000)}
+	}
+}
+
+func (m *Model) repoDiffCmd(path string) tea.Cmd {
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		p := "/api/assistant/repo/diff?chat_id=" + urlQuery(m.chat.ID)
+		if strings.TrimSpace(path) != "" {
+			p += "&path=" + url.QueryEscape(strings.TrimSpace(path))
+		}
+		var out map[string]any
+		if err := m.client.Get(ctx, p, &out); err != nil {
+			return errMsg{err}
+		}
+		text := fmt.Sprint(out["output"])
+		if strings.TrimSpace(text) == "" {
+			text = "(no changes)"
+		}
+		return noticeMsg{"repo diff:\n" + truncate(text, 4000)}
+	}
+}
+
 func (m *Model) runCommand(line string) tea.Cmd {
 	fields := strings.Fields(line)
 	if len(fields) == 0 {
@@ -6049,6 +6119,22 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		}
 		return m.noticeCmd("already in the main chat")
 	case "quit", "q":
+		return tea.Quit
+	case "mode":
+		mode := strings.ToLower(strings.TrimSpace(arg))
+		if mode == "" {
+			return m.noticeCmd("usage: /mode local | /mode farm")
+		}
+		if mode == modeFarm {
+			return m.noticeCmd("already in farm mode")
+		}
+		if mode != modeLocal {
+			return m.noticeCmd("unknown mode: use /mode local or /mode farm")
+		}
+		if err := writeMode(modeLocal); err != nil {
+			return m.noticeCmd(err.Error())
+		}
+		m.switchTo = modeLocal
 		return tea.Quit
 	case "new":
 		return m.newChatCmd(arg)
@@ -6557,6 +6643,10 @@ func (m *Model) runCommand(line string) tea.Cmd {
 			return m.openWorkspacePickerCmd()
 		}
 		return m.setWorkspaceCmd(strings.TrimSpace(arg))
+	case "status", "repo":
+		return m.repoStatusCmd()
+	case "diff":
+		return m.repoDiffCmd(arg)
 	case "index":
 		if arg == "" {
 			return m.openSettingsEdit("code_index", "Index workspace [collection]", m.chat.Workspace)
@@ -9218,3 +9308,5 @@ func truncate(s string, n int) string {
 func RenderHelp() string { return helpText }
 
 var _ = panel
+
+func (m *Model) SwitchedTo() string { return m.switchTo }

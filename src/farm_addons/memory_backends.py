@@ -199,20 +199,54 @@ def brain_points(owner, *, limit=2000):
             a = 2.0 * math.pi * i / max(1, len(records))
             coords.append([math.cos(a), 0.15 * math.sin(2 * a),
                            math.sin(a)])
-    points = []
+    points, groups = [], []
     for i, rec in enumerate(records):
         c = list(coords[i]) if i < len(coords) else []
         c = (c + [0.0, 0.0, 0.0])[:3]
         text = " ".join(str(rec.get("text") or "").split())
         label = (str(rec.get("kind") or "note") + " · "
                  + (text[:96] or str(rec.get("id") or "")))
+        subject = str(rec.get("subject") or "").strip()
+        scope = str(rec.get("scope") or "").strip()
+        kind = str(rec.get("kind") or "note").strip()
+        group = ("subject:" + subject) if subject else (
+            ("scope:" + scope) if scope else ("kind:" + kind))
         points.append({"id": rec.get("id"), "label": label[:120],
                        "x": float(c[0]), "y": float(c[1]),
                        "z": float(c[2]), "kind": rec.get("kind"),
                        "scope": rec.get("scope"),
+                       "subject": subject or None, "group": group,
                        "origin": rec.get("origin")})
+        groups.append((group, float(c[0]), float(c[1]), float(c[2])))
+    # Entity/scope edges: nearest 2 *within the same subject/scope group*.
+    by_group = {}
+    for i, (g, _x, _y, _z) in enumerate(groups):
+        by_group.setdefault(g, []).append(i)
+    edges, seen = [], set()
+    for idxs in by_group.values():
+        if len(idxs) < 2:
+            continue
+        for i in idxs:
+            xi, yi, zi = groups[i][1:]
+            best = []
+            for j in idxs:
+                if j == i:
+                    continue
+                xj, yj, zj = groups[j][1:]
+                d = (xj - xi) ** 2 + (yj - yi) ** 2 + (zj - zi) ** 2
+                if len(best) < 2:
+                    best.append((d, j)); best.sort()
+                elif d < best[-1][0]:
+                    best[-1] = (d, j); best.sort()
+            for _d, j in best:
+                a, b = (i, j) if i < j else (j, i)
+                key = (a, b)
+                if key in seen:
+                    continue
+                seen.add(key)
+                edges.append([points[a].get("id"), points[b].get("id")])
     return {"points": points, "count": len(points), "method": method,
-            "dim": 64}
+            "dim": 64, "edges": edges}
 
 
 def obsidian_write(owner, rec):

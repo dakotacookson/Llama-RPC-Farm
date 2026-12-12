@@ -32,6 +32,7 @@ TERMINAL = ("done", "error", "cancelled")
 
 MAX_AGENTS_PER_OWNER = 40
 MAX_TASKS_PER_SPAWN = 16
+HARNESS_SUBAGENT_CONCURRENCY = 4
 
 
 # ---------------- capacity ----------------

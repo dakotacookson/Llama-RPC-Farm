@@ -9,14 +9,77 @@ import subprocess
 import sys
 import tempfile
 import time
+import atexit
+import signal
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+
 
 # Load per-install runtime.env BEFORE access/gateway modules read their
 # module-level security constants. Frozen builds use the platform data dir,
 # so this also covers packaged/systemd/launchd/scheduled-task installs.
-from runtime_paths import load_runtime_env
+from runtime_paths import load_runtime_env, data_dir
 load_runtime_env()
+
+_BOOT_START = time.time()
+_BOOT_ID = str(int(_BOOT_START))
+_DIAG_DIR = os.path.join(os.path.expanduser("~"), ".llama-rpc-farm")
+_RLOG_PATH = os.path.join(_DIAG_DIR, "restart.log")
+
+
+def _rlog(msg: str) -> None:
+    try:
+        os.makedirs(os.path.dirname(_RLOG_PATH), exist_ok=True)
+        with open(_RLOG_PATH, "a", encoding="utf-8") as f:
+            f.write("%s [pid %s] %s\n" % (
+                time.strftime("%Y-%m-%dT%H:%M:%S"), os.getpid(), msg))
+    except Exception:
+        pass
+
+
+def _parent_cmdline() -> str:
+    try:
+        with open("/proc/%d/cmdline" % os.getppid(), "rb") as f:
+            return f.read().replace(b"\0", b" ").decode(
+                "utf-8", "replace").strip()
+    except Exception:
+        return ""
+
+
+def _boot_note() -> None:
+    path = os.path.join(_DIAG_DIR, "last_boot")
+    prev = {}
+    try:
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                if "=" in line:
+                    k, v = line.split("=", 1)
+                    prev[k.strip()] = v.strip()
+    except Exception:
+        prev = {}
+    gap = ""
+    try:
+        if prev.get("start"):
+            gap = " gap=%.1fs" % (_BOOT_START - float(prev["start"]))
+            if _BOOT_START - float(prev["start"]) < 20:
+                gap += " WARNING quick restart"
+    except Exception:
+        pass
+    _rlog("[boot] start pid=%d ppid=%d parent=%r argv=%r cwd=%r boot=%s%s" % (
+        os.getpid(), os.getppid(), _parent_cmdline(), sys.argv,
+        os.getcwd(), _BOOT_ID, gap))
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write("start=%.3f\nready=0\npid=%d\nboot=%s\n" % (
+                _BOOT_START, os.getpid(), _BOOT_ID))
+    except Exception:
+        pass
+
+
+_boot_note()
+atexit.register(lambda: _rlog("[exit] pid=%d uptime=%.1fs" % (
+    os.getpid(), time.time() - _BOOT_START)))
 
 # Server-side Qdrant calls re-enter the PUBLIC proxy endpoint with the
 # caller's auth, so app use and external clients share one path/activity.
@@ -52,6 +115,7 @@ templates.env.auto_reload = True  # pick up index.html edits without a restart
 app = FastAPI(title="Llama RPC Farm",
               docs_url=None, redoc_url=None, openapi_url=None)
 
+_IMPORT_T0 = time.time()
 from routes.auth import router as auth_router
 from routes.sso import router as sso_router
 from routes.chat import router as chat_router
@@ -89,10 +153,19 @@ from routes.addons_qdrant import router as addons_qdrant_router
 from routes.addons_graph import router as addons_graph_router
 from routes.skills_host import router as skills_host_router
 from routes.terminal import router as terminal_router
+_IMPORT_ASST = time.time()
 from routes.assistant import router as assistant_router
 from routes.assistant_board import router as assistant_board_router
+try:
+    _rlog("[boot] assistant route imports %.2fs" % (time.time() - _IMPORT_ASST))
+except Exception:
+    pass
 from routes.endpoints import router as endpoints_router
 from routes.addons_terminal import router as addons_terminal_router
+try:
+    _rlog("[boot] all route imports %.2fs" % (time.time() - _IMPORT_T0))
+except Exception:
+    pass
 from routes.addons_plugins import router as addons_plugins_router
 
 for _router in (flow_router, hf_router, hardware_router, files_router,
@@ -351,8 +424,29 @@ def stop_swap_gateway():
 
 
 @app.on_event("startup")
+def stop_leftover_tunes():
+    """a tune's probes and trial servers outlive the app that started them (a restart, a crash): stop them"""
+    import threading
+
+    def _run():
+        try:
+            import tune_procs
+            tune_procs.kill_all(log=lambda m: _rlog("[tune] " + m))
+        except Exception as e:
+            _rlog("[tune] leftover stop failed: %s" % e)
+    threading.Thread(target=_run, daemon=True).start()
+
+
+@app.on_event("startup")
 def seed_local_master():
     """The machine running this app is the default master node."""
+    _seed_t0 = time.time()
+    _seed_last = [_seed_t0]
+
+    def _seed_step(name):
+        now = time.time()
+        _rlog("[seed] %s %.2fs" % (name, now - _seed_last[0]))
+        _seed_last[0] = now
     # Frozen/portable builds start with an empty data dir: create config/,
     # generated/, model/usage dirs and minimal defaults before anything
     # reads them. Best-effort, never blocks boot.
@@ -363,6 +457,7 @@ def seed_local_master():
         settings_persister.ensure_private(settings_store.SETTINGS_FILE)
     except Exception:
         pass
+    _seed_step("layout")
     # Agent tokens/passwords belong in the vault, never in machines.yaml.
     # Trigger the write boundary BEFORE any startup write so a legacy value
     # is vaulted rather than dropped by an unrelated rewrite.
@@ -370,13 +465,16 @@ def seed_local_master():
         cfg.migrate_machine_secrets()
     except Exception:
         pass
+    _seed_step("migrate_machine_secrets")
     # SSH-era machine logins are never used; remove them from the vault.
     try:
         import secrets_vault as _sv
         _sv.purge_legacy_machine_passwords()
     except Exception:
         pass
+    _seed_step("purge_legacy_passwords")
     local_node.ensure_local_master()
+    _seed_step("ensure_local_master")
     try:
         from machine_tokens import (
             _ensure_farm_agent_token, migrate_missing_agent_tokens,
@@ -406,6 +504,7 @@ def seed_local_master():
             threading.Thread(target=_rotate_bg, daemon=True).start()
     except Exception:
         pass
+    _seed_step("agent_tokens")
     # Peer-credential self-heal. Machines are added/removed/re-paired live;
     # the launch scripts read tokens from the on-disk sidecar (not the
     # vault), so keep the two in sync and classify each agent token. A stale
@@ -438,7 +537,9 @@ def seed_local_master():
         _peer_threading.Thread(target=_peer_heal_bg, daemon=True).start()
     except Exception as e:
         print(f"[peer-heal] disabled: {e}")
+    _seed_step("peer_heal_thread")
     start_swap_gateway()
+    _seed_step("start_swap_gateway")
     # Secure RPC: start master-side mTLS client proxies for configured
     # endpoints. Off by default; when rpc_security=off this stops any
     # stale proxies. Runs before the swap reconcile so the first model
@@ -455,9 +556,12 @@ def seed_local_master():
         except Exception as e:
             print(f"[rpc-tls] refresh skipped: {e}")
     try:
-        _secure_rpc_refresh()
+        import threading as _rpc_threading
+        _rpc_threading.Thread(target=_secure_rpc_refresh, daemon=True,
+                              name="rpc-tls-refresh").start()
     except Exception:
         pass
+    _seed_step("secure_rpc_refresh_started")
     # DEC-17: one-time stamp of `engine` on legacy group entries (both
     # collections) so existing groups keep rendering under their engine.
     # Best-effort: a locked/read-only config dir never blocks boot.
@@ -465,6 +569,8 @@ def seed_local_master():
         cfg.migrate_group_engines()
     except Exception:
         pass
+    _seed_step("migrate_group_engines")
+    _seed_step("pre_engine_reconcile")
     # Engine reconcile at boot: whatever engine settings.yaml names is the
     # source of truth, so the swap host's config file (per-engine, DEC-03)
     # must be regenerated from the CURRENT model configs before anyone
@@ -497,10 +603,19 @@ def seed_local_master():
                 # app came up, stopping the models (the "goes down again"
                 # symptom).
                 if report.get("written") and _sm.status().get("running"):
-                    res = _sm.reload_daemon_async()
-                    if res.get("error"):
-                        print(f"[boot-reconcile] daemon reload failed: "
-                              f"{res['error']}")
+                    try:
+                        from farm_addons import memory_code
+                        _indexing = memory_code.is_indexing()
+                    except Exception:
+                        _indexing = False
+                    if _indexing:
+                        print("[boot-reconcile] reload skipped: code index "
+                              "is running")
+                    else:
+                        res = _sm.reload_daemon_async()
+                        if res.get("error"):
+                            print(f"[boot-reconcile] daemon reload failed: "
+                                  f"{res['error']}")
                 print("[boot-reconcile] swap config pushed for active engine")
             except Exception as e:
                 print(f"[boot-reconcile] skipped: {e}")
@@ -580,34 +695,75 @@ for _mpath in ("/mcp", "/mcp/"):
 
 @app.on_event("startup")
 async def _start_farm_addons():
+    global _APP_READY
+    import asyncio as _aio
+
+    async def _bg(name, fn):
+        import time as _t
+        t0 = _t.monotonic()
+        try:
+            r = fn()
+            if _aio.iscoroutine(r):
+                await r
+            dt = _t.monotonic() - t0
+            print(f"[startup] {name} {dt:.1f}s", flush=True)
+            _rlog("[startup] %s done %.1fs" % (name, dt))
+        except Exception as e:
+            print(f"[startup] {name} failed: {e}", flush=True)
+            _rlog("[startup] %s failed: %s" % (name, e))
+
+    if not _STARTUP_TASKS:
+        def _farm():
+            import farm_addons
+            return farm_addons.startup()
+        def _plain():
+            return _plain_cfg.start()
+        def _automation():
+            import assistant_automation
+            return assistant_automation.start()
+        def _board():
+            import assistant_board_scheduler
+            assistant_board_scheduler.start()
+        def _chief():
+            import assistant_chief
+            assistant_chief.start()
+        def _autoindex():
+            from farm_addons import memory_code
+            memory_code.start_autoindex_watch(60)
+        for name, fn in (("farm-addons", _farm), ("farm-addons-http", _plain),
+                         ("automation", _automation),
+                         ("board-scheduler", _board), ("chief", _chief),
+                         ("autoindex", _autoindex)):
+            _STARTUP_TASKS.append(_aio.create_task(_bg(name, fn)))
+    _APP_READY = True
+    _rlog("[boot] ready after %.2fs" % (time.time() - _BOOT_START))
     try:
-        import farm_addons
-        await farm_addons.startup()
-    except Exception as e:
-        print(f"[farm-addons] startup failed: {e}")
-    try:
-        await _plain_cfg.start()
-    except Exception as e:
-        print(f"[farm-addons-http] startup failed: {e}")
-    try:
-        import assistant_automation
-        await assistant_automation.start()
-    except Exception as e:
-        print(f"[automation] startup failed: {e}")
-    try:
-        import assistant_board_scheduler
-        assistant_board_scheduler.start()
-    except Exception as e:
-        print(f"[board-scheduler] startup failed: {e}")
-    try:
-        import assistant_chief
-        assistant_chief.start()
-    except Exception as e:
-        print(f"[chief] startup failed: {e}")
+        with open(os.path.join(_DIAG_DIR, "last_boot"), "w",
+                  encoding="utf-8") as f:
+            f.write("start=%.3f\nready=%.3f\npid=%d\nboot=%s\n" % (
+                _BOOT_START, time.time(), os.getpid(), _BOOT_ID))
+    except Exception:
+        pass
 
 
 @app.on_event("shutdown")
 async def _stop_farm_addons():
+    import asyncio as _aio
+    global _APP_READY
+    _SHUTDOWN_T0 = time.time()
+    _rlog("[shutdown] begin pid=%d" % os.getpid())
+    _APP_READY = False
+    for t in list(_STARTUP_TASKS):
+        try:
+            t.cancel()
+        except Exception:
+            pass
+    if _STARTUP_TASKS:
+        try:
+            await _aio.gather(*_STARTUP_TASKS, return_exceptions=True)
+        except Exception:
+            pass
+    _STARTUP_TASKS.clear()
     try:
         import assistant_board_scheduler
         assistant_board_scheduler.stop()
@@ -619,17 +775,27 @@ async def _stop_farm_addons():
     except Exception:
         pass
     try:
-        await _plain_cfg.stop()
+        from farm_addons import memory_code
+        memory_code.stop_autoindex_watch()
+    except Exception:
+        pass
+    try:
+        await _aio.wait_for(_plain_cfg.stop(), timeout=8)
     except Exception as e:
         print(f"[farm-addons-http] shutdown failed: {e}")
     try:
+        from routes import assistant as _A
+        await _aio.wait_for(_A.close_local_acp(), timeout=8)
+    except Exception as e:
+        print(f"[assistant] ACP shutdown failed: {e}")
+    try:
         import farm_addons
-        await farm_addons.shutdown()
+        await _aio.wait_for(farm_addons.shutdown(), timeout=8)
     except Exception as e:
         print(f"[farm-addons] shutdown failed: {e}")
     try:
         import assistant_automation
-        await assistant_automation.stop()
+        await _aio.wait_for(assistant_automation.stop(), timeout=8)
     except Exception as e:
         print(f"[automation] shutdown failed: {e}")
 
@@ -712,6 +878,10 @@ class IpGateMiddleware:
         access.set_request_auth({k: v for k, v in auth_hdrs.items()
                                  if k not in ("origin", "host",
                                               "x-forwarded-host")})
+        try:
+            access.set_request_peer(scope.get("client"))
+        except Exception:
+            pass
         authed = access.restrict_if_foreign(scope)
         try:
             # Strict auth: every /api and /ws path needs a real credential
@@ -817,10 +987,53 @@ def _asset_version():
     return f"{mt}-{_DAEMON_BOOT}"
 
 
+_APP_READY = False
+_HEALTH_LAST = None
+_STARTUP_TASKS: list = []
+
+
+@app.post("/client-log")
+async def _client_log(request: Request):
+    """Collect browser-side reconnect diagnostics (same-origin, size-capped)."""
+    try:
+        body = await request.body()
+        if not body or len(body) > 65536:
+            return {"ok": False}
+        path = os.path.join(_DIAG_DIR, "client.log")
+        try:
+            if os.path.getsize(path) > 2_000_000:
+                os.replace(path, path + ".1")
+        except OSError:
+            pass
+        ip = ""
+        try:
+            ip = (request.client.host if request.client else "") or ""
+        except Exception:
+            pass
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("%s ip=%s ua=%r %s\n" % (
+                time.strftime("%Y-%m-%dT%H:%M:%S"), ip,
+                (request.headers.get("user-agent") or "")[:120],
+                body.decode("utf-8", "replace")[:60000]))
+        return {"ok": True}
+    except Exception:
+        return {"ok": False}
+
+
 @app.get("/health")
 async def _app_health():
-    """Unauthenticated readiness probe (used by the reconnect overlay/SW)."""
-    return JSONResponse({"ok": True})
+    """Unauthenticated readiness probe (used by the reconnect overlay/SW).
+
+    ``ready`` flips true once the app can serve; heavy services start in the
+    background so a restart does not hide the UI behind a long boot.
+    """
+    global _HEALTH_LAST
+    if _HEALTH_LAST != _APP_READY:
+        _rlog("[health] ready=%s" % _APP_READY)
+        _HEALTH_LAST = _APP_READY
+    return JSONResponse({"ok": True, "ready": bool(_APP_READY),
+                         "pid": os.getpid(), "boot": _BOOT_ID},
+                        status_code=200 if _APP_READY else 503)
 
 
 @app.get("/sw.js")
@@ -893,7 +1106,10 @@ if __name__ == "__main__":
     # moment. Retrying up to ~10s keeps the legal restart path working;
     # a process STILL holding :8199 after that is a long-lived orphan,
     # and that exact shape is what must never boot.
-    _deadline = time.time() + 10.0
+    # TIME_WAIT does not block a REUSEADDR bind; only a live listener does.
+    # A live listener means another instance — fail fast instead of waiting 10s.
+    _deadline = time.time() + 4.0
+    _probe_t0 = time.time()
     _bound = False
     while True:
         _probe = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
@@ -921,7 +1137,14 @@ if __name__ == "__main__":
         print("[singleton] :8199 already owned by another instance — "
               "exiting (no orphan reconciles, no stale swap pushes)",
               file=sys.stderr, flush=True)
+        _rlog("[boot] abort: port 8199 owned by another instance")
         raise SystemExit(2)
+    try:
+        _wait = time.time() - _probe_t0
+        if _wait > 1.0:
+            _rlog("[boot] port 8199 bind waited %.1fs" % _wait)
+    except Exception:
+        pass
     try:
         import provider_bridge
         provider_bridge.start()

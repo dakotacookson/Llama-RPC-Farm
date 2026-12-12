@@ -336,8 +336,38 @@ def _bin_subdir(machine, binary):
 # first or llama-swap respawns llama-server models right back.
 # Patterns use the [b]racket trick so the pattern text doesn't match
 # the killing shell's own command line (pkill -f self-match).
-LINUX_LLAMA_PATTERN = "llama-[s]wap|llama-[s]erver|ggml-[r]pc-server"
-WIN_LLAMA_PROCESSES = ["llama-swap.exe", "llama-server.exe", "ggml-rpc-server.exe"]
+LINUX_LLAMA_PATTERN = "llama-[s]wap|llama-[s]erver|llama-[c]ascade-server|ggml-[r]pc-server"
+def configured_server_bins():
+    """every server binary path the model configs name (llama_bin, and llama_bins per box): what a cleanup must
+    catch even when the binary is renamed or the user's own build. Expanded, absolute, de-duplicated."""
+    out = set()
+    try:
+        models = cfg.list_models()
+    except Exception:
+        return []
+    for m in models:
+        paths = [m.get("llama_bin")] + list((m.get("llama_bins") or {}).values())
+        for p in paths:
+            p = os.path.expanduser(str(p or "").strip())
+            if p and (os.path.isabs(p) or re.match(r"^[A-Za-z]:[\\/]", p)):
+                out.add(p)
+    return sorted(out)
+
+
+def _path_pattern(path):
+    """an ERE for pkill -f/pgrep -f that matches a command line starting with this binary, and not the shell running
+    pkill (the last character in brackets)"""
+    head, last = path[:-1], path[-1]
+    return "^" + re.sub(r"([.^$*+?()\[\]{}|\\])", r"\\\1", head) + "[" + ("\\" if last == "\\" else "") + last + "]( |$)"
+
+
+def linux_llama_pattern():
+    """the fixed names plus every configured binary path"""
+    pats = [LINUX_LLAMA_PATTERN] + [_path_pattern(p) for p in configured_server_bins() if not re.match(r"^[A-Za-z]:", p)]
+    return "|".join(pats)
+
+
+WIN_LLAMA_PROCESSES = ["llama-swap.exe", "llama-server.exe", "llama-cascade-server.exe", "ggml-rpc-server.exe"]
 
 
 # ---------------- live RPC control over the peer agent ----------------
@@ -483,7 +513,7 @@ def stop_rpc(machine_name, port=None, use_agent=True):
         # verify: any of them still running?
         code, out, _ = run(
             "powershell -NoProfile -Command \"(Get-Process -Name "
-            "llama-swap,llama-server,ggml-rpc-server -ErrorAction SilentlyContinue)"
+            "llama-swap,llama-server,llama-cascade-server,ggml-rpc-server -ErrorAction SilentlyContinue)"
             ".Count\"")
         still = False
         try:
@@ -497,13 +527,14 @@ def stop_rpc(machine_name, port=None, use_agent=True):
         # one pkill pass over all three, ordered; 1 = nothing matched is fine
         user = (machine.get("username") or "").strip()
         uspec = f"-u {user} " if user else ""  # local master: no -u
-        code, out, err = run(f'pkill {uspec}-f "{LINUX_LLAMA_PATTERN}"')
+        pattern = linux_llama_pattern()
+        code, out, err = run(f"pkill {uspec}-f '{pattern}'")
         results.append(("llama-*", code, out, err))
         # verify they're actually gone (pkill is async)
         still = True
         for _ in range(5):
             time.sleep(0.5)
-            vcode, vout, _ = run(f'pgrep {uspec}-f "{LINUX_LLAMA_PATTERN}"')
+            vcode, vout, _ = run(f"pgrep {uspec}-f '{pattern}'")
             if vcode != 0:  # pgrep exit 1 = no matches = all dead
                 still = False
                 break
@@ -563,14 +594,14 @@ def stop_llama_server_port(machine_name, port, use_agent=True):
     if is_win:
         ps_kill = (
             "$c=0; foreach ($x in (Get-CimInstance Win32_Process)) { "
-            f"if ($x.Name -like 'llama-server*' -and "
+            f"if (($x.Name -like 'llama-server*' -or $x.Name -like 'llama-cascade-server*') -and "
             f"((' ' + $x.CommandLine + ' ') -like '* --port {port} *')) "
             "{ Stop-Process -Id $x.ProcessId -Force; $c++ } }; $c")
         code, out, err = run('powershell -NoProfile -Command "' + ps_kill + '"')
         still = True
         ps_count = (
             "$c=0; foreach ($x in (Get-CimInstance Win32_Process)) { "
-            f"if ($x.Name -like 'llama-server*' -and "
+            f"if (($x.Name -like 'llama-server*' -or $x.Name -like 'llama-cascade-server*') -and "
             f"((' ' + $x.CommandLine + ' ') -like '* --port {port} *')) "
             "{ $c++ } }; $c")
         for _ in range(5):
@@ -589,7 +620,7 @@ def stop_llama_server_port(machine_name, port, use_agent=True):
                             "stdout": out, "stderr": err}]}
     user = (machine.get("username") or "").strip()
     uspec = f"-u {user} " if user else ""
-    pat = f"llama-[s]erver.*{_port_match_re(port)}"
+    pat = f"llama-(cascade-)?[s]erver.*{_port_match_re(port)}"
     code, out, err = run(f'pkill {uspec}-f "{pat}"')
     still = True
     for _ in range(5):
@@ -1147,8 +1178,8 @@ def has_live_llama(machine_name, use_agent=True):
             if machine.get("os") == "macos":
                 p = _sp.run(["ps", "-axc", "-o", "comm"], capture_output=True,
                             text=True, timeout=8)
-                return "llama-server" in (p.stdout or "")
-            p = _sp.run(["pgrep", "-f", "llama-[s]erver"], capture_output=True,
+                return any(n in (p.stdout or "") for n in ("llama-server", "llama-cascade-se"))
+            p = _sp.run(["pgrep", "-f", "llama-(cascade-)?[s]erver"], capture_output=True,
                         timeout=8)
             return p.returncode == 0
         except (OSError, _sp.SubprocessError):
@@ -1584,7 +1615,12 @@ def build_llama_command(model_cfg, servers, master_name=None):
     machine_bin = (f"{bin_dir}\\llama-server.exe" if target_os == "windows"
                    else f"{bin_dir}/llama-server")
     model_bin = (model_cfg.get("llama_bin") or "").strip()
-    if model_bin and not _same_binary_path(model_bin, machine_bin):
+    override = box_bin(model_cfg, master)
+    if override:
+        server_bin = override
+        if server_bin.startswith("~/") and target_os != "windows":
+            server_bin = "$HOME/" + server_bin[2:]
+    elif model_bin and not _same_binary_path(model_bin, machine_bin):
         server_bin = model_bin
         if server_bin.startswith("~/") and target_os != "windows":
             server_bin = "$HOME/" + server_bin[2:]
@@ -2396,6 +2432,12 @@ def _remote_local_model(model_cfg, master):
     return model_cfg
 
 
+def box_bin(model_cfg, machine):
+    """the model's binary override for this box (llama_bins: {machine: path}), or "" """
+    name = machine.get("name") if isinstance(machine, dict) else machine
+    return str(((model_cfg or {}).get("llama_bins") or {}).get(name) or "").strip()
+
+
 def remote_local_agent_payload(model_cfg, master, remote_port, state_key=None):
     """Structured /llama/start payload for a native single-box deployment."""
     normalized = _remote_local_model(model_cfg, master)
@@ -2416,6 +2458,8 @@ def remote_local_agent_payload(model_cfg, master, remote_port, state_key=None):
         if not lb.endswith(name):
             lb = f"{lb}/{name}"
         payload["llama_bin"] = lb
+    if box_bin(model_cfg, master):
+        payload["llama_bin"] = box_bin(model_cfg, master)
     return payload
 
 

@@ -43,17 +43,57 @@ let _farmReconnectEl = null, _farmReconnectTimer = 0, _farmReconnectAt = 0;
 /* Don't flash the reconnect overlay on transient failures in the first
    seconds after a page load/restart-reload; the app may still be settling. */
 let _farmBootQuietUntil = Date.now() + 4000;
+let _farmReloadedAt = 0;
+try { _farmReloadedAt = Number(sessionStorage.getItem("farm_reloaded_at") || 0); } catch (_) {}
+if (Date.now() - _farmReloadedAt < 20000) {
+  // Just came back from the reconnect screen: give the app real boot time
+  // instead of flashing the overlay on the first failed fetch.
+  _farmBootQuietUntil = Math.max(_farmBootQuietUntil, Date.now() + 12000);
+}
+let _farmLastFail = null;
+function _farmDiag(event, data) {
+  try {
+    const item = {
+      event: String(event || "event"), at: Date.now(),
+      perf: Math.round(performance.now()),
+      href: location.pathname,
+      sinceReload: _farmReloadedAt ? (Date.now() - _farmReloadedAt) : null,
+      sw: !!(navigator.serviceWorker && navigator.serviceWorker.controller),
+      vis: document.visibilityState, readyState: document.readyState,
+      lastFail: _farmLastFail, data: data || null,
+    };
+    const body = JSON.stringify(item);
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon("/client-log",
+        new Blob([body], { type: "application/json" }));
+      return;
+    }
+    fetch("/client-log", { method: "POST", body,
+      headers: { "content-type": "application/json" }, keepalive: true })
+      .catch(() => {});
+  } catch (_) {}
+}
+try {
+  const nav = (performance.getEntriesByType &&
+    performance.getEntriesByType("navigation")[0]) || {};
+  _farmDiag("boot", { navType: nav.type || "", reloadedAt: _farmReloadedAt || 0 });
+} catch (_) {}
 
 function _isNetworkError(e) {
   const n = String((e && e.name) || "");
+  if (n === "AbortError" || n === "TimeoutError") return false;
   const m = String((e && e.message) || e || "");
   return n === "TypeError" ||
     /NetworkError|Failed to fetch|Load failed|Network request failed|connection (refused|reset)|ERR_CONNECTION|ERR_NETWORK/i.test(m);
 }
 
+function _farmSwitching() {
+  return Date.now() < (window._farmSwitchGuardUntil || 0);
+}
 function _farmShowReconnect(opts) {
   opts = opts || {};
   if (_farmReconnectEl) return;
+  if (!opts.restarting && _farmSwitching()) return;
   if (!opts.restarting && Date.now() < _farmBootQuietUntil) return;
   const el = document.createElement("div");
   el.id = "farm-reconnect";
@@ -97,21 +137,26 @@ function _farmShowReconnect(opts) {
   document.body.appendChild(el);
   _farmReconnectEl = el;
   _farmReconnectAt = Date.now();
+  _farmDiag("overlay_show", { opts: opts, at: _farmReconnectAt });
   const restarting = !!opts.restarting;
   let sawDown = false, upStreak = 0;
   const tick = async () => {
     let up = false;
     try {
       const r = await fetch("/health?t=" + Date.now(), { cache: "no-store" });
-      up = !!(r && (r.ok || r.status < 500));
+      let data = null;
+      try { data = await r.json(); } catch (_) {}
+      const ready = !(data && data.ready === false);
+      up = !!(r && (r.ok || r.status < 500) && ready);
     } catch (_) { up = false; }
+    _farmDiag("health_poll", { up: up, streak: upStreak,
+      elapsed: Date.now() - _farmReconnectAt });
     if (up) {
       upStreak++;
       // Require two consecutive healthy polls: one can catch uvicorn mid-boot
       // and reload straight back into a starting process (a second overlay).
       // For a restart, also wait until the old process actually died.
-      if (upStreak >= 2 &&
-          (!restarting || sawDown || Date.now() - _farmReconnectAt > 7000)) {
+      if (upStreak >= 3 && (!restarting || sawDown)) {
         // Drop the service worker for this one navigation: its offline
         // "starting" page would otherwise race the reload and show a second
         // reconnect screen. The reloaded page re-registers it immediately.
@@ -119,6 +164,9 @@ function _farmShowReconnect(opts) {
           const regs = await navigator.serviceWorker?.getRegistrations?.();
           await Promise.all((regs || []).map(r => r.unregister()));
         } catch (_) {}
+        _farmDiag("overlay_reload", { upStreak: upStreak,
+          elapsed: Date.now() - _farmReconnectAt });
+        try { sessionStorage.setItem("farm_reloaded_at", String(Date.now())); } catch (_) {}
         location.reload(); return;
       }
     } else {
@@ -145,6 +193,7 @@ function _farmHideReconnect() {
 let _farmReconnectProbe = 0;
 function _farmScheduleReconnect() {
   if (_farmReconnectEl || _farmReconnectProbe) return;
+  if (_farmSwitching()) return;
   _farmReconnectProbe = setTimeout(async () => {
     _farmReconnectProbe = 0;
     if (_farmReconnectEl) return;
@@ -152,11 +201,14 @@ function _farmScheduleReconnect() {
     const ac = new AbortController();
     const t = setTimeout(() => { try { ac.abort(); } catch (_) {} }, 2500);
     try {
-      await fetch("/health?probe=" + Date.now(),
-                  { cache: "no-store", signal: ac.signal });
-      ok = true;   // reachable (even a 5xx) — the app is up, don't reconnect
-    } catch (_) { ok = false; }   // refused/reset/timeout — genuinely down
+      const r = await fetch("/health?probe=" + Date.now(),
+                            { cache: "no-store", signal: ac.signal });
+      let data = null;
+      try { data = await r.json(); } catch (_) {}
+      ok = r.status < 500 && !(data && data.ready === false);
+    } catch (_) { ok = false; }
     finally { clearTimeout(t); }
+    _farmDiag("probe", { ok: ok, ms: Math.round(performance.now()) });
     if (!ok) _farmShowReconnect();
   }, 1200);
 }
@@ -174,11 +226,21 @@ try {
   window.fetch = async (...args) => {
     try { return await _origFetch(...args); }
     catch (e) {
+      const u = String((args[0] && (args[0].url || args[0])) || "");
+      const isDiag = u.indexOf("/client-log") >= 0;
       // Only a failure to the farm's own origin means the UI is down.
       // Cross-origin tests (e.g. a plain-http :8090 fetch from an https
       // page) fail for mixed-content reasons and must not raise the
       // reconnect overlay.
-      if (_isNetworkError(e) && _isFarmOrigin(args[0])) _farmScheduleReconnect();
+      if (_isNetworkError(e) && _isFarmOrigin(args[0])) {
+        _farmLastFail = { url: u, method: String((args[1] && args[1].method) ||
+          "GET"), name: String((e && e.name) || ""),
+          message: String((e && e.message) || e || "").slice(0, 300),
+          at: Date.now() };
+        if (!isDiag) _farmDiag("fetch_fail", _farmLastFail);
+        const isStream = /\/stream(\?|$)/.test(u) || u.indexOf("/ws/") >= 0;
+        if (!isDiag && !isStream && !_farmSwitching()) _farmScheduleReconnect();
+      }
       throw e;
     }
   };
@@ -187,7 +249,15 @@ try {
 let _uiErrorToastAt = 0;
 function _uiSurfaceError(e) {
   try { console.error("[ui] uncaught", e); } catch (_) {}
-  if (_isNetworkError(e)) { _farmScheduleReconnect(); return; }
+  try {
+    _farmDiag("ui_error", { name: String((e && e.name) || ""),
+      message: String((e && e.message) || e || "").slice(0, 500),
+      stack: String((e && e.stack) || "").slice(0, 1500) });
+  } catch (_) {}
+  if (_isNetworkError(e)) {
+    if (!_farmSwitching()) _farmScheduleReconnect();
+    return;
+  }
   try {
     const now = Date.now();
     if (now - _uiErrorToastAt > 8000 && typeof toast === "function") {
@@ -292,6 +362,9 @@ function setAccessKey(k) {
 }
 
 async function api(method, url, body, signal) {
+  // farm paths only: the access key below must never go to another origin
+  if (typeof url !== "string" || !url.startsWith("/") || url.startsWith("//") || url.startsWith("/\\"))
+    throw new Error(`api: not a farm path: ${url}`);
   // no-store: Firefox heuristically caches API GETs. Agent/engine version
   // probes then stick on stale values (e.g. "Agent on latest" forever,
   // disabled button that appears to do nothing after a release).
@@ -304,7 +377,7 @@ async function api(method, url, body, signal) {
   if (signal) opts.signal = signal;
   let res;
   try {
-    res = await fetch(url, opts);
+    res = await fetch(location.origin + url, opts);
   } catch (e) {
     if (_isNetworkError(e)) _farmScheduleReconnect();
     throw e;
@@ -349,7 +422,8 @@ function archIsOpen(container, key) {
 function archToggle(container, key) {
   if (!container) { container = {}; }
   if (!container._archOpen) container._archOpen = {};
-  container._archOpen[key] = !container._archOpen[key];
+  const current = archIsOpen(container, key);
+  container._archOpen[key] = !current;
   // persist to backend (fire-and-forget)
   archPersisted[key] = container._archOpen[key];
   api("POST", "/api/accordion", { key, open: container._archOpen[key] }).catch(() => {});
@@ -3473,6 +3547,7 @@ on("#stop-swap", "click", async (e) => {
 
 on("#restart-app", "click", async (e) => {
   const btn = e.currentTarget;
+  _farmDiag("restart_click", { armed: true });
   dashStatus("restart-app clicked");
   if (!armed(btn, "Restart App")) return;
   btn.disabled = true; btn.textContent = "restarting…";
@@ -3487,6 +3562,22 @@ on("#restart-app", "click", async (e) => {
   try {
     const r = await api("POST", "/api/restart", {});
     dashStatus(r.message || "restarting…");
+    _farmDiag("restart_response", { status: r.status || "", message: r.message || "" });
+    if (r && r.status === "already_restarting") {
+      // Another restart is in progress. If the app is still healthy after
+      // 45s, that lock was stale: drop the overlay instead of waiting forever.
+      setTimeout(() => {
+        fetch("/health?t=" + Date.now(), { cache: "no-store" })
+          .then((x) => x.json().catch(() => ({})))
+          .then((d) => {
+            if (d && d.ready) {
+              _farmHideReconnect();
+              btn.disabled = false; btn.textContent = "Restart App";
+              dashStatus("A restart was already in progress; app is up.");
+            }
+          }).catch(() => {});
+      }, 45000);
+    }
   } catch (err) {
     console.error("[ui] restart-app failed:", err);
     // A network error means the app is already going down — the overlay will
@@ -5132,7 +5223,9 @@ on("#flags-mode-text", "click", () => setFlagsMode("text"));
 function addFlagRow(key = "", value = "") {
   const row = document.createElement("div");
   row.className = "flag-row";
-  row.innerHTML = `<input class="flag-key" placeholder="ctx-size" value="${key}"><input class="flag-value" placeholder="200000" value="${value}"><button type="button" class="small danger">x</button>`;
+  row.innerHTML = `<input class="flag-key" placeholder="ctx-size"><input class="flag-value" placeholder="200000"><button type="button" class="small danger">x</button>`;
+  row.querySelector(".flag-key").value = key;
+  row.querySelector(".flag-value").value = value;
   row.querySelector("button").onclick = () => row.remove();
   $("#flags-container").appendChild(row);
 }
@@ -5211,6 +5304,9 @@ function modelFormLoad(m, isEdit) {
   $("#mo-order-policy").value = m.device_order_policy || "vram-first";
   applyTensorModeUI();
   $("#mo-llama-bin").value = m.llama_bin || "";
+  _moBoxBins = Object.assign({}, m.llama_bins || {});
+  _moCascadePlan = m.cascade_plan || null;
+  renderMoBoxBins();
   if (!m.llama_bin) getAppSettings().then(s => {
     if (!$("#mo-llama-bin").value) {
       $("#mo-llama-bin").value = s.llama_bin
@@ -5845,6 +5941,7 @@ function updateAdvancedBadge(){
     if (!manifestHiddenPanels().includes("tensor_split")
         && $("#mo-order-policy")?.value && $("#mo-order-policy").value!=="as-selected") n++;
     if ($("#mo-llama-bin")?.value.trim()) n++;
+    if (Object.keys(collectBoxBins()).length) n++;
     if ($("#mo-pinned")?.checked) n++;
     if ($("#mo-ttl")?.value.trim()) n++;
     const flagCount = document.querySelectorAll("#flags-container .flag-row").length;
@@ -6069,7 +6166,8 @@ async function applyPreset(kind){
 }
 // presets removed per user request — Quick presets row deleted from template
 
-async function saveModelForm(btn, skipArm = false) {
+// collectOnly: return the form as a model (validated) without saving it: Cascade Tune works on the page as it is
+async function saveModelForm(btn, skipArm = false, collectOnly = false) {
   // scratch ids (tuner leftovers) always resolve to their proper model:
   // tuning in the edit space saves a real config, never a tmp one
   const rawId = $("#mo-id").value.trim();
@@ -6080,8 +6178,8 @@ async function saveModelForm(btn, skipArm = false) {
   }
   // are you sure — blank overwrite destroyed Huihui-35B before, so guard saves
   const isEdit = !!$("#model-original-id").value.trim();
-  if (isEdit && !skipArm && !armed(btn, "Save")) return null;
-  btn.disabled = true; const origLabel = btn.textContent; btn.textContent = "saving…";
+  if (isEdit && !skipArm && !collectOnly && !armed(btn, "Save")) return null;
+  btn.disabled = true; const origLabel = btn.textContent; btn.textContent = collectOnly ? "starting…" : "saving…";
   syncCommonFlagsToRows();
   const mode = $("#mo-tensor-mode").value;
   const chipList = $("#mo-servers-chip-list");
@@ -6150,6 +6248,8 @@ async function saveModelForm(btn, skipArm = false) {
     fit_margin: parseInt($("#mo-fit-margin").value, 10) || 1024,
     fit_ram_allow: parseInt($("#mo-fit-ram-allow").value, 10) || 0,
     llama_bin: $("#mo-llama-bin").value.trim(),
+    llama_bins: collectBoxBins(),
+    cascade_plan: _moCascadePlan,
     servers: Array.from(machineNames),
     group: grp,
     pinned: $("#mo-pinned")?.checked || false,
@@ -6217,6 +6317,7 @@ async function saveModelForm(btn, skipArm = false) {
   } else {
     data.custom = null;
   }
+  if (collectOnly) { btn.disabled = false; btn.textContent = origLabel; return data; }
   let ok = false;
   try {
     const saved = await api("POST", "/api/models", data);
@@ -6391,7 +6492,9 @@ async function loadModels() {
       };
       tr.querySelector('[data-act="check"]').onclick = (e) => testModel(m.model_id, e.currentTarget);
       const tuneBtn = tr.querySelector('[data-act="tune"]');
-      if (tuneBtn) tuneBtn.onclick = (e) => tuneStart(m.model_id, e.currentTarget);
+      // Cascade: open the model's form and tune it there, so the result lands in the form for the user to Save
+      if (tuneBtn) tuneBtn.onclick = (e) => isCascadeBinPath(m.llama_bin) ? tuneInForm(m)
+        : tuneStart(m.model_id, e.currentTarget);
       tr.querySelector('[data-act="delfiles"]').onclick = async (e) => {
         const btn = e.currentTarget;
         if (!armed(btn, "Delete files")) return;
@@ -6542,23 +6645,105 @@ function formHardware() {
 }
 
 let _tuneTimer = null;
-async function tuneStart(modelId, btn) {
+// Overlay shown while a Tune runs (stock or Cascade): progress bar, current step, per-machine probe states, log tail
+function tuneOverlay(modelId, s, t0) {
+  let back = document.getElementById("tune-overlay");
+  if (!back) {
+    back = document.createElement("div");
+    back.id = "tune-overlay";
+    back.style.cssText = "position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:20px";
+    back.innerHTML = '<div style="max-width:620px;width:100%;max-height:85vh;overflow:auto;background:var(--surface,#1b1f2a);color:var(--text,#e6e9ef);border:1px solid var(--border-soft,#333);border-radius:12px;padding:18px;box-shadow:0 12px 48px #000a">'
+      + '<div id="to-title" style="font-weight:600;font-size:1.05em;margin-bottom:12px"></div>'
+      + '<div style="height:12px;border-radius:6px;background:var(--border-soft,#333);overflow:hidden"><div id="to-bar" style="height:100%;width:0;background:var(--accent,#4c8bf5);transition:width .6s"></div></div>'
+      + '<div style="display:flex;justify-content:space-between;margin:6px 0 10px;font-size:.9em"><span id="to-step"></span><span id="to-pct" class="muted"></span></div>'
+      + '<div id="to-items" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px"></div>'
+      + '<pre id="to-log" style="max-height:180px;overflow:auto;font-size:.8em;margin:0 0 12px;white-space:pre-wrap"></pre>'
+      + '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="small" id="to-cancel">Cancel tune</button><button type="button" class="small" id="to-hide">Hide</button></div></div>';
+    document.body.appendChild(back);
+    back.querySelector("#to-hide").onclick = () => back.remove();
+    back.querySelector("#to-cancel").onclick = async (e) => {
+      e.target.disabled = true; e.target.textContent = "cancelling…";
+      try { await api("POST", `/api/models/${encodeURIComponent(modelId)}/tune/cancel`); } catch (err) { toast(err.message || "cancel failed", "bad"); }
+    };
+  }
+  const running = !s || s.state === "running";
+  const p = (s && s.progress) || {};
+  const pct = running ? Math.min(99, p.pct || 1) : 100;
+  const secs = Math.round((Date.now() - t0) / 1000);
+  const el = `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s`;
+  const engine = (s && s.engine === "cascade") || (s && s.winner && s.winner.engine === "cascade") ? "Cascade " : "";
+  back.querySelector("#to-title").textContent = running ? `${engine}Tuner is running: ${modelId}`
+    : (s.ok ? `Tune finished: ${modelId}` : `Tune stopped: ${modelId}`);
+  const bar = back.querySelector("#to-bar");
+  bar.style.width = pct + "%";
+  bar.style.background = running ? "var(--accent,#4c8bf5)" : (s.ok ? "var(--ok,#3a3)" : "var(--bad,#c33)");
+  back.querySelector("#to-step").textContent = running ? (p.step || "starting") : (s.ok ? ((s.winner && s.winner.apply) ? "Result is in the form: review it, then Save. " : "") + ((s.winner && (s.winner.summary || `${s.winner.tps} tok/s`)) || "saved") : (s.detail || s.state));
+  back.querySelector("#to-pct").textContent = `${pct}% · ${el}`;
+  back.querySelector("#to-items").innerHTML = Object.entries(p.items || {}).map(([k, v]) =>
+    `<span class="hw-chip" style="cursor:default">${escHtml(k)}: ${escHtml(v)}</span>`).join("");
+  back.querySelector("#to-log").textContent = ((s && s.log) || []).slice(-8).join("\n");
+  if (!running) {
+    const c = back.querySelector("#to-cancel"); if (c) c.remove();
+    back.querySelector("#to-hide").textContent = "Close";
+  }
+}
+
+// models list Tune on a Cascade model: open its form, wait until its hardware chips are on it, then the form's Tune
+async function tuneInForm(m) {
+  selectedModelId = m.model_id;
+  const chipList = $("#mo-servers-chip-list");
+  if (chipList) chipList._loadedFor = null;
+  modelFormLoad(m, true);
+  for (let i = 0; i < 100 && !(chipList && chipList._loadedFor === m.model_id); i++) {
+    await new Promise(r => setTimeout(r, 100));
+  }
+  if (!chipList || chipList._loadedFor !== m.model_id) { toast("The model form did not load: open it and press Tune there", "bad"); return; }
+  $("#model-tune").click();
+}
+
+// put a Cascade Tune result into the model form (unsaved): the user reviews it and presses Save
+function applyTuneToForm(form, apply) {
+  const merged = Object.assign({}, form, apply);
+  const origId = $("#model-original-id")?.value || "";
+  modelFormLoad(merged, !!origId);
+  if ($("#model-original-id")) $("#model-original-id").value = origId;
+  _moCascadePlan = apply.cascade_plan || null;
+}
+
+async function tuneStart(modelId, btn, formModel) {
   const box = $("#model-test-results");
   if (!box) { toast("UI stale — hard-refresh", "bad"); return; }
   // single click starts (no two-click arm: Tune IS the confirm)
   box.innerHTML = `<p>Tune ${escHtml(modelId)} starting… (restarts RPC peers!)</p>`;
   try {
     // no target_tps: server picks topology default (25 local, 20 RPC)
-    await api("POST", `/api/models/${encodeURIComponent(modelId)}/tune/start`, { try_mtp_off: true });
+    // the Context field on the page, when this model's form is open (Cascade plans for it)
+    const formId = ($("#model-original-id")?.value || $("#mo-id")?.value || "").trim();
+    const ctxField = parseInt($("#flag-ctx-size")?.value, 10);
+    const body = { try_mtp_off: true };
+    if (formId === modelId && ctxField > 0) body.ctx_size = ctxField;
+    if (formModel) body.model = formModel;
+    await api("POST", `/api/models/${encodeURIComponent(modelId)}/tune/start`, body);
   } catch (err) { box.innerHTML = `<p class="status-bad">Tune failed to start: ${escHtml(err.message)}</p>`; return; }
+  tuneFollow(modelId, formModel, Date.now());
+}
+
+// follow a running tune: the progress overlay, the log under the form, and at the end the result
+// (into the form for a Cascade form tune). A reloaded page calls it again for tunes still running.
+function tuneFollow(modelId, formModel, t0) {
+  const box = $("#model-test-results");
+  document.getElementById("tune-overlay")?.remove();
+  tuneOverlay(modelId, null, t0);
   if (_tuneTimer) clearInterval(_tuneTimer);
   _tuneTimer = setInterval(async () => {
     try {
       const s = await api("GET", `/api/models/${encodeURIComponent(modelId)}/tune/status`);
+      if (document.getElementById("tune-overlay")) tuneOverlay(modelId, s, t0);
       const log = (s.log || []).slice(-15).map(l => escHtml(l)).join("\n");
-      const w = s.winner ? `ctx=${s.winner["ctx-size"]} kv=${s.winner.kv} mtp=${s.winner.mtp}${s.winner.mtp_n ? "/n" + s.winner.mtp_n : ""} split=${s.winner.split || "fit"} ub=${s.winner.ubatch} fa=${s.winner.flash} ${s.winner.tps} tok/s headroom=${s.winner.min_free_gb ?? "?"}GB ${s.winner.safe ? "SAFE" : "UNSAFE"}` : "";
-      box.innerHTML = `<p>Tune ${escHtml(modelId)}: <b>${escHtml(s.state)}</b>`
-        + (s.winner ? ` — WINNER ${escHtml(w)} (saved)` : "")
+      const w = s.winner && s.winner.engine === "cascade" ? `Cascade ${s.winner.summary}${s.winner.probe_cached ? " (probe report reused)" : ""}`
+        : s.winner ? `ctx=${s.winner["ctx-size"]} kv=${s.winner.kv} mtp=${s.winner.mtp}${s.winner.mtp_n ? "/n" + s.winner.mtp_n : ""} split=${s.winner.split || "fit"} ub=${s.winner.ubatch} fa=${s.winner.flash} ${s.winner.tps} tok/s headroom=${s.winner.min_free_gb ?? "?"}GB ${s.winner.safe ? "SAFE" : "UNSAFE"}` : "";
+      if (box) box.innerHTML = `<p>Tune ${escHtml(modelId)}: <b>${escHtml(s.state)}</b>`
+        + (s.winner ? ` — WINNER ${escHtml(w)} (${s.winner.apply ? "in the form, not saved yet" : "saved"})` : "")
         + (s.detail ? ` — ${escHtml(s.detail)}` : "")
         + `</p><pre>${log}</pre>`
         + (s.state === "running" ? "" : `<div class="row"><button class="small" id="tune-reload">Reload models</button></div>`);
@@ -6566,14 +6751,40 @@ async function tuneStart(modelId, btn) {
         clearInterval(_tuneTimer); _tuneTimer = null;
         const rb = $("#tune-reload");
         if (rb) rb.onclick = () => loadModels();
-        if (s.ok && s.winner) toast(`Tuned ${modelId}: ctx ${s.winner["ctx-size"]} split ${s.winner.split || "fit"} ub ${s.winner.ubatch} ${s.winner.tps} tok/s`, "ok");
+        if (s.ok && s.winner && s.winner.apply && formModel) {
+          if (($("#model-original-id")?.value || $("#mo-id")?.value || "").trim() !== modelId) {
+            // a reloaded page: open the model's form first, as the tune was started from it
+            modelFormLoad(formModel, !!(await api("GET", "/api/models").then(r => (r.models || r).some(x => x.model_id === modelId)).catch(() => false)));
+          }
+          applyTuneToForm(formModel, s.winner.apply);
+          toast(`Tune result is in the form for ${modelId}: review it, then Save to keep it`, "ok", 12000);
+        } else if (s.ok && s.winner) toast(s.winner.engine === "cascade" ? `Tuned ${modelId} (Cascade): ${s.winner.summary}`
+          : `Tuned ${modelId}: ctx ${s.winner["ctx-size"]} split ${s.winner.split || "fit"} ub ${s.winner.ubatch} ${s.winner.tps} tok/s`, "ok");
       }
     } catch (err) { /* keep polling */ }
   }, 5000);
 }
 
+// a page reloaded mid-tune picks the tune back up
+async function tuneResume() {
+  try {
+    const r = await api("GET", "/api/tune/running");
+    const t = (r.tunes || [])[0];
+    if (t) tuneFollow(t.model_id, t.form || null, t.started ? t.started * 1000 : Date.now());
+  } catch (e) { /* no tune or no access: nothing to resume */ }
+}
+window.addEventListener("DOMContentLoaded", () => setTimeout(tuneResume, 1200));
+
 on("#model-tune", "click", async (e) => {
-  // NEW-model flow: save current inputs as the config first, then tune it.
+  // Cascade: tune the form as it is (nothing saved or pushed); the result
+  // comes back into the form for the user to review and Save
+  if (isCascadeBinPath($("#mo-llama-bin")?.value)) {
+    const data = await saveModelForm(e.currentTarget, true, true);
+    if (!data) return;  // validation failed, toast already shown
+    tuneStart(data.model_id, null, data);
+    return;
+  }
+  // stock: save current inputs as the config first, then tune it.
   // (skip the Save two-click arm — Tune is explicit enough)
   const mid = await saveModelForm(e.currentTarget, true);
   if (!mid) return;  // validation failed, toast already shown
@@ -6673,6 +6884,39 @@ function renderDeviceOrderPreview(container, machines){
   host.innerHTML = `<div class="dev-order-label">${escHtml(label)}</div><div class="dev-pills">${body}</div>`;
 }
 
+// per-box binary override: the server binary this model runs on each selected peer box (a Windows box needs its own
+// path); empty = the binary above on Linux boxes, else the box's default
+let _moBoxBins = {};
+let _moCascadePlan = null;  // the Cascade plan the form carries (loaded, or put there by Tune); Save validates it
+function isCascadeBinPath(p) {
+  const base = String(p || "").trim().split(/[\\/]/).pop().toLowerCase();
+  return base === "llama-cascade-server" || base === "llama-cascade-server.exe";
+}
+function renderMoBoxBins() {
+  const row = $("#mo-box-bins-row"), box = $("#mo-box-bins");
+  if (!row || !box) return;
+  const chipList = $("#mo-servers-chip-list");
+  const machines = chipList?._machinesData || [];
+  const picked = new Set();
+  chipList?.querySelectorAll("input[type=checkbox]:checked").forEach(cb => picked.add(cb.dataset.machine));
+  const peers = machines.filter(mac => picked.has(mac.name) && mac.role !== "master");
+  row.hidden = !peers.length;
+  box.innerHTML = peers.map(mac => {
+    const win = (mac.os || "") === "windows";
+    return '<label class="wide" style="display:flex;gap:8px;align-items:center;margin:2px 0"><span style="min-width:110px">' + escHtml(mac.name) + (win ? " <small>(Windows)</small>" : "") + '</span><input data-box-bin="' + escHtml(mac.name) + '" value="' + escHtml(_moBoxBins[mac.name] || "") + '" placeholder="' + (win ? "box default (full .exe path to override)" : "same as above") + '" style="flex:1"></label>';
+  }).join("");
+  box.querySelectorAll("input[data-box-bin]").forEach(inp => {
+    inp.oninput = () => { _moBoxBins[inp.dataset.boxBin] = inp.value.trim(); updateAdvancedBadge(); };
+  });
+}
+function collectBoxBins() {
+  const out = {};
+  $("#mo-box-bins")?.querySelectorAll("input[data-box-bin]").forEach(inp => {
+    if (inp.value.trim()) out[inp.dataset.boxBin] = inp.value.trim();
+  });
+  return out;
+}
+
 async function renderModelServers(m) {
   const chipList = $("#mo-servers-chip-list");
   const modelServers = new Set(m.servers || []);
@@ -6718,6 +6962,7 @@ async function renderModelServers(m) {
 
   chipList._selectedHardware = selectedHardware;
   chipList._machinesData = machines;
+  chipList._loadedFor = m.model_id || "";
   chipList.querySelectorAll("input[type=checkbox]").forEach(cb => {
     cb.onchange = () => {
       if (cb.checked) selectedHardware.add(cb.value);
@@ -6726,6 +6971,7 @@ async function renderModelServers(m) {
       const chip = cb.closest('.hw-chip, .ram-chip');
       if (chip) chip.classList.toggle('active', cb.checked);
       updateServersFromHardware(selectedHardware, machines, chipList);
+      renderMoBoxBins();
       try { renderDeviceOrderPreview(chipList, machines); }
       catch (e) { console.warn("[ui] device-order preview failed", e); }
     };
@@ -6734,6 +6980,7 @@ async function renderModelServers(m) {
   syncAllHwChips();
 
   updateServersFromHardware(selectedHardware, machines, chipList);
+  renderMoBoxBins();
   try { renderDeviceOrderPreview(chipList, machines); }
   catch (e) { console.warn("[ui] device-order preview failed", e); }
 }
@@ -8004,13 +8251,30 @@ async function runScan(force = false) {
     // so restricted users can't mistake another view's configured model
     // for an unconfigured download — those rows simply don't arrive.
     // Trust but verify for older daemons: fall back to /api/models.
-    const configured = m => m.configured !== undefined
-      ? !!m.configured
-      : (() => { try { return !!configuredFallbackSet?.has(m.base_path); } catch (_) { return false; } })();
-    let configuredFallbackSet = null;
+    const normModel = v => String(v || "").toLowerCase().replace(/[^a-z0-9]+/g, "");
+    const baseModel = v => normModel(v).replace(/(?:q\d.*|iq\d.*|bf16|f16|f32|q8_0|q4.*)$/i, "");
+    const configured = m => {
+      if (m.configured) return true;
+      try {
+        if (configuredFallbackSet?.has(m.base_path)) return true;
+        const n = normModel(m.name);
+        if (configuredNames?.has(n)) return true;
+        if (configuredBaseNames?.has(baseModel(m.name))) return true;
+      } catch (_) {}
+      return false;
+    };
+    let configuredFallbackSet = null, configuredNames = null, configuredBaseNames = null;
     try {
-      configuredFallbackSet = new Set((await api("GET", "/api/models"))
-        .map(m => (m.base_path || "")));
+      const configuredModels = await api("GET", "/api/models");
+      configuredFallbackSet = new Set(configuredModels.map(m => (m.base_path || "")));
+      configuredNames = new Set();
+      configuredBaseNames = new Set();
+      for (const m of configuredModels) {
+        for (const v of [m.model_id, m.name, (m.base_path || "").split("/").pop()]) {
+          const n = normModel(v);
+          if (n) { configuredNames.add(n); configuredBaseNames.add(baseModel(v)); }
+        }
+      }
     } catch (_) {}
     // ensure the fname -> model_id icon-reuse map exists even if the
     // Models list hasn't rendered yet
@@ -8023,9 +8287,15 @@ async function runScan(force = false) {
       } catch (_) {}
     }
     box.innerHTML = "";
+    // The scan list is for adding models; hide files already configured.
+    const scanModels = (data.models || []).filter(m => !configured(m));
+    if (!scanModels.length) {
+      box.innerHTML = '<div class="hint">No unconfigured model files found.</div>';
+      return;
+    }
     // group scan results by architecture, then sort each group alphabetically
     const groups = new Map();
-    for (const m of data.models) {
+    for (const m of scanModels) {
       const arch = (m.architecture || "unknown").toLowerCase();
       if (!groups.has(arch)) groups.set(arch, []);
       groups.get(arch).push(m);
@@ -10828,50 +11098,6 @@ async function loadOllamaStatus() {
   }
 }
 
-on("#set-ollama-save", "click", async (e) => {
-  const btn = e.currentTarget;
-  const inp = $("#set-ollama-key");
-  const key = (inp?.value || "").trim();
-  if (!key && !(_asst.cfg || {}).cloud_configured) {
-    toast("Paste an Ollama Cloud API key first", "warn"); return;
-  }
-  btn.disabled = true;
-  const hint = $("#set-ollama-hint");
-  if (hint) hint.textContent = "Testing Ollama Cloud…";
-  try {
-    const conc = Number($("#asst-cloud-concurrency")?.value || 3) || 3;
-    const r = await api("POST", "/api/assistant/cloud/models",
-      { api_key: key, concurrency: conc });
-    if (inp) inp.value = "";
-    const s = await api("GET", "/api/settings");
-    appSettings = s;
-    if (hint) {
-      hint.textContent = `Key saved — ${r.models.length} cloud model(s) loaded.`;
-    }
-    loadOllamaStatus();
-    toast(`Ollama Cloud ready (${r.models.length} models)`, "ok");
-  } catch (err) {
-    if (hint) hint.textContent = "Ollama Cloud: " + err.message;
-    toast(err.message, "bad");
-  }
-  btn.disabled = false;
-});
-
-on("#set-ollama-clear", "click", async (e) => {
-  const btn = e.currentTarget;
-  btn.disabled = true;
-  try {
-    await api("DELETE", "/api/assistant/cloud/models");
-    const hint = $("#set-ollama-hint");
-    if (hint) hint.textContent =
-      "Not configured — the Harness stays on local models.";
-    const usage = $("#set-ollama-usage");
-    if (usage) usage.textContent = "";
-    toast("Ollama Cloud key cleared", "warn");
-  } catch (err) { toast(err.message, "bad"); }
-  btn.disabled = false;
-});
-
 /* UX-3 (design §8): the install/uninstall buttons and their handlers are
    RETIRED — the app never executes installs anymore. src/bootstrap.py owns
    installs/uninstalls (copy-paste one-liner from the README/install docs).
@@ -13441,7 +13667,7 @@ function flowMorphSvg(canvas, svgStr) {
   for (const [key, el] of liveById) {
     if (el.classList.contains("flow-packet")) continue;
     if (el.classList.contains("flow-chain-comet")) {
-      const legStillThere = liveVp.querySelector('[data-flow-id="' + (el.dataset.legId || "").replace(/"/g, '\\"') + '"]');
+      const legStillThere = liveVp.querySelector('[data-flow-id="' + CSS.escape(el.dataset.legId || "") + '"]');
       if (!legStillThere) { el.remove(); continue; }
     }
     if (!el.dataset.used && el.parentNode === liveVp) el.remove();
@@ -17882,10 +18108,16 @@ async function openGraphProvider(id) {
 const MEM_VIZ_PALETTE = ["#38bdf8", "#a78bfa", "#f472b6", "#34d399", "#fbbf24",
   "#fb7185", "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
 
-async function loadVizCollections() {
+async function loadVizCollections(auto) {
   const list = $("#memory-viz-list");
   const st = $("#memory-viz-status");
-  if (list) list.textContent = "loading…";
+  const prev = {};
+  document.querySelectorAll("[data-viz-coll]").forEach(c => {
+    prev[c.dataset.vizColl] = !!c.checked;
+  });
+  const prevObs = document.querySelector("[data-viz-obs]")?.checked;
+  const prevBrain = document.querySelector("[data-viz-brain]")?.checked;
+  if (list && !auto) list.textContent = "loading…";
   try {
     const r = await api("GET", "/api/addons/qdrant/collections");
     const names = r.collections || [];
@@ -17903,25 +18135,29 @@ async function loadVizCollections() {
       if (!brain) brainErr = "no brain data";
     } catch (e) { brainErr = (e && e.message) || "unavailable"; }
     const palette = _vizPalette();
+    _vizLayerColors = new Map();
+    names.forEach(n => _vizLayerColors.set(n, _vizColorForName(n)));
+    if (obs) _vizLayerColors.set("obsidian", _vizColorForName("obsidian"));
+    if (brain) _vizLayerColors.set("brain", _vizColorForName("brain"));
     let html = "";
     names.forEach((n, i) => {
-      const color = palette[i % palette.length];
+      const color = _vizLayerColors.get(n) || _vizColorForName(n);
       html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
-        <input type="checkbox" data-viz-coll="${escHtml(n)}" checked>
+        <input type="checkbox" data-viz-coll="${escHtml(n)}" ${auto && n in prev ? (prev[n] ? "checked" : "") : "checked"}>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1; overflow-wrap:anywhere">${escHtml(n)}</span></label>`;
     });
     if (obs) {
-      const color = palette[names.length % palette.length];
+      const color = _vizLayerColors.get("obsidian") || _vizColorForName("obsidian");
       html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
-        <input type="checkbox" data-viz-obs="1" checked>
+        <input type="checkbox" data-viz-obs="1" ${auto && prevObs !== undefined ? (prevObs ? "checked" : "") : "checked"}>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1">Obsidian vault</span></label>`;
     }
     if (brain) {
-      const color = palette[(names.length + (obs ? 1 : 0)) % palette.length];
+      const color = _vizLayerColors.get("brain") || _vizColorForName("brain");
       html += `<label class="hw-chip" style="display:flex; align-items:center; gap:8px; padding:6px 8px; margin:0 0 6px; cursor:pointer; width:100%">
-        <input type="checkbox" data-viz-brain="1" checked>
+        <input type="checkbox" data-viz-brain="1" ${auto && prevBrain !== undefined ? (prevBrain ? "checked" : "") : "checked"}>
         <span style="width:10px; height:10px; border-radius:50%; background:${color}; box-shadow:0 0 8px ${color}"></span>
         <span style="flex:1">Harness brain</span></label>`;
     } else if (brainErr) {
@@ -17932,13 +18168,18 @@ async function loadVizCollections() {
     }
     if (st) st.textContent = names.length + " collections" + (obs ? " + Obsidian" : "")
       + (brain ? " + Harness brain" : (brainErr ? " + brain unavailable" : ""));
-    if (!list) return;
+    const sig = names.join("\n") + "|" + obs + "|" + brain + "|" + brainErr;
+    const added = auto && Object.keys(prev).length ? names.filter(n => !(n in prev)) : [];
+    if (auto && sig === _vizCollectionsSig) return added;
+    _vizCollectionsSig = sig;
+    if (!list) return added;
     if (!html) {
       list.innerHTML = '<span class="hint">No memory providers installed/granted.</span>';
-      return;
+      return added;
     }
     list.innerHTML = html;
-  } catch (e) { if (list) list.textContent = _friendlyError(e); }
+    return added;
+  } catch (e) { if (list) list.textContent = _friendlyError(e); return []; }
 }
 function _rgba(color, a) {
   color = String(color || "").trim();
@@ -17991,9 +18232,31 @@ function _themeVars() {
 }
 
 function _vizPalette() {
-  const t = _themeVars();
-  return [t.accent, t.ribbon, "#f472b6", "#34d399", "#fbbf24", "#fb7185",
-          "#60a5fa", "#22d3ee", "#c084fc", "#4ade80", "#f97316", "#e879f9"];
+  // Perceptually separated hues (no near-duplicate greens/purples).
+  return ["#ff4d8d", "#2fbf71", "#ffb020", "#4d8dff",
+          "#b06cff", "#18c7d8", "#ff7a45", "#e04fd2",
+          "#8fd14f", "#ff5c5c", "#6ee7ff", "#c9a227"];
+}
+
+function _vizColorForName(name) {
+  name = String(name || "");
+  if (name === "obsidian") return "#ffd60a";  // ink/notes: reserved yellow
+  const key = "farm-viz-layer-colors-v2";
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(key) || "{}") || {}; } catch (_) {}
+  if (saved[name]) return saved[name];
+  const palette = _vizPalette();
+  const used = new Set(Object.values(saved));
+  used.add("#ffd60a");  // reserved for Obsidian
+  let start = _vizHashInt(name, palette.length);
+  let color = palette[start % palette.length];
+  for (let n = 0; n < palette.length; n++) {
+    const c = palette[(start + n) % palette.length];
+    if (!used.has(c)) { color = c; break; }
+  }
+  saved[name] = color;
+  try { localStorage.setItem(key, JSON.stringify(saved)); } catch (_) {}
+  return color;
 }
 
 // ---- click-to-focus detail panel (shared by Points + Brain visualizers) ----
@@ -18057,16 +18320,6 @@ function _vizShowFocus({ label, coll, neighbors, onPick, onExit }) {
       if (nb && nb.onPick) nb.onPick();
     });
   });
-}
-
-// Build index -> [neighbour indices] from an edge list.
-function _vizAdjacency(edges, N) {
-  const adj = new Map();
-  for (const [a, b] of edges) {
-    let la = adj.get(a); if (!la) { la = []; adj.set(a, la); } la.push(b);
-    let lb = adj.get(b); if (!lb) { lb = []; adj.set(b, lb); } lb.push(a);
-  }
-  return adj;
 }
 
 // Click-pair detection that does not depend on the native dblclick event.
@@ -18215,26 +18468,50 @@ function _vizRenderPointModal({ kind, coll, data }) {
 let _vizActivity = { ids: new Set(), colls: new Set(), at: 0, freshUntil: 0 };
 let _vizRev = 0;
 let _vizActivityTimer = null;
+let _vizCollectionsSig = null;
+let _vizCollectionsPolled = 0;
+let _vizLayerColors = new Map();
 let _vizDataRev = null;
 let _vizRerenderTimer = null;
 let _vizRerendering = false;
+let _vizDataStale = false;
+let _vizRefreshing = false;
 function _scheduleVizRefresh() {
-  const canvas = document.getElementById("memory-viz-canvas");
-  if (!canvas || !canvas.offsetParent) return;
-  _vizActivity.freshUntil = Math.max(_vizActivity.freshUntil, Date.now() + 4000);
-  if (_vizRerenderTimer) return;
+  // Data changed: append only NEW points. Never rebuild the graph here.
+  _vizDataStale = true;
+  if (_vizRerenderTimer || _vizRefreshing) return;
   _vizRerenderTimer = setTimeout(async () => {
     _vizRerenderTimer = null;
-    if (_vizRerendering) return;
-    _vizRerendering = true;
-    try { await runMemoryViz(); } catch (_) {}
-    _vizRerendering = false;
-  }, 1800);
+    const canvas = document.getElementById("memory-viz-canvas");
+    if (!canvas || !canvas.offsetParent) { _vizDataStale = false; return; }
+    _vizRefreshing = true;
+    try { await runMemoryViz({ append: true, keepView: true }); } catch (_) {}
+    finally {
+      _vizRefreshing = false;
+      if (_vizDataStale) _scheduleVizRefresh();
+    }
+  }, 3000);
 }
+async function _vizRefreshIfStale() {
+  const canvas = document.getElementById("memory-viz-canvas");
+  if (!_vizDataStale || !canvas || !canvas.offsetParent) return;
+  _vizDataStale = false;
+  try { await runMemoryViz({ keepView: true }); } catch (_) {}
+}
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) _vizRefreshIfStale();
+});
+document.addEventListener("click", (e) => {
+  if (e.target.closest && e.target.closest('nav button[data-tab="addons-rag"]')) {
+    setTimeout(_vizRefreshIfStale, 250);
+  }
+});
 
 function _vizActivityActive() {
-  return Date.now() < _vizActivity.freshUntil &&
-    (_vizActivity.ids.size > 0 || _vizActivity.colls.size > 0);
+  // Follow the last known ids. Do not use a client-side timer: polls can be
+  // late while the server is busy, and a timer made the lights fade even
+  // though activity ids were still present.
+  return _vizActivity.ids.size > 0;
 }
 function _isActive(id, coll) {
   return _vizActivity.ids.has(String(id));
@@ -18261,10 +18538,11 @@ async function startVizActivityPolling() {
       }
       if ((r.collections || []).length) _vizActivity.colls = new Set(r.collections);
       if ((r.ids || []).length || (r.collections || []).length) {
-        const age = Math.max(0, (r.now || Date.now()) - r.last);
-        // Only keep the brain "hot" while proxy reads are actually
-        // happening: one poll interval plus jitter, not a long tail.
-        _vizActivity.freshUntil = Date.now() + Math.max(0, 2000 - age);
+        // Follow the server's actual hot window (30s) from the last event.
+        // Fixed short bridges kept expiring between slow ingest batches.
+        const hold = Math.max(10000, (Number(r.window) || 30) * 1000);
+        _vizActivity.freshUntil = Math.max(Date.now(),
+          (Number(r.last) || Date.now()) + hold);
       } else {
         _vizActivity.freshUntil = 0;
       }
@@ -18273,1264 +18551,19 @@ async function startVizActivityPolling() {
         _vizDataRev = r.data_rev;
         _scheduleVizRefresh();
       }
+      if (Date.now() - _vizCollectionsPolled > 10000) {
+        _vizCollectionsPolled = Date.now();
+        loadVizCollections(true).then(added => {
+          if (added && added.length &&
+              $("#tab-addons-rag")?.classList.contains("active")) {
+            runMemoryViz({ append: true, keepView: true });
+          }
+        }).catch(() => {});
+      }
     } catch (e) { /* ignore */ }
   };
   tick();
   _vizActivityTimer = setInterval(tick, 1500);
-}
-
-function _drawNeuronFiring(ctx, sx, sy, act, th, glow, ts, maxDist, drawLinks) {
-  if (!act.length) return;
-  const tt = ts || 0;
-  ctx.globalCompositeOperation = "lighter";
-  ctx.strokeStyle = th.accent;
-  ctx.fillStyle = th.accent;
-  if (drawLinks) {
-  // links: each active -> its 2 nearest active neighbours
-  const links = [], seen = new Set(), A = act.length;
-  for (let a = 0; a < A; a++) {
-    const ia = act[a];
-    let b1 = -1, d1 = Infinity, b2 = -1, d2 = Infinity;
-    for (let b = 0; b < A; b++) {
-      if (b === a) continue;
-      const ib = act[b];
-      const dx = sx[ia] - sx[ib], dy = sy[ia] - sy[ib];
-      const d = dx * dx + dy * dy;
-      if (d < d1) { d2 = d1; b2 = b1; d1 = d; b1 = b; }
-      else if (d < d2) { d2 = d; b2 = b; }
-    }
-    for (const b of [b1, b2]) {
-      if (b < 0) continue;
-      const ia2 = act[a], ib2 = act[b];
-      const key = ia2 < ib2 ? ia2 + "-" + ib2 : ib2 + "-" + ia2;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      const dx = sx[ib2] - sx[ia2], dy = sy[ib2] - sy[ia2];
-      if (Math.hypot(dx, dy) <= maxDist) links.push([ia2, ib2]);
-    }
-  }
-  for (const [ia, ib] of links) {
-    const dx = sx[ib] - sx[ia], dy = sy[ib] - sy[ia];
-    ctx.globalAlpha = 0.10 * glow;
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.moveTo(sx[ia], sy[ia]); ctx.lineTo(sx[ib], sy[ib]); ctx.stroke();
-    for (const off of [0, 0.5]) {
-      const t = ((tt / 800 + ((ia + ib) % 11) * 0.09 + off) % 1);
-      const px = sx[ia] + dx * t, py = sy[ia] + dy * t;
-      ctx.globalAlpha = 0.9 * glow * (0.4 + 0.6 * Math.sin(Math.PI * t));
-      ctx.beginPath(); ctx.arc(px, py, 2.0, 0, 6.2832); ctx.fill();
-    }
-  }
-  }
-  for (const i of act) {
-    const ph = (i % 13) * 0.5;
-    const t = ((tt / 900 + ph) % 1);
-    const rr = 3 + t * 12;
-    ctx.globalAlpha = (1 - t) * 0.30 * glow;
-    ctx.lineWidth = 1;
-    ctx.beginPath(); ctx.arc(sx[i], sy[i], rr, 0, 6.2832); ctx.stroke();
-    const flash = 0.65 + 0.35 * Math.sin(tt / 110 + ph * 3);
-    ctx.globalAlpha = glow * flash;
-    ctx.beginPath(); ctx.arc(sx[i], sy[i], 2.2 + 1.2 * flash, 0, 6.2832); ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = "source-over";
-}
-
-
-function _boltLinks3D(P, act, maxD) {
-  const A = act.length, out = [], seen = new Set();
-  const md2 = maxD * maxD;
-  for (let a = 0; a < A; a++) {
-    const ia = act[a], i3 = ia * 3;
-    let b1 = -1, d1 = Infinity, b2 = -1, d2 = Infinity;
-    for (let b = 0; b < A; b++) {
-      if (b === a) continue;
-      const ib = act[b], j3 = ib * 3;
-      const dx = P[i3] - P[j3], dy = P[i3 + 1] - P[j3 + 1],
-            dz = P[i3 + 2] - P[j3 + 2];
-      const d = dx * dx + dy * dy + dz * dz;
-      if (d < d1) { d2 = d1; b2 = b1; d1 = d; b1 = b; }
-      else if (d < d2) { d2 = d; b2 = b; }
-    }
-    for (const b of [b1, b2]) {
-      if (b < 0) continue;
-      const ib = act[b], j3 = ib * 3;
-      const dx = P[i3] - P[j3], dy = P[i3 + 1] - P[j3 + 1],
-            dz = P[i3 + 2] - P[j3 + 2];
-      if (dx * dx + dy * dy + dz * dz > md2) continue;
-      const key = ia < ib ? ia + "-" + ib : ib + "-" + ia;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push([ia, ib]);
-      if (out.length >= 80) return out;
-    }
-  }
-  return out;
-}
-
-function _drawLightning(ctx, sx, sy, act, links, th, glow, ts) {
-  // Jagged bolts between precomputed active pairs; used by Brain mode.
-  if (!act.length) return;
-  const tt = ts || 0;
-  ctx.globalCompositeOperation = "lighter";
-  ctx.strokeStyle = th.accent;
-  ctx.fillStyle = th.accent;
-  ctx.lineJoin = "round";
-  ctx.lineCap = "round";
-  for (const [ia, ib] of links) {
-    const dx = sx[ib] - sx[ia], dy = sy[ib] - sy[ia];
-    const len = Math.hypot(dx, dy);
-    if (len < 2) continue;
-    const nx = -dy / len, ny = dx / len;
-    const seed = ((ia * 131 + ib * 17) % 997) / 997;
-    const phase = tt / 150 + seed * 6.2832;
-    const nseg = Math.max(4, Math.min(14, Math.round(len / 24)));
-    const pts = [];
-    for (let k = 0; k <= nseg; k++) {
-      const t = k / nseg;
-      const env = Math.sin(Math.PI * t);  // tapered ends
-      const j = (Math.sin(phase + k * 2.7 + seed * 13) +
-                 0.6 * Math.sin(phase * 1.7 + k * 5.1)) *
-                (2.2 + len * 0.03) * env;
-      pts.push([sx[ia] + dx * t + nx * j, sy[ia] + dy * t + ny * j]);
-    }
-    const stroke = () => {
-      ctx.beginPath();
-      ctx.moveTo(pts[0][0], pts[0][1]);
-      for (let k = 1; k < pts.length; k++) ctx.lineTo(pts[k][0], pts[k][1]);
-      ctx.stroke();
-    };
-    ctx.globalAlpha = 0.16 * glow;
-    ctx.lineWidth = 6;
-    stroke();
-    ctx.globalAlpha = (0.7 + 0.3 * Math.sin(phase * 2)) * glow;
-    ctx.lineWidth = 1.5;
-    stroke();
-    const t = ((tt / 650 + seed) % 1);
-    const k = Math.min(nseg - 1, Math.floor(t * nseg));
-    const ft = t * nseg - k;
-    const px = pts[k][0] + (pts[k + 1][0] - pts[k][0]) * ft;
-    const py = pts[k][1] + (pts[k + 1][1] - pts[k][1]) * ft;
-    ctx.globalAlpha = 0.9 * glow * (0.35 + 0.65 * Math.sin(Math.PI * t));
-    ctx.beginPath(); ctx.arc(px, py, 1.9, 0, 6.2832); ctx.fill();
-  }
-  for (const i of act) {
-    const ph = (i % 13) * 0.5;
-    const flash = 0.5 + 0.5 * Math.sin(tt / 95 + ph * 4);
-    ctx.globalAlpha = glow * flash * 0.5;
-    ctx.beginPath(); ctx.arc(sx[i], sy[i], 1.4 + 1.3 * flash, 0, 6.2832); ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-  ctx.globalCompositeOperation = "source-over";
-}
-
-function _vizNext(canvas, frame) {
-  const id = requestAnimationFrame(frame);
-  if (canvas) canvas._vizRaf = id;
-  return id;
-}
-
-function renderCloud3D(canvasId, points, opts) {
-  opts = opts || {};
-  const canvas = document.getElementById(canvasId);
-  if (!canvas) return;
-  const N = points.length;
-  if (!N) return;
-  if (canvas._vizRaf) { cancelAnimationFrame(canvas._vizRaf); canvas._vizRaf = 0; }
-  if (canvas._vizMo) { try { canvas._vizMo.disconnect(); } catch (_) {} canvas._vizMo = null; }
-  const GEN = (canvas._vizGen || 0) + 1;
-  canvas._vizGen = GEN;
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-  const rect = canvas.getBoundingClientRect();
-  const w = rect.width || 800, h = rect.height || 500;
-  canvas.width = Math.max(1, Math.floor(w * dpr));
-  canvas.height = Math.max(1, Math.floor(h * dpr));
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const th = _themeVars();
-  const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
-  mo.observe(document.documentElement,
-    { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
-  canvas._vizMo = mo;
-
-  const tx = new Float32Array(N), ty = new Float32Array(N), tz = new Float32Array(N);
-  const x0 = new Float32Array(N), y0 = new Float32Array(N), z0 = new Float32Array(N);
-  const cx = new Float32Array(N), cy = new Float32Array(N), cz = new Float32Array(N);
-  const col = new Array(N), lab = new Array(N);
-  const idA = new Array(N), collA = new Array(N);
-  const idIndex = new Map();
-  for (let i = 0; i < N; i++) {
-    const p = points[i];
-    tx[i] = p.x; ty[i] = p.y; tz[i] = p.z;
-    const u = Math.random() * 2 - 1, a = Math.random() * Math.PI * 2, r = 1.7 + Math.random();
-    const s = Math.sqrt(1 - u * u);
-    x0[i] = r * s * Math.cos(a); y0[i] = r * s * Math.sin(a); z0[i] = r * u;
-    cx[i] = x0[i]; cy[i] = y0[i]; cz[i] = z0[i];
-    col[i] = th.accent;
-    lab[i] = p.label || "";
-    idA[i] = String(p.id != null ? p.id : i);
-    collA[i] = p.coll || "";
-    idIndex.set(idA[i], i);
-  }
-  // semantic kNN edges via 3D grid
-  const CELL = 0.16, K = 2, grid = new Map();
-  const gkey = (a, b, c) => a + "," + b + "," + c;
-  for (let i = 0; i < N; i++) {
-    const k = gkey(Math.floor(points[i].x / CELL), Math.floor(points[i].y / CELL), Math.floor(points[i].z / CELL));
-    let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
-  }
-  const edges = [], seen = new Set();
-  for (let i = 0; i < N; i++) {
-    const ix = Math.floor(points[i].x / CELL), iy = Math.floor(points[i].y / CELL), iz = Math.floor(points[i].z / CELL);
-    const cand = [];
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-      const a = grid.get(gkey(ix + dx, iy + dy, iz + dz));
-      if (a) for (const j of a) if (j !== i) cand.push(j);
-    }
-    if (cand.length > 12) cand.sort((a, b) => {
-      const da = (points[a].x - points[i].x) ** 2 + (points[a].y - points[i].y) ** 2 + (points[a].z - points[i].z) ** 2;
-      const db = (points[b].x - points[i].x) ** 2 + (points[b].y - points[i].y) ** 2 + (points[b].z - points[i].z) ** 2;
-      return da - db;
-    });
-    for (let k = 0; k < Math.min(K, cand.length); k++) {
-      const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
-      if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
-    }
-  }
-  const adj = _vizAdjacency(edges, N);
-  _vizHideFocus();
-
-  const sxA = new Float32Array(N), syA = new Float32Array(N), dA = new Float32Array(N);
-  const view = { yaw: 0.6, pitch: -0.22, zoom: 1, hover: null };
-  const scale = Math.min(w, h) * 0.55;
-  let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
-  let suppressClick = false;
-  let focusIdx = null, focusLast = null, focusAmt = 0, focusNeighbors = new Set();
-  const FOCUS_ZOOM = 3.2;
-  let actCache = [], actRev = -1;
-  const t0 = performance.now();
-  const entrance = opts.entranceMs || 1400;
-  const targetMs = N > 8000 ? 34 : N > 3000 ? 24 : 16;
-
-  function frame(ts) {
-    if (canvas._vizGen !== GEN) { raf = 0; mo.disconnect(); return; }
-    if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
-    if (lastT && ts - lastT < targetMs) {
-      raf = _vizNext(canvas, frame); return;
-    }
-    const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
-    if (auto) view.yaw += dt * 0.00013;
-    const elapsed = ts - t0;
-    const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
-    const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
-    const dist = 3.2;
-    focusAmt += ((focusIdx != null ? 1 : 0) - focusAmt) * Math.min(1, (dt || 16) / 220);
-    const zEff = view.zoom * (1 + (FOCUS_ZOOM - 1) * focusAmt);
-    for (let i = 0; i < N; i++) {
-      const delay = Math.min(800, i * (800 / Math.max(1, N)));
-      const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
-      const e = 1 - Math.pow(1 - tt, 3);
-      const ax = x0[i] + (tx[i] - x0[i]) * e;
-      const ay = y0[i] + (ty[i] - y0[i]) * e;
-      const az = z0[i] + (tz[i] - z0[i]) * e;
-      cx[i] = ax; cy[i] = ay; cz[i] = az;
-      const x1 = ax * cyaw - az * syaw;
-      const z1 = ax * syaw + az * cyaw;
-      const y1 = ay * cp - z1 * sp;
-      const z2 = ay * sp + z1 * cp;
-      const persp = dist / (dist + z2 * 0.6);
-      sxA[i] = w / 2 + x1 * scale * zEff * persp;
-      syA[i] = h / 2 - y1 * scale * zEff * persp;
-      dA[i] = z2;
-    }
-    // Keep the focused node centred while zoomed (fades back on exit).
-    if (focusLast != null && focusAmt > 0.001) {
-      const offx = (w / 2 - sxA[focusLast]) * focusAmt;
-      const offy = (h / 2 - syA[focusLast]) * focusAmt;
-      for (let i = 0; i < N; i++) { sxA[i] += offx; syA[i] += offy; }
-      if (focusIdx == null && focusAmt < 0.02) { focusAmt = 0; focusLast = null; }
-    }
-    ctx.clearRect(0, 0, w, h);
-    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
-    bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-    const ep = Math.max(0, Math.min(1, (elapsed - 250) / 1200));
-    const edgeStep = N > 12000 ? 6 : N > 6000 ? 3 : N > 3000 ? 2 : 1;
-    if (edges.length && ep > 0) {
-      ctx.strokeStyle = _rgba(th.text2, 0.09 * ep);
-      ctx.lineWidth = 0.6;
-      ctx.beginPath();
-      for (let e = 0; e < edges.length; e += edgeStep) {
-        const a = edges[e][0], b = edges[e][1];
-        ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]);
-      }
-      ctx.stroke();
-    }
-
-    const hotTarget = _vizActivityActive() ? 1 : 0;
-    const fadeMs = hotTarget > glow ? 380 : 900;
-    glow += (hotTarget - glow) * Math.min(1, (dt || 16) / fadeMs);
-    const hot = glow > 0.02;
-    // faint additive halo only
-    const idleCol = _desat(th.accent, 0.72);
-    ctx.globalCompositeOperation = "lighter";
-    ctx.fillStyle = idleCol;
-    const breath = 0.9 + 0.1 * Math.sin(ts / 650);
-    if (N <= 7000) {
-      ctx.globalAlpha = 0.045 * ep * breath * (1 - 0.3 * glow);
-      const gr = (N > 4000 ? 2.4 : 3.2) * breath;
-      ctx.beginPath();
-      for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + gr, syA[i]); ctx.arc(sxA[i], syA[i], gr, 0, 6.2832); }
-      ctx.fill();
-    }
-    // solid cores: normal blending keeps the accent hue (no white blowout)
-    ctx.globalCompositeOperation = "source-over";
-    ctx.fillStyle = idleCol;
-    ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.55 * glow);
-    const cr = N > 6000 ? 0.9 : 1.4;
-    if (N > 3500) {
-      for (let i = 0; i < N; i++) {
-        ctx.fillRect(sxA[i] - cr, syA[i] - cr, cr * 2, cr * 2);
-      }
-    } else {
-      ctx.beginPath();
-      for (let i = 0; i < N; i++) { ctx.moveTo(sxA[i] + cr, syA[i]); ctx.arc(sxA[i], syA[i], cr, 0, 6.2832); }
-      ctx.fill();
-    }
-    if (hot) {
-      if (actRev !== _vizRev) {
-        actRev = _vizRev;
-        actCache = [];
-        for (const id of _vizActivity.ids) {
-          const i = idIndex.get(id);
-          if (i !== undefined) actCache.push(i);
-        }
-      }
-      _drawNeuronFiring(ctx, sxA, syA, actCache, th, glow, ts, 460, false);
-    }
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = "source-over";
-    // Focused subgraph: the clicked node plus its direct neighbours.
-    if (focusLast != null && focusAmt > 0.01) {
-      const fa = focusAmt;
-      ctx.globalCompositeOperation = "lighter";
-      ctx.strokeStyle = th.accent;
-      ctx.globalAlpha = 0.55 * fa;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      for (const [a, b] of edges) {
-        const aIn = a === focusLast || focusNeighbors.has(a);
-        const bIn = b === focusLast || focusNeighbors.has(b);
-        if (aIn && bIn) { ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]); }
-      }
-      ctx.stroke();
-      ctx.fillStyle = th.accent;
-      for (const j of focusNeighbors) {
-        ctx.globalAlpha = 0.85 * fa;
-        ctx.beginPath(); ctx.arc(sxA[j], syA[j], 2.4, 0, 6.2832); ctx.fill();
-      }
-      if (focusIdx != null) {
-        ctx.globalAlpha = 0.95 * fa;
-        ctx.strokeStyle = th.text; ctx.lineWidth = 1.6;
-        ctx.beginPath(); ctx.arc(sxA[focusIdx], syA[focusIdx], 7, 0, 6.2832); ctx.stroke();
-        ctx.fillStyle = th.accent;
-        ctx.beginPath(); ctx.arc(sxA[focusIdx], syA[focusIdx], 3, 0, 6.2832); ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = "source-over";
-      if (focusIdx != null) {
-        const txt = String(lab[focusIdx] || "").slice(0, 70);
-        ctx.font = "12px system-ui, sans-serif";
-        const tw = Math.min(430, ctx.measureText(txt).width + 18);
-        let bx = sxA[focusIdx] + 10, by = syA[focusIdx] + 10;
-        if (bx + tw > w) bx = w - tw - 8;
-        if (by > h - 30) by = h - 34;
-        ctx.fillStyle = _rgba(th.surface, 0.96);
-        ctx.strokeStyle = _rgba(th.accent, 0.7);
-        ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
-        ctx.fillStyle = th.text; ctx.textAlign = "left";
-        ctx.fillText(txt, bx + 9, by + 16);
-      }
-    }
-    if (view.hover != null && view.hover < N) {
-      const i = view.hover;
-      ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.arc(sxA[i], syA[i], 5.5, 0, 6.2832); ctx.stroke();
-      const txt = String(lab[i] || "").slice(0, 70);
-      ctx.font = "12px system-ui, sans-serif";
-      const tw = Math.min(430, ctx.measureText(txt).width + 18);
-      let bx = sxA[i] + 10, by = syA[i] + 10;
-      if (bx + tw > w) bx = w - tw - 8;
-      if (by > h - 30) by = h - 34;
-      ctx.fillStyle = _rgba(th.surface, 0.96);
-      ctx.strokeStyle = _rgba(th.accent, 0.5);
-      ctx.fillRect(bx, by, tw, 24); ctx.strokeRect(bx, by, tw, 24);
-      ctx.fillStyle = th.text; ctx.textAlign = "left";
-      ctx.fillText(txt, bx + 9, by + 16);
-    }
-    raf = _vizNext(canvas, frame);
-  }
-
-  function pickNode(mx, my) {
-    let best = null, bd = 12 * 12;
-    for (let i = 0; i < N; i++) {
-      const dx = sxA[i] - mx, dy = syA[i] - my, d2 = dx * dx + dy * dy;
-      if (d2 < bd) { bd = d2; best = i; }
-    }
-    return best;
-  }
-  function focusOn(i) {
-    focusIdx = i; focusLast = i; auto = false;
-    const nb = (adj.get(i) || []);
-    focusNeighbors = new Set(nb);
-    _vizShowFocus({
-      label: lab[i] || idA[i], coll: collA[i],
-      neighbors: nb.map(j => ({
-        label: lab[j] || idA[j], coll: collA[j], onPick: () => focusOn(j),
-      })),
-      onExit: clearFocus,
-    });
-  }
-  function clearFocus() {
-    focusIdx = null;
-    _vizHideFocus();
-  }
-  const tap = _vizTapTracker();
-  canvas.onmousedown = (e) => {
-    drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
-    suppressClick = false; auto = false; canvas.style.cursor = "grabbing";
-  };
-  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
-  canvas.onmousemove = (e) => {
-    if (drag) {
-      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) {
-        suppressClick = true; tap.reset();
-      }
-      view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
-      view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
-      return;
-    }
-    const r = canvas.getBoundingClientRect();
-    view.hover = pickNode(e.clientX - r.left, e.clientY - r.top);
-  };
-  canvas.onclick = (e) => {
-    if (suppressClick) { suppressClick = false; return; }
-    const r = canvas.getBoundingClientRect();
-    const hit = tap(e.clientX - r.left, e.clientY - r.top, pickNode);
-    if (hit.double) {
-      const idx = hit.idx;
-      _vizOpenPoint({ id: idA[idx], coll: collA[idx], label: lab[idx] });
-      return;
-    }
-    if (hit.idx == null) clearFocus(); else focusOn(hit.idx);
-  };
-  canvas.onwheel = (e) => {
-    e.preventDefault();
-    view.zoom = Math.max(0.12, Math.min(90, view.zoom * Math.exp(-e.deltaY * 0.0012)));
-  };
-  // Native dblclick is unreliable here (the zoom moves the node); the click
-  // pair above opens the modal. Suppress the browser default only.
-  canvas.ondblclick = (e) => { e.preventDefault(); };
-  canvas.style.cursor = "grab";
-  if (raf) cancelAnimationFrame(raf);
-  raf = _vizNext(canvas, frame);
-}
-
-function _kmeans2d(pts, k, iters) {
-  const n = pts.length;
-  k = Math.min(k, n);
-  if (!n || k < 1) return { assign: new Int32Array(0), cent: [] };
-  const cent = [], used = new Set();
-  while (cent.length < k) {
-    const i = Math.floor(Math.random() * n);
-    if (used.has(i)) continue;
-    used.add(i);
-    cent.push({ x: pts[i].x, y: pts[i].y });
-  }
-  const assign = new Int32Array(n);
-  for (let it = 0; it < iters; it++) {
-    let moved = false;
-    for (let i = 0; i < n; i++) {
-      let bi = 0, bd = Infinity;
-      for (let c = 0; c < k; c++) {
-        const dx = pts[i].x - cent[c].x, dy = pts[i].y - cent[c].y;
-        const d = dx * dx + dy * dy;
-        if (d < bd) { bd = d; bi = c; }
-      }
-      if (assign[i] !== bi) { assign[i] = bi; moved = true; }
-    }
-    const sum = Array.from({ length: k }, () => ({ x: 0, y: 0, n: 0 }));
-    for (let i = 0; i < n; i++) {
-      const c = assign[i]; sum[c].x += pts[i].x; sum[c].y += pts[i].y; sum[c].n++;
-    }
-    for (let c = 0; c < k; c++) {
-      if (sum[c].n) { cent[c].x = sum[c].x / sum[c].n; cent[c].y = sum[c].y / sum[c].n; }
-    }
-    if (!moved && it > 0) break;
-  }
-  return { assign, cent };
-}
-
-function _brainEdges(pts) {
-  const N = pts.length, CELL = 0.16, K = 2, grid = new Map();
-  const key = (a, b, c) => a + "," + b + "," + c;
-  for (let i = 0; i < N; i++) {
-    const k = key(Math.floor(pts[i].x / CELL), Math.floor(pts[i].y / CELL), Math.floor(pts[i].z / CELL));
-    let a = grid.get(k); if (!a) { a = []; grid.set(k, a); } a.push(i);
-  }
-  const edges = [], seen = new Set();
-  for (let i = 0; i < N; i++) {
-    const ix = Math.floor(pts[i].x / CELL), iy = Math.floor(pts[i].y / CELL), iz = Math.floor(pts[i].z / CELL);
-    const cand = [];
-    for (let dx = -1; dx <= 1; dx++) for (let dy = -1; dy <= 1; dy++) for (let dz = -1; dz <= 1; dz++) {
-      const a = grid.get(key(ix + dx, iy + dy, iz + dz));
-      if (a) for (const j of a) if (j !== i) cand.push(j);
-    }
-    if (cand.length > 12) {
-      cand.sort((a, b) => {
-        const da = (pts[a].x - pts[i].x) ** 2 + (pts[a].y - pts[i].y) ** 2 + (pts[a].z - pts[i].z) ** 2;
-        const db = (pts[b].x - pts[i].x) ** 2 + (pts[b].y - pts[i].y) ** 2 + (pts[b].z - pts[i].z) ** 2;
-        return da - db;
-      });
-    }
-    for (let k = 0; k < Math.min(K, cand.length); k++) {
-      const j = cand[k], e = i < j ? i + "-" + j : j + "-" + i;
-      if (seen.has(e)) continue; seen.add(e); edges.push([i, j]);
-    }
-  }
-  return edges;
-}
-
-function drawBrainShell(ctx, rx, ry, th) {
-  ctx.beginPath();
-  const steps = 160;
-  for (let i = 0; i <= steps; i++) {
-    const a = (i / steps) * Math.PI * 2;
-    const bump = 1 + 0.045 * Math.sin(a * 9 + 0.4) + 0.03 * Math.sin(a * 15 + 1.7)
-      + 0.02 * Math.sin(a * 23);
-    const ex = Math.cos(a) * rx * bump * (1 + 0.08 * Math.cos(a * 2));
-    const ey = Math.sin(a) * ry * bump;
-    if (i === 0) ctx.moveTo(ex, ey); else ctx.lineTo(ex, ey);
-  }
-  ctx.closePath();
-  const g = ctx.createRadialGradient(0, -ry * 0.2, ry * 0.2, 0, 0, rx * 1.25);
-  g.addColorStop(0, _rgba(th.raised, 0.95));
-  g.addColorStop(1, _rgba(th.surface, 0.98));
-  ctx.fillStyle = g; ctx.fill();
-  ctx.strokeStyle = _rgba(th.accent, 0.55); ctx.lineWidth = 2; ctx.stroke();
-  // central fissure
-  ctx.beginPath();
-  ctx.moveTo(0, -ry * 0.9);
-  for (let y = -ry * 0.9; y <= ry * 0.85; y += ry * 0.1) {
-    ctx.lineTo(Math.sin(y * 0.02) * rx * 0.03, y);
-  }
-  ctx.strokeStyle = _rgba(th.border, 0.85); ctx.lineWidth = 1.5; ctx.stroke();
-  // sulci / gyri
-  ctx.strokeStyle = _rgba(th.border, 0.4); ctx.lineWidth = 1;
-  for (const s of [-1, 1]) {
-    for (let k = 0; k < 6; k++) {
-      ctx.beginPath();
-      const yy = -ry * 0.55 + k * ry * 0.26;
-      ctx.moveTo(s * rx * 0.1, yy);
-      ctx.quadraticCurveTo(s * rx * 0.42, yy - ry * 0.12, s * rx * 0.74, yy + ry * 0.05);
-      ctx.stroke();
-    }
-  }
-  // cerebellum
-  ctx.beginPath();
-  ctx.ellipse(0, ry * 0.8, rx * 0.34, ry * 0.17, 0, 0, Math.PI * 2);
-  ctx.fillStyle = _rgba(th.surface, 0.96); ctx.fill();
-  ctx.strokeStyle = _rgba(th.accent, 0.4); ctx.stroke();
-  // brainstem
-  ctx.beginPath();
-  ctx.moveTo(-rx * 0.08, ry * 0.92); ctx.lineTo(rx * 0.08, ry * 0.92);
-  ctx.lineTo(rx * 0.05, ry * 1.16); ctx.lineTo(-rx * 0.05, ry * 1.16);
-  ctx.closePath();
-  ctx.fillStyle = _rgba(th.surface, 0.96); ctx.fill();
-  ctx.strokeStyle = _rgba(th.accent, 0.35); ctx.stroke();
-}
-
-function renderBrain(canvasId, points, opts) {
-  opts = opts || {};
-  const canvas = document.getElementById(canvasId);
-  if (!canvas) return;
-  const dpr = window.devicePixelRatio || 1;
-  const rect = canvas.getBoundingClientRect();
-  const w = rect.width || 800, h = rect.height || 500;
-  canvas.width = Math.max(1, Math.floor(w * dpr));
-  canvas.height = Math.max(1, Math.floor(h * dpr));
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const N = points.length;
-  if (!N) return;
-  const th = _themeVars();
-  const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
-  mo.observe(document.documentElement,
-    { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
-  canvas._vizMo = mo;
-
-  const rx = Math.min(w * 0.34, h * 0.62), ry = Math.min(h * 0.30, w * 0.42);
-  const R = Math.min(8, Math.max(3, Math.round(Math.sqrt(N) / 22) + 3));
-  const { assign, cent } = _kmeans2d(points, R, 12);
-  const slots = [[-1, -0.6], [1, -0.6], [-1.05, 0.15], [1.05, 0.15],
-                 [-0.35, 0.7], [0.35, 0.7], [0, -1.0], [0, 0.1], [0, 1.05]];
-  const order = Array.from({ length: R }, (_, i) => i)
-    .sort((a, b) => (cent[a] ? cent[a].x - cent[b].x : 0));
-  const slotFor = new Array(R);
-  order.forEach((c, i) => { slotFor[c] = slots[i % slots.length]; });
-
-  const st = Array.from({ length: R }, () => ({ x: 0, y: 0, n: 0 }));
-  for (let i = 0; i < N; i++) { const c = assign[i]; st[c].x += points[i].x; st[c].y += points[i].y; st[c].n++; }
-  const std = Array.from({ length: R }, () => ({ x: 0, y: 0 }));
-  for (let i = 0; i < N; i++) {
-    const c = assign[i];
-    std[c].x += (points[i].x - (st[c].n ? st[c].x / st[c].n : 0)) ** 2;
-    std[c].y += (points[i].y - (st[c].n ? st[c].y / st[c].n : 0)) ** 2;
-  }
-  const regionR = Math.min(rx, ry) * 0.24;
-  const bx = new Float32Array(N), by = new Float32Array(N);
-  const col = new Array(N), lab = new Array(N);
-  for (let i = 0; i < N; i++) {
-    const c = assign[i], s = slotFor[c] || [0, 0];
-    const mx = st[c].n ? st[c].x / st[c].n : 0, my = st[c].n ? st[c].y / st[c].n : 0;
-    const sx = Math.sqrt(std[c].x / Math.max(1, st[c].n)) || 0.3;
-    const sy = Math.sqrt(std[c].y / Math.max(1, st[c].n)) || 0.3;
-    const ox = Math.max(-1, Math.min(1, (points[i].x - mx) / (sx * 2.2))) * regionR;
-    const oy = Math.max(-1, Math.min(1, (points[i].y - my) / (sy * 2.2))) * regionR;
-    bx[i] = s[0] * rx * 0.82 + ox;
-    by[i] = s[1] * ry * 0.82 + oy;
-    col[i] = th.accent;
-    lab[i] = points[i].label || "";
-    idA[i] = String(points[i].id != null ? points[i].id : i);
-    collA[i] = points[i].coll || "";
-  }
-  const groups = new Map();
-  for (let i = 0; i < N; i++) {
-    if (!groups.has(col[i])) groups.set(col[i], []);
-    groups.get(col[i]).push(i);
-  }
-  const edges = _brainEdges(points);
-
-  const sxA = new Float32Array(N), syA = new Float32Array(N);
-  const view = { zoom: 1, px: 0, py: 0, hover: null };
-  let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
-  const t0 = performance.now();
-  const entrance = opts.entranceMs || 1500;
-
-  function frame(ts) {
-    if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
-    const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
-    const elapsed = ts - t0;
-    const prog = Math.max(0, Math.min(1, elapsed / entrance));
-    const ease = 1 - Math.pow(1 - prog, 3);
-
-    for (let i = 0; i < N; i++) {
-      const delay = Math.min(700, i * (700 / Math.max(1, N)));
-      const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
-      const e = 1 - Math.pow(1 - tt, 3);
-      const px = bx[i] * e, py = by[i] * e;
-      sxA[i] = w / 2 + view.px + px * view.zoom;
-      syA[i] = h / 2 + view.py + py * view.zoom;
-    }
-
-    ctx.clearRect(0, 0, w, h);
-    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
-    bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-
-    ctx.save();
-    ctx.translate(w / 2 + view.px, h / 2 + view.py);
-    ctx.scale(view.zoom * (0.6 + 0.4 * ease), view.zoom * (0.6 + 0.4 * ease));
-    ctx.globalAlpha = 0.6 + 0.4 * ease;
-    drawBrainShell(ctx, rx, ry, th);
-    // region halos
-    for (let c = 0; c < R; c++) {
-      const s = slotFor[c] || [0, 0];
-      const cxr = s[0] * rx * 0.82, cyr = s[1] * ry * 0.82;
-      const g = ctx.createRadialGradient(cxr, cyr, 0, cxr, cyr, regionR * 1.6);
-      g.addColorStop(0, _rgba(th.accent, 0.10 * ease));
-      g.addColorStop(1, _rgba(th.accent, 0));
-      ctx.fillStyle = g;
-      ctx.beginPath(); ctx.arc(cxr, cyr, regionR * 1.6, 0, 6.2832); ctx.fill();
-    }
-    ctx.globalAlpha = 1;
-    ctx.restore();
-
-    const ep = Math.max(0, Math.min(1, (elapsed - 300) / 1100));
-    if (edges.length && ep > 0) {
-      ctx.strokeStyle = _rgba(th.text2, 0.12 * ep);
-      ctx.lineWidth = 0.7;
-      ctx.beginPath();
-      for (let e = 0; e < edges.length; e++) {
-        const a = edges[e][0], b = edges[e][1];
-        ctx.moveTo(sxA[a], syA[a]); ctx.lineTo(sxA[b], syA[b]);
-      }
-      ctx.stroke();
-    }
-
-    const pulse = 0.75 + 0.25 * Math.sin(ts / 700);
-    ctx.globalCompositeOperation = "lighter";
-    for (const [color, ids] of groups) {
-      ctx.fillStyle = color;
-      ctx.globalAlpha = 0.12 * ease * pulse;
-      for (const i of ids) {
-        ctx.beginPath(); ctx.arc(sxA[i], syA[i], 3.0, 0, 6.2832); ctx.fill();
-      }
-      ctx.globalAlpha = 0.35 + 0.65 * ease;
-      for (const i of ids) {
-        ctx.beginPath(); ctx.arc(sxA[i], syA[i], 1.5, 0, 6.2832); ctx.fill();
-      }
-    }
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = "source-over";
-
-    if (view.hover != null && view.hover < N) {
-      const i = view.hover;
-      ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.arc(sxA[i], syA[i], 6, 0, 6.2832); ctx.stroke();
-      const txt = String(lab[i] || "").slice(0, 70);
-      ctx.font = "12px system-ui, sans-serif";
-      const tw = Math.min(430, ctx.measureText(txt).width + 18);
-      let bx2 = sxA[i] + 10, by2 = syA[i] + 10;
-      if (bx2 + tw > w) bx2 = w - tw - 8;
-      if (by2 > h - 30) by2 = h - 34;
-      ctx.fillStyle = _rgba(th.surface, 0.96);
-      ctx.strokeStyle = _rgba(th.accent, 0.5);
-      ctx.fillRect(bx2, by2, tw, 24); ctx.strokeRect(bx2, by2, tw, 24);
-      ctx.fillStyle = th.text; ctx.textAlign = "left";
-      ctx.fillText(txt, bx2 + 9, by2 + 16);
-    }
-    raf = _vizNext(canvas, frame);
-  }
-
-  canvas.onmousedown = (e) => {
-    drag = { x: e.clientX, y: e.clientY, px: view.px, py: view.py };
-    auto = false; canvas.style.cursor = "grabbing";
-  };
-  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
-  canvas.onmousemove = (e) => {
-    if (drag) {
-      view.px = drag.px + (e.clientX - drag.x);
-      view.py = drag.py + (e.clientY - drag.y);
-      return;
-    }
-    const r = canvas.getBoundingClientRect();
-    const mx = e.clientX - r.left, my = e.clientY - r.top;
-    let best = null, bd = 11 * 11;
-    for (let i = 0; i < N; i++) {
-      const dx = sxA[i] - mx, dy = syA[i] - my, d2 = dx * dx + dy * dy;
-      if (d2 < bd) { bd = d2; best = i; }
-    }
-    view.hover = best;
-  };
-  canvas.onwheel = (e) => {
-    e.preventDefault();
-    view.zoom = Math.max(0.15, Math.min(40, view.zoom * Math.exp(-e.deltaY * 0.0012)));
-  };
-  canvas.ondblclick = () => { view.zoom = 1; view.px = 0; view.py = 0; };
-  canvas.style.cursor = "grab";
-  if (raf) cancelAnimationFrame(raf);
-  raf = _vizNext(canvas, frame);
-}
-
-let _BRAIN_MESH = null;
-function _brainMesh() {
-  if (_BRAIN_MESH) return _BRAIN_MESH;
-  const segs = [], verts = [];
-  function addSurface(fn, latN, lonN, lonStep, filter) {
-    const P = [];
-    for (let i = 0; i <= latN; i++) {
-      P[i] = [];
-      for (let j = 0; j <= lonN; j++) P[i][j] = fn(i / latN, j / lonN);
-    }
-    for (let i = 0; i <= latN; i++) {
-      for (let j = 0; j < lonN; j++) segs.push([P[i][j], P[i][j + 1]]);
-    }
-    for (let j = 0; j <= lonN; j += lonStep) {
-      for (let i = 0; i < latN; i++) segs.push([P[i][j], P[i + 1][j]]);
-    }
-    for (let i = 0; i <= latN; i++) {
-      for (let j = 0; j <= lonN; j++) {
-        if ((i === 0 || i === latN) && j > 0) continue;
-        const pt = P[i][j];
-        if (!filter || filter(pt)) verts.push(pt);
-      }
-    }
-  }
-  // Cerebrum: one continuous mass (no two-cheek split), frontal taper,
-  // temporal-lobe bulge, midline longitudinal fissure groove.
-  addSurface((u, v) => {
-    const theta = u * Math.PI, phi = v * 2 * Math.PI;
-    const nx = Math.sin(theta) * Math.cos(phi);
-    const ny = Math.cos(theta);
-    const nz = Math.sin(theta) * Math.sin(phi);
-    const front = Math.max(0, nz), back = Math.max(0, -nz);
-    let ax = 0.72, ay = 0.46, az = 0.82;
-    ax *= 1 - 0.18 * front * front;
-    ay *= 1 - 0.10 * front;
-    ax *= 1 - 0.10 * back * back;
-    const temp = Math.max(0, -ny) * Math.max(0, 1 - Math.abs(nz - 0.10) / 0.55);
-    ax += 0.09 * temp;
-    const gyri = 1 + 0.03 * Math.sin(7 * phi) * Math.sin(4 * theta)
-      + 0.02 * Math.sin(13 * phi) * Math.sin(6 * theta + 1);
-    let x = nx * ax * gyri;
-    let y = ny * ay * gyri;
-    let z = nz * az * gyri;
-    const mid = Math.max(0, 1 - Math.abs(nx) / 0.16) * Math.max(0, ny);
-    y -= 0.07 * mid;
-    if (ny < -0.5) y *= 0.95;
-    return { x, y, z };
-  }, 22, 40, 3, null);
-  // Cerebellum: tucked under the back-bottom.
-  addSurface((u, v) => {
-    const theta = u * Math.PI, phi = v * 2 * Math.PI;
-    const r = 1 + 0.02 * Math.sin(12 * phi);
-    return {
-      x: Math.sin(theta) * Math.cos(phi) * 0.34 * r,
-      y: -0.36 + Math.cos(theta) * 0.20 * r,
-      z: -0.52 + Math.sin(theta) * Math.sin(phi) * 0.24 * r,
-    };
-  }, 10, 24, 3, null);
-  // Brainstem: below, slightly forward of the cerebellum.
-  addSurface((u, v) => {
-    const y = -0.28 - u * 0.5;
-    const r = 0.13 - u * 0.04;
-    const phi = v * 2 * Math.PI;
-    return { x: Math.cos(phi) * r, y, z: -0.28 + Math.sin(phi) * r * 0.8 };
-  }, 6, 16, 4, null);
-  _BRAIN_MESH = { segs, verts };
-  return _BRAIN_MESH;
-}
-
-const BRAIN_REGIONS = (() => {
-  const n = 10, out = [], ga = Math.PI * (3 - Math.sqrt(5));
-  for (let i = 0; i < n; i++) {
-    const y = 1 - (i / (n - 1)) * 2;
-    const r = Math.sqrt(Math.max(0, 1 - y * y));
-    const th = ga * i;
-    out.push({ n: "region " + (i + 1), x: Math.cos(th) * r, y: y, z: Math.sin(th) * r,
-               rx: 0.3, ry: 0.3, rz: 0.3 });
-  }
-  return out;
-})();
-
-function _kmeans3d(pts, k, iters) {
-  const n = pts.length;
-  k = Math.min(k, n);
-  if (!n || k < 1) return { assign: new Int32Array(0), cent: [] };
-  const cent = [], used = new Set();
-  while (cent.length < k) {
-    const i = Math.floor(Math.random() * n);
-    if (used.has(i)) continue;
-    used.add(i);
-    cent.push({ x: pts[i].x, y: pts[i].y, z: pts[i].z });
-  }
-  const assign = new Int32Array(n);
-  for (let it = 0; it < iters; it++) {
-    let moved = false;
-    for (let i = 0; i < n; i++) {
-      let bi = 0, bd = Infinity;
-      for (let c = 0; c < k; c++) {
-        const dx = pts[i].x - cent[c].x, dy = pts[i].y - cent[c].y, dz = pts[i].z - cent[c].z;
-        const d = dx * dx + dy * dy + dz * dz;
-        if (d < bd) { bd = d; bi = c; }
-      }
-      if (assign[i] !== bi) { assign[i] = bi; moved = true; }
-    }
-    const sum = Array.from({ length: k }, () => ({ x: 0, y: 0, z: 0, n: 0 }));
-    for (let i = 0; i < n; i++) {
-      const c = assign[i];
-      sum[c].x += pts[i].x; sum[c].y += pts[i].y; sum[c].z += pts[i].z; sum[c].n++;
-    }
-    for (let c = 0; c < k; c++) {
-      if (sum[c].n) {
-        cent[c].x = sum[c].x / sum[c].n;
-        cent[c].y = sum[c].y / sum[c].n;
-        cent[c].z = sum[c].z / sum[c].n;
-      }
-    }
-    if (!moved && it > 0) break;
-  }
-  return { assign, cent };
-}
-
-function renderBrain3D(canvasId, points, opts) {
-  opts = opts || {};
-  const canvas = document.getElementById(canvasId);
-  if (!canvas) return;
-  const N = points.length;
-  if (!N) return;
-  if (canvas._vizRaf) { cancelAnimationFrame(canvas._vizRaf); canvas._vizRaf = 0; }
-  if (canvas._vizMo) { try { canvas._vizMo.disconnect(); } catch (_) {} canvas._vizMo = null; }
-  const GEN = (canvas._vizGen || 0) + 1;
-  canvas._vizGen = GEN;
-  const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-  const rect = canvas.getBoundingClientRect();
-  const w = rect.width || 800, h = rect.height || 500;
-  canvas.width = Math.max(1, Math.floor(w * dpr));
-  canvas.height = Math.max(1, Math.floor(h * dpr));
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const th = _themeVars();
-  const mo = new MutationObserver(() => Object.assign(th, _themeVars()));
-  mo.observe(document.documentElement,
-    { attributes: true, attributeFilter: ["data-theme", "class", "style"] });
-  canvas._vizMo = mo;
-
-  const mesh = _brainMesh();
-  const segs = mesh.segs, V = mesh.verts;
-  const col = new Array(N), lab = new Array(N);
-  const idA = new Array(N), collA = new Array(N);
-  const idIndex = new Map();
-  const VL = Math.max(1, V.length);
-  const vdir = new Array(VL);
-  for (let k = 0; k < VL; k++) {
-    const v = V[k];
-    const m = Math.hypot(v.x, v.y, v.z) || 1;
-    vdir[k] = [v.x / m, v.y / m, v.z / m];
-  }
-  const NB = 6, neighbors = new Array(VL);
-  for (let k = 0; k < VL; k++) {
-    const v = V[k], arr = [];
-    for (let j = 0; j < VL; j++) {
-      if (j === k) continue;
-      const dx = v.x - V[j].x, dy = v.y - V[j].y, dz = v.z - V[j].z;
-      arr.push([j, dx * dx + dy * dy + dz * dz]);
-    }
-    arr.sort((a, b) => a[1] - b[1]);
-    neighbors[k] = arr.slice(0, NB).map(a => a[0]);
-  }
-  const P = new Float32Array(N * 3);
-  for (let i = 0; i < N; i++) {
-    let dx = points[i].x, dy = points[i].y, dz = points[i].z;
-    const dm = Math.hypot(dx, dy, dz);
-    let best = i % VL, bd = -2;
-    if (dm > 1e-6) {
-      dx /= dm; dy /= dm; dz /= dm;
-      for (let k = 0; k < VL; k++) {
-        const d = dx * vdir[k][0] + dy * vdir[k][1] + dz * vdir[k][2];
-        if (d > bd) { bd = d; best = k; }
-      }
-    }
-    const v = V[best] || { x: 0, y: 0, z: 0 };
-    const nb = neighbors[best] || [];
-    let px = v.x, py = v.y, pz = v.z;
-    if (nb.length >= 2) {
-      const n1 = V[nb[Math.floor(Math.random() * nb.length)]];
-      const n2 = V[nb[Math.floor(Math.random() * nb.length)]];
-      let a = Math.random(), b = Math.random();
-      if (a + b > 1) { a = 1 - a; b = 1 - b; }
-      px = v.x + a * (n1.x - v.x) + b * (n2.x - v.x);
-      py = v.y + a * (n1.y - v.y) + b * (n2.y - v.y);
-      pz = v.z + a * (n1.z - v.z) + b * (n2.z - v.z);
-    } else if (nb.length === 1) {
-      const n1 = V[nb[0]], t = Math.random();
-      px = v.x + t * (n1.x - v.x);
-      py = v.y + t * (n1.y - v.y);
-      pz = v.z + t * (n1.z - v.z);
-    }
-    P[i * 3] = px;
-    P[i * 3 + 1] = py;
-    P[i * 3 + 2] = pz;
-    col[i] = th.accent;
-    lab[i] = points[i].label || "";
-    idA[i] = String(points[i].id != null ? points[i].id : i);
-    collA[i] = points[i].coll || "";
-    idIndex.set(idA[i], i);
-  }
-  const edges = _brainEdges(points);
-  const adj = _vizAdjacency(edges, N);
-  _vizHideFocus();
-
-  const sxP = new Float32Array(N), syP = new Float32Array(N), dzP = new Float32Array(N);
-  const view = { yaw: 0.7, pitch: -0.18, zoom: 1, hover: null };
-  const scale = Math.min(w, h) * 0.33;
-  let auto = true, drag = null, raf = 0, lastT = 0, glow = 0;
-  let suppressClick = false;
-  let focusIdx = null, focusLast = null, focusAmt = 0, focusNeighbors = new Set();
-  let panX = 0, panY = 0;
-  const FOCUS_ZOOM = 3.4;
-  let actCache = [], actRev = -1;
-  const buckets = [[], [], []];
-  const t0 = performance.now();
-  const entrance = opts.entranceMs || 1600;
-  const targetMs = N > 8000 ? 34 : N > 3000 ? 24 : 16;
-
-  function frame(ts) {
-    if (canvas._vizGen !== GEN) { raf = 0; mo.disconnect(); return; }
-    if (!canvas.offsetParent) { raf = 0; mo.disconnect(); return; }
-    if (lastT && ts - lastT < targetMs) {
-      raf = _vizNext(canvas, frame); return;
-    }
-    const dt = Math.min(60, ts - (lastT || ts)); lastT = ts;
-    if (auto) view.yaw += dt * 0.00012;
-    const elapsed = ts - t0;
-    const shellIn = Math.min(1, elapsed / 700);
-    const cyaw = Math.cos(view.yaw), syaw = Math.sin(view.yaw);
-    const cp = Math.cos(view.pitch), sp = Math.sin(view.pitch);
-    focusAmt += ((focusIdx != null ? 1 : 0) - focusAmt) * Math.min(1, (dt || 16) / 220);
-    const zEff = view.zoom * (1 + (FOCUS_ZOOM - 1) * focusAmt);
-    if (focusIdx == null && focusAmt < 0.02) { focusAmt = 0; }
-
-    ctx.clearRect(0, 0, w, h);
-    const bg = ctx.createRadialGradient(w / 2, h / 2, 0, w / 2, h / 2, Math.max(w, h) / 1.1);
-    bg.addColorStop(0, th.surface); bg.addColorStop(1, th.bg);
-    ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
-
-    // shell: bucket lines by depth for depth-aware alpha
-    buckets[0].length = 0; buckets[1].length = 0; buckets[2].length = 0;
-    for (let s = 0; s < segs.length; s++) {
-      const a = segs[s][0], b = segs[s][1];
-      const rax = a.x * cyaw - a.z * syaw;
-      const raz = a.x * syaw + a.z * cyaw;
-      const ray = a.y * cp - raz * sp;
-      const raz2 = a.y * sp + raz * cp;
-      const rbx = b.x * cyaw - b.z * syaw;
-      const rbz = b.x * syaw + b.z * cyaw;
-      const rby = b.y * cp - rbz * sp;
-      const rbz2 = b.y * sp + rbz * cp;
-      const pa = 3.0 / (3.0 + raz2 * 0.9), pb = 3.0 / (3.0 + rbz2 * 0.9);
-      const ax = w / 2 + panX + rax * scale * zEff * pa;
-      const ay = h / 2 + panY - ray * scale * zEff * pa;
-      const bx = w / 2 + panX + rbx * scale * zEff * pb;
-      const by = h / 2 + panY - rby * scale * zEff * pb;
-      const d = (raz2 + rbz2) / 2;
-      const bi = d < -0.25 ? 0 : d < 0.35 ? 1 : 2;
-      buckets[bi].push(ax, ay, bx, by);
-    }
-    const alphas = [0.05, 0.12, 0.24];
-    for (let bi = 0; bi < 3; bi++) {
-      const arr = buckets[bi];
-      if (!arr.length) continue;
-      ctx.strokeStyle = _rgba(th.accent, alphas[bi] * shellIn * (1 - 0.35 * glow));
-      ctx.lineWidth = bi === 2 ? 1.1 : 0.8;
-      ctx.beginPath();
-      for (let k = 0; k < arr.length; k += 4) {
-        ctx.moveTo(arr[k], arr[k + 1]);
-        ctx.lineTo(arr[k + 2], arr[k + 3]);
-      }
-      ctx.stroke();
-    }
-
-    // points
-    for (let i = 0; i < N; i++) {
-      const delay = Math.min(800, i * (800 / Math.max(1, N)));
-      const tt = Math.max(0, Math.min(1, (elapsed - delay) / entrance));
-      const e = 1 - Math.pow(1 - tt, 3);
-      const px0 = P[i * 3] * e, py0 = P[i * 3 + 1] * e,
-            pz0 = P[i * 3 + 2] * e;
-      const x1 = px0 * cyaw - pz0 * syaw;
-      const z1 = px0 * syaw + pz0 * cyaw;
-      const y1 = py0 * cp - z1 * sp;
-      const z2 = py0 * sp + z1 * cp;
-      const persp = 3.0 / (3.0 + z2 * 0.9);
-      sxP[i] = w / 2 + x1 * scale * zEff * persp;
-      syP[i] = h / 2 - y1 * scale * zEff * persp;
-      dzP[i] = z2;
-    }
-    if (focusLast != null && focusAmt > 0.001) {
-      panX = (w / 2 - sxP[focusLast]) * focusAmt;
-      panY = (h / 2 - syP[focusLast]) * focusAmt;
-      for (let i = 0; i < N; i++) { sxP[i] += panX; syP[i] += panY; }
-      if (focusIdx == null && focusAmt < 0.02) { panX = 0; panY = 0; focusLast = null; }
-    } else { panX = 0; panY = 0; }
-
-    const ep = Math.max(0, Math.min(1, (elapsed - 350) / 1100));
-    // faint semantic edges (behind the points) so connections read in Brain mode
-    if (edges.length && ep > 0 && N <= 8000) {
-      const edgeStep = N > 3000 ? 2 : 1;
-      ctx.strokeStyle = _rgba(th.text2, 0.10 * ep);
-      ctx.lineWidth = 0.6;
-      ctx.beginPath();
-      for (let e = 0; e < edges.length; e += edgeStep) {
-        const a = edges[e][0], b = edges[e][1];
-        ctx.moveTo(sxP[a], syP[a]); ctx.lineTo(sxP[b], syP[b]);
-      }
-      ctx.stroke();
-    }
-
-    const pulse = 0.8 + 0.2 * Math.sin(ts / 650);
-    const hotTarget = _vizActivityActive() ? 1 : 0;
-    const fadeMs = hotTarget > glow ? 380 : 900;
-    glow += (hotTarget - glow) * Math.min(1, (dt || 16) / fadeMs);
-    const hot = glow > 0.02;
-    // faint additive halo only
-    const idleCol = _desat(th.accent, 0.72);
-    ctx.globalCompositeOperation = "lighter";
-    ctx.fillStyle = idleCol;
-    if (N <= 7000) {
-      ctx.globalAlpha = 0.045 * ep * pulse * (1 - 0.3 * glow);
-      ctx.beginPath();
-      for (let i = 0; i < N; i++) {
-        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
-        const gr = 2.0 + 2.4 * (1 - dep);
-        ctx.moveTo(sxP[i] + gr, syP[i]); ctx.arc(sxP[i], syP[i], gr, 0, 6.2832);
-      }
-      ctx.fill();
-    }
-    // solid cores: normal blending keeps the accent hue
-    ctx.globalCompositeOperation = "source-over";
-    ctx.fillStyle = idleCol;
-    ctx.globalAlpha = (0.20 + 0.26 * ep) * (1 - 0.5 * glow);
-    if (N > 3500) {
-      for (let i = 0; i < N; i++) {
-        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
-        const cr = 0.8 + 1.1 * (1 - dep);
-        ctx.fillRect(sxP[i] - cr, syP[i] - cr, cr * 2, cr * 2);
-      }
-    } else {
-      ctx.beginPath();
-      for (let i = 0; i < N; i++) {
-        const dep = Math.max(0, Math.min(1, (dzP[i] + 1.2) / 2.4));
-        const cr = 0.8 + 1.1 * (1 - dep);
-        ctx.moveTo(sxP[i] + cr, syP[i]); ctx.arc(sxP[i], syP[i], cr, 0, 6.2832);
-      }
-      ctx.fill();
-    }
-    if (hot) {
-      if (actRev !== _vizRev) {
-        actRev = _vizRev;
-        actCache = [];
-        for (const id of _vizActivity.ids) {
-          const i = idIndex.get(id);
-          if (i !== undefined) actCache.push(i);
-        }
-      }
-      let act = actCache;
-      if (act.length > 120) {
-        const step = act.length / 120, sampled = [];
-        for (let k = 0; k < 120; k++) sampled.push(act[Math.floor(k * step)]);
-        act = sampled;
-      }
-      const bolts = _boltLinks3D(P, act, 2.5);
-      _drawLightning(ctx, sxP, syP, act, bolts, th, glow, ts);
-    }
-    ctx.globalAlpha = 1;
-    ctx.globalCompositeOperation = "source-over";
-    // Focused subgraph: clicked node + its direct neighbours.
-    if (focusLast != null && focusAmt > 0.01) {
-      const fa = focusAmt;
-      ctx.globalCompositeOperation = "lighter";
-      ctx.strokeStyle = th.accent;
-      ctx.globalAlpha = 0.6 * fa;
-      ctx.lineWidth = 1.4;
-      ctx.beginPath();
-      for (const [a, b] of edges) {
-        const aIn = a === focusLast || focusNeighbors.has(a);
-        const bIn = b === focusLast || focusNeighbors.has(b);
-        if (aIn && bIn) { ctx.moveTo(sxP[a], syP[a]); ctx.lineTo(sxP[b], syP[b]); }
-      }
-      ctx.stroke();
-      ctx.fillStyle = th.accent;
-      for (const j of focusNeighbors) {
-        ctx.globalAlpha = 0.9 * fa;
-        ctx.beginPath(); ctx.arc(sxP[j], syP[j], 2.6, 0, 6.2832); ctx.fill();
-      }
-      if (focusIdx != null) {
-        ctx.globalAlpha = 0.95 * fa;
-        ctx.strokeStyle = th.text; ctx.lineWidth = 1.6;
-        ctx.beginPath(); ctx.arc(sxP[focusIdx], syP[focusIdx], 7, 0, 6.2832); ctx.stroke();
-        ctx.fillStyle = th.accent;
-        ctx.beginPath(); ctx.arc(sxP[focusIdx], syP[focusIdx], 3, 0, 6.2832); ctx.fill();
-      }
-      ctx.globalAlpha = 1;
-      ctx.globalCompositeOperation = "source-over";
-      if (focusIdx != null) {
-        const txt = String(lab[focusIdx] || "").slice(0, 70);
-        ctx.font = "12px system-ui, sans-serif";
-        const tw = Math.min(430, ctx.measureText(txt).width + 18);
-        let bx2 = sxP[focusIdx] + 10, by2 = syP[focusIdx] + 10;
-        if (bx2 + tw > w) bx2 = w - tw - 8;
-        if (by2 > h - 30) by2 = h - 34;
-        ctx.fillStyle = _rgba(th.surface, 0.96);
-        ctx.strokeStyle = _rgba(th.accent, 0.7);
-        ctx.fillRect(bx2, by2, tw, 24); ctx.strokeRect(bx2, by2, tw, 24);
-        ctx.fillStyle = th.text; ctx.textAlign = "left";
-        ctx.fillText(txt, bx2 + 9, by2 + 16);
-      }
-    }
-
-    if (view.hover != null && view.hover < N) {
-      const i = view.hover;
-      ctx.strokeStyle = th.text; ctx.lineWidth = 1.2;
-      ctx.beginPath(); ctx.arc(sxP[i], syP[i], 6, 0, 6.2832); ctx.stroke();
-      const txt = String(lab[i] || "").slice(0, 70);
-      ctx.font = "12px system-ui, sans-serif";
-      const tw = Math.min(430, ctx.measureText(txt).width + 18);
-      let bx2 = sxP[i] + 10, by2 = syP[i] + 10;
-      if (bx2 + tw > w) bx2 = w - tw - 8;
-      if (by2 > h - 30) by2 = h - 34;
-      ctx.fillStyle = _rgba(th.surface, 0.96);
-      ctx.strokeStyle = _rgba(th.accent, 0.5);
-      ctx.fillRect(bx2, by2, tw, 24); ctx.strokeRect(bx2, by2, tw, 24);
-      ctx.fillStyle = th.text; ctx.textAlign = "left";
-      ctx.fillText(txt, bx2 + 9, by2 + 16);
-    }
-    raf = _vizNext(canvas, frame);
-  }
-
-  function pickNode(mx, my) {
-    let best = null, bd = 13 * 13;
-    for (let i = 0; i < N; i++) {
-      const dx = sxP[i] - mx, dy = syP[i] - my, d2 = dx * dx + dy * dy;
-      if (d2 < bd) { bd = d2; best = i; }
-    }
-    return best;
-  }
-  function focusOn(i) {
-    focusIdx = i; focusLast = i; auto = false;
-    const nb = (adj.get(i) || []);
-    focusNeighbors = new Set(nb);
-    _vizShowFocus({
-      label: lab[i] || idA[i], coll: collA[i],
-      neighbors: nb.map(j => ({
-        label: lab[j] || idA[j], coll: collA[j], onPick: () => focusOn(j),
-      })),
-      onExit: clearFocus,
-    });
-  }
-  function clearFocus() {
-    focusIdx = null;
-    _vizHideFocus();
-  }
-  const tap = _vizTapTracker();
-  canvas.onmousedown = (e) => {
-    drag = { x: e.clientX, y: e.clientY, yaw: view.yaw, pitch: view.pitch };
-    suppressClick = false; auto = false; canvas.style.cursor = "grabbing";
-  };
-  window.onmouseup = () => { drag = null; canvas.style.cursor = "grab"; };
-  canvas.onmousemove = (e) => {
-    if (drag) {
-      if (Math.hypot(e.clientX - drag.x, e.clientY - drag.y) > 4) {
-        suppressClick = true; tap.reset();
-      }
-      view.yaw = drag.yaw + (e.clientX - drag.x) * 0.008;
-      view.pitch = Math.max(-1.5, Math.min(1.5, drag.pitch + (e.clientY - drag.y) * 0.006));
-      return;
-    }
-    const r = canvas.getBoundingClientRect();
-    view.hover = pickNode(e.clientX - r.left, e.clientY - r.top);
-  };
-  canvas.onclick = (e) => {
-    if (suppressClick) { suppressClick = false; return; }
-    const r = canvas.getBoundingClientRect();
-    const hit = tap(e.clientX - r.left, e.clientY - r.top, pickNode);
-    if (hit.double) {
-      const idx = hit.idx;
-      _vizOpenPoint({ id: idA[idx], coll: collA[idx], label: lab[idx] });
-      return;
-    }
-    if (hit.idx == null) clearFocus(); else focusOn(hit.idx);
-  };
-  canvas.onwheel = (e) => {
-    e.preventDefault();
-    view.zoom = Math.max(0.2, Math.min(30, view.zoom * Math.exp(-e.deltaY * 0.0012)));
-  };
-  canvas.ondblclick = (e) => { e.preventDefault(); };
-  canvas.style.cursor = "grab";
-  if (raf) cancelAnimationFrame(raf);
-  raf = _vizNext(canvas, frame);
 }
 
 document.querySelectorAll("#chips-viz-mode .hw-chip").forEach(b => {
@@ -19540,7 +18573,9 @@ document.querySelectorAll("#chips-viz-mode .hw-chip").forEach(b => {
   });
 });
 
-async function runMemoryViz() {
+async function runMemoryViz(opts) {
+  opts = opts || {};
+  const _canvas = document.getElementById("memory-viz-canvas");
   const meta = $("#memory-viz-meta");
   const st = $("#memory-viz-status");
   const legend = $("#memory-viz-legend");
@@ -19553,19 +18588,21 @@ async function runMemoryViz() {
   const perColl = maxTotal > 0 ? Math.max(10, Math.floor(maxTotal / Math.max(1, layers))) : 0;
   if (meta) meta.textContent = "projecting…";
   const palette = _vizPalette();
-  const all = [];
+  const all = [], allEdges = [];
   let dim = 0, method = "";
   const counts = [];
   try {
     for (let ci = 0; ci < chosen.length; ci++) {
       const name = chosen[ci];
-      const color = palette[ci % palette.length];
+      const color = _vizLayerColors.get(name) || _vizColorForName(name);
       const q = perColl > 0 ? `?max=${perColl}` : "";
       const r = await api("GET", `/api/addons/qdrant/collections/${encodeURIComponent(name)}/points3d${q}`);
       dim = dim || r.dim || 0;
       method = r.method || method;
       const arr = r.points || [];
-      for (const p of arr) all.push({ x: p.x, y: p.y, z: p.z, label: p.label, color, id: p.id, coll: name });
+      for (const p of arr) all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
+        color, id: p.id, coll: name, group: p.group || "" });
+      for (const e of (r.edges || [])) allEdges.push(e);
       counts.push([name, arr.length]);
     }
     if (obsOn) {
@@ -19574,8 +18611,11 @@ async function runMemoryViz() {
         const arr = (r.points || []).slice(0, perColl > 0 ? perColl : 99999);
         for (const p of arr) {
           all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
-                     color: palette[chosen.length % palette.length],
+                     color: _vizLayerColors.get("obsidian") || _vizColorForName("obsidian"),
                      id: p.id, coll: "obsidian" });
+        }
+        for (const e of (r.edges || [])) {
+          if (arr[e[0]] && arr[e[1]]) allEdges.push([arr[e[0]].id, arr[e[1]].id]);
         }
         counts.push(["Obsidian vault", arr.length]);
       } catch (e) {
@@ -19587,26 +18627,104 @@ async function runMemoryViz() {
         const q = perColl > 0 ? `?max=${perColl}` : "";
         const r = await api("GET", `/api/assistant/brain/points3d${q}`);
         const arr = r.points || [];
-        const color = palette[(chosen.length + (obsOn ? 1 : 0)) % palette.length];
+        const color = _vizLayerColors.get("brain") || _vizColorForName("brain");
         for (const p of arr) {
           all.push({ x: p.x, y: p.y, z: p.z, label: p.label,
-                     color, id: p.id, coll: "brain" });
+                     color, id: p.id, coll: "brain", group: p.group || "" });
         }
+        for (const e of (r.edges || [])) allEdges.push(e);
         counts.push(["Harness brain", arr.length]);
       } catch (e) {
         counts.push(["Harness brain: " + (e.message || "unavailable"), 0]);
       }
     }
-    if (all.length < 2) { if (meta) meta.textContent = "Not enough points to graph."; return; }
+    if (all.length < 2) {
+      if (_canvas) {
+        if (_canvas._vizRaf) { cancelAnimationFrame(_canvas._vizRaf); _canvas._vizRaf = 0; }
+        if (_canvas._vizMo) { try { _canvas._vizMo.disconnect(); } catch (_) {} _canvas._vizMo = null; }
+        const g = _canvas.getContext("2d");
+        if (g) g.clearRect(0, 0, _canvas.width, _canvas.height);
+        _canvas._vizAppend = null;
+        _canvas._vizIds = new Set();
+        _canvas._vizSig = null;
+      }
+      stopVizActivityPolling();
+      _vizDataStale = false;
+      if (meta) meta.textContent = "No points to graph.";
+      return;
+    }
+    const mode = document.querySelector("#chips-viz-mode .hw-chip.active")?.dataset.vizMode || "points";
+    const sig = JSON.stringify([chosen, obsOn, brainOn, maxTotal, mode]);
+    if (opts.append && _canvas && _canvas._vizAppend && _canvas._vizSig === sig) {
+      const known = _canvas._vizIds || new Set();
+      const allIds = new Set(all.map(p => String(p.id)));
+      let removed = 0;
+      for (const id of known) if (!allIds.has(id)) removed++;
+      const fresh = all.filter(p => !known.has(String(p.id)));
+      // Deletions cannot be appended: fall through to an in-place rebuild
+      // with the camera preserved. Additions keep the cheap append path.
+      if (!removed) {
+        if (!fresh.length) { _vizDataStale = false; return; }
+        const freshIds = new Set(fresh.map(p => String(p.id)));
+        const freshEdges = allEdges.filter(e =>
+          freshIds.has(String(e[0])) || freshIds.has(String(e[1])));
+        if (_canvas._vizAppend(fresh, freshEdges)) {
+          fresh.forEach(p => known.add(String(p.id)));
+          _canvas._vizIds = known;
+          if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
+          _vizDataStale = false;
+          return;
+        }
+      }
+    }
     if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
     if (st) st.textContent = (chosen.length + (obsOn ? 1 : 0) + (brainOn ? 1 : 0)) + " layers";
     if (legend) legend.innerHTML = counts.map(([n, c], i) => {
-      const color = palette[i % palette.length];
+      const key = n === "Obsidian vault" ? "obsidian" : (n === "Harness brain" ? "brain" : n);
+      const color = _vizLayerColors.get(key) || _vizColorForName(key);
       return `<div style="display:flex; align-items:center; gap:8px; margin:3px 0"><span style="width:10px; height:10px; border-radius:50%; background:${color}"></span><span style="overflow-wrap:anywhere">${escHtml(n)}</span><span class="hint" style="margin-left:auto">${c}</span></div>`;
     }).join("");
-    const mode = document.querySelector("#chips-viz-mode .hw-chip.active")?.dataset.vizMode || "points";
-    if (mode === "brain") renderBrain3D("memory-viz-canvas", all, { entranceMs: 1600 });
-    else renderCloud3D("memory-viz-canvas", all, { entranceMs: 1500 });
+    const edgeSubset = (pts) => {
+      const ids = new Set(pts.map(p => String(p.id)));
+      return allEdges.filter(e => ids.has(String(e[0])) || ids.has(String(e[1])));
+    };
+    const INIT = 700, STEP = 700;
+    const first = all.slice(0, Math.min(INIT, all.length));
+    if (_canvas) {
+      _canvas._vizIds = new Set(first.map(p => String(p.id)));
+      _canvas._vizSig = sig;
+    }
+    const vizOpts = {
+      entranceMs: opts.keepView ? 0 : (mode === "brain" ? 1600 : 1500),
+      keepView: !!opts.keepView, edges: edgeSubset(first),
+    };
+    if (meta && all.length > first.length) meta.textContent =
+      `${first.length}/${all.length} points · loading…`;
+    if (mode === "brain") renderBrain3D("memory-viz-canvas", first, vizOpts);
+    else renderCloud3D("memory-viz-canvas", first, vizOpts);
+    if (all.length > first.length && _canvas) {
+      const rest = all.slice(first.length);
+      const grow = () => {
+        if (!rest.length) { _vizDataStale = false; return; }
+        const chunk = rest.splice(0, STEP);
+        if (typeof _canvas._vizAppend !== "function" ||
+            !_canvas._vizAppend(chunk, edgeSubset(chunk))) {
+          setTimeout(() => runMemoryViz({ keepView: true }), 0);
+          return;
+        }
+        chunk.forEach(p => _canvas._vizIds.add(String(p.id)));
+        if (meta) meta.textContent =
+          `${all.length - rest.length}/${all.length} points · loading…`;
+        if (rest.length) setTimeout(grow, 16);
+        else {
+          _vizDataStale = false;
+          if (meta) meta.textContent = `${all.length} points · ${layers} layer(s) · ${dim ? dim + "-d" : "obsidian links"}`;
+        }
+      };
+      setTimeout(grow, 30);
+    } else {
+      _vizDataStale = false;
+    }
     startVizActivityPolling();
   } catch (e) { if (meta) meta.textContent = e.message; }
 }
@@ -20605,6 +19723,10 @@ window.renderMarkdown = renderMarkdown;
 window.renderMarkdownBlock = renderMarkdownBlock;
 
 function _asstSetStatus(msg, cls) {
+  if (msg === "ready" && !window.__farmReadyLogged) {
+    window.__farmReadyLogged = true;
+    try { _farmDiag("app_ready", { perf: Math.round(performance.now()) }); } catch (_) {}
+  }
   const el = $("#asst-status");
   if (!el) return;
   el.textContent = msg;
@@ -20847,8 +19969,19 @@ function _asstFillModelSelect(id, list, withNone) {
   if (!sel) return;
   const cur = sel.value;
   const all = list || [];
-  sel.innerHTML = _asstModelOptionsHtml(all, withNone, id === "#asst-chat" || id === "#asst-vision") ||
+  let _continuePrimary = false;
+  try {
+    const cm = window._cmGetState ? window._cmGetState() : null;
+    _continuePrimary = id === "#asst-chat" &&
+      !!(window._cmEnabled || (cm && cm.enabled));
+  } catch (_) {}
+  sel.innerHTML = _asstModelOptionsHtml(all, withNone || _continuePrimary,
+                                         id === "#asst-chat" || id === "#asst-vision") ||
     '<option value="">(none)</option>';
+  if (_continuePrimary) {
+    const first = sel.querySelector('option[value=""]');
+    if (first) first.textContent = "(Continue primary)";
+  }
   if (id === "#asst-extract-model") {
     const first = sel.querySelector('option[value=""]');
     if (first) first.textContent = "Same as chat";
@@ -20864,7 +19997,7 @@ function _asstFillModelSelect(id, list, withNone) {
     opt.textContent = _asstModelDisplayLabel(cur) + " · unavailable";
     sel.appendChild(opt);
     sel.value = cur;
-  } else if (withNone) {
+  } else if (withNone || _continuePrimary) {
     sel.value = "";
   } else {
     sel.value = all[0] || "";
@@ -21084,23 +20217,40 @@ function _asstRenderDesktopState(c) {
       hint.textContent = "No live companion — using Open Terminal. Open the companion on that machine to connect.";
     }
   }
-  const noWs = !c.desktop_agent_workspace;
-  ["#asst-git-status", "#asst-git-diff", "#asst-fs-root"].forEach(x => {
+  // Only the companion backend requires a desktop workspace; farm-native
+  // and the sandbox can browse/status their own chat workspace.
+  const noWs = target === "companion" && !c.desktop_agent_workspace;
+  ["#asst-git-status", "#asst-git-diff", "#asst-code-index", "#asst-fs-root"].forEach(x => {
     const b = $(x);
-    if (b) b.disabled = noWs;
+    if (b) b.disabled = !!noWs;
   });
 }
 
 async function _asstSelectHarness(id) {
+  window._farmSwitchGuardUntil = Date.now() + 8000;
+  _farmDiag("switch_backend", { to: id, from: (_asst.cfg || {}).terminal_target });
   const cfg = _asst.cfg || (_asst.cfg = {});
   try {
     // Paint the selection immediately; backend sync is not on the critical path.
     if (id === "farm-native") {
       cfg.terminal_target = "farm";
+      cfg.desktop_agent_selected = "none";
+      cfg.desktop_agent_connected = false;
+      cfg.desktop_agent_workspace = "";
       _asstRenderDesktopState(cfg);
       _asstScheduleSave(true);
       toast("Using farm native terminal", "ok");
+      try { _asstIndexStatus(); } catch (_) {}
+      try { _asstDesktopPanel(""); } catch (_) {}
       await api("POST", "/api/assistant/terminal-target", { target: "farm" });
+      try {
+        await api("POST", "/api/assistant/companion/harnesses/select", { id: "none" });
+      } catch (_) {}
+      try {
+        _asst.cfg = await api("GET", "/api/assistant/config");
+        _asstRenderConfig();
+      } catch (_) {}
+      try { await _asstIndexStatus(); } catch (_) {}
       return;
     }
     if (id === "none") {
@@ -21134,6 +20284,10 @@ async function _asstSelectHarness(id) {
       _asst.cfg = await api("GET", "/api/assistant/config");
       _asstRenderConfig();
     } catch (_) {}
+  } finally {
+    window._farmSwitchGuardUntil = Date.now() + 4000;
+    _farmDiag("switch_backend_done", { target: id,
+      now: (_asst.cfg || {}).terminal_target });
   }
 }
 
@@ -21202,6 +20356,16 @@ function _asstDesktopPanel(html) {
 }
 
 async function _asstDesktopGitStatus() {
+  const tgt = String((_asst.cfg || {}).terminal_target || "sandbox");
+  if (tgt !== "companion") {
+    _asstDesktopPanel("Loading git status…");
+    try {
+      const r = await api("GET", "/api/assistant/repo/status?chat_id=" +
+        encodeURIComponent(_asstChatId()));
+      _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(r.output || "(clean)")}</pre>`);
+    } catch (e) { _asstDesktopPanel("Status: " + escHtml(String(e.message || e))); }
+    return;
+  }
   _asstDesktopPanel("Loading git status…");
   try {
     const d = await api("GET", "/api/assistant/desktop/git/status");
@@ -21214,12 +20378,22 @@ async function _asstDesktopGitStatus() {
   } catch (e) {
     const m = String(e.message || e);
     _asstDesktopPanel(/not a git repo|not a git repository|exit status 128/i.test(m)
-      ? "This workspace is not a Git repository. Choose a repo folder in the companion setup to use Status/Diff. Browse still works for any folder."
+      ? "This workspace is not a Git repository. Choose a repo folder to use Status/Diff/Index."
       : "Git status failed: " + escHtml(m));
   }
 }
 
 async function _asstDesktopGitDiff() {
+  const tgt = String((_asst.cfg || {}).terminal_target || "sandbox");
+  if (tgt !== "companion") {
+    _asstDesktopPanel("Loading diff…");
+    try {
+      const r = await api("GET", "/api/assistant/repo/diff?chat_id=" +
+        encodeURIComponent(_asstChatId()));
+      _asstDesktopPanel(`<pre style="max-height:240px;overflow:auto;white-space:pre-wrap">${escHtml(r.output || "(no diff)")}</pre>`);
+    } catch (e) { _asstDesktopPanel("Diff: " + escHtml(String(e.message || e))); }
+    return;
+  }
   _asstDesktopPanel("Loading diff…");
   try {
     const d = await api("GET", "/api/assistant/desktop/git/diff");
@@ -21227,9 +20401,149 @@ async function _asstDesktopGitDiff() {
   } catch (e) {
     const m = String(e.message || e);
     _asstDesktopPanel(/not a git repo|not a git repository|exit status 128/i.test(m)
-      ? "This workspace is not a Git repository. Choose a repo folder in the companion setup to use Status/Diff. Browse still works for any folder."
+      ? "This workspace is not a Git repository. Choose a repo folder to use Status/Diff/Index."
       : "Git diff failed: " + escHtml(m));
   }
+}
+
+async function _asstIndexStatus() {
+  const el = $("#asst-index-status");
+  if (!el) return;
+  try {
+    const r = await api("GET", "/api/assistant/repo/index/status?chat_id=" +
+      encodeURIComponent(_asstChatId()));
+    const a = (r && r.active) || {};
+    const tgt = String((_asst.cfg || {}).terminal_target || (r && r.target) || "sandbox");
+    const ws = String((r && r.workspace) || _asst.activeChatMeta?.workspace || "").trim();
+    let label = "workspace: not set";
+    if (ws) label = "workspace: " + ws;
+    if (ws && r && r.workspace_ok === false && tgt !== "companion") {
+      label += " (not accessible on this machine)";
+    }
+    el.textContent = label + " · " + (a.collection
+      ? "code index: " + a.collection + " · " + (a.files || 0) + " files"
+      : "code index: not built");
+  } catch (_) { el.textContent = ""; }
+}
+async function _asstCodeIndex() {
+  _asstIndexStatus();
+  _asstDesktopPanel("Indexing this workspace…");
+  try {
+    const r = await api("POST", "/api/assistant/repo/index", {
+      chat_id: _asstChatId(),
+    });
+    const entry = (r && r.code_index) || {};
+    _asstDesktopPanel("Indexed " + (entry.files || 0) + " files into " +
+      escHtml(entry.collection || "the code lane") + ".");
+    _farmDiag("index_ok", { files: entry.files || 0,
+      collection: entry.collection || "" });
+    _asstIndexStatus();
+  } catch (e) {
+    const msg = String(e.message || e);
+    _asstDesktopPanel("Index failed: " + escHtml(msg));
+    _farmDiag("index_error", { message: msg,
+      chat_id: _asstChatId(),
+      target: String((_asst.cfg || {}).terminal_target || "") });
+  }
+}
+async function _asstFarmBrowse(path = "") {
+  const cid = _asstChatId();
+  const old = $("#asst-fs-modal"); if (old) old.remove();
+  const back = document.createElement("div");
+  back.id = "asst-fs-modal"; back.className = "modal";
+  back.innerHTML = `
+    <div class="modal-backdrop" data-fs-close></div>
+    <div class="modal-dialog asst-fs-dialog" role="dialog" aria-modal="true" aria-label="Farm workspace files">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-folder-tree"></i> Farm workspace</h3>
+        <button type="button" class="small" data-fs-close aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+      </div>
+      <div class="asst-fs-body">
+        <div class="asst-fs-head"><span class="hint" id="asst-farm-crumb">/</span>
+          <button type="button" class="small" id="asst-farm-use"><i class="fa-solid fa-check"></i> Use this folder</button>
+        </div>
+        <div id="asst-farm-list" class="asst-fs-tree"><span class="hint">Loading…</span></div>
+        <div id="asst-farm-preview" class="asst-fs-preview hint"></div>
+      </div>
+    </div>`;
+  _asstMountModal(back);
+  const close = () => back.remove();
+  back.querySelectorAll("[data-fs-close]").forEach(el => el.addEventListener("click", close));
+  const list = $("#asst-farm-list"), crumb = $("#asst-farm-crumb");
+  let cur = { path: "", abs: "" };
+  const load = async (rel) => {
+    list.innerHTML = '<span class="hint">Loading…</span>';
+    try {
+      const r = await api("GET", "/api/assistant/repo/files?chat_id=" +
+        encodeURIComponent(cid) + "&path=" + encodeURIComponent(rel || ""));
+      cur = { path: r.path || "", abs: r.abs || "" };
+      const use = $("#asst-farm-use");
+      const sandbox = r.backend === "sandbox";
+      if (use) {
+        use.disabled = sandbox;
+        use.title = sandbox ? "Open Terminal files are read-only here" : "";
+      }
+      crumb.textContent = (sandbox ? "sandbox: " : "") +
+        ((r.workspace || "") + "/" + (r.path || "")).replace(/\/+$/, "/") +
+        (r.git === false && !sandbox && (r.path || "").length
+          ? "  (not a git repo — Index needs a repo)" : "") +
+        (r.workspace_set === false && !sandbox
+          ? "  (choose a folder to set this chat's workspace)" : "");
+      const rows = ['<button type="button" class="asst-fs-row dir" data-nav=".."><i class="fa-solid fa-arrow-up"></i><span>..</span></button>'];
+      for (const e of (r.entries || [])) {
+        rows.push(`<button type="button" class="asst-fs-row ${e.type === "dir" ? "dir" : ""}" data-nav="${escHtml(e.path)}" data-file="${e.type === "file" ? "1" : ""}">` +
+          `<i class="fa-solid ${e.type === "dir" ? "fa-folder" : "fa-file"}"></i><span>${escHtml(e.name)}</span></button>`);
+      }
+      list.innerHTML = rows.join("") || '<span class="hint">Empty folder.</span>';
+    } catch (e) {
+      list.innerHTML = `<span class="status-bad">${escHtml(String(e.message || e))}</span>`;
+    }
+  };
+  list.addEventListener("click", async (ev) => {
+    const row = ev.target.closest ? ev.target.closest("[data-nav]") : null;
+    if (!row) return;
+    const nav = row.dataset.nav;
+    const rel = cur.path ? cur.path.replace(/\/+$/, "") : "";
+    let next = nav === ".."
+      ? rel.split("/").slice(0, -1).join("/")
+      : (rel ? rel + "/" : "") + nav;
+    if (row.dataset.file) {
+      try {
+        const r = await api("GET", "/api/assistant/repo/files?chat_id=" +
+          encodeURIComponent(cid) + "&path=" + encodeURIComponent(next));
+        $("#asst-farm-preview").innerHTML =
+          `<pre style="max-height:280px;overflow:auto;white-space:pre-wrap">${escHtml(r.content || "")}</pre>`;
+      } catch (e) {
+        const pv = $("#asst-farm-preview"); if (pv) pv.textContent = String(e.message || e);
+      }
+      return;
+    }
+    load(next);
+  });
+  $("#asst-farm-use")?.addEventListener("click", async () => {
+    if (!cur.abs) return;
+    try {
+      let useId = cid || _asstChatId();
+      if (!useId) {
+        // No chat open yet: create one so the folder has somewhere to live.
+        const title = (cur.abs.split(/[\\/]/).filter(Boolean).pop() || "New chat").slice(0, 60);
+        const c = await api("POST", "/api/assistant/chats", { title: title });
+        useId = String((c && c.id) || "");
+        if (!useId) throw new Error("could not create a chat");
+        _asst.chatId = useId;
+        _asst.activeChatMeta = c;
+      }
+      await api("POST", "/api/assistant/chats/" + encodeURIComponent(useId) + "/workspace",
+        { workspace: cur.abs });
+      if (_asst.activeChatMeta) _asst.activeChatMeta.workspace = cur.abs;
+      close();
+      try { await _asstSelectChat(useId); } catch (_) {}
+      _asstIndexStatus();
+    } catch (e) {
+      const pv = $("#asst-farm-preview"); if (pv) pv.textContent = String(e.message || e);
+    }
+  });
+  load(path);
 }
 
 async function _asstDesktopBrowse(path = "") {
@@ -21705,16 +21019,39 @@ on("#asst-log", "click", (e) => {
 });
 on("#asst-harness-cards", "click", (e) => {
   const card = e.target.closest("[data-harness-id]");
-  if (card) _asstSelectHarness(card.dataset.harnessId);
+  if (card) {
+    _asstSelectHarness(card.dataset.harnessId);
+    setTimeout(() => { try { _asstIndexStatus(); } catch (_) {} }, 300);
+  }
 });
 on("#asst-harness-cards", "keydown", (e) => {
   if (e.key !== "Enter" && e.key !== " ") return;
   const card = e.target.closest("[data-harness-id]");
   if (card) { e.preventDefault(); _asstSelectHarness(card.dataset.harnessId); }
 });
+on("#asst-code-index", "click", _asstCodeIndex);
+document.querySelectorAll('[data-asst-side="desktop"]').forEach(b =>
+  b.addEventListener("click", () => setTimeout(_asstIndexStatus, 200)));
 on("#asst-git-status", "click", _asstDesktopGitStatus);
 on("#asst-git-diff", "click", _asstDesktopGitDiff);
-on("#asst-fs-root", "click", () => _asstDesktopBrowse(""));
+on("#asst-repo-auto", "change", async (e) => {
+  _asstScheduleSave(true);
+  try {
+    await api("POST", "/api/assistant/repo/auto", {
+      enabled: !!e.target.checked,
+      chat_id: _asstChatId(),
+    });
+    _asstIndexStatus();
+  } catch (err) {
+    _asstDesktopPanel("Auto-reindex: " + escHtml(String(err.message || err)));
+    if (e.target) e.target.checked = false;
+  }
+});
+on("#asst-fs-root", "click", () => {
+  const tgt = String((_asst.cfg || {}).terminal_target || "sandbox");
+  if (tgt === "companion") _asstDesktopBrowse("");
+  else _asstFarmBrowse("");
+});
 on("#asst-desktop-panel", "click", (e) => {
   const dir = e.target.closest("[data-asst-browse]");
   if (dir) { _asstDesktopBrowse(dir.dataset.asstBrowse); return; }
@@ -25629,6 +24966,7 @@ async function _asstSelectChat(id) {
   try {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
     _asst.activeChatMeta = c;
+    _asstTurnCheck(id);
     _asst.chatId = c.id;
     _asst.history = c.messages || [];
     _asst.pinnedDocs = c.pinned_docs || [];
@@ -25651,6 +24989,36 @@ async function _asstSelectChat(id) {
   }
 }
 
+function _asstChatId() {
+  return String(_asst.chatId || _asst.activeChatMeta?.id || "");
+}
+async function _asstTurnCheck(id) {
+  const btn = $("#asst-resume");
+  if (!btn) return;
+  if (!id) { btn.hidden = true; return; }
+  try {
+    const r = await api("GET", "/api/assistant/turns/" + encodeURIComponent(id));
+    btn.dataset.chatId = id;
+    btn.hidden = !(r && r.resumable);
+  } catch (_) { btn.hidden = true; }
+}
+async function _asstResumeTurn() {
+  const btn = $("#asst-resume");
+  const id = (btn && btn.dataset.chatId) || _asst.activeChatMeta?.id || "";
+  if (!id) return;
+  if (btn) { btn.disabled = true; btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Resuming…'; }
+  try {
+    const resp = await fetch("/api/assistant/turns/" + encodeURIComponent(id) + "/resume",
+      { method: "POST", credentials: "include", headers: _addonsAuthHeaders({}) });
+    if (resp.body) {
+      const rd = resp.body.getReader();
+      for (;;) { const { done } = await rd.read(); if (done) break; }
+    }
+  } catch (_) {}
+  try { await _asstSelectChat(id); } catch (_) {}
+  if (btn) { btn.disabled = false; btn.innerHTML = '<i class="fa-solid fa-play"></i> Resume'; }
+  _asstTurnCheck(id);
+}
 async function _asstLoadChats() {
   try {
     const r = await api("GET", "/api/assistant/chats");
@@ -25821,18 +25189,29 @@ async function _asstDeleteChat(id = "") {
   _asst.deletedChatIds.add(cid);
   _asst.chatList = (_asst.chatList || []).filter(c => c.id !== cid);
   if (wasActive) {
-    // Local-first: remove the chat and open a fresh local chat immediately.
-    // Stop any live stream first so it cannot write into the new chat.
+    // Delete means delete: stop the stream and leave no active/new chat.
+    // _asstSaveHistory() also skips because the id is tombstoned.
     try { _asst.abort?.abort(); } catch (_) {}
     _asst.abort = null;
     _asst.busy = false; _asst.streaming = false; _asst.requestActive = false;
-    await _asstNewChat(true);
-  } else {
-    _asstRenderChatList();
+    _asst.chatId = null;
+    _asst.activeChatMeta = null;
+    _asst.history = [];
+    _asst.pinnedDocs = [];
+    _asstTodos = [];
+    _asstAgentClose();
+    _asstAgentRows = [];
+    _asstAgentReported.clear();
+    _asstRenderTodos();
+    _asstRenderHistory();
+    _asstRenderAttachments();
+    _asstRenderAgents();
   }
+  _asstRenderChatList();
   toast("Chat deleted", "warn");
+  const delP = api("DELETE", `/api/assistant/chats/${encodeURIComponent(cid)}`);
   try {
-    const r = await api("DELETE", `/api/assistant/chats/${encodeURIComponent(cid)}`);
+    const r = await delP;
     _asst.chatList = (r.chats && r.chats.chats) || _asst.chatList;
     _asstRenderChatList();
   } catch (e) {
@@ -26412,12 +25791,42 @@ async function asstSend(opts = {}) {
   _asst.audio = null; _asst.images = []; _asstRenderAttachments();
 
   _asst.followStream = true;
+  let liveMeta = null, metaTimer = 0, idleFinalTimer = 0;
   const holder = document.createElement("div");
   holder.className = "chat-msg chat-assistant";
   _asstStartThinking();
   holder.innerHTML = _asstThinkingHtml();
   $("#asst-log").appendChild(holder);
   $("#asst-log").scrollTop = $("#asst-log").scrollHeight;
+  {
+    let label = model || "model";
+    const _cmInit = (typeof window._cmGetState === "function")
+      ? window._cmGetState() : null;
+    const _cmFirst = _cmInit && _cmInit.enabled && Array.isArray(_cmInit.order)
+      ? _cmInit.order.map(x => String(x || "").trim()).find(Boolean) : "";
+    if (_cmFirst) {
+      let _cmLabel = _cmFirst;
+      try { _cmLabel = _asstModelDisplayLabel(_cmFirst) || _cmFirst; } catch (_) {}
+      label = "Continue · " + _cmLabel;
+    } else if (_isHarness) {
+      const def = (_asstHarnessBackends || []).find(d => d.id === harnessBackend);
+      let mname = "";
+      if (harnessModel) {
+        const hit = (def && def.models || []).find(x => String(x.value) === harnessModel);
+        mname = hit ? (hit.name || hit.value) : harnessModel;
+      }
+      label = (def ? (def.label || def.id) : harnessBackend)
+        + (mname ? " · " + mname : " · Auto");
+    }
+    liveMeta = document.createElement("div");
+    liveMeta.className = "chat-meta";
+    liveMeta.textContent = `${label} · 0.0s`;
+    holder.appendChild(liveMeta);
+    metaTimer = setInterval(() => {
+      if (!liveMeta || !liveMeta.isConnected) return;
+      liveMeta.textContent = `${label} · ${((performance.now() - t0) / 1000).toFixed(1)}s`;
+    }, 500);
+  }
 
   const body = {
     model, capability,
@@ -26733,7 +26142,8 @@ async function asstSend(opts = {}) {
       if (renderRaf) return;
       renderRaf = requestAnimationFrame(doRender);
     };
-    let sawDone = false;
+    let sawDone = false, sawFinal = false;
+    const armIdleFinal = () => {};
     const consumeLine = (ln) => {
       const t = String(ln || "").trim();
       if (!t.startsWith("data:")) return;
@@ -26746,6 +26156,12 @@ async function asstSend(opts = {}) {
         lastSeq = ev.seq;
       }
       if (ev.error) throw new Error(ev.error);
+      if (typeof ev.final === "string" && ev.final) {
+        if (!full) full = ev.final;
+        if (idleFinalTimer) { clearTimeout(idleFinalTimer); idleFinalTimer = 0; }
+        sawFinal = true;
+        return;
+      }
       if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
       if (ev.model_info) { usedModel = String(ev.model_info.id || ""); return; }
       if (ev.usage) {
@@ -26812,6 +26228,7 @@ async function asstSend(opts = {}) {
         render(); return;
       }
       if (ev.tool_call) {
+        if (idleFinalTimer) { clearTimeout(idleFinalTimer); idleFinalTimer = 0; }
         const tc = ev.tool_call;
         let row = (tc.id && toolTrace.find(t => t.streamId === tc.id))
           || toolTrace.find(t => t.output == null &&
@@ -26861,6 +26278,8 @@ async function asstSend(opts = {}) {
         }
         if (u.output != null && u.output !== "" && u.output !== "[]") {
           row.output = typeof u.output === "string" ? u.output : JSON.stringify(u.output);
+          // Kiro sends the tool output without a terminal status.
+          if (!u.status) row.status = "completed";
         }
         const st = String(row.status || "").toLowerCase();
         if (["completed", "failed", "error"].includes(st) && row.output == null) {
@@ -26907,6 +26326,7 @@ async function asstSend(opts = {}) {
         if (!live.answerEntry) startAnswer();
         live.answerEntry.text += cc;
         _asstTtsStream(cc);          // speak complete sentences as they arrive
+        armIdleFinal();
       }
       if (cc || rd) render();
     };
@@ -26916,6 +26336,10 @@ async function asstSend(opts = {}) {
       buf += dec.decode(value, { stream: true });
       const lines = buf.split("\n"); buf = lines.pop();
       for (const ln of lines) consumeLine(ln);
+      if (sawFinal) {
+        try { await reader.cancel(); } catch (_) {}
+        break;
+      }
     }
     buf += dec.decode();
     if (buf.trim()) consumeLine(buf);
@@ -26975,10 +26399,13 @@ async function asstSend(opts = {}) {
       displayModel = (def ? (def.label || def.id) : harnessBackend)
         + (mname ? " · " + mname : " · Auto");
     }
-    const meta = document.createElement("div");
-    meta.className = "chat-meta";
-    meta.textContent = `${displayModel} · ${secs}s`;
-    holder.appendChild(meta);
+    if (!liveMeta || !liveMeta.isConnected) {
+      liveMeta = document.createElement("div");
+      liveMeta.className = "chat-meta";
+      holder.appendChild(liveMeta);
+    }
+    if (metaTimer) { clearInterval(metaTimer); metaTimer = 0; }
+    liveMeta.textContent = `${displayModel} · ${secs}s`;
     const segPayload = segments.map(seg => seg.type === "tool"
       ? { type: "tool", name: (seg.row && seg.row.name) || "tool",
           args: (seg.row && (seg.row.rawArgs || seg.row.args)) || "",
@@ -27080,6 +26507,8 @@ async function asstSend(opts = {}) {
       toast(msg, "bad");
     }
   } finally {
+    if (idleFinalTimer) { clearTimeout(idleFinalTimer); idleFinalTimer = 0; }
+    if (metaTimer) { clearInterval(metaTimer); metaTimer = 0; }
     const stopped = _asst.stopRequested;
     if (renderRaf) { cancelAnimationFrame(renderRaf); renderRaf = 0; }
     _asstAskClose();
@@ -27431,30 +26860,6 @@ on("#asst-budget-save", "click", async () => {
     _asstLoadBrain();
   } catch (e) { toast("Budget failed: " + (e.message || e), "bad"); }
 });
-on("#asst-brain-sync", "click", async () => {
-  const msg = $("#asst-brain-msg");
-  const collection = $("#asst-collection")?.value || "";
-  const model = $("#asst-embed")?.value || "";
-  if (msg) msg.textContent = "Rebuilding index…";
-  try {
-    const r = await api("POST", "/api/assistant/brain/sync",
-                        { collection, model });
-    if (msg) msg.textContent = r.error ? ("Sync: " + r.error)
-      : `Synced ${r.synced || 0}, pruned ${r.deleted || 0} → ${r.collection || collection}`;
-    _asstLoadBrain();
-  } catch (e) { if (msg) msg.textContent = "Sync failed: " + (e.message || e); }
-});
-on("#asst-brain-import", "click", async () => {
-  const msg = $("#asst-brain-msg");
-  const collection = $("#asst-collection")?.value || "";
-  if (!collection) { if (msg) msg.textContent = "Pick a collection first."; return; }
-  if (msg) msg.textContent = "Importing…";
-  try {
-    const r = await api("POST", "/api/assistant/brain/import", { collection });
-    if (msg) msg.textContent = `Imported ${r.imported || 0} record(s) from ${r.collection || collection}`;
-    _asstLoadBrain();
-  } catch (e) { if (msg) msg.textContent = "Import failed: " + (e.message || e); }
-});
 on("#asst-rerank-download", "click", async () => {
   const msg = $("#asst-brain-msg");
   if (msg) msg.textContent = "Downloading ONNX model (~91 MB)…";
@@ -27535,6 +26940,53 @@ function _asstCloseSettings() {
     try { _asstSettingsTrigger?.focus?.(); } catch (_) {}
   }, 160);
 }
+function _asstRepoChatId() {
+  return String(_asst.activeChatMeta?.id || "");
+}
+function _asstRepoWs() {
+  return String(_asst.activeChatMeta?.workspace || "").trim();
+}
+function _asstRepoOut(text) {
+  const el = $("#asst-repo-out");
+  if (el) el.textContent = String(text == null ? "" : text).slice(0, 200000);
+}
+function _asstRepoPaint() {
+  const el = $("#asst-repo-ws");
+  if (!el) return;
+  const ws = _asstRepoWs();
+  el.textContent = "Workspace: " + (ws || "none — set it with /workspace or the picker");
+}
+(async function () {
+  const q = (s) => document.querySelector(s);
+  if (!q("#asst-repo-status")) return;
+  q("#asst-repo-status").addEventListener("click", async () => {
+    _asstRepoOut("Loading status…");
+    try {
+      const r = await api("GET", "/api/assistant/repo/status?chat_id=" +
+        encodeURIComponent(_asstRepoChatId()));
+      _asstRepoOut((r && (r.output || r.detail)) || JSON.stringify(r, null, 2));
+    } catch (e) { _asstRepoOut("Status failed: " + (e.message || e)); }
+  });
+  q("#asst-repo-diff").addEventListener("click", async () => {
+    _asstRepoOut("Loading diff…");
+    try {
+      const path = String(q("#asst-repo-path")?.value || "").trim();
+      const r = await api("GET", "/api/assistant/repo/diff?chat_id=" +
+        encodeURIComponent(_asstRepoChatId()) +
+        (path ? "&path=" + encodeURIComponent(path) : ""));
+      _asstRepoOut((r && (r.output || r.detail)) || JSON.stringify(r, null, 2));
+    } catch (e) { _asstRepoOut("Diff failed: " + (e.message || e)); }
+  });
+  q("#asst-repo-index").addEventListener("click", async () => {
+    _asstRepoOut("Indexing…");
+    try {
+      const r = await api("POST", "/api/assistant/repo/index", {
+        chat_id: _asstRepoChatId(),
+      });
+      _asstRepoOut(JSON.stringify(r, null, 2));
+    } catch (e) { _asstRepoOut("Index failed: " + (e.message || e)); }
+  });
+})();
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && !$("#asst-settings-modal")?.classList.contains("hidden")) {
     _asstCloseSettings();
@@ -27547,6 +26999,7 @@ function _asstSelectSection(sec) {
     p.hidden = p.dataset.asstPanel !== sec;
   });
   if (sec === "memory") { try { _asstLoadBrain(); } catch (_) {} }
+
   if (sec === "agents") {
     if (!_asstAgentRolesLoaded) { try { _asstLoadAgentRoles(); } catch (_) {} }
     else { try { _asstRenderAgentModels(); } catch (_) {} }
@@ -27767,6 +27220,7 @@ async function _asstLoadBackendPicker() {
 }
 
 
+on("#asst-resume", "click", _asstResumeTurn);
 on("#asst-settings-btn", "click", _asstOpenSettings);
 on("#asst-settings-close", "click", _asstCloseSettings);
 on("#asst-settings-done", "click", _asstCloseSettings);
@@ -27793,9 +27247,15 @@ function _asstCollectSettings() {
   const _isH = !!(_asstHarnessBackend && _asstHarnessBackend !== "farm");
   const _cmS = (typeof window._cmGetState === "function")
     ? window._cmGetState() : null;
+  let _cmOrder = _cmS && Array.isArray(_cmS.order) ? _cmS.order.slice() : null;
+  if (_cmOrder && _isH && _asstHarnessModel) {
+    const autoId = "harness:" + _asstHarnessBackend;
+    const specific = autoId + ":" + _asstHarnessModel;
+    _cmOrder = _cmOrder.map(x => String(x || "") === autoId ? specific : x);
+  }
   return {
     ...(_cmS ? { continue_mode: _cmS.enabled,
-                 continue_order: _cmS.order } : {}),
+                 continue_order: _cmOrder } : {}),
     chat_model: _isH ? (_asstLastFarmModel || "") : _selChat,
     harness_backend: _asstHarnessBackend || "farm",
     harness_model: _asstHarnessModel || "",
@@ -27806,6 +27266,10 @@ function _asstCollectSettings() {
     embedding_model: v("#asst-embed") || "",
     decision_model: v("#asst-decision") || "",
     collection: v("#asst-collection") || "",
+    parallel_tools: (v("#asst-parallel-tools") || "auto"),
+    prompt_cache: (v("#asst-prompt-cache") || "auto"),
+    strict_tools: !!$("#asst-strict-tools")?.checked,
+    auto_reindex: !!$("#asst-repo-auto")?.checked,
     memory_graph: !!$("#asst-memory-graph")?.checked,
     memory_rerank: !!$("#asst-memory-rerank")?.checked,
     extract_model: v("#asst-extract-model") || "",
@@ -27856,6 +27320,17 @@ function _asstApplySettings(s) {
     if ([...el.options].some(o => o.value === val)) el.value = val;
   };
   setSel("#asst-chat", s.chat_model);
+  window._cmEnabled = !!s.continue_mode;
+  if (s.continue_mode && !s.chat_model && (!s.harness_backend || s.harness_backend === "farm")) {
+    const _chatPick = $("#asst-chat");
+    if (_chatPick) {
+      if (![..._chatPick.options].some(o => o.value === "")) {
+        _chatPick.insertAdjacentHTML("afterbegin", '<option value="">(Continue primary)</option>');
+      }
+      _chatPick.value = "";
+      try { _modelPickerSync(_chatPick); } catch (_) {}
+    }
+  }
   _asstHarnessBackend = String(s.harness_backend || "farm");
   _asstHarnessModel = String(s.harness_model || "");
   const _chatSel = $("#asst-chat");
@@ -27886,6 +27361,10 @@ function _asstApplySettings(s) {
   if (s.assistant_name != null && $("#asst-name")) $("#asst-name").value = s.assistant_name;
   _asstApplyAssistantName(s.assistant_name);
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
+  if (s.parallel_tools && $("#asst-parallel-tools")) $("#asst-parallel-tools").value = s.parallel_tools;
+  if (s.prompt_cache && $("#asst-prompt-cache")) $("#asst-prompt-cache").value = s.prompt_cache;
+  if ($("#asst-strict-tools")) $("#asst-strict-tools").checked = s.strict_tools === true;
+  if ($("#asst-repo-auto")) $("#asst-repo-auto").checked = s.auto_reindex === true;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
   if (Array.isArray(s.prompts)) _asst.promptsSel = new Set(s.prompts);
   if (Array.isArray(s.mcp_servers)) _asst.mcpSel = new Set(s.mcp_servers);
@@ -29230,6 +28709,7 @@ setInterval(() => {
       } catch (_) {}
       cmState.order = Array.isArray(st.continue_order) ? st.continue_order.slice() : [];
       cmState.enabled = !!st.continue_mode;
+      window._cmEnabled = cmState.enabled;
       cmState.loaded = true;
       const en = $c("#cm-enabled");
       if (en) en.checked = cmState.enabled;
@@ -29303,6 +28783,7 @@ setInterval(() => {
   window._cmApply = (enabled, order) => {
     if (Array.isArray(order)) cmState.order = order.slice();
     if (typeof enabled === "boolean") cmState.enabled = enabled;
+    window._cmEnabled = cmState.enabled;
     if (!cmState.loaded) cmState.loaded = true;
     const en = $c("#cm-enabled");
     if (en) en.checked = cmState.enabled;

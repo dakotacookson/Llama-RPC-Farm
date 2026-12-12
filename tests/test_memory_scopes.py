@@ -105,15 +105,15 @@ def test_memory_settings_exposes_brain_controls():
               encoding="utf-8") as f:
         html = f.read()
     for marker in ("asst-brain-status", "asst-budget-save",
-                   "asst-brain-sync", "asst-brain-import", "tool-driven",
                    "asst-memory-graph", "asst-memory-rerank",
                    "asst-rerank-status", "asst-brain-extract",
                    "asst-extract-status", "asst-extract-model",
-                   "asst-rerank-download"):
+                   "asst-rerank-download", "asst-auto-dream",
+                   "cm-enabled"):
         assert marker in html
     with open(os.path.join(here, "ui", "static", "app.js"),
               encoding="utf-8") as f:
         js = f.read()
-    for marker in ("_asstLoadBrain", "/api/assistant/brain/sync",
-                   "/api/assistant/brain/import", "Harness brain"):
+    for marker in ("_asstLoadBrain", "Harness brain", "Continue mode"):
         assert marker in js
+

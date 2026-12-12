@@ -143,9 +143,18 @@ def _windows_install() -> None:
         return
     exe, args = _command()
     tr = f'"{exe}" ' + " ".join(args)
-    _run([schtasks, "/Create", "/SC", "ONLOGON", "/RL", "HIGHEST",
-          "/TN", WIN_TASK, "/TR", tr, "/F"])
-    _log(f"scheduled task registered (starts at next login): {WIN_TASK}")
+    base = [schtasks, "/Create", "/TN", WIN_TASK, "/TR", tr, "/F"]
+    # Boot start as SYSTEM: a reboot must bring the agent back WITHOUT an
+    # interactive login. This is what makes a machine restart survive.
+    res = _run(base + ["/SC", "ONSTART", "/RU", "SYSTEM",
+                       "/RL", "HIGHEST", "/DELAY", "0000:30"])
+    if res is not None and res.returncode == 0:
+        _log(f"scheduled task registered (starts at system boot): {WIN_TASK}")
+        return
+    # Non-admin installs can only register a per-user logon task.
+    _run(base + ["/SC", "ONLOGON", "/RL", "HIGHEST"])
+    _log(f"scheduled task registered (starts at next login; run as admin "
+         f"for boot start): {WIN_TASK}")
 
 
 def _windows_uninstall() -> None:

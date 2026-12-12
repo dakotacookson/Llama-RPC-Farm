@@ -1,6 +1,8 @@
 # Harness terminal client
 
-`harness` (alias **`lrf`**) is the terminal UI for the farm Harness. It is a Go/Bubble Tea
+`harness` is the farm-mode terminal UI; `harness-local` is the local/standalone
+terminal UI; the **`lrf`** launcher follows the app's `mode.json` and opens the
+matching one. It is a Go/Bubble Tea
 single binary for Linux, macOS, and Windows, and talks to the same API as the
 web GUI. Chats, settings, tools, memory, artifacts, agents, automations, and
 notifications therefore stay synchronized with the GUI.
@@ -57,6 +59,7 @@ GUI through commands and a chat-first interface:
 - memory: `/collection`, `/memory status|extract|download|ensure|create|clear|delete`
 - code: `/code [on|off]`, `/workspace [path]`, `/index [farm-host-git-path] [collection]`
 - artifacts/agents: `/artifacts`, `/artifact-download`, `/artifact-delete`; sub-agents appear in the live side panel
+- `/mode [farm|local]` switches app mode; both TUIs support it, and `lrf mode local|farm` does the same from a shell without a GUI.
 - `/backend [id]` shows or sets this chat's external agent harness (Cloud Harnesses); the header shows a `⇄ <backend>` badge when non-farm.
 - Kanban: `/board` opens a **board picker modal** (choose a board, create one,
   or delete one; an empty owner sees the no-boards modal). After choosing a
@@ -68,6 +71,12 @@ GUI through commands and a chat-first interface:
 - stop: `/stop` or `esc`/`ctrl+x`
 - recovery: `/retry` resends a message whose turn was interrupted
 - `/reload` resynchronizes from the farm
+
+`/settings` shows **System prompt (custom)**; an empty value means the generated
+built-in prompt is used. Cloud-harness ACP `tool_call` / `tool_call_update`
+events stream into the same tool cards as farm tools, and are saved with the
+turn. Continue-mode turns use the ordered fallback chain and do not spawn
+sub-agents during the handoff turn.
 
 The TUI exposes memory maintenance but does not yet show provider balances or
 the selected-provider usage strip; use the web Harness or Client config Usage
@@ -111,9 +120,14 @@ The agent side panel and live sync both reconnect automatically after a farm
 restart.
 
 If a connected desktop companion stops answering, the farm marks that machine
-backend offline instead of blocking the turn: the chat continues without its
-plugin tools, the companion is deselected, and it reconnects and re-registers
-automatically (or can be picked again from `/machine`).
+backend offline instead of blocking the turn. The selection is kept and the
+companion stays listed as offline, so `/machine` still shows it and a saved
+chat keeps its backend. A terminal/file call that needs it fails explicitly
+("selected machine backend … is offline; no command was run") — the farm never
+silently runs that command on Open Terminal or the farm host. The companion
+reconnects and re-registers automatically; use `/machine` (or a per-call
+`machine` argument on `run_terminal` and the file tools) to choose another
+backend.
 
 The header always shows the current machine (`Farm`, `Farm native`, or the
 selected companion harness). While generating, the footer shows the stop keys.

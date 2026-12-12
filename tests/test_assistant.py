@@ -311,7 +311,7 @@ def test_tool_specs_expose_save_memory():
 def test_save_memory_embeds_and_upserts(monkeypatch):
     import asyncio
 
-    async def fake_embed(model, texts):
+    async def fake_embed(model, texts, api_key=None):
         return [[0.1, 0.2, 0.3]]
 
     calls = []
@@ -1441,7 +1441,7 @@ def test_memory_route_fallback_disables_thinking(monkeypatch):
     assert captured["body"]["chat_template_kwargs"]["enable_thinking"] is False
 
 
-def test_code_mode_prompt_is_focused(monkeypatch):
+def test_unified_prompt_is_focused(monkeypatch):
     import types
     monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
     monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
@@ -1451,23 +1451,14 @@ def test_code_mode_prompt_is_focused(monkeypatch):
         code_mode=True)
     out = assistant._dynamic_system_prompt(
         {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
-    assert "CODE MODE" in out
+    assert "Request handling" in out
     assert "smallest correct diff" in out
-    assert "failing test or tool call" in out
-    assert "prefer three similar lines" in out
-    assert "Report truthfully" in out
+    assert "test/lint/typecheck" in out
     assert "before the first tool call" in out
-    assert "do not spawn for a few reads" in out
     assert "Tool batching" in out
-    assert "never assume a dependency exists" in out
-    assert "test/lint/typecheck commands" in out
     assert "Tool schemas are injected separately" in out
-    assert "Brevity: direct answer" in out
     assert "Todo discipline" in out
-    assert "again after every step" in out
-    assert "Never batch updates" in out
-    assert "Never mark a blocked or failed step completed" in out
-    assert "Creating the list is not a stopping point" in out
+    assert "AGENTS.md" in out and "CLAUDE.md" in out
 
 
 def test_code_mode_setting_is_coerced_to_bool():
@@ -1522,7 +1513,7 @@ def test_code_prompt_checks_repo_instruction_files(monkeypatch):
     assert "AGENTS.md" in out and "CLAUDE.md" in out
 
 
-def test_code_mode_prompt_covers_spec_and_bugfix_workflow(monkeypatch):
+def test_unified_prompt_covers_code_workflow(monkeypatch):
     import types
     monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
     monkeypatch.setattr(assistant.memory_router, "_vault", lambda: "")
@@ -1532,10 +1523,11 @@ def test_code_mode_prompt_covers_spec_and_bugfix_workflow(monkeypatch):
         code_mode=True)
     out = assistant._dynamic_system_prompt(
         {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
-    assert "current behavior" in out
-    assert "unchanged" in out
-    assert "plan or spec" in out
-    assert "Context discipline" in out
+    assert "Request handling" in out
+    assert "AGENTS.md" in out and "CLAUDE.md" in out
+    assert "neighboring files" in out
+    assert "smallest correct diff" in out
+    assert "report the exact commands and results" in out
 
 
 def test_answered_question_is_announced_to_every_client():
@@ -1592,3 +1584,24 @@ def test_farm_ask_user_returns_mcp_content_blocks(monkeypatch):
     out = asyncio.run(aggregator.call_farm_tool("farm_ask_user", {"question": "Pie?"}))
     assert isinstance(out, list) and all(isinstance(b, types.TextContent) for b in out)
     assert out[0].text.endswith("Apple")
+
+
+def test_farm_browsing_needs_admin_even_with_a_saved_farm_target(monkeypatch, tmp_path):
+    import asyncio
+    from fastapi import HTTPException
+    monkeypatch.setattr(assistant, "_owner", lambda r: "u")
+    monkeypatch.setattr(assistant, "_store_key", lambda r: "")
+    monkeypatch.setattr(assistant, "_repo_workspace", lambda *a: str(tmp_path))
+    monkeypatch.setattr(assistant, "_terminal_target", lambda *a: "farm")
+    monkeypatch.setattr(assistant, "_control_identity", lambda: False)
+    with pytest.raises(HTTPException) as e:
+        asyncio.run(assistant.repo_files(object(), chat_id="c", path=""))
+    assert e.value.status_code == 403
+    monkeypatch.setattr(assistant, "_control_identity", lambda: True)
+    out = asyncio.run(assistant.repo_files(object(), chat_id="c", path=""))
+    assert out["type"] == "dir"
+
+
+def test_turn_path_stays_in_the_turns_folder():
+    p = assistant._turn_path("../../etc", "../passwd")
+    assert "/config/assistant/turns/" in p.replace("\\", "/") and ".." not in p

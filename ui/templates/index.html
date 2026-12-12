@@ -688,6 +688,12 @@
             <div class="row" data-engine="llama_cpp">
               <label class="wide"><span data-engine-label="server">llama-server</span> binary (default from Settings) <input id="mo-llama-bin" placeholder="loaded from Settings"></label>
             </div>
+            <div class="row" id="mo-box-bins-row" data-engine="llama_cpp" hidden>
+              <div class="wide">
+                <div class="muted" style="margin-bottom:4px">Binary override per box (optional): the server binary this model runs on each selected box</div>
+                <div id="mo-box-bins"></div>
+              </div>
+            </div>
             <div class="row" style="gap:8px; align-items:center">
               <button type="button" class="hw-chip" id="chip-pinned" data-checked="false"><i class="fa-solid fa-thumbtack"></i> pinned <small>keep-warm</small></button>
               <input type="checkbox" id="mo-pinned" hidden>
@@ -2891,6 +2897,7 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <span id="asst-machine-chip" class="asst-machine-chip" title="Current machine"><i class="fa-solid fa-server"></i><span>Farm</span></span>
         <span id="asst-status" class="serving-ind">idle</span>
+        <button class="small" id="asst-resume" hidden title="Resume the interrupted turn"><i class="fa-solid fa-play"></i> Resume</button>
         <button class="small" id="asst-settings-btn" title="Harness settings" aria-label="Harness settings"><i class="fa-solid fa-gear"></i> Settings</button>
         <button class="small" id="asst-notif-btn" title="Notifications" aria-label="Notifications"><i class="fa-solid fa-bell"></i> <span id="asst-notif-badge" class="badge" hidden>0</span></button>
       </div>
@@ -3069,10 +3076,13 @@ technical | bugs, errors, login problems</textarea></label>
                 <div class="row" style="gap:4px; margin-top:8px; flex-wrap:wrap">
                   <button type="button" class="small" id="asst-git-status"><i class="fa-solid fa-code-branch"></i> Status</button>
                   <button type="button" class="small" id="asst-git-diff"><i class="fa-solid fa-file-diff"></i> Diff</button>
+                  <button type="button" class="small" id="asst-code-index"><i class="fa-solid fa-database"></i> Index now</button>
+                  <label class="hw-chip" title="Reindex this git workspace shortly after edits"><input type="checkbox" id="asst-repo-auto"><span class="chip-name">auto-reindex</span></label>
                   <button type="button" class="small" id="asst-fs-root"><i class="fa-solid fa-folder-tree"></i> Browse</button>
                 </div>
+                <div id="asst-index-status" class="hint" style="margin-top:6px"></div>
                 <div id="asst-desktop-panel" class="hint" style="margin-top:8px"></div>
-                <div class="hint" style="margin-top:6px">Status and Diff only work when the companion workspace is a Git repository. Browse works for any folder. These are desktop-workspace tools; the Open Terminal sandbox uses its own files and Artifacts.</div>
+                <div class="hint" style="margin-top:6px">Status, Diff, and Index require a Git workspace (farm workspace or the companion workspace). Browse works for any folder. Index builds the Qdrant code lane for the active workspace; auto-reindex runs after edits when enabled.</div>
               </div>
             </details>
           </div>
@@ -3280,6 +3290,25 @@ technical | bugs, errors, login problems</textarea></label>
                   <h3>Generation</h3>
                   <label>Assistant name <input id="asst-name" placeholder="e.g. Jenny" maxlength="80"></label>
                   <p class="hint" style="margin-top:2px">Your assistant's name for this account. It's added to the system prompt so the model knows what to call itself (e.g. “Your name is Jenny”).</p>
+                  <label>Prompt caching
+                    <select id="asst-prompt-cache">
+                      <option value="auto">Auto (local + OpenAI)</option>
+                      <option value="on">Always where supported</option>
+                      <option value="off">Off</option>
+                    </select>
+                  </label>
+                  <label class="asst-tool" style="margin:6px 0">
+                    <input type="checkbox" id="asst-strict-tools">
+                    <span class="asst-tool-body"><span class="asst-tool-name">Strict tool JSON (OpenAI)</span><span class="asst-tool-desc">Send schema-compatible tools with strict:true so arguments are valid JSON. Tools with optional parameters are left unchanged.</span></span>
+                  </label>
+                  <label>Parallel tool calls
+                    <select id="asst-parallel-tools">
+                      <option value="auto">Auto (cloud &amp; providers)</option>
+                      <option value="on">Always</option>
+                      <option value="off">Never (sequential)</option>
+                    </select>
+                  </label>
+                  <p class="hint" style="margin-top:2px">Independent read-only tool calls run together when the model supports it. Local models default to sequential because many only handle one call at a time.</p>
                   <label>Your additions to the system prompt <textarea id="asst-system" rows="4" placeholder="Optional extra instructions…"></textarea></label>
                   <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
                     <button type="button" class="small" id="asst-system-expand"><i class="fa-solid fa-up-right-and-down-left-from-center"></i> View full prompt &amp; expand</button>
@@ -3571,6 +3600,9 @@ technical | bugs, errors, login problems</textarea></label>
   <!-- HF GGUF Browser modal (amazing search) -->
   <script src="/static/vendor/marked/marked.min.js?v={{ asset_v }}"></script>
   <script src="/static/vendor/dompurify/purify.min.js?v={{ asset_v }}"></script>
+  <script src="/static/viz-shared.js?v={{ asset_v }}"></script>
+  <script src="/static/viz-cloud.js?v={{ asset_v }}"></script>
+  <script src="/static/viz-brain.js?v={{ asset_v }}"></script>
   <script src="/static/app.js?v={{ asset_v }}"></script>
   <script src="/static/board.js?v={{ asset_v }}"></script>
   <script>

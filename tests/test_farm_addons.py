@@ -151,7 +151,8 @@ def _call(server, req_type, req):
     return asyncio.run(server.request_handlers[req_type](req))
 
 
-def test_aggregator_namespacing_and_routing():
+def test_aggregator_namespacing_and_routing(monkeypatch):
+    monkeypatch.setattr(aggregator, "_is_harness_caller", lambda: True)
     srv = aggregator.build_server(_FakeMgr())
     res = _call(srv, types.ListToolsRequest,
                 types.ListToolsRequest(method="tools/list"))
@@ -290,3 +291,15 @@ def test_aggregator_prompts_forwarded():
                                             arguments={"who": "x"})))
     assert got.root.description == "ok"
     assert got.root.messages[0].content.text == "hi"
+
+def test_aggregator_hides_native_tools_for_external(monkeypatch):
+    monkeypatch.setattr(aggregator, "_is_harness_caller", lambda: False)
+    srv = aggregator.build_server(_FakeMgr())
+    res = _call(srv, types.ListToolsRequest,
+                types.ListToolsRequest(method="tools/list"))
+    names = [t.name for t in res.root.tools]
+    assert "addons_list_servers" not in names
+    assert "farm_board_delete" not in names
+    assert "farm_machine_workspace" not in names
+    assert "demo__echo" in names
+

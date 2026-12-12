@@ -176,6 +176,12 @@ async def obsidian_note(request: Request, path: str):
     with open(target, encoding="utf-8", errors="replace") as f:
         text = f.read()
     rel = os.path.relpath(target, root)
+    try:
+        from farm_addons import activity
+        activity.record("obsidian:" + rel, [rel], "GET")
+        activity.bump_data()
+    except Exception:
+        pass
     return {"path": rel,
             "title": os.path.splitext(os.path.basename(rel))[0],
             "text": text, "size": len(text)}

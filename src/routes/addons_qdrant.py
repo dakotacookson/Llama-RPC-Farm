@@ -6,6 +6,9 @@ key may only call collection-scoped Qdrant endpoints for its own
 collections; docker lifecycle + collection creation are admin-only.
 """
 import json
+import math
+import time
+import threading
 from typing import Any
 
 import pydantic
@@ -66,10 +69,16 @@ async def rag_ingest(k: IngestIn, request: Request):
     """Chunk sources, embed them with a chosen model, upsert into Qdrant."""
     _require_admin()
     try:
+        try:
+            _key = (access.request_token_from_scope(request.scope)
+                    or access.request_key(request) or "")
+        except Exception:
+            _key = ""
         return await ingest.ingest(
             k.collection, k.model,
             [s.model_dump(exclude_none=True) for s in k.sources],
-            chunk_size=k.chunk_size, overlap=k.overlap, distance=k.distance)
+            chunk_size=k.chunk_size, overlap=k.overlap, distance=k.distance,
+            api_key=_key)
     except ValueError as e:
         raise HTTPException(400, str(e))
     except Exception as e:
@@ -149,6 +158,7 @@ def _allow(request):
             from routes.assistant import _user_collection
             allow = set(allow)
             allow.add(_user_collection(request))
+            allow.add("brain")
         except Exception:
             pass
     return allow
@@ -477,8 +487,256 @@ async def sample_points(name: str, request: Request, limit: int = 250):
             "scanned": len(pts)}
 
 
+def _search_edges(name, ids, vecs, k=2, batch=64):
+    edges, seen = [], set()
+    for start in range(0, len(ids), batch):
+        searches = [{"vector": v, "limit": min(64, k + 2),
+                     "with_payload": False}
+                    for v in vecs[start:start + batch]]
+        try:
+            st, data = qdrant.request(
+                "POST", f"/collections/{name}/points/search/batch",
+                {"searches": searches}, track=False)
+        except Exception:  # noqa: BLE001
+            return []
+        if st != 200 or not isinstance(data, dict):
+            return []
+        results = data.get("result") or []
+        for off, hits in enumerate(results):
+            if start + off >= len(ids):
+                break
+            src = ids[start + off]
+            added = 0
+            for hit in hits or []:
+                dst = str(hit.get("id"))
+                if dst == src:
+                    continue
+                a, b = (src, dst) if src < dst else (dst, src)
+                key = a + "\0" + b
+                if key in seen:
+                    continue
+                seen.add(key)
+                edges.append([a, b])
+                added += 1
+                if added >= k:
+                    break
+    return edges
+
+
+def _semantic_layout(coords, pts, edges, iterations=8, alpha=0.22):
+    """Pull semantic neighbours together before the visualizer draws them.
+
+    PCA keeps global variance but often separates kNN neighbours. A short
+    Laplacian relaxation on the real kNN graph groups connected points while
+    re-normalising so the overall cloud does not collapse.
+    """
+    n = min(len(coords), len(pts))
+    if n < 3 or not edges:
+        return coords
+    ids = {str(p.get("id")): i for i, p in enumerate(pts[:n])}
+    adj = [[] for _ in range(n)]
+    for e in edges:
+        try:
+            a, b = ids[str(e[0])], ids[str(e[1])]
+        except (KeyError, IndexError):
+            continue
+        if a == b:
+            continue
+        adj[a].append(b)
+        adj[b].append(a)
+    work = [[float(c[0]), float(c[1]), float(c[2])]
+            for c in coords[:n]]
+    for _ in range(max(1, iterations)):
+        nxt = []
+        for i, c in enumerate(work):
+            nb = adj[i]
+            if not nb:
+                nxt.append(c)
+                continue
+            ax = ay = az = 0.0
+            for j in nb:
+                q = work[j]
+                ax += q[0]; ay += q[1]; az += q[2]
+            m = len(nb)
+            nxt.append([c[0] * (1 - alpha) + (ax / m) * alpha,
+                        c[1] * (1 - alpha) + (ay / m) * alpha,
+                        c[2] * (1 - alpha) + (az / m) * alpha])
+        work = nxt
+        mx = sum(c[0] for c in work) / n
+        my = sum(c[1] for c in work) / n
+        mz = sum(c[2] for c in work) / n
+        radius = max((math.hypot(c[0] - mx, c[1] - my, c[2] - mz)
+                       for c in work), default=0.0) or 1.0
+        work = [[(c[0] - mx) / radius, (c[1] - my) / radius,
+                 (c[2] - mz) / radius] for c in work]
+    if len(coords) > n:
+        work.extend(list(c) for c in coords[n:])
+    return work
+
+
+_P3D_LOCK = threading.Lock()
+_P3D_CACHE = {}
+
+
+def _cluster_chunks(coords, k_target=None, squeeze=0.38, iterations=8):
+    """Pack semantically-close points into compact local chunks.
+
+    The graph layout already groups neighbours; k-means over that layout then
+    shrinks each cluster around its own centre. This avoids the uniform
+    all-around sphere look, especially for sparse collections.
+    """
+    n = len(coords)
+    if n < 12:
+        return coords
+    k = k_target or int(round(max(4, min(48, n / 80.0))))
+    k = max(2, min(k, n))
+    pts = [[float(c[0]), float(c[1]), float(c[2])] for c in coords]
+    # deterministic spread-out seeds
+    cent = [list(pts[(i * n) // k]) for i in range(k)]
+    assign = [0] * n
+    for _ in range(max(1, iterations)):
+        for i, p in enumerate(pts):
+            bi, bd = 0, float("inf")
+            for c, q in enumerate(cent):
+                dx = p[0] - q[0]; dy = p[1] - q[1]; dz = p[2] - q[2]
+                d = dx * dx + dy * dy + dz * dz
+                if d < bd: bd, bi = d, c
+            assign[i] = bi
+        sums = [[0.0, 0.0, 0.0, 0] for _ in range(k)]
+        for i, p in enumerate(pts):
+            a = assign[i]; t = sums[a]
+            t[0] += p[0]; t[1] += p[1]; t[2] += p[2]; t[3] += 1
+        for c in range(k):
+            if sums[c][3]:
+                cent[c] = [sums[c][0] / sums[c][3], sums[c][1] / sums[c][3],
+                           sums[c][2] / sums[c][3]]
+    out = []
+    for i, p in enumerate(pts):
+        c = cent[assign[i]]
+        out.append([c[0] + (p[0] - c[0]) * squeeze,
+                    c[1] + (p[1] - c[1]) * squeeze,
+                    c[2] + (p[2] - c[2]) * squeeze])
+    mx = sum(c[0] for c in out) / n
+    my = sum(c[1] for c in out) / n
+    mz = sum(c[2] for c in out) / n
+    radius = max((math.hypot(c[0] - mx, c[1] - my, c[2] - mz)
+                   for c in out), default=0.0) or 1.0
+    return [[(c[0] - mx) / radius, (c[1] - my) / radius,
+             (c[2] - mz) / radius] for c in out]
+
+
+def _spring_layout(coords, pts, edges, target=0.18, iterations=20, strength=0.25):
+    """Shorten semantic edges directly, then renormalise.
+
+    This is the missing piece for sparse collections: PCA/smoothing can leave
+    a few very long kNN edges, which show up as giant activity jumps. The
+    spring pass pulls only over-long edges together and keeps every point
+    distinct.
+    """
+    n = min(len(coords), len(pts))
+    if n < 3 or not edges:
+        return coords
+    ids = {str(p.get("id")): i for i, p in enumerate(pts[:n])}
+    adj = [[] for _ in range(n)]
+    for e in edges:
+        try:
+            a, b = ids[str(e[0])], ids[str(e[1])]
+        except (KeyError, IndexError):
+            continue
+        if a != b:
+            adj[a].append(b); adj[b].append(a)
+    w = [[float(c[0]), float(c[1]), float(c[2])] for c in coords[:n]]
+    for _ in range(max(1, iterations)):
+        force = [[0.0, 0.0, 0.0] for _ in range(n)]
+        for i in range(n):
+            for j in adj[i]:
+                if j <= i:
+                    continue
+                dx = w[j][0] - w[i][0]; dy = w[j][1] - w[i][1]
+                dz = w[j][2] - w[i][2]
+                dist = math.hypot(dx, dy, dz) or 1e-9
+                if dist <= target:
+                    continue
+                f = (dist - target) / dist * strength
+                force[i][0] += dx * f; force[i][1] += dy * f; force[i][2] += dz * f
+                force[j][0] -= dx * f; force[j][1] -= dy * f; force[j][2] -= dz * f
+        for i in range(n):
+            w[i][0] += force[i][0]; w[i][1] += force[i][1]; w[i][2] += force[i][2]
+        mx = sum(c[0] for c in w) / n
+        my = sum(c[1] for c in w) / n
+        mz = sum(c[2] for c in w) / n
+        radius = max((math.hypot(c[0] - mx, c[1] - my, c[2] - mz)
+                       for c in w), default=0.0) or 1.0
+        w = [[(c[0] - mx) / radius, (c[1] - my) / radius,
+              (c[2] - mz) / radius] for c in w]
+    if len(coords) > n:
+        w.extend(list(c) for c in coords[n:])
+    return w
+
+
+_EDGE_LOCK = threading.Lock()
+_EDGE_CACHE = {}
+
+
+def _semantic_edges(name, pts, k=2):
+    """kNN edges from the real vectors, cached and grown incrementally.
+
+    Re-scrolling all points is still needed for coordinates, but Qdrant HNSW
+    search is only run for new ids. Repeat views of an unchanged collection
+    return immediately.
+    """
+    ids = [str(p.get("id")) for p in pts]
+    vecs = [p.get("v") for p in pts]
+    sig = tuple(ids)
+    with _EDGE_LOCK:
+        cache = _EDGE_CACHE.get(name)
+        if cache and cache.get("sig") == sig:
+            return cache.get("edges") or []
+        edges = None
+        if cache:
+            known = set(cache.get("ids") or ())
+            current = set(ids)
+            if known and known.issubset(current) and len(current) > len(known):
+                new_idx = [i for i, pid in enumerate(ids) if pid not in known]
+                fresh = _search_edges(name, [ids[i] for i in new_idx],
+                                      [vecs[i] for i in new_idx], k)
+                if fresh:
+                    edges = list(cache.get("edges") or [])
+                    seen = {tuple(e) for e in edges}
+                    for e in fresh:
+                        key = (e[0], e[1]) if e[0] < e[1] else (e[1], e[0])
+                        if key not in seen:
+                            seen.add(key)
+                            edges.append([key[0], key[1]])
+        if edges is None:
+            edges = _search_edges(name, ids, vecs, k)
+        _EDGE_CACHE[name] = {"sig": sig, "ids": list(ids), "edges": edges}
+        if len(_EDGE_CACHE) > 8:
+            _EDGE_CACHE.pop(next(iter(_EDGE_CACHE)))
+        return edges
+
+
 @router.get("/api/addons/qdrant/collections/{name}/points3d")
-async def points3d(name: str, request: Request, max: int = 20000):
+def points3d(name: str, request: Request, max: int = 20000):
+    _check(_allow(request), name)
+    key = (name, int(max or 20000))
+    now = time.time()
+    hit = _P3D_CACHE.get(key)
+    if hit and now - hit[0] < 3.0:
+        return hit[1]
+    with _P3D_LOCK:
+        hit = _P3D_CACHE.get(key)
+        if hit and time.time() - hit[0] < 3.0:
+            return hit[1]
+        result = _points3d_run(name, request, max)
+        if isinstance(result, dict) and result.get("points") is not None:
+            _P3D_CACHE[key] = (time.time(), result)
+            if len(_P3D_CACHE) > 16:
+                _P3D_CACHE.pop(next(iter(_P3D_CACHE)))
+        return result
+
+
+def _points3d_run(name: str, request: Request, max: int = 20000):
     """ALL points for a collection, PCA-projected to 3D for the visualizer."""
     _check(_allow(request), name)
     cap = int(max or 20000)
@@ -527,13 +785,18 @@ async def points3d(name: str, request: Request, max: int = 20000):
     if not pts:
         return {"points": [], "count": 0, "dim": dim, "method": "none"}
     coords, method = viz.project([p["v"] for p in pts])
+    edges = _semantic_edges(name, pts)
+    coords = _semantic_layout(coords, pts, edges)
+    coords = _cluster_chunks(coords)
+    coords = _spring_layout(coords, pts, edges)
     out = []
     for i, p in enumerate(pts):
         c = list(coords[i]) if i < len(coords) else []
         c = (c + [0.0, 0.0, 0.0])[:3]  # projector may return <3 axes
         out.append({"id": p["id"], "label": p["label"],
                     "x": c[0], "y": c[1], "z": c[2]})
-    return {"points": out, "count": len(out), "dim": dim, "method": method}
+    return {"points": out, "count": len(out), "dim": dim, "method": method,
+            "edges": edges}
 
 
 @router.get("/api/addons/qdrant/collections/{name}/points/{point_id}/detail")
@@ -554,6 +817,11 @@ async def point_detail(name: str, point_id: str, request: Request):
         res = res[0] if res else None
     if not isinstance(res, dict):
         raise HTTPException(404, "point not found")
+    try:
+        activity.record(name, [str(point_id)], "GET")
+        activity.bump_data()
+    except Exception:
+        pass
     payload = res.get("payload") or {}
     vec = res.get("vector")
     if isinstance(vec, dict):

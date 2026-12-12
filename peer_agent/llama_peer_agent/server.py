@@ -471,7 +471,8 @@ class AgentHandler(BaseHTTPRequestHandler):
                     stop_script=(body.get("stop_script")
                                  or body.get("stop_bat")),
                     stop_match=body.get("stop_match"),
-                    stop_names=body.get("stop_names"))
+                    stop_names=body.get("stop_names"),
+                    as_user=bool(body.get("as_user")))
             except custom.AgentCustomError as e:
                 return 400, {"error": str(e)}
         if path == "/custom/stop":

@@ -17,6 +17,7 @@ import sys
 import time
 from pathlib import Path
 
+from . import winuser
 from .config import AgentConfig
 
 _MATCH_RE = re.compile(r"^[A-Za-z0-9_.: \\-]+$")
@@ -237,14 +238,14 @@ def stop(config: AgentConfig, port: int, state_key=None,
     port = int(port)
     provided = str(stop_script or stop_bat or "").strip()
     start_script = _read_start_script(config, port)
+    # the given stop script, else a STOP-* sibling of it or of the start
+    # script; never the start script itself (that started the process
+    # again on every stop)
     candidates = []
-    for base in (provided, start_script, provided):
-        if not base:
-            continue
-        derived = _derive_stop_script(base)
-        for cand in (base, derived):
-            if cand and cand not in candidates:
-                candidates.append(cand)
+    for cand in (provided, _derive_stop_script(provided),
+                 _derive_stop_script(start_script)):
+        if cand and cand != start_script and cand not in candidates:
+            candidates.append(cand)
     stop_script = next((c for c in candidates if os.path.isfile(c)),
                        candidates[0] if candidates else "")
     stop_script_ran = False
@@ -300,7 +301,10 @@ def stop(config: AgentConfig, port: int, state_key=None,
 
 def start(config: AgentConfig, script: str, port: int, log=None,
           workdir=None, stop_script=None, stop_bat=None,
-          stop_match=None, stop_names=None) -> dict:
+          stop_match=None, stop_names=None, as_user=False) -> dict:
+    """as_user: on a Windows agent running as SYSTEM, run the script in the
+    logged-in user's session (their profile and saved network logins), as
+    engines that open a model on a network share need. Elsewhere a no-op."""
     script = str(script or "").strip()
     if not script or not os.path.isabs(script):
         raise AgentCustomError("start script must be an absolute path")
@@ -316,11 +320,27 @@ def start(config: AgentConfig, script: str, port: int, log=None,
          or _derive_stop_script(script),
          stop_match=stop_match, stop_names=stop_names)
     if log:
-        logp = Path(log)
+        # the log goes next to its script: a caller cannot make the agent append to any other file
+        sdir = os.path.realpath(os.path.dirname(script))
+        lp = os.path.realpath(os.path.join(sdir, os.path.basename(str(log))))
+        if (not os.path.isabs(str(log)) or os.path.realpath(str(log)) != lp
+                or not lp.startswith(sdir + os.sep)):
+            raise AgentCustomError("log must be a file in the start script's folder")
+        logp = Path(lp)
     else:
         logp = Path.home() / f"custom-{port}.log"
     logp.parent.mkdir(parents=True, exist_ok=True)
     cwd = str(workdir) if workdir else (os.path.dirname(script) or None)
+    if as_user and winuser.is_system():
+        try:
+            pid = winuser.popen_as_user(_script_command(script), cwd, str(logp))
+        except OSError as e:
+            raise AgentCustomError(f"failed to start script as the logged-in user: {e}") from e
+        pidp = _pid_path(config, port)
+        pidp.parent.mkdir(parents=True, exist_ok=True)
+        pidp.write_text(str(pid), encoding="utf-8")
+        _script_path(config, port).write_text(script, encoding="utf-8")
+        return {"pid": pid, "port": port, "log": str(logp), "as_user": True}
     logf = open(logp, "a", encoding="utf-8")
     try:
         kwargs = {

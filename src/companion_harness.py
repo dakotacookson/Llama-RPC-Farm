@@ -7,8 +7,16 @@ harness is connected only while it polls recently.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import uuid
+
+# Companion harness ids are crypto.randomUUID() values. Only such an id may be
+# re-selected while offline (a placeholder) so a saved machine backend
+# survives a farm restart without letting arbitrary strings become backends.
+_HARNESS_ID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.I)
 
 _STATE: dict = {}
 _RESULTS: dict = {}
@@ -155,8 +163,10 @@ def mark_unresponsive(owner: str, harness_id: str | None = None,
     """Take a wedged harness out of routing until it re-registers.
 
     Drops the live WS sender so the companion's channel actually closes and it
-    reconnects, marks the harness degraded/offline, and clears the selection so
-    new turns stop waiting on it. The next successful poll/WS clears the state.
+    reconnects, and marks the harness degraded/offline. The selection is kept:
+    a transient job timeout must not silently drop the user's machine backend
+    (the TUI would then lose it and fall back to the sandbox). New turns see
+    the harness as offline until the next successful poll/WS clears it.
     """
     st = _owner_state(owner)
     hid = str(harness_id or st.get("selected") or DEFAULT_ID)
@@ -177,8 +187,6 @@ def mark_unresponsive(owner: str, harness_id: str | None = None,
             closer()
         except Exception:
             pass
-    if (st.get("selected") or "") == hid:
-        st["selected"] = ""
     return hid
 
 
@@ -203,8 +211,14 @@ def select(owner: str, harness_id: str) -> bool:
     if hid in ("", "none"):
         st["selected"] = "none"
         return True
+    # Keep a placeholder for a saved-but-offline harness so a chat's machine
+    # backend survives a farm restart / an offline companion and is restored
+    # as soon as that harness re-registers with the same id. Only UUID-shaped
+    # ids qualify; arbitrary strings still fail like before.
     if hid not in st["harnesses"]:
-        return False
+        if not _HARNESS_ID_RE.match(hid):
+            return False
+        _harness(owner, hid)
     st["selected"] = hid
     return True
 
@@ -401,7 +415,7 @@ async def enqueue_job(owner: str, job: dict, timeout: int = 60,
                       on_event=None) -> dict:
     h = _active_harness(owner, harness_id)
     if h is None:
-        return {"ok": False,
+        return {"ok": False, "executed": False,
                 "error": ("Companion harness is not connected. "
                           "Open the companion app with the harness enabled.")}
     st = _owner_state(owner)
@@ -421,7 +435,8 @@ async def enqueue_job(owner: str, job: dict, timeout: int = 60,
         h["queue"].put_nowait(payload)
     except asyncio.QueueFull:
         _RESULTS.pop(job_id, None)
-        return {"ok": False, "error": "Companion harness queue is full",
+        return {"ok": False, "executed": False,
+                "error": "Companion harness queue is full",
                 "harness_id": hid}
     wait_s = (float(wait) if wait is not None
               else float(max(2, int(timeout)) + 15))
@@ -429,7 +444,8 @@ async def enqueue_job(owner: str, job: dict, timeout: int = 60,
         res = await asyncio.wait_for(fut, timeout=max(0.2, wait_s))
     except asyncio.TimeoutError:
         mark_unresponsive(owner, hid, "job timed out; harness reset")
-        return {"ok": False, "error": "Companion harness timed out",
+        return {"ok": False, "executed": False,
+                "error": "Companion harness timed out",
                 "harness_id": hid, "retryable": True}
     finally:
         _RESULTS.pop(job_id, None)
@@ -460,8 +476,15 @@ def submit(owner: str, job_id: str, exit_code: int, output: str,
         err = ""
         if isinstance(data, dict):
             err = str(data.get("error") or "")
+        # ``ok`` means the command exited 0 (kept for existing callers).
+        # ``executed`` means the harness actually ran the job and returned a
+        # result — a non-zero exit is a command failure, not a harness
+        # failure. Callers that talk to a human must use ``executed`` to tell
+        # "the companion is broken" apart from "your command failed".
         fut.set_result({
             "ok": code == 0,
+            "success": code == 0,
+            "executed": True,
             "exit_code": code,
             "output": str(output or "")[:MAX_OUTPUT],
             "data": data,

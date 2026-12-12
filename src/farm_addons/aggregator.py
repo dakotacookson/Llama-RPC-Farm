@@ -95,7 +95,31 @@ def _is_harness_caller() -> bool:
         h = {str(k).lower() for k in (access.request_auth_headers() or {})}
     except Exception:
         return False
-    return "x-farm-harness" in h or "x-farm-chat" in h
+    if "x-farm-harness" not in h and "x-farm-chat" not in h:
+        return False
+    # A client-settable header alone must never unlock native farm tools.
+    # Trust it only from the farm host's own loopback MCP server, or from a
+    # remote caller whose key is admin / explicitly granted native_tools.
+    peer = None
+    try:
+        peer = access.request_peer()
+    except Exception:
+        peer = None
+    host = ""
+    try:
+        host = str((peer or ("", 0))[0] or "")
+    except Exception:
+        host = str(peer or "")
+    if host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1"):
+        return True
+    if not host:
+        return True  # in-process/console callers carry no ASGI peer
+    try:
+        rec = access.current_key_record() or {}
+    except Exception:
+        rec = {}
+    return bool(rec.get("admin") or rec.get("native_tools")
+                or rec.get("memory_all"))
 
 
 _NATIVE_TOOLS = [
@@ -284,12 +308,15 @@ _NATIVE_TOOLS = [
                    "required": ["card_id"]}),
     types.Tool(name="farm_machine_list",
                description=("List the backend machines available for tools: the "
-                            "farm host plus every connected companion, with "
-                            "workspace/platform and which is selected."),
+                            "Open Terminal sandbox, the farm-native shell, and "
+                            "every connected companion, with workspace/platform "
+                            "and which is selected."),
                inputSchema={"type": "object", "properties": {}}),
     types.Tool(name="farm_machine_select",
-               description=("Select the companion machine used by default for "
-                            "farm_companion_* tools. Optionally switch its "
+               description=("Switch the active backend. Use 'sandbox' for Open "
+                            "Terminal, 'farm' (or 'farm-host'/'native') for the "
+                            "farm-native shell when the key is admin, or a "
+                            "companion id/name. Optionally switch a companion's "
                             "workspace in the same call."),
                inputSchema={"type": "object", "properties": {
                    "machine": {"type": "string"},
@@ -951,10 +978,21 @@ async def _farm_companion_tool(name: str, arguments: dict):
     harnesses = companion_harness.harnesses(owner, include_offline=True)
     selected = companion_harness.selected(owner) or ""
     if name == "farm_machine_list":
-        rows = [{"id": "farm-host", "name": "Farm host",
-                 "platform": "native", "connected": True,
-                 "selected": False,
-                 "note": "the farm's own Bash/Read tools run here"}]
+        # Reuse the native machine list (sandbox + farm-native + companions)
+        # so this surface and the native Harness advertise the same ids. The
+        # old duplicate "farm-host" pseudo-row could be listed but never
+        # selected (it is not a companion harness).
+        try:
+            cat = await _native_catalog()
+            return await _execute_native_mcp(cat, "machine_list", {})
+        except Exception:  # noqa: BLE001
+            pass
+        rows = [
+            {"id": "sandbox", "name": "Open Terminal",
+             "platform": "linux", "connected": True, "selected": False},
+            {"id": "farm", "name": "Farm native",
+             "platform": "linux", "connected": True, "selected": False},
+        ]
         for h in harnesses:
             rows.append({"id": h.get("id"), "name": h.get("name"),
                          "platform": h.get("platform") or "",
@@ -966,6 +1004,21 @@ async def _farm_companion_tool(name: str, arguments: dict):
         return _text({"selected": selected, "harnesses": harnesses})
     if name in ("farm_machine_select", "farm_machine_workspace"):
         want = str(arguments.get("machine") or "").strip()
+        workspace = str(arguments.get("workspace") or "").strip()
+        # farm / farm-host / sandbox are not companion harnesses; delegate to
+        # the native machine switch so every surface accepts the same ids.
+        if want.lower() in (
+                "farm", "farm-host", "farm_host", "farm-native",
+                "farm_native", "farm host", "native",
+                "sandbox", "open-terminal", "open_terminal", "open terminal"):
+            try:
+                cat = await _native_catalog()
+                return await _execute_native_mcp(
+                    cat, "machine_select",
+                    {"machine": want, "workspace": workspace})
+            except Exception as e:  # noqa: BLE001
+                return _error("machine switch failed: " + str(e),
+                              "machine_error")
         match = None
         if want:
             match = next((h for h in harnesses
@@ -986,7 +1039,6 @@ async def _farm_companion_tool(name: str, arguments: dict):
         hid = str(match.get("id") or "")
         if name == "farm_machine_select":
             companion_harness.select(owner, hid)
-        workspace = str(arguments.get("workspace") or "").strip()
         if workspace:
             res = await companion_harness.enqueue_job(
                 owner, {"kind": "fs", "op": "set_workspace",
@@ -1066,10 +1118,13 @@ async def _farm_companion_tool(name: str, arguments: dict):
                                   "stop with farm_companion_job_kill"})
         res = await companion_harness.enqueue(owner, cmd, cwd, timeout,
                                               harness_id=hid)
-        if not res.get("ok"):
-            return _error(str(res.get("error") or "companion run failed"),
+        if not res.get("executed"):
+            return _error(str(res.get("error") or "companion did not run the command"),
                           "companion_error", harness=hid)
+        # A non-zero exit is the command's result, not a harness failure;
+        # always return the exit code and output so the caller can see why.
         return _text({"exit_code": res.get("exit_code"),
+                      "success": bool(res.get("success")),
                       "output": str(res.get("output") or "")[:12000]})
     ops = {
         "farm_companion_list": ("list_dir", ("path", "limit")),
@@ -1087,7 +1142,7 @@ async def _farm_companion_tool(name: str, arguments: dict):
     args = {k: arguments.get(k) for k in keys if arguments.get(k) is not None}
     res = await companion_harness.enqueue_job(
         owner, {"kind": "fs", "op": op, "args": args}, 90, harness_id=hid)
-    if not res.get("ok"):
+    if not res.get("executed"):
         return _error(str(res.get("error") or "companion file job failed"),
                       "companion_error", harness=hid)
     data = res.get("data")

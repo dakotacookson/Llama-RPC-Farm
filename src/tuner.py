@@ -399,7 +399,16 @@ def job_status(model_id):
     j = _job(model_id)
     if not j:
         return {"model_id": model_id, "state": "idle"}
-    return {k: v for k, v in j.items() if k != "thread"}
+    return {k: v for k, v in j.items() if k not in ("thread", "form")}
+
+
+def running_tunes():
+    """tunes still running, for a page that was reloaded mid-tune: it reopens their progress, and puts a form
+    tune's result back into the form it was started from"""
+    with _JOB_LOCK:
+        return [{"model_id": mid, "engine": j.get("engine", "stock"), "started": j.get("started"),
+                 "form": j.get("form")}
+                for mid, j in _JOBS.items() if j.get("state") == "running"]
 
 
 def _wait_healthy(port, timeout_s=900, interval_s=3):
@@ -528,12 +537,36 @@ def _local_file_cache(model_id, *raw_paths, target_os="linux",
                 continue
             _log(model_id, f"local cache: copying {os.path.basename(orig)} "
                            f"({size/1024**3:.1f}GB) to SSD...")
-            shutil.copyfile(orig, dest)
+            if not _copy_cancellable(model_id, orig, dest):
+                _log(model_id, "local cache: copy stopped, the tune was cancelled")
+                return mapping
             mapping[orig] = dest
             _log(model_id, "local cache: copy done")
         except Exception as e:
             _log(model_id, f"local cache copy failed: {e} — using network path")
     return mapping
+
+
+def _copy_cancellable(model_id, src, dest, chunk=64 << 20):
+    """copy src to dest through dest.part, checking for a cancel between chunks: a multi-GB copy must not make
+    Cancel wait for it. False (nothing left behind) when the tune was cancelled."""
+    part = dest + ".part"
+    try:
+        with open(src, "rb") as fi, open(part, "wb") as fo:
+            while True:
+                if _cancelled(model_id):
+                    break
+                b = fi.read(chunk)
+                if not b:
+                    os.replace(part, dest)
+                    return True
+                fo.write(b)
+    except BaseException:
+        if os.path.exists(part):
+            os.remove(part)
+        raise
+    os.remove(part)
+    return False
 
 
 def _bench_tps(port, timeout=120):
@@ -720,16 +753,29 @@ def _pick_port(wanted):
 
 
 def start_tune(model_id, target_tps=None, port=18399,
-               try_mtp_off=True):
+               try_mtp_off=True, force_probe=False, ctx_size=None, form_model=None):
     """Background tune: math estimate -> staged live search
     (ctx, then MTP, then ubatch, then fallbacks). Saves winner.
-    target None = topology default (25 local single-box, 20 over RPC)."""
+    target None = topology default (25 local single-box, 20 over RPC).
+    A model whose llama_bin is the Cascade server is tuned by Cascade's own
+    probe + planner instead (cascade_tune); force_probe re-probes even when
+    a cached probe report matches; ctx_size (the page's Context field)
+    is the context it plans for, else the model's saved ctx-size.
+    form_model: a Cascade model as it is on the page, unsaved; its tune
+    saves nothing and hands the result back for the form."""
     import rpc_manager  # deferred: imports config_loader too
-    model = cfg.get_model(model_id)
+    import cascade_tune
+    if form_model is not None and cascade_tune.is_cascade_bin(form_model.get("llama_bin")):
+        model = dict(form_model, model_id=model_id)
+    else:
+        form_model = None
+        model = cfg.get_model(model_id)
     if model is None:
         raise ValueError(f"model '{model_id}' not found")
     if not model.get("servers"):
         raise ValueError("no servers selected — pick hardware in the form first")
+    if cascade_tune.is_cascade_bin(model.get("llama_bin")):
+        return cascade_tune.start(model_id, port, force_probe, ctx=ctx_size, model=form_model)
     if target_tps is None:
         try:
             _master, _peers = rpc_manager._split_servers(model.get("servers"))
@@ -742,7 +788,8 @@ def start_tune(model_id, target_tps=None, port=18399,
             return job_status(model_id)
         port = _pick_port(port)
         _JOBS[model_id] = {"model_id": model_id, "state": "running",
-                           "log": [], "target_tps": target_tps, "port": port}
+                           "log": [], "target_tps": target_tps, "port": port, "started": time.time(),
+                           "progress": {"pct": 1, "step": "starting", "items": {}}}
     _log(model_id, f"tune port {port}")
     t = threading.Thread(target=_tune_worker,
                          args=(model_id, target_tps, port, try_mtp_off),
@@ -771,6 +818,28 @@ def _log(model_id, msg):
             j.setdefault("log", []).append(
                 f"{time.strftime('%H:%M:%S')} {msg}")
             j["log"] = j["log"][-200:]
+
+
+# share of the stock search done when a stage starts (stages run in this order; some are skipped)
+STAGE_PCT = {"stage0": 3, "stage1": 8, "stage2": 18, "stage2c": 24, "stage2b": 28, "stage3": 36, "stage3b": 42,
+             "stage3c": 48, "stage3d": 56, "stage4": 64, "stage4b": 70, "stage4c": 76, "stage5": 80, "stage5b": 84,
+             "stage5c": 88, "stage5d": 92}
+
+
+def set_progress(model_id, pct=None, step=None, items=None):
+    """progress shown while a Tune runs: pct only moves forward; step is the current action; items is a per-machine
+    state map (Cascade probes)"""
+    with _JOB_LOCK:
+        j = _JOBS.get(model_id)
+        if j is None:
+            return
+        p = j.setdefault("progress", {"pct": 0, "step": "", "items": {}})
+        if pct is not None:
+            p["pct"] = max(p.get("pct", 0), min(100, int(pct)))
+        if step is not None:
+            p["step"] = str(step)
+        if items:
+            p.setdefault("items", {}).update(items)
 
 
 def _parse_placement(bench_log):
@@ -1106,21 +1175,27 @@ def probe_link_mbps(machine, size_mb=32):
     return mbps
 
 
+def has_avx(flags):
+    """whether a CPU flags list (lscpu / cpuinfo, space separated) has AVX"""
+    return "avx" in str(flags or "").split()
+
+
 def virt_info(machine=None):
     """Virtualization + CPU truth for a box (Proxmox/KVM guests lie about
     PCIe link state and hide cpufreq — measured Mbps is truth, vPCIe is
     not). Returns dict; best-effort, never raises."""
     import subprocess
-    info = {"virt": "", "cpu": "", "rebar": ""}
+    info = {"virt": "", "cpu": "", "rebar": "", "avx": None}
     import local_node as _ln
     if machine is not None and not _ln.is_local(machine):
         try:
             d = agent_client.system_detail(machine)
+            flags = str(d.get("cpu_flags") or "")
             return {
                 "virt": d.get("virt") or "bare?",
-                "cpu": (str(d.get("cpu_model") or "") + " " +
-                        str(d.get("cpu_flags") or ""))[:160],
+                "cpu": (str(d.get("cpu_model") or "") + " " + flags)[:160],
                 "rebar": d.get("rebar") or "",
+                "avx": has_avx(flags) if flags else None,
             }
         except Exception:
             return info
@@ -1142,6 +1217,8 @@ def virt_info(machine=None):
                           for e in _js.loads(cpu).get("lscpu", [])}
                 info["cpu"] = (fields.get("Model name", "") + " " +
                                fields.get("Flags", ""))[:160]
+                if fields.get("Flags"):
+                    info["avx"] = has_avx(fields["Flags"])
             except Exception:
                 pass
         # Resizable BAR: large VRAM windows need it for full-speed access
@@ -1427,6 +1504,7 @@ def _run_trial(model_id, trial, port, label, path_map=None):
     tmp_id = f"{model_id}__tune_tmp"
     if _cancelled(model_id):
         return False, {"ok": False, "error": "cancelled"}
+    set_progress(model_id, STAGE_PCT.get(str(label).split(" ", 1)[0]), f"trial: {label}")
     # NOTE: no history-reuse. Reused numbers once crowned a 130 tok/s
     # local-only rung as the reference inside an RPC tune (same labels,
     # different hardware) and every downstream stage inherited the
@@ -1487,6 +1565,8 @@ def _run_trial(model_id, trial, port, label, path_map=None):
                 ["bash", "-c", cmd],
                 stdout=blog, stderr=subprocess.STDOUT,
                 start_new_session=True)
+        import tune_procs
+        tune_procs.track_local(model_id, proc.pid)
         try:
             up, dead_tail = False, ""
             for _ in range(150):
@@ -1559,6 +1639,7 @@ def _run_trial(model_id, trial, port, label, path_map=None):
                     proc.kill()
                 except Exception:
                     pass
+            tune_procs.untrack_local(proc.pid)
             try:
                 blog.close()
             except Exception:
@@ -1821,6 +1902,8 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
     def finish(state, **kw):
         with _JOB_LOCK:
             _JOBS[model_id].update({"state": state, **kw})
+            if state != "running":
+                _JOBS[model_id].setdefault("progress", {"items": {}}).update(pct=100, step=state)
 
     try:
         # ONE-button flow: safe defaults first (locked ctx kept,
@@ -1900,11 +1983,10 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
                        f"KV pairs tested (uniform q8/f16/q4 + k4-f16 mixes)")
         for _vn, _vi in (est.get("virt") or {}).items():
             _fl = _vi.get("cpu", "")
-            import re as _re2
-            _avx = bool(_re2.search(r"(^|\s)avx(\s|$)", _fl))
+            _avx = _vi.get("avx")
             _log(model_id, f"virt {_vn}: {_vi.get('virt') or '?'} "
                            f"cpu={(_fl.split('  ')[0] if _fl else '?')[:40]} "
-                           f"avx={'yes' if _avx else 'NO (set Proxmox CPU type to host!)'} "
+                           f"avx={'?' if _avx is None else 'yes' if _avx else 'NO (set the VM CPU type to host)'} "
                                f"rebar={_vi.get('rebar') or '?'}")
         has_mtp = bool(d.get("has_mtp"))  # file carries MTP tensors
         # exact fit verdict from llama.cpp itself (llama-fit-params):
@@ -2249,8 +2331,12 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
         trial, label = _apply_variant(base, {})
         load_ok, b = _run_trial(model_id, trial, port, f"stage1 baseline {label}", path_map=pmap)
         if not load_ok or not b.get("ok"):
-            finish("done", ok=False,
-                   detail="baseline failed to load/bench; check log (likely OOM/split)")
+            if _cancelled(model_id):
+                finish("cancelled", ok=False, detail="cancelled by user; nothing saved")
+                _log(model_id, "cancelled — nothing saved")
+            else:
+                finish("done", ok=False,
+                       detail="baseline failed to load/bench; check log (likely OOM/split)")
             return
         consider(b, f"stage1 baseline {label}", trial)
         _baseline_pp = float(b.get("pp_tps") or 0)
