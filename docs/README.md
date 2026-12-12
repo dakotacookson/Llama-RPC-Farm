@@ -41,6 +41,7 @@ help, and `Ctrl`/`⌘` + `K` for the command palette.
 | [testing.md](testing.md) | In-app test bench and the development/e2e test suite |
 | [faq.md](faq.md) | RPC speed, matching GPUs, Windows/macOS, security, common questions |
 | [architecture.md](architecture.md) | Module map, request flow, data flow, what owns what |
+| [ui-design-guide.md](ui-design-guide.md) | UI design system: tokens, layout, chips/buttons/forms/modals, accessibility, responsive rules, agent editor patterns |
 | [api.md](api.md) | HTTP + WebSocket endpoints, grouped by tab |
 | [cli.md](cli.md) | `farmctl`: headless CLI over the same API — status, models, start/stop, launch/unload, tune, assistant/ask, terminal/addons, machines/groups, doctor, snapshot |
 | [host-dependencies.md](host-dependencies.md) | Main-machine host deps (Docker, Node, uv, git): OS/distro/arch-aware detection + install, API/CLI |

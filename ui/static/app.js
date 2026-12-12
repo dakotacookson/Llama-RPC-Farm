@@ -16591,7 +16591,10 @@ async function addonsAgentEdit(slug) {
   }
   const iso = $("#addons-agent-edit-isolated");
   if (iso) {
-    iso.checked = data.isolated !== false && (item.isolated !== false);
+    const on = data.isolated !== false && (item.isolated !== false);
+    iso.dataset.on = on ? "1" : "0";
+    iso.classList.toggle("active", on);
+    iso.setAttribute("aria-pressed", on ? "true" : "false");
     iso.disabled = ro;
   }
   const sel = $("#addons-agent-edit-model");
@@ -16634,7 +16637,7 @@ async function saveAddonsAgentModel() {
         body: $("#addons-agent-edit-body")?.value || "",
         edit: $("#addons-agent-edit-policy")?.value || "ask",
         terminal: $("#addons-agent-edit-terminal")?.value || "ask",
-        isolated: !!$("#addons-agent-edit-isolated")?.checked,
+        isolated: $("#addons-agent-edit-isolated")?.dataset.on === "1",
       });
     }
     const map = { ..._addonsAssigned };
@@ -17333,6 +17336,14 @@ on("#addons-skills-clients-copy", "click", () => copyText(_addonsSkillsClientsTe
 on("#addons-skills-clients-download", "click", addonsDownloadSkillsClients);
 on("#addons-agents-create", "click", addonsCreateAgent);
 on("#addons-agents-refresh", "click", loadAddonsAgents);
+on("#addons-agent-edit-isolated", "click", (e) => {
+  const b = e.currentTarget;
+  if (!b || b.disabled) return;
+  const on = b.dataset.on !== "1";
+  b.dataset.on = on ? "1" : "0";
+  b.classList.toggle("active", on);
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+});
 on("#addons-agent-edit-save", "click", saveAddonsAgentModel);
 document.querySelectorAll("[data-agent-modal-close]").forEach(b => { b.addEventListener("click", () => { document.querySelectorAll("#addons-agent-view-modal, #addons-agent-edit-modal").forEach(m => { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }); _addonsEditing = null; }); });
 document.addEventListener("keydown", (e) => { if (e.key !== "Escape") return; if ($("#addons-agent-edit-modal")?.classList.contains("hidden") === false) { $("#addons-agent-edit-modal").classList.add("hidden"); _addonsEditing = null; } if ($("#addons-agent-view-modal")?.classList.contains("hidden") === false) { $("#addons-agent-view-modal").classList.add("hidden"); } });
