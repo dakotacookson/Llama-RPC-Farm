@@ -775,7 +775,11 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
     if (btn.dataset.tab === "addons-prompts") loadAddonsPrompts();
-    if (btn.dataset.tab === "addons-agents") { loadAddonsAgents(); _asstLoadBackendPicker(); }
+    if (btn.dataset.tab === "addons-agents") {
+      _addonsAgentPane("agent-list");
+      loadAddonsAgents();
+      _asstLoadBackendPicker();
+    }
     if (btn.dataset.tab === "addons-plugins") loadAddonsPlugins();
     if (btn.dataset.tab === "addons-rag") {
       loadMemoryHub();

@@ -647,9 +647,6 @@ async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
 
 
 _BUILTIN_AGENTS = [
-    {"id": "build", "name": "Build", "mode": "primary",
-     "description": "Implement and verify changes in the workspace.",
-     "system": "", "permissions": []},
     {"id": "review", "name": "Review", "mode": "primary",
      "description": "Review changes and report findings by severity.",
      "system": ("Review the current workspace changes. Report findings in "
@@ -5074,11 +5071,12 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         assistant_name = ""
     try:
         _agent_id = str(getattr(c, "agent", "") or
-                        _settings.get("agent_profile") or "build")
+                        _settings.get("agent_profile") or "developer")
         _profile = _agent_profile(owner, store_key, _agent_id,
                                   include_team=True)
-        if not _profile and _agent_id != "build":
-            _profile = _agent_profile(owner, store_key, "build")
+        if not _profile and _agent_id != "developer":
+            _profile = _agent_profile(owner, store_key, "developer",
+                                      include_team=True)
     except Exception:
         _profile = None
     _sections = (getattr(c, "prompt_sections", None)
@@ -12277,11 +12275,12 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
 
     profile = _agent_profile(
         owner, store_key,
-        c.agent or str(settings.get("agent_profile") or "") or "build",
+        c.agent or str(settings.get("agent_profile") or "") or "developer",
         extra=(plugin_catalog.get("agents") or []) if companion_mode else [],
         include_team=True)
     if not profile:
-        profile = _agent_profile(owner, store_key, "build")
+        profile = _agent_profile(owner, store_key, "developer",
+                                 include_team=True)
     if profile and profile.get("model"):
         c.model = str(profile["model"])
     _pmem = (profile or {}).get("memory") or {}
