@@ -16770,7 +16770,7 @@ async function _igChoices(kind) {
   try {
     if (kind === "mcp") {
       const r = await api("GET", "/api/addons/mcp/servers");
-      return (r.servers || []).map(x => ({id: String(x.id || x.namespace || ""),
+      return (r.servers || []).map(x => ({id: String(x.namespace || x.id || ""),
         name: String(x.display_name || x.name || x.namespace || x.id || "")}));
     }
     if (kind === "skills") {
@@ -16884,21 +16884,112 @@ async function _igLoad(kind) {
   _igRenderMembers(root, kind, "new", choices, []);
 }
 
+function _igSplitFrontmatter(text) {
+  const s = String(text || "");
+  if (!s.startsWith("---")) return { meta: {}, body: s };
+  const end = s.indexOf("\n---", 3);
+  if (end < 0) return { meta: {}, body: s };
+  const raw = s.slice(3, end).trim();
+  const meta = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const i = line.indexOf(":");
+    if (i > 0) meta[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return { meta, body: s.slice(end + 4).replace(/^\r?\n/, "") };
+}
+
+function _igItemPane(kind, name) {
+  const root = _igRoot(kind);
+  const wrap = root?.querySelector(`[data-ig-item-pages="${kind}"]`);
+  if (!wrap) return;
+  wrap.hidden = false;
+  wrap.querySelectorAll("[data-ig-item-pane]").forEach(el => {
+    el.hidden = el.dataset.igItemPane !== name;
+  });
+}
+
+function _igItemLabels(kind) {
+  return kind === "skills"
+    ? {name: "Skill name", body: "SKILL.md body", create: "Create skill", save: "Save skill"}
+    : {name: "Prompt name", body: "Prompt body", create: "Create prompt", save: "Save prompt"};
+}
+
+function _igItemFillCreate(kind) {
+  const root = _igRoot(kind);
+  const wrap = root?.querySelector(`[data-ig-item-pages="${kind}"]`);
+  if (!wrap) return;
+  wrap.querySelector("[data-ig-item-new-name]").value = "";
+  wrap.querySelector("[data-ig-item-new-desc]").value = "";
+  wrap.querySelector("[data-ig-item-new-body]").value = "";
+  wrap.querySelector("[data-ig-item-new-msg]").textContent = "";
+}
+
+async function _igItemFillEdit(kind) {
+  const root = _igRoot(kind);
+  const wrap = root?.querySelector(`[data-ig-item-pages="${kind}"]`);
+  if (!wrap) return;
+  const slug = wrap.querySelector("[data-ig-item-select]")?.value || "";
+  if (!slug) return;
+  const msg = wrap.querySelector("[data-ig-item-edit-msg]");
+  if (msg) msg.textContent = "";
+  try {
+    const p = await api("GET", `/api/addons/${kind}/${encodeURIComponent(slug)}`);
+    let meta = p.meta || {};
+    let body = p.body || "";
+    if (kind === "skills") {
+      const split = _igSplitFrontmatter(p.content || "");
+      meta = Object.keys(meta).length ? meta : split.meta;
+      body = split.body;
+    }
+    wrap.querySelector("[data-ig-item-edit-name]").value = meta.name || slug;
+    wrap.querySelector("[data-ig-item-edit-desc]").value = meta.description || "";
+    wrap.querySelector("[data-ig-item-edit-body]").value = body || "";
+    wrap.dataset.editing = slug;
+  } catch (e) { if (msg) msg.textContent = e.message || String(e); }
+}
+
+function _igItemContent(kind, name, desc, body) {
+  return `---\nname: ${name}\ndescription: ${desc}\n---\n\n${body}`;
+}
+
+async function _igItemSave(kind, mode) {
+  const root = _igRoot(kind);
+  const wrap = root?.querySelector(`[data-ig-item-pages="${kind}"]`);
+  if (!wrap) return;
+  const pre = mode === "new" ? "new" : "edit";
+  const msg = wrap.querySelector(`[data-ig-item-${pre}-msg]`);
+  const name = (wrap.querySelector(`[data-ig-item-${pre}-name]`)?.value || "").trim();
+  const desc = (wrap.querySelector(`[data-ig-item-${pre}-desc]`)?.value || "").trim();
+  const body = wrap.querySelector(`[data-ig-item-${pre}-body]`)?.value || "";
+  if (!name || !desc) { if (msg) msg.textContent = "name and description are required"; return; }
+  try {
+    if (mode === "new") {
+      await api("POST", `/api/addons/${kind}`, { name, description: desc, body });
+      if (msg) msg.textContent = "created";
+    } else {
+      const slug = wrap.dataset.editing;
+      await api("PUT", `/api/addons/${kind}/${encodeURIComponent(slug)}`,
+        { content: _igItemContent(kind, name, desc, body) });
+      if (msg) msg.textContent = "saved";
+    }
+    if (kind === "skills") loadAddonsSkills(); else loadAddonsPrompts();
+    await _igLoad(kind);
+  } catch (e) { if (msg) msg.textContent = e.message || String(e); }
+}
+
 function _igEnsurePage(kind) {
   if (_igRoot(kind)) return _igRoot(kind);
   const section = document.querySelector(`section#tab-addons-${kind}`);
   if (!section) return null;
   const label = kind === "mcp" ? "MCP servers" : kind.charAt(0).toUpperCase() + kind.slice(1);
   const itemsLabel = kind === "mcp" ? "Servers" : label;
+  const itemEditable = kind === "skills" || kind === "prompts";
   const header = section.firstElementChild;
   const items = document.createElement("div");
   items.dataset.igItems = kind;
-  const moved = [];
   for (const el of [...section.children]) {
-    if (el === header) continue;
-    moved.push(el);
+    if (el !== header) items.appendChild(el);
   }
-  for (const el of moved) items.appendChild(el);
 
   const nav = document.createElement("div");
   nav.className = "addons-agent-panes";
@@ -16907,6 +16998,7 @@ function _igEnsurePage(kind) {
     <div class="addons-agent-tabgroup">
       <span class="addons-agent-tablabel"><i class="fa-solid fa-list"></i> ${escHtml(itemsLabel)}</span>
       <div class="addons-agent-tabchips">
+        ${itemEditable ? '<button type="button" class="hw-chip" data-ig-section="item-create"><span class="chip-name">Create</span></button><button type="button" class="hw-chip" data-ig-section="item-edit"><span class="chip-name">Edit</span></button>' : ''}
         <button type="button" class="hw-chip active" data-ig-section="items"><span class="chip-name">List</span></button>
       </div>
     </div>
@@ -16918,6 +17010,48 @@ function _igEnsurePage(kind) {
         <button type="button" class="hw-chip" data-ig-section="list"><span class="chip-name">List</span></button>
       </div>
     </div>`;
+
+  let itemPages = null;
+  if (itemEditable) {
+    const L = _igItemLabels(kind);
+    itemPages = document.createElement("div");
+    itemPages.dataset.igItemPages = kind;
+    itemPages.hidden = true;
+    itemPages.innerHTML = `
+      <div class="card">
+        <div data-ig-item-pane="create" hidden>
+          <h3 style="margin:0 0 8px">${escHtml(L.create)}</h3>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <input data-ig-item-new-name placeholder="${escHtml(L.name)}" style="min-width:180px">
+            <input data-ig-item-new-desc placeholder="Description" style="flex:1;min-width:220px">
+          </div>
+          <label style="display:block;margin-top:8px">${escHtml(L.body)}
+            <textarea data-ig-item-new-body rows="10" style="width:100%;box-sizing:border-box"></textarea>
+          </label>
+          <div class="row" style="gap:8px;align-items:center;margin-top:10px">
+            <button class="small" data-ig-item-new-save><i class="fa-solid fa-plus"></i> ${escHtml(L.create)}</button>
+            <span class="hint" data-ig-item-new-msg></span>
+          </div>
+        </div>
+        <div data-ig-item-pane="edit" hidden>
+          <h3 style="margin:0 0 8px">Edit ${kind === "skills" ? "skill" : "prompt"}</h3>
+          <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+            <select data-ig-item-select style="min-width:280px"></select>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <input data-ig-item-edit-name placeholder="${escHtml(L.name)}" style="min-width:180px">
+            <input data-ig-item-edit-desc placeholder="Description" style="flex:1;min-width:220px">
+          </div>
+          <label style="display:block;margin-top:8px">${escHtml(L.body)}
+            <textarea data-ig-item-edit-body rows="10" style="width:100%;box-sizing:border-box"></textarea>
+          </label>
+          <div class="row" style="gap:8px;align-items:center;margin-top:10px">
+            <button class="small" data-ig-item-edit-save><i class="fa-solid fa-floppy-disk"></i> ${escHtml(L.save)}</button>
+            <span class="hint" data-ig-item-edit-msg></span>
+          </div>
+        </div>
+      </div>`;
+  }
 
   const page = document.createElement("div");
   page.className = "addon-item-groups-page";
@@ -16967,25 +17101,39 @@ function _igEnsurePage(kind) {
     </div>`;
 
   header.insertAdjacentElement("afterend", nav);
-  nav.insertAdjacentElement("afterend", page);
+  let cursor = nav;
+  if (itemPages) { cursor.insertAdjacentElement("afterend", itemPages); cursor = itemPages; }
+  cursor.insertAdjacentElement("afterend", page);
   page.insertAdjacentElement("afterend", items);
 
   nav.querySelectorAll("[data-ig-section]").forEach(b => {
-    b.onclick = () => {
+    b.onclick = async () => {
       const sec = b.dataset.igSection;
       nav.querySelectorAll("[data-ig-section]").forEach(x => {
         const on = x === b;
         x.classList.toggle("active", on);
         x.setAttribute("aria-pressed", on ? "true" : "false");
       });
-      if (sec === "items") {
-        items.hidden = false;
-        page.hidden = true;
-      } else {
-        items.hidden = true;
-        page.hidden = false;
+      items.hidden = sec !== "items";
+      page.hidden = !["create", "edit", "list"].includes(sec);
+      if (itemPages) itemPages.hidden = !["item-create", "item-edit"].includes(sec);
+      if (!["items", "item-create", "item-edit"].includes(sec)) {
         _igPane(kind, sec);
         if (!(_itemGroupsState[kind] || {}).loaded) _igLoad(kind).catch(() => {});
+      }
+      if (sec === "item-create") {
+        _igItemFillCreate(kind);
+        if (!(_itemGroupsState[kind] || {}).loaded) await _igLoad(kind).catch(() => {});
+        _igItemPane(kind, "create");
+      }
+      if (sec === "item-edit") {
+        if (!(_itemGroupsState[kind] || {}).loaded) await _igLoad(kind).catch(() => {});
+        const st = _itemGroupsState[kind] || {};
+        const sel = itemPages.querySelector("[data-ig-item-select]");
+        sel.innerHTML = (st.choices || []).map(x =>
+          `<option value="${escHtml(x.id)}">${escHtml(x.name || x.id)}</option>`).join("");
+        _igItemPane(kind, "edit");
+        await _igItemFillEdit(kind);
       }
     };
   });
@@ -16997,6 +17145,11 @@ function _igEnsurePage(kind) {
     const gid = page.querySelector("[data-ig-select]").value;
     _igFillEdit(kind, (st.groups || []).find(g => String(g.id) === gid));
   };
+  if (itemPages) {
+    itemPages.querySelector("[data-ig-item-new-save]").onclick = () => _igItemSave(kind, "new");
+    itemPages.querySelector("[data-ig-item-edit-save]").onclick = () => _igItemSave(kind, "edit");
+    itemPages.querySelector("[data-ig-item-select]").onchange = () => _igItemFillEdit(kind);
+  }
   return page;
 }
 
