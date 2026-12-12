@@ -151,38 +151,37 @@ def _permissions(meta: dict) -> list:
     return out
 
 
-def _memory(meta: dict, slug: str) -> dict:
-    raw = meta.get("memory")
-    if isinstance(raw, str):
-        raw = {"mode": raw}
-    if not isinstance(raw, dict):
-        raw = {}
-    mode = str(raw.get("mode") or "inherit").strip().lower()
-    scope = str(raw.get("scope") or meta.get("memory_scope") or "").strip()
-    collection = str(raw.get("collection") or
-                     meta.get("memory_collection") or "").strip()
-    obsidian = str(raw.get("obsidian_folder") or
-                   meta.get("obsidian_folder") or "").strip()
-    if mode == "isolated" and not scope:
-        scope = "agent:" + slug
-    read = raw.get("read")
-    if isinstance(read, str):
-        read = [read]
-    if not isinstance(read, list):
-        read = [scope] if scope else None
-    write = raw.get("write")
-    if isinstance(write, str):
-        write = [write]
-    if not isinstance(write, list):
-        write = [scope] if scope else []
+def memory_for(slug: str) -> dict:
+    """Deterministic memory partition derived from the agent id.
+
+    Never read scope/collection/folder names from frontmatter: an AI-written
+    agent profile must not be able to point at another agent's memory.
+    """
+    slug = str(slug or "").strip()
+    scope = "agent:" + slug
     return {
-        "mode": mode,
+        "mode": "isolated",
         "scope": scope,
-        "collection": collection,
-        "obsidian_folder": obsidian,
-        "read": [str(x) for x in (read or []) if str(x).strip()] or None,
-        "write": [str(x) for x in (write or []) if str(x).strip()],
+        "collection": "agent-" + slug,
+        "obsidian_folder": "Agents/" + slug,
+        "read": [scope, "org:*", "team:*"],
+        "write": [scope],
     }
+
+
+def ensure_memory(slug: str) -> None:
+    """Create the agent's Obsidian folder. Brain/Qdrant partitions are lazy."""
+    slug = str(slug or "").strip()
+    if not slug:
+        return
+    try:
+        from . import obsidian
+        vault = str(obsidian.settings().get("vault_dir") or "").strip()
+        if vault and os.path.isdir(vault):
+            path = os.path.join(vault, "Agents", slug)
+            os.makedirs(path, exist_ok=True)
+    except Exception:
+        pass
 
 
 def _profile(slug: str, text: str) -> dict:
@@ -196,7 +195,7 @@ def _profile(slug: str, text: str) -> dict:
         "model": "" if str(meta.get("model") or "").lower() in (
             "", "inherit") else str(meta.get("model") or ""),
         "permissions": _permissions(meta),
-        "memory": _memory(meta, slug),
+        "memory": memory_for(slug),
         "custom": True,
     }
 
@@ -256,6 +255,7 @@ def _write_agent(slug: str, text: str, guard=None):
         f.write(text)
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
+    ensure_memory(slug)
     return slug
 
 

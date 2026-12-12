@@ -5,11 +5,6 @@ model: inherit
 permission:
   edit: allow
   bash: allow
-memory:
-  mode: isolated
-  scope: agent:devops
-  read: [agent:devops, "org:*", "team:*"]
-  write: [agent:devops]
 ---
 
 # DevOps — Llama RPC Farm

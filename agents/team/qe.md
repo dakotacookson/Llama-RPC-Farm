@@ -5,11 +5,6 @@ model: inherit
 permission:
   edit: allow
   bash: allow
-memory:
-  mode: isolated
-  scope: agent:qe
-  read: [agent:qe, "org:*", "team:*"]
-  write: [agent:qe]
 ---
 
 # Quality Engineer — Llama RPC Farm
