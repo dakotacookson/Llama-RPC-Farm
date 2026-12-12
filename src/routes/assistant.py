@@ -647,18 +647,9 @@ async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
     return f"[denied] user rejected {action} on '{resource}'"
 
 
-_BUILTIN_AGENTS = [
-    {"id": "review", "name": "Review", "mode": "primary",
-     "description": "Review changes and report findings by severity.",
-     "system": ("Review the current workspace changes. Report findings in "
-                "severity order with file and line references. Do not edit."),
-     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
-]
+_BUILTIN_AGENTS = []
 
 _BUILTIN_COMMANDS = [
-    {"name": "review", "description": "Review the current workspace changes.",
-     "template": ("Review the current workspace changes. Report findings in "
-                  "severity order with file and line references. $ARGUMENTS")},
     {"name": "explain", "description": "Explain the selected code or path.",
      "template": "Explain this clearly with short examples: $ARGUMENTS"},
 ]
