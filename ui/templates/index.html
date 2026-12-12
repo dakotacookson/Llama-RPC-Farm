@@ -2351,16 +2351,30 @@ technical | bugs, errors, login problems</textarea></label>
         <span id="addons-agents-status" class="serving-ind">…</span>
         <button class="small" id="addons-agents-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
       </div>
-      <p class="hint" style="margin:12px 0">Custom agents are gated to the access key that created them (admins see all). They are Markdown role files, not a catalog. Use the Harness with <code>spawn_agents agent=&lt;id&gt;</code> or board roles.</p>
-      <div class="row" id="addons-agent-panes" style="gap:6px;flex-wrap:wrap;margin:0 0 12px;align-items:center">
-        <span class="hint" style="margin-right:4px">Agents</span>
-        <button type="button" class="hw-chip" data-agent-pane-btn="agent-create"><span class="chip-name">Create</span></button>
-        <button type="button" class="hw-chip" data-agent-pane-btn="agent-edit"><span class="chip-name">Edit</span></button>
-        <button type="button" class="hw-chip active" data-agent-pane-btn="agent-list"><span class="chip-name">List</span></button>
-        <span class="hint" style="margin:0 4px 0 16px">Groups</span>
-        <button type="button" class="hw-chip" data-agent-pane-btn="group-create"><span class="chip-name">Create</span></button>
-        <button type="button" class="hw-chip" data-agent-pane-btn="group-edit"><span class="chip-name">Edit</span></button>
-        <button type="button" class="hw-chip" data-agent-pane-btn="group-list"><span class="chip-name">List</span></button>
+      <div class="addons-agent-intro">
+        <div class="addons-agent-intro-icon"><i class="fa-solid fa-shield-halved"></i></div>
+        <div>
+          <b>Private roles, scoped to your key</b>
+          <div class="hint">Custom agents belong to the access key that created them; admins see all. They are Markdown role files, not a catalog. Use the Harness with <code>spawn_agents agent=&lt;id&gt;</code> or board roles.</div>
+        </div>
+      </div>
+      <div class="addons-agent-panes" id="addons-agent-panes">
+        <div class="addons-agent-tabgroup">
+          <span class="addons-agent-tablabel"><i class="fa-solid fa-robot"></i> Agents</span>
+          <div class="addons-agent-tabchips">
+            <button type="button" class="hw-chip" data-agent-pane-btn="agent-create"><span class="chip-name">Create</span></button>
+            <button type="button" class="hw-chip" data-agent-pane-btn="agent-edit"><span class="chip-name">Edit</span></button>
+            <button type="button" class="hw-chip active" data-agent-pane-btn="agent-list"><span class="chip-name">List</span></button>
+          </div>
+        </div>
+        <div class="addons-agent-tabgroup">
+          <span class="addons-agent-tablabel"><i class="fa-solid fa-layer-group"></i> Groups</span>
+          <div class="addons-agent-tabchips">
+            <button type="button" class="hw-chip" data-agent-pane-btn="group-create"><span class="chip-name">Create</span></button>
+            <button type="button" class="hw-chip" data-agent-pane-btn="group-edit"><span class="chip-name">Edit</span></button>
+            <button type="button" class="hw-chip" data-agent-pane-btn="group-list"><span class="chip-name">List</span></button>
+          </div>
+        </div>
       </div>
       <div class="card" data-agent-pane="group-list" hidden>
         <h3 style="margin:0 0 8px">Agent groups</h3>
@@ -2387,7 +2401,6 @@ technical | bugs, errors, login problems</textarea></label>
         <h3 style="margin:0 0 8px">Edit agent group</h3>
         <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
           <select id="addons-agent-group-edit-select" style="min-width:260px"></select>
-          <button class="small" id="addons-agent-group-edit-open"><i class="fa-solid fa-pen"></i> Open editor</button>
         </div>
         <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
           <input id="addons-agent-group-name" placeholder="Group name" style="min-width:160px">
@@ -2425,48 +2438,12 @@ technical | bugs, errors, login problems</textarea></label>
       </div>
       <div class="card" data-agent-pane="agent-edit" hidden>
         <h3 style="margin:0 0 8px">Edit agent</h3>
-        <p class="hint" style="margin:0 0 8px">Choose an agent, then open the editor.</p>
+        <p class="hint" style="margin:0 0 8px">Choose an agent; the form loads below.</p>
         <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
           <select id="addons-agent-edit-select" style="min-width:280px"></select>
-          <button class="small" id="addons-agent-edit-open"><i class="fa-solid fa-pen"></i> Open editor</button>
           <button class="small" id="addons-agent-access-check"><i class="fa-solid fa-shield-halved"></i> Check tool access</button>
         </div>
-        <pre id="addons-agent-access-out" class="log-box hidden" style="white-space:pre-wrap;max-height:40vh;overflow:auto;margin-top:8px"></pre>
-      </div>
-      <div class="card" data-agent-pane="agent-list">
-        <h3 style="margin:0 0 8px">Serve agents to other tools</h3>
-        <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
-          <input id="addons-agents-serve-url" readonly style="flex:1; min-width:260px">
-          <button class="small" id="addons-agents-copy-url">Copy URL</button>
-          <button class="small" id="addons-agents-export"><i class="fa-solid fa-file-zipper"></i> Download .zip</button>
-        </div>
-        <p class="hint" style="margin:6px 0 0">Point a client at this URL for an <code>index.json</code> manifest plus <code>&lt;id&gt;.md</code> files. Header auth with <code>Authorization: Bearer &lt;key&gt;</code> also works. Treat the scoped URL as a secret.</p>
-      </div>
-      <div class="card" data-agent-pane="agent-list">
-        <h3 style="margin:0 0 8px">Available agents</h3>
-        <p class="hint" style="margin:0 0 8px">Select <b>Edit</b> on an agent to set the model it runs on. Any model you can pick in Harness Chat works, including Ollama Cloud, custom providers, and cloud harnesses (Claude Code).</p>
-        <div id="addons-agents-list"><span class="hint">loading…</span></div>
-      </div>
-      <div id="addons-agent-view-modal" class="modal hidden" aria-hidden="true">
-        <div class="modal-backdrop" data-agent-modal-close></div>
-        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="addons-agent-view-title" style="max-width:780px">
-          <div class="modal-header">
-            <h3 id="addons-agent-view-title"><i class="fa-solid fa-robot"></i> Agent</h3>
-            <button type="button" class="small" data-agent-modal-close aria-label="Close">✕</button>
-          </div>
-          <div class="modal-body">
-            <pre id="addons-agents-view" class="log-box" style="white-space:pre-wrap;max-height:62vh;overflow:auto">Select an agent.</pre>
-          </div>
-        </div>
-      </div>
-      <div id="addons-agent-edit-modal" class="modal hidden" aria-hidden="true">
-        <div class="modal-backdrop" data-agent-modal-close></div>
-        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="addons-agent-edit-title" style="max-width:640px">
-          <div class="modal-header">
-            <h3 id="addons-agent-edit-title"><i class="fa-solid fa-pen"></i> Edit agent</h3>
-            <button type="button" class="small" data-agent-modal-close aria-label="Close">✕</button>
-          </div>
-          <div class="modal-body">
+
             <p class="hint" id="addons-agent-edit-desc" style="margin:0 0 10px"></p>
             <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
               <label style="flex:1;min-width:220px">Name <input id="addons-agent-edit-name" style="width:100%"></label>
@@ -2511,9 +2488,32 @@ technical | bugs, errors, login problems</textarea></label>
             </div>
             <div class="row" style="gap:8px; align-items:center; margin-top:14px">
               <button type="button" class="small" id="addons-agent-edit-save"><i class="fa-solid fa-floppy-disk"></i> Save agent</button>
-              <button type="button" class="small" data-agent-modal-close>Cancel</button>
               <span id="addons-agent-edit-msg" class="hint"></span>
             </div>
+      </div>
+      <div class="card" data-agent-pane="agent-list">
+        <h3 style="margin:0 0 8px">Serve agents to other tools</h3>
+        <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
+          <input id="addons-agents-serve-url" readonly style="flex:1; min-width:260px">
+          <button class="small" id="addons-agents-copy-url">Copy URL</button>
+          <button class="small" id="addons-agents-export"><i class="fa-solid fa-file-zipper"></i> Download .zip</button>
+        </div>
+        <p class="hint" style="margin:6px 0 0">Point a client at this URL for an <code>index.json</code> manifest plus <code>&lt;id&gt;.md</code> files. Header auth with <code>Authorization: Bearer &lt;key&gt;</code> also works. Treat the scoped URL as a secret.</p>
+      </div>
+      <div class="card" data-agent-pane="agent-list">
+        <h3 style="margin:0 0 8px">Available agents</h3>
+        <p class="hint" style="margin:0 0 8px">Select <b>Edit</b> on an agent to set the model it runs on. Any model you can pick in Harness Chat works, including Ollama Cloud, custom providers, and cloud harnesses (Claude Code).</p>
+        <div id="addons-agents-list"><span class="hint">loading…</span></div>
+      </div>
+      <div id="addons-agent-view-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" data-agent-modal-close></div>
+        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="addons-agent-view-title" style="max-width:780px">
+          <div class="modal-header">
+            <h3 id="addons-agent-view-title"><i class="fa-solid fa-robot"></i> Agent</h3>
+            <button type="button" class="small" data-agent-modal-close aria-label="Close">✕</button>
+          </div>
+          <div class="modal-body">
+            <pre id="addons-agents-view" class="log-box" style="white-space:pre-wrap;max-height:62vh;overflow:auto">Select an agent.</pre>
           </div>
         </div>
       </div>

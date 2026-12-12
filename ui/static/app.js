@@ -16586,10 +16586,11 @@ function renderAddonsAgents(list) {
   });
 }
 
-async function addonsAgentEdit(slug) {
-  const modal = $("#addons-agent-edit-modal");
-  if (!modal) return;
+async function addonsAgentEdit(slug, switchPane = true) {
   _addonsEditing = slug;
+  if (switchPane) _addonsAgentPane("agent-edit");
+  const editSel = $("#addons-agent-edit-select");
+  if (editSel) editSel.value = slug;
   try {
     if (!_asst.cfg) _asst.cfg = await api("GET", "/api/assistant/config");
     if (!Array.isArray(_asstHarnessBackends)) {
@@ -16648,9 +16649,6 @@ async function addonsAgentEdit(slug) {
   }
   const msg = $("#addons-agent-edit-msg");
   if (msg) msg.textContent = "";
-  modal.classList.remove("hidden");
-  modal.setAttribute("aria-hidden", "false");
-  setTimeout(() => $("#addons-agent-edit-model")?.focus(), 0);
 }
 
 async function saveAddonsAgentModel() {
@@ -16682,14 +16680,7 @@ async function saveAddonsAgentModel() {
     _addonsAssigned = map;
     if (msg) msg.textContent = "saved";
     loadAddonsAgents();
-    setTimeout(() => {
-      const c = $("#addons-agent-edit-modal");
-      if (c) {
-        c.classList.add("hidden");
-        c.setAttribute("aria-hidden", "true");
-      }
-      _addonsEditing = null;
-    }, 400);
+    setTimeout(() => { _addonsEditing = null; }, 400);
   } catch (e) {
     if (msg) msg.textContent = e.message || String(e);
   }
@@ -16744,11 +16735,11 @@ function _addonsRefreshGroupEditSelect() {
   if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
 }
 
-function addonsAgentGroupEdit(gid) {
+function addonsAgentGroupEdit(gid, switchPane = true) {
   const g = _addonsAgentGroups.find(x => String(x.id) === String(gid)) || {
     id: gid, name: gid};
   _addonsGroupEditing = String(g.id || "");
-  _addonsAgentPane("group-edit");
+  if (switchPane) _addonsAgentPane("group-edit");
   const sel = $("#addons-agent-group-edit-select");
   if (sel) sel.value = _addonsGroupEditing;
   $("#addons-agent-group-name").value = g.name || g.id || "";
@@ -17560,11 +17551,27 @@ on("#addons-agent-group-clear", "click", _addonsGroupClear);
 on("#addons-agent-panes", "click", (e) => {
   const b = e.target.closest("[data-agent-pane-btn]");
   if (!b) return;
-  _addonsAgentPane(b.dataset.agentPaneBtn);
+  const name = b.dataset.agentPaneBtn;
+  _addonsAgentPane(name);
+  if (name === "group-edit") {
+    const gid = $("#addons-agent-group-edit-select")?.value || "";
+    if (gid) addonsAgentGroupEdit(gid, false);
+  } else if (name === "agent-edit") {
+    const slug = $("#addons-agent-edit-select")?.value || "";
+    if (slug) addonsAgentEdit(slug, false);
+  }
 });
 on("#addons-agent-edit-open", "click", () => {
   const slug = $("#addons-agent-edit-select")?.value || "";
   if (slug) addonsAgentEdit(slug);
+});
+on("#addons-agent-edit-select", "change", () => {
+  const slug = $("#addons-agent-edit-select")?.value || "";
+  if (slug) addonsAgentEdit(slug);
+});
+on("#addons-agent-group-edit-select", "change", () => {
+  const gid = $("#addons-agent-group-edit-select")?.value || "";
+  if (gid) addonsAgentGroupEdit(gid);
 });
 on("#addons-agent-access-check", "click", async () => {
   const slug = $("#addons-agent-edit-select")?.value || "";
