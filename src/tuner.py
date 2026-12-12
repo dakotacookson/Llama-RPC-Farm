@@ -748,7 +748,8 @@ def start_tune(model_id, target_tps=None, port=18399,
             return job_status(model_id)
         port = _pick_port(port)
         _JOBS[model_id] = {"model_id": model_id, "state": "running",
-                           "log": [], "target_tps": target_tps, "port": port}
+                           "log": [], "target_tps": target_tps, "port": port,
+                           "progress": {"pct": 1, "step": "starting", "items": {}}}
     _log(model_id, f"tune port {port}")
     t = threading.Thread(target=_tune_worker,
                          args=(model_id, target_tps, port, try_mtp_off),
@@ -777,6 +778,28 @@ def _log(model_id, msg):
             j.setdefault("log", []).append(
                 f"{time.strftime('%H:%M:%S')} {msg}")
             j["log"] = j["log"][-200:]
+
+
+# share of the stock search done when a stage starts (stages run in this order; some are skipped)
+STAGE_PCT = {"stage0": 3, "stage1": 8, "stage2": 18, "stage2c": 24, "stage2b": 28, "stage3": 36, "stage3b": 42,
+             "stage3c": 48, "stage3d": 56, "stage4": 64, "stage4b": 70, "stage4c": 76, "stage5": 80, "stage5b": 84,
+             "stage5c": 88, "stage5d": 92}
+
+
+def set_progress(model_id, pct=None, step=None, items=None):
+    """progress shown while a Tune runs: pct only moves forward; step is the current action; items is a per-machine
+    state map (Cascade probes)"""
+    with _JOB_LOCK:
+        j = _JOBS.get(model_id)
+        if j is None:
+            return
+        p = j.setdefault("progress", {"pct": 0, "step": "", "items": {}})
+        if pct is not None:
+            p["pct"] = max(p.get("pct", 0), min(100, int(pct)))
+        if step is not None:
+            p["step"] = str(step)
+        if items:
+            p.setdefault("items", {}).update(items)
 
 
 def _parse_placement(bench_log):
@@ -1433,6 +1456,7 @@ def _run_trial(model_id, trial, port, label, path_map=None):
     tmp_id = f"{model_id}__tune_tmp"
     if _cancelled(model_id):
         return False, {"ok": False, "error": "cancelled"}
+    set_progress(model_id, STAGE_PCT.get(str(label).split(" ", 1)[0]), f"trial: {label}")
     # NOTE: no history-reuse. Reused numbers once crowned a 130 tok/s
     # local-only rung as the reference inside an RPC tune (same labels,
     # different hardware) and every downstream stage inherited the
@@ -1827,6 +1851,8 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
     def finish(state, **kw):
         with _JOB_LOCK:
             _JOBS[model_id].update({"state": state, **kw})
+            if state != "running":
+                _JOBS[model_id].setdefault("progress", {"items": {}}).update(pct=100, step=state)
 
     try:
         # ONE-button flow: safe defaults first (locked ctx kept,

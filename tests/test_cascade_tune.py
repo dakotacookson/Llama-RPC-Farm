@@ -225,3 +225,26 @@ def test_launch_does_not_apply_to_other_binaries_or_unplanned_models():
     assert not cascade_launch.applies({"llama_bin": "~/llama.cpp/build/bin/llama-server",
                                        "cascade_plan": {"layout": [{"machine": "a"}]}})
     assert not cascade_launch.applies({"llama_bin": "/opt/c/llama-cascade-server"})
+
+
+def test_tune_progress_only_moves_forward_and_tracks_machines():
+    tuner._JOBS["p-test"] = {"model_id": "p-test", "state": "running", "log": [],
+                             "progress": {"pct": 1, "step": "starting", "items": {}}}
+    try:
+        tuner.set_progress("p-test", 40, "probing", {"aibox1": "probing"})
+        tuner.set_progress("p-test", 20, "later step", {"winbox": "probed"})
+        p = tuner.job_status("p-test")["progress"]
+        assert p["pct"] == 40 and p["step"] == "later step"
+        assert p["items"] == {"aibox1": "probing", "winbox": "probed"}
+        tuner.set_progress("missing-job", 50)  # no job: no error
+    finally:
+        tuner._JOBS.pop("p-test", None)
+
+
+def test_every_stock_stage_has_a_progress_share():
+    import re
+    src = open(tuner.__file__, encoding="utf-8").read()
+    stages = set(re.findall(r"\bstage\d[a-z]?\b", src))
+    assert stages <= set(tuner.STAGE_PCT)
+    pcts = [tuner.STAGE_PCT[k] for k in tuner.STAGE_PCT]
+    assert all(0 < x < 100 for x in pcts)

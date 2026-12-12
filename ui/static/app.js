@@ -5299,6 +5299,8 @@ function modelFormLoad(m, isEdit) {
   $("#mo-order-policy").value = m.device_order_policy || "vram-first";
   applyTensorModeUI();
   $("#mo-llama-bin").value = m.llama_bin || "";
+  _moBoxBins = Object.assign({}, m.llama_bins || {});
+  renderMoBoxBins();
   if (!m.llama_bin) getAppSettings().then(s => {
     if (!$("#mo-llama-bin").value) {
       $("#mo-llama-bin").value = s.llama_bin
@@ -5933,6 +5935,7 @@ function updateAdvancedBadge(){
     if (!manifestHiddenPanels().includes("tensor_split")
         && $("#mo-order-policy")?.value && $("#mo-order-policy").value!=="as-selected") n++;
     if ($("#mo-llama-bin")?.value.trim()) n++;
+    if (Object.keys(collectBoxBins()).length) n++;
     if ($("#mo-pinned")?.checked) n++;
     if ($("#mo-ttl")?.value.trim()) n++;
     const flagCount = document.querySelectorAll("#flags-container .flag-row").length;
@@ -6238,6 +6241,7 @@ async function saveModelForm(btn, skipArm = false) {
     fit_margin: parseInt($("#mo-fit-margin").value, 10) || 1024,
     fit_ram_allow: parseInt($("#mo-fit-ram-allow").value, 10) || 0,
     llama_bin: $("#mo-llama-bin").value.trim(),
+    llama_bins: collectBoxBins(),
     servers: Array.from(machineNames),
     group: grp,
     pinned: $("#mo-pinned")?.checked || false,
@@ -6630,6 +6634,49 @@ function formHardware() {
 }
 
 let _tuneTimer = null;
+// Overlay shown while a Tune runs (stock or Cascade): progress bar, current step, per-machine probe states, log tail
+function tuneOverlay(modelId, s, t0) {
+  let back = document.getElementById("tune-overlay");
+  if (!back) {
+    back = document.createElement("div");
+    back.id = "tune-overlay";
+    back.style.cssText = "position:fixed;inset:0;z-index:10000;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:20px";
+    back.innerHTML = '<div style="max-width:620px;width:100%;max-height:85vh;overflow:auto;background:var(--surface,#1b1f2a);color:var(--text,#e6e9ef);border:1px solid var(--border-soft,#333);border-radius:12px;padding:18px;box-shadow:0 12px 48px #000a">'
+      + '<div id="to-title" style="font-weight:600;font-size:1.05em;margin-bottom:12px"></div>'
+      + '<div style="height:12px;border-radius:6px;background:var(--border-soft,#333);overflow:hidden"><div id="to-bar" style="height:100%;width:0;background:var(--accent,#4c8bf5);transition:width .6s"></div></div>'
+      + '<div style="display:flex;justify-content:space-between;margin:6px 0 10px;font-size:.9em"><span id="to-step"></span><span id="to-pct" class="muted"></span></div>'
+      + '<div id="to-items" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px"></div>'
+      + '<pre id="to-log" style="max-height:180px;overflow:auto;font-size:.8em;margin:0 0 12px;white-space:pre-wrap"></pre>'
+      + '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="small" id="to-cancel">Cancel tune</button><button type="button" class="small" id="to-hide">Hide</button></div></div>';
+    document.body.appendChild(back);
+    back.querySelector("#to-hide").onclick = () => back.remove();
+    back.querySelector("#to-cancel").onclick = async (e) => {
+      e.target.disabled = true; e.target.textContent = "cancelling…";
+      try { await api("POST", `/api/models/${encodeURIComponent(modelId)}/tune/cancel`); } catch (err) { toast(err.message || "cancel failed", "bad"); }
+    };
+  }
+  const running = !s || s.state === "running";
+  const p = (s && s.progress) || {};
+  const pct = running ? Math.min(99, p.pct || 1) : 100;
+  const secs = Math.round((Date.now() - t0) / 1000);
+  const el = `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s`;
+  const engine = (s && s.engine === "cascade") || (s && s.winner && s.winner.engine === "cascade") ? "Cascade " : "";
+  back.querySelector("#to-title").textContent = running ? `${engine}Tuner is running: ${modelId}`
+    : (s.ok ? `Tune finished: ${modelId}` : `Tune stopped: ${modelId}`);
+  const bar = back.querySelector("#to-bar");
+  bar.style.width = pct + "%";
+  bar.style.background = running ? "var(--accent,#4c8bf5)" : (s.ok ? "var(--ok,#3a3)" : "var(--bad,#c33)");
+  back.querySelector("#to-step").textContent = running ? (p.step || "starting") : (s.ok ? (s.winner && (s.winner.summary || `${s.winner.tps} tok/s`)) || "saved" : (s.detail || s.state));
+  back.querySelector("#to-pct").textContent = `${pct}% · ${el}`;
+  back.querySelector("#to-items").innerHTML = Object.entries(p.items || {}).map(([k, v]) =>
+    `<span class="hw-chip" style="cursor:default">${escHtml(k)}: ${escHtml(v)}</span>`).join("");
+  back.querySelector("#to-log").textContent = ((s && s.log) || []).slice(-8).join("\n");
+  if (!running) {
+    const c = back.querySelector("#to-cancel"); if (c) c.remove();
+    back.querySelector("#to-hide").textContent = "Close";
+  }
+}
+
 async function tuneStart(modelId, btn) {
   const box = $("#model-test-results");
   if (!box) { toast("UI stale — hard-refresh", "bad"); return; }
@@ -6639,10 +6686,14 @@ async function tuneStart(modelId, btn) {
     // no target_tps: server picks topology default (25 local, 20 RPC)
     await api("POST", `/api/models/${encodeURIComponent(modelId)}/tune/start`, { try_mtp_off: true });
   } catch (err) { box.innerHTML = `<p class="status-bad">Tune failed to start: ${escHtml(err.message)}</p>`; return; }
+  const t0 = Date.now();
+  document.getElementById("tune-overlay")?.remove();
+  tuneOverlay(modelId, null, t0);
   if (_tuneTimer) clearInterval(_tuneTimer);
   _tuneTimer = setInterval(async () => {
     try {
       const s = await api("GET", `/api/models/${encodeURIComponent(modelId)}/tune/status`);
+      if (document.getElementById("tune-overlay")) tuneOverlay(modelId, s, t0);
       const log = (s.log || []).slice(-15).map(l => escHtml(l)).join("\n");
       const w = s.winner && s.winner.engine === "cascade" ? `Cascade ${s.winner.summary}${s.winner.probe_cached ? " (probe report reused)" : ""}`
         : s.winner ? `ctx=${s.winner["ctx-size"]} kv=${s.winner.kv} mtp=${s.winner.mtp}${s.winner.mtp_n ? "/n" + s.winner.mtp_n : ""} split=${s.winner.split || "fit"} ub=${s.winner.ubatch} fa=${s.winner.flash} ${s.winner.tps} tok/s headroom=${s.winner.min_free_gb ?? "?"}GB ${s.winner.safe ? "SAFE" : "UNSAFE"}` : "";
@@ -6763,6 +6814,34 @@ function renderDeviceOrderPreview(container, machines){
   host.innerHTML = `<div class="dev-order-label">${escHtml(label)}</div><div class="dev-pills">${body}</div>`;
 }
 
+// per-box binary override: the server binary this model runs on each selected peer box (a Windows box needs its own
+// path); empty = the binary above on Linux boxes, else the box's default
+let _moBoxBins = {};
+function renderMoBoxBins() {
+  const row = $("#mo-box-bins-row"), box = $("#mo-box-bins");
+  if (!row || !box) return;
+  const chipList = $("#mo-servers-chip-list");
+  const machines = chipList?._machinesData || [];
+  const picked = new Set();
+  chipList?.querySelectorAll("input[type=checkbox]:checked").forEach(cb => picked.add(cb.dataset.machine));
+  const peers = machines.filter(mac => picked.has(mac.name) && mac.role !== "master");
+  row.hidden = !peers.length;
+  box.innerHTML = peers.map(mac => {
+    const win = (mac.os || "") === "windows";
+    return '<label class="wide" style="display:flex;gap:8px;align-items:center;margin:2px 0"><span style="min-width:110px">' + escHtml(mac.name) + (win ? " <small>(Windows)</small>" : "") + '</span><input data-box-bin="' + escHtml(mac.name) + '" value="' + escHtml(_moBoxBins[mac.name] || "") + '" placeholder="' + (win ? "box default (full .exe path to override)" : "same as above") + '" style="flex:1"></label>';
+  }).join("");
+  box.querySelectorAll("input[data-box-bin]").forEach(inp => {
+    inp.oninput = () => { _moBoxBins[inp.dataset.boxBin] = inp.value.trim(); updateAdvancedBadge(); };
+  });
+}
+function collectBoxBins() {
+  const out = {};
+  $("#mo-box-bins")?.querySelectorAll("input[data-box-bin]").forEach(inp => {
+    if (inp.value.trim()) out[inp.dataset.boxBin] = inp.value.trim();
+  });
+  return out;
+}
+
 async function renderModelServers(m) {
   const chipList = $("#mo-servers-chip-list");
   const modelServers = new Set(m.servers || []);
@@ -6816,6 +6895,7 @@ async function renderModelServers(m) {
       const chip = cb.closest('.hw-chip, .ram-chip');
       if (chip) chip.classList.toggle('active', cb.checked);
       updateServersFromHardware(selectedHardware, machines, chipList);
+      renderMoBoxBins();
       try { renderDeviceOrderPreview(chipList, machines); }
       catch (e) { console.warn("[ui] device-order preview failed", e); }
     };
@@ -6824,6 +6904,7 @@ async function renderModelServers(m) {
   syncAllHwChips();
 
   updateServersFromHardware(selectedHardware, machines, chipList);
+  renderMoBoxBins();
   try { renderDeviceOrderPreview(chipList, machines); }
   catch (e) { console.warn("[ui] device-order preview failed", e); }
 }
@@ -8056,18 +8137,13 @@ async function recommendPlacement(){
   try{
     const res = await api("POST", "/api/models/recommend", {
       base_path: path, servers, allow_ram: true, mmproj,
-      // Cascade models: plan from the machines' cached probe reports
-      model_id: ($("#mo-id")?.value || "").trim(),
-      llama_bin: ($("#mo-llama-bin")?.value || "").trim(),
     });
     await applyRecommendation(res);
     const lines = (res.reasons || []).slice();
     for(const w of (res.warnings || [])) lines.push("⚠ " + w);
     const title = `Recommended placement — ${(res.servers || []).join(", ") || "no hardware"}`;
     uiNotice(title, lines);
-    const kind = res.engine === "cascade" ? (res.single_box ? "single-box Cascade" : "multi-box Cascade")
-      : (res.single_box ? "single-box" : "multi-box RPC");
-    toast(`Applied ${kind} placement${res.fits ? "" : " (does not fit!)"}`, res.fits ? "ok" : "warn", 8000);
+    toast(`Applied ${res.single_box ? "single-box" : "multi-box RPC"} placement${res.fits ? "" : " (does not fit!)"}`, res.fits ? "ok" : "warn", 8000);
   }catch(err){
     toast(err.message || "recommendation failed", "bad");
   }finally{

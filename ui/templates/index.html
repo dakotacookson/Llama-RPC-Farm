@@ -688,6 +688,12 @@
             <div class="row" data-engine="llama_cpp">
               <label class="wide"><span data-engine-label="server">llama-server</span> binary (default from Settings) <input id="mo-llama-bin" placeholder="loaded from Settings"></label>
             </div>
+            <div class="row" id="mo-box-bins-row" data-engine="llama_cpp" hidden>
+              <div class="wide">
+                <div class="muted" style="margin-bottom:4px">Binary override per box (optional): the server binary this model runs on each selected box</div>
+                <div id="mo-box-bins"></div>
+              </div>
+            </div>
             <div class="row" style="gap:8px; align-items:center">
               <button type="button" class="hw-chip" id="chip-pinned" data-checked="false"><i class="fa-solid fa-thumbtack"></i> pinned <small>keep-warm</small></button>
               <input type="checkbox" id="mo-pinned" hidden>

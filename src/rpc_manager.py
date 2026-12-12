@@ -1584,7 +1584,12 @@ def build_llama_command(model_cfg, servers, master_name=None):
     machine_bin = (f"{bin_dir}\\llama-server.exe" if target_os == "windows"
                    else f"{bin_dir}/llama-server")
     model_bin = (model_cfg.get("llama_bin") or "").strip()
-    if model_bin and not _same_binary_path(model_bin, machine_bin):
+    override = box_bin(model_cfg, master)
+    if override:
+        server_bin = override
+        if server_bin.startswith("~/") and target_os != "windows":
+            server_bin = "$HOME/" + server_bin[2:]
+    elif model_bin and not _same_binary_path(model_bin, machine_bin):
         server_bin = model_bin
         if server_bin.startswith("~/") and target_os != "windows":
             server_bin = "$HOME/" + server_bin[2:]
@@ -2396,6 +2401,12 @@ def _remote_local_model(model_cfg, master):
     return model_cfg
 
 
+def box_bin(model_cfg, machine):
+    """the model's binary override for this box (llama_bins: {machine: path}), or "" """
+    name = machine.get("name") if isinstance(machine, dict) else machine
+    return str(((model_cfg or {}).get("llama_bins") or {}).get(name) or "").strip()
+
+
 def remote_local_agent_payload(model_cfg, master, remote_port, state_key=None):
     """Structured /llama/start payload for a native single-box deployment."""
     normalized = _remote_local_model(model_cfg, master)
@@ -2416,6 +2427,8 @@ def remote_local_agent_payload(model_cfg, master, remote_port, state_key=None):
         if not lb.endswith(name):
             lb = f"{lb}/{name}"
         payload["llama_bin"] = lb
+    if box_bin(model_cfg, master):
+        payload["llama_bin"] = box_bin(model_cfg, master)
     return payload
 
 

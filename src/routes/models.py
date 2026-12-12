@@ -81,6 +81,7 @@ class ModelConfigIn(pydantic.BaseModel):
     lb_max_inflight: int = 1         # soft per-replica cap
     expose: dict = {}
     flags: dict = {}
+    llama_bins: dict = {}            # per-box binary override {machine: path} (a Windows box needs its own path)
     # custom runtime (external server, e.g. winbox .bat passthrough):
     # round-trips verbatim so custom models are editable/deletable saved
     # configs like any other model; validated below on save.
@@ -309,6 +310,26 @@ def _grant_models_to_current_key(request, tokens) -> None:
         pass
 
 
+def _keep_cascade_plan(mid, data):
+    """The form does not send the plan Tune saved (cascade_plan): keep it while
+    the placement it was made for is unchanged (same Cascade binary, machines,
+    chips and split); a changed placement drops it until the next Tune."""
+    try:
+        old = cfg.get_model(mid) or {}
+    except Exception:
+        return
+    plan = old.get("cascade_plan")
+    if not plan:
+        return
+    import cascade_tune
+    same = (cascade_tune.is_cascade_bin(data.get("llama_bin"))
+            and sorted(data.get("servers") or []) == sorted(old.get("servers") or [])
+            and (data.get("device_order") or "") == (old.get("device_order") or "")
+            and str(data.get("tensor_split") or "") == str(old.get("tensor_split") or ""))
+    if same:
+        data["cascade_plan"] = plan
+
+
 @router.post("/api/models")
 async def save_model(m: ModelConfigIn, request: Request):
     mid = (m.model_id or "").strip()
@@ -445,6 +466,11 @@ async def save_model(m: ModelConfigIn, request: Request):
                             detail="Load balancing needs selected hardware on at least one machine")
     try:
         data = m.model_dump()
+        data["llama_bins"] = {k: str(v).strip() for k, v in (data.get("llama_bins") or {}).items()
+                              if isinstance(k, str) and str(v or "").strip()}
+        if not data["llama_bins"]:
+            data.pop("llama_bins", None)
+        _keep_cascade_plan(mid, data)
         if data.get("load_balance"):
             try:
                 conc = max(1, int(data.get("lb_max_inflight") or 1))
@@ -788,27 +814,6 @@ class RecommendPlacementIn(pydantic.BaseModel):
     allow_ram: bool = True
     cache_type: str = "q8_0"
     mmproj: str = ""
-    model_id: str = ""     # Cascade: whose cached probe reports to plan from
-    llama_bin: str = ""    # the Cascade server -> plan from measured hardware
-
-
-def _cascade_recommend(r):
-    """Cascade models: plan over the cached probe reports of the selected
-    machines (all machines when none are selected). None when the binary is
-    not Cascade's or nothing was probed yet (the size-based recommender
-    answers then)."""
-    import cascade_tune
-    if not (cascade_tune.is_cascade_bin(r.llama_bin) and r.model_id):
-        return None
-    machines = cfg.machines.all()
-    if r.servers:
-        wanted = set(r.servers)
-        machines = [m for m in machines if m.get("name") in wanted] or machines
-    import local_node
-    master = next((m for m in machines if local_node.is_local(m)), None)
-    if master is None:
-        return None
-    return cascade_tune.recommend(r.model_id, master, machines, r.target_ctx, r.llama_bin)
 
 
 @router.post("/api/models/recommend")
@@ -820,18 +825,9 @@ async def recommend_placement(r: RecommendPlacementIn):
     """
     import placement
     try:
-        measured = await run_in_threadpool(_cascade_recommend, r)
-        if measured is not None:
-            return measured
-        res = await run_in_threadpool(
+        return await run_in_threadpool(
             placement.recommend, r.base_path, r.servers, r.target_ctx,
             r.allow_ram, r.cache_type, r.mmproj)
-        import cascade_tune
-        if cascade_tune.is_cascade_bin(r.llama_bin) and isinstance(res, dict):
-            res.setdefault("warnings", []).append(
-                "Cascade: no probe reports yet, so this is the size-based estimate; "
-                "press Tune to measure the selected machines, then Recommend plans from the measurements")
-        return res
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

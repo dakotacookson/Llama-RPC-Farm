@@ -75,7 +75,7 @@ unchanged.
    command it serves the model with, every peer through its agent (a probe script started with `/custom/start` on
    the stage port, `as_user`, the report read back with `/files/read`). Each report is cached per machine under a
    key of its command, model file, binary and cards; a re-tune re-probes only what changed (`force_probe` re-probes
-   all). The Cascade binary on a peer: the model's `cascade_bins: {machine: path}`, the machine's `cascade_bin`, the
+   all). The Cascade binary on a peer: the model's binary override for that box, the machine's `cascade_bin`, the
    model's own `llama_bin` path (Linux), `~/cascade-engine/build/bin`, then the machine's llama bin folder.
 2. **Plan one layout over all the reports** (`cascade-plan.py --json --scripts`, found next to the binary, in the
    source tree it was built in, or at `CASCADE_PLAN`): which machine runs which layers on which card, which experts
@@ -89,8 +89,12 @@ unchanged.
    when the main server exits or llama-swap stops the model, every stage is stopped by port (also in cmdStop).
    Peers run Cascade stages, never ggml-rpc-server.
 
-**Recommend placement** on a Cascade model plans over the machines' cached probe reports and fills the form from
-the measured plan; with no reports yet it gives the size-based recommendation and says to press Tune first.
+**Binary override per box** (model form, advanced): `llama_bins: {machine: path}` sets the server binary this
+model runs on that box, for any engine: the llama-server a single-box model starts on a peer, and a Cascade stage. A
+Windows box needs its own path when the model's binary is a Linux path. Empty boxes use the model's binary (Linux) or
+the box's default.
+
+Recommend placement stays the size-based estimate for every model; measuring and planning happen only in Tune.
 
 ## Where results land
 

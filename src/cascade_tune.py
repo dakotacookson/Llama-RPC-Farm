@@ -259,7 +259,7 @@ def peer_probe_script(peer, bin_path, args, env, report_name="report.json.tmp", 
 
 
 def find_peer_bin(model, peer):
-    """the Cascade server on a peer: the model's per-machine setting (cascade_bins), the machine's (cascade_bin), the
+    """the Cascade server on a peer: the model's per-box override (llama_bins), the machine's (cascade_bin), the
     model's own llama_bin path (same layout on every Linux box), then the usual build folders and the machine's llama
     bin folder. Returns the absolute path the agent reports."""
     import agent_client
@@ -268,7 +268,7 @@ def find_peer_bin(model, peer):
     name = CASCADE_BINS[1] if win else CASCADE_BINS[0]
     sep = "\\" if win else "/"
     home = "%USERPROFILE%" if win else "~"
-    cands = [(model.get("cascade_bins") or {}).get(peer.get("name")), peer.get("cascade_bin")]
+    cands = [(model.get("llama_bins") or {}).get(peer.get("name")), peer.get("cascade_bin")]
     if not win:
         cands.append(model.get("llama_bin"))
     for d in ("cascade-engine/build/bin", "cascade-engine/bin", "cascade/bin"):
@@ -288,8 +288,8 @@ def find_peer_bin(model, peer):
             continue
         if st.get("is_file"):
             return st.get("path") or c
-    raise CascadeTuneError(f"no {name} on {peer.get('name')} (looked in: {', '.join(seen)}); set cascade_bins: "
-                           f"{{{peer.get('name')}: <path>}} in the model")
+    raise CascadeTuneError(f"no {name} on {peer.get('name')} (looked in: {', '.join(seen)}); set its path in "
+                           f"the model's binary override for {peer.get('name')}")
 
 
 def _peer_probe_cmd(model, peer, port):
@@ -540,6 +540,7 @@ def start(model_id, port, force_probe=False, use_all=False):
             return tuner.job_status(model_id)
         port = tuner._pick_port(port)
         tuner._JOBS[model_id] = {"model_id": model_id, "state": "running", "engine": "cascade", "log": [],
+                                 "progress": {"pct": 1, "step": "starting", "items": {}},
                                  "port": port}
     t = threading.Thread(target=_worker, args=(model_id, port, force_probe, use_all), daemon=True)
     with tuner._JOB_LOCK:
@@ -559,6 +560,9 @@ def _worker(model_id, port, force_probe, use_all=False):
     def finish(state, **kw):
         with tuner._JOB_LOCK:
             tuner._JOBS[model_id].update({"state": state, **kw})
+            tuner._JOBS[model_id].setdefault("progress", {"items": {}}).update(pct=100, step=state)
+
+    progress = lambda pct=None, step=None, items=None: tuner.set_progress(model_id, pct, step, items)
 
     if not tuner._TUNE_SERIAL.acquire(blocking=False):
         finish("done", ok=False, detail="another Tune is already running: try again after it finishes")
@@ -579,18 +583,28 @@ def _worker(model_id, port, force_probe, use_all=False):
         os.makedirs(cdir, exist_ok=True)
         results, errors = {}, []
 
+        names = [master["name"]] + [p["name"] for p in peers]
+        finished = []
+
         def run(fn, m, *a):
+            progress(items={m["name"]: "probing"})
             try:
                 results[m["name"]] = fn(*a)
+                progress(items={m["name"]: "probe reused" if results[m["name"]][1] else "probed"})
             except Exception as e:
                 errors.append(str(e))
+                progress(items={m["name"]: "failed"})
+            finished.append(m["name"])
+            progress(5 + 70 * len(finished) // len(names),
+                     f"probing: {len(finished)} of {len(names)} machines done")
 
         threads = [threading.Thread(target=run, args=(probe_master, master, model_id, pmodel, master, port, cdir,
                                                       force_probe, log, cancelled), daemon=True)]
         for p in peers:
             threads.append(threading.Thread(target=run, args=(probe_peer, p, model_id, pmodel, p, cdir, force_probe,
                                                               log, cancelled), daemon=True))
-        log(f"probing {len(threads)} machine(s) at once: {', '.join([master['name']] + [p['name'] for p in peers])}")
+        log(f"probing {len(threads)} machine(s) at once: {', '.join(names)}")
+        progress(5, f"probing {len(names)} machines at once (minutes per machine on the first run)")
         for t in threads:
             t.start()
         for t in threads:
@@ -614,6 +628,7 @@ def _worker(model_id, port, force_probe, use_all=False):
                 os.remove(os.path.join(out_dir, n))
         args, labels = planner_args(model_id, reports, ctx, ram, use_all)
         log(f"planning over {len(machines)} machine(s)")
+        progress(80, f"planning the layout over {len(machines)} machines")
         pr = subprocess.run([sys.executable, planner] + args + ["--scripts", out_dir], capture_output=True, text=True,
                             timeout=1800)
         if pr.returncode != 0:
@@ -624,6 +639,7 @@ def _worker(model_id, port, force_probe, use_all=False):
         if model is None:
             finish("done", ok=False, detail=f"model '{model_id}' was deleted during the tune")
             return
+        progress(90, "saving the plan into the model")
         model = apply_plan(model, plan, machines, labels, read_scripts(out_dir))
         cfg.save_model(model_id, model)
         cp = model["cascade_plan"]
@@ -633,65 +649,19 @@ def _worker(model_id, port, force_probe, use_all=False):
         if cp["reads_from_storage"]:
             summary += "; WARNING: some weights are read from storage (does not fit in VRAM + RAM)"
         log(f"plan: {summary}; saved")
+        try:
+            import swap_manager
+            progress(95, "pushing the swap scripts")
+            pushed = swap_manager.push_scripts()
+            log(f"swap scripts pushed ({len(pushed.get('written', []))} files): the next load serves the plan")
+        except Exception as e:
+            log(f"swap push failed: {e}: relaunch swap from the UI to pick up the plan")
         finish("done", ok=True, winner={"engine": "cascade", "summary": summary, "ms": plan["ms"],
                                         "layout": cp["layout"], "servers": model["servers"],
                                         "device_order": model["device_order"], "tensor_split": model["tensor_split"],
                                         "probe_cached": all(r[1] for r in results.values()),
                                         "ctx-size": (model.get("flags") or {}).get("ctx-size")})
-        try:
-            import swap_manager
-            pushed = swap_manager.push_scripts()
-            log(f"swap scripts pushed ({len(pushed.get('written', []))} files): the next load serves the plan")
-        except Exception as e:
-            log(f"swap push failed: {e}: relaunch swap from the UI to pick up the plan")
     except Exception as e:
         finish("done", ok=False, detail=f"cascade tune failed: {e}")
     finally:
         tuner._TUNE_SERIAL.release()
-
-
-# ---------------- recommend ----------------
-
-def cached_reports(model_id, machines):
-    """the newest cached probe report per machine for this model, if any"""
-    cdir = cache_dir()
-    out = {}
-    if not os.path.isdir(cdir):
-        return out
-    for m in machines:
-        pre = f"{model_id}-{m['name']}-"
-        cands = [os.path.join(cdir, n) for n in os.listdir(cdir) if n.startswith(pre) and n.endswith(".json")]
-        if cands:
-            out[m["name"]] = max(cands, key=os.path.getmtime)
-    return out
-
-
-def recommend(model_id, master, machines, ctx=None, bin_path=None):
-    """placement from measured hardware: plan over every machine with a cached probe report for this model and
-    return the chips the plan uses (the form's servers / device_order / tensor_split). None when no report exists."""
-    reps = cached_reports(model_id, machines)
-    if master["name"] not in reps:
-        return None
-    order = [master] + [m for m in machines if m["name"] != master["name"] and m["name"] in reps]
-    planner = planner_for(bin_path or "")
-    if not os.path.isfile(planner):
-        return None
-    args, labels = planner_args(model_id, [(m, reps[m["name"]]) for m in order], ctx)
-    pr = subprocess.run([sys.executable, planner] + args, capture_output=True, text=True, timeout=1800)
-    if pr.returncode != 0:
-        raise CascadeTuneError(f"planner failed: {(pr.stderr or pr.stdout).strip()[-300:]}")
-    plan = json.loads(pr.stdout.strip().splitlines()[-1])
-    applied = apply_plan({"model_id": model_id}, plan, order, labels, {})
-    missing = [m["name"] for m in machines if m["name"] not in reps]
-    reasons = [f"Cascade plan from measured hardware: {plan['ms']:.1f} ms per step at {plan.get('at') or ctx} tokens",
-               "layers: " + ", ".join(f"{x['machine']}:{x['card']} {x['first']}-{x['last']}"
-                                      for x in applied["cascade_plan"]["layout"])]
-    warnings = []
-    if missing:
-        warnings.append(f"not probed yet: {', '.join(missing)} (press Tune with them selected to measure them)")
-    if plan.get("reads_from_storage"):
-        warnings.append("the model does not fit in VRAM + RAM: some weights would be read from storage")
-    return {"servers": applied["servers"], "device_order": applied["device_order"],
-            "tensor_split": applied["tensor_split"], "tensor_split_mode": "split", "device_order_policy": "as-selected",
-            "single_box": len(applied["servers"]) == 1, "fits": not plan.get("reads_from_storage"),
-            "reasons": reasons, "warnings": warnings, "engine": "cascade", "flags": {}}
