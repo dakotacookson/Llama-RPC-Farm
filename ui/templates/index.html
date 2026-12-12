@@ -2406,9 +2406,19 @@ technical | bugs, errors, login problems</textarea></label>
           </div>
           <div class="modal-body">
             <p class="hint" id="addons-agent-edit-desc" style="margin:0 0 10px"></p>
-            <label>Model <select id="addons-agent-edit-model" style="min-width:320px"></select></label>
+            <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+              <label style="flex:1;min-width:220px">Name <input id="addons-agent-edit-name" style="width:100%"></label>
+              <label style="width:170px">Model <select id="addons-agent-edit-model" style="width:100%"></select></label>
+            </div>
+            <label style="display:block;margin-top:10px">Description <input id="addons-agent-edit-description" style="width:100%"></label>
+            <label style="display:block;margin-top:10px">Prompt body <textarea id="addons-agent-edit-body" rows="12" style="width:100%;box-sizing:border-box"></textarea></label>
+            <div class="row" style="gap:8px; flex-wrap:wrap; margin-top:10px">
+              <label>Edit policy <select id="addons-agent-edit-policy"><option value="allow">allow</option><option value="ask">ask</option><option value="deny">deny</option></select></label>
+              <label>Shell policy <select id="addons-agent-edit-terminal"><option value="allow">allow</option><option value="ask">ask</option><option value="deny">deny</option></select></label>
+              <label class="check"><input type="checkbox" id="addons-agent-edit-isolated"> Isolated memory</label>
+            </div>
             <div class="row" style="gap:8px; align-items:center; margin-top:14px">
-              <button type="button" class="small" id="addons-agent-edit-save"><i class="fa-solid fa-floppy-disk"></i> Save model</button>
+              <button type="button" class="small" id="addons-agent-edit-save"><i class="fa-solid fa-floppy-disk"></i> Save agent</button>
               <button type="button" class="small" data-agent-modal-close>Cancel</button>
               <span id="addons-agent-edit-msg" class="hint"></span>
             </div>

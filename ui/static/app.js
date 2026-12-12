@@ -16574,8 +16574,26 @@ async function addonsAgentEdit(slug) {
       _asstHarnessBackends = hb.definitions || [];
     }
   } catch (_) {}
+  let data = {};
+  try { data = await api("GET", `/api/addons/agents/${encodeURIComponent(slug)}`); } catch (_) {}
   const item = _addonsAgentsList.find(a => String(a.id) === String(slug)) || {};
   const role = _addonsAgentRoles.find(r => String(r.id) === String(slug)) || {};
+  const ro = !!item.builtin;
+  for (const [id, value] of [
+    ["#addons-agent-edit-name", data.name || item.name || slug],
+    ["#addons-agent-edit-description", data.description || item.description || ""],
+    ["#addons-agent-edit-body", data.body || ""],
+    ["#addons-agent-edit-policy", data.edit || "ask"],
+    ["#addons-agent-edit-terminal", data.terminal || "ask"],
+  ]) {
+    const el = $(id);
+    if (el) { el.value = value; el.disabled = ro; }
+  }
+  const iso = $("#addons-agent-edit-isolated");
+  if (iso) {
+    iso.checked = data.isolated !== false && (item.isolated !== false);
+    iso.disabled = ro;
+  }
   const sel = $("#addons-agent-edit-model");
   const baseOpts = _asstModelOptionsHtml((_asst.cfg || {}).chat, false, true);
   const cur = _addonsAssigned[slug] || item.model || "";
@@ -16606,17 +16624,28 @@ async function saveAddonsAgentModel() {
   if (!_addonsEditing) return;
   const sel = $("#addons-agent-edit-model");
   const msg = $("#addons-agent-edit-msg");
+  const item = _addonsAgentsList.find(a => String(a.id) === String(_addonsEditing)) || {};
   const value = sel ? sel.value : "";
-  const map = { ..._addonsAssigned };
-  if (value) map[_addonsEditing] = value;
-  else delete map[_addonsEditing];
   try {
+    if (!item.builtin) {
+      await api("PATCH", `/api/addons/agents/${encodeURIComponent(_addonsEditing)}`, {
+        name: $("#addons-agent-edit-name")?.value || "",
+        description: $("#addons-agent-edit-description")?.value || "",
+        body: $("#addons-agent-edit-body")?.value || "",
+        edit: $("#addons-agent-edit-policy")?.value || "ask",
+        terminal: $("#addons-agent-edit-terminal")?.value || "ask",
+        isolated: !!$("#addons-agent-edit-isolated")?.checked,
+      });
+    }
+    const map = { ..._addonsAssigned };
+    if (value) map[_addonsEditing] = value;
+    else delete map[_addonsEditing];
     await api("POST", "/api/assistant/settings", {
       settings: { agent_models: map, board_unified_model: false },
     });
     _addonsAssigned = map;
     if (msg) msg.textContent = "saved";
-    renderAddonsAgents(_addonsAgentsList);
+    loadAddonsAgents();
     setTimeout(() => {
       const c = $("#addons-agent-edit-modal");
       if (c) {
@@ -16624,7 +16653,7 @@ async function saveAddonsAgentModel() {
         c.setAttribute("aria-hidden", "true");
       }
       _addonsEditing = null;
-    }, 500);
+    }, 400);
   } catch (e) {
     if (msg) msg.textContent = e.message || String(e);
   }

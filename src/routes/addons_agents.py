@@ -50,6 +50,22 @@ def _claim(actor, slug):
         agents.set_owner(slug, actor["token"], actor["name"])
 
 
+def _perm(prof: dict, action: str, default: str = "ask") -> str:
+    for p in (prof.get("permissions") or []):
+        if str(p.get("action")) == action:
+            return "allow" if str(p.get("effect")) == "allow" else "deny"
+    return default
+
+
+class AgentPatchIn(pydantic.BaseModel):
+    name: str | None = None
+    description: str | None = None
+    body: str | None = None
+    edit: str | None = None
+    terminal: str | None = None
+    isolated: bool | None = None
+
+
 class AgentIn(pydantic.BaseModel):
     name: str
     description: str
@@ -128,7 +144,15 @@ async def get_agent(slug: str, r: Request):
             text = open(path, encoding="utf-8").read()
         except OSError:
             raise HTTPException(404, "not found")
-        return {"slug": slug, "builtin": True, "content": text}
+        prof = agents._profile(slug, text)
+        return {"slug": slug, "builtin": True, "content": text,
+                "name": prof.get("name") or slug,
+                "description": prof.get("description") or "",
+                "body": prof.get("system") or "",
+                "edit": _perm(prof, "edit", "deny"),
+                "terminal": _perm(prof, "shell", "deny"),
+                "model": prof.get("model") or "",
+                "isolated": agents.isolation(slug)}
     rec = agents.get_agent(slug, actor["token"], admin=actor["admin"])
     if not rec:
         raise HTTPException(404, "not found")
@@ -137,7 +161,34 @@ async def get_agent(slug: str, r: Request):
                     encoding="utf-8").read()
     except OSError:
         raise HTTPException(404, "not found")
-    return {"slug": slug, "builtin": False, "content": text}
+    prof = agents._profile(slug, text)
+    return {"slug": slug, "builtin": False, "content": text,
+            "name": prof.get("name") or slug,
+            "description": prof.get("description") or "",
+            "body": prof.get("system") or "",
+            "edit": _perm(prof, "edit", "ask"),
+            "terminal": _perm(prof, "shell", "ask"),
+            "model": prof.get("model") or "",
+            "isolated": agents.isolation(slug)}
+
+
+@router.patch("/api/addons/agents/{slug}")
+async def patch_agent(slug: str, k: AgentPatchIn, r: Request):
+    actor = _actor(r)
+    if agents.is_builtin(slug) and not actor["admin"]:
+        raise HTTPException(403, "built-in agent is read-only")
+    own = agents.owner_of(slug)
+    oid = agents.owner_id(actor["token"]) if actor["token"] else ""
+    if not actor["admin"] and (not own or own.get("owner") != oid):
+        raise HTTPException(403, "you can only edit your own custom agents")
+    try:
+        agents.update_agent(
+            slug, name=k.name, description=k.description, body=k.body,
+            edit=k.edit, terminal=k.terminal, isolated=k.isolated,
+            guard=_guard(actor))
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "slug": slug}
 
 
 @router.put("/api/addons/agents/{slug}")

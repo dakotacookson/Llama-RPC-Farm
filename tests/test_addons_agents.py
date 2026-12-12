@@ -68,3 +68,19 @@ def test_agent_isolation_toggle_is_owner_scoped(client):
     r = client.post("/api/addons/agents/private-memory/isolation",
                     json={"isolated": True})
     assert r.status_code == 403
+
+
+def test_agent_fields_and_isolation_are_editable(client):
+    client.post("/api/addons/agents", json={
+        "name": "Editable", "description": "Old", "body": "Old body"})
+    r = client.patch("/api/addons/agents/editable", json={
+        "name": "Editable Two", "description": "New description",
+        "body": "New body", "edit": "deny", "terminal": "deny",
+        "isolated": False})
+    assert r.status_code == 200
+    d = client.get("/api/addons/agents/editable").json()
+    assert d["name"] == "Editable Two"
+    assert d["description"] == "New description"
+    assert d["body"] == "New body"
+    assert d["edit"] == "deny" and d["terminal"] == "deny"
+    assert d["isolated"] is False
