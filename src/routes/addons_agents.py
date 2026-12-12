@@ -62,16 +62,27 @@ def _readonly(slug: str) -> bool:
     return agents.is_builtin(slug) or str(slug or "") in _primary_ids()
 
 
-def _caps(slug: str) -> dict:
+def _group_caps(slug: str) -> dict:
     caps = {k: True for k in agents.CAPABILITIES}
     try:
-        for g in agent_groups.for_agent(slug):
-            for k in (g.get("capabilities") or []):
-                caps[str(k)] = True
+        caps.update(agent_groups.capabilities_for(slug))
     except Exception:
         pass
+    return caps
+
+
+def _caps(slug: str) -> dict:
+    caps = _group_caps(slug)
     caps.update(agents.capabilities(slug))
     return caps
+
+
+def _visible(actor, slug: str) -> bool:
+    try:
+        allow = _assistant()._agents_allow(actor["token"]) if actor["token"] else None
+    except Exception:
+        allow = None
+    return allow is None or str(slug or "") in allow
 
 
 def _claim(actor, slug):
@@ -179,6 +190,7 @@ class AgentGroupIn(pydantic.BaseModel):
     description: str = ""
     agents: list[str] = []
     permissions: list[dict] = []
+    capabilities: dict | list = {}
     instructions: str = ""
 
 
@@ -239,6 +251,8 @@ async def export_agents(r: Request):
 @router.get("/api/addons/agents/{slug}")
 async def get_agent(slug: str, r: Request):
     actor = _actor(r)
+    if not _visible(actor, slug):
+        raise HTTPException(404, "not found")
     if slug in agents.deleted_defaults():
         raise HTTPException(404, "not found")
     if _readonly(slug):
@@ -268,6 +282,8 @@ async def get_agent(slug: str, r: Request):
                 "model": prof.get("model") or "",
                 "isolated": agents.isolation(slug),
                 "capabilities": _caps(slug),
+                "capability_group_defaults": _group_caps(slug),
+                "capability_overrides": agents.capabilities(slug),
                 "prompt_sections": agents.prompt_sections(slug)}
     rec = agents.get_agent(slug, actor["token"], admin=actor["admin"])
     if not rec:
@@ -287,6 +303,8 @@ async def get_agent(slug: str, r: Request):
             "model": prof.get("model") or "",
             "isolated": agents.isolation(slug),
             "capabilities": _caps(slug),
+            "capability_group_defaults": _group_caps(slug),
+            "capability_overrides": agents.capabilities(slug),
             "prompt_sections": agents.prompt_sections(slug)}
 
 
@@ -329,6 +347,8 @@ async def agent_access(slug: str, r: Request):
 @router.patch("/api/addons/agents/{slug}")
 async def patch_agent(slug: str, k: AgentPatchIn, r: Request):
     actor = _actor(r)
+    if not _visible(actor, slug):
+        raise HTTPException(404, "not found")
     if _readonly(slug) and not actor["admin"]:
         raise HTTPException(403, "built-in agent is admin-only")
     own = agents.owner_of(slug)
@@ -360,6 +380,8 @@ async def patch_agent(slug: str, k: AgentPatchIn, r: Request):
 @router.put("/api/addons/agents/{slug}")
 async def update_agent(slug: str, k: ContentIn, r: Request):
     actor = _actor(r)
+    if not _visible(actor, slug):
+        raise HTTPException(404, "not found")
     own = agents.owner_of(slug)
     oid = agents.owner_id(actor["token"]) if actor["token"] else ""
     if not actor["admin"] and (not own or own.get("owner") != oid):
@@ -378,6 +400,8 @@ class IsolationIn(pydantic.BaseModel):
 @router.post("/api/addons/agents/{slug}/isolation")
 async def set_agent_isolation(slug: str, k: IsolationIn, r: Request):
     actor = _actor(r)
+    if not _visible(actor, slug):
+        raise HTTPException(404, "not found")
     if _readonly(slug) and not actor["admin"]:
         raise HTTPException(403, "built-in agent isolation is admin-only")
     own = agents.owner_of(slug)
@@ -394,6 +418,8 @@ async def set_agent_isolation(slug: str, k: IsolationIn, r: Request):
 @router.delete("/api/addons/agents/{slug}")
 async def delete_agent(slug: str, r: Request):
     actor = _actor(r)
+    if not _visible(actor, slug):
+        raise HTTPException(404, "not found")
     if _readonly(slug) and not actor["admin"]:
         raise HTTPException(403, "built-in agent is admin-only")
     own = agents.owner_of(slug)

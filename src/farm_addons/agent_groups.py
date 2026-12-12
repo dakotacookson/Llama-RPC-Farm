@@ -68,6 +68,19 @@ def get_group(gid: str):
     return None
 
 
+def _clean_capabilities(vals) -> dict:
+    if isinstance(vals, dict):
+        return {str(k): bool(v) for k, v in vals.items() if str(k).strip()}
+    return {str(x).strip(): True for x in (vals or []) if str(x).strip()}
+
+
+def capabilities_for(slug: str) -> dict:
+    out = {}
+    for g in for_agent(slug):
+        out.update(_clean_capabilities(g.get("capabilities")))
+    return out
+
+
 def save_group(data: dict) -> dict:
     gid = str(data.get("id") or "").strip()
     if not _SLUG_RE.match(gid):
@@ -79,8 +92,7 @@ def save_group(data: dict) -> dict:
         "agents": [str(x).strip()[:100] for x in (data.get("agents") or [])
                    if str(x).strip()],
         "permissions": _clean_permissions(data.get("permissions")),
-        "capabilities": [str(x).strip()[:40] for x in (data.get("capabilities") or [])
-                         if str(x).strip()],
+        "capabilities": _clean_capabilities(data.get("capabilities")),
         "instructions": str(data.get("instructions") or "").strip()[:8000],
     }
     with _LOCK:

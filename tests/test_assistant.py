@@ -1605,3 +1605,9 @@ def test_farm_browsing_needs_admin_even_with_a_saved_farm_target(monkeypatch, tm
 def test_turn_path_stays_in_the_turns_folder():
     p = assistant._turn_path("../../etc", "../passwd")
     assert "/config/assistant/turns/" in p.replace("\\", "/") and ".." not in p
+
+
+def test_agent_profiles_respect_access_allowlist(monkeypatch):
+    monkeypatch.setattr(assistant, "_agents_allow", lambda key: {"build"})
+    profiles = assistant._agent_profiles("p", "sk-probe", include_team=True)
+    assert [p["id"] for p in profiles] == ["build"]

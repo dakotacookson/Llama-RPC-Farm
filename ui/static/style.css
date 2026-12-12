@@ -8600,3 +8600,7 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
   color: var(--accent);
   font-weight: 700;
 }
+.addons-agent-tabchips .hw-chip.inherited {
+  border-style: dashed;
+  opacity: 0.88;
+}

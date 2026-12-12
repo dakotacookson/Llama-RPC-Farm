@@ -758,9 +758,7 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
             groups = _agent_groups.for_agent(aid) if aid else []
             p["groups"] = [str(g.get("id") or "") for g in groups]
             caps = {k: True for k in _agent_mem_store.CAPABILITIES}
-            for g in groups:
-                for k in (g.get("capabilities") or []):
-                    caps[str(k)] = True
+            caps.update(_agent_groups.capabilities_for(aid))
             caps.update(_agent_mem_store.capabilities(aid))
             p["capabilities"] = caps
             if groups:
@@ -849,7 +847,7 @@ def _expand_command(text: str, owner: str, key: str, extra=None) -> tuple:
 def _mcp_prompt_commands(ctx: dict, selected=None) -> list:
     out = []
     sel = set(selected) if selected is not None else None
-    for row in ((ctx.get("mcp") or []) if _cap("mcp") else []):
+    for row in (ctx.get("mcp") or []):
         ns = str(row.get("namespace") or "")
         if not ns or (sel is not None and ns not in sel):
             continue
@@ -3064,11 +3062,25 @@ class ProfileIn(pydantic.BaseModel):
 async def list_agent_profiles(request: Request, custom: bool = False):
     owner = _owner(request)
     key = _store_key(request)
-    return {"profiles": (_load_agent_profiles(owner, key) if custom
-                         else _agent_profiles(
-                             owner, key,
-                             include_team=(_control_identity()
-                                           or _agents_addon_allowed(key))))}
+    if custom:
+        vals = _load_agent_profiles(owner, key)
+        allow = _agents_allow(key)
+        if allow is not None:
+            vals = [p for p in vals
+                    if str(p.get("id") or "") in allow]
+        try:
+            if not access.gate_open():
+                models = access.view_allow()
+                if models is not None:
+                    vals = [p for p in vals
+                            if not str(p.get("model") or "").strip()
+                            or str(p.get("model")) in models]
+        except Exception:
+            pass
+        return {"profiles": vals}
+    return {"profiles": _agent_profiles(
+        owner, key,
+        include_team=(_control_identity() or _agents_addon_allowed(key)))}
 
 
 @router.get("/api/assistant/agent-roles")
