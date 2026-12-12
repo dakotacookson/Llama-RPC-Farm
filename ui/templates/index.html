@@ -2352,7 +2352,12 @@ technical | bugs, errors, login problems</textarea></label>
         <button class="small" id="addons-agents-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
       </div>
       <p class="hint" style="margin:12px 0">Custom agents are gated to the access key that created them (admins see all). They are Markdown role files, not a catalog. Use the Harness with <code>spawn_agents agent=&lt;id&gt;</code> or board roles.</p>
-      <div class="card">
+      <div class="row" id="addons-agent-panes" style="gap:6px;flex-wrap:wrap;margin:0 0 12px">
+        <button type="button" class="hw-chip" data-agent-pane-btn="create"><span class="chip-name">Create</span></button>
+        <button type="button" class="hw-chip" data-agent-pane-btn="edit"><span class="chip-name">Edit</span></button>
+        <button type="button" class="hw-chip active" data-agent-pane-btn="list"><span class="chip-name">List</span></button>
+      </div>
+      <div class="card" data-agent-pane="list">
         <h3 style="margin:0 0 8px">Agent groups</h3>
         <p class="hint" style="margin:0 0 8px">Group agents by role and add shared permissions or standing instructions.</p>
         <div id="addons-agent-groups-list"><span class="hint">loading…</span></div>
@@ -2371,7 +2376,7 @@ technical | bugs, errors, login problems</textarea></label>
           <span id="addons-agent-group-msg" class="hint"></span>
         </div>
       </div>
-      <div class="card">
+      <div class="card" data-agent-pane="create" hidden>
         <h3 style="margin:0 0 8px">Create a private agent</h3>
         <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
           <input id="addons-agents-name" placeholder="Agent name" style="min-width:180px">
@@ -2390,7 +2395,15 @@ technical | bugs, errors, login problems</textarea></label>
           <span id="addons-agents-msg" class="hint"></span>
         </div>
       </div>
-      <div class="card">
+      <div class="card" data-agent-pane="edit" hidden>
+        <h3 style="margin:0 0 8px">Edit agent</h3>
+        <p class="hint" style="margin:0 0 8px">Choose an agent, then open the editor.</p>
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+          <select id="addons-agent-edit-select" style="min-width:280px"></select>
+          <button class="small" id="addons-agent-edit-open"><i class="fa-solid fa-pen"></i> Open editor</button>
+        </div>
+      </div>
+      <div class="card" data-agent-pane="list">
         <h3 style="margin:0 0 8px">Serve agents to other tools</h3>
         <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
           <input id="addons-agents-serve-url" readonly style="flex:1; min-width:260px">
@@ -2399,7 +2412,7 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <p class="hint" style="margin:6px 0 0">Point a client at this URL for an <code>index.json</code> manifest plus <code>&lt;id&gt;.md</code> files. Header auth with <code>Authorization: Bearer &lt;key&gt;</code> also works. Treat the scoped URL as a secret.</p>
       </div>
-      <div class="card">
+      <div class="card" data-agent-pane="list">
         <h3 style="margin:0 0 8px">Available agents</h3>
         <p class="hint" style="margin:0 0 8px">Select <b>Edit</b> on an agent to set the model it runs on. Any model you can pick in Harness Chat works, including Ollama Cloud, custom providers, and cloud harnesses (Claude Code).</p>
         <div id="addons-agents-list"><span class="hint">loading…</span></div>

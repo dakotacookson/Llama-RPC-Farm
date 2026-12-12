@@ -16792,6 +16792,26 @@ async function saveAddonsAgentGroup() {
   } catch (e) { if (msg) msg.textContent = e.message || String(e); }
 }
 
+function _addonsAgentPane(name) {
+  document.querySelectorAll("#tab-addons-agents [data-agent-pane]").forEach((el) => {
+    el.hidden = el.dataset.agentPane !== name;
+  });
+  document.querySelectorAll("#addons-agent-panes [data-agent-pane-btn]").forEach((b) => {
+    const on = b.dataset.agentPaneBtn === name;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
+function _addonsRefreshEditSelect() {
+  const sel = $("#addons-agent-edit-select");
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = (_addonsAgentsList || []).map(a =>
+    `<option value="${escHtml(a.id)}">${escHtml(a.name || a.id)} — ${escHtml(a.id)}</option>`).join("");
+  if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
+}
+
 async function loadAddonsAgents() {
   const statusEl = $("#addons-agents-status");
   const host = $("#addons-agents-list");
@@ -16865,6 +16885,7 @@ async function loadAddonsAgents() {
       r.agents_plain_url || (location.origin + (r.agents_url || "/agents"));
     await loadAddonsAgentGroups();
     renderAddonsAgents(_addonsAgentsList);
+    _addonsRefreshEditSelect();
   } catch (e) {
     if (statusEl) statusEl.textContent = "error";
     if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
@@ -17475,6 +17496,15 @@ on("#addons-agent-group-board", "click", (e) => {
 });
 on("#addons-agent-group-save", "click", saveAddonsAgentGroup);
 on("#addons-agent-group-clear", "click", _addonsGroupClear);
+on("#addons-agent-panes", "click", (e) => {
+  const b = e.target.closest("[data-agent-pane-btn]");
+  if (!b) return;
+  _addonsAgentPane(b.dataset.agentPaneBtn);
+});
+on("#addons-agent-edit-open", "click", () => {
+  const slug = $("#addons-agent-edit-select")?.value || "";
+  if (slug) addonsAgentEdit(slug);
+});
 on("#addons-agents-create", "click", addonsCreateAgent);
 on("#addons-agents-refresh", "click", loadAddonsAgents);
 function _addonsRenderVarHighlight() {
