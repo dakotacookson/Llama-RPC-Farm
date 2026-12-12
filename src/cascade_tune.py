@@ -406,7 +406,10 @@ def probe_peer(model_id, model, peer, cdir, force, log, cancelled):
     exit_path, report_path = _peer_path(peer, d, "probe.exit"), _peer_path(peer, d, "report.json.tmp")
     log_path, out_path = _peer_path(peer, d, "probe.log"), _peer_path(peer, d, PROBE_OUT)
     log(f"{peer['name']}: probing with {bin_path} on {', '.join(gpus) or 'CPU'} (output on the peer: {out_path})")
-    agent_client.custom_start(peer, script=script, port=port, log=log_path, as_user=True)
+    import cascade_launch
+    agent_client.custom_start(peer, script=script, port=port, log=log_path, as_user=True,
+                              stop_script=cascade_launch.noop_stop_script(peer, model_id),
+                              stop_match=[cascade_launch.PROBE_MATCH])
     t0 = time.time()
     try:
         while True:

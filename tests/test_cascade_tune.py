@@ -211,6 +211,8 @@ def test_launch_starts_stages_through_agents_then_the_main(stub_cfg, monkeypatch
     m = _planned()
     assert cascade_launch.applies(m)
     text, files = cascade_launch.render(m, dict(A1), [dict(A3), dict(WIN)])
+    import subprocess
+    assert subprocess.run(["bash", "-n"], input=text, text=True, capture_output=True).returncode == 0
     assert sorted(files) == ["cascade-big-stage-0.json", "cascade-big-stage-1.json",
                              "cascade-big-stop-noop-0.json", "cascade-big-stop-noop-1.json"]
     import json as _json
@@ -218,6 +220,8 @@ def test_launch_starts_stages_through_agents_then_the_main(stub_cfg, monkeypatch
     assert p0["path"].endswith("stage-51003.sh") and p0["text"] == "#!/bin/sh\nexec stage3\n" and p0["mode"] == 0o755
     assert p1["path"].endswith("stage-51002.cmd") and "mode" not in p1
     assert "/custom/start" in text and "/custom/stop" in text and "trap stop_stages EXIT" in text
+    # a stage start names the do-nothing stop script too (or an old agent reruns the stage script first)
+    assert '"as_user":true,"stop_script":"\'"$noop"\'","stop_match":["--cascade-stage-listen 0.0.0.0:' in text
     # every stop names a do-nothing stop script and the stage's own command-line match; --stop stops them all
     assert '"stop_script":"' in text and "--cascade-stage-listen 0.0.0.0:" in text
     assert text.index('"--stop"') < text.index("trap stop_stages EXIT")
@@ -343,3 +347,23 @@ def test_a_failed_peer_probe_shows_why(monkeypatch):
     msg = str(ei.value)
     assert "probe failed (exit 1)" in msg and "out of memory" in msg and "probe.out" in msg
     assert any("out of memory" in x for x in lines) and len([x for x in lines if " | " in x]) == cascade_tune.FAIL_TAIL_LINES
+
+
+def test_probe_start_names_the_noop_stop_script(monkeypatch):
+    """an agent given no stop script runs the last script started on the port before starting: a second probe"""
+    import io, contextlib, agent_client, cascade_launch
+    files = {"probe.exit": b"0\n", "report.json.tmp": b"{}"}
+    monkeypatch.setattr(cascade_tune, "_peer_probe_cmd", lambda m, p, port: (["-m", "x.gguf"], {}))
+    monkeypatch.setattr(cascade_tune, "find_peer_bin", lambda m, p: "/c/llama-cascade-server")
+    monkeypatch.setattr(cascade_tune, "selection", lambda m, p: (["CUDA0"], None))
+    monkeypatch.setattr(cascade_tune.time, "sleep", lambda s: None)
+    monkeypatch.setattr(agent_client, "file_stat", lambda p, path, **k: {"is_file": True})
+    monkeypatch.setattr(agent_client, "port_open", lambda p, port, **k: {"open": False})
+    monkeypatch.setattr(agent_client, "file_write", lambda p, rel, text, **k: {"path": "/h/" + rel.split("/")[-1]})
+    starts = []
+    monkeypatch.setattr(agent_client, "custom_start", lambda *a, **k: starts.append(k) or {})
+    monkeypatch.setattr(agent_client, "file_read_stream",
+                        lambda p, path, **k: contextlib.closing(io.BytesIO(files[path.split("/")[-1]])))
+    monkeypatch.setattr(cascade_launch, "stop_on_peer", lambda *a, **k: {})
+    cascade_tune.probe_peer("m", {}, A3, str(__import__("tempfile").mkdtemp()), True, lambda s: None, lambda: False)
+    assert starts[0]["stop_script"] == "/h/STOP-noop.sh" and starts[0]["stop_match"] == [cascade_launch.PROBE_MATCH]

@@ -78,14 +78,23 @@ def noop_stop_payload(os_name, model_id):
     return body
 
 
+def noop_stop_script(peer, model_id):
+    """write the do-nothing stop script on a peer; returns its absolute path. Every /custom/start and /custom/stop
+    names it: an agent given no stop script runs the last script started on that port as its stop step, which
+    starts a second probe or stage."""
+    import agent_client
+    nb = noop_stop_payload(peer.get("os", "linux"), model_id)
+    w = agent_client.file_write(peer, nb["path"], nb["text"], mode=nb.get("mode"), create_parents=True)
+    return w.get("path") or ""
+
+
 def stop_on_peer(peer, port, model_id, match):
     """stop a Cascade process on a peer through its agent: the process the agent started on this port (its whole
     tree) and every process whose command line contains match. Returns the agent's answer, or {"error": ...}"""
     import agent_client
     try:
-        nb = noop_stop_payload(peer.get("os", "linux"), model_id)
-        w = agent_client.file_write(peer, nb["path"], nb["text"], mode=nb.get("mode"), create_parents=True)
-        return agent_client.custom_stop(peer, int(port), stop_script=w.get("path") or "", stop_match=[match])
+        return agent_client.custom_stop(peer, int(port), stop_script=noop_stop_script(peer, model_id),
+                                        stop_match=[match])
     except Exception as e:
         return {"error": str(e), "port": int(port)}
 
@@ -203,9 +212,12 @@ for (( i=0; i<N_STAGES; i++ )); do
   out="$(agent_curl "$i" "/files/write" --max-time 60 -H "Content-Type: application/json" \\
     --data-binary @"$HERE/$(stage_file_of "$i")")" || {{ echo "!!! could not write the stage script ($(agent_base_of "$i"))" >&2; exit 1; }}
   path="$(printf '%s' "$out" | json_path)"
+  # the agent runs a stop script before it starts one: name the do-nothing one, or it reruns the stage script
+  noop="$(agent_curl "$i" "/files/write" --max-time 30 -H "Content-Type: application/json" \\
+    --data-binary @"$HERE/$(stop_noop_of "$i")" | json_path)" || {{ echo "!!! could not write the stop script ($(agent_base_of "$i"))" >&2; exit 1; }}
   echo ">>> starting Cascade stage $i on $(agent_base_of "$i") port $port"
   agent_curl "$i" "/custom/start" --max-time 90 -H "Content-Type: application/json" \\
-    --data-binary '{{"script":"'"$path"'","port":'"$port"',"as_user":true}}' >/dev/null || {{ echo "!!! stage $i did not start" >&2; exit 1; }}
+    --data-binary '{{"script":"'"$path"'","port":'"$port"',"as_user":true,"stop_script":"'"$noop"'","stop_match":["--cascade-stage-listen 0.0.0.0:'"$port"'"]}}' >/dev/null || {{ echo "!!! stage $i did not start" >&2; exit 1; }}
   STARTED+=("$i")
 done
 for (( i=0; i<N_STAGES; i++ )); do
