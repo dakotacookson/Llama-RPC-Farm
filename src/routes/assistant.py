@@ -649,23 +649,23 @@ async def _permission_gate(name: str, args: dict, spec: dict, owner: str,
 _BUILTIN_AGENTS = [
     {"id": "build", "name": "Build", "mode": "primary",
      "description": "Implement and verify changes in the workspace.",
-     "system": "", "permissions": []},
+     "system": "", "permissions": [], "memory": {"mode": "isolated", "scope": "agent:build", "read": ["agent:build", "org:*", "team:*"], "write": ["agent:build"]}},
     {"id": "plan", "name": "Plan", "mode": "primary",
      "description": "Inspect and plan without editing files.",
      "system": ("You are in plan mode. Inspect the workspace and propose a "
                 "concrete plan. Do not edit files or run destructive shell "
                 "commands unless the user explicitly asks."),
-     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
+     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}], "memory": {"mode": "isolated", "scope": "agent:plan", "read": ["agent:plan", "org:*", "team:*"], "write": ["agent:plan"]}},
     {"id": "explore", "name": "Explore", "mode": "primary",
      "description": "Read-only codebase exploration.",
      "system": ("You are an exploration agent. Read, search, and explain. "
                 "Do not edit files."),
-     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
+     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}], "memory": {"mode": "isolated", "scope": "agent:explore", "read": ["agent:explore", "org:*", "team:*"], "write": ["agent:explore"]}},
     {"id": "review", "name": "Review", "mode": "primary",
      "description": "Review changes and report findings by severity.",
      "system": ("Review the current workspace changes. Report findings in "
                 "severity order with file and line references. Do not edit."),
-     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
+     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}], "memory": {"mode": "isolated", "scope": "agent:review", "read": ["agent:review", "org:*", "team:*"], "write": ["agent:review"]}},
 ]
 
 _BUILTIN_COMMANDS = [

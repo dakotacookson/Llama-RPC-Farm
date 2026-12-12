@@ -5,6 +5,11 @@ model: inherit
 permission:
   edit: allow
   bash: allow
+memory:
+  mode: isolated
+  scope: agent:developer
+  read: [agent:developer, "org:*", "team:*"]
+  write: [agent:developer]
 ---
 
 # Developer — Llama RPC Farm

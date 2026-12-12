@@ -5,6 +5,11 @@ temperature: 0.3
 permission:
   edit: allow
   bash: allow
+memory:
+  mode: isolated
+  scope: agent:docs-site-writer
+  read: [agent:docs-site-writer, "org:*", "team:*"]
+  write: [agent:docs-site-writer]
 ---
 
 # Docs & Site Writer — Llama RPC Farm

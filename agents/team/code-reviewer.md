@@ -5,6 +5,11 @@ temperature: 0.2
 permission:
   edit: deny
   bash: ask
+memory:
+  mode: isolated
+  scope: agent:code-reviewer
+  read: [agent:code-reviewer, "org:*", "team:*"]
+  write: [agent:code-reviewer]
 ---
 
 # Code Reviewer — Llama RPC Farm
