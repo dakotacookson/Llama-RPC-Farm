@@ -5391,7 +5391,12 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     if ctx.get("vision"):
         parts.append("An image can be attached to a message; inspect it when "
                      "the user asks about it.")
-    if assistant_name:
+    _mem_mode = str(((_profile or {}).get("memory") or {}).get("mode") or "")
+    _show_assistant_name = bool(assistant_name) and not (
+        _profile and (str(_profile.get("mode") or "") == "subagent"
+                      or _profile.get("custom") or _profile.get("team")
+                      or _mem_mode == "isolated"))
+    if _show_assistant_name:
         parts.insert(1, f'Your name is "{assistant_name}". When the user asks who '
                         f'you are or what to call you, introduce yourself as '
                         f'{assistant_name}.')
