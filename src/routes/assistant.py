@@ -61,6 +61,7 @@ from farm_addons import (qdrant, ingest, memory_metrics, memory_router,
                          config as addon_config, skills, terminal, scoping,
                          commands_store, plugins_store)
 from farm_addons.manager import manager as mcp_manager
+from farm_addons import item_groups
 from farm_addons.aggregator import tool_is_destructive
 from routes import skills_host
 
@@ -5338,7 +5339,12 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "slots beyond this chat. Do not spawn sub-agents; do the work yourself.")
     if user and _on("current_user"):
         parts.append(f"Current user: {user}.")
-    catalog = _context_prompt(ctx, True, True, c.skills, c.mcp_servers)
+    catalog = _context_prompt(
+        ctx, True, True,
+        (item_groups.expand("skills", c.skills)
+         if c.skills is not None else None),
+        (item_groups.expand("mcp", c.mcp_servers)
+         if c.mcp_servers is not None else None))
     if catalog and _on("tools"):
         parts.append(catalog)
     if _on("memory"):
@@ -7628,7 +7634,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                                 "Llama-RPC-Farm/src/... also resolve."),
                 "parameters": schema}})
             dispatch[name] = {"kind": "fs", "op": name}
-        plugin_sel = (set(c.plugin_tools)
+        plugin_sel = (set(item_groups.expand("plugins", c.plugin_tools))
                       if getattr(c, "plugin_tools", None) is not None else None)
         for pt in (ctx.get("desktop_plugin_tools") or []):
             pid = re.sub(r"[^A-Za-z0-9_-]+", "_",
@@ -7651,7 +7657,8 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             dispatch[full] = {"kind": "plugin", "plugin": pid,
                               "tool": tname}
     if _cap("skills") and ctx.get("skills"):
-        selected = set(c.skills) if c.skills is not None else None
+        selected = (set(item_groups.expand("skills", c.skills))
+                    if c.skills is not None else None)
         slugs = [str(x.get("slug")) for x in ctx["skills"]
                  if x.get("slug") and (selected is None or
                                        str(x.get("slug")) in selected)]
@@ -7771,7 +7778,8 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             tools.append(_CODE_INDEX_TOOL)
             dispatch["index_codebase"] = {
                 "kind": "code_index", "model": c.embedding_model}
-    sel = set(c.mcp_servers) if c.mcp_servers is not None else None
+    sel = (set(item_groups.expand("mcp", c.mcp_servers))
+           if c.mcp_servers is not None else None)
     for row in ((ctx.get("mcp") or []) if _cap("mcp") else []):
         ns = str(row.get("namespace") or "")
         if not ns or (sel is not None and ns not in sel):
@@ -12223,9 +12231,11 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     elif c.decision_model not in _dec_allowed:
         c.decision_model = ""
     mcp_cmds = _mcp_prompt_commands(
-        ctx, c.mcp_servers if c.mcp_servers is not None else None)
+        ctx, (item_groups.expand("mcp", c.mcp_servers)
+              if c.mcp_servers is not None else None))
     prompt_cmds = _prompt_commands(
-        ctx, c.prompts if c.prompts is not None else None)
+        ctx, (item_groups.expand("prompts", c.prompts)
+              if c.prompts is not None else None))
     cmd = None
     if c.messages:
         last = c.messages[-1]
