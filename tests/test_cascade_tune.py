@@ -196,6 +196,9 @@ def test_peer_probe_scripts_record_the_exit_code():
                                                                                   "-ot", "a|b=CPU"], {})
     assert '"a|b=CPU"' in win and win.rstrip().endswith(">probe.exit echo %ERRORLEVEL%")
     assert "\r\n" in win
+    # the output goes to a file of the script's own, whatever the agent does with its log
+    assert "--cascade-probe-out report.json.tmp >probe.out 2>&1" in lin and "rm -f probe.exit report.json.tmp probe.out" in lin
+    assert "--cascade-probe-out report.json.tmp >probe.out 2>&1" in win and "del /q probe.exit report.json.tmp probe.out" in win
 
 
 def test_script_env_reads_sh_and_cmd():
@@ -317,3 +320,26 @@ def test_save_keeps_a_form_plan_only_while_its_placement_holds():
         data["flags"] = dict(data["flags"])
         routes_models._keep_cascade_plan("m", data)
         assert "cascade_plan" not in data and "cascade-split" not in data["flags"], change
+
+
+def test_a_failed_peer_probe_shows_why(monkeypatch):
+    import io, contextlib, agent_client, cascade_launch
+    out = "\n".join(f"load line {i}" for i in range(100)) + "\nllama_model_load: error loading model: CUDA error: out of memory\n"
+    files = {"probe.exit": b"1\r\n", "probe.out": out.encode()}
+    monkeypatch.setattr(cascade_tune, "_peer_probe_cmd", lambda m, p, port: (["-m", "x.gguf"], {}))
+    monkeypatch.setattr(cascade_tune, "find_peer_bin", lambda m, p: "C:\\c\\llama-cascade-server.exe")
+    monkeypatch.setattr(cascade_tune, "selection", lambda m, p: (["CUDA0"], None))
+    monkeypatch.setattr(cascade_tune.time, "sleep", lambda s: None)
+    monkeypatch.setattr(agent_client, "file_stat", lambda p, path, **k: {"is_file": True, "size": 1, "mtime": 1})
+    monkeypatch.setattr(agent_client, "port_open", lambda p, port, **k: {"open": False})
+    monkeypatch.setattr(agent_client, "file_write", lambda p, rel, text, **k: {"path": "C:\\u\\d\\probe.cmd"})
+    monkeypatch.setattr(agent_client, "custom_start", lambda *a, **k: {})
+    monkeypatch.setattr(agent_client, "file_read_stream",
+                        lambda p, path, **k: contextlib.closing(io.BytesIO(files[path.split("\\")[-1]])))
+    monkeypatch.setattr(cascade_launch, "stop_on_peer", lambda *a, **k: {})
+    lines = []
+    with pytest.raises(cascade_tune.CascadeTuneError) as ei:
+        cascade_tune.probe_peer("m", {}, WIN, "/tmp", True, lines.append, lambda: False)
+    msg = str(ei.value)
+    assert "probe failed (exit 1)" in msg and "out of memory" in msg and "probe.out" in msg
+    assert any("out of memory" in x for x in lines) and len([x for x in lines if " | " in x]) == cascade_tune.FAIL_TAIL_LINES

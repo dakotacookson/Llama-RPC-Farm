@@ -241,21 +241,73 @@ def _cmd_quote(a):
     return '"' + a.replace('"', '\\"') + '"'
 
 
+PROBE_OUT = "probe.out"
+
+
 def peer_probe_script(peer, bin_path, args, env, report_name="report.json.tmp", exit_name="probe.exit"):
     """a probe run for a peer, as the agent starts it (/custom/start): exits with the probe, leaving its exit code in
-    exit_name next to the script so the farm can tell success from failure"""
+    exit_name and its output in PROBE_OUT next to the script, whatever the agent does with its own log, so the farm
+    can tell success from failure and show why"""
     if _peer_os(peer) == "windows":
-        lines = ["@echo off", "setlocal", 'cd /d "%~dp0"', f"del /q {exit_name} {report_name} 2>nul"]
+        lines = ["@echo off", "setlocal", 'cd /d "%~dp0"', f"del /q {exit_name} {report_name} {PROBE_OUT} 2>nul"]
         lines += [f'set "{k}={str(v).replace("%", "%%")}"' for k, v in sorted(env.items())]
         lines.append(" ".join(_cmd_quote(x) for x in [bin_path, "--cascade-probe"] + list(args)
-                              + ["--cascade-probe-out", report_name]))
+                              + ["--cascade-probe-out", report_name]) + f" >{PROBE_OUT} 2>&1")
         lines.append(f">{exit_name} echo %ERRORLEVEL%")
         return "\r\n".join(lines) + "\r\n"
-    lines = ["#!/bin/bash", 'cd "$(dirname "$0")" || exit 1', f"rm -f {exit_name} {report_name}"]
+    lines = ["#!/bin/bash", 'cd "$(dirname "$0")" || exit 1', f"rm -f {exit_name} {report_name} {PROBE_OUT}"]
     lines += [f"export {k}={shlex.quote(str(v))}" for k, v in sorted(env.items())]
-    lines.append(shlex.join([bin_path, "--cascade-probe"] + list(args) + ["--cascade-probe-out", report_name]))
+    lines.append(shlex.join([bin_path, "--cascade-probe"] + list(args) + ["--cascade-probe-out", report_name])
+                 + f" >{PROBE_OUT} 2>&1")
     lines.append(f"echo $? > {exit_name}")
     return "\n".join(lines) + "\n"
+
+
+FAIL_TAIL_LINES = 25
+
+
+def log_tail(text, lines=FAIL_TAIL_LINES):
+    """the last lines of a run's output, for a failure report"""
+    out = [x.rstrip() for x in text.replace("\r\n", "\n").split("\n") if x.strip()]
+    return out[-lines:]
+
+
+def _peer_tail(peer, path, keep=65536):
+    """the end of a file on a peer, streamed (agents read whole files only); '' if it cannot be read"""
+    import agent_client
+    try:
+        buf = b""
+        with agent_client.file_read_stream(peer, path, timeout=120) as r:
+            while True:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    break
+                buf = (buf + chunk)[-keep:]
+        return buf.decode("utf-8", "replace")
+    except Exception:
+        return ""
+
+
+def _local_tail(path, keep=65536):
+    try:
+        with open(path, "rb") as f:
+            f.seek(max(0, os.path.getsize(path) - keep))
+            return f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+
+
+def _fail(name, what, where, tail_text, log):
+    """report a failed run: its last output lines in the tune log, the last one in the error"""
+    tail = log_tail(tail_text)
+    if tail:
+        log(f"{name}: last {len(tail)} lines of {where}:")
+        for line in tail:
+            log(f"  {name} | {line}")
+    last = next((x for x in reversed(tail) if any(w in x.lower() for w in ("error", "fail", "abort", "out of memory",
+                                                                          "exception", "cannot", "unable"))),
+                tail[-1] if tail else "no output (the run never started or wrote nothing)")
+    return CascadeTuneError(f"{name}: {what}: {last.strip()[:300]} (full output: {where})")
 
 
 def find_peer_bin(model, peer):
@@ -352,8 +404,8 @@ def probe_peer(model_id, model, peer, cdir, force, log, cancelled):
     script = wr.get("path") or rel
     d = (ntpath if win else posixpath).dirname(script)
     exit_path, report_path = _peer_path(peer, d, "probe.exit"), _peer_path(peer, d, "report.json.tmp")
-    log_path = _peer_path(peer, d, "probe.log")
-    log(f"{peer['name']}: probing with {bin_path} on {', '.join(gpus) or 'CPU'} (log on the peer: {log_path})")
+    log_path, out_path = _peer_path(peer, d, "probe.log"), _peer_path(peer, d, PROBE_OUT)
+    log(f"{peer['name']}: probing with {bin_path} on {', '.join(gpus) or 'CPU'} (output on the peer: {out_path})")
     agent_client.custom_start(peer, script=script, port=port, log=log_path, as_user=True)
     t0 = time.time()
     try:
@@ -371,10 +423,15 @@ def probe_peer(model_id, model, peer, cdir, force, log, cancelled):
         with agent_client.file_read_stream(peer, exit_path, timeout=60) as r:
             code = r.read().decode("utf-8", "replace").strip()
         if code != "0":
-            raise CascadeTuneError(f"{peer['name']}: probe failed (exit {code}); see {log_path} on the peer")
-        with agent_client.file_read_stream(peer, report_path, timeout=300) as r:
-            data = r.read()
-        json.loads(data)
+            raise _fail(peer["name"], f"probe failed (exit {code})", f"{out_path} on the peer",
+                        _peer_tail(peer, out_path) or _peer_tail(peer, log_path), log)
+        try:
+            with agent_client.file_read_stream(peer, report_path, timeout=300) as r:
+                data = r.read()
+            json.loads(data)
+        except Exception as e:
+            raise _fail(peer["name"], f"probe exited 0 but its report is unusable ({e})", f"{out_path} on the peer",
+                        _peer_tail(peer, out_path), log) from e
     finally:
         import cascade_launch
         cascade_launch.stop_on_peer(peer, port, model_id, cascade_launch.PROBE_MATCH)
@@ -412,7 +469,8 @@ def probe_master(model_id, model, master, port, cdir, force, log, cancelled_chec
     if code is None:
         raise CascadeTuneError("probe cancelled" if cancelled_check() else f"{master['name']}: probe timed out")
     if code != 0 or not os.path.isfile(report + ".tmp"):
-        raise CascadeTuneError(f"{master['name']}: probe failed (exit {code}): see {script_path[:-3]}.log")
+        what = f"probe failed (exit {code})" if code != 0 else "probe exited 0 without a report"
+        raise _fail(master["name"], what, script_path[:-3] + ".log", _local_tail(script_path[:-3] + ".log"), log)
     os.replace(report + ".tmp", report)
     log(f"{master['name']}: probe done in {time.time() - t0:.0f} s")
     return report, False, bin_path
@@ -639,6 +697,7 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
                 progress(items={m["name"]: "probe reused" if results[m["name"]][1] else "probed"})
             except Exception as e:
                 errors.append(str(e))
+                log(f"FAILED {e}")
                 progress(items={m["name"]: "failed"})
             finished.append(m["name"])
             progress(5 + 70 * len(finished) // len(names),
