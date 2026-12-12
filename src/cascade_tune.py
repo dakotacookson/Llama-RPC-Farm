@@ -582,45 +582,16 @@ def script_env(text):
     return env
 
 
-_UNSERVED = (("mmproj", "image or audio input (mmproj)"), ("embeddings", "embeddings"), ("embedding", "embeddings"),
+# --mmproj is not listed: Cascade builds with media input serve it, older ones answer image requests with a 400
+_UNSERVED = (("embeddings", "embeddings"), ("embedding", "embeddings"),
              ("reranking", "reranking"), ("rerank", "reranking"), ("pooling", "embeddings (pooling)"))
-
-
-_MEDIA_MARK = b"images and audio need --mmproj"
-_media_cache = {}
-
-
-def serves_media(bin_path):
-    """True when this Cascade server build takes --mmproj (image and audio input): its binary carries the marker"""
-    try:
-        st = os.stat(bin_path)
-    except (OSError, TypeError):
-        return False
-    key = (str(bin_path), st.st_mtime_ns, st.st_size)
-    if key not in _media_cache:
-        found, tail = False, b""
-        try:
-            with open(bin_path, "rb") as f:
-                while not found:
-                    block = f.read(1 << 20)
-                    if not block:
-                        break
-                    found = _MEDIA_MARK in tail + block
-                    tail = block[-len(_MEDIA_MARK):]
-        except OSError:
-            found = False
-        _media_cache[key] = found
-    return _media_cache[key]
 
 
 def unserved_features(model):
     """what a model asks for that the Cascade server does not serve (README: Known gaps): [] when none"""
     flags = (model or {}).get("flags") or {}
-    media = serves_media((model or {}).get("llama_bin"))
     out = []
     for key, what in _UNSERVED:
-        if key == "mmproj" and media:
-            continue
         v = flags.get(key, flags.get("--" + key))
         if v not in (None, False, "", "none") and what not in out:
             out.append(what)

@@ -1195,7 +1195,8 @@ anything that runs shell commands:
 - One failed probe fails the tune and stops the other machines' probes at once; its last output lines go to the
   tune log. Peer probes write `probe.out` next to the script; on Windows the engine writes it itself
   (`--log-file`), as an agent-started process has no console (the engine releases a console made only for it).
-- Cascade does not serve mmproj (image/audio input), embeddings or reranking: save and Tune refuse those
-  (`cascade_tune.check_servable`).
+- Cascade does not serve embeddings or reranking: save and Tune refuse those (`cascade_tune.check_servable`).
+  mmproj (image/audio input) is allowed: the engine encodes on the main machine, and the planner budgets it on the
+  main machine's last card; an engine build without media input answers image requests with a 400.
 - Tests: `tests/test_cascade_tune.py`, `test_stop_cleanup.py`, `test_tune_procs.py`, `test_box_bin_override.py`.
   Never run the farm test suite while probes or speed tests run: it stops them.
