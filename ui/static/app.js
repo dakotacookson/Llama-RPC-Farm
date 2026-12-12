@@ -16506,7 +16506,7 @@ function renderAddonsAgents(list) {
     host.innerHTML = '<span class="hint">No agents yet — create a private role above, or ask the Harness.</span>';
     return;
   }
-  host.innerHTML = list.map(a => {
+  const cardHtml = (a) => {
     const model = _addonsAssigned[a.id] || a.model || "";
     return `
     <div class="skill-card">
@@ -16530,7 +16530,31 @@ function renderAddonsAgents(list) {
         </div>
       </div>
     </div>`;
-  }).join("");
+  };
+  const groups = Array.isArray(_addonsAgentGroups) ? _addonsAgentGroups : [];
+  if (!groups.length) {
+    host.innerHTML = list.map(cardHtml).join("");
+  } else {
+    host.innerHTML = "";
+    const used = new Set();
+    for (const g of groups) {
+      const members = list.filter(a => (g.agents || []).includes(a.id));
+      if (!members.length) continue;
+      members.forEach(a => used.add(a.id));
+      const { sec, archBody } = makeArchSection(
+        host, "addons-agents:" + g.id, g.name || g.id, members.length);
+      archBody.innerHTML = members.map(cardHtml).join("");
+      host.appendChild(sec);
+    }
+    const rest = list.filter(a => !used.has(a.id));
+    if (rest.length) {
+      const { sec, archBody } = makeArchSection(
+        host, "addons-agents:ungrouped", "Ungrouped", rest.length);
+      archBody.innerHTML = rest.map(cardHtml).join("");
+      host.appendChild(sec);
+    }
+    if (!host.children.length) host.innerHTML = list.map(cardHtml).join("");
+  }
   host.querySelectorAll("[data-agent-view]").forEach(b => {
     b.onclick = () => addonsAgentView(b.dataset.agentView);
   });
@@ -16816,8 +16840,8 @@ async function loadAddonsAgents() {
     const serve = $("#addons-agents-serve-url");
     if (serve) serve.value = _addonsAgentsScopedUrl ||
       r.agents_plain_url || (location.origin + (r.agents_url || "/agents"));
+    await loadAddonsAgentGroups();
     renderAddonsAgents(_addonsAgentsList);
-    loadAddonsAgentGroups();
   } catch (e) {
     if (statusEl) statusEl.textContent = "error";
     if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
