@@ -64,6 +64,7 @@ class AgentPatchIn(pydantic.BaseModel):
     edit: str | None = None
     terminal: str | None = None
     isolated: bool | None = None
+    prompt_sections: dict | None = None
 
 
 class AgentIn(pydantic.BaseModel):
@@ -153,7 +154,8 @@ async def get_agent(slug: str, r: Request):
                 "edit": _perm(prof, "edit", "deny"),
                 "terminal": _perm(prof, "shell", "deny"),
                 "model": prof.get("model") or "",
-                "isolated": agents.isolation(slug)}
+                "isolated": agents.isolation(slug),
+                "prompt_sections": agents.prompt_sections(slug)}
     rec = agents.get_agent(slug, actor["token"], admin=actor["admin"])
     if not rec:
         raise HTTPException(404, "not found")
@@ -170,7 +172,8 @@ async def get_agent(slug: str, r: Request):
             "edit": _perm(prof, "edit", "ask"),
             "terminal": _perm(prof, "shell", "ask"),
             "model": prof.get("model") or "",
-            "isolated": agents.isolation(slug)}
+            "isolated": agents.isolation(slug),
+            "prompt_sections": agents.prompt_sections(slug)}
 
 
 @router.patch("/api/addons/agents/{slug}")
@@ -187,6 +190,8 @@ async def patch_agent(slug: str, k: AgentPatchIn, r: Request):
             slug, name=k.name, description=k.description, body=k.body,
             edit=k.edit, terminal=k.terminal, isolated=k.isolated,
             guard=_guard(actor))
+        if k.prompt_sections is not None:
+            agents.set_prompt_sections(slug, k.prompt_sections)
     except Exception as e:
         raise HTTPException(400, str(e))
     return {"ok": True, "slug": slug}

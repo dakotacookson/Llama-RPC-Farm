@@ -764,6 +764,7 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
             aid = str(p.get("id") or "").strip()
             if aid:
                 p["memory"] = _agent_mem_store.memory_for(aid, _agent_mem_store.isolation(aid))
+                p["prompt_sections"] = _agent_mem_store.prompt_sections(aid)
     except Exception:
         pass
     return out
@@ -5057,6 +5058,24 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             _profile = _agent_profile(owner, store_key, "build")
     except Exception:
         _profile = None
+    _sections = (getattr(c, "prompt_sections", None)
+                 or ((_profile or {}).get("prompt_sections") or {}))
+    def _on(name):
+        return _sections.get(name, True) is not False
+    def _render_vars(text: str) -> str:
+        import re as _re
+        vals = {
+            "assistant_name": assistant_name,
+            "user": user,
+            "model": str(getattr(c, "model", "") or ""),
+            "profile.id": str((_profile or {}).get("id") or ""),
+            "profile.name": str((_profile or {}).get("name") or ""),
+            "memory.collection": str(((_profile or {}).get("memory") or {}).get("collection") or (c.collection or "")),
+            "memory.mode": str(((_profile or {}).get("memory") or {}).get("mode") or ""),
+        }
+        def repl(m):
+            return str(vals.get(m.group(1), m.group(0)))
+        return _re.sub(r"\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}", repl, text or "")
     parts = [
         "You are the Llama RPC Farm assistant. Be concise, practical, and honest "
         "about what you can access. Use a tool only when it is available and "
@@ -5210,7 +5229,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     ]
     _profile_system = str((_profile or {}).get("system") or "").strip()
     if _profile_system:
-        parts[0] = _profile_system
+        parts[0] = _render_vars(_profile_system)
     parts.insert(1,
         "Request handling: first classify the request. For ordinary "
         "conversation — stories, explanations, writing, brainstorming, "
@@ -5226,7 +5245,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "Use a tool only when the request genuinely needs it; otherwise "
         "answer from knowledge.")
     try:
-        if _control_identity() and assistant_team.pipeline_roles():
+        if _on("developer_team") and _control_identity() and assistant_team.pipeline_roles():
             parts.append(
                 "Developer software team: for a real feature/bug project, first "
                 "call `board_list_boards` and use `board_new` if no board fits; "
@@ -5237,7 +5256,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     except Exception:
         pass
     _dec_model = str(getattr(c, "decision_model", "") or "").strip()
-    if _dec_model:
+    if _dec_model and _on("decision_layer"):
         parts.append(
             "Decision layer: the user configured the TypeSafe decision model "
             f"`{_dec_model}`. Use `ask_decision` as a cheap first pass for "
@@ -5264,13 +5283,13 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             cap_ctx = assistant_agents.context_per_slot(getattr(c, "model", ""))
     except Exception:
         cap_total = cap_sub = cap_ctx = 0
-    if getattr(c, "continue_turn", False):
+    if _on("delegation") and getattr(c, "continue_turn", False):
         parts.append(
             f"Delegation: Continue mode is active for model `{getattr(c, 'model', '')}`. Do NOT "
             "spawn sub-agents during this turn; the turn may be running on a "
             "fallback/handoff target and delegation would race or corrupt the "
             "ACP session. Do the work yourself.")
-    elif cap_sub > 0 and _harness_model:
+    elif _on("delegation") and cap_sub > 0 and _harness_model:
         parts.append(
             f"Delegation: selected harness `{getattr(c, 'model', '')}` supports up to {cap_sub} "
             "farm sub-agents. Each farm sub-agent is a separate ACP session with "
@@ -5278,7 +5297,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "session, not Kiro's internal sub-agents. Use `spawn_agents` for "
             "farm delegation and `wait_agents` for reports; do not count Kiro's "
             "internal agents against this limit.")
-    elif cap_sub > 0:
+    elif _on("delegation") and cap_sub > 0:
         ctx_bit = f" Each slot gets about {cap_ctx} tokens of context." if cap_ctx else ""
         parts.append(
             f"Delegation: selected model `{getattr(c, 'model', '')}` has {cap_total} inference "
@@ -5292,16 +5311,17 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "you can verify yourself; do not redo delegated work while waiting; "
             "do not re-derive a report after it arrives; keep spawn counts low "
             "and brief each agent precisely once.")
-    else:
+    elif _on("delegation"):
         parts.append(
             f"Delegation: selected model `{getattr(c, 'model', '')}` has no spare inference "
             "slots beyond this chat. Do not spawn sub-agents; do the work yourself.")
-    if user:
+    if user and _on("current_user"):
         parts.append(f"Current user: {user}.")
     catalog = _context_prompt(ctx, True, True, c.skills, c.mcp_servers)
-    if catalog:
+    if catalog and _on("tools"):
         parts.append(catalog)
-    parts.append(
+    if _on("memory"):
+      parts.append(
         "Memory is federated. `search_memory` auto-routes to the file brain "
         "(personal facts/preferences), Obsidian notes (docs/research/todos/"
         "admin), and the registered Qdrant code lane. "
@@ -5324,11 +5344,11 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
                 "secrets or ordinary chat.")
     except Exception:
         pass
-    if c.pinned_docs:
+    if c.pinned_docs and _on("pinned_docs"):
         parts.append(
             "Documents pinned to this conversation are provided below; treat "
             "them as the user's current working context.")
-    if c.terminal_enabled and ctx.get("terminal_installed"):
+    if _on("terminal") and c.terminal_enabled and ctx.get("terminal_installed"):
         target = str(ctx.get("terminal_target") or "sandbox")
         shell = "bash"
         if target == "farm":
@@ -5357,7 +5377,7 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "giant heredocs. Prefer read-only inspection first and avoid "
             "destructive commands unless asked. Save files under artifacts/ only "
             "when the user wants to keep or download them.")
-    if ctx.get("desktop_agent_connected"):
+    if _on("desktop") and ctx.get("desktop_agent_connected"):
         ws = ctx.get("desktop_agent_workspace") or "(not set)"
         parts.append(
             "Desktop agent mode. Workspace: " + ws + ". Read/list/search before "
@@ -5375,8 +5395,8 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     # only desktop/companion), but without this steer the model defaults to
     # shelling out through run_terminal for everything. Make the file tools
     # the default for code work and reserve the shell for execution.
-    if (ctx.get("desktop_agent_connected") or ctx.get("farm_native")
-            or ctx.get("terminal_installed")):
+    if _on("native_code") and (ctx.get("desktop_agent_connected")
+            or ctx.get("farm_native") or ctx.get("terminal_installed")):
         parts.append(
             "Native code tools (read, list_dir, glob, grep, write, edit, patch, "
             "code_outline/code_symbols/code_references, lsp_*, git_status, "
@@ -5388,11 +5408,11 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "files. Reserve run_terminal for actually running things (builds, "
             "tests, installs, scripts, commands that produce output). Inspect "
             "before editing and report the paths you changed and a short diff.")
-    if ctx.get("vision"):
+    if ctx.get("vision") and _on("vision"):
         parts.append("An image can be attached to a message; inspect it when "
                      "the user asks about it.")
     _mem_mode = str(((_profile or {}).get("memory") or {}).get("mode") or "")
-    _show_assistant_name = bool(assistant_name) and not (
+    _show_assistant_name = _on("assistant_name") and bool(assistant_name) and not (
         _profile and (str(_profile.get("mode") or "") == "subagent"
                       or _profile.get("custom") or _profile.get("team")
                       or _mem_mode == "isolated"))
@@ -5400,12 +5420,12 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         parts.insert(1, f'Your name is "{assistant_name}". When the user asks who '
                         f'you are or what to call you, introduce yourself as '
                         f'{assistant_name}.')
-    if (c.system_prompt or "").strip():
-        parts.append("User instructions:\n" + c.system_prompt.strip())
+    if (c.system_prompt or "").strip() and _on("user_instructions"):
+        parts.append("User instructions:\n" + _render_vars(c.system_prompt.strip()))
     try:
         from farm_addons import memory_brain as _mb
         _core = ""
-        if not (_profile and str((_profile.get("memory") or {}).get("mode") or "") == "isolated"):
+        if _on("core_memory") and not (_profile and str((_profile.get("memory") or {}).get("mode") or "") == "isolated"):
             _core = _mb.core_get(owner, "MEMORY").strip()
         if _core:
             parts.append(
@@ -12227,6 +12247,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         c.model = str(profile["model"])
     _pmem = (profile or {}).get("memory") or {}
     c.agent_memory = _pmem if str(_pmem.get("mode") or "") == "isolated" else {}
+    c.prompt_sections = (profile or {}).get("prompt_sections") or {}
     provider = _provider_for_model(
         owner, store_key, c.model,
         extra=plugin_catalog.get("providers") or [])

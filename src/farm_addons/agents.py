@@ -66,6 +66,29 @@ def isolation(slug: str) -> bool:
     return bool(rec.get("isolated", True))
 
 
+def prompt_sections(slug: str) -> dict:
+    """Per-agent prompt-section switches. Missing means enabled."""
+    with _OWNERS_LOCK:
+        rec = _meta_load().get(str(slug or "")) or {}
+    val = rec.get("prompt_sections")
+    return val if isinstance(val, dict) else {}
+
+
+def set_prompt_sections(slug: str, values: dict) -> dict:
+    slug = str(slug or "").strip()
+    if not _SLUG_RE.match(slug):
+        raise ValueError("invalid agent id")
+    clean = {str(k): bool(v) for k, v in (values or {}).items()
+             if str(k).strip()}
+    with _OWNERS_LOCK:
+        data = _meta_load()
+        rec = data.get(slug) if isinstance(data.get(slug), dict) else {}
+        rec["prompt_sections"] = clean
+        data[slug] = rec
+        _meta_save(data)
+    return clean
+
+
 def set_isolation(slug: str, isolated: bool) -> bool:
     slug = str(slug or "").strip()
     if not _SLUG_RE.match(slug):
