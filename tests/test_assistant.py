@@ -1612,3 +1612,12 @@ def test_agent_profiles_respect_access_allowlist(monkeypatch):
     monkeypatch.setattr(assistant, "_agents_allow", lambda key: {"developer"})
     profiles = assistant._agent_profiles("p", "sk-probe", include_team=True)
     assert [p["id"] for p in profiles] == ["developer"]
+
+
+def test_chat_input_accepts_agent_runtime_fields():
+    c = assistant.ChatIn(model="m")
+    c.agent_memory = {"mode": "isolated"}
+    c.prompt_sections = {"tools": True}
+    c.agent_capabilities = {"memory": False}
+    assert c.agent_memory["mode"] == "isolated"
+    assert c.agent_capabilities["memory"] is False

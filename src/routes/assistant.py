@@ -4333,6 +4333,9 @@ class ChatIn(pydantic.BaseModel):
     no_continue: bool = False
     tools_enabled: bool = True
     continue_turn: bool = False
+    agent_memory: dict = {}
+    prompt_sections: dict = {}
+    agent_capabilities: dict = {}
 
 
 def _check_model(mid: str) -> None:
