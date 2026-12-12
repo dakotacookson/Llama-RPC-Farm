@@ -7,6 +7,7 @@ ROOT = os.path.abspath(os.path.join(SPECPATH, ".."))
 datas = [
     (os.path.join(ROOT, "ui"), "ui"),
     (os.path.join(ROOT, "docs"), "docs"),
+    (os.path.join(ROOT, "agents"), "agents"),
     (os.path.join(ROOT, "config", "settings.example.yaml"), "config"),
 ]
 agent_wheels = os.path.join(ROOT, "agent-wheel")

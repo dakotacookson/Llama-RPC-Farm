@@ -17,14 +17,40 @@ from . import config
 _LOCK = threading.RLock()
 _SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 
+DEFAULT_GROUPS = [{
+    "id": "universal",
+    "name": "Universal Assistant",
+    "description": "General-purpose group with every tool enabled.",
+    "agents": ["universal-assistant"],
+    "permissions": [{"action": "edit", "resource": "*", "effect": "allow"},
+                    {"action": "shell", "resource": "*", "effect": "allow"}],
+    "capabilities": {
+        "board": True, "kanban": True, "automations": True,
+        "subagents": True, "memory": True, "terminal": True,
+        "mcp": True, "code": True, "docs": True, "skills": True,
+        "machines": True,
+    },
+    "instructions": ("You are the universal assistant. Handle any request "
+                     "end-to-end, use every available tool when useful, and "
+                     "respect all access and security restrictions."),
+}]
+
 
 def _path() -> str:
     return os.path.join(config.config_dir(), "agent_groups.yaml")
 
 
 def _load() -> list:
+    path = _path()
+    if not os.path.exists(path):
+        vals = [dict(g) for g in DEFAULT_GROUPS]
+        try:
+            _save(vals)
+        except Exception:
+            pass
+        return vals
     try:
-        with open(_path(), encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             data = yaml.safe_load(f) or {}
     except Exception:
         return []
