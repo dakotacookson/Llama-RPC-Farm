@@ -674,8 +674,12 @@ async def run_job(job: dict) -> dict:
                         job["owner"], job.get("command") or "",
                         job.get("workspace") or "", int(job.get("timeout") or 60),
                         harness_id=hid)
-            if not res.get("ok"):
+            if not res.get("executed"):
                 raise RuntimeError(str(res.get("error") or "harness failed"))
+            if res.get("exit_code") not in (0, None):
+                raise RuntimeError(
+                    f"command exited {res.get('exit_code')}: "
+                    + str(res.get("output") or "")[:2000])
             text = str(res.get("output") or "")
         elif target == "agent":
             import assistant_agents

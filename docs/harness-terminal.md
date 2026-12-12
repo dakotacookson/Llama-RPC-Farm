@@ -120,9 +120,14 @@ The agent side panel and live sync both reconnect automatically after a farm
 restart.
 
 If a connected desktop companion stops answering, the farm marks that machine
-backend offline instead of blocking the turn: the chat continues without its
-plugin tools, the companion is deselected, and it reconnects and re-registers
-automatically (or can be picked again from `/machine`).
+backend offline instead of blocking the turn. The selection is kept and the
+companion stays listed as offline, so `/machine` still shows it and a saved
+chat keeps its backend. A terminal/file call that needs it fails explicitly
+("selected machine backend … is offline; no command was run") — the farm never
+silently runs that command on Open Terminal or the farm host. The companion
+reconnects and re-registers automatically; use `/machine` (or a per-call
+`machine` argument on `run_terminal` and the file tools) to choose another
+backend.
 
 The header always shows the current machine (`Farm`, `Farm native`, or the
 selected companion harness). While generating, the footer shows the stop keys.

@@ -311,7 +311,7 @@ def test_tool_specs_expose_save_memory():
 def test_save_memory_embeds_and_upserts(monkeypatch):
     import asyncio
 
-    async def fake_embed(model, texts, **_kw):
+    async def fake_embed(model, texts, api_key=None):
         return [[0.1, 0.2, 0.3]]
 
     calls = []

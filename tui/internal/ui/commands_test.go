@@ -272,8 +272,8 @@ func TestOfflineSessionsAreGreyedButHighlightable(t *testing.T) {
 		{ID: "2", Title: "Beta", HarnessID: "on"},
 		{ID: "3", Title: "Gamma"},
 	}
-	if m.chatAvailable(m.chats[0]) {
-		t.Fatal("session with offline backend should be unavailable")
+	if !m.chatAvailable(m.chats[0]) {
+		t.Fatal("saved machine backend should stay available while offline")
 	}
 
 	// The cursor may move onto an offline row (it is highlighted), but
@@ -313,8 +313,8 @@ func TestDeletePickerSelectsOfflineSessions(t *testing.T) {
 	}
 
 	m.chatPickerDelete = false
-	if m.chatSelectableAt(0) {
-		t.Fatal("open mode must not select offline sessions")
+	if !m.chatSelectableAt(0) {
+		t.Fatal("open mode must keep offline sessions selectable")
 	}
 }
 

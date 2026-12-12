@@ -193,3 +193,142 @@ def test_ws_ping_clears_transient_unresponsive_mark():
     ch.touch_ws(owner, "rig")
     assert ch.connected(owner, "rig")
     ch.disconnect_ws(owner, "rig")
+
+
+def test_nonzero_exit_is_executed_not_harness_failure():
+    """A command that exits non-zero was still executed by the harness."""
+    async def run():
+        owner = "harness-nonzero"
+        poll_task = asyncio.create_task(ch.poll(owner, timeout=2))
+        await asyncio.sleep(0.02)
+        job_task = asyncio.create_task(ch.enqueue(owner, "false", timeout=5))
+        job = await poll_task
+        assert ch.submit(owner, job["id"], 52, "empty reply")
+        res = await asyncio.wait_for(job_task, 2)
+        assert res["ok"] is False and res["success"] is False
+        assert res["executed"] is True
+        assert res["exit_code"] == 52 and res["output"] == "empty reply"
+    asyncio.run(run())
+
+
+def test_terminal_reports_companion_exit_and_output(monkeypatch):
+    async def fake_enqueue(owner, cmd, cwd, timeout, harness_id=None):
+        return {"ok": False, "success": False, "executed": True,
+                "exit_code": 52, "output": "empty reply"}
+
+    monkeypatch.setattr(assistant, "_terminal_target",
+                        lambda owner, key="": "companion")
+    monkeypatch.setattr(assistant.companion_harness, "connected",
+                        lambda owner, hid=None: True)
+    monkeypatch.setattr(assistant.companion_harness, "workspace",
+                        lambda owner, hid=None: "/work")
+    monkeypatch.setattr(assistant.companion_harness, "enqueue", fake_enqueue)
+    out = asyncio.run(assistant._execute_tool_text(
+        "run_terminal", {"command": "curl x"}, {"kind": "terminal"},
+        "u", "s", owner="o"))
+    assert "[exit 52]" in out and "empty reply" in out
+    assert "harness" not in out.lower()
+
+
+def test_terminal_refuses_to_silently_fall_back_when_companion_offline(monkeypatch):
+    async def offline(*a, **k):
+        return False
+
+    ran = {"farm": False}
+
+    def fake_farm(cmd, cwd, timeout):
+        ran["farm"] = True
+        return {"exit_code": 0, "output": "farm-ok"}
+
+    monkeypatch.setattr(assistant, "_terminal_target",
+                        lambda owner, key="": "companion")
+    monkeypatch.setattr(assistant, "_terminal_backend_label",
+                        lambda owner, key="": "companion:MainRig")
+    monkeypatch.setattr(assistant.companion_harness, "connected",
+                        lambda owner, hid=None: False)
+    monkeypatch.setattr(assistant.companion_harness, "wait_connected", offline)
+    monkeypatch.setattr(assistant, "_control_identity", lambda: True)
+    monkeypatch.setattr(assistant.farm_native, "run_command", fake_farm)
+    out = asyncio.run(assistant._execute_tool_text(
+        "run_terminal", {"command": "whoami"}, {"kind": "terminal"},
+        "u", "s", owner="o"))
+    assert "MainRig" in out and "offline" in out
+    assert "No command was run" in out
+    assert ran["farm"] is False
+
+
+def test_terminal_machine_override_runs_on_farm(monkeypatch):
+    monkeypatch.setattr(assistant, "_terminal_target",
+                        lambda owner, key="": "companion")
+    monkeypatch.setattr(assistant, "_control_identity", lambda: True)
+    monkeypatch.setattr(assistant.farm_native, "run_command",
+                        lambda cmd, cwd, timeout: {"exit_code": 0,
+                                                   "output": "farm-ok"})
+    out = asyncio.run(assistant._execute_tool_text(
+        "run_terminal", {"command": "whoami", "machine": "farm"},
+        {"kind": "terminal"}, "u", "s", owner="o"))
+    assert "farm-ok" in out and "companion" not in out
+
+
+def test_run_terminal_exposes_machine_override():
+    props = assistant._TERMINAL_TOOL["function"]["parameters"]["properties"]
+    assert "machine" in props
+
+
+def test_machine_select_accepts_farm_host_alias(monkeypatch):
+    saved = {}
+
+    monkeypatch.setattr(assistant, "_load_settings",
+                        lambda owner, key="": {})
+    monkeypatch.setattr(assistant, "_save_settings",
+                        lambda owner, settings, key="": saved.update(settings))
+    monkeypatch.setattr(assistant, "_control_identity", lambda: True)
+    monkeypatch.setattr(assistant, "_invalidate_config_cache",
+                        lambda owner="": None)
+
+    class _Events:
+        @staticmethod
+        def publish(*a, **k):
+            return None
+    monkeypatch.setattr(assistant, "assistant_events", _Events, raising=False)
+
+    out = asyncio.run(assistant._execute_tool_text(
+        "machine_select", {"machine": "farm-host"},
+        {"kind": "machine", "op": "select"}, "u", "s", owner="o"))
+    assert '"terminal_target": "farm"' in out
+    assert saved.get("terminal_target") == "farm"
+
+
+def test_fs_machine_override_targets_farm(monkeypatch):
+    import fs_backend
+    seen = {}
+
+    async def fake_fs_call(op, args, target, owner, hid, user, session):
+        seen["target"] = target
+        assert "machine" not in args and "backend" not in args
+        return {"content": "ok"}
+
+    monkeypatch.setattr(assistant, "_terminal_target",
+                        lambda owner, key="": "companion")
+    monkeypatch.setattr(assistant, "_control_identity", lambda: True)
+    monkeypatch.setattr(fs_backend, "fs_call", fake_fs_call)
+    out = asyncio.run(assistant._execute_tool_text(
+        "read", {"path": "x", "machine": "farm"},
+        {"kind": "fs", "op": "read"}, "u", "s", owner="o"))
+    assert "ok" in out
+    assert seen["target"] == "farm"
+
+
+def test_fs_tools_expose_machine_override():
+    import types
+    c = types.SimpleNamespace(
+        terminal_enabled=True, collection="", embedding_model="",
+        mcp_servers=[], skills=[], prompts=[], plugin_tools=[], image="",
+        images=[], system_prompt="", chat_id="", model="")
+    tools, _ = assistant._assistant_tool_specs(
+        {"skills": [], "mcp": [], "terminal_installed": True,
+         "desktop_agent_connected": True}, c, companion=True)
+    read = next(t for t in tools if t["function"]["name"] == "read")
+    assert "machine" in read["function"]["parameters"]["properties"]
+    term = next(t for t in tools if t["function"]["name"] == "run_terminal")
+    assert "machine" in term["function"]["parameters"]["properties"]

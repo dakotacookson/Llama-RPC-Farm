@@ -1190,10 +1190,10 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.chats = append([]api.Chat{msg.chat}, m.chats...)
 			}
 		}
-		// Restore the session's machine backend. The farm only reports
-		// CONNECTED companions, so a saved-but-offline backend will not be in
-		// the list: in that case warn and fall back to the Open Terminal
-		// sandbox. Wait until config is loaded so we don't warn on startup.
+		// Restore the session's machine backend. Offline companions are also
+		// reported now, so keep the saved backend and let it reconnect instead
+		// of silently switching to the Open Terminal sandbox. Wait until config
+		// is loaded so we don't warn on startup.
 		if hid := strings.TrimSpace(msg.chat.HarnessID); hid != "" && hid != "none" && m.cfgLoaded {
 			name := ""
 			online := false
@@ -1204,15 +1204,16 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					break
 				}
 			}
-			if online {
-				cmds = append(cmds, m.setMachineCmd("companion:"+hid))
-			} else {
-				if name != "" {
-					m.notice = fmt.Sprintf("machine backend %q isn't available — switched to Open Terminal sandbox", name)
-				} else {
-					m.notice = "machine backend isn't available — switched to Open Terminal sandbox"
+			// Keep the saved backend even when it is not in the list yet (farm
+			// restarted, companion reconnecting): selecting it creates a
+			// placeholder, so it comes back as soon as that harness reappears.
+			cmds = append(cmds, m.setMachineCmd("companion:"+hid))
+			if !online {
+				label := name
+				if label == "" {
+					label = "companion"
 				}
-				cmds = append(cmds, m.setMachineCmd("sandbox"))
+				m.notice = fmt.Sprintf("machine backend %q is offline — it will reconnect", label)
 			}
 		}
 		m.toolTrace = nil
@@ -3902,15 +3903,9 @@ func (m *Model) chatAvailable(c api.Chat) bool {
 	if hid == "" || hid == "none" {
 		return true
 	}
-	if !m.cfgLoaded {
-		return true // config not loaded yet: don't grey everything out
-	}
-	for _, h := range m.cfgData.DesktopHarnesses {
-		if h.ID == hid {
-			return h.Online
-		}
-	}
-	return false
+	// A saved machine backend stays openable even while offline: the farm
+	// keeps the selection and falls back per-call until the companion returns.
+	return true
 }
 
 func (m *Model) chatSelectableAt(i int) bool {
