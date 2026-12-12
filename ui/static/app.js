@@ -16747,11 +16747,26 @@ function _addonsRefreshGroupEditSelect() {
   if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
 }
 
-let _itemGroupsKind = "mcp";
-let _itemGroupsList = [];
-let _itemGroupEditing = "";
+let _itemGroupsState = {};
 
-async function _itemGroupChoices(kind) {
+function _igRoot(kind) {
+  return document.querySelector(`[data-item-groups-page="${kind}"]`);
+}
+
+function _igPane(kind, name) {
+  const root = _igRoot(kind);
+  if (!root) return;
+  root.querySelectorAll("[data-ig-pane]").forEach(el => {
+    el.hidden = el.dataset.igPane !== name;
+  });
+  root.querySelectorAll("[data-ig-pane-btn]").forEach(b => {
+    const on = b.dataset.igPaneBtn === name;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
+async function _igChoices(kind) {
   try {
     if (kind === "mcp") {
       const r = await api("GET", "/api/addons/mcp/servers");
@@ -16774,17 +16789,17 @@ async function _itemGroupChoices(kind) {
   } catch (_) { return []; }
 }
 
-function _itemGroupRenderMembers(choices, selected) {
-  const host = $("#addon-item-groups-members");
+function _igRenderMembers(root, kind, which, choices, selected) {
+  const host = root.querySelector(`[data-ig-${which}-members]`);
   if (!host) return;
   const sel = new Set(selected || []);
   const rows = [...choices];
   for (const id of sel) if (!rows.some(x => x.id === id)) rows.push({id, name: id});
   host.innerHTML = rows.map(x => `
-    <button type="button" class="hw-chip${sel.has(x.id) ? " active" : ""}" data-item-group-member="${escHtml(x.id)}" title="${escHtml(x.name)}">
+    <button type="button" class="hw-chip${sel.has(x.id) ? " active" : ""}" data-ig-member="${escHtml(x.id)}" title="${escHtml(x.name)}">
       <span class="chip-name">${escHtml(x.name || x.id)}</span>
     </button>`).join("") || '<span class="hint">No items available.</span>';
-  host.querySelectorAll("[data-item-group-member]").forEach(b => {
+  host.querySelectorAll("[data-ig-member]").forEach(b => {
     b.onclick = () => {
       b.classList.toggle("active");
       b.setAttribute("aria-pressed", b.classList.contains("active") ? "true" : "false");
@@ -16792,89 +16807,218 @@ function _itemGroupRenderMembers(choices, selected) {
   });
 }
 
-function _itemGroupFill(g, choices) {
-  _itemGroupEditing = String((g || {}).id || "");
-  const sel = $("#addon-item-groups-select");
-  if (sel) sel.value = _itemGroupEditing;
-  $("#addon-item-groups-name").value = (g || {}).name || (g || {}).id || "";
-  $("#addon-item-groups-desc").value = (g || {}).description || "";
-  _itemGroupRenderMembers(choices, (g || {}).members || []);
-  const msg = $("#addon-item-groups-msg"); if (msg) msg.textContent = "";
+function _igSelectedMembers(root, which) {
+  return [...root.querySelectorAll(`[data-ig-${which}-members] [data-ig-member]`)]
+    .filter(b => b.classList.contains("active"))
+    .map(b => b.dataset.igMember);
+}
+
+function _igFillEdit(kind, g) {
+  const root = _igRoot(kind);
+  if (!root) return;
+  const st = _itemGroupsState[kind] || {};
+  st.editing = String((g || {}).id || "");
+  _itemGroupsState[kind] = st;
+  const sel = root.querySelector("[data-ig-select]");
+  if (sel) sel.value = st.editing;
+  root.querySelector("[data-ig-edit-name]").value = (g || {}).name || (g || {}).id || "";
+  root.querySelector("[data-ig-edit-desc]").value = (g || {}).description || "";
+  _igRenderMembers(root, kind, "edit", st.choices || [], (g || {}).members || []);
+  root.querySelector("[data-ig-edit-msg]").textContent = "";
+}
+
+function _igRenderList(kind) {
+  const root = _igRoot(kind);
+  const st = _itemGroupsState[kind] || {};
+  const host = root?.querySelector("[data-ig-list]");
+  if (!host) return;
+  host.innerHTML = (st.groups || []).map(g => `
+    <div class="skill-card" style="margin-bottom:6px">
+      <div class="mcp-row">
+        <div style="flex:1;min-width:0">
+          <b>${escHtml(g.name || g.id)}</b> <span class="hint">${escHtml(g.id)}</span>
+          <div class="hint">${escHtml(g.description || "")}</div>
+          <div class="hint">${escHtml((g.members || []).join(", ") || "no members")}</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="small" data-ig-edit="${escHtml(g.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
+          <button class="small danger" data-ig-del="${escHtml(g.id)}"><i class="fa-solid fa-trash"></i> Delete</button>
+        </div>
+      </div>
+    </div>`).join("") || '<span class="hint">No groups yet.</span>';
+  host.querySelectorAll("[data-ig-edit]").forEach(b => b.onclick = () => {
+    const g = (st.groups || []).find(x => String(x.id) === b.dataset.igEdit);
+    _igFillEdit(kind, g);
+    _igPane(kind, "edit");
+  });
+  host.querySelectorAll("[data-ig-del]").forEach(b => b.onclick = async () => {
+    if (!await uiConfirm(`Delete group '${b.dataset.igDel}'?`)) return;
+    try {
+      await api("DELETE", `/api/addons/item-groups/${encodeURIComponent(kind)}/${encodeURIComponent(b.dataset.igDel)}`);
+      await _igLoad(kind);
+    } catch (e) { toast(e.message || String(e), "bad"); }
+  });
+}
+
+async function _igLoad(kind) {
+  const root = _igRoot(kind);
+  if (!root) return;
+  const st = _itemGroupsState[kind] || {};
+  const [r, choices] = await Promise.all([
+    api("GET", `/api/addons/item-groups?kind=${encodeURIComponent(kind)}`),
+    _igChoices(kind),
+  ]);
+  st.groups = r.groups || [];
+  st.choices = choices;
+  _itemGroupsState[kind] = st;
+  const sel = root.querySelector("[data-ig-select]");
+  if (sel) sel.innerHTML = st.groups.map(g =>
+    `<option value="${escHtml(g.id)}">${escHtml(g.name || g.id)}</option>`).join("");
+  const avail = root.querySelector("[data-ig-available]");
+  if (avail) avail.textContent = choices.length
+    ? `Available: ${choices.map(x => x.name || x.id).join(", ")}`
+    : "No items installed yet.";
+  _igRenderList(kind);
+  _igFillEdit(kind, st.groups[0] || null);
+  _igRenderMembers(root, kind, "new", choices, []);
+}
+
+function _igEnsurePage(kind) {
+  if (_igRoot(kind)) return _igRoot(kind);
+  const btn = document.querySelector(`[data-addon-groups="${kind}"]`);
+  const section = btn?.closest("section.tab");
+  if (!section) return null;
+  const label = kind === "mcp" ? "MCP servers" : kind.charAt(0).toUpperCase() + kind.slice(1);
+  const wrap = document.createElement("div");
+  wrap.className = "addon-item-groups-page";
+  wrap.dataset.itemGroupsPage = kind;
+  wrap.hidden = true;
+  wrap.innerHTML = `
+    <div class="card">
+      <div class="row" style="align-items:center;justify-content:space-between;margin-bottom:10px">
+        <h3 style="margin:0"><i class="fa-solid fa-object-group"></i> ${escHtml(label)} groups</h3>
+        <button type="button" class="small" data-ig-close><i class="fa-solid fa-arrow-left"></i> Back</button>
+      </div>
+      <p class="hint" style="margin:0 0 12px">Groups organize items for discovery and selection. Access stays controlled by the Access tab.</p>
+      <div class="addons-agent-panes" data-ig-nav>
+        <div class="addons-agent-tabgroup">
+          <span class="addons-agent-tablabel"><i class="fa-solid fa-object-group"></i> Groups</span>
+          <div class="addons-agent-tabchips">
+            <button type="button" class="hw-chip" data-ig-pane-btn="create"><span class="chip-name">Create</span></button>
+            <button type="button" class="hw-chip" data-ig-pane-btn="edit"><span class="chip-name">Edit</span></button>
+            <button type="button" class="hw-chip active" data-ig-pane-btn="list"><span class="chip-name">List</span></button>
+          </div>
+        </div>
+      </div>
+      <div data-ig-pane="create" hidden>
+        <h3 style="margin:0 0 8px">Create group</h3>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <input data-ig-new-name placeholder="Group name" style="min-width:180px">
+          <input data-ig-new-desc placeholder="Description" style="flex:1;min-width:220px">
+        </div>
+        <div class="hint" style="margin:10px 0 4px">Members</div>
+        <div class="row" data-ig-new-members style="gap:6px;flex-wrap:wrap"></div>
+        <div class="hint" data-ig-available style="margin-top:6px"></div>
+        <div class="row" style="gap:8px;align-items:center;margin-top:10px">
+          <button class="small" data-ig-new-save><i class="fa-solid fa-plus"></i> Create group</button>
+          <span class="hint" data-ig-new-msg></span>
+        </div>
+      </div>
+      <div data-ig-pane="edit" hidden>
+        <h3 style="margin:0 0 8px">Edit group</h3>
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+          <select data-ig-select style="min-width:260px"></select>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <input data-ig-edit-name placeholder="Group name" style="min-width:180px">
+          <input data-ig-edit-desc placeholder="Description" style="flex:1;min-width:220px">
+        </div>
+        <div class="hint" style="margin:10px 0 4px">Members</div>
+        <div class="row" data-ig-edit-members style="gap:6px;flex-wrap:wrap"></div>
+        <div class="row" style="gap:8px;align-items:center;margin-top:10px">
+          <button class="small" data-ig-edit-save><i class="fa-solid fa-floppy-disk"></i> Save group</button>
+          <button class="small danger" data-ig-edit-del><i class="fa-solid fa-trash"></i> Delete</button>
+          <span class="hint" data-ig-edit-msg></span>
+        </div>
+      </div>
+      <div data-ig-pane="list">
+        <h3 style="margin:0 0 8px">Groups</h3>
+        <div data-ig-list><span class="hint">loading…</span></div>
+      </div>
+    </div>`;
+  const firstCard = section.querySelector(".card");
+  section.insertBefore(wrap, firstCard || null);
+  wrap.querySelector("[data-ig-close]").onclick = () => { wrap.hidden = true; };
+  wrap.querySelectorAll("[data-ig-pane-btn]").forEach(b => {
+    b.onclick = () => _igPane(kind, b.dataset.igPaneBtn);
+  });
+  wrap.querySelector("[data-ig-new-save]").onclick = () => _igSaveNew(kind);
+  wrap.querySelector("[data-ig-edit-save]").onclick = () => _igSaveEdit(kind);
+  wrap.querySelector("[data-ig-edit-del]").onclick = () => _igDelete(kind);
+  wrap.querySelector("[data-ig-select]").onchange = () => {
+    const st = _itemGroupsState[kind] || {};
+    const gid = wrap.querySelector("[data-ig-select]").value;
+    _igFillEdit(kind, (st.groups || []).find(g => String(g.id) === gid));
+  };
+  return wrap;
 }
 
 async function openItemGroups(kind) {
-  _itemGroupsKind = kind;
-  const modal = $("#addon-item-groups-modal");
-  if (!modal) return;
-  modal.classList.remove("hidden");
-  modal.setAttribute("aria-hidden", "false");
-  const title = $("#addon-item-groups-title");
-  const label = kind === "mcp" ? "MCP servers" : kind.charAt(0).toUpperCase() + kind.slice(1);
-  if (title) title.innerHTML = `<i class="fa-solid fa-object-group"></i> ${escHtml(label)} groups`;
-  const hint = $("#addon-item-groups-hint");
-  if (hint) hint.textContent = "Groups organize items for discovery and selection. Access is still controlled by the Access tab.";
-  const msg = $("#addon-item-groups-msg"); if (msg) msg.textContent = "";
-  try {
-    const [r, choices] = await Promise.all([
-      api("GET", `/api/addons/item-groups?kind=${encodeURIComponent(kind)}`),
-      _itemGroupChoices(kind),
-    ]);
-    _itemGroupsList = r.groups || [];
-    const sel = $("#addon-item-groups-select");
-    if (sel) {
-      sel.innerHTML = _itemGroupsList.map(g =>
-        `<option value="${escHtml(g.id)}">${escHtml(g.name || g.id)}</option>`).join("");
-    }
-    const avail = $("#addon-item-groups-available");
-    if (avail) avail.textContent = choices.length
-      ? `Available: ${choices.map(x => x.name || x.id).join(", ")}`
-      : "No items installed yet.";
-    _itemGroupFill(_itemGroupsList[0] || null, choices);
-    modal._itemGroupChoices = choices;
-  } catch (e) {
-    const avail = $("#addon-item-groups-available");
-    if (avail) avail.textContent = e.message || String(e);
-  }
+  const page = _igEnsurePage(kind);
+  if (!page) return;
+  page.hidden = false;
+  _igPane(kind, "list");
+  page.scrollIntoView({ behavior: "smooth", block: "start" });
+  try { await _igLoad(kind); }
+  catch (e) { toast(e.message || String(e), "bad"); }
 }
 
-async function saveItemGroup() {
-  const name = ($("#addon-item-groups-name")?.value || "").trim();
-  const msg = $("#addon-item-groups-msg");
-  if (!name) { if (msg) msg.textContent = "group name required"; return; }
-  const id = _itemGroupEditing || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
-  const members = [...document.querySelectorAll("#addon-item-groups-members [data-item-group-member]")]
-    .filter(b => b.classList.contains("active"))
-    .map(b => b.dataset.itemGroupMember);
+async function _igSaveNew(kind) {
+  const root = _igRoot(kind);
+  const msg = root.querySelector("[data-ig-new-msg]");
+  const name = (root.querySelector("[data-ig-new-name]")?.value || "").trim();
+  if (!name) { msg.textContent = "group name required"; return; }
+  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   try {
-    const r = await api("POST", "/api/addons/item-groups", {
-      kind: _itemGroupsKind, id, name,
-      description: $("#addon-item-groups-desc")?.value || "", members,
+    await api("POST", "/api/addons/item-groups", {
+      kind, id, name,
+      description: root.querySelector("[data-ig-new-desc]")?.value || "",
+      members: _igSelectedMembers(root, "new"),
     });
-    _itemGroupEditing = String(r.group?.id || id);
-    if (msg) msg.textContent = "saved";
-    const modal = $("#addon-item-groups-modal");
-    const choices = modal?._itemGroupChoices || [];
-    const rr = await api("GET", `/api/addons/item-groups?kind=${encodeURIComponent(_itemGroupsKind)}`);
-    _itemGroupsList = rr.groups || [];
-    const sel = $("#addon-item-groups-select");
-    if (sel) sel.innerHTML = _itemGroupsList.map(g =>
-      `<option value="${escHtml(g.id)}">${escHtml(g.name || g.id)}</option>`).join("");
-    if (sel) sel.value = _itemGroupEditing;
-    _itemGroupFill(_itemGroupsList.find(g => String(g.id) === _itemGroupEditing) || null, choices);
-  } catch (e) { if (msg) msg.textContent = e.message || String(e); }
+    root.querySelector("[data-ig-new-name]").value = "";
+    root.querySelector("[data-ig-new-desc]").value = "";
+    await _igLoad(kind);
+    _igPane(kind, "list");
+  } catch (e) { msg.textContent = e.message || String(e); }
 }
 
-async function deleteItemGroup() {
-  if (!_itemGroupEditing) return;
-  if (!await uiConfirm(`Delete group '${_itemGroupEditing}'?`)) return;
+async function _igSaveEdit(kind) {
+  const root = _igRoot(kind);
+  const st = _itemGroupsState[kind] || {};
+  const msg = root.querySelector("[data-ig-edit-msg]");
+  const name = (root.querySelector("[data-ig-edit-name]")?.value || "").trim();
+  if (!name) { msg.textContent = "group name required"; return; }
   try {
-    await api("DELETE", `/api/addons/item-groups/${encodeURIComponent(_itemGroupsKind)}/${encodeURIComponent(_itemGroupEditing)}`);
-    _itemGroupEditing = "";
-    await openItemGroups(_itemGroupsKind);
-    const msg = $("#addon-item-groups-msg"); if (msg) msg.textContent = "deleted";
-  } catch (e) {
-    const msg = $("#addon-item-groups-msg"); if (msg) msg.textContent = e.message || String(e);
-  }
+    await api("POST", "/api/addons/item-groups", {
+      kind, id: st.editing || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""),
+      name, description: root.querySelector("[data-ig-edit-desc]")?.value || "",
+      members: _igSelectedMembers(root, "edit"),
+    });
+    msg.textContent = "saved";
+    await _igLoad(kind);
+    _igPane(kind, "edit");
+  } catch (e) { msg.textContent = e.message || String(e); }
+}
+
+async function _igDelete(kind) {
+  const st = _itemGroupsState[kind] || {};
+  if (!st.editing) return;
+  if (!await uiConfirm(`Delete group '${st.editing}'?`)) return;
+  try {
+    await api("DELETE", `/api/addons/item-groups/${encodeURIComponent(kind)}/${encodeURIComponent(st.editing)}`);
+    await _igLoad(kind);
+    _igPane(kind, "list");
+  } catch (e) { toast(e.message || String(e), "bad"); }
 }
 
 function _addonsGroupCapValues(hostSel) {
@@ -17685,24 +17829,6 @@ on("#addons-agent-group-new-caps", "click", _addonsGroupCapClick);
 on("#addons-agent-group-caps", "click", _addonsGroupCapClick);
 document.querySelectorAll("[data-addon-groups]").forEach(b =>
   b.addEventListener("click", () => openItemGroups(b.dataset.addonGroups)));
-on("#addon-item-groups-select", "change", () => {
-  const gid = $("#addon-item-groups-select")?.value || "";
-  const modal = $("#addon-item-groups-modal");
-  _itemGroupFill(_itemGroupsList.find(g => String(g.id) === gid) || null,
-                 modal?._itemGroupChoices || []);
-});
-on("#addon-item-groups-new", "click", () => {
-  const modal = $("#addon-item-groups-modal");
-  _itemGroupFill(null, modal?._itemGroupChoices || []);
-  $("#addon-item-groups-name")?.focus();
-});
-on("#addon-item-groups-save", "click", saveItemGroup);
-on("#addon-item-groups-delete", "click", deleteItemGroup);
-document.querySelectorAll("[data-item-groups-close]").forEach(b =>
-  b.addEventListener("click", () => {
-    const m = $("#addon-item-groups-modal");
-    if (m) { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }
-  }));
 on("#addons-agent-group-create", "click", createAddonsAgentGroup);
 on("#addons-agent-group-edit-open", "click", () => {
   const gid = $("#addons-agent-group-edit-select")?.value || "";
