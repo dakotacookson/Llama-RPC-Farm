@@ -29,6 +29,14 @@ def applies(model):
     return cascade_tune.is_cascade_model(model) and bool((model.get("cascade_plan") or {}).get("layout"))
 
 
+def needs_tune_script(model_id):
+    """the start script of a Cascade model on several machines with no saved plan: it fails at once and says why"""
+    return ("#!/bin/bash\n"
+            f"echo \"!!! {model_id}: a Cascade model on several machines has no saved layout plan.\" >&2\n"
+            "echo \"!!! Press Tune on it in the model list (or Tune and Save in its form), then load it again.\" >&2\n"
+            "exit 1\n")
+
+
 def main_model(model, master):
     """the model as the main server runs it: only this machine's cards, in plan order (the plan's
     --cascade-gpu-layers places the layers; tensor split stays out)"""
