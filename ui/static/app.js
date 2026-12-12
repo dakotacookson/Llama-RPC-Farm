@@ -6184,10 +6184,11 @@ async function saveModelForm(btn, skipArm = false, collectOnly = false) {
   const mode = $("#mo-tensor-mode").value;
   const chipList = $("#mo-servers-chip-list");
   
-  const selectedHardware = new Set();
-  chipList.querySelectorAll("input[type=checkbox]:checked").forEach(cb => {
-    selectedHardware.add(cb.value);
-  });
+  const checked = new Set();
+  chipList.querySelectorAll("input[type=checkbox]:checked").forEach(cb => checked.add(cb.value));
+  // keep the loaded order for chips still ticked, then newly ticked chips in page order
+  const selectedHardware = new Set((chipList._loadedOrder || []).filter(c => checked.has(c)));
+  checked.forEach(c => selectedHardware.add(c));
 
   const deviceOrder = Array.from(selectedHardware).join(",");
 
@@ -6924,6 +6925,8 @@ async function renderModelServers(m) {
     }
   }
 
+  // the saved order matters (a Cascade plan's layer layout): Save keeps it, the page only groups by machine
+  chipList._loadedOrder = (m.device_order || "").split(",").map(s => s.trim()).filter(Boolean);
   chipList.innerHTML = machines.map(mac => {
     const d = mac.detected || {};
     const gpus = d.gpu_names || [];
