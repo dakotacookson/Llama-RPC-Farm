@@ -2352,16 +2352,44 @@ technical | bugs, errors, login problems</textarea></label>
         <button class="small" id="addons-agents-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
       </div>
       <p class="hint" style="margin:12px 0">Custom agents are gated to the access key that created them (admins see all). They are Markdown role files, not a catalog. Use the Harness with <code>spawn_agents agent=&lt;id&gt;</code> or board roles.</p>
-      <div class="row" id="addons-agent-panes" style="gap:6px;flex-wrap:wrap;margin:0 0 12px">
-        <button type="button" class="hw-chip" data-agent-pane-btn="create"><span class="chip-name">Create</span></button>
-        <button type="button" class="hw-chip" data-agent-pane-btn="edit"><span class="chip-name">Edit</span></button>
-        <button type="button" class="hw-chip active" data-agent-pane-btn="list"><span class="chip-name">List</span></button>
+      <div class="row" id="addons-agent-panes" style="gap:6px;flex-wrap:wrap;margin:0 0 12px;align-items:center">
+        <span class="hint" style="margin-right:4px">Agents</span>
+        <button type="button" class="hw-chip" data-agent-pane-btn="agent-create"><span class="chip-name">Create</span></button>
+        <button type="button" class="hw-chip" data-agent-pane-btn="agent-edit"><span class="chip-name">Edit</span></button>
+        <button type="button" class="hw-chip active" data-agent-pane-btn="agent-list"><span class="chip-name">List</span></button>
+        <span class="hint" style="margin:0 4px 0 16px">Groups</span>
+        <button type="button" class="hw-chip" data-agent-pane-btn="group-create"><span class="chip-name">Create</span></button>
+        <button type="button" class="hw-chip" data-agent-pane-btn="group-edit"><span class="chip-name">Edit</span></button>
+        <button type="button" class="hw-chip" data-agent-pane-btn="group-list"><span class="chip-name">List</span></button>
       </div>
-      <div class="card" data-agent-pane="list">
+      <div class="card" data-agent-pane="group-list" hidden>
         <h3 style="margin:0 0 8px">Agent groups</h3>
         <p class="hint" style="margin:0 0 8px">Group agents by role and add shared permissions or standing instructions.</p>
         <div id="addons-agent-groups-list"><span class="hint">loading…</span></div>
-        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center; margin-top:10px">
+      </div>
+      <div class="card" data-agent-pane="group-create" hidden>
+        <h3 style="margin:0 0 8px">Create agent group</h3>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+          <input id="addons-agent-group-new-name" placeholder="Group name" style="min-width:160px">
+          <input id="addons-agent-group-new-desc" placeholder="Description" style="flex:1; min-width:200px">
+          <select id="addons-agent-group-new-edit" title="Group edit policy"><option value="ask">edit: ask</option><option value="allow">edit: allow</option><option value="deny">edit: deny</option></select>
+          <select id="addons-agent-group-new-shell" title="Group shell policy"><option value="ask">shell: ask</option><option value="allow">shell: allow</option><option value="deny">shell: deny</option></select>
+          <button type="button" class="hw-chip" id="addons-agent-group-new-board" data-on="0" aria-pressed="false" title="Allow this group to use the shared Kanban board"><i class="fa-solid fa-table-columns"></i><span class="chip-name">Board access</span></button>
+        </div>
+        <input id="addons-agent-group-new-agents" placeholder="Agent IDs, comma separated" style="width:100%;box-sizing:border-box;margin-top:8px">
+        <textarea id="addons-agent-group-new-instructions" rows="4" placeholder="Standing instructions for this group" style="width:100%;box-sizing:border-box;margin-top:8px"></textarea>
+        <div class="row" style="gap:8px; align-items:center; margin-top:8px">
+          <button class="small" id="addons-agent-group-create"><i class="fa-solid fa-plus"></i> Create group</button>
+          <span id="addons-agent-group-new-msg" class="hint"></span>
+        </div>
+      </div>
+      <div class="card" data-agent-pane="group-edit" hidden>
+        <h3 style="margin:0 0 8px">Edit agent group</h3>
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+          <select id="addons-agent-group-edit-select" style="min-width:260px"></select>
+          <button class="small" id="addons-agent-group-edit-open"><i class="fa-solid fa-pen"></i> Open editor</button>
+        </div>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
           <input id="addons-agent-group-name" placeholder="Group name" style="min-width:160px">
           <input id="addons-agent-group-desc" placeholder="Description" style="flex:1; min-width:200px">
           <select id="addons-agent-group-edit" title="Group edit policy"><option value="ask">edit: ask</option><option value="allow">edit: allow</option><option value="deny">edit: deny</option></select>
@@ -2376,7 +2404,7 @@ technical | bugs, errors, login problems</textarea></label>
           <span id="addons-agent-group-msg" class="hint"></span>
         </div>
       </div>
-      <div class="card" data-agent-pane="create" hidden>
+      <div class="card" data-agent-pane="agent-create" hidden>
         <h3 style="margin:0 0 8px">Create a private agent</h3>
         <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
           <input id="addons-agents-name" placeholder="Agent name" style="min-width:180px">
@@ -2395,7 +2423,7 @@ technical | bugs, errors, login problems</textarea></label>
           <span id="addons-agents-msg" class="hint"></span>
         </div>
       </div>
-      <div class="card" data-agent-pane="edit" hidden>
+      <div class="card" data-agent-pane="agent-edit" hidden>
         <h3 style="margin:0 0 8px">Edit agent</h3>
         <p class="hint" style="margin:0 0 8px">Choose an agent, then open the editor.</p>
         <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
@@ -2405,7 +2433,7 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <pre id="addons-agent-access-out" class="log-box hidden" style="white-space:pre-wrap;max-height:40vh;overflow:auto;margin-top:8px"></pre>
       </div>
-      <div class="card" data-agent-pane="list">
+      <div class="card" data-agent-pane="agent-list">
         <h3 style="margin:0 0 8px">Serve agents to other tools</h3>
         <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
           <input id="addons-agents-serve-url" readonly style="flex:1; min-width:260px">
@@ -2414,7 +2442,7 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <p class="hint" style="margin:6px 0 0">Point a client at this URL for an <code>index.json</code> manifest plus <code>&lt;id&gt;.md</code> files. Header auth with <code>Authorization: Bearer &lt;key&gt;</code> also works. Treat the scoped URL as a secret.</p>
       </div>
-      <div class="card" data-agent-pane="list">
+      <div class="card" data-agent-pane="agent-list">
         <h3 style="margin:0 0 8px">Available agents</h3>
         <p class="hint" style="margin:0 0 8px">Select <b>Edit</b> on an agent to set the model it runs on. Any model you can pick in Harness Chat works, including Ollama Cloud, custom providers, and cloud harnesses (Claude Code).</p>
         <div id="addons-agents-list"><span class="hint">loading…</span></div>

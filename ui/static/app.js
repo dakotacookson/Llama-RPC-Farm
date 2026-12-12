@@ -16718,24 +16718,9 @@ async function loadAddonsAgentGroups() {
           </div>
         </div>
       </div>`).join("") || '<span class="hint">No groups yet.</span>';
+    _addonsRefreshGroupEditSelect();
     host.querySelectorAll("[data-group-edit]").forEach(b => b.onclick = () => {
-      const g = _addonsAgentGroups.find(x => String(x.id) === b.dataset.groupEdit) || {};
-      _addonsGroupEditing = String(g.id || "");
-      $("#addons-agent-group-name").value = g.name || g.id || "";
-      $("#addons-agent-group-desc").value = g.description || "";
-      $("#addons-agent-group-agents").value = (g.agents || []).join(", ");
-      $("#addons-agent-group-instructions").value = g.instructions || "";
-      const edit = (g.permissions || []).find(x => x.action === "edit");
-      const shell = (g.permissions || []).find(x => x.action === "shell");
-      $("#addons-agent-group-edit").value = edit ? edit.effect : "ask";
-      $("#addons-agent-group-shell").value = shell ? shell.effect : "ask";
-      const board = $("#addons-agent-group-board");
-      if (board) {
-        const on = (g.capabilities || []).includes("kanban");
-        board.dataset.on = on ? "1" : "0";
-        board.classList.toggle("active", on);
-        board.setAttribute("aria-pressed", on ? "true" : "false");
-      }
+      addonsAgentGroupEdit(b.dataset.groupEdit);
     });
     host.querySelectorAll("[data-group-del]").forEach(b => b.onclick = async () => {
       if (!await uiConfirm(`Delete agent group '${b.dataset.groupDel}'?`)) return;
@@ -16748,6 +16733,70 @@ async function loadAddonsAgentGroups() {
   } catch (e) {
     host.innerHTML = `<span class="status-bad">${escHtml(e.message || String(e))}</span>`;
   }
+}
+
+function _addonsRefreshGroupEditSelect() {
+  const sel = $("#addons-agent-group-edit-select");
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = (_addonsAgentGroups || []).map(g =>
+    `<option value="${escHtml(g.id)}">${escHtml(g.name || g.id)} — ${escHtml(g.id)}</option>`).join("");
+  if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
+}
+
+function addonsAgentGroupEdit(gid) {
+  const g = _addonsAgentGroups.find(x => String(x.id) === String(gid)) || {
+    id: gid, name: gid};
+  _addonsGroupEditing = String(g.id || "");
+  _addonsAgentPane("group-edit");
+  const sel = $("#addons-agent-group-edit-select");
+  if (sel) sel.value = _addonsGroupEditing;
+  $("#addons-agent-group-name").value = g.name || g.id || "";
+  $("#addons-agent-group-desc").value = g.description || "";
+  $("#addons-agent-group-agents").value = (g.agents || []).join(", ");
+  $("#addons-agent-group-instructions").value = g.instructions || "";
+  const edit = (g.permissions || []).find(x => x.action === "edit");
+  const shell = (g.permissions || []).find(x => x.action === "shell");
+  $("#addons-agent-group-edit").value = edit ? edit.effect : "ask";
+  $("#addons-agent-group-shell").value = shell ? shell.effect : "ask";
+  const board = $("#addons-agent-group-board");
+  if (board) {
+    const on = (g.capabilities || []).includes("kanban");
+    board.dataset.on = on ? "1" : "0";
+    board.classList.toggle("active", on);
+    board.setAttribute("aria-pressed", on ? "true" : "false");
+  }
+}
+
+async function createAddonsAgentGroup() {
+  const name = $("#addons-agent-group-new-name")?.value.trim() || "";
+  const msg = $("#addons-agent-group-new-msg");
+  if (!name) { if (msg) msg.textContent = "group name required"; return; }
+  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const agents = ($("#addons-agent-group-new-agents")?.value || "")
+    .split(",").map(x => x.trim()).filter(Boolean);
+  const permissions = [];
+  const edit = $("#addons-agent-group-new-edit")?.value || "ask";
+  const shell = $("#addons-agent-group-new-shell")?.value || "ask";
+  if (edit !== "ask") permissions.push({ action: "edit", resource: "*", effect: edit });
+  if (shell !== "ask") permissions.push({ action: "shell", resource: "*", effect: shell });
+  try {
+    await api("POST", "/api/addons/agent-groups", {
+      id, name, description: $("#addons-agent-group-new-desc")?.value || "",
+      agents, permissions,
+      capabilities: $("#addons-agent-group-new-board")?.dataset.on === "1" ? ["kanban"] : [],
+      instructions: $("#addons-agent-group-new-instructions")?.value || "",
+    });
+    if (msg) msg.textContent = "created";
+    ["#addons-agent-group-new-name", "#addons-agent-group-new-desc",
+     "#addons-agent-group-new-agents", "#addons-agent-group-new-instructions"]
+      .forEach(x => { const el = $(x); if (el) el.value = ""; });
+    const b = $("#addons-agent-group-new-board");
+    if (b) { b.dataset.on = "0"; b.classList.remove("active");
+             b.setAttribute("aria-pressed", "false"); }
+    loadAddonsAgentGroups();
+    loadAddonsAgents();
+  } catch (e) { if (msg) msg.textContent = e.message || String(e); }
 }
 
 function _addonsGroupClear() {
@@ -17495,6 +17544,18 @@ on("#addons-agent-group-board", "click", (e) => {
   b.setAttribute("aria-pressed", on ? "true" : "false");
 });
 on("#addons-agent-group-save", "click", saveAddonsAgentGroup);
+on("#addons-agent-group-create", "click", createAddonsAgentGroup);
+on("#addons-agent-group-edit-open", "click", () => {
+  const gid = $("#addons-agent-group-edit-select")?.value || "";
+  if (gid) addonsAgentGroupEdit(gid);
+});
+on("#addons-agent-group-new-board", "click", (e) => {
+  const b = e.currentTarget;
+  const on = b.dataset.on !== "1";
+  b.dataset.on = on ? "1" : "0";
+  b.classList.toggle("active", on);
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+});
 on("#addons-agent-group-clear", "click", _addonsGroupClear);
 on("#addons-agent-panes", "click", (e) => {
   const b = e.target.closest("[data-agent-pane-btn]");
