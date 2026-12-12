@@ -1248,6 +1248,7 @@ def launch_plan(config_path=None, host_name=None):
                 f"(single machine only)")
             peer_objs = []
         import cascade_launch
+        import cascade_tune
         cascade = host_os in ("linux", "macos") and cascade_launch.applies(deploy_model)
         if cascade:
             # a Cascade model planned by Tune: its peers run Cascade stages
@@ -1262,6 +1263,13 @@ def launch_plan(config_path=None, host_name=None):
                 "cmd": f"/bin/bash -c 'source \"{scripts_dir}/swap-secrets.env\" 2>/dev/null; exec /bin/bash \"{scripts_dir}/{script_name}\" \"${{PORT}}\"'"}
             models[key]["cmdStop"] = _wrap_cmdstop(
                 mid_for_key, cascade_launch.cmdstop(scripts_dir, script_name), force=True)
+        elif host_os in ("linux", "macos") and peer_objs and cascade_tune.is_cascade_model(deploy_model):
+            # a Cascade server cannot run ggml-rpc peers: without a saved plan there is no launch, say so
+            script_name = f"start-{mid_for_key}.sh"
+            scripts[script_name] = cascade_launch.needs_tune_script(mid_for_key)
+            script_mids.add(mid_for_key)
+            models[key] = {"cmd": f"/bin/bash \"{scripts_dir}/{script_name}\""}
+            warnings.append(f"{mid_for_key}: a Cascade model on several machines needs a Tune before it can load")
         elif host_os in ("linux", "macos"):
             script_name = f"start-{mid_for_key}.sh"
             if peer_objs:
