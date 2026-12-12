@@ -16840,7 +16840,6 @@ async function saveAddonsAgentGroup() {
       instructions: $("#addons-agent-group-instructions")?.value || "",
     });
     if (msg) msg.textContent = "saved";
-    _addonsGroupClear();
     loadAddonsAgentGroups();
     loadAddonsAgents();
   } catch (e) { if (msg) msg.textContent = e.message || String(e); }
