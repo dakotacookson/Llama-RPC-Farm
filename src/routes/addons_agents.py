@@ -203,8 +203,29 @@ class AgentGroupIn(pydantic.BaseModel):
 
 @router.get("/api/addons/agent-groups")
 async def list_agent_groups(r: Request):
-    _actor(r)
-    return {"groups": agent_groups.list_groups()}
+    actor = _actor(r)
+    groups = agent_groups.list_groups()
+    try:
+        A = _assistant()
+        if (actor["token"] and not actor["admin"]
+                and not A._agents_addon_allowed(actor["token"])):
+            return {"groups": []}
+        allow = (A._agents_allow(actor["token"])
+                 if actor["token"] else None)
+    except Exception:
+        allow = None
+    if allow is not None:
+        visible = []
+        for g in groups:
+            members = [str(x) for x in (g.get("agents") or [])]
+            shown = [x for x in members if x in allow]
+            if not shown:
+                continue
+            item = dict(g)
+            item["agents"] = shown
+            visible.append(item)
+        groups = visible
+    return {"groups": groups}
 
 
 @router.post("/api/addons/agent-groups")
