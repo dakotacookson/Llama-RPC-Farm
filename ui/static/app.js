@@ -362,6 +362,9 @@ function setAccessKey(k) {
 }
 
 async function api(method, url, body, signal) {
+  // farm paths only: the access key below must never go to another origin
+  if (typeof url !== "string" || !url.startsWith("/") || url.startsWith("//") || url.startsWith("/\\"))
+    throw new Error(`api: not a farm path: ${url}`);
   // no-store: Firefox heuristically caches API GETs. Agent/engine version
   // probes then stick on stale values (e.g. "Agent on latest" forever,
   // disabled button that appears to do nothing after a release).
@@ -5220,7 +5223,9 @@ on("#flags-mode-text", "click", () => setFlagsMode("text"));
 function addFlagRow(key = "", value = "") {
   const row = document.createElement("div");
   row.className = "flag-row";
-  row.innerHTML = `<input class="flag-key" placeholder="ctx-size" value="${key}"><input class="flag-value" placeholder="200000" value="${value}"><button type="button" class="small danger">x</button>`;
+  row.innerHTML = `<input class="flag-key" placeholder="ctx-size"><input class="flag-value" placeholder="200000"><button type="button" class="small danger">x</button>`;
+  row.querySelector(".flag-key").value = key;
+  row.querySelector(".flag-value").value = value;
   row.querySelector("button").onclick = () => row.remove();
   $("#flags-container").appendChild(row);
 }
@@ -13662,7 +13667,7 @@ function flowMorphSvg(canvas, svgStr) {
   for (const [key, el] of liveById) {
     if (el.classList.contains("flow-packet")) continue;
     if (el.classList.contains("flow-chain-comet")) {
-      const legStillThere = liveVp.querySelector('[data-flow-id="' + (el.dataset.legId || "").replace(/"/g, '\\"') + '"]');
+      const legStillThere = liveVp.querySelector('[data-flow-id="' + CSS.escape(el.dataset.legId || "") + '"]');
       if (!legStillThere) { el.remove(); continue; }
     }
     if (!el.dataset.used && el.parentNode === liveVp) el.remove();

@@ -84,3 +84,14 @@ def test_client_sends_as_user_only_when_asked(monkeypatch):
     agent_client.custom_start({"name": "w"}, script="C:\\s.cmd", port=51000)
     agent_client.custom_start({"name": "w"}, script="C:\\s.cmd", port=51000, as_user=True)
     assert "as_user" not in sent[0] and sent[1]["as_user"] is True
+
+
+def test_custom_start_log_must_sit_next_to_its_script(tmp_path, monkeypatch):
+    (tmp_path / "s").mkdir()
+    script = tmp_path / "s" / "stage.sh"
+    script.write_text("#!/bin/sh\n")
+    monkeypatch.setattr(custom, "stop", lambda *a, **k: {})
+    monkeypatch.setattr(custom.subprocess, "Popen", lambda *a, **k: pytest.fail("started with a bad log path"))
+    for bad in (str(tmp_path / "elsewhere.log"), str(tmp_path / "s" / ".." / "x.log"), "s.log"):
+        with pytest.raises(custom.AgentCustomError, match="log must be"):
+            custom.start(_cfg(tmp_path), str(script), 51155, log=bad)

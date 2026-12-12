@@ -320,7 +320,12 @@ def start(config: AgentConfig, script: str, port: int, log=None,
          or _derive_stop_script(script),
          stop_match=stop_match, stop_names=stop_names)
     if log:
-        logp = Path(log)
+        # the log goes next to its script: a caller cannot make the agent append to any other file
+        sdir = os.path.realpath(os.path.dirname(script))
+        lp = os.path.realpath(str(log))
+        if not os.path.isabs(str(log)) or os.path.dirname(lp) != sdir:
+            raise AgentCustomError("log must be a file in the start script's folder")
+        logp = Path(lp)
     else:
         logp = Path.home() / f"custom-{port}.log"
     logp.parent.mkdir(parents=True, exist_ok=True)

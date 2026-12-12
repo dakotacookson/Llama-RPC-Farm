@@ -10252,9 +10252,11 @@ def _convo_with_tools(msgs):
 
 
 def _turn_path(owner: str, chat_id: str) -> str:
-    return os.path.join(runtime_paths.data_dir(), "config", "assistant",
-                        "turns", _safe_part(owner),
-                        _safe_part(chat_id) + ".json")
+    base = os.path.normpath(os.path.join(runtime_paths.data_dir(), "config", "assistant", "turns"))
+    path = os.path.normpath(os.path.join(base, _safe_part(owner), _safe_part(chat_id) + ".json"))
+    if not path.startswith(base + os.sep):
+        raise ValueError("turn path outside the turns folder")
+    return path
 
 
 def _journal_turn(owner: str, chat_id: str, model: str, convo,
@@ -14474,7 +14476,7 @@ async def repo_files(request: Request, chat_id: str = "", path: str = ""):
         raise HTTPException(400, "the companion workspace uses the desktop browser")
     if tgt == "sandbox":
         return await _sandbox_repo_files(_login_name(request), path)
-    if not _control_identity() and tgt != "farm":
+    if tgt == "farm" and not _control_identity():
         raise HTTPException(403, "farm workspace browsing requires farm-native admin")
     workspace_set = bool(ws and os.path.isdir(ws))
     if not workspace_set:
