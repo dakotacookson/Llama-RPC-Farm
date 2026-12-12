@@ -27456,6 +27456,7 @@ function _asstSpClose() {
 }
 async function _asstFetchSystemPrompt(extra) {
   const r = await api("POST", "/api/assistant/system-prompt", {
+    agent: $("#asst-agent")?.value || "",
     skills: _asstSelectedSkills(),
     mcp_servers: _asstSelectedMcp(),
     plugin_tools: _asstSelectedPluginTools(),

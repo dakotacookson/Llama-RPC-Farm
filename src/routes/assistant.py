@@ -3976,7 +3976,8 @@ def _memory_ts(value):
 async def _save_memory(collection: str, model: str, content: str,
                       title: str = "", owner: str = "",
                       subject: str = "", predicate: str = "", object: str = "",
-                      valid_from=None, valid_to=None, api_key: str = "") -> str:
+                      valid_from=None, valid_to=None, api_key: str = "",
+                      scope: str = "") -> str:
     text = str(content or "").strip()
     if not text:
         return "[error] memory content is empty"
@@ -3989,7 +3990,8 @@ async def _save_memory(collection: str, model: str, content: str,
             from farm_addons import memory_brain
             body = ((title.strip() + "\n" + text) if title.strip() else text)
             res = memory_brain.remember(
-                owner, scope="private:" + str(owner), kind="fact",
+                owner, scope=(str(scope or "").strip() or
+                              ("private:" + str(owner))), kind="fact",
                 text=body, origin="owner", session="interactive",
                 importance=7, source="assistant-memory",
                 subject=str(subject or ""), predicate=str(predicate or ""),
@@ -5397,7 +5399,9 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         parts.append("User instructions:\n" + c.system_prompt.strip())
     try:
         from farm_addons import memory_brain as _mb
-        _core = _mb.core_get(_owner(request), "MEMORY").strip()
+        _core = ""
+        if not (_profile and str((_profile.get("memory") or {}).get("mode") or "") == "isolated"):
+            _core = _mb.core_get(owner, "MEMORY").strip()
         if _core:
             parts.append(
                 "Current memory (short-term - the user's current "
@@ -7681,7 +7685,7 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             "memory_scopes")
     except Exception:  # noqa: BLE001
         _allowed_scopes = None
-    _agent_mem = getattr(c, "agent_memory", None) or {} if for_subagent else {}
+    _agent_mem = getattr(c, "agent_memory", None) or {}
     dispatch["search_memory"] = {
         "kind": "memory",
         "collection": str(_agent_mem.get("collection") or c.collection or ""),
@@ -7695,11 +7699,13 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
     }
     if not for_subagent:
         tools.append(_MEMORY_SAVE_TOOL)
+        _mw = _agent_mem.get("write") if isinstance(_agent_mem.get("write"), list) else []
         dispatch["save_memory"] = {
             "kind": "memory_save",
-            "collection": c.collection,
+            "collection": str(_agent_mem.get("collection") or c.collection or ""),
             "model": c.embedding_model,
             "allowed_scopes": _allowed_scopes,
+            "scope": str((_mw or [""])[0] or ""),
         }
         if memory_router.notes_available():
             tools.append(_NOTE_SAVE_TOOL)
@@ -8417,8 +8423,8 @@ async def _execute_tool_text(name, args, spec, user, session,
         title = str(args.get("title") or "").strip()
         if not content:
             return "[error] missing memory content"
-        if not _scope_allowed("private:" + str(owner),
-                              spec.get("allowed_scopes")):
+        _scope = str(spec.get("scope") or "").strip() or ("private:" + str(owner))
+        if not _scope_allowed(_scope, spec.get("allowed_scopes")):
             memory_metrics.record_write(owner, ok=False, denied=True)
             return "[error] memory write is not granted for this key"
         started = time.monotonic()
@@ -8431,7 +8437,8 @@ async def _execute_tool_text(name, args, spec, user, session,
                 object=str(args.get("object") or ""),
                 api_key=_req_key(request),
                 valid_from=args.get("valid_from"),
-                valid_to=args.get("valid_to"))
+                valid_to=args.get("valid_to"),
+                scope=_scope)
             ok = str(text).startswith("Saved")
             memory_metrics.record_write(
                 owner, ok=ok, error=not ok,
@@ -12213,6 +12220,8 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         profile = _agent_profile(owner, store_key, "build")
     if profile and profile.get("model"):
         c.model = str(profile["model"])
+    _pmem = (profile or {}).get("memory") or {}
+    c.agent_memory = _pmem if str(_pmem.get("mode") or "") == "isolated" else {}
     provider = _provider_for_model(
         owner, store_key, c.model,
         extra=plugin_catalog.get("providers") or [])
