@@ -16747,6 +16747,136 @@ function _addonsRefreshGroupEditSelect() {
   if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
 }
 
+let _itemGroupsKind = "mcp";
+let _itemGroupsList = [];
+let _itemGroupEditing = "";
+
+async function _itemGroupChoices(kind) {
+  try {
+    if (kind === "mcp") {
+      const r = await api("GET", "/api/addons/mcp/servers");
+      return (r.servers || []).map(x => ({id: String(x.id || x.namespace || ""),
+        name: String(x.display_name || x.name || x.namespace || x.id || "")}));
+    }
+    if (kind === "skills") {
+      const r = await api("GET", "/api/addons/skills");
+      return (r.skills || []).map(x => ({id: String(x.slug || ""),
+        name: String(x.name || x.slug || "")}));
+    }
+    if (kind === "prompts") {
+      const r = await api("GET", "/api/addons/prompts");
+      return (r.prompts || []).map(x => ({id: String(x.slug || ""),
+        name: String(x.name || x.slug || "")}));
+    }
+    const r = await api("GET", "/api/addons/plugins");
+    return (r.plugins || []).map(x => ({id: String(x.id || ""),
+      name: String(x.name || x.id || "")}));
+  } catch (_) { return []; }
+}
+
+function _itemGroupRenderMembers(choices, selected) {
+  const host = $("#addon-item-groups-members");
+  if (!host) return;
+  const sel = new Set(selected || []);
+  const rows = [...choices];
+  for (const id of sel) if (!rows.some(x => x.id === id)) rows.push({id, name: id});
+  host.innerHTML = rows.map(x => `
+    <button type="button" class="hw-chip${sel.has(x.id) ? " active" : ""}" data-item-group-member="${escHtml(x.id)}" title="${escHtml(x.name)}">
+      <span class="chip-name">${escHtml(x.name || x.id)}</span>
+    </button>`).join("") || '<span class="hint">No items available.</span>';
+  host.querySelectorAll("[data-item-group-member]").forEach(b => {
+    b.onclick = () => {
+      b.classList.toggle("active");
+      b.setAttribute("aria-pressed", b.classList.contains("active") ? "true" : "false");
+    };
+  });
+}
+
+function _itemGroupFill(g, choices) {
+  _itemGroupEditing = String((g || {}).id || "");
+  const sel = $("#addon-item-groups-select");
+  if (sel) sel.value = _itemGroupEditing;
+  $("#addon-item-groups-name").value = (g || {}).name || (g || {}).id || "";
+  $("#addon-item-groups-desc").value = (g || {}).description || "";
+  _itemGroupRenderMembers(choices, (g || {}).members || []);
+  const msg = $("#addon-item-groups-msg"); if (msg) msg.textContent = "";
+}
+
+async function openItemGroups(kind) {
+  _itemGroupsKind = kind;
+  const modal = $("#addon-item-groups-modal");
+  if (!modal) return;
+  modal.classList.remove("hidden");
+  modal.setAttribute("aria-hidden", "false");
+  const title = $("#addon-item-groups-title");
+  const label = kind === "mcp" ? "MCP servers" : kind.charAt(0).toUpperCase() + kind.slice(1);
+  if (title) title.innerHTML = `<i class="fa-solid fa-object-group"></i> ${escHtml(label)} groups`;
+  const hint = $("#addon-item-groups-hint");
+  if (hint) hint.textContent = "Groups organize items for discovery and selection. Access is still controlled by the Access tab.";
+  const msg = $("#addon-item-groups-msg"); if (msg) msg.textContent = "";
+  try {
+    const [r, choices] = await Promise.all([
+      api("GET", `/api/addons/item-groups?kind=${encodeURIComponent(kind)}`),
+      _itemGroupChoices(kind),
+    ]);
+    _itemGroupsList = r.groups || [];
+    const sel = $("#addon-item-groups-select");
+    if (sel) {
+      sel.innerHTML = _itemGroupsList.map(g =>
+        `<option value="${escHtml(g.id)}">${escHtml(g.name || g.id)}</option>`).join("");
+    }
+    const avail = $("#addon-item-groups-available");
+    if (avail) avail.textContent = choices.length
+      ? `Available: ${choices.map(x => x.name || x.id).join(", ")}`
+      : "No items installed yet.";
+    _itemGroupFill(_itemGroupsList[0] || null, choices);
+    modal._itemGroupChoices = choices;
+  } catch (e) {
+    const avail = $("#addon-item-groups-available");
+    if (avail) avail.textContent = e.message || String(e);
+  }
+}
+
+async function saveItemGroup() {
+  const name = ($("#addon-item-groups-name")?.value || "").trim();
+  const msg = $("#addon-item-groups-msg");
+  if (!name) { if (msg) msg.textContent = "group name required"; return; }
+  const id = _itemGroupEditing || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const members = [...document.querySelectorAll("#addon-item-groups-members [data-item-group-member]")]
+    .filter(b => b.classList.contains("active"))
+    .map(b => b.dataset.itemGroupMember);
+  try {
+    const r = await api("POST", "/api/addons/item-groups", {
+      kind: _itemGroupsKind, id, name,
+      description: $("#addon-item-groups-desc")?.value || "", members,
+    });
+    _itemGroupEditing = String(r.group?.id || id);
+    if (msg) msg.textContent = "saved";
+    const modal = $("#addon-item-groups-modal");
+    const choices = modal?._itemGroupChoices || [];
+    const rr = await api("GET", `/api/addons/item-groups?kind=${encodeURIComponent(_itemGroupsKind)}`);
+    _itemGroupsList = rr.groups || [];
+    const sel = $("#addon-item-groups-select");
+    if (sel) sel.innerHTML = _itemGroupsList.map(g =>
+      `<option value="${escHtml(g.id)}">${escHtml(g.name || g.id)}</option>`).join("");
+    if (sel) sel.value = _itemGroupEditing;
+    _itemGroupFill(_itemGroupsList.find(g => String(g.id) === _itemGroupEditing) || null, choices);
+  } catch (e) { if (msg) msg.textContent = e.message || String(e); }
+}
+
+async function deleteItemGroup() {
+  if (!_itemGroupEditing) return;
+  if (!await uiConfirm(`Delete group '${_itemGroupEditing}'?`)) return;
+  try {
+    await api("DELETE", `/api/addons/item-groups/${encodeURIComponent(_itemGroupsKind)}/${encodeURIComponent(_itemGroupEditing)}`);
+    _itemGroupEditing = "";
+    await openItemGroups(_itemGroupsKind);
+    const msg = $("#addon-item-groups-msg"); if (msg) msg.textContent = "deleted";
+  } catch (e) {
+    const msg = $("#addon-item-groups-msg"); if (msg) msg.textContent = e.message || String(e);
+  }
+}
+
 function _addonsGroupCapValues(hostSel) {
   const host = $(hostSel);
   if (!host) return {};
@@ -17553,6 +17683,26 @@ function _addonsGroupCapClick(e) {
 }
 on("#addons-agent-group-new-caps", "click", _addonsGroupCapClick);
 on("#addons-agent-group-caps", "click", _addonsGroupCapClick);
+document.querySelectorAll("[data-addon-groups]").forEach(b =>
+  b.addEventListener("click", () => openItemGroups(b.dataset.addonGroups)));
+on("#addon-item-groups-select", "change", () => {
+  const gid = $("#addon-item-groups-select")?.value || "";
+  const modal = $("#addon-item-groups-modal");
+  _itemGroupFill(_itemGroupsList.find(g => String(g.id) === gid) || null,
+                 modal?._itemGroupChoices || []);
+});
+on("#addon-item-groups-new", "click", () => {
+  const modal = $("#addon-item-groups-modal");
+  _itemGroupFill(null, modal?._itemGroupChoices || []);
+  $("#addon-item-groups-name")?.focus();
+});
+on("#addon-item-groups-save", "click", saveItemGroup);
+on("#addon-item-groups-delete", "click", deleteItemGroup);
+document.querySelectorAll("[data-item-groups-close]").forEach(b =>
+  b.addEventListener("click", () => {
+    const m = $("#addon-item-groups-modal");
+    if (m) { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }
+  }));
 on("#addons-agent-group-create", "click", createAddonsAgentGroup);
 on("#addons-agent-group-edit-open", "click", () => {
   const gid = $("#addons-agent-group-edit-select")?.value || "";

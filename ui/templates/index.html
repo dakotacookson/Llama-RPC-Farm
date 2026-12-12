@@ -2141,6 +2141,7 @@ technical | bugs, errors, login problems</textarea></label>
         <div class="addon-hero-icon"><i class="fa-solid fa-plug"></i></div>
         <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">MCP</h2><div class="hint" style="margin-top:2px">Host MCP servers behind one authenticated endpoint.</div></div>
         <span id="addons-status" class="serving-ind">…</span>
+        <button class="small addon-groups-btn" data-addon-groups="mcp"><i class="fa-solid fa-object-group"></i> Groups</button>
       </div>
       <div id="addons-mcp-stats" class="addon-stats"></div>
       <p class="hint" style="margin:12px 0">Host MCP servers on this farm box and expose them to the LAN behind one authenticated endpoint. The URL below is the <b>plain-HTTP addon endpoint</b> (port 8198) — no CA/TLS needed; the dashboard stays HTTPS. Clients send a farm access key; tools appear as <code>server__tool</code>. Admins can disable plain HTTP in Settings → Defaults.</p>
@@ -2553,6 +2554,7 @@ technical | bugs, errors, login problems</textarea></label>
         <div class="addon-hero-icon"><i class="fa-solid fa-book"></i></div>
         <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Skills</h2><div class="hint" style="margin-top:2px">Install and serve Agent Skills to any client.</div></div>
         <span id="addons-skills-status" class="serving-ind">…</span>
+        <button class="small addon-groups-btn" data-addon-groups="skills"><i class="fa-solid fa-object-group"></i> Groups</button>
       </div>
       <div id="addons-skills-stats" class="addon-stats"></div>
       <p class="hint" style="margin:12px 0">Skills are Agent Skills folders (<code>SKILL.md</code> + optional references/scripts/assets). Install from a URL (GitHub repo, zip, raw SKILL.md), upload a zip, import a server-side path, or create one by hand. Then download the whole pack to drop into any client's skills directory.</p>
@@ -2675,6 +2677,7 @@ technical | bugs, errors, login problems</textarea></label>
       <div style="display:flex; align-items:center; gap:12px; flex-wrap:wrap; margin-bottom:12px">
         <div class="addon-hero-icon"><i class="fa-solid fa-message"></i></div>
         <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Prompts</h2><div class="hint" style="margin-top:2px">Install, create, and serve reusable prompt templates.</div></div>
+        <button class="small addon-groups-btn" data-addon-groups="prompts"><i class="fa-solid fa-object-group"></i> Groups</button>
       </div>
       <p class="hint" style="margin:12px 0">Prompts are reusable markdown templates. Installed prompts appear as slash commands in the Harness and are served to clients through a scoped catalog.</p>
       <div class="card">
@@ -2723,6 +2726,7 @@ technical | bugs, errors, login problems</textarea></label>
         <div class="addon-hero-icon"><i class="fa-solid fa-plug-circle-check"></i></div>
         <div style="flex:1; min-width:200px"><h2 style="margin:0; font-size:1.3em">Desktop plugins &amp; commands</h2><div class="hint" style="margin-top:2px">Install OpenCode-compatible plugins and sync them to connected companions.</div></div>
         <span id="addons-plugins-status" class="serving-ind">…</span>
+        <button class="small addon-groups-btn" data-addon-groups="plugins"><i class="fa-solid fa-object-group"></i> Groups</button>
       </div>
       <div id="addons-plugins-stats" class="addon-stats"></div>
       <p class="hint" style="margin:12px 0">Plugins run locally on connected companions. Install from a URL/zip, import a server-side path, or install an npm package from the OpenCode catalog. Companions sync the farm catalog automatically.</p>
@@ -3787,5 +3791,33 @@ technical | bugs, errors, login problems</textarea></label>
       </div>
     </div>
   </div>
+
+    <div id="addon-item-groups-modal" class="modal hidden" aria-hidden="true">
+      <div class="modal-backdrop" data-item-groups-close></div>
+      <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="addon-item-groups-title" style="max-width:720px">
+        <div class="modal-header">
+          <h3 id="addon-item-groups-title"><i class="fa-solid fa-object-group"></i> Groups</h3>
+          <button type="button" class="small" data-item-groups-close aria-label="Close">✕</button>
+        </div>
+        <div class="modal-body">
+          <p class="hint" id="addon-item-groups-hint" style="margin:0 0 10px"></p>
+          <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+            <select id="addon-item-groups-select" style="min-width:240px"></select>
+            <button class="small" id="addon-item-groups-new"><i class="fa-solid fa-plus"></i> New</button>
+          </div>
+          <label style="display:block">Name <input id="addon-item-groups-name" style="width:100%"></label>
+          <label style="display:block;margin-top:8px">Description <input id="addon-item-groups-desc" style="width:100%"></label>
+          <div class="hint" style="margin:10px 0 4px">Members</div>
+          <div class="row" id="addon-item-groups-members" style="gap:6px;flex-wrap:wrap"></div>
+          <div class="hint" id="addon-item-groups-available" style="margin-top:4px"></div>
+          <div class="row" style="gap:8px;align-items:center;margin-top:14px">
+            <button class="small" id="addon-item-groups-save"><i class="fa-solid fa-floppy-disk"></i> Save group</button>
+            <button class="small danger" id="addon-item-groups-delete"><i class="fa-solid fa-trash"></i> Delete</button>
+            <span id="addon-item-groups-msg" class="hint"></span>
+          </div>
+        </div>
+      </div>
+    </div>
+
 </body>
 </html>
