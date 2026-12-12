@@ -95,3 +95,20 @@ def test_custom_start_log_must_sit_next_to_its_script(tmp_path, monkeypatch):
     for bad in (str(tmp_path / "elsewhere.log"), str(tmp_path / "s" / ".." / "x.log"), "s.log"):
         with pytest.raises(custom.AgentCustomError, match="log must be"):
             custom.start(_cfg(tmp_path), str(script), 51155, log=bad)
+
+
+def test_windows_agent_restarts_through_its_scheduled_task(monkeypatch):
+    import types
+    from llama_peer_agent import server as agent_server
+    cmd = agent_server.windows_restart_command(r"C:\Program Files\A\llama-peer-agent.exe", "0.0.0.0", 8198, "LlamaPeerAgent")
+    assert 'schtasks /Run /TN "LlamaPeerAgent"' in cmd and cmd.index("ping") < cmd.index("schtasks")
+    assert '|| start "" "C:\\Program Files\\A\\llama-peer-agent.exe" --host 0.0.0.0 --port 8198' in cmd
+    spawned, exited = [], []
+    def popen(args, creationflags=0, **kw):
+        if creationflags & 0x01000000:
+            raise OSError("job does not allow breakaway")
+        spawned.append((args, creationflags))
+    monkeypatch.setattr(agent_server.subprocess, "Popen", popen)
+    monkeypatch.setattr(agent_server.os if hasattr(agent_server, "os") else __import__("os"), "_exit", lambda c: exited.append(c))
+    agent_server.restart_windows_agent(types.SimpleNamespace(host="0.0.0.0", port=8198))
+    assert spawned and spawned[0][0][:2] == ["cmd.exe", "/c"] and exited == [0]

@@ -162,6 +162,30 @@ def check_pairing_code(code) -> str:
 log = logging.getLogger("llama_peer_agent")
 
 
+
+def windows_restart_command(exe, host, port, task):
+    """cmd line for a detached helper: wait for this agent to exit, then run its scheduled task, else the exe.
+    execv inside a Task Scheduler task does not survive: the task ends with the process that started it."""
+    return (f'ping -n 4 127.0.0.1 >nul & schtasks /Run /TN "{task}" >nul 2>&1 '
+            f'|| start "" "{exe}" --host {host} --port {int(port)}')
+
+
+def restart_windows_agent(config):
+    import os
+    from .selfservice import WIN_TASK
+    cmd = windows_restart_command(sys.executable, config.host, config.port, WIN_TASK)
+    detached, breakaway, no_window = 0x00000008, 0x01000000, 0x08000000
+    for flags in (detached | breakaway | no_window, detached | no_window):
+        try:
+            subprocess.Popen(["cmd.exe", "/c", cmd], creationflags=flags, close_fds=True)
+            break
+        except OSError as e:
+            log.warning("agent restart helper failed (flags %#x): %s", flags, e)
+    else:
+        log.error("agent self-restart failed: no helper could start")
+        return
+    os._exit(0)
+
 class AgentHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
@@ -612,6 +636,9 @@ class AgentHandler(BaseHTTPRequestHandler):
         import os
         import time
         time.sleep(1.5)
+        if os.name == "nt" and getattr(sys, "frozen", False):
+            restart_windows_agent(config)
+            return
         try:
             if getattr(sys, "frozen", False):
                 argv = [sys.executable, "--host", config.host,

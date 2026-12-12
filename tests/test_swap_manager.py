@@ -322,3 +322,14 @@ def test_winbox_entry_generates_rpc_wrapper(monkeypatch, tmp_path):
     assert plan["entries"][0]["mode"] == "script"
     assert "start-nomic-1.sh" in plan["_scripts"]
     assert "--rpc" in plan["_scripts"]["start-nomic-1.sh"]
+
+
+def test_unplanned_cascade_model_on_peers_gets_a_needs_tune_script(monkeypatch, tmp_path):
+    """the Cascade server has no ggml-rpc: without a saved plan its start script says to Tune, never --rpc"""
+    peer = _machine("aibox3", "10.0.0.36")
+    model = _model("big-cascade", servers=["aibox1", "aibox3"], device_order="aibox1-CUDA0,aibox3-CUDA0",
+                   llama_bin="/opt/c/llama-cascade-server")
+    plan = _generate(monkeypatch, tmp_path, [model], {"engine": "llama_cpp"}, [peer])
+    text = plan["_scripts"]["start-big-cascade.sh"]
+    assert "--rpc" not in text and "Tune" in text and "exit 1" in text
+    assert any("needs a Tune" in w for w in plan.get("warnings", []))

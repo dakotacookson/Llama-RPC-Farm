@@ -518,9 +518,22 @@ def _wait_logged(p, timeout_s, cancelled):
 
 # ---------------- plan ----------------
 
-def planner_args(model_id, reports, ctx=None, ram=None, use_all=False):
+def side_files(model):
+    """the draft model (-md) and mmproj a model loads besides itself, as paths this machine can read: the planner
+    budgets them on the main machine's last card. Missing files are left out."""
+    flags = (model or {}).get("flags") or {}
+    out = {}
+    for key, names in (("draft_model", ("model-draft", "spec-draft-model", "md")), ("mmproj", ("mmproj",))):
+        raw = next((flags.get(n) or flags.get("--" + n) for n in names if flags.get(n) or flags.get("--" + n)), "")
+        path = os.path.expanduser(str(raw)) if raw and raw is not True else ""
+        if path and os.path.isfile(path):
+            out[key] = path
+    return out
+
+
+def planner_args(model_id, reports, ctx=None, ram=None, use_all=False, side=None):
     """reports: [(machine, report path)] with the main machine first. Every report is labelled with the address its
-    stage would listen on; machines whose RAM chip is not ticked keep layer weights out of RAM."""
+    stage would listen on; machines whose RAM chip is not ticked keep layer weights out of RAM. side: side_files()."""
     args = []
     labels = {}
     for m, rep in reports:
@@ -535,6 +548,9 @@ def planner_args(model_id, reports, ctx=None, ram=None, use_all=False):
     off = [f"{labels[n]}=0" for n, ok in (ram or {}).items() if not ok and n in labels]
     if off:
         args += ["--ram", ",".join(off)]
+    for key, opt in (("draft_model", "--draft-model"), ("mmproj", "--mmproj")):
+        if (side or {}).get(key):
+            args += [opt, side[key]]
     return args, labels
 
 
@@ -788,7 +804,13 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
         if os.path.isdir(out_dir):
             for n in os.listdir(out_dir):
                 os.remove(os.path.join(out_dir, n))
-        args, labels = planner_args(model_id, reports, ctx, ram, use_all)
+        side = side_files(model)
+        with open(planner, encoding="utf-8", errors="replace") as f:
+            if "--draft-model" not in f.read():
+                side = {}  # an older planner: it cannot budget them
+        args, labels = planner_args(model_id, reports, ctx, ram, use_all, side)
+        if side:
+            log("budgeting on the main machine's last card: " + ", ".join(f"{k} {v}" for k, v in side.items()))
         log(f"planning over {len(machines)} machine(s)")
         progress(80, f"planning the layout over {len(machines)} machines")
         pr = subprocess.run([sys.executable, planner] + args + ["--scripts", out_dir], capture_output=True, text=True,
