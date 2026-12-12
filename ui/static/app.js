@@ -16589,6 +16589,7 @@ async function addonsAgentEdit(slug) {
     const el = $(id);
     if (el) { el.value = value; el.disabled = ro; }
   }
+  _addonsRenderVarHighlight();
   const iso = $("#addons-agent-edit-isolated");
   if (iso) {
     const on = data.isolated !== false && (item.isolated !== false);
@@ -17336,6 +17337,15 @@ on("#addons-skills-clients-copy", "click", () => copyText(_addonsSkillsClientsTe
 on("#addons-skills-clients-download", "click", addonsDownloadSkillsClients);
 on("#addons-agents-create", "click", addonsCreateAgent);
 on("#addons-agents-refresh", "click", loadAddonsAgents);
+function _addonsRenderVarHighlight() {
+  const ta = $("#addons-agent-edit-body");
+  const pre = $("#addons-agent-edit-highlight");
+  if (!ta || !pre) return;
+  pre.innerHTML = escHtml(ta.value || "")
+    .replace(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g,
+             '<span class="prompt-var">{{$1}}</span>');
+}
+on("#addons-agent-edit-body", "input", _addonsRenderVarHighlight);
 on("#addons-agent-prompt-sections", "click", (e) => {
   const b = e.target.closest("[data-prompt-var]");
   if (!b || b.disabled) return;
@@ -17346,6 +17356,7 @@ on("#addons-agent-prompt-sections", "click", (e) => {
   const end = ta.selectionEnd ?? start;
   ta.setRangeText(token, start, end, "end");
   ta.focus();
+  _addonsRenderVarHighlight();
 });
 on("#addons-agent-edit-isolated", "click", (e) => {
   const b = e.currentTarget;
