@@ -79,6 +79,8 @@ def save_group(data: dict) -> dict:
         "agents": [str(x).strip()[:100] for x in (data.get("agents") or [])
                    if str(x).strip()],
         "permissions": _clean_permissions(data.get("permissions")),
+        "capabilities": [str(x).strip()[:40] for x in (data.get("capabilities") or [])
+                         if str(x).strip()],
         "instructions": str(data.get("instructions") or "").strip()[:8000],
     }
     with _LOCK:

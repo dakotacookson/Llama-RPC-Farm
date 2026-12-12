@@ -650,17 +650,6 @@ _BUILTIN_AGENTS = [
     {"id": "build", "name": "Build", "mode": "primary",
      "description": "Implement and verify changes in the workspace.",
      "system": "", "permissions": []},
-    {"id": "plan", "name": "Plan", "mode": "primary",
-     "description": "Inspect and plan without editing files.",
-     "system": ("You are in plan mode. Inspect the workspace and propose a "
-                "concrete plan. Do not edit files or run destructive shell "
-                "commands unless the user explicitly asks."),
-     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
-    {"id": "explore", "name": "Explore", "mode": "primary",
-     "description": "Read-only codebase exploration.",
-     "system": ("You are an exploration agent. Read, search, and explain. "
-                "Do not edit files."),
-     "permissions": [{"action": "edit", "resource": "*", "effect": "deny"}]},
     {"id": "review", "name": "Review", "mode": "primary",
      "description": "Review changes and report findings by severity.",
      "system": ("Review the current workspace changes. Report findings in "
@@ -768,6 +757,9 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
             aid = str(p.get("id") or "").strip()
             groups = _agent_groups.for_agent(aid) if aid else []
             p["groups"] = [str(g.get("id") or "") for g in groups]
+            p["capabilities"] = sorted({
+                str(x) for g in groups for x in (g.get("capabilities") or [])
+                if str(x).strip()})
             if groups:
                 p["permissions"] = list(p.get("permissions") or []) + [
                     x for g in groups for x in (g.get("permissions") or [])]
@@ -7367,7 +7359,8 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                        (_BOARD_READ_TOOL, "board_read")):
         tools.append(spec)
         dispatch[name] = {"kind": "board", "tool": name}
-    if not for_subagent:
+    if (not for_subagent
+            or "kanban" in (getattr(c, "agent_capabilities", None) or [])):
         tools.append(_CONTRACT_TOOL)
         dispatch["contract_set"] = {"kind": "board", "tool": "contract_set"}
         for spec, name in _KANBAN_TOOLS:
@@ -9185,6 +9178,7 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
         base = _gateway_url("")
         headers = fwd
     c.agent_memory = agent.get("memory") or {}
+    c.agent_capabilities = agent.get("capabilities") or []
     tools, dispatch = _assistant_tool_specs(
         ctx, c, allow_agents=False, for_subagent=True, companion=companion,
         farm_native=bool(ctx.get("farm_native")),
@@ -9585,6 +9579,7 @@ async def _handle_agent_tool(tool, args, ctx, c, request, fwd,
                 a["profile_system"] = str(prof.get("system") or "")
                 a["agent_rules"] = prof.get("permissions") or []
                 a["memory"] = prof.get("memory") or {}
+                a["capabilities"] = prof.get("capabilities") or []
             if run:
                 a["run_id"] = run.get("run_id") or ""
                 a["board_dir"] = run.get("dir") or ""
@@ -9891,6 +9886,7 @@ async def _board_spawn_card(card: dict, owner: str, key: str, user: str,
         a["profile_system"] = str(prof.get("system") or "")
         a["agent_rules"] = prof.get("permissions") or []
         a["memory"] = prof.get("memory") or {}
+        a["capabilities"] = prof.get("capabilities") or []
     try:
         a["max_identical"] = int(
             board_settings.get("max_identical_steps") or 6)
@@ -10158,6 +10154,7 @@ def _spawn_review_agent(agent: dict, ctx: dict, c, fwd: dict, user: str,
     rev["profile_system"] = str(prof.get("system") or "")
     rev["agent_rules"] = prof.get("permissions") or []
     rev["memory"] = prof.get("memory") or {}
+    rev["capabilities"] = prof.get("capabilities") or []
     rev["max_rounds"] = 0  # unlimited; review agent applies soft nudges
     assistant_agents.spawn(
         rev, lambda ag, ctx=ctx: _run_review_agent(
@@ -12265,6 +12262,7 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     _pmem = (profile or {}).get("memory") or {}
     c.agent_memory = _pmem if str(_pmem.get("mode") or "") == "isolated" else {}
     c.prompt_sections = (profile or {}).get("prompt_sections") or {}
+    c.agent_capabilities = (profile or {}).get("capabilities") or []
     provider = _provider_for_model(
         owner, store_key, c.model,
         extra=plugin_catalog.get("providers") or [])

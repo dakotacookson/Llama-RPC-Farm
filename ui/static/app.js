@@ -16721,6 +16721,8 @@ async function loadAddonsAgentGroups() {
       const shell = (g.permissions || []).find(x => x.action === "shell");
       $("#addons-agent-group-edit").value = edit ? edit.effect : "ask";
       $("#addons-agent-group-shell").value = shell ? shell.effect : "ask";
+      const board = $("#addons-agent-group-board");
+      if (board) board.checked = (g.capabilities || []).includes("kanban");
     });
     host.querySelectorAll("[data-group-del]").forEach(b => b.onclick = async () => {
       if (!await uiConfirm(`Delete agent group '${b.dataset.groupDel}'?`)) return;
@@ -16743,6 +16745,7 @@ function _addonsGroupClear() {
   });
   $("#addons-agent-group-edit").value = "ask";
   $("#addons-agent-group-shell").value = "ask";
+  const board = $("#addons-agent-group-board"); if (board) board.checked = false;
   const msg = $("#addons-agent-group-msg"); if (msg) msg.textContent = "";
 }
 
@@ -16760,7 +16763,9 @@ async function saveAddonsAgentGroup() {
   try {
     await api("POST", "/api/addons/agent-groups", {
       id, name, description: $("#addons-agent-group-desc")?.value || "",
-      agents, permissions, instructions: $("#addons-agent-group-instructions")?.value || "",
+      agents, permissions,
+      capabilities: $("#addons-agent-group-board")?.checked ? ["kanban"] : [],
+      instructions: $("#addons-agent-group-instructions")?.value || "",
     });
     if (msg) msg.textContent = "saved";
     _addonsGroupClear();

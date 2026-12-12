@@ -744,7 +744,7 @@ def test_desktop_project_context_reads_agents_md(monkeypatch):
 def test_agent_profiles_and_command_expansion():
     profiles = assistant._agent_profiles("p", "")
     ids = {p["id"] for p in profiles}
-    assert {"build", "plan", "explore", "review"} <= ids
+    assert {"build", "review"} <= ids and "plan" not in ids and "explore" not in ids
     text, cmd = assistant._expand_command("/review src/app.py", "p", "")
     assert cmd["name"] == "review"
     assert "src/app.py" in text and "severity order" in text
