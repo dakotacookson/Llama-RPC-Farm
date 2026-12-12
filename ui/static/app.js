@@ -16722,7 +16722,12 @@ async function loadAddonsAgentGroups() {
       $("#addons-agent-group-edit").value = edit ? edit.effect : "ask";
       $("#addons-agent-group-shell").value = shell ? shell.effect : "ask";
       const board = $("#addons-agent-group-board");
-      if (board) board.checked = (g.capabilities || []).includes("kanban");
+      if (board) {
+        const on = (g.capabilities || []).includes("kanban");
+        board.dataset.on = on ? "1" : "0";
+        board.classList.toggle("active", on);
+        board.setAttribute("aria-pressed", on ? "true" : "false");
+      }
     });
     host.querySelectorAll("[data-group-del]").forEach(b => b.onclick = async () => {
       if (!await uiConfirm(`Delete agent group '${b.dataset.groupDel}'?`)) return;
@@ -16745,7 +16750,12 @@ function _addonsGroupClear() {
   });
   $("#addons-agent-group-edit").value = "ask";
   $("#addons-agent-group-shell").value = "ask";
-  const board = $("#addons-agent-group-board"); if (board) board.checked = false;
+  const board = $("#addons-agent-group-board");
+  if (board) {
+    board.dataset.on = "0";
+    board.classList.remove("active");
+    board.setAttribute("aria-pressed", "false");
+  }
   const msg = $("#addons-agent-group-msg"); if (msg) msg.textContent = "";
 }
 
@@ -16764,7 +16774,7 @@ async function saveAddonsAgentGroup() {
     await api("POST", "/api/addons/agent-groups", {
       id, name, description: $("#addons-agent-group-desc")?.value || "",
       agents, permissions,
-      capabilities: $("#addons-agent-group-board")?.checked ? ["kanban"] : [],
+      capabilities: $("#addons-agent-group-board")?.dataset.on === "1" ? ["kanban"] : [],
       instructions: $("#addons-agent-group-instructions")?.value || "",
     });
     if (msg) msg.textContent = "saved";
@@ -17447,6 +17457,14 @@ on("#addons-skills-clients-close", "click", () => $("#addons-skills-clients-moda
 on("#addons-skills-clients-backdrop", "click", () => $("#addons-skills-clients-modal")?.classList.add("hidden"));
 on("#addons-skills-clients-copy", "click", () => copyText(_addonsSkillsClientsText));
 on("#addons-skills-clients-download", "click", addonsDownloadSkillsClients);
+on("#addons-agent-group-board", "click", (e) => {
+  const b = e.currentTarget;
+  if (!b || b.disabled) return;
+  const on = b.dataset.on !== "1";
+  b.dataset.on = on ? "1" : "0";
+  b.classList.toggle("active", on);
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+});
 on("#addons-agent-group-save", "click", saveAddonsAgentGroup);
 on("#addons-agent-group-clear", "click", _addonsGroupClear);
 on("#addons-agents-create", "click", addonsCreateAgent);
