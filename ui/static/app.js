@@ -16525,7 +16525,7 @@ function renderAddonsAgents(list) {
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="small" data-agent-view="${escHtml(a.id)}"><i class="fa-solid fa-eye"></i> View</button>
           <button class="small" data-agent-edit="${escHtml(a.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
-          ${a.builtin ? "" : `<button class="small" data-agent-isolation="${escHtml(a.id)}" data-isolated="${a.isolated === false ? "0" : "1"}" title="Isolate this agent's brain, Obsidian, and Qdrant memory"><i class="fa-solid fa-shield-halved"></i> ${a.isolated === false ? "Shared memory" : "Isolated memory"}</button>`}
+          <button class="small" data-agent-isolation="${escHtml(a.id)}" data-isolated="${a.isolated === false ? "0" : "1"}" title="Isolate this agent's brain, Obsidian, and Qdrant memory"><i class="fa-solid fa-shield-halved"></i> ${a.isolated === false ? "Shared memory" : "Isolated memory"}</button>
           ${a.builtin ? "" : `<button class="small danger" data-agent-del="${escHtml(a.id)}"><i class="fa-solid fa-trash"></i> Delete</button>`}
         </div>
       </div>

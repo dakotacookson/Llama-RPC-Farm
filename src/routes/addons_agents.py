@@ -90,6 +90,7 @@ async def list_agents(r: Request):
                 "description": p.get("description") or "",
                 "model": p.get("model") or "", "builtin": True,
                 "owner_name": "farm", "custom": False,
+                "isolated": bool(agents.isolation(p["id"])),
             })
     for p in agents.list_agents(actor["token"], admin=actor["admin"]):
         out.append({
