@@ -5,6 +5,11 @@ model: inherit
 permission:
   edit: deny
   bash: ask
+memory:
+  mode: isolated
+  scope: agent:secops
+  read: [agent:secops, "org:*", "team:*"]
+  write: [agent:secops]
 ---
 
 # SecOps — Llama RPC Farm

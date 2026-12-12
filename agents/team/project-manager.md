@@ -5,6 +5,11 @@ model: inherit
 permission:
   edit: deny
   bash: ask
+memory:
+  mode: isolated
+  scope: agent:project-manager
+  read: [agent:project-manager, "org:*", "team:*"]
+  write: [agent:project-manager]
 ---
 
 # Project Manager — Llama RPC Farm
