@@ -507,6 +507,17 @@ function makeArchSection(container, key, title, count) {
   return { sec, archBody };
 }
 
+function _addonDownloadText(filename, text, type = "text/markdown") {
+  const blob = new Blob([String(text || "")], { type });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
+}
+
 function _toastHost() {
   let host = $("#toast-host");
   if (!host) {
@@ -16220,6 +16231,7 @@ function renderAddonsSkills(list) {
         </div>
         <div style="display:flex;gap:6px">
           <button class="small" data-skill-view="${escHtml(s.slug)}"><i class="fa-solid fa-eye"></i> View</button>
+          <button class="small" data-skill-download="${escHtml(s.slug)}"><i class="fa-solid fa-download"></i> Download</button>
           ${s.builtin ? '' : `<button class="small danger" data-skill-del="${escHtml(s.slug)}"><i class="fa-solid fa-trash"></i> Delete</button>`}
         </div>
       </div>
@@ -16227,6 +16239,15 @@ function renderAddonsSkills(list) {
   `);
   host.querySelectorAll("[data-skill-view]").forEach(b => {
     b.onclick = () => addonsSkillView(b.dataset.skillView);
+  });
+  host.querySelectorAll("[data-skill-download]").forEach(b => {
+    b.onclick = async () => {
+      try {
+        const slug = b.dataset.skillDownload;
+        const r = await api("GET", `/api/addons/skills/${encodeURIComponent(slug)}`);
+        _addonDownloadText(`${slug}-SKILL.md`, r.content || "");
+      } catch (e) { toast(e.message || String(e), "bad"); }
+    };
   });
   host.querySelectorAll("[data-skill-del]").forEach(b => {
     b.onclick = async () => {
@@ -16574,6 +16595,7 @@ function renderAddonsAgents(list) {
         </div>
         <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="small" data-agent-view="${escHtml(a.id)}"><i class="fa-solid fa-eye"></i> View</button>
+          <button class="small" data-agent-download="${escHtml(a.id)}"><i class="fa-solid fa-download"></i> Download</button>
           <button class="small" data-agent-edit="${escHtml(a.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
           <button class="small" data-agent-isolation="${escHtml(a.id)}" data-isolated="${a.isolated === false ? "0" : "1"}" title="Isolate this agent's brain, Obsidian, and Qdrant memory"><i class="fa-solid fa-shield-halved"></i> ${a.isolated === false ? "Shared memory" : "Isolated memory"}</button>
           <button class="small danger" data-agent-del="${escHtml(a.id)}"><i class="fa-solid fa-trash"></i> Delete</button>
@@ -16607,6 +16629,15 @@ function renderAddonsAgents(list) {
   }
   host.querySelectorAll("[data-agent-view]").forEach(b => {
     b.onclick = () => addonsAgentView(b.dataset.agentView);
+  });
+  host.querySelectorAll("[data-agent-download]").forEach(b => {
+    b.onclick = async () => {
+      try {
+        const slug = b.dataset.agentDownload;
+        const r = await api("GET", `/api/addons/agents/${encodeURIComponent(slug)}`);
+        _addonDownloadText(`${slug}.md`, r.content || "");
+      } catch (e) { toast(e.message || String(e), "bad"); }
+    };
   });
   host.querySelectorAll("[data-agent-edit]").forEach(b => {
     b.onclick = () => addonsAgentEdit(b.dataset.agentEdit);
@@ -17793,10 +17824,18 @@ async function loadAddonsPrompts() {
               <div class="hint">${escHtml(p.description || "")}</div>
               <div class="hint"><code>/${escHtml(p.slug)}</code>${p.source ? " · " + escHtml(p.source) : ""}</div>
             </div>
+            <button class="small" data-prompt-download="${escHtml(p.slug)}"><i class="fa-solid fa-download"></i> Download</button>
             <button class="small" data-prompt-del="${escHtml(p.slug)}"><i class="fa-solid fa-trash"></i></button>
           </div>
         </div>`);
       }
+      host.querySelectorAll("[data-prompt-download]").forEach(b => b.onclick = async () => {
+        try {
+          const slug = b.dataset.promptDownload;
+          const r = await api("GET", `/api/addons/prompts/${encodeURIComponent(slug)}`);
+          _addonDownloadText(`${slug}.md`, r.content || "");
+        } catch (e) { toast(e.message || String(e), "bad"); }
+      });
       host.querySelectorAll("[data-prompt-del]").forEach(b => b.onclick = async () => {
         if (!(await window.farmConfirm({ title: "Delete prompt?", body: "Delete prompt " + b.dataset.promptDel + "?", ok: "Delete", danger: true }))) return;
         try { await api("DELETE", "/api/addons/prompts/" + encodeURIComponent(b.dataset.promptDel)); toast("prompt deleted", "ok"); loadAddonsPrompts(); }
