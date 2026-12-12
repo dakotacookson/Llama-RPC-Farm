@@ -91,6 +91,14 @@ unchanged: it saves the form first and saves its winner.
 3. **Save it into the model**: the main machine's flags (the plan's `--cascade-*` flags; the override-tensor rules a
    previous plan added are replaced), the chips in plan order with their layer counts (`device_order`,
    `tensor_split`, shown in the form), and `cascade_plan` with each peer's stage script. ctx-size is never changed.
+   The flags it adds, as the model form shows them: `--cascade-split` (where each stage starts, in layers),
+   `--cascade-remote` (which machine runs each middle stage, by stage number; the swap host runs the first and the
+   last), `--cascade-gpu-layers` (the swap host's own layers per card), `--cascade-skip-tensors` and an `=CPU`
+   override rule for the same layers (the layers the stages run: the swap host neither reads nor reserves memory for
+   them). A real plan, flag by flag:
+   [Cascade README, reading the plan's flags](https://github.com/dakotacookson/cascade-engine#2b-let-the-tuner-pick-the-layout).
+   Edit them only by tuning again: the plan, the chips' order (which is the layer order) and these flags belong
+   together, and Save drops the plan when the machines, chips, split or context change.
 4. **Push the swap scripts.** A Cascade model's start script (`src/cascade_launch.py`) writes each peer's stage
    script to it, starts it through the agent, waits until every stage listens, then runs the main server here;
    when the main server exits or llama-swap stops the model, every stage is stopped by port (also in cmdStop).
