@@ -2640,7 +2640,9 @@ agent_ensure() {{
   out="$(agent_curl "$node" "/rpc/ensure" --max-time 90 \
     -H "Content-Type: application/json" --data-binary "$payload")" || return 1
   echo "$out"
-  [[ "$out" == *'"reused":true'* ]] || note_started "$node"
+  # a reused rpc-server is this model's too (its port is per model): stopped with the others when this script exits,
+  # as cmdStop does on unload, so a load that fails on its own leaves none running
+  note_started "$node"
 }}
 agent_stop() {{
   local node="$1"

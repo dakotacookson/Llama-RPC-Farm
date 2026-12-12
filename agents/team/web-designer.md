@@ -5,6 +5,11 @@ model: inherit
 permission:
   edit: allow
   bash: allow
+memory:
+  mode: isolated
+  scope: agent:web-designer
+  read: [agent:web-designer, "org:*", "team:*"]
+  write: [agent:web-designer]
 ---
 
 # Web Designer — Llama RPC Farm

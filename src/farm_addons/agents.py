@@ -151,6 +151,40 @@ def _permissions(meta: dict) -> list:
     return out
 
 
+def _memory(meta: dict, slug: str) -> dict:
+    raw = meta.get("memory")
+    if isinstance(raw, str):
+        raw = {"mode": raw}
+    if not isinstance(raw, dict):
+        raw = {}
+    mode = str(raw.get("mode") or "inherit").strip().lower()
+    scope = str(raw.get("scope") or meta.get("memory_scope") or "").strip()
+    collection = str(raw.get("collection") or
+                     meta.get("memory_collection") or "").strip()
+    obsidian = str(raw.get("obsidian_folder") or
+                   meta.get("obsidian_folder") or "").strip()
+    if mode == "isolated" and not scope:
+        scope = "agent:" + slug
+    read = raw.get("read")
+    if isinstance(read, str):
+        read = [read]
+    if not isinstance(read, list):
+        read = [scope] if scope else None
+    write = raw.get("write")
+    if isinstance(write, str):
+        write = [write]
+    if not isinstance(write, list):
+        write = [scope] if scope else []
+    return {
+        "mode": mode,
+        "scope": scope,
+        "collection": collection,
+        "obsidian_folder": obsidian,
+        "read": [str(x) for x in (read or []) if str(x).strip()] or None,
+        "write": [str(x) for x in (write or []) if str(x).strip()],
+    }
+
+
 def _profile(slug: str, text: str) -> dict:
     meta, body = _frontmatter(text)
     return {
@@ -162,6 +196,7 @@ def _profile(slug: str, text: str) -> dict:
         "model": "" if str(meta.get("model") or "").lower() in (
             "", "inherit") else str(meta.get("model") or ""),
         "permissions": _permissions(meta),
+        "memory": _memory(meta, slug),
         "custom": True,
     }
 

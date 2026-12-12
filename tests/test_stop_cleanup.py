@@ -140,3 +140,43 @@ def test_swap_stop_collects_every_server_under_llama_swap(monkeypatch):
                     " 12    11 my-renamed-server", " 13    10 /opt/x/other-bin", " 20     1 unrelated", " 21    20 child"])
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: subprocess.CompletedProcess(a, 0, stdout=ps))
     assert swap_manager._swap_descendants() == [11, 12, 13]
+
+
+def _rpc_script(tmp_path, main_cmd):
+    """a stock RPC start script with its agent calls logged, the peer's rpc-server reported reused and up"""
+    import types
+    import conftest
+    import rpc_manager
+
+    def mach(name, ip, **kw):
+        m = {"name": name, "ip": ip, "username": "u", "os": "linux", "rpc_port": 50052, "gpu": "", "role": "peer",
+             "gpu_vendor": "nvidia", "detected": {"gpu_names": ["NVIDIA RTX 3090"], "vram_total_gb": 24, "ram_total_gb": 64}}
+        m.update(kw)
+        return m
+    by = {"aibox1": mach("aibox1", "127.0.0.1", role="master"), "aibox3": mach("aibox3", "10.9.9.9")}
+    old = rpc_manager.cfg
+    rpc_manager.cfg = types.SimpleNamespace(machines=conftest._FakeMachines(by))
+    try:
+        text = rpc_manager._render_rpc({"model_id": "t", "name": "t", "flags": {}, "base_path": "/x/t.gguf",
+                                        "servers": ["aibox1", "aibox3"], "device_order": "aibox1-CUDA0,aibox3-CUDA0"},
+                                       by["aibox1"], [by["aibox3"]], cmd=main_cmd)
+    finally:
+        rpc_manager.cfg = old
+    calls = tmp_path / "calls"
+    stub = ('agent_curl() { echo "$2" >> "' + str(calls) + '"; case "$2" in /rpc/ensure) '
+            'echo \'{"ok":true,"reused":true}\';; *) echo \'{}\';; esac; }\n'
+            'agent_port_open() { return 0; }\nagent_rpc_listed() { return 0; }\n')
+    text = text.replace("trap stop_started_rpc EXIT\n", stub + "trap stop_started_rpc EXIT\n", 1)
+    path = tmp_path / "start.sh"
+    path.write_text(text)
+    return path, calls
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="bash script")
+def test_failed_load_stops_a_reused_rpc_server(tmp_path):
+    import subprocess
+    path, calls = _rpc_script(tmp_path, "/bin/false")
+    r = subprocess.run(["bash", str(path), "5000"], capture_output=True, text=True, timeout=60,
+                       env={**os.environ, "AGENT_TOKEN_AIBOX3": "x"})
+    assert r.returncode == 1
+    assert calls.read_text().split() == ["/rpc/ensure", "/rpc/stop"]

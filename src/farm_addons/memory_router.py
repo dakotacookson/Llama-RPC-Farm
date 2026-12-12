@@ -199,9 +199,12 @@ async def plan(query: str, caps: dict, *, workspace: str = "",
     return rules
 
 
-def _note_files(vault: str, limit: int = 2500):
+def _note_files(vault: str, limit: int = 2500, folder: str = ""):
     count = 0
-    for root, dirs, files in os.walk(vault):
+    root = os.path.join(vault, folder) if folder else vault
+    if not os.path.isdir(root):
+        return
+    for root, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs
                    if d not in (".obsidian", ".git", ".trash", "node_modules")]
         for name in files:
@@ -214,7 +217,7 @@ def _note_files(vault: str, limit: int = 2500):
 
 
 def search_notes(owner: str, query: str, *, k: int = 4,
-                 vault: str | None = None) -> list:
+                 vault: str | None = None, folder: str = "") -> list:
     root = vault or _vault()
     if not root or not str(query or "").strip():
         return []
@@ -222,7 +225,7 @@ def search_notes(owner: str, query: str, *, k: int = 4,
     if not wanted:
         return []
     scored = []
-    for path in _note_files(root):
+    for path in _note_files(root, folder=folder):
         try:
             text = path.read_text(encoding="utf-8", errors="replace")[:200000]
         except OSError:
@@ -243,7 +246,7 @@ def search_notes(owner: str, query: str, *, k: int = 4,
         start = max(0, pos - 180)
         snippet = text[start:start + 1200].strip()
         try:
-            rel = str(path.relative_to(root)).replace("\\", "/")
+            rel = str(path.relative_to(vault or root)).replace("\\", "/")
         except ValueError:
             rel = path.name
         scored.append((score, rel, title, snippet, path))

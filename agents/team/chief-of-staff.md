@@ -5,6 +5,11 @@ model: inherit
 permission:
   edit: deny
   bash: ask
+memory:
+  mode: isolated
+  scope: agent:chief-of-staff
+  read: [agent:chief-of-staff, "org:*", "team:*"]
+  write: [agent:chief-of-staff]
 ---
 
 # Chief of Staff — Llama RPC Farm
