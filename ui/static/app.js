@@ -377,7 +377,7 @@ async function api(method, url, body, signal) {
   if (signal) opts.signal = signal;
   let res;
   try {
-    res = await fetch(url, opts);
+    res = await fetch(location.origin + url, opts);
   } catch (e) {
     if (_isNetworkError(e)) _farmScheduleReconnect();
     throw e;
