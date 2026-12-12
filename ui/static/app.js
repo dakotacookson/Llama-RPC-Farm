@@ -21116,7 +21116,11 @@ async function _asstLoadAgentProfiles() {
   if (!sel) return;
   try {
     const r = await api("GET", "/api/assistant/agent-profiles");
-    const cur = sel.value || _asst.agentProfile || "";
+    if (!sel.dataset.agentBound) {
+      sel.dataset.agentBound = "1";
+      sel.addEventListener("change", () => { _asst.agentProfile = sel.value || ""; });
+    }
+    const cur = _asst.agentProfile || sel.value || "";
     const profiles = r.profiles || [];
     if ((_asst.cfg || {}).desktop_agent) {
       try {
