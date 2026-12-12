@@ -429,6 +429,50 @@ function archToggle(container, key) {
   api("POST", "/api/accordion", { key, open: container._archOpen[key] }).catch(() => {});
   return container._archOpen[key];
 }
+let _addonItemGroupCache = {};
+
+async function _loadAddonItemGroups(kind) {
+  try {
+    const r = await api("GET", `/api/addons/item-groups?kind=${encodeURIComponent(kind)}`);
+    _addonItemGroupCache[kind] = r.groups || [];
+  } catch (_) {
+    _addonItemGroupCache[kind] = _addonItemGroupCache[kind] || [];
+  }
+  return _addonItemGroupCache[kind];
+}
+
+function renderAddonGrouped(host, kind, items, idOf, cardHtml) {
+  if (!host) return;
+  if (!items.length) {
+    host.innerHTML = "";
+    return;
+  }
+  const groups = _addonItemGroupCache[kind] || [];
+  if (!groups.length) {
+    host.innerHTML = items.map(cardHtml).join("");
+    return;
+  }
+  host.innerHTML = "";
+  const used = new Set();
+  for (const g of groups) {
+    const members = items.filter(it => (g.members || []).includes(String(idOf(it) || "")));
+    if (!members.length) continue;
+    members.forEach(it => used.add(String(idOf(it) || "")));
+    const { sec, archBody } = makeArchSection(
+      host, "addon-item:" + kind + ":" + g.id, g.name || g.id, members.length);
+    archBody.innerHTML = members.map(cardHtml).join("");
+    host.appendChild(sec);
+  }
+  const rest = items.filter(it => !used.has(String(idOf(it) || "")));
+  if (rest.length) {
+    const { sec, archBody } = makeArchSection(
+      host, "addon-item:" + kind + ":ungrouped", "Ungrouped", rest.length);
+    archBody.innerHTML = rest.map(cardHtml).join("");
+    host.appendChild(sec);
+  }
+  if (!host.children.length) host.innerHTML = items.map(cardHtml).join("");
+}
+
 function makeArchSection(container, key, title, count) {
   const sec = document.createElement("div");
   sec.classList.add("arch-section");
@@ -14981,7 +15025,7 @@ function renderAddonsServers(servers, status) {
     host.innerHTML = '<span class="hint">No servers yet — install one from the registry or add a custom server.</span>';
     return;
   }
-  host.innerHTML = servers.map(s => {
+  renderAddonGrouped(host, "mcp", servers, s => s.namespace || s.id, (s) => {
     const st = byId[s.id] || {};
     const running = st.status === "connected";
     const state = st.status || "stopped";
@@ -15020,7 +15064,7 @@ function renderAddonsServers(servers, status) {
         <button class="small danger" data-addons-act="delete" data-id="${escHtml(s.id)}"><i class="fa-solid fa-trash"></i> Delete</button>
       </div>
     </div>`;
-  }).join("");
+  });
   host.querySelectorAll("[data-addons-act]").forEach(btn => {
     btn.onclick = () => addonsServerAction(btn.dataset.addonsAct, btn.dataset.id);
   });
@@ -15836,6 +15880,7 @@ async function loadAddonsMcp() {
     renderAddonsUpdates(st.pending_updates || []);
     const r = await api("GET", "/api/addons/mcp/servers").catch(() => ({ servers: [], status: [] }));
     _addonsServers = r.servers || [];
+    await _loadAddonItemGroups("mcp");
     renderAddonsServers(_addonsServers, r.status || st.servers || []);
     renderAddonsRuntimeBanner(st.runtimes || {});
     if (!_addonsRegLoaded && !_addonsRegBusy) loadAddonsRegistryCatalog();
@@ -16159,7 +16204,7 @@ function renderAddonsSkills(list) {
     host.innerHTML = '<span class="hint">No skills installed yet — install from a URL, upload a zip, or add one.</span>';
     return;
   }
-  host.innerHTML = list.map(s => `
+  renderAddonGrouped(host, "skills", list, s => s.slug, (s) => `
     <div class="skill-card">
       <div class="mcp-row">
         <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-book"></i></div>
@@ -16179,7 +16224,7 @@ function renderAddonsSkills(list) {
         </div>
       </div>
     </div>
-  `).join("");
+  `);
   host.querySelectorAll("[data-skill-view]").forEach(b => {
     b.onclick = () => addonsSkillView(b.dataset.skillView);
   });
@@ -16265,7 +16310,7 @@ function renderAddonsPlugins(list) {
     host.innerHTML = '<span class="hint">No plugins installed yet — install from a URL, upload a zip, import a path, or use the registry.</span>';
     return;
   }
-  host.innerHTML = list.map((x) => `
+  renderAddonGrouped(host, "plugins", list, x => x.id, (x) => `
     <div class="skill-card">
       <div class="mcp-row">
         <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-plug"></i></div>
@@ -16285,7 +16330,7 @@ function renderAddonsPlugins(list) {
           <button class="small danger" data-plugin-uninstall="${escHtml(x.id)}"><i class="fa-solid fa-trash"></i> Uninstall</button>
         </div>
       </div>
-    </div>`).join("");
+    </div>`);
 }
 
 function renderAddonsPluginStats(list) {
@@ -16312,6 +16357,7 @@ async function loadAddonsPlugins() {
     if (status) status.textContent = `${list.length} installed`;
     const dir = $("#addons-plugins-dir");
     if (dir) dir.textContent = p.dir ? "Store: " + p.dir : "";
+    await _loadAddonItemGroups("plugins");
     renderAddonsPlugins(list);
     renderAddonsPluginStats(list);
     const c = await api("GET", "/api/addons/commands");
@@ -16872,6 +16918,7 @@ async function _igLoad(kind) {
   st.choices = choices;
   st.loaded = true;
   _itemGroupsState[kind] = st;
+  _addonItemGroupCache[kind] = st.groups;
   const sel = root.querySelector("[data-ig-select]");
   if (sel) sel.innerHTML = st.groups.map(g =>
     `<option value="${escHtml(g.id)}">${escHtml(g.name || g.id)}</option>`).join("");
@@ -17163,6 +17210,15 @@ async function openItemGroups(kind) {
   catch (e) { toast(e.message || String(e), "bad"); }
 }
 
+function _reloadAddonItems(kind) {
+  try {
+    if (kind === "mcp") loadAddonsMcp();
+    else if (kind === "skills") loadAddonsSkills();
+    else if (kind === "prompts") loadAddonsPrompts();
+    else if (kind === "plugins") loadAddonsPlugins();
+  } catch (_) {}
+}
+
 async function _igSaveNew(kind) {
   const root = _igRoot(kind);
   const msg = root.querySelector("[data-ig-new-msg]");
@@ -17178,6 +17234,7 @@ async function _igSaveNew(kind) {
     root.querySelector("[data-ig-new-name]").value = "";
     root.querySelector("[data-ig-new-desc]").value = "";
     await _igLoad(kind);
+    _reloadAddonItems(kind);
     _igPane(kind, "list");
   } catch (e) { msg.textContent = e.message || String(e); }
 }
@@ -17196,6 +17253,7 @@ async function _igSaveEdit(kind) {
     });
     msg.textContent = "saved";
     await _igLoad(kind);
+    _reloadAddonItems(kind);
     _igPane(kind, "edit");
   } catch (e) { msg.textContent = e.message || String(e); }
 }
@@ -17207,6 +17265,7 @@ async function _igDelete(kind) {
   try {
     await api("DELETE", `/api/addons/item-groups/${encodeURIComponent(kind)}/${encodeURIComponent(st.editing)}`);
     await _igLoad(kind);
+    _reloadAddonItems(kind);
     _igPane(kind, "list");
   } catch (e) { toast(e.message || String(e), "bad"); }
 }
@@ -17510,6 +17569,7 @@ async function loadAddonsSkills() {
     if (serveInput) serveInput.value = serveUrl;
     const snippetEl = $("#addons-skills-snippet");
     if (snippetEl) snippetEl.textContent = JSON.stringify({ skills: [_skillsScopedUrl || serveUrl] }, null, 2);
+    await _loadAddonItemGroups("skills");
     renderAddonsSkills(list);
     loadSkillsIndex();
   } catch (e) {
@@ -17710,7 +17770,11 @@ async function loadAddonsPrompts() {
     const items = r.prompts || [];
     const host = $("#addons-prompts-list");
     if (host) {
-      host.innerHTML = items.length ? items.map(p => `
+      await _loadAddonItemGroups("prompts");
+      if (!items.length) {
+        host.innerHTML = '<span class="hint">No prompts installed yet.</span>';
+      } else {
+        renderAddonGrouped(host, "prompts", items, p => p.slug, (p) => `
         <div class="card" style="margin:8px 0; padding:10px 12px">
           <div class="row" style="align-items:flex-start; gap:10px; flex-wrap:wrap">
             <div style="flex:1; min-width:220px">
@@ -17720,7 +17784,8 @@ async function loadAddonsPrompts() {
             </div>
             <button class="small" data-prompt-del="${escHtml(p.slug)}"><i class="fa-solid fa-trash"></i></button>
           </div>
-        </div>`).join("") : '<span class="hint">No prompts installed yet.</span>';
+        </div>`);
+      }
       host.querySelectorAll("[data-prompt-del]").forEach(b => b.onclick = async () => {
         if (!(await window.farmConfirm({ title: "Delete prompt?", body: "Delete prompt " + b.dataset.promptDel + "?", ok: "Delete", danger: true }))) return;
         try { await api("DELETE", "/api/addons/prompts/" + encodeURIComponent(b.dataset.promptDel)); toast("prompt deleted", "ok"); loadAddonsPrompts(); }
