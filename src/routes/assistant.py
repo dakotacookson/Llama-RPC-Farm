@@ -749,6 +749,15 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
     allow = _agents_allow(key)
     if allow is not None:
         out = [p for p in out if str(p.get("id") or "") in allow]
+    try:
+        if not access.gate_open():
+            models = access.view_allow()
+            if models is not None:
+                out = [p for p in out
+                       if not str(p.get("model") or "").strip()
+                       or str(p.get("model")) in models]
+    except Exception:
+        pass
     return out
 
 
@@ -4996,10 +5005,27 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
     """
     user = _login_name(request)
     try:
-        assistant_name = str(_load_settings(_owner(request), _store_key(request))
-                             .get("assistant_name") or "").strip()
+        owner = _owner(request)
+        store_key = _store_key(request)
+    except Exception:
+        owner = ""
+        store_key = ""
+    try:
+        _settings = _load_settings(owner, store_key)
+    except Exception:
+        _settings = {}
+    try:
+        assistant_name = str(_settings.get("assistant_name") or "").strip()
     except Exception:
         assistant_name = ""
+    try:
+        _agent_id = str(getattr(c, "agent", "") or
+                        _settings.get("agent_profile") or "build")
+        _profile = _agent_profile(owner, store_key, _agent_id)
+        if not _profile and _agent_id != "build":
+            _profile = _agent_profile(owner, store_key, "build")
+    except Exception:
+        _profile = None
     parts = [
         "You are the Llama RPC Farm assistant. Be concise, practical, and honest "
         "about what you can access. Use a tool only when it is available and "
@@ -5151,6 +5177,9 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         "never mark it completed. The visible list is the source of truth for "
         "progress. Skip it for one-step tasks.",
     ]
+    _profile_system = str((_profile or {}).get("system") or "").strip()
+    if _profile_system:
+        parts[0] = _profile_system
     parts.insert(1,
         "Request handling: first classify the request. For ordinary "
         "conversation — stories, explanations, writing, brainstorming, "
@@ -12138,10 +12167,12 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                                  headers={"Cache-Control": "no-cache",
                                           "X-Accel-Buffering": "no"})
 
-    profile = (_agent_profile(
-        owner, store_key, c.agent or str(settings.get("agent_profile") or ""),
-        extra=plugin_catalog.get("agents") or [])
-        if companion_mode else None)
+    profile = _agent_profile(
+        owner, store_key,
+        c.agent or str(settings.get("agent_profile") or "") or "build",
+        extra=(plugin_catalog.get("agents") or []) if companion_mode else [])
+    if not profile:
+        profile = _agent_profile(owner, store_key, "build")
     if profile and profile.get("model"):
         c.model = str(profile["model"])
     provider = _provider_for_model(
@@ -12197,10 +12228,6 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
         ctx["desktop_plugin_tools"] = (plugin_catalog.get("tools") or [])
         _merge_provider_models(ctx, plugin_catalog.get("providers") or [])
     system = _dynamic_system_prompt(ctx, c, request)
-    if profile and str(profile.get("system") or "").strip():
-        system = ((system + "\n\n") if system else "") + (
-            "Agent profile (" + str(profile.get("name") or profile.get("id"))
-            + "):\n" + str(profile["system"]).strip())
     if ctx.get("desktop_agent_connected"):
         project = await _desktop_project_context(_owner(request))
         if project:
@@ -12948,6 +12975,7 @@ def _require_collection(request: Request, name: str,
 
 
 class PromptIn(pydantic.BaseModel):
+    agent: str = ""
     skills: list[str] | None = None
     prompts: list[str] | None = None
     mcp_servers: list[str] | None = None

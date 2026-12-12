@@ -22,6 +22,7 @@ def test_prompt_preview_route_and_model():
     assert "class PromptIn(pydantic.BaseModel)" in src
     assert '/api/assistant/system-prompt' in src
     assert "_dynamic_system_prompt(ctx, k, request)" in src
+    assert "agent: str = \"\"" in src
 
 
 def test_user_extra_instructions_are_appended(monkeypatch):
@@ -36,6 +37,31 @@ def test_user_extra_instructions_are_appended(monkeypatch):
     # and the dynamic base is still there, before the user's add-on
     assert "Markdown is encouraged" in out
     assert out.index("Markdown is encouraged") < out.index("PIRATE")
+
+
+def test_selected_agent_profile_owns_the_identity_block(monkeypatch):
+    monkeypatch.setattr(assistant, "_login_name", lambda request: "tester")
+    monkeypatch.setattr(assistant, "_owner", lambda request: "owner")
+    monkeypatch.setattr(assistant, "_store_key", lambda request: "key")
+    monkeypatch.setattr(assistant, "_load_settings",
+                        lambda owner, key: {"assistant_name": "Farm"})
+    seen = {}
+
+    def fake_profile(owner, key, agent_id):
+        seen["agent_id"] = agent_id
+        return {"id": agent_id, "system": "You are a patient roleplay narrator."}
+
+    monkeypatch.setattr(assistant, "_agent_profile", fake_profile)
+    c = types.SimpleNamespace(
+        agent="roleplay", collection="", embedding_model="", skills=[],
+        mcp_servers=[], pinned_docs=[], terminal_enabled=False,
+        system_prompt="Stay in character.")
+    out = assistant._dynamic_system_prompt(
+        {"skills": [], "mcp": [], "terminal_installed": False}, c, None)
+    assert seen["agent_id"] == "roleplay"
+    assert out.startswith("You are a patient roleplay narrator.")
+    assert "User instructions:\nStay in character." in out
+    assert "You are the Llama RPC Farm assistant." not in out
 
 
 def test_frontend_prompt_inspector_contract():
