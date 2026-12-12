@@ -16870,6 +16870,7 @@ async function _igLoad(kind) {
   ]);
   st.groups = r.groups || [];
   st.choices = choices;
+  st.loaded = true;
   _itemGroupsState[kind] = st;
   const sel = root.querySelector("[data-ig-select]");
   if (sel) sel.innerHTML = st.groups.map(g =>
@@ -16885,31 +16886,49 @@ async function _igLoad(kind) {
 
 function _igEnsurePage(kind) {
   if (_igRoot(kind)) return _igRoot(kind);
-  const btn = document.querySelector(`[data-addon-groups="${kind}"]`);
-  const section = btn?.closest("section.tab");
+  const section = document.querySelector(`section#tab-addons-${kind}`);
   if (!section) return null;
   const label = kind === "mcp" ? "MCP servers" : kind.charAt(0).toUpperCase() + kind.slice(1);
-  const wrap = document.createElement("div");
-  wrap.className = "addon-item-groups-page";
-  wrap.dataset.itemGroupsPage = kind;
-  wrap.hidden = true;
-  wrap.innerHTML = `
+  const itemsLabel = kind === "mcp" ? "Servers" : label;
+  const header = section.firstElementChild;
+  const items = document.createElement("div");
+  items.dataset.igItems = kind;
+  const moved = [];
+  for (const el of [...section.children]) {
+    if (el === header) continue;
+    moved.push(el);
+  }
+  for (const el of moved) items.appendChild(el);
+
+  const nav = document.createElement("div");
+  nav.className = "addons-agent-panes";
+  nav.dataset.igNav = kind;
+  nav.innerHTML = `
+    <div class="addons-agent-tabgroup">
+      <span class="addons-agent-tablabel"><i class="fa-solid fa-list"></i> ${escHtml(itemsLabel)}</span>
+      <div class="addons-agent-tabchips">
+        <button type="button" class="hw-chip active" data-ig-section="items"><span class="chip-name">List</span></button>
+      </div>
+    </div>
+    <div class="addons-agent-tabgroup">
+      <span class="addons-agent-tablabel"><i class="fa-solid fa-object-group"></i> Groups</span>
+      <div class="addons-agent-tabchips">
+        <button type="button" class="hw-chip" data-ig-section="create"><span class="chip-name">Create</span></button>
+        <button type="button" class="hw-chip" data-ig-section="edit"><span class="chip-name">Edit</span></button>
+        <button type="button" class="hw-chip" data-ig-section="list"><span class="chip-name">List</span></button>
+      </div>
+    </div>`;
+
+  const page = document.createElement("div");
+  page.className = "addon-item-groups-page";
+  page.dataset.itemGroupsPage = kind;
+  page.hidden = true;
+  page.innerHTML = `
     <div class="card">
       <div class="row" style="align-items:center;justify-content:space-between;margin-bottom:10px">
         <h3 style="margin:0"><i class="fa-solid fa-object-group"></i> ${escHtml(label)} groups</h3>
-        <button type="button" class="small" data-ig-close><i class="fa-solid fa-arrow-left"></i> Back</button>
       </div>
       <p class="hint" style="margin:0 0 12px">Groups organize items for discovery and selection. Access stays controlled by the Access tab.</p>
-      <div class="addons-agent-panes" data-ig-nav>
-        <div class="addons-agent-tabgroup">
-          <span class="addons-agent-tablabel"><i class="fa-solid fa-object-group"></i> Groups</span>
-          <div class="addons-agent-tabchips">
-            <button type="button" class="hw-chip" data-ig-pane-btn="create"><span class="chip-name">Create</span></button>
-            <button type="button" class="hw-chip" data-ig-pane-btn="edit"><span class="chip-name">Edit</span></button>
-            <button type="button" class="hw-chip active" data-ig-pane-btn="list"><span class="chip-name">List</span></button>
-          </div>
-        </div>
-      </div>
       <div data-ig-pane="create" hidden>
         <h3 style="margin:0 0 8px">Create group</h3>
         <div class="row" style="gap:8px;flex-wrap:wrap">
@@ -16946,21 +16965,39 @@ function _igEnsurePage(kind) {
         <div data-ig-list><span class="hint">loading…</span></div>
       </div>
     </div>`;
-  const firstCard = section.querySelector(".card");
-  section.insertBefore(wrap, firstCard || null);
-  wrap.querySelector("[data-ig-close]").onclick = () => { wrap.hidden = true; };
-  wrap.querySelectorAll("[data-ig-pane-btn]").forEach(b => {
-    b.onclick = () => _igPane(kind, b.dataset.igPaneBtn);
+
+  header.insertAdjacentElement("afterend", nav);
+  nav.insertAdjacentElement("afterend", page);
+  page.insertAdjacentElement("afterend", items);
+
+  nav.querySelectorAll("[data-ig-section]").forEach(b => {
+    b.onclick = () => {
+      const sec = b.dataset.igSection;
+      nav.querySelectorAll("[data-ig-section]").forEach(x => {
+        const on = x === b;
+        x.classList.toggle("active", on);
+        x.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+      if (sec === "items") {
+        items.hidden = false;
+        page.hidden = true;
+      } else {
+        items.hidden = true;
+        page.hidden = false;
+        _igPane(kind, sec);
+        if (!(_itemGroupsState[kind] || {}).loaded) _igLoad(kind).catch(() => {});
+      }
+    };
   });
-  wrap.querySelector("[data-ig-new-save]").onclick = () => _igSaveNew(kind);
-  wrap.querySelector("[data-ig-edit-save]").onclick = () => _igSaveEdit(kind);
-  wrap.querySelector("[data-ig-edit-del]").onclick = () => _igDelete(kind);
-  wrap.querySelector("[data-ig-select]").onchange = () => {
+  page.querySelector("[data-ig-new-save]").onclick = () => _igSaveNew(kind);
+  page.querySelector("[data-ig-edit-save]").onclick = () => _igSaveEdit(kind);
+  page.querySelector("[data-ig-edit-del]").onclick = () => _igDelete(kind);
+  page.querySelector("[data-ig-select]").onchange = () => {
     const st = _itemGroupsState[kind] || {};
-    const gid = wrap.querySelector("[data-ig-select]").value;
+    const gid = page.querySelector("[data-ig-select]").value;
     _igFillEdit(kind, (st.groups || []).find(g => String(g.id) === gid));
   };
-  return wrap;
+  return page;
 }
 
 async function openItemGroups(kind) {
@@ -17827,8 +17864,9 @@ function _addonsGroupCapClick(e) {
 }
 on("#addons-agent-group-new-caps", "click", _addonsGroupCapClick);
 on("#addons-agent-group-caps", "click", _addonsGroupCapClick);
-document.querySelectorAll("[data-addon-groups]").forEach(b =>
-  b.addEventListener("click", () => openItemGroups(b.dataset.addonGroups)));
+["mcp", "skills", "prompts", "plugins"].forEach(k => {
+  try { _igEnsurePage(k); } catch (_) {}
+});
 on("#addons-agent-group-create", "click", createAddonsAgentGroup);
 on("#addons-agent-group-edit-open", "click", () => {
   const gid = $("#addons-agent-group-edit-select")?.value || "";
