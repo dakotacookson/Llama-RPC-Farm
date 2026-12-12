@@ -16522,9 +16522,10 @@ function renderAddonsAgents(list) {
           </div>
           <div class="hint" style="margin-top:2px">${escHtml(a.description || "")}</div>
         </div>
-        <div style="display:flex;gap:6px">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="small" data-agent-view="${escHtml(a.id)}"><i class="fa-solid fa-eye"></i> View</button>
           <button class="small" data-agent-edit="${escHtml(a.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
+          ${a.builtin ? "" : `<button class="small" data-agent-isolation="${escHtml(a.id)}" data-isolated="${a.isolated === false ? "0" : "1"}" title="Isolate this agent's brain, Obsidian, and Qdrant memory"><i class="fa-solid fa-shield-halved"></i> ${a.isolated === false ? "Shared memory" : "Isolated memory"}</button>`}
           ${a.builtin ? "" : `<button class="small danger" data-agent-del="${escHtml(a.id)}"><i class="fa-solid fa-trash"></i> Delete</button>`}
         </div>
       </div>
@@ -16535,6 +16536,20 @@ function renderAddonsAgents(list) {
   });
   host.querySelectorAll("[data-agent-edit]").forEach(b => {
     b.onclick = () => addonsAgentEdit(b.dataset.agentEdit);
+  });
+  host.querySelectorAll("[data-agent-isolation]").forEach(b => {
+    b.onclick = async () => {
+      const isolated = b.dataset.isolated !== "1";
+      b.disabled = true;
+      try {
+        await api("POST", `/api/addons/agents/${encodeURIComponent(b.dataset.agentIsolation)}/isolation`, { isolated });
+        toast(isolated ? "agent memory isolated" : "agent uses shared memory", "ok");
+        loadAddonsAgents();
+      } catch (e) {
+        toast(e.message || String(e), "bad");
+        b.disabled = false;
+      }
+    };
   });
   host.querySelectorAll("[data-agent-del]").forEach(b => {
     b.onclick = async () => {
@@ -25224,6 +25239,7 @@ async function _asstSaveHistory() {
     pinned_docs: (_asst.pinnedDocs || []).map(d => d.doc_id),
     workspace: String((_asst.cfg || {}).desktop_agent_workspace || ""),
     harness_id: String((_asst.cfg || {}).desktop_agent_selected || ""),
+    agent_profile: $("#asst-agent")?.value || "",
   });
   try {
     if (!_asst.chatId) {

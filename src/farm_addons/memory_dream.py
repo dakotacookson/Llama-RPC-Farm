@@ -174,11 +174,10 @@ def _chats(owner):
         return []
 
 
-def _chats_new(owner, state, chats=None):
-    """Return (text, new_seen, used) for ONLY new messages per chat.
+def _chats_new(owner, state, chats=None, scope="main"):
+    """Return (text, new_seen, used) for ONLY new messages in this scope.
 
-    The watermark is a per-chat message count. Unchanged chats contribute
-    nothing, so they are never re-added just because they still exist.
+    Chats tied to an isolated agent scope are excluded from the main dream.
     """
     chats = _chats(owner) if chats is None else chats
     seen = state.get("chats") if isinstance(state.get("chats"), dict) else {}
@@ -187,6 +186,8 @@ def _chats_new(owner, state, chats=None):
     for c in (chats or [])[:CHAT_SESSIONS]:
         cid = str(c.get("id") or c.get("chat_id") or "")
         if not cid:
+            continue
+        if str(c.get("memory_scope") or "main") != str(scope or "main"):
             continue
         live.add(cid)
         msgs = c.get("messages") or []
@@ -613,7 +614,9 @@ def run(owner, completion=None, force=False, now=None):
             pass
 
         chats = _chats(owner)
-        records = memory_brain.iter_records(owner)
+        records = memory_brain.iter_records(
+            owner, scopes=["private:*", "org:*", "team:*",
+                           "board:*", "run:*"])
         records = sorted(records, key=lambda r: float(r.get("created") or 0),
                          reverse=True)[:MAX_RECORDS]
         prev_short = _prev_short(owner)

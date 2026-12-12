@@ -763,7 +763,7 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
         for p in out:
             aid = str(p.get("id") or "").strip()
             if aid:
-                p["memory"] = _agent_mem_store.memory_for(aid)
+                p["memory"] = _agent_mem_store.memory_for(aid, _agent_mem_store.isolation(aid))
     except Exception:
         pass
     return out
@@ -2119,6 +2119,8 @@ def _chat_view(c: dict, active: str = "") -> dict:
             "harness_id": _clean_harness_id(c.get("harness_id")),
             "backend": str(c.get("backend") or ""),
             "acp_session_id": str(c.get("acp_session_id") or ""),
+            "agent_profile": str(c.get("agent_profile") or ""),
+            "memory_scope": str(c.get("memory_scope") or "main"),
             "created": c.get("created"), "updated": c.get("updated"),
             "archived": bool(c.get("archived")),
             "active": c["id"] == active}
@@ -2223,7 +2225,8 @@ def _save_chat(owner: str, chat_id: str, messages: list,
                key: str = "", workspace: str | None = None,
                harness_id: str | None = None,
                backend: str | None = None,
-               acp_session_id: str | None = None) -> dict | None:
+               acp_session_id: str | None = None,
+               agent_profile: str | None = None) -> dict | None:
     data = _read_store(owner, key)
     chat = _find_chat(data, chat_id)
     if chat is None:
@@ -2250,6 +2253,15 @@ def _save_chat(owner: str, chat_id: str, messages: list,
         chat["backend"] = str(backend or "")[:80]
     if acp_session_id is not None:
         chat["acp_session_id"] = str(acp_session_id or "")[:200]
+    if agent_profile is not None:
+        aid = str(agent_profile or "").strip()
+        chat["agent_profile"] = aid[:100]
+        prof = _agent_profile(owner, key, aid) if aid else None
+        isolated = bool(prof and (
+            prof.get("custom") or prof.get("team")
+            or str(prof.get("mode") or "") == "subagent"))
+        chat["memory_scope"] = ("agent:" + aid) if isolated else "main"
+    chat.setdefault("memory_scope", "main")
     chat["updated"] = time.time()
     data["active_chat"] = chat_id
     _write_store(owner, data, key)
@@ -2486,6 +2498,7 @@ class ChatSaveIn(pydantic.BaseModel):
     pinned_docs: list[str] | None = None
     workspace: str | None = None
     harness_id: str | None = None
+    agent_profile: str | None = None
 
 
 class WorkspaceIn(pydantic.BaseModel):
@@ -2518,7 +2531,8 @@ async def save_chat(chat_id: str, k: ChatSaveIn, request: Request):
     owner = _owner(request)
     chat = _save_chat(owner, chat_id, k.messages, k.title,
                       k.pinned_docs, _store_key(request),
-                      workspace=k.workspace, harness_id=k.harness_id)
+                      workspace=k.workspace, harness_id=k.harness_id,
+                      agent_profile=k.agent_profile)
     if chat is None:
         raise HTTPException(404, "chat not found")
     assistant_events.publish(owner, {

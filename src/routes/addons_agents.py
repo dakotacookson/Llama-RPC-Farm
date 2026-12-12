@@ -81,6 +81,7 @@ async def list_agents(r: Request):
             "description": p.get("description") or "",
             "model": p.get("model") or "", "builtin": False,
             "owner_name": p.get("owner_name") or "",
+            "isolated": bool(p.get("isolated", True)),
             "custom": True,
         })
     out.sort(key=lambda x: (not x["builtin"], x["id"]))
@@ -151,6 +152,26 @@ async def update_agent(slug: str, k: ContentIn, r: Request):
     except Exception as e:
         raise HTTPException(400, str(e))
     return {"ok": True, "slug": slug}
+
+
+class IsolationIn(pydantic.BaseModel):
+    isolated: bool = True
+
+
+@router.post("/api/addons/agents/{slug}/isolation")
+async def set_agent_isolation(slug: str, k: IsolationIn, r: Request):
+    actor = _actor(r)
+    if agents.is_builtin(slug) and not actor["admin"]:
+        raise HTTPException(403, "built-in agent isolation is admin-only")
+    own = agents.owner_of(slug)
+    oid = agents.owner_id(actor["token"]) if actor["token"] else ""
+    if not actor["admin"] and (not own or own.get("owner") != oid):
+        raise HTTPException(403, "you can only change your own custom agents")
+    try:
+        isolated = agents.set_isolation(slug, bool(k.isolated))
+    except Exception as e:
+        raise HTTPException(400, str(e))
+    return {"ok": True, "slug": slug, "isolated": isolated}
 
 
 @router.delete("/api/addons/agents/{slug}")

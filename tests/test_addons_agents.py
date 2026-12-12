@@ -52,3 +52,19 @@ def test_builtin_agents_are_read_only(client):
                for a in r.json()["agents"])
     r = client.delete("/api/addons/agents/developer")
     assert r.status_code == 403
+
+
+def test_agent_isolation_toggle_is_owner_scoped(client):
+    client.post("/api/addons/agents", json={
+        "name": "Private Memory", "description": "Isolated role",
+        "body": "Body", "edit": "deny", "terminal": "deny"})
+    r = client.post("/api/addons/agents/private-memory/isolation",
+                    json={"isolated": False})
+    assert r.status_code == 200 and r.json()["isolated"] is False
+    row = next(a for a in client.get("/api/addons/agents").json()["agents"]
+               if a["id"] == "private-memory")
+    assert row["isolated"] is False
+    client.who["token"] = "sk-other"  # type: ignore[attr-defined]
+    r = client.post("/api/addons/agents/private-memory/isolation",
+                    json={"isolated": True})
+    assert r.status_code == 403
