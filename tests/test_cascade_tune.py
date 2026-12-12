@@ -426,3 +426,14 @@ def test_cascade_refuses_what_it_does_not_serve():
         cascade_tune.check_servable({"llama_bin": cbin, "flags": {"mmproj": "/m/p.gguf"}})
     cascade_tune.check_servable({"llama_bin": cbin, "flags": {"ctx-size": 4096, "embeddings": False}})
     cascade_tune.check_servable({"llama_bin": "/opt/llama-server", "flags": {"mmproj": "/m/p.gguf"}})  # stock: fine
+
+
+def test_planner_budgets_the_draft_model_and_mmproj_it_can_read(tmp_path):
+    md = tmp_path / "draft.gguf"
+    md.write_bytes(b"GGUF")
+    m = {"flags": {"model-draft": str(md), "mmproj": str(tmp_path / "missing.gguf")}}
+    side = cascade_tune.side_files(m)
+    assert side == {"draft_model": str(md)}
+    args, _ = cascade_tune.planner_args("m", [({"name": "a1", "ip": "10.0.0.1"}, "/r/a1.json")], side=side)
+    assert args[args.index("--draft-model") + 1] == str(md) and "--mmproj" not in args
+    assert cascade_tune.side_files({"flags": {}}) == {}
