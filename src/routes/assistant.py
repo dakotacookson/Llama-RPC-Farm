@@ -14402,11 +14402,30 @@ async def brain_status(request: Request):
         admin = False
     base = ["private:" + owner, "org:" + owner]
     scopes = [s for s in base if _scope_allowed(s, allowed)]
+    try:
+        prof = _agent_profile(
+            owner, _store_key(request),
+            str(settings.get("agent_profile") or ""),
+            include_team=True) or {}
+        mp = prof.get("memory") or {}
+    except Exception:
+        prof, mp = {}, {}
     return {"memory": memory_brain.stats(owner),
             "budget": assistant_budget.usage(owner),
             "decisions": assistant_decisions.list_open(owner),
             "learning": assistant_learning.auto_scan(owner)[:20],
             "scopes": scopes,
+            "memory_profile": {
+                "id": str(prof.get("id") or ""),
+                "name": str(prof.get("name") or ""),
+                "style": str(prof.get("style") or ""),
+                "mode": str(mp.get("mode") or "shared"),
+                "collection": str(mp.get("collection") or ""),
+                "scope": str(mp.get("scope") or ""),
+                "read": list(mp.get("read") or []),
+                "write": list(mp.get("write") or []),
+                "obsidian_folder": str(mp.get("obsidian_folder") or ""),
+            },
             "collection": str(settings.get("collection") or ""),
             "embedding_model": str(settings.get("embedding_model") or ""),
             "retrieval": {"graph": bool(settings.get("memory_graph")),

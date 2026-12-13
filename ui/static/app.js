@@ -22519,8 +22519,7 @@ function _asstUpdateMemoryUi() {
   } else if (!(c.embedding || []).length) {
     el.innerHTML = `<span class="status-warn">Memory needs an embedding model</span> — pick one in Settings → Models.`;
   } else {
-    const coll = $("#asst-collection")?.value || "";
-    el.innerHTML = coll ? `Memory on — recalling from <b>${escHtml(coll)}</b>.` : "Memory on — pick a collection to recall documents.";
+    el.innerHTML = "Memory on — routing is selected automatically by the active agent profile.";
   }
 }
 
@@ -22548,6 +22547,20 @@ async function _asstLoadBrain() {
       const sc = r.scopes || [];
       sEl.innerHTML = "Scopes: "
         + (sc.length ? sc.map(escHtml).join(", ") : "none granted");
+    }
+    const mp = r.memory_profile || {};
+    const mpSum = $("#asst-memory-profile-summary");
+    if (mpSum) {
+      const who = mp.name || mp.id || "shared owner memory";
+      const coll = mp.collection ? ` · Qdrant <b>${escHtml(mp.collection)}</b>` : "";
+      const folder = mp.obsidian_folder ? ` · Obsidian <b>${escHtml(mp.obsidian_folder)}</b>` : "";
+      mpSum.innerHTML = `Profile <b>${escHtml(who)}</b> · <b>${escHtml(mp.mode || "shared")}</b>${coll}${folder}`;
+    }
+    const mpScopes = $("#asst-memory-profile-scopes");
+    if (mpScopes) {
+      const rd = (mp.read || []).map(escHtml).join(", ");
+      const wr = (mp.write || []).map(escHtml).join(", ");
+      mpScopes.innerHTML = `Read: ${rd || "—"}<br>Write: ${wr || "—"}`;
     }
     if (r.extraction && $("#asst-extract-status")) {
       $("#asst-extract-status").textContent = r.extraction.pending
@@ -24895,6 +24908,11 @@ function _asstRenderTodos() {
 
 async function _asstLoadTodos() {
   const cid = _asst.chatId || "";
+  if (!cid) {
+    _asstTodos = [];
+    _asstRenderTodos();
+    return;
+  }
   let rows = null;
   try {
     const r = await api("GET", "/api/assistant/todos?chat_id=" +
@@ -24906,9 +24924,9 @@ async function _asstLoadTodos() {
   // Chat switched while this fetch was in flight; never overwrite the new
   // chat's tasks with the previous chat's response.
   if (cid !== (_asst.chatId || "")) return;
-  // Keep completed tasks visible; they are cleared only when the chat is
-  // deleted, not when the run finishes.
-  _asstTodos = _asstMergeTodos(_asstTodos, rows);
+  // A full load is authoritative for this chat. Merging here leaked the
+  // previous chat's checklist into every newly opened chat.
+  _asstTodos = rows;
   _asstRenderTodos();
 }
 
@@ -25916,6 +25934,8 @@ async function _asstSelectChat(id) {
     try { _asstTtsLoad(); _asstTtsPaint(); } catch (_) {}
     _asstRestoreChatDesktop(c);
     _asstEnsureDocContext().catch(() => {});
+    _asstTodos = [];
+    _asstRenderTodos();
     _asstLoadTodos();
     _asstAgentClose();
     _asstAgentRows = [];
