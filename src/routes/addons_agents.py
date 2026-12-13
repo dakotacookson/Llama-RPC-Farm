@@ -63,7 +63,8 @@ def _readonly(slug: str) -> bool:
 
 
 def _group_caps(slug: str) -> dict:
-    caps = {k: True for k in agents.CAPABILITIES}
+    caps = agents.default_capabilities()
+    caps.update(agents.file_capabilities_for(slug))
     try:
         caps.update(agent_groups.capabilities_for(slug))
     except Exception:
@@ -367,7 +368,8 @@ async def agent_access(slug: str, r: Request):
                "mcp": [{"namespace": "probe", "status": "connected",
                         "tools": [{"name": "probe"}],
                         "instructions": "probe"}]}
-        specs, _ = A._assistant_tool_specs(ctx, c)
+        specs, _ = A._assistant_tool_specs(ctx, c, allow_agents=False,
+                                           for_subagent=True)
         actual = sorted({t["function"]["name"] for t in specs})
     except Exception as e:  # noqa: BLE001
         actual = [f"probe failed: {e}"]

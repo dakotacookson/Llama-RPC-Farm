@@ -757,7 +757,9 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
             aid = str(p.get("id") or "").strip()
             groups = _agent_groups.for_agent(aid) if aid else []
             p["groups"] = [str(g.get("id") or "") for g in groups]
-            caps = {k: True for k in _agent_mem_store.CAPABILITIES}
+            caps = _agent_mem_store.default_capabilities()
+            caps.update(p.get("file_capabilities")
+                        or _agent_mem_store.file_capabilities_for(aid))
             caps.update(_agent_groups.capabilities_for(aid))
             caps.update(_agent_mem_store.capabilities(aid))
             p["capabilities"] = caps
@@ -7437,8 +7439,10 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                            (_BOARD_READ_TOOL, "board_read")):
             tools.append(spec)
             dispatch[name] = {"kind": "board", "tool": name}
-    if _cap("kanban") and (not for_subagent
-            or caps.get("kanban", True) is not False):
+    # Kanban is opt-in for sub-agents (agents.OPT_IN_CAPABILITIES): only an
+    # agent whose file, group or Tool access toggle grants it gets the
+    # contract and card tools. The main chat always has them.
+    if (caps.get("kanban") is True) if for_subagent else True:
         tools.append(_CONTRACT_TOOL)
         dispatch["contract_set"] = {"kind": "board", "tool": "contract_set"}
         for spec, name in _KANBAN_TOOLS:
