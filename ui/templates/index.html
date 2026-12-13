@@ -3269,6 +3269,12 @@ technical | bugs, errors, login problems</textarea></label>
             </div>
             <div class="row asst-actions">
               <span id="asst-mode" class="hint"></span>
+              <label class="hint asst-thinking-wrap asst-chat-model-wrap" title="Model for this chat. Default uses the Chat model from settings; Continue mode picks the model itself while it is on.">
+                <i class="fa-solid fa-microchip"></i>
+                <select id="asst-chat-model" aria-label="Model for this chat">
+                  <option value="">Default</option>
+                </select>
+              </label>
               <label class="hint asst-thinking-wrap" title="Thinking for the selected model. Default sends nothing; a level the model rejects falls back to its own default.">
                 <i class="fa-solid fa-brain"></i>
                 <select id="asst-thinking" aria-label="Thinking level for the selected model">

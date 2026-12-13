@@ -2233,6 +2233,7 @@ def _chat_view(c: dict, active: str = "") -> dict:
             "backend": str(c.get("backend") or ""),
             "acp_session_id": str(c.get("acp_session_id") or ""),
             "agent_profile": str(c.get("agent_profile") or ""),
+            "model_override": str(c.get("model_override") or ""),
             "memory_scope": str(c.get("memory_scope") or "main"),
             "created": c.get("created"), "updated": c.get("updated"),
             "archived": bool(c.get("archived")),
@@ -2617,6 +2618,36 @@ class ChatSaveIn(pydantic.BaseModel):
 class WorkspaceIn(pydantic.BaseModel):
     workspace: str = ""
     harness_id: str | None = None
+
+
+class ChatModelIn(pydantic.BaseModel):
+    # "" = use the default chat model from settings.
+    model: str = ""
+
+
+@router.post("/api/assistant/chats/{chat_id}/model")
+async def set_chat_model(chat_id: str, k: ChatModelIn, request: Request):
+    """Pin a model to one chat (overrides the default chat model).
+
+    Continue mode still picks the model itself while it is on; clients
+    ignore the override then.
+    """
+    owner = _owner(request)
+    key = _store_key(request)
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    mid = str(k.model or "").strip()[:200]
+    if mid:
+        chat["model_override"] = mid
+    else:
+        chat.pop("model_override", None)
+    _write_store(owner, data, key)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "saved", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
+    return {"ok": True, "model_override": mid}
 
 
 @router.post("/api/assistant/chats/{chat_id}/workspace")

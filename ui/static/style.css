@@ -7068,6 +7068,8 @@ body.sidebar-hidden.asst-loading-active .asst-loading { left:0; }
    (min-width) so the brain icon sits beside the picker, not above it. */
 .asst-actions label.asst-thinking-wrap { display:inline-flex; flex-direction:row; align-items:center; gap:4px; margin:0; min-width:0; flex:0 0 auto; cursor:pointer; }
 .asst-actions .asst-thinking-wrap select { width:auto; min-width:0; padding:1px 18px 1px 4px; font-size:12px; height:auto; background:transparent; }
+.asst-actions .asst-chat-model-wrap select { max-width:240px; text-overflow:ellipsis; }
+.asst-actions .asst-chat-model-wrap select:disabled { opacity:.7; cursor:not-allowed; }
 .asst-side { display:flex; flex-direction:column; gap:0; padding:14px; max-height:72vh; overflow:auto; position:sticky; top:10px; }
 .asst-side h3 { font-size:1em; display:flex; align-items:center; gap:7px; }
 .asst-side select, .asst-side input, .asst-side textarea { width:auto; }

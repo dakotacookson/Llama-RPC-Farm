@@ -10566,10 +10566,57 @@ function _usageProviderPills(data, detail) {
   return out;
 }
 
+/* Per-chat model override (chat.model_override). Ignored while Continue
+   mode is on: Continue picks the model itself. */
+function _asstContinueOn() {
+  const st = (typeof window._cmGetState === "function") ? window._cmGetState() : null;
+  return st ? !!st.enabled : !!window._cmEnabled;
+}
+
+function _asstChatModelOverride() {
+  if (_asstContinueOn()) return "";
+  return String((_asst.activeChatMeta || {}).model_override || "");
+}
+
+function _asstChatModelRefresh() {
+  const sel = $("#asst-chat-model");
+  const src = $("#asst-chat");
+  if (!sel) return;
+  const cont = _asstContinueOn();
+  const ovr = String((_asst.activeChatMeta || {}).model_override || "");
+  const defOpt = src && src.selectedOptions && src.selectedOptions[0];
+  const defLabel = defOpt ? (defOpt.textContent || defOpt.value) : "";
+  // Rebuild from the settings Chat list (same ids, groups and labels).
+  sel.innerHTML = "";
+  const first = document.createElement("option");
+  first.value = "";
+  first.textContent = cont ? "Auto (Continue)"
+    : (defLabel ? `Default (${defLabel})` : "Default");
+  sel.appendChild(first);
+  if (src) {
+    for (const node of [...src.children]) sel.appendChild(node.cloneNode(true));
+  }
+  if (ovr && ![...sel.options].some(o => o.value === ovr)) {
+    const o = document.createElement("option");
+    o.value = ovr;
+    o.textContent = ovr + " (unavailable)";
+    sel.appendChild(o);
+  }
+  for (const o of sel.options) o.selected = false;
+  sel.value = cont ? "" : ovr;
+  sel.disabled = cont;
+  sel.title = cont
+    ? "Continue mode is on: it picks the model. Turn it off to choose one for this chat."
+    : "Model for this chat. Default uses the Chat model from settings.";
+  try { _asstThinkingRefresh(); } catch (_) {}
+}
+
 /* Thinking control: per-model levels (thinking_by_model) + a global one. */
 let _asstThinkingMap = {};
 
 function _asstThinkingKey() {
+  const ovr = _asstChatModelOverride();
+  if (ovr) return ovr;
   const h = _asstSelectedHarness();
   if (h) return "harness:" + h.id + (h.model ? ":" + h.model : "");
   return String($("#asst-chat")?.value || (_asst.cfg || {}).chat_model || "");
@@ -10941,6 +10988,34 @@ on("#asst-input-usage", "keydown", (e) => {
 });
 on("#asst-chat", "change", _usageRenderSelected);
 on("#asst-chat", "change", _asstThinkingRefresh);
+on("#asst-chat", "change", _asstChatModelRefresh);
+on("#asst-chat-model", "change", async (e) => {
+  const val = String(e.target.value || "");
+  let id = _asstChatId();
+  if (!id) {
+    // A brand-new chat has no backing record yet: create it now.
+    try {
+      const c = await api("POST", "/api/assistant/chats", { title: "" });
+      _asst.chatId = c.id;
+      _asst.activeChatMeta = c;
+      _asst.chatList = [c, ...(_asst.chatList || []).filter(x => x.id !== c.id)];
+      _asstRenderChatList();
+      id = c.id;
+    } catch (_) {}
+  }
+  if (!id) { toast("Could not create the chat to set its model", "bad"); return; }
+  try {
+    await api("POST", `/api/assistant/chats/${encodeURIComponent(id)}/model`, { model: val });
+    if (_asst.activeChatMeta) _asst.activeChatMeta.model_override = val;
+    _asstChatModelRefresh();
+    toast(val ? "This chat uses " + val : "This chat uses the default model", "ok");
+  } catch (err) {
+    toast("Could not set the chat model: " + (err.message || err), "bad");
+  }
+});
+document.addEventListener("change", (ev) => {
+  if (ev.target && ev.target.id === "cm-enabled") setTimeout(_asstChatModelRefresh, 0);
+});
 on("#asst-thinking", "focus", _asstThinkingRefresh);
 on("#asst-thinking", "change", (e) => {
   const key = _asstThinkingKey();
@@ -20935,7 +21010,15 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-function _asstFillModelSelect(id, list, withNone) {
+function _asstFillModelSelect(...args) {
+  const out = _asstFillModelSelectBase(...args);
+  if (args[0] === "#asst-chat") {
+    // The composer's per-chat picker mirrors this list.
+    setTimeout(() => { try { _asstChatModelRefresh(); } catch (_) {} }, 0);
+  }
+  return out;
+}
+function _asstFillModelSelectBase(id, list, withNone) {
   const sel = $(id);
   if (!sel) return;
   const cur = sel.value;
@@ -21515,6 +21598,7 @@ async function _asstFarmBrowse(path = "") {
         if (!useId) throw new Error("could not create a chat");
         _asst.chatId = useId;
         _asst.activeChatMeta = c;
+        try { _asstChatModelRefresh(); } catch (_) {}
       }
       await api("POST", "/api/assistant/chats/" + encodeURIComponent(useId) + "/workspace",
         { workspace: cur.abs });
@@ -26002,6 +26086,7 @@ async function _asstSelectChat(id) {
   try {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
     _asst.activeChatMeta = c;
+    try { _asstChatModelRefresh(); } catch (_) {}
     _asstTurnCheck(id);
     _asst.chatId = c.id;
     _asst.history = c.messages || [];
@@ -26072,6 +26157,7 @@ async function _asstLoadChats() {
     }
     _asst.chatId = null;
     _asst.activeChatMeta = null;
+    try { _asstChatModelRefresh(); } catch (_) {}
     _asst.history = [];
     _asst.pinnedDocs = [];
     _asstTodos = [];
@@ -26105,6 +26191,7 @@ async function _asstHandleRemoteChatDeleted(ids) {
   _asst.requestActive = false;
   _asst.chatId = null;
   _asst.activeChatMeta = null;
+  try { _asstChatModelRefresh(); } catch (_) {}
   _asst.history = [];
   _asst.pinnedDocs = [];
   _asstTodos = [];
@@ -26128,6 +26215,7 @@ async function _asstNewChat(silent = false) {
   try { _asstTtsStop(); } catch (_) {}
   _asst.chatId = null;
   _asst.activeChatMeta = null;
+  try { _asstChatModelRefresh(); } catch (_) {}
   _asst.history = [];
   _asst.pinnedDocs = [];
   _asstTodos = [];
@@ -26241,6 +26329,7 @@ async function _asstDeleteChat(id = "") {
     _asst.busy = false; _asst.streaming = false; _asst.requestActive = false;
     _asst.chatId = null;
     _asst.activeChatMeta = null;
+    try { _asstChatModelRefresh(); } catch (_) {}
     _asst.history = [];
     _asst.pinnedDocs = [];
     _asstTodos = [];
@@ -26297,9 +26386,17 @@ async function _asstSaveHistory() {
       // Local state is authoritative: the server lost this chat (restart,
       // compaction, sync race). Recreate the backing chat and replay the
       // local messages instead of dropping the conversation.
+      const _keepModel = String(_asst.activeChatMeta?.model_override || "");
       const c = await api("POST", "/api/assistant/chats", { title: _asst.activeChatMeta?.title || "" });
       _asst.chatId = c.id;
+      if (_keepModel) {
+        try {
+          await api("POST", `/api/assistant/chats/${encodeURIComponent(c.id)}/model`, { model: _keepModel });
+          c.model_override = _keepModel;
+        } catch (_) {}
+      }
       _asst.activeChatMeta = c;
+      try { _asstChatModelRefresh(); } catch (_) {}
       _asst.chatList = [c, ...(_asst.chatList || []).filter(x => x.id !== c.id)];
       saved = await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}`, payload());
     }
@@ -26750,15 +26847,20 @@ async function asstSend(opts = {}) {
   // Saving settings should never delay the visible send/thinking state; the
   // chat payload carries the current selections explicitly.
   _asstFlushSettings().catch(() => {});
-  const _chatSel = $("#asst-chat")?.value || "";
-  let _savedBackend = String(_asstHarnessBackend || "");
-  let _savedHarnessModel = String(_asstHarnessModel || "");
+  // A chat's own model (composer picker) beats the default unless Continue
+  // mode is on. It never rewrites the saved default selections.
+  const _chatOverride = _asstChatModelOverride();
+  const _chatSel = _chatOverride || $("#asst-chat")?.value || "";
+  let _savedBackend = _chatOverride ? "farm" : String(_asstHarnessBackend || "");
+  let _savedHarnessModel = _chatOverride ? "" : String(_asstHarnessModel || "");
   const _pickedHarness = _chatSel.match(/^harness:([^:]+)(?::(.+))?$/);
   if (_pickedHarness) {
     _savedBackend = _pickedHarness[1];
     _savedHarnessModel = _pickedHarness[2] || "";
-    _asstHarnessBackend = _savedBackend;
-    _asstHarnessModel = _savedHarnessModel;
+    if (!_chatOverride) {
+      _asstHarnessBackend = _savedBackend;
+      _asstHarnessModel = _savedHarnessModel;
+    }
   }
   const _isHarness = !!(_savedBackend && _savedBackend !== "farm");
   if (!_isHarness && _chatSel &&
@@ -26776,7 +26878,9 @@ async function asstSend(opts = {}) {
   const audioModel = $("#asst-audio")?.value || "";
   const hasImages = !!(_asst.images || []).length;
   // A cloud harness selected as the vision model carries its own backend.
-  let turnBackend = harnessBackend;
+  // A farm-model override must say "farm", or the server would fall back to
+  // the chat's pinned or the saved default harness.
+  let turnBackend = harnessBackend || (_chatOverride ? "farm" : "");
   let turnHarnessModel = harnessModel;
   if (hasImages && String(visionModel).startsWith("harness:")) {
     const vp = String(visionModel).split(":");
@@ -28539,6 +28643,7 @@ function _asstApplySettings(s) {
   _asstThinkingMap = (s.thinking_by_model && typeof s.thinking_by_model === "object")
     ? { ...s.thinking_by_model } : {};
   _asstThinkingRefresh();
+  try { _asstChatModelRefresh(); } catch (_) {}
   if ($("#asst-strict-tools")) $("#asst-strict-tools").checked = s.strict_tools === true;
   if ($("#asst-repo-auto")) $("#asst-repo-auto").checked = s.auto_reindex === true;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
