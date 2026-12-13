@@ -643,7 +643,15 @@ MCP prompts are exposed as slash commands using `<namespace>:<prompt>` with
 positional arguments filling the prompt’s declared argument names. They appear
 in the composer command menu while the server is connected.
 
-## Offline message queue
+## Message queue
+
+Messages sent while a reply is streaming are queued. Each one is also offered
+to the running turn (`POST /api/assistant/steer {chat_id, text, id}`): the
+tool loop folds it in before its next step and emits `user_injected`, and the
+page/TUI then drop it from the queue and show it above the reply. A message
+the turn does not take (no tool step left, or a cloud harness turn) sends
+after the reply as before. In the TUI, after a stop, Enter on an empty prompt
+sends the next queued message, and reloading the open chat keeps the queue.
 
 When the browser is offline, Harness text messages are queued locally and a
 banner offers Send/Clear. Queued messages are not sent automatically; the user
