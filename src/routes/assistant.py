@@ -194,6 +194,45 @@ def _terminal_target(owner: str, key: str = "") -> str:
     return t if t in ("sandbox", "farm", "companion") else "sandbox"
 
 
+def _native_shell(ctx: dict) -> str:
+    """'farm' or 'companion' when the chat's selected machine has its own
+    shell, else ''. Selecting such a machine is the user's choice of where
+    commands run, so it gives the chat run_terminal there even when the
+    Open Terminal sandbox toggle is off, and it must never start or use the
+    sandbox instead."""
+    t = str((ctx or {}).get("terminal_target") or "sandbox")
+    if t == "farm" and ((ctx or {}).get("farm_native")
+                        or (ctx or {}).get("farm_native_admin")):
+        return "farm"
+    if t == "companion" and (ctx or {}).get("desktop_agent_connected"):
+        return "companion"
+    return ""
+
+
+def _skill_run_note(slug: str, files: list, shell: str) -> str:
+    """Tell the model where a skill's scripts live and where they can run.
+    The store is on the farm host, so only the farm-native shell can run
+    them in place; any other backend does not have these files."""
+    if not any(str(f).startswith("scripts/") for f in files or []):
+        return ""
+    base = os.path.join(skills.store_dir(), slug)
+    if shell == "farm":
+        return ("\n\nRun this skill's scripts on the farm host with "
+                f"run_terminal from the skill folder: cwd={base} (paths in "
+                "the instructions such as scripts/x.sh are relative to it).")
+    where = {"companion": "the companion machine",
+             "sandbox": "the Open Terminal sandbox"}.get(shell, "")
+    if where:
+        return ("\n\nThis skill's scripts live on the farm host at " + base +
+                f"; {where} does not have them. To run them, call "
+                "machine_select with machine='farm' (admin only) and use "
+                "run_terminal there, or ask the user. Do not recreate the "
+                f"scripts on {where}.")
+    return ("\n\nThis skill's scripts live on the farm host at " + base +
+            ". This chat has no shell; ask the user to select the farm "
+            "machine to run them.")
+
+
 def _terminal_backend_label(owner: str, key: str = "") -> str:
     target = _terminal_target(owner, key)
     if target == "farm":
@@ -5658,8 +5697,9 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         parts.append(
             "Documents pinned to this conversation are provided below; treat "
             "them as the user's current working context.")
-    if _on("terminal") and c.terminal_enabled and ctx.get("terminal_installed"):
-        target = str(ctx.get("terminal_target") or "sandbox")
+    if _on("terminal") and (_native_shell(ctx) or (
+            c.terminal_enabled and ctx.get("terminal_installed"))):
+        target = _native_shell(ctx) or "sandbox"
         shell = "bash"
         if target == "farm":
             osname = platform.system()
@@ -5687,6 +5727,18 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "giant heredocs. Prefer read-only inspection first and avoid "
             "destructive commands unless asked. Save files under artifacts/ only "
             "when the user wants to keep or download them.")
+        if target == "farm":
+            try:
+                sdir = skills.store_dir()
+            except Exception:
+                sdir = ""
+            if sdir:
+                parts.append(
+                    "Farm Skills store on this host: " + sdir + " (each skill is "
+                    "<slug>/SKILL.md plus optional scripts/). When the user names "
+                    "a skill, read its SKILL.md (or use the skill tool) and run "
+                    "its scripts here with run_terminal, cwd=" + sdir + "/<slug>. "
+                    "Never copy them to or run them on another backend.")
     if _on("desktop") and ctx.get("desktop_agent_connected"):
         ws = ctx.get("desktop_agent_workspace") or "(not set)"
         parts.append(
@@ -7804,8 +7856,8 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         dispatch["machine_list"] = {"kind": "machine", "op": "list"}
         tools.append(_MACHINE_SELECT_TOOL)
         dispatch["machine_select"] = {"kind": "machine", "op": "select"}
-    if _cap("terminal") and c.terminal_enabled and (
-            companion or farm_native or ctx.get("terminal_installed")):
+    if _cap("terminal") and (companion or farm_native or (
+            c.terminal_enabled and ctx.get("terminal_installed"))):
         tools.append(_TERMINAL_TOOL)
         dispatch["run_terminal"] = {"kind": "terminal",
                                     "farm_native": bool(farm_native)}
@@ -8009,7 +8061,12 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                     "slug": {"type": "string", "enum": slugs},
                     "path": {"type": "string"}},
                     "required": ["slug"]}}})
-            dispatch["skill"] = {"kind": "skill", "slugs": slugs}
+            dispatch["skill"] = {"kind": "skill", "slugs": slugs,
+                                 "shell": ("farm" if farm_native else
+                                           "companion" if companion else
+                                           "sandbox" if (c.terminal_enabled and
+                                                         ctx.get("terminal_installed"))
+                                           else "")}
     # Minimal MCP resources/prompts (tools are already exposed above).
     if _cap("mcp") and any(row.get("status") == "connected"
                           for row in (ctx.get("mcp") or [])):
@@ -8527,7 +8584,8 @@ async def _execute_tool_text(name, args, spec, user, session,
         return (f"Skill {slug} ({meta.get('name') or slug}):\n"
                 + (body or info["content"])[:120000]
                 + ("\n\nSupporting files: " + ", ".join(files[:40])
-                   if files else ""))
+                   if files else "")
+                + _skill_run_note(slug, files, str(spec.get("shell") or "")))
     if kind == "mcp_info":
         data = spec.get("instructions") or {}
         ns = str(args.get("server") or "").strip()
@@ -9309,9 +9367,14 @@ def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
             "editing. Post progress/blocked/done. Propose contract changes as "
             "`proposal`; only the orchestrator applies them. Do not edit files "
             "outside your agreed scope.")
-    if c.terminal_enabled and ctx.get("terminal_installed"):
+    _agent_shell = ("farm" if ctx.get("farm_native") else
+                    "companion" if _native_shell(ctx) == "companion" else "")
+    if _agent_shell or (c.terminal_enabled and ctx.get("terminal_installed")):
+        where = {"farm": "the farm host (native shell, the farm service user)",
+                 "companion": "the user's companion machine (native shell)"}.get(
+                     _agent_shell, "the user's Open Terminal sandbox")
         parts.append(
-            "You have run_terminal in the user's sandbox. Use it for real "
+            "You have run_terminal on " + where + ". Use it for real "
             "execution and install missing tools if needed. Keep tool-call "
             "arguments small: avoid huge multi-line heredocs (their quotes "
             "can break JSON); write files in short chunks or with a compact "
@@ -9589,7 +9652,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     convo = [{"role": "system", "content": system},
              {"role": "user", "content": agent.get("task") or ""}]
     terminal_err = ""
-    if (not companion) and c.terminal_enabled and ctx.get("terminal_installed"):
+    if ((not companion) and not ctx.get("farm_native")
+            and c.terminal_enabled and ctx.get("terminal_installed")):
         terminal_err = await run_in_threadpool(_ensure_terminal_sync)
     timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0, pool=60.0)
     _cfg_rounds, _cfg_same = _loop_limits(agent.get("owner") or "",
@@ -10896,7 +10960,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         content_streamed = False
         terminal_err = ""
         ask_used = False
-        if terminal_enabled and not companion:
+        if (terminal_enabled and not companion
+                and not (ctx or {}).get("farm_native")):
             terminal_err = await run_in_threadpool(_ensure_terminal_sync)
         timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
                                 pool=60.0)

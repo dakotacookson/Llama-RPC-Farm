@@ -1200,3 +1200,14 @@ anything that runs shell commands:
   main machine's last card; an engine build without media input answers image requests with a 400.
 - Tests: `tests/test_cascade_tune.py`, `test_stop_cleanup.py`, `test_tune_procs.py`, `test_box_bin_override.py`.
   Never run the farm test suite while probes or speed tests run: it stops them.
+
+## 2026-12-13 native-machine shell and skill scripts
+
+- `_native_shell(ctx)` returns `farm`/`companion` when the chat's selected
+  machine has its own shell. Such a chat gets `run_terminal` there even with
+  the Terminal toggle off; the toggle only gates the Open Terminal sandbox.
+  Farm-machine chats and their sub-agents must never call
+  `_ensure_terminal_sync` (it starts the sandbox container).
+- The `skill` tool appends `_skill_run_note`: on the farm it names the skill
+  folder as `cwd`; elsewhere it says the scripts are only on the farm host.
+  Tests: `tests/test_native_shell_skills.py`.
