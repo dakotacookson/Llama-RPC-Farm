@@ -4450,6 +4450,60 @@ class WarmIn(pydantic.BaseModel):
     backend: str = ""
 
 
+# Messages the user sends while a main-chat turn runs. The page/TUI keep
+# them queued and also post them here; the running tool loop folds them in
+# at its next step and emits user_injected, and the client then drops them
+# from its queue. Anything not taken before the turn ends is discarded here
+# and the client sends it as a normal message.
+_STEER: dict = {}       # (owner, chat_id) -> [{"id", "text"}]
+_STEER_LIVE: dict = {}  # (owner, chat_id) -> running main-chat loops
+_STEER_MAX = 20
+
+
+def _steer_open(k) -> None:
+    _STEER_LIVE[k] = _STEER_LIVE.get(k, 0) + 1
+
+
+def _steer_close(k) -> None:
+    n = _STEER_LIVE.get(k, 0) - 1
+    if n > 0:
+        _STEER_LIVE[k] = n
+    else:
+        _STEER_LIVE.pop(k, None)
+        _STEER.pop(k, None)
+
+
+def _steer_drain(k) -> list:
+    return _STEER.pop(k, None) or []
+
+
+class SteerIn(pydantic.BaseModel):
+    chat_id: str
+    text: str
+    id: str = ""
+
+
+@router.post("/api/assistant/steer")
+async def assistant_steer(k: SteerIn, request: Request):
+    """Add a message to the running turn of this chat. accepted=false when
+    no turn is running: send it as a normal message instead."""
+    chat_id = str(k.chat_id or "").strip()[:200]
+    text = str(k.text or "").strip()[:20000]
+    if not chat_id or not text:
+        raise HTTPException(400, "chat_id and text are required")
+    key = (_owner(request), chat_id)
+    if not _STEER_LIVE.get(key):
+        return {"accepted": False}
+    box = _STEER.setdefault(key, [])
+    if len(box) >= _STEER_MAX:
+        return {"accepted": False}
+    sid = str(k.id or "").strip()[:80] or uuid.uuid4().hex
+    if not any(x.get("id") == sid for x in box):
+        box.append({"id": sid, "text": text})
+    _alog("steer_queued chat=%s pending=%d", chat_id, len(box))
+    return {"accepted": True, "id": sid}
+
+
 @router.post("/api/assistant/warm")
 async def assistant_warm(w: WarmIn, request: Request):
     """Wait for the selected Assistant models to be loaded before the UI
@@ -10645,6 +10699,13 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     convo.append({"role": "user",
                                   "content": "[agent coordination]\n"
                                   + assistant_agents.format_messages(_bus_msgs)})
+                if _steer_key[1]:
+                    for _st in _steer_drain(_steer_key):
+                        convo.append({"role": "user", "content": _st["text"]})
+                        _alog("steer_injected chat=%s round=%d",
+                              _steer_key[1], rounds)
+                        await q.put(("event", {"user_injected": {
+                            "id": _st["id"], "text": _st["text"]}}))
                 latest_user = _latest_user_text(convo)
                 if plugin_owner and companion_harness.connected(plugin_owner):
                     tr = await _desktop_plugin_transform(
@@ -11191,10 +11252,21 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                       "failed" if final_status_msg else "done", final)
         await q.put(("done", (final, content_streamed, final_status_msg)))
 
+    _steer_key = (_owner(request), str(getattr(c, "chat_id", "") or ""))
+
+    async def _run_live(q):
+        if _steer_key[1]:
+            _steer_open(_steer_key)
+        try:
+            await _run(q)
+        finally:
+            if _steer_key[1]:
+                _steer_close(_steer_key)
+
     async def _stream():
         yield ": connected\n\n"
         q: asyncio.Queue = asyncio.Queue()
-        task = asyncio.create_task(_run(q))
+        task = asyncio.create_task(_run_live(q))
         # Closing the client connection (Stop) must also close the upstream
         # HTTP stream; Ollama has no cancel endpoint, so the TCP close is the
         # terminate signal that stops cloud generation.

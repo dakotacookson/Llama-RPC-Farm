@@ -26535,7 +26535,7 @@ function _asstOutboxRender() {
       ${items.map((item, i) => `
         <div class="asst-queue-item">
           <span class="asst-queue-index">${i + 1}</span>
-          <span class="asst-queue-text" title="${escHtml(item.text)}">${escHtml(item.text)}</span>
+          <span class="asst-queue-text" title="${escHtml(item.text)}">${escHtml(item.text)}${item.steer ? ' <span class="hint">· joins at next step</span>' : ""}</span>
           <button type="button" class="asst-queue-remove" data-outbox-remove="${i}" title="Remove from queue" aria-label="Remove queued message">
             <i class="fa-solid fa-xmark"></i>
           </button>
@@ -26555,11 +26555,31 @@ function _asstOutboxRender() {
 
 function _asstOutboxAdd(text, reason = "") {
   const t = String(text || "").trim();
-  if (!t) return;
-  _asst.outbox.push({ text: t, ts: Date.now(), chat: _asst.chatId || "",
-                      reason: reason || (navigator.onLine ? "busy" : "offline") });
+  if (!t) return null;
+  const item = { id: "q" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+                 text: t, ts: Date.now(), chat: _asst.chatId || "",
+                 reason: reason || (navigator.onLine ? "busy" : "offline") };
+  _asst.outbox.push(item);
   _asstOutboxSave();
   _asstOutboxRender();
+  return item;
+}
+
+// Offer a queued message to the running turn: the server folds it in at its
+// next tool step and answers with user_injected, which removes it from the
+// queue. Not taken (no tool step left, or another backend): it stays queued
+// and sends after the reply as before.
+async function _asstSteer(item) {
+  if (!item || !_asst.chatId) return;
+  try {
+    const r = await api("POST", "/api/assistant/steer",
+                        { chat_id: _asst.chatId, text: item.text, id: item.id });
+    if (r && r.accepted) {
+      item.steer = true;
+      _asstOutboxSave();
+      _asstOutboxRender();
+    }
+  } catch (_) {}
 }
 
 async function _asstOutboxFlush() {
@@ -26620,9 +26640,10 @@ async function asstSend(opts = {}) {
   }
   if (_asst.busy || _asst.requestActive || _asst.streaming) {
     if (text && !(_asst.images || []).length && !(_asst.docs || []).length && !_asst.audio) {
-      _asstOutboxAdd(text, "busy");
+      const _qi = _asstOutboxAdd(text, "busy");
       if (input) { input.value = ""; _asstAutoGrow(); }
-      toast("Message queued — it will send after this reply", "ok");
+      toast("Message queued — it joins the reply at its next step, or sends after it", "ok");
+      _asstSteer(_qi);
     } else if (text) {
       toast("Wait for this reply before attaching new content", "warn");
     }
@@ -26790,6 +26811,7 @@ async function asstSend(opts = {}) {
   let liveMeta = null, metaTimer = 0, idleFinalTimer = 0;
   const holder = document.createElement("div");
   holder.className = "chat-msg chat-assistant";
+  const injected = [];  // queued messages the server folded into this turn
   _asstStartThinking();
   holder.innerHTML = _asstThinkingHtml();
   $("#asst-log").appendChild(holder);
@@ -27164,6 +27186,22 @@ async function asstSend(opts = {}) {
         return;
       }
       if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
+      if (ev.user_injected) {
+        const inj = ev.user_injected || {};
+        const qi = (_asst.outbox || []).findIndex(x => x.id === inj.id);
+        if (qi >= 0) { _asst.outbox.splice(qi, 1); _asstOutboxSave(); _asstOutboxRender(); }
+        const t = String(inj.text || "");
+        if (t) {
+          injected.push(t);
+          _asst.history.push({ role: "user", content: t });
+          _asstSaveHistory().catch(() => {});
+          const ub = document.createElement("div");
+          ub.className = "chat-msg chat-user";
+          ub.textContent = t;
+          holder.parentNode?.insertBefore(ub, holder);
+        }
+        return;
+      }
       if (ev.model_info) { usedModel = String(ev.model_info.id || ""); return; }
       if (ev.usage) {
         const picked = _asstSelectedHarness();

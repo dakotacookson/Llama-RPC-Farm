@@ -1180,7 +1180,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.beginSend(msg.text)
 
+	case steerAcceptedMsg:
+		if m.busy {
+			m.notice = "queued message joins the reply at its next step"
+		}
+
 	case chatLoadedMsg:
+		// A reload of the chat already open (the server's "saved" event after
+		// a turn or a stop) must keep what the user queued for it.
+		sameChat := m.chat.ID != "" && m.chat.ID == msg.chat.ID
 		m.chat = msg.chat
 		m.backend = msg.chat.Backend
 		m.follow = true
@@ -1229,10 +1237,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.curIndex = -1
 		m.agents = nil
 		m.todos = nil
-		m.queue = nil
-		m.pendingImages = nil
-		m.pendingImageNames = nil
-		m.pendingDocs = nil
+		if !sameChat {
+			m.queue = nil
+			m.pendingImages = nil
+			m.pendingImageNames = nil
+			m.pendingDocs = nil
+		}
 		m.refresh()
 		cmds = append(cmds, m.animCmd(), m.loadAgents(), m.listenAgents())
 		cmds = append(cmds, m.loadTodos(), m.loadCapacity(m.currentModel()))
@@ -2427,6 +2437,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if k == "enter" {
 		text := strings.TrimSpace(m.input.Value())
 		if text == "" {
+			// Idle (e.g. after a stop) with messages queued: Enter sends the next.
+			if !m.busy && len(m.queue) > 0 {
+				next := m.queue[0]
+				m.queue = m.queue[1:]
+				return m, m.sendChat(next)
+			}
 			return m, nil
 		}
 		m.pushHistory(text)
@@ -2440,7 +2456,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.err = ""
 			m.notice = fmt.Sprintf("message queued (%d)", len(m.queue))
 			m.refresh()
-			return m, nil
+			return m, m.steerCmd(text)
 		}
 		return m, m.sendChat(text)
 	}
@@ -2682,6 +2698,9 @@ func (m *Model) handleStreamEvent(ev map[string]any) {
 	}
 	if _, ok := ev["agents_wait"]; ok {
 		m.status = "waiting for sub-agents…"
+	}
+	if inj, ok := ev["user_injected"].(map[string]any); ok {
+		m.applyInjected(fmt.Sprint(inj["text"]))
 	}
 	if _, ok := ev["reasoning_start"]; ok {
 		if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
@@ -4628,6 +4647,64 @@ func (m *Model) openQueuePicker() tea.Cmd {
 	m.listPicker = lp
 	m.refresh()
 	return nil
+}
+
+type steerAcceptedMsg struct{ text string }
+
+// steerCmd offers a message queued during a reply to the running turn. The
+// server folds it in at the next tool step (user_injected) or declines, and
+// then it sends after the reply as before.
+func (m *Model) steerCmd(text string) tea.Cmd {
+	chatID := m.chat.ID
+	if chatID == "" || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var r struct {
+			Accepted bool `json:"accepted"`
+		}
+		if err := client.Post(ctx, "/api/assistant/steer",
+			map[string]any{"chat_id": chatID, "text": text}, &r); err != nil || !r.Accepted {
+			return nil
+		}
+		return steerAcceptedMsg{text: text}
+	}
+}
+
+// applyInjected handles user_injected: the running turn took a queued
+// message. Drop it from the queue and show it before the reply in progress.
+func (m *Model) applyInjected(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	for i, q := range m.queue {
+		if strings.TrimSpace(q) == text {
+			m.queue = append(m.queue[:i], m.queue[i+1:]...)
+			break
+		}
+	}
+	msg := api.Message{Role: "user", Content: text}
+	if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+		m.chat.Messages = append(m.chat.Messages[:m.curIndex],
+			append([]api.Message{msg}, m.chat.Messages[m.curIndex:]...)...)
+		m.curIndex++
+	} else {
+		m.chat.Messages = append(m.chat.Messages, msg)
+	}
+	m.notice = "queued message joined the reply"
+}
+
+// queueHint is the help line under the queue: while idle (after a stop)
+// Enter on an empty prompt sends the next queued message.
+func queueHint(busy bool) string {
+	if busy {
+		return "  sends after this reply · ctrl+q pick · /queue clear"
+	}
+	return "  enter sends next · esc remove last · ctrl+q pick · /queue clear"
 }
 
 // removeLastQueued pops the newest queued message (Esc when idle).
@@ -9143,7 +9220,7 @@ func (m *Model) View() string {
 	if len(m.queue) > 0 {
 		var qb strings.Builder
 		qb.WriteString(lipgloss.NewStyle().Foreground(warn).Bold(true).Render(fmt.Sprintf("Queued %d", len(m.queue))) +
-			lipgloss.NewStyle().Foreground(muted).Render("  esc remove last · ctrl+q pick · /queue clear") + "\n")
+			lipgloss.NewStyle().Foreground(muted).Render(queueHint(m.busy)) + "\n")
 		for i, q := range m.queue {
 			qb.WriteString(lipgloss.NewStyle().Foreground(muted).Render(fmt.Sprintf("%d. ", i+1)) + truncate(q, max(20, m.width-14)) + "\n")
 		}
