@@ -8719,8 +8719,11 @@ async def _execute_tool_text(name, args, spec, user, session,
         if target == "farm":
             if not _control_identity():
                 return "[error] selected backend is farm-native, but this key is not admin"
-            res = farm_native.run_command(cmd, str(args.get("cwd") or ""),
-                                          timeout)
+            # Worker thread: run inline, a long command froze the whole
+            # server (every stream, other tools, health checks) until it ended.
+            res = await asyncio.to_thread(
+                farm_native.run_command, cmd, str(args.get("cwd") or ""),
+                timeout)
             out = str(res.get("output") or "")
             code = res.get("exit_code")
             head = f"[backend {label or 'farm-native'}]\n"

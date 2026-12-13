@@ -8,8 +8,16 @@ import json
 import os
 import re
 import shutil
+import time
 
 MAX_READ = 200000
+# Searches stop after this long and say so, instead of walking a huge tree
+# (models, NAS mounts) for minutes.
+GLOB_BUDGET_S = 20.0
+GREP_BUDGET_S = 30.0
+# grep skips files bigger than this, and binary files: a multi-GB model file
+# has almost no newlines, so reading it "line by line" loads gigabytes.
+GREP_MAX_FILE = 4 * 1024 * 1024
 SKIP_DIRS = {".git", "node_modules", ".venv", "venv", "dist", "build",
              "target", ".next", ".cache"}
 
@@ -98,15 +106,42 @@ def _local(op: str, args: dict) -> dict:
             raise ValueError("no such directory: " + base)
         limit = max(1, min(int(args.get("limit") or 2000), 5000))
         paths = []
-        for p in globlib.iglob(os.path.join(base, pat), recursive=True):
-            if len(paths) >= limit:
-                break
-            if any(part in SKIP_DIRS for part in
-                   os.path.relpath(p, base).split(os.sep)):
-                continue
-            if os.path.isfile(p):
-                paths.append(_rel(p, root))
-        return {"paths": sorted(paths), "truncated": len(paths) >= limit}
+        deadline = time.monotonic() + GLOB_BUDGET_S
+        timed_out = False
+        pat_n = pat.replace("\\", "/")
+        if "**" not in pat_n:
+            # No recursion: plain glob is bounded by the pattern itself.
+            for p in globlib.iglob(os.path.join(base, pat)):
+                if len(paths) >= limit:
+                    break
+                if os.path.isfile(p):
+                    paths.append(_rel(p, root))
+        else:
+            # Walk once, pruning skipped folders before descending (iglob
+            # walked into them and only filtered the results afterwards).
+            alts = {pat_n}
+            if pat_n.startswith("**/"):
+                alts.add(pat_n[3:])
+            for dirpath, dirnames, filenames in os.walk(base):
+                dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+                if time.monotonic() > deadline:
+                    timed_out = True
+                    break
+                for name in filenames:
+                    full = os.path.join(dirpath, name)
+                    relb = os.path.relpath(full, base).replace(os.sep, "/")
+                    if any(fnmatch.fnmatch(relb, a) for a in alts):
+                        paths.append(_rel(full, root))
+                        if len(paths) >= limit:
+                            break
+                if len(paths) >= limit:
+                    break
+        out = {"paths": sorted(paths),
+               "truncated": len(paths) >= limit or timed_out}
+        if timed_out:
+            out["note"] = (f"stopped after {int(GLOB_BUDGET_S)}s: narrow the "
+                           "path or pattern")
+        return out
     if op == "grep":
         pat = str(args.get("pattern") or "")
         if not pat:
@@ -116,22 +151,30 @@ def _local(op: str, args: dict) -> dict:
         base = _resolve(args.get("path") or "", root)
         limit = max(1, min(int(args.get("limit") or 200), 1000))
         matches = []
+        deadline = time.monotonic() + GREP_BUDGET_S
         if os.path.isfile(base):
-            scan = [(os.path.dirname(base), [os.path.basename(base)])]
+            scan = iter([(os.path.dirname(base), [], [os.path.basename(base)])])
         elif os.path.isdir(base):
-            scan = []
-            for dirpath, dirnames, filenames in os.walk(base):
-                dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
-                scan.append((dirpath, filenames))
+            scan = os.walk(base)
         else:
             raise ValueError("no such path: " + base)
-        for dirpath, filenames in scan:
+        for dirpath, dirnames, filenames in scan:
+            dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+            if time.monotonic() > deadline:
+                return {"matches": matches, "truncated": True,
+                        "note": f"stopped after {int(GREP_BUDGET_S)}s: "
+                                "narrow the path or add a glob"}
             for name in filenames:
                 full = os.path.join(dirpath, name)
                 rel = _rel(full, root)
                 if file_glob and not fnmatch.fnmatch(rel, file_glob):
                     continue
                 try:
+                    if os.path.getsize(full) > GREP_MAX_FILE:
+                        continue
+                    with open(full, "rb") as fb:
+                        if b"\0" in fb.read(8192):
+                            continue  # binary
                     with open(full, "r", encoding="utf-8") as f:
                         for i, line in enumerate(f, 1):
                             if rx.search(line):
@@ -214,6 +257,9 @@ def run(req):
                 f=os.path.join(dp,n); r=rel(f)
                 if fg and not fnmatch.fnmatch(r,fg): continue
                 try:
+                    if os.path.getsize(f)>4*1024*1024: continue
+                    with open(f,"rb") as fb:
+                        if b"\0" in fb.read(8192): continue
                     for i,l in enumerate(open(f,encoding="utf-8",errors="ignore"),1):
                         if rx.search(l):
                             out.append({"path":r,"line":i,"text":l.rstrip("\n")[:500]})
@@ -265,7 +311,11 @@ async def fs_call(op: str, args: dict, *, target: str, owner: str = "",
             import asyncio
             from lsp_backend import call as lsp_call
             return await asyncio.to_thread(lsp_call, op, args, _root())
-        return _local(op, args)
+        # File work runs in a worker thread: done inline, a slow glob/grep
+        # froze the whole server (other tool calls, every live stream, health
+        # checks -> the UI's reconnect overlay) until it finished.
+        import asyncio
+        return await asyncio.to_thread(_local, op, args)
     if target == "sandbox":
         return await _sandbox(op, args, user or "assistant", session or "assistant")
     raise RuntimeError("unknown fs backend: " + str(target))
