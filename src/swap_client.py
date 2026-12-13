@@ -48,6 +48,25 @@ def _swap_host_unload(model_id: str):
         return {"ok": False, "error": str(e)}
 
 
+def unload_all_running(log=None):
+    """Unload every model llama-swap has running on the swap host (each through _swap_host_unload, so
+    cmdStop runs and Cascade stages/RPC servers go with it). For jobs that need the cards free, like a
+    Cascade tune's probe. Returns the ids it unloaded; swap down means nothing is loaded: returns []."""
+    st = swap_manager.status()
+    if not st.get("running"):
+        return []
+    running = [r.get("model") for r in (_swap_api_get(st, "/running").get("running") or []) if r.get("model")]
+    done = []
+    for mid in running:
+        if log:
+            log(f"unloading {mid} to free the cards")
+        res = _swap_host_unload(mid)
+        if not res.get("ok"):
+            raise RuntimeError(f"could not unload {mid}: {res.get('error') or res.get('status')}")
+        done.append(mid)
+    return done
+
+
 async def _proxy_swap_unload(model_id: str):
     """Proxy an unload to the swap host. No-op if swap down."""
     try:

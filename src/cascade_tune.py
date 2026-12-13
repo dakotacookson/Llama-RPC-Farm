@@ -746,6 +746,16 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
             finish("done", ok=False, detail=f"the main Cascade machine is the swap host (Linux); '{master['name']}' "
                                             f"is not it: put the swap host first in the model's machines")
             return
+        # the probe needs the cards: a model the farm already has loaded would leave it no VRAM
+        # (every layer then fails "cannot run alone" with a cudaMalloc out of memory)
+        try:
+            import swap_client
+            freed = swap_client.unload_all_running(log)
+            if freed:
+                log(f"unloaded {len(freed)} model(s) before probing: {', '.join(freed)}")
+        except Exception as e:
+            finish("done", ok=False, detail=f"could not unload the loaded models before probing: {e}")
+            return
         old_rules = ((model.get("cascade_plan") or {}).get("ot_rules")) or []
         pmodel = _probe_model(model, old_rules)
         cdir = cache_dir()
