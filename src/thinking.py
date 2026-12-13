@@ -108,7 +108,11 @@ def ladder(level: str, kind: str = "local", base: str = "") -> list:
     if lvl == "default":
         return [{}]
     kind = str(kind or "local").lower()
-    host = str(base or "").lower()
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(str(base or "")).hostname or "").lower()
+    except ValueError:
+        host = ""
     rungs: list = []
     if kind == "local":
         if lvl == "off":
@@ -133,7 +137,7 @@ def ladder(level: str, kind: str = "local", base: str = "") -> list:
                                     "budget_tokens": budget}},
                       {"reasoning_effort": "high" if lvl == "max" else lvl}]
     else:  # openai-compatible
-        if "openrouter" in host:
+        if host == "openrouter.ai" or host.endswith(".openrouter.ai"):
             if lvl == "off":
                 rungs += [{"reasoning": {"enabled": False}},
                           {"reasoning": {"effort": "none"}}]

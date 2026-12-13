@@ -115,11 +115,15 @@ def file_capabilities_for(slug: str) -> dict:
     slug = str(slug or "").strip()
     if not _SLUG_RE.match(slug):
         return {}
-    try:
-        with open(os.path.join(store_dir(), slug + ".md"), encoding="utf-8") as f:
-            return file_capabilities(_frontmatter(f.read())[0])
-    except OSError:
-        pass
+    root = os.path.realpath(store_dir())
+    path = os.path.realpath(os.path.join(root, slug + ".md"))
+    # Belt and braces next to the slug check: never read outside the store.
+    if os.path.commonpath([root, path]) == root:
+        try:
+            with open(path, encoding="utf-8") as f:
+                return file_capabilities(_frontmatter(f.read())[0])
+        except OSError:
+            pass
     try:
         import assistant_team
         prof = assistant_team.team_profile(slug) or {}

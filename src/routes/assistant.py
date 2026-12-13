@@ -1393,7 +1393,12 @@ def _thinking_kind(base: str, provider_kind: str = "") -> str:
     if b == OLLAMA_CLOUD_BASE.rstrip("/"):
         return "ollama"
     pk = str(provider_kind or "").strip().lower()
-    if pk == "anthropic" or "anthropic.com" in b.lower():
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(b).hostname or "").lower()
+    except ValueError:
+        host = ""
+    if pk == "anthropic" or host == "anthropic.com" or host.endswith(".anthropic.com"):
         return "anthropic"
     if pk in ("local", "ollama"):
         return pk
