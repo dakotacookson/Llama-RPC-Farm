@@ -255,13 +255,13 @@ _SETTINGS_KEYS = {
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
-    "memory_graph", "memory_rerank", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
+    "memory_graph", "memory_rerank", "memory_vectors", "memory_route_model", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
     "continue_mode", "continue_order", "parallel_tools", "prompt_cache", "strict_tools", "auto_reindex",
 }
 
 _BOOL_SETTINGS = {
     "terminal", "bypass_permissions", "board_unified_model",
-    "memory_graph", "memory_rerank", "auto_dream_enabled", "code_mode",
+    "memory_graph", "memory_rerank", "memory_vectors", "auto_dream_enabled", "code_mode",
     "continue_mode", "strict_tools", "auto_reindex",
 }
 
@@ -4174,7 +4174,8 @@ async def _recall(collection: str, model: str, query: str, k: int,
                   deep: bool = False, graph: bool = False, hops: int = 1,
                   rerank: bool = False, as_of=None, request=None,
                   decision_model: str = "", workspace: str = "",
-                  notes_folder: str = "") -> list:
+                  notes_folder: str = "", route_model: str = "",
+                  vectors: bool = True) -> list:
     if not query:
         return []
     k = max(1, min(int(k or 4), 12))
@@ -4190,8 +4191,14 @@ async def _recall(collection: str, model: str, query: str, k: int,
             workspace = ""
     caps = memory_router.capabilities(owner=owner, collection=collection,
                                       model=model, workspace=workspace)
-    fallback_model = (os.environ.get("FARM_MEMORY_FALLBACK_MODEL")
-                      or "qwen3-5-4b-q4-0--config-1").strip()
+    # Model asked to pick a lane when the keyword router is unsure. Off unless
+    # set (Settings > memory routing model, or FARM_MEMORY_FALLBACK_MODEL):
+    # a hidden default here loaded a model the user never picked.
+    fallback_model = str(route_model
+                         or os.environ.get("FARM_MEMORY_FALLBACK_MODEL")
+                         or "").strip()
+    if fallback_model.startswith("harness:"):
+        fallback_model = ""
 
     async def _decide_memory(q, available):
         if not (request and (decision_model or fallback_model)):
@@ -4228,82 +4235,104 @@ async def _recall(collection: str, model: str, query: str, k: int,
           ",".join(route.get("lanes") or []), route.get("confidence"),
           route.get("source"), bool(workspace))
     lanes = []
+
+    def _brain_hit(r, prefix=""):
+        kind = str(r.get("kind") or "note")
+        return {
+            "source": (r.get("source")
+                       or "memory:" + (prefix + ":" if prefix else "") + kind),
+            "doc_id": r.get("id") or "",
+            "title": ((prefix + "/" if prefix else "")
+                      + str(r.get("origin") or "agent") + "/" + kind),
+            "text": r.get("text") or "",
+            "context": r.get("text") or "",
+            "score": r.get("score"),
+            "origin": r.get("origin"),
+            "kind": r.get("kind"),
+            "scope": r.get("scope"),
+        }
+
+    # Each lane fails on its own: one broken lane (an FTS error, a graph
+    # bug, a slow embedder) must not empty the others.
+    from farm_addons import memory_brain
+    brain = []
     if owner:
         try:
-            from farm_addons import memory_brain
-            brain = []
-            for r in memory_brain.recall(owner, scopes=scopes, query=query,
-                                         k=pool_k, now=query_as_of,
-                                         as_of=query_as_of):
-                brain.append({
-                    "source": (r.get("source")
-                               or "memory:" + str(r.get("kind") or "")),
+            brain = [_brain_hit(r) for r in memory_brain.recall(
+                owner, scopes=scopes, query=query, k=pool_k,
+                now=query_as_of, as_of=query_as_of)]
+            if brain:
+                lanes.append(brain)
+        except Exception as e:  # noqa: BLE001 - memory is optional
+            _alog("memory_lane_fail lane=brain error=%s", str(e)[:160])
+    if owner and vectors and model and not str(model).startswith("harness:"):
+        try:
+            vec_timeout = max(0.5, float(os.environ.get(
+                "FARM_MEMORY_VECTOR_TIMEOUT", "8") or 8))
+            todo = await run_in_threadpool(
+                memory_brain.vectors_missing, owner, model, scopes=scopes,
+                limit=int(os.environ.get("FARM_MEMORY_VECTOR_BATCH", "32")
+                          or 32), now=query_as_of, as_of=query_as_of)
+            vecs = await asyncio.wait_for(
+                ingest.embed_texts(model, [query] + [t["text"] for t in todo],
+                                   api_key=_req_key(request) if request else ""),
+                timeout=vec_timeout)
+            if vecs and len(vecs) == 1 + len(todo):
+                if todo:
+                    await run_in_threadpool(
+                        memory_brain.store_vectors, owner, model,
+                        [(t["id"], v) for t, v in zip(todo, vecs[1:])])
+                vhits = [_brain_hit(r, "vector") for r in await run_in_threadpool(
+                    lambda: memory_brain.vector_recall(
+                        owner, scopes=scopes, model=model, vector=vecs[0],
+                        k=pool_k, now=query_as_of, as_of=query_as_of))]
+                if vhits:
+                    lanes.append(vhits)
+        except Exception as e:  # noqa: BLE001 - vectors are optional
+            _alog("memory_lane_fail lane=vector model=%s error=%s",
+                  model, str(e)[:160])
+    if owner and deep:
+        try:
+            seen = {h.get("doc_id") for h in brain}
+            deep_hits = [_brain_hit(r, "deep") for r in memory_brain.deep_recall(
+                owner, scopes=scopes, query=query, k=pool_k, now=query_as_of)
+                if r.get("id") not in seen]
+            if deep_hits:
+                lanes.append(deep_hits)
+        except Exception as e:  # noqa: BLE001
+            _alog("memory_lane_fail lane=deep error=%s", str(e)[:160])
+    if owner and graph:
+        try:
+            graph_hits = []
+            for r in memory_brain.graph_recall(
+                    owner, query=query, scopes=scopes, as_of=query_as_of,
+                    hops=hops, k=pool_k):
+                graph_hits.append({
+                    "source": (r.get("source") or "graph:fact"),
                     "doc_id": r.get("id") or "",
-                    "title": (str(r.get("origin") or "agent") + "/"
-                              + str(r.get("kind") or "note")),
+                    "title": ("graph/" + str(r.get("subject") or "")
+                              + "/" + str(r.get("predicate") or "")),
                     "text": r.get("text") or "",
                     "context": r.get("text") or "",
                     "score": r.get("score"),
                     "origin": r.get("origin"),
-                    "kind": r.get("kind"),
+                    "kind": "fact",
                     "scope": r.get("scope"),
+                    "valid_from": r.get("valid_from"),
+                    "valid_to": r.get("valid_to"),
                 })
-            if brain:
-                lanes.append(brain)
-            if deep:
-                deep_hits = []
-                seen = {h.get("doc_id") for h in brain}
-                for r in memory_brain.deep_recall(
-                        owner, scopes=scopes, query=query, k=pool_k,
-                        now=query_as_of):
-                    if r.get("id") in seen:
-                        continue
-                    deep_hits.append({
-                        "source": (r.get("source")
-                                   or "memory:deep:" + str(r.get("kind") or "")),
-                        "doc_id": r.get("id") or "",
-                        "title": ("deep/" + str(r.get("origin") or "agent")
-                                  + "/" + str(r.get("kind") or "note")),
-                        "text": r.get("text") or "",
-                        "context": r.get("text") or "",
-                        "score": r.get("score"),
-                        "origin": r.get("origin"),
-                        "kind": r.get("kind"),
-                        "scope": r.get("scope"),
-                    })
-                if deep_hits:
-                    lanes.append(deep_hits)
-            if graph:
-                graph_hits = []
-                for r in memory_brain.graph_recall(
-                        owner, query=query, scopes=scopes, as_of=query_as_of,
-                        hops=hops, k=pool_k):
-                    graph_hits.append({
-                        "source": (r.get("source") or "graph:fact"),
-                        "doc_id": r.get("id") or "",
-                        "title": ("graph/" + str(r.get("subject") or "")
-                                  + "/" + str(r.get("predicate") or "")),
-                        "text": r.get("text") or "",
-                        "context": r.get("text") or "",
-                        "score": r.get("score"),
-                        "origin": r.get("origin"),
-                        "kind": "fact",
-                        "scope": r.get("scope"),
-                        "valid_from": r.get("valid_from"),
-                        "valid_to": r.get("valid_to"),
-                    })
-                if graph_hits:
-                    lanes.append(graph_hits)
-        except Exception:  # noqa: BLE001 - memory is optional
-            lanes = []
+            if graph_hits:
+                lanes.append(graph_hits)
+        except Exception as e:  # noqa: BLE001
+            _alog("memory_lane_fail lane=graph error=%s", str(e)[:160])
     if "notes" in (route.get("lanes") or []):
         try:
             notes = memory_router.search_notes(
                 owner, query, k=pool_k, folder=notes_folder)
             if notes:
                 lanes.append(notes)
-        except Exception:  # noqa: BLE001 - notes are optional
-            pass
+        except Exception as e:  # noqa: BLE001 - notes are optional
+            _alog("memory_lane_fail lane=notes error=%s", str(e)[:160])
     if "code" in (route.get("lanes") or []):
         try:
             from farm_addons import memory_code
@@ -4315,8 +4344,8 @@ async def _recall(collection: str, model: str, query: str, k: int,
                     owner, query, k=pool_k, api_key=_req_key(request))
             if code_hits:
                 lanes.append(code_hits)
-        except Exception:  # noqa: BLE001 - code search is optional
-            pass
+        except Exception as e:  # noqa: BLE001 - code search is optional
+            _alog("memory_lane_fail lane=code error=%s", str(e)[:160])
     fused = len(lanes) > 1
     hits = _rrf(lanes) if fused else (lanes[0] if lanes else [])
     reranked = False
@@ -8751,6 +8780,8 @@ async def _execute_tool_text(name, args, spec, user, session,
                 as_of=_memory_ts(args.get("as_of")),
                 request=request,
                 decision_model=str(mem_settings.get("decision_model") or ""),
+                route_model=str(mem_settings.get("memory_route_model") or ""),
+                vectors=mem_settings.get("memory_vectors") is not False,
                 notes_folder=str(spec.get("notes_folder") or ""))
             memory_metrics.record_recall(
                 owner, hits=len(mh), ok=True,

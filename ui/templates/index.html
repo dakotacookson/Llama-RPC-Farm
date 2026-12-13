@@ -3383,9 +3383,13 @@ technical | bugs, errors, login problems</textarea></label>
                     <label>Extraction model
                       <select id="asst-extract-model"><option value="">Same as chat</option></select>
                     </label>
+                    <label title="Asked which memory lane to search when the keyword router is unsure. Off: keyword routing only, no extra model load.">Memory routing model
+                      <select id="asst-memory-route-model"><option value="">Off (keyword routing)</option></select>
+                    </label>
                     <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
                       <label class="hw-chip" title="Add temporal/entity-graph facts to recall"><input type="checkbox" id="asst-memory-graph"><span class="chip-name">temporal graph</span></label>
                       <label class="hw-chip" title="Rerank fused recall locally (ONNX if configured, else lexical)"><input type="checkbox" id="asst-memory-rerank"><span class="chip-name">rerank recall</span></label>
+                      <label class="hw-chip" title="Embed brain records with the embedding model and blend meaning matches with the word search"><input type="checkbox" id="asst-memory-vectors" checked><span class="chip-name">vector recall</span></label>
                       <span id="asst-rerank-status" class="hint"></span>
                       <button type="button" class="small" id="asst-rerank-download" hidden><i class="fa-solid fa-download"></i> Download ONNX model</button>
                     </div>

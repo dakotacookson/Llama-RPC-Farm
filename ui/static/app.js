@@ -20910,16 +20910,26 @@ function _asstFillModelSelect(id, list, withNone) {
     _continuePrimary = id === "#asst-chat" &&
       !!(window._cmEnabled || (cm && cm.enabled));
   } catch (_) {}
+  // Pickers whose empty value means something (inherit / off): they must
+  // keep it, not fall to the first model; that silently saved a big chat
+  // model as the extraction or Dream model and loaded it.
+  const blankLabel = {
+    "#asst-extract-model": "Same as chat",
+    "#asst-dream-model": "Same as extraction",
+    "#asst-memory-route-model": "Off (keyword routing)",
+  }[id] || "";
+  if (blankLabel) withNone = true;
   sel.innerHTML = _asstModelOptionsHtml(all, withNone || _continuePrimary,
-                                         id === "#asst-chat" || id === "#asst-vision") ||
+                                         ["#asst-chat", "#asst-vision", "#asst-extract-model",
+                                          "#asst-dream-model"].includes(id)) ||
     '<option value="">(none)</option>';
   if (_continuePrimary) {
     const first = sel.querySelector('option[value=""]');
     if (first) first.textContent = "(Continue primary)";
   }
-  if (id === "#asst-extract-model") {
+  if (blankLabel) {
     const first = sel.querySelector('option[value=""]');
-    if (first) first.textContent = "Same as chat";
+    if (first) first.textContent = blankLabel;
   }
   if (cur && (all.includes(cur) || String(cur).startsWith("harness:"))) {
     sel.value = cur;
@@ -20959,6 +20969,7 @@ function _asstRefreshModelSelects() {
   _asstFillModelSelect("#asst-embed", c.embedding, true);
   _asstFillModelSelect("#asst-decision", c.decision, true);
   _asstFillModelSelect("#asst-extract-model", c.chat);
+  _asstFillModelSelect("#asst-memory-route-model", c.chat);
   _asstFillModelSelect("#asst-dream-model", c.chat);
   _asstAnnotateVisionSelects();
   [["#asst-chat", "Chat model"], ["#asst-extract-model", "Extraction model"], ["#asst-dream-model", "Dream model"],
@@ -21004,6 +21015,7 @@ function _asstRenderConfig() {
   _asst.farmPlugins = Array.isArray(c.installed_plugins) ? c.installed_plugins : [];
   _asstFillModelSelect("#asst-chat", c.chat);
   _asstFillModelSelect("#asst-extract-model", c.chat);
+  _asstFillModelSelect("#asst-memory-route-model", c.chat);
   _asstFillModelSelect("#asst-dream-model", c.chat);
   const agentLabel = $("#asst-agent-label");
   if (agentLabel) agentLabel.hidden = !c.desktop_agent;
@@ -28349,6 +28361,8 @@ function _asstCollectSettings() {
     auto_reindex: !!$("#asst-repo-auto")?.checked,
     memory_graph: !!$("#asst-memory-graph")?.checked,
     memory_rerank: !!$("#asst-memory-rerank")?.checked,
+    memory_vectors: $("#asst-memory-vectors") ? !!$("#asst-memory-vectors").checked : true,
+    memory_route_model: v("#asst-memory-route-model") || "",
     extract_model: v("#asst-extract-model") || "",
     auto_dream_enabled: !!$("#asst-auto-dream")?.checked,
     dream_model: v("#asst-dream-model") || "",
@@ -28431,6 +28445,8 @@ function _asstApplySettings(s) {
   setSel("#asst-collection", s.collection);
   if (s.memory_graph != null && $("#asst-memory-graph")) $("#asst-memory-graph").checked = !!s.memory_graph;
   if (s.memory_rerank != null && $("#asst-memory-rerank")) $("#asst-memory-rerank").checked = !!s.memory_rerank;
+  if ($("#asst-memory-vectors")) $("#asst-memory-vectors").checked = s.memory_vectors !== false;
+  if ($("#asst-memory-route-model")) $("#asst-memory-route-model").value = s.memory_route_model || "";
   if ($("#asst-extract-model")) $("#asst-extract-model").value = s.extract_model || "";
   if (s.auto_dream_enabled != null && $("#asst-auto-dream")) $("#asst-auto-dream").checked = !!s.auto_dream_enabled;
   if ($("#asst-dream-model")) $("#asst-dream-model").value = s.dream_model || "";
@@ -28725,6 +28741,8 @@ on("#asst-compact-pct", "change", () => { _asstScheduleSave(true); _asstUpdateCo
 on("#asst-compaction-mode", "change", () => { _asstScheduleSave(true); });
 on("#asst-memory-graph", "change", () => { _asstScheduleSave(true); });
 on("#asst-memory-rerank", "change", () => { _asstScheduleSave(true); });
+on("#asst-memory-vectors", "change", () => { _asstScheduleSave(true); });
+on("#asst-memory-route-model", "change", () => { _asstScheduleSave(true); });
 on("#asst-extract-model", "change", () => { _asstScheduleSave(true); });
 on("#asst-auto-dream", "change", () => { _asstScheduleSave(true); });
 on("#asst-dream-model", "change", () => { _asstScheduleSave(true); });
