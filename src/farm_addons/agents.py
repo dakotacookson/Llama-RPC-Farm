@@ -118,7 +118,7 @@ def file_capabilities_for(slug: str) -> dict:
     root = os.path.realpath(store_dir())
     path = os.path.realpath(os.path.join(root, slug + ".md"))
     # Belt and braces next to the slug check: never read outside the store.
-    if os.path.commonpath([root, path]) == root:
+    if path.startswith(root + os.sep):
         try:
             with open(path, encoding="utf-8") as f:
                 return file_capabilities(_frontmatter(f.read())[0])

@@ -59,6 +59,46 @@ def _safe_companion(owner: str, op: str, args: dict, hid: str = "") -> dict:
                        harness_id=hid or None)
 
 
+MAX_LINES = 2000
+# A single line longer than this is cut (minified JSON, logs, model files).
+MAX_LINE_CHARS = 4000
+
+
+def _read_lines(p: str, root: str, args: dict) -> dict:
+    """Stream a line range: never loads the file, so it works on any size.
+
+    start_line is 1-based. The result carries next_line while more lines
+    remain, so an agent can walk a huge file chunk by chunk.
+    """
+    start = max(1, int(args.get("start_line") or 1))
+    count = max(1, min(int(args.get("max_lines") or 500), MAX_LINES))
+    budget = max(1, min(int(args.get("max_bytes") or MAX_READ), MAX_READ))
+    with open(p, "rb") as fb:
+        if b"\0" in fb.read(8192):
+            raise ValueError("binary file: use read with offset/max_bytes")
+    lines, used, more, last = [], 0, False, start - 1
+    with open(p, "r", encoding="utf-8", errors="replace") as f:
+        for i, line in enumerate(f, 1):
+            if i < start:
+                continue
+            if len(lines) >= count or used >= budget:
+                more = True
+                break
+            text = line.rstrip("\n")
+            if len(text) > MAX_LINE_CHARS:
+                text = (text[:MAX_LINE_CHARS]
+                        + f" …[line cut, {len(text)} chars]")
+            lines.append(f"{i}\t{text}")
+            used += len(text) + 1
+            last = i
+    out = {"path": _rel(p, root), "size": os.path.getsize(p),
+           "start_line": start, "end_line": last,
+           "content": "\n".join(lines), "truncated": more}
+    if more:
+        out["next_line"] = last + 1
+    return out
+
+
 def _local(op: str, args: dict) -> dict:
     root = _root()
     if op == "list_dir":
@@ -89,16 +129,24 @@ def _local(op: str, args: dict) -> dict:
                 raise ValueError("path is a directory, not a file: " + p +
                                  " (use list_dir)")
             raise ValueError("no such file: " + p)
+        if args.get("start_line") or args.get("max_lines"):
+            return _read_lines(p, root, args)
         limit = max(1, min(int(args.get("max_bytes") or MAX_READ), MAX_READ))
+        offset = max(0, int(args.get("offset") or 0))
         with open(p, "rb") as f:
+            f.seek(offset)
             buf = f.read(limit)
         binary = b"\0" in buf
         size = os.path.getsize(p)
-        return {"path": _rel(p, root), "size": size,
-                "truncated": size > len(buf),
-                "encoding": "base64" if binary else "utf-8",
-                "content": base64.b64encode(buf).decode() if binary
-                else buf.decode("utf-8", "replace")}
+        end = offset + len(buf)
+        out = {"path": _rel(p, root), "size": size, "offset": offset,
+               "truncated": size > end,
+               "encoding": "base64" if binary else "utf-8",
+               "content": base64.b64encode(buf).decode() if binary
+               else buf.decode("utf-8", "replace")}
+        if size > end:
+            out["next_offset"] = end
+        return out
     if op == "glob":
         pat = str(args.get("pattern") or "**/*")
         base = _resolve(args.get("path") or "", root)
@@ -238,10 +286,26 @@ def run(req):
             rows.append({"path":rel(f),"name":n,"type":"dir" if os.path.isdir(f) else ("link" if os.path.islink(f) else "file"),"size":st.st_size if os.path.isfile(f) else 0,"mtime":int(st.st_mtime*1000)})
         rows.sort(key=lambda r:(r["type"]!="dir",r["name"].lower()))
         return {"entries":rows,"truncated":len(rows)>=lim}
+    if op=="read" and (a.get("start_line") or a.get("max_lines")):
+        p=resolve(a.get("path")); st=max(1,int(a.get("start_line") or 1)); cnt=max(1,min(int(a.get("max_lines") or 500),2000)); bud=max(1,min(int(a.get("max_bytes") or MAX_READ),MAX_READ))
+        with open(p,"rb") as fb:
+            if b"\0" in fb.read(8192): raise ValueError("binary file: use read with offset/max_bytes")
+        out=[]; used=0; more=False; last=st-1
+        with open(p,encoding="utf-8",errors="replace") as f:
+            for i,l in enumerate(f,1):
+                if i<st: continue
+                if len(out)>=cnt or used>=bud: more=True; break
+                t=l.rstrip("\n")
+                if len(t)>4000: t=t[:4000]+" …[line cut, %d chars]"%len(t)
+                out.append("%d\t%s"%(i,t)); used+=len(t)+1; last=i
+        r={"path":rel(p),"size":os.path.getsize(p),"start_line":st,"end_line":last,"content":"\n".join(out),"truncated":more}
+        if more: r["next_line"]=last+1
+        return r
     if op=="read":
-        p=resolve(a.get("path")); lim=max(1,min(int(a.get("max_bytes") or MAX_READ),MAX_READ))
-        with open(p,"rb") as f: b=f.read(lim)
-        return {"path":rel(p),"size":os.path.getsize(p),"truncated":os.path.getsize(p)>len(b),"encoding":"base64" if b"\0" in b else "utf-8","content":base64.b64encode(b).decode() if b"\0" in b else b.decode("utf-8","replace")}
+        p=resolve(a.get("path")); lim=max(1,min(int(a.get("max_bytes") or MAX_READ),MAX_READ)); off=max(0,int(a.get("offset") or 0))
+        with open(p,"rb") as f: f.seek(off); b=f.read(lim)
+        sz=os.path.getsize(p); end=off+len(b)
+        return {"path":rel(p),"size":sz,"offset":off,"truncated":sz>end,**({"next_offset":end} if sz>end else {}),"encoding":"base64" if b"\0" in b else "utf-8","content":base64.b64encode(b).decode() if b"\0" in b else b.decode("utf-8","replace")}
     if op=="glob":
         base=resolve(a.get("path")); pat=str(a.get("pattern") or "**/*"); lim=max(1,min(int(a.get("limit") or 2000),5000)); out=[]
         for p in glob.iglob(os.path.join(base,pat),recursive=True):

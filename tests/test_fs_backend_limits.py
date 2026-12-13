@@ -57,3 +57,35 @@ def test_farm_file_ops_run_off_the_event_loop(monkeypatch):
     monkeypatch.setattr(fs_backend, "_local", fake_local)
     out = asyncio.run(fs_backend.fs_call("glob", {}, target="farm"))
     assert out == {"ok": True} and seen["thread"] is False
+
+
+def test_read_line_ranges_walk_a_big_file(tmp_path):
+    f = tmp_path / "big.log"
+    f.write_text("".join(f"line {i}\n" for i in range(1, 2501)))
+    seen, start = [], 1
+    while True:
+        out = fs_backend._local("read", {"path": str(f), "start_line": start,
+                                         "max_lines": 1000})
+        seen += out["content"].split("\n")
+        if "next_line" not in out:
+            break
+        start = out["next_line"]
+    assert len(seen) == 2500
+    assert seen[0] == "1\tline 1" and seen[-1] == "2500\tline 2500"
+
+
+def test_read_line_cuts_giant_lines(tmp_path):
+    f = tmp_path / "min.json"
+    f.write_text("x" * 50000 + "\nok\n")
+    out = fs_backend._local("read", {"path": str(f), "start_line": 1})
+    first, second = out["content"].split("\n")
+    assert "line cut, 50000 chars" in first and second == "2\tok"
+
+
+def test_read_byte_offsets(tmp_path):
+    f = tmp_path / "b.txt"
+    f.write_text("abcdefghij")
+    out = fs_backend._local("read", {"path": str(f), "max_bytes": 4})
+    assert out["content"] == "abcd" and out["next_offset"] == 4
+    out = fs_backend._local("read", {"path": str(f), "offset": 8})
+    assert out["content"] == "ij" and "next_offset" not in out
