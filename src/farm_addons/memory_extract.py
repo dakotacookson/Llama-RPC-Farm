@@ -104,12 +104,15 @@ def _default_completion(owner, model="", max_tokens=500,
         settings = A._load_settings(owner, token) if token is not None else {}
     except Exception:  # noqa: BLE001
         settings = {}
-    chosen = str(model or settings.get("extract_model")
-                 or settings.get("chat_model") or "").strip()
+    try:
+        chat = A._effective_chat_model(owner, token, settings)
+    except Exception:  # noqa: BLE001
+        chat = str(settings.get("chat_model") or "")
+    chosen = str(model or settings.get("extract_model") or chat or "").strip()
     if chosen.startswith("harness:"):
         # ACP harness models need a live chat/agent session, not a one-shot
         # completion. Fall back to a plain chat model when one is configured.
-        alt = str(settings.get("chat_model") or "").strip()
+        alt = str(chat or "").strip()
         chosen = alt if (alt and not alt.startswith("harness:")) else ""
     if not chosen:
         return None

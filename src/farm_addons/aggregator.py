@@ -603,7 +603,7 @@ async def _native_catalog() -> dict:
     except Exception:
         pass
     c = pytypes.SimpleNamespace(
-        chat_id="", model=str(settings.get("chat_model") or ""),
+        chat_id="", model=str(A._effective_chat_model(owner, tok, settings) or ""),
         decision_model=str(settings.get("decision_model") or ""),
         embedding_model=str(settings.get("embedding_model") or ""),
         collection=str(settings.get("collection") or ""),
@@ -815,7 +815,7 @@ async def _farm_agent_tool(name: str, arguments: dict):
         am = settings.get("agent_models") or {}
         # Unlabeled agents inherit the user's SELECTED CHAT MODEL, not another
         # role's model. A configured `default` is only a last resort.
-        model = str(settings.get("chat_model")
+        model = str(A._effective_chat_model(owner, tok, settings)
                     or am.get("default") or "").strip()
         override = model
     if not model:
@@ -916,7 +916,7 @@ async def _farm_automation_tool(name: str, arguments: dict):
     tool = name[len("farm_"):]
     args = dict(arguments or {})
     current_model = str(args.get("model")
-                        or A._load_settings(owner, tok).get("chat_model") or "")
+                        or A._effective_chat_model(owner, tok) or "")
     try:
         out = await A._handle_automation_tool(tool, args, req,
                                               current_model=current_model)

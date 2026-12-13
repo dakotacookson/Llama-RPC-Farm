@@ -341,7 +341,8 @@ def _target(owner, model=None):
     try:
         from routes import assistant as A
         settings = A._load_settings(owner, token)
-        model = str(model or settings.get("chat_model") or "").strip()
+        model = str(model or A._effective_chat_model(owner, token, settings)
+                    or "").strip()
         if not model:
             return None
         if model.startswith("ollama:"):

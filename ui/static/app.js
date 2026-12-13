@@ -26712,8 +26712,15 @@ async function asstSend(opts = {}) {
     || (!!_savedHarness && _savedHarness !== "farm")
     || (!!_chatPinned && _chatPinned !== "farm")
     || (hasImages && String(visionModel).startsWith("harness:"));
+  // Continue mode picks the chat model on the server: the picker's model is
+  // not the one that answers, so never warm it.
+  let _cmOn = false;
+  try {
+    const cm = window._cmGetState ? window._cmGetState() : null;
+    _cmOn = !!(window._cmEnabled || (cm && cm.enabled));
+  } catch (_) {}
   const warmModels = [...new Set([
-    ...(_harnessTurn ? [] : [model]),
+    ...((_harnessTurn || _cmOn) ? [] : [model]),
     ...(!_harnessTurn && hasImages ? [visionModel] : []),
     ...(_asst.audio ? [audioModel] : []),
     ...(((_asst.docs || []).length) ? [memEmbed] : []),

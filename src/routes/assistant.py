@@ -1129,6 +1129,48 @@ def _convo_transcript(convo) -> str:
     return "\n\n".join(rows)[-60000:]
 
 
+def _continue_on(settings: dict) -> bool:
+    return (_setting_bool((settings or {}).get("continue_mode"))
+            and not _CM_DISABLE.get())
+
+
+def _continue_primary(owner: str, key: str, settings: dict | None = None) -> str:
+    """Continue mode's first usable model; '' when Continue mode is off or
+    its list has nothing usable."""
+    if settings is None:
+        settings = _load_settings(owner, key)
+    if not _continue_on(settings):
+        return ""
+    order = settings.get("continue_order")
+    if not isinstance(order, list):
+        return ""
+    try:
+        cloud_ok = bool(secrets_vault.ollama_api_key_set(owner))
+    except Exception:
+        cloud_ok = False
+    for mid in order:
+        mid = str(mid or "").strip()
+        if not mid:
+            continue
+        if mid.startswith("prov:") and not _provider_for_model(owner, key, mid):
+            continue
+        if mid.startswith("ollama:") and not cloud_ok:
+            continue
+        return mid
+    return ""
+
+
+def _effective_chat_model(owner: str, key: str, settings: dict | None = None) -> str:
+    """The model the user's chat actually runs on: Continue mode's primary
+    when it is on, else the saved chat model. Background work (board agents,
+    sub-agents without a model, extraction, the chief) must use this, or it
+    loads the saved chat model next to the Continue model."""
+    if settings is None:
+        settings = _load_settings(owner, key)
+    return (_continue_primary(owner, key, settings)
+            or str((settings or {}).get("chat_model") or "").strip())
+
+
 async def _harness_handoff(c, request, target, convo, emit) -> str:
     """Continue an in-flight turn on an ACP harness after a quota failure.
 
@@ -4434,6 +4476,13 @@ async def assistant_warm(w: WarmIn, request: Request):
             _hb = str(_chat.get("backend") or "").strip()
         if not _hb:
             _hb = str(_settings.get("harness_backend") or "").strip()
+        if _continue_on(_settings):
+            # Continue mode picks the chat model itself: never preload the
+            # saved chat model next to it (that loaded a local model while a
+            # cloud/harness Continue model answered).
+            _prim = _continue_primary(_owner_, _key_, _settings)
+            _chatm = str(_settings.get("chat_model") or "")
+            models = [m for m in models if m != _chatm or m == _prim]
         if _hb and _hb != "farm":
             _chatm = str(_settings.get("chat_model") or "")
             if _chatm:
@@ -9898,7 +9947,7 @@ def _board_agent_model(owner: str, key: str, card: dict, prof,
     off: role-specific override -> card model -> role file model -> Chat model.
     """
     settings = _load_settings(owner, key)
-    chat = str(settings.get("chat_model") or "").strip()
+    chat = _effective_chat_model(owner, key, settings)
     if str(explicit or "").strip():
         return str(explicit).strip()
     unified = settings.get("board_unified_model", True) is not False
@@ -10053,8 +10102,8 @@ async def _planner_subtasks(owner: str, key: str, card: dict, reason: str,
     board_settings = assistant_board.get_settings(
         owner, str(card.get("chat_id") or ""))
     unified = settings.get("board_unified_model", True) is not False
-    model = str((settings.get("chat_model") if unified else
-                 (settings.get("planner_model") or settings.get("chat_model")))
+    _eff = _effective_chat_model(owner, key, settings)
+    model = str((_eff if unified else (settings.get("planner_model") or _eff))
                 or card.get("assignee_model") or "")
     available = []
     try:
@@ -10102,7 +10151,7 @@ async def _planner_subtasks(owner: str, key: str, card: dict, reason: str,
         size_threshold=int(board_settings.get("size_threshold") or 6000))
     subs = dec.validate_subtasks(subs, cfgobj)
     fallback_model = str(card.get("assignee_model") or
-                         settings.get("chat_model") or "")
+                         _effective_chat_model(owner, key, settings) or "")
     for item in subs:
         m = str(item.get("model") or "")
         ok = False
@@ -12211,31 +12260,15 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     settings = _load_settings(owner, store_key)
     # Continue mode: when enabled, the ordered list overrides the default
     # chat model. Its first resolvable entry becomes the primary model and
-    # the remaining entries are the quota fallback chain.
+    # the remaining entries are the quota fallback chain. Only a handoff turn
+    # (_harness_handoff) sets continue_turn, which forbids delegation; the
+    # primary turn may spawn sub-agents like any other.
     try:
-        if (_setting_bool(settings.get("continue_mode"))
-                and not _CM_DISABLE.get()
-                and not getattr(c, "no_continue", False)):
-            c.continue_turn = True
-            _order = settings.get("continue_order")
-            if isinstance(_order, list):
-                _cloud_ok = False
-                try:
-                    _cloud_ok = bool(secrets_vault.ollama_api_key_set(owner))
-                except Exception:
-                    _cloud_ok = False
-                for _mid in _order:
-                    _mid = str(_mid or "").strip()
-                    if not _mid:
-                        continue
-                    if _mid.startswith("prov:") and not _provider_for_model(
-                            owner, store_key, _mid):
-                        continue
-                    if _mid.startswith("ollama:") and not _cloud_ok:
-                        continue
-                    c.model = _mid
-                    _alog("continue_primary model=%s", _mid)
-                    break
+        if not getattr(c, "no_continue", False):
+            _primary = _continue_primary(owner, store_key, settings)
+            if _primary:
+                c.model = _primary
+                _alog("continue_primary model=%s", _primary)
     except Exception:
         pass
     if (_setting_bool(settings.get("continue_mode"))
@@ -14449,7 +14482,8 @@ async def brain_status(request: Request):
     except Exception:  # noqa: BLE001
         extraction = {}
     extraction["model"] = str(settings.get("extract_model")
-                              or settings.get("chat_model") or "")
+                              or _effective_chat_model(
+                                  owner, _store_key(request), settings) or "")
     try:
         rec = access.current_key_record() or {}
         allowed = rec.get("memory_scopes")
