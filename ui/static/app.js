@@ -10566,6 +10566,29 @@ function _usageProviderPills(data, detail) {
   return out;
 }
 
+/* Thinking control: per-model levels (thinking_by_model) + a global one. */
+let _asstThinkingMap = {};
+
+function _asstThinkingKey() {
+  const h = _asstSelectedHarness();
+  if (h) return "harness:" + h.id + (h.model ? ":" + h.model : "");
+  return String($("#asst-chat")?.value || (_asst.cfg || {}).chat_model || "");
+}
+
+function _asstThinkingRefresh() {
+  const sel = $("#asst-thinking");
+  if (!sel) return;
+  const key = _asstThinkingKey();
+  const v = String(_asstThinkingMap[key] || "");
+  sel.value = (v && v !== "default") ? v : "default";
+  const g = String($("#asst-thinking-level")?.value || "default");
+  if (sel.options[0]) {
+    sel.options[0].textContent = g !== "default" ? `Default (${g})` : "Model default";
+  }
+  sel.title = "Thinking for " + (key || "the selected model")
+    + ". A level the model rejects falls back to its own default.";
+}
+
 function _asstSelectedHarness() {
   const val = String($("#asst-chat")?.value || "");
   const m = val.match(/^harness:([^:]+)(?::(.+))?$/);
@@ -10917,6 +10940,19 @@ on("#asst-input-usage", "keydown", (e) => {
   if (e.key === "Enter" || e.key === " ") { e.preventDefault(); _usageOpen(false); }
 });
 on("#asst-chat", "change", _usageRenderSelected);
+on("#asst-chat", "change", _asstThinkingRefresh);
+on("#asst-thinking", "focus", _asstThinkingRefresh);
+on("#asst-thinking", "change", (e) => {
+  const key = _asstThinkingKey();
+  if (!key) return;
+  // "default" is kept as a marker so the farm clears the saved level.
+  _asstThinkingMap[key] = String(e.target.value || "default");
+  _asstScheduleSave(true);
+});
+on("#asst-thinking-level", "change", () => {
+  _asstThinkingRefresh();
+  _asstScheduleSave(true);
+});
 on("#endpoints-usage-open", "click", () => _usageOpen(true));
 on("#endpoints-usage-refresh", "click", () => loadUsageSummary(true));
 on("#usage-modal-close", "click", () => {
@@ -22074,6 +22110,9 @@ async function _asstLoadCommands() {
     if (!rows.some(c => c.name === "model")) {
       rows.splice(1, 0, { name: "model", description: "Switch the base chat model" });
     }
+    if (!rows.some(c => c.name === "think")) {
+      rows.splice(2, 0, { name: "think", description: "Thinking for this model: default, off, low, medium, high, max (/think all <level> for every model)" });
+    }
     _asst.commands = rows;
   } catch (_) { _asst.commands = []; }
 }
@@ -26638,6 +26677,39 @@ async function asstSend(opts = {}) {
     await _asstNewChat();
     return;
   }
+  if (text === "/think" || text.startsWith("/think ")) {
+    if (input) { input.value = ""; _asstAutoGrow(); }
+    const LV = ["default", "off", "low", "medium", "high", "max"];
+    const alias = { none: "off", nothink: "off", on: "high", xhigh: "max", minimal: "low", auto: "default" };
+    const parts = text.slice(6).trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const norm = (x) => { const y = alias[x] || x; return LV.includes(y) ? y : ""; };
+    const key = _asstThinkingKey();
+    if (!parts.length || parts[0] === "status") {
+      const own = _asstThinkingMap[key];
+      const g = $("#asst-thinking-level")?.value || "default";
+      const eff = (own && own !== "default") ? own + " (this model)"
+        : (g !== "default" ? g + " (all models)" : "model default");
+      toast(`Thinking for ${key || "this model"}: ${eff}`, "info");
+      return;
+    }
+    if (parts[0] === "all" || parts[0] === "global") {
+      const lv = norm(parts[1] || "");
+      if (!lv) { toast("Usage: /think all default|off|low|medium|high|max", "warn"); return; }
+      const gs = $("#asst-thinking-level");
+      if (gs) gs.value = lv;
+      _asstThinkingRefresh();
+      _asstScheduleSave(true);
+      toast("Thinking for all models: " + lv, "ok");
+      return;
+    }
+    const lv = norm(parts[0]);
+    if (!lv || !key) { toast("Usage: /think [default|off|low|medium|high|max|status]", "warn"); return; }
+    _asstThinkingMap[key] = lv;
+    _asstThinkingRefresh();
+    _asstScheduleSave(true);
+    toast(`Thinking for ${key}: ${lv}`, "ok");
+    return;
+  }
   if (text === "/model" || text === "/models") {
     if (input) { input.value = ""; _asstAutoGrow(); }
     _asstOpenModelPicker();
@@ -27221,6 +27293,11 @@ async function asstSend(opts = {}) {
         return;
       }
       if (ev.model_info) { usedModel = String(ev.model_info.id || ""); return; }
+      if (ev.thinking_info) {
+        const ti = ev.thinking_info || {};
+        toast(`Thinking ${ti.level || ""}: ${ti.status || ""}`, "info", 6000);
+        return;
+      }
       if (ev.usage) {
         const picked = _asstSelectedHarness();
         const backend = String(ev.usage.backend || "")
@@ -28357,6 +28434,8 @@ function _asstCollectSettings() {
     collection: v("#asst-collection") || "",
     parallel_tools: (v("#asst-parallel-tools") || "auto"),
     prompt_cache: (v("#asst-prompt-cache") || "auto"),
+    thinking_level: (v("#asst-thinking-level") || "default"),
+    thinking_by_model: { ..._asstThinkingMap },
     strict_tools: !!$("#asst-strict-tools")?.checked,
     auto_reindex: !!$("#asst-repo-auto")?.checked,
     memory_graph: !!$("#asst-memory-graph")?.checked,
@@ -28456,6 +28535,10 @@ function _asstApplySettings(s) {
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
   if (s.parallel_tools && $("#asst-parallel-tools")) $("#asst-parallel-tools").value = s.parallel_tools;
   if (s.prompt_cache && $("#asst-prompt-cache")) $("#asst-prompt-cache").value = s.prompt_cache;
+  if ($("#asst-thinking-level")) $("#asst-thinking-level").value = s.thinking_level || "default";
+  _asstThinkingMap = (s.thinking_by_model && typeof s.thinking_by_model === "object")
+    ? { ...s.thinking_by_model } : {};
+  _asstThinkingRefresh();
   if ($("#asst-strict-tools")) $("#asst-strict-tools").checked = s.strict_tools === true;
   if ($("#asst-repo-auto")) $("#asst-repo-auto").checked = s.auto_reindex === true;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);

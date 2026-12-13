@@ -3269,6 +3269,17 @@ technical | bugs, errors, login problems</textarea></label>
             </div>
             <div class="row asst-actions">
               <span id="asst-mode" class="hint"></span>
+              <label class="hint asst-thinking-wrap" title="Thinking for the selected model. Default sends nothing; a level the model rejects falls back to its own default.">
+                <i class="fa-solid fa-brain"></i>
+                <select id="asst-thinking" aria-label="Thinking level for the selected model">
+                  <option value="default">Model default</option>
+                  <option value="off">Off</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="max">Max</option>
+                </select>
+              </label>
               <span class="hint" style="opacity:.65">Type / for commands</span>
               <span class="usage-inline" id="asst-input-usage" title="Selected model usage" role="button" tabindex="0">
                 <i class="fa-solid fa-gauge-high"></i><span>Usage loading…</span>
@@ -3426,6 +3437,17 @@ technical | bugs, errors, login problems</textarea></label>
                   <h3>Generation</h3>
                   <label>Assistant name <input id="asst-name" placeholder="e.g. Jenny" maxlength="80"></label>
                   <p class="hint" style="margin-top:2px">Your assistant's name for this account. It's added to the system prompt so the model knows what to call itself (e.g. “Your name is Jenny”).</p>
+                  <label>Thinking (all models)
+                    <select id="asst-thinking-level">
+                      <option value="default">Model default (send nothing)</option>
+                  <option value="off">Off</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="max">Max</option>
+                    </select>
+                  </label>
+                  <p class="hint" style="margin-top:2px">Used for every model without its own level (set per model with the brain picker under the message box, or /think). Local models get chat-template thinking flags, API models reasoning effort, Claude/Codex harnesses their own effort option. If a model rejects a level, the farm retries with the next spelling and finally the model's own default.</p>
                   <label>Prompt caching
                     <select id="asst-prompt-cache">
                       <option value="auto">Auto (local + OpenAI)</option>

@@ -387,6 +387,7 @@ var localCommands = []commandSpec{
 	{"automation-create", "Open the new automation form", false},
 	{"board", "Open the owner-wide Kanban board", false},
 	{"queue", "Show, remove, or clear queued messages", false},
+	{"think", "Thinking for the current model: default, off, low, medium, high, max ('/think all <level>' for every model)", false},
 	{"retry", "Resend the last message if it was interrupted", false},
 	{"reload", "Reload everything from the farm", false},
 	{"help", "Show all commands", false},
@@ -662,6 +663,86 @@ func (m *Model) loadAppTheme() tea.Cmd {
 		}
 		return appThemeMsg{fmt.Sprint(out["theme_family"]), fmt.Sprint(out["theme_mode"])}
 	}
+}
+
+var thinkingLevels = []string{"default", "off", "low", "medium", "high", "max"}
+
+func normThinking(v string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	switch v {
+	case "none", "nothink", "no", "false", "disabled":
+		return "off"
+	case "on", "true":
+		return "high"
+	case "xhigh", "ultra":
+		return "max"
+	case "minimal", "min":
+		return "low"
+	case "med":
+		return "medium"
+	case "auto":
+		return "default"
+	}
+	for _, l := range thinkingLevels {
+		if v == l {
+			return v
+		}
+	}
+	return ""
+}
+
+// thinkingKey is the model id the farm uses for per-model thinking levels:
+// harness:<backend>[:<model>] for harness turns, else the chat model.
+func (m *Model) thinkingKey() string {
+	if m.backend != "" && m.backend != "farm" {
+		k := "harness:" + m.backend
+		if m.harnessModel != "" {
+			k += ":" + m.harnessModel
+		}
+		return k
+	}
+	return m.currentModel()
+}
+
+// thinkingFor returns the saved level for a model and where it came from.
+func (m *Model) thinkingFor(key string) (string, string) {
+	if l := normThinking(m.settings.ThinkingByModel[key]); l != "" && l != "default" {
+		return l, "this model"
+	}
+	if i := strings.LastIndex(key, ":"); strings.HasPrefix(key, "harness:") && i > len("harness:") {
+		if l := normThinking(m.settings.ThinkingByModel[key[:i]]); l != "" && l != "default" {
+			return l, "this harness"
+		}
+	}
+	if l := normThinking(m.settings.ThinkingLevel); l != "" && l != "default" {
+		return l, "all models"
+	}
+	return "default", "model default"
+}
+
+func (m *Model) setModelThinking(key, level string) tea.Cmd {
+	if m.settings.ThinkingByModel == nil {
+		m.settings.ThinkingByModel = map[string]string{}
+	}
+	// "default" is sent so the farm clears the saved entry.
+	m.settings.ThinkingByModel[key] = level
+	return m.saveSettingsCmd("thinking for " + key + ": " + level)
+}
+
+func (m *Model) thinkingItems(cur string) []pickerItem {
+	desc := map[string]string{
+		"default": "send nothing; the model's own default",
+		"off":     "no thinking",
+		"low":     "brief thinking",
+		"medium":  "moderate thinking",
+		"high":    "deep thinking",
+		"max":     "the most the model offers",
+	}
+	var items []pickerItem
+	for _, l := range thinkingLevels {
+		items = append(items, pickerItem{ID: l, Label: l, Desc: desc[l], Selected: l == cur})
+	}
+	return items
 }
 
 func (m *Model) currentModel() string {
@@ -2733,6 +2814,9 @@ func (m *Model) handleStreamEvent(ev map[string]any) {
 		if id, _ := mi["id"].(string); id != "" {
 			m.usedModel = id
 		}
+	}
+	if ti, ok := ev["thinking_info"].(map[string]any); ok {
+		m.status = "thinking " + fmt.Sprint(ti["level"]) + ": " + fmt.Sprint(ti["status"])
 	}
 	if tu, ok := ev["tool_update"].(map[string]any); ok {
 		m.applyToolUpdate(tu)
@@ -4827,6 +4911,12 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("continue_order", "Continue order", _orDash(strings.Join(s.ContinueOrder, ", ")))
 	add("parallel_tools", "Parallel tool calls", _orDash(s.ParallelTools))
 	add("prompt_cache", "Prompt caching", _orDash(s.PromptCache))
+	add("thinking", "Thinking (all models)", func() string {
+		if l := normThinking(s.ThinkingLevel); l != "" {
+			return l
+		}
+		return "default"
+	}())
 	add("strict_tools", "Strict tool JSON", _onOff(s.StrictTools))
 	add("auto_reindex", "Auto-reindex workspace", _onOff(s.AutoReindex))
 	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
@@ -5231,6 +5321,12 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 					Selected: m.settings.DreamModel == id})
 			}
 			return m.openSettingsValue("dream_model", "Dream model", false, items)
+		case "thinking":
+			cur := normThinking(m.settings.ThinkingLevel)
+			if cur == "" {
+				cur = "default"
+			}
+			return m.openSettingsValue("thinking", "Thinking for all models (per-model: /think)", false, m.thinkingItems(cur))
 		case "prompt_cache":
 			items := []pickerItem{
 				{ID: "auto", Label: "Auto (local + OpenAI)", Selected: m.settings.PromptCache == "" || m.settings.PromptCache == "auto"},
@@ -5361,6 +5457,13 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			m.settings.ExtractModel = first
 		case "prompt_cache":
 			m.settings.PromptCache = first
+		case "thinking":
+			m.settings.ThinkingLevel = first
+		case "thinking-model":
+			if first == "" {
+				return nil
+			}
+			return m.setModelThinking(m.thinkingKey(), first)
 		case "parallel_tools":
 			m.settings.ParallelTools = first
 		case "dream_model":
@@ -6193,6 +6296,32 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		default:
 			return m.noticeCmd("usage: /queue [list|clear|remove <number>]")
 		}
+	case "think", "thinking":
+		parts := strings.Fields(strings.ToLower(arg))
+		key := m.thinkingKey()
+		if len(parts) == 0 {
+			cur, _ := m.thinkingFor(key)
+			if l := normThinking(m.settings.ThinkingByModel[key]); l == "" || l == "default" {
+				cur = "default"
+			}
+			return m.openSettingsValue("thinking-model", "Thinking for "+key, false, m.thinkingItems(cur))
+		}
+		if parts[0] == "status" {
+			l, src := m.thinkingFor(key)
+			return m.noticeCmd("thinking for " + key + ": " + l + " (" + src + ")")
+		}
+		if parts[0] == "all" || parts[0] == "global" {
+			if len(parts) < 2 || normThinking(parts[1]) == "" {
+				return m.noticeCmd("usage: /think all default|off|low|medium|high|max")
+			}
+			m.settings.ThinkingLevel = normThinking(parts[1])
+			return m.saveSettingsCmd("thinking for all models: " + m.settings.ThinkingLevel)
+		}
+		l := normThinking(parts[0])
+		if l == "" {
+			return m.noticeCmd("usage: /think [default|off|low|medium|high|max|status] or /think all <level>")
+		}
+		return m.setModelThinking(key, l)
 	case "back", "chat":
 		if m.agentViewID != "" {
 			m.agentViewID = ""

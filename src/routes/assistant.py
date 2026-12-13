@@ -46,6 +46,7 @@ import engine_registry
 import features
 import farm_native
 import harness_backends
+import thinking
 import harness_local
 import model_retry
 import runtime_paths
@@ -257,6 +258,7 @@ _SETTINGS_KEYS = {
     "planner_model", "harness_backend", "harness_model",
     "memory_graph", "memory_rerank", "memory_vectors", "memory_route_model", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
     "continue_mode", "continue_order", "parallel_tools", "prompt_cache", "strict_tools", "auto_reindex",
+    "thinking_level", "thinking_by_model",
 }
 
 _BOOL_SETTINGS = {
@@ -1383,6 +1385,21 @@ async def _continue_harness_run(c, request, settings, owner, key):
                                       "X-Accel-Buffering": "no"})
 
 
+def _thinking_kind(base: str, provider_kind: str = "") -> str:
+    """Backend family for thinking control: local/ollama/openai/anthropic."""
+    b = str(base or "").strip().rstrip("/")
+    if not b or b == _gateway_url("").rstrip("/"):
+        return "local"
+    if b == OLLAMA_CLOUD_BASE.rstrip("/"):
+        return "ollama"
+    pk = str(provider_kind or "").strip().lower()
+    if pk == "anthropic" or "anthropic.com" in b.lower():
+        return "anthropic"
+    if pk in ("local", "ollama"):
+        return pk
+    return "openai"
+
+
 def _openai_chat_url(base: str) -> str:
     """OpenAI-compatible chat endpoint for a provider/proxy base URL.
 
@@ -2012,6 +2029,23 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
         elif k == "prompt_cache":
             mode = str(v or "").strip().lower()
             clean[k] = mode if mode in ("auto", "on", "off") else "auto"
+        elif k == "thinking_level":
+            clean[k] = thinking.normalize(v) or "default"
+        elif k == "thinking_by_model":
+            # Merged per model: {"<model>": "default"} clears that model.
+            vals = v if isinstance(v, dict) else {}
+            cur = (_read_store(owner, key).get("settings") or {}).get(k)
+            per = dict(cur) if isinstance(cur, dict) else {}
+            for mid, lvl in list(vals.items())[:400]:
+                mid = str(mid or "").strip()[:200]
+                lvl = thinking.normalize(lvl)
+                if not mid or not lvl:
+                    continue
+                if lvl == "default":
+                    per.pop(mid, None)
+                else:
+                    per[mid] = lvl
+            clean[k] = thinking.clean_map(per)
         elif k == "continue_order":
             vals = v if isinstance(v, list) else []
             seen = set()
@@ -4446,6 +4480,9 @@ class ChatIn(pydantic.BaseModel):
     agent_memory: dict = {}
     prompt_sections: dict = {}
     agent_capabilities: dict = {}
+    # Thinking level for this turn only (default/off/low/medium/high/max);
+    # empty uses the saved per-model or global setting.
+    thinking: str = ""
 
 
 def _caps_disable_tools(caps) -> bool:
@@ -9362,15 +9399,25 @@ async def _run_harness_agent(agent: dict, ctx: dict, c, fwd: dict,
         await transport.start(acp.handle_frame)
         await acp.initialize()
         mcp = harness_local.farm_mcp_server(key, chat_id=str(agent.get("parent_chat") or ""))
-        sid = await acp.new_session(cwd, mcp_servers=mcp)
+        _new = await acp.new_session_full(cwd, mcp_servers=mcp)
+        sid = str(_new.get("sessionId") or "")
+        if not sid:
+            raise assistant_acp.AcpError("session/new returned no sessionId")
+        _copts = _new.get("configOptions") or []
         if harness_model:
             try:
-                await acp.set_config_option(sid, "model", harness_model)
+                _r = await acp.set_config_option(sid, "model", harness_model)
+                if isinstance(_r, dict) and _r.get("configOptions"):
+                    _copts = _r["configOptions"]
             except Exception:
                 try:
                     await acp.set_model(sid, harness_model)
                 except Exception:
                     pass
+        _tl = thinking.level_for(settings, model)
+        _alog("agent_thinking agent=%s model=%s level=%s %s",
+              agent.get("id"), model, _tl,
+              await thinking.acp_apply(acp, sid, _tl, _copts))
         try:
             await acp.set_mode(
                 sid, "bypassPermissions" if settings.get("bypass_permissions")
@@ -9440,6 +9487,21 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     else:
         base = _gateway_url("")
         headers = fwd
+    try:
+        _sub_settings = _load_settings(agent.get("owner") or "",
+                                       agent.get("store_key") or "")
+    except Exception:  # noqa: BLE001
+        _sub_settings = {}
+    # The turn's /think override applies only when the sub-agent runs the
+    # same model as the chat; other models use their saved level.
+    _tp_sub = thinking.Plan(
+        str(payload_model),
+        thinking.level_for(_sub_settings, str(model),
+                           getattr(c, "thinking", "")
+                           if str(model) == str(getattr(c, "model", ""))
+                           else ""),
+        _thinking_kind(base, str((provider or {}).get("kind") or "")),
+        str(base))
     c.agent_memory = agent.get("memory") or {}
     c.agent_capabilities = agent.get("capabilities") or []
     if _caps_disable_tools(c.agent_capabilities):
@@ -9548,33 +9610,48 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                             slot["arguments"] += str(fn["arguments"])
 
                 try:
-                    async with client.stream(
-                            "POST", _openai_chat_url(base),
-                            json=payload, headers=headers) as r:
-                        if r.status_code != 200:
-                            body = (await r.aread()).decode("utf-8", "replace")
-                            raise RuntimeError(_model_failure_text(
-                                f"HTTP {r.status_code}: {body[:500]}", model))
-                        ctype = (r.headers.get("content-type") or "").lower()
-                        if "text/event-stream" not in ctype:
-                            ev = json.loads(await r.aread())
-                            choice = (ev.get("choices") or [{}])[0]
-                            await absorb(choice.get("message") or {})
-                        else:
-                            async for line in r.aiter_lines():
-                                t = (line or "").strip()
-                                if not t.startswith("data:"):
+                    # Thinking fallback: a rejected thinking spelling is resent
+                    # with the next rung here, without using a model retry.
+                    while True:
+                        async with client.stream(
+                                "POST", _openai_chat_url(base),
+                                json=_tp_sub.apply(payload),
+                                headers=headers) as r:
+                            if r.status_code != 200:
+                                body = (await r.aread()).decode("utf-8", "replace")
+                                if _tp_sub.step_down(r.status_code, body):
+                                    _alog("thinking_fallback agent=%s model=%s "
+                                          "level=%s now=%s", aid, payload_model,
+                                          _tp_sub.level, _tp_sub.describe(),
+                                          level=logging.WARNING)
+                                    assistant_agents.add_step(
+                                        aid, "retry", "thinking",
+                                        _tp_sub.describe()[:400])
+                                    assistant_agents.reset_live(aid)
                                     continue
-                                data = t[5:].strip()
-                                if data == "[DONE]":
-                                    break
-                                try:
-                                    ev = json.loads(data)
-                                except Exception:
-                                    continue
-                                ch = ev.get("choices") or []
-                                if ch:
-                                    await absorb(ch[0].get("delta") or {})
+                                raise RuntimeError(_model_failure_text(
+                                    f"HTTP {r.status_code}: {body[:500]}", model))
+                            ctype = (r.headers.get("content-type") or "").lower()
+                            if "text/event-stream" not in ctype:
+                                ev = json.loads(await r.aread())
+                                choice = (ev.get("choices") or [{}])[0]
+                                await absorb(choice.get("message") or {})
+                            else:
+                                async for line in r.aiter_lines():
+                                    t = (line or "").strip()
+                                    if not t.startswith("data:"):
+                                        continue
+                                    data = t[5:].strip()
+                                    if data == "[DONE]":
+                                        break
+                                    try:
+                                        ev = json.loads(data)
+                                    except Exception:
+                                        continue
+                                    ch = ev.get("choices") or []
+                                    if ch:
+                                        await absorb(ch[0].get("delta") or {})
+                        break
                     text = "".join(content_parts)
                     reasoning = "".join(reasoning_parts)
                     last_err = None
@@ -10705,6 +10782,22 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                       "headers": dict(fwd)}] + list(fallbacks or []))
         _ti = 0
         req_headers = dict(fwd)
+        # Thinking control: one ladder per (model, base) for this turn, so a
+        # rejected spelling is not retried on later tool rounds.
+        _tplans: dict = {}
+
+        def _tplan(settings_):
+            tid = (str(getattr(c, "model", "") or model) if _ti == 0
+                   else str(_targets[_ti].get("id") or model))
+            k = (tid, str(base))
+            if k not in _tplans:
+                _tplans[k] = thinking.Plan(
+                    str(model),
+                    thinking.level_for(settings_, tid,
+                                       getattr(c, "thinking", "")),
+                    _thinking_kind(base, provider_kind if _ti == 0 else ""),
+                    str(base))
+            return _tplans[k]
         ev_owner = _owner(request)
         ev_session = getattr(c, "chat_id", "") or session
         try:
@@ -10819,6 +10912,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     payload["tools"] = _strict_tools(round_tools)
                 if int(getattr(c, "max_tokens", 0) or 0) > 0:
                     payload["max_tokens"] = int(c.max_tokens)
+                _tp = _tplan(_tsettings)
+                payload = _tp.apply(payload)
                 # Leave temperature/max_tokens to the model's own
                 # llama-server launch flags. Assistant never overrides them.
                 content_parts = []
@@ -10878,6 +10973,17 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                     "message") or body[:500]
                             except Exception:
                                 detail = body[:500] or str(r.status_code)
+                            if (not emitted
+                                    and _tp.step_down(r.status_code, detail)):
+                                _alog("thinking_fallback model=%s level=%s "
+                                      "status=%s now=%s error=%s", model,
+                                      _tp.level, r.status_code,
+                                      _tp.describe(), str(detail)[:200],
+                                      level=logging.WARNING)
+                                await q.put(("event", {"thinking_info": {
+                                    "level": _tp.level, "model": str(model),
+                                    "status": _tp.describe()}}))
+                                continue
                             if (_is_quota_error(r.status_code, detail)
                                     and _ti + 1 < len(_targets) and not emitted):
                                 _prev = _targets[_ti]["id"]
@@ -11671,13 +11777,19 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 # cookie, so request_key() alone is empty and the MCP server
                 # was silently omitted. _store_key resolves the cookie.
                 mcp = harness_local.farm_mcp_server(_store_key(request) or "", chat_id=str(getattr(c, "chat_id", "") or ""))
-                sid = await acp.new_session(cwd, mcp_servers=mcp)
+                _new = await acp.new_session_full(cwd, mcp_servers=mcp)
+                sid = str(_new.get("sessionId") or "")
+                if not sid:
+                    raise assistant_acp.AcpError(
+                        "session/new returned no sessionId")
             except Exception:
                 await transport.close()
                 raise
             entry = {"definition": backend_id, "transport": transport,
                      "acp": acp, "session_id": sid, "cwd": cwd,
-                     "used": time.time()}
+                     "used": time.time(),
+                     "config_options": _new.get("configOptions") or [],
+                     "thinking_state": {}}
             _LOCAL_ACP[(owner, session_key)] = entry
             is_new = True
             if c.chat_id:
@@ -11695,12 +11807,26 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
             pass
         if harness_model:
             try:
-                await acp.set_config_option(sid, "model", harness_model)
+                _r = await acp.set_config_option(sid, "model", harness_model)
+                if isinstance(_r, dict) and _r.get("configOptions"):
+                    entry["config_options"] = _r["configOptions"]
             except Exception:
                 try:
                     await acp.set_model(sid, harness_model)
                 except Exception:
                     pass
+        _tmodel = "harness:" + backend_id + (
+            (":" + harness_model) if harness_model else "")
+        _tl = thinking.level_for(settings, _tmodel,
+                                 getattr(c, "thinking", ""))
+        _tstat = await thinking.acp_apply(
+            acp, sid, _tl, entry.get("config_options") or [],
+            entry.setdefault("thinking_state", {}))
+        _alog("backend_local_thinking backend=%s model=%s level=%s %s",
+              backend_id, harness_model or "-", _tl, _tstat)
+        if _tl != "default" and ("default" in _tstat
+                                 or "failed" in _tstat):
+            yield _sse({"thinking_info": {"level": _tl, "status": _tstat}})
         q: asyncio.Queue = asyncio.Queue()
         try:
             from farm_addons import tool_events as _tool_events
@@ -12121,6 +12247,13 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                                         + "User: " + last_user)
                                        if new_session else last_user),
                               "harness_model": _hm,
+                              # Companions that know thinking control apply
+                              # it to the agent; older ones ignore the key.
+                              "thinking": thinking.level_for(
+                                  settings,
+                                  "harness:" + backend_id
+                                  + ((":" + _hm) if _hm else ""),
+                                  getattr(c, "thinking", "")),
                               "permission_mode": ("bypassPermissions"
                                                   if settings.get("bypass_permissions")
                                                   else "default")}}
@@ -12810,14 +12943,26 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                                     read=(_cmt if _cmt > 0 else None),
                                     write=60.0, pool=60.0)
             _ti = 0
+            _tplans: dict = {}
             try:
                 while _ti < len(_plain_targets):
                     _t = _plain_targets[_ti]
                     _sent = False
+                    _tk = (str(_t["id"]), str(_t["base"]))
+                    if _tk not in _tplans:
+                        _tplans[_tk] = thinking.Plan(
+                            str(_t["model"]),
+                            thinking.level_for(_settings, str(_t["id"]),
+                                               getattr(c, "thinking", "")),
+                            _thinking_kind(_t["base"],
+                                           _pkind if _ti == 0 else ""),
+                            str(_t["base"]))
+                    _tp = _tplans[_tk]
                     async with httpx.AsyncClient(timeout=timeout) as client:
                         async with client.stream(
                                 "POST", _openai_chat_url(_t["base"]),
-                                json=dict(_plain_payload, model=_t["model"]),
+                                json=_tp.apply(dict(_plain_payload,
+                                                    model=_t["model"])),
                                 headers=_t["headers"]) as up:
                             if up.status_code != 200:
                                 body = (await up.aread()).decode()[:2000]
@@ -12826,6 +12971,18 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                                         "error", {}).get("message", body)
                                 except Exception:
                                     detail = body or f"upstream {up.status_code}"
+                                if (not _sent and _tp.step_down(
+                                        up.status_code, str(detail))):
+                                    _alog("thinking_fallback model=%s "
+                                          "level=%s status=%s now=%s",
+                                          _t["model"], _tp.level,
+                                          up.status_code, _tp.describe(),
+                                          level=logging.WARNING)
+                                    await q.put(("event", {"thinking_info": {
+                                        "level": _tp.level,
+                                        "model": str(_t["id"]),
+                                        "status": _tp.describe()}}))
+                                    continue
                                 if (_is_quota_error(up.status_code, detail)
                                         and not _sent
                                         and _ti + 1 < len(_plain_targets)):
