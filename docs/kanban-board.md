@@ -379,7 +379,11 @@ No agent edits another agent's files. Do not commit; the integrator commits.
   `board_contract`, `board_list`, `board_update`, `board_dispatch`,
   `board_decompose`, `board_retry`, `board_land`. The main chat lists boards
   and creates one when no existing board fits; sub-agents do not get these
-  tools.
+  tools unless their agent file grants them. Board tools are opt-in for
+  sub-agents: add `capabilities: [kanban]` (or `capabilities:` with
+  `kanban: true` on an indented line) to the agent file's frontmatter, or
+  turn on the agent's **Kanban (sub-agent)** chip in Farm Addons. Order:
+  defaults, then the agent file, then groups, then per-agent overrides.
 - **Automatic dispatcher.** A farm-process scheduler ticks every 5 s. When a
   board has `auto_dispatch` on and the owner has a recently authenticated board
   dispatcher (registered by any board API call, 1 h TTL), it reclaims stale

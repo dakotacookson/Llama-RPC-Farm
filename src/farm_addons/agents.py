@@ -78,6 +78,55 @@ CAPABILITIES = ("board", "kanban", "automations", "subagents",
                 "memory", "terminal", "mcp", "code", "docs",
                 "skills", "machines")
 
+# Off for a sub-agent unless its own agent file (`capabilities:` in the
+# frontmatter), one of its groups, or its Tool access toggle turns it on.
+# The main chat keeps these tools; the switch only covers sub-agents.
+OPT_IN_CAPABILITIES = ("kanban",)
+
+
+def default_capabilities() -> dict:
+    return {k: k not in OPT_IN_CAPABILITIES for k in CAPABILITIES}
+
+
+def file_capabilities(meta) -> dict:
+    """`capabilities:` from an agent file's frontmatter: a list (or comma
+    string) of names to turn on, or a name: true/false map."""
+    raw = (meta or {}).get("capabilities") if isinstance(meta, dict) else None
+    if isinstance(raw, str):
+        raw = [x for x in re.split(r"[,\s\[\]]+", raw) if x]
+    out = {}
+    if isinstance(raw, dict):
+        for k, v in raw.items():
+            k = str(k).strip()
+            if k in CAPABILITIES:
+                out[k] = (str(v).strip().lower() in ("1", "true", "yes", "on", "allow")
+                          if isinstance(v, str) else bool(v))
+    elif isinstance(raw, (list, tuple)):
+        for k in raw:
+            k = str(k).strip()
+            if k in CAPABILITIES:
+                out[k] = True
+    return out
+
+
+def file_capabilities_for(slug: str) -> dict:
+    """The capabilities an agent's own file grants: custom store file first,
+    then the built-in team role file."""
+    slug = str(slug or "").strip()
+    if not _SLUG_RE.match(slug):
+        return {}
+    try:
+        with open(os.path.join(store_dir(), slug + ".md"), encoding="utf-8") as f:
+            return file_capabilities(_frontmatter(f.read())[0])
+    except OSError:
+        pass
+    try:
+        import assistant_team
+        prof = assistant_team.team_profile(slug) or {}
+        return dict(prof.get("file_capabilities") or {})
+    except Exception:  # noqa: BLE001
+        return {}
+
 STYLES = ("general", "engineering", "roleplay", "research", "writing",
           "review")
 
@@ -372,6 +421,7 @@ def _profile(slug: str, text: str) -> dict:
         "model": "" if str(meta.get("model") or "").lower() in (
             "", "inherit") else str(meta.get("model") or ""),
         "permissions": _permissions(meta),
+        "file_capabilities": file_capabilities(meta),
         "memory": memory_for(slug, isolation(slug)),
         "custom": True,
     }

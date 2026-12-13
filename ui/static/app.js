@@ -10566,6 +10566,29 @@ function _usageProviderPills(data, detail) {
   return out;
 }
 
+/* Thinking control: per-model levels (thinking_by_model) + a global one. */
+let _asstThinkingMap = {};
+
+function _asstThinkingKey() {
+  const h = _asstSelectedHarness();
+  if (h) return "harness:" + h.id + (h.model ? ":" + h.model : "");
+  return String($("#asst-chat")?.value || (_asst.cfg || {}).chat_model || "");
+}
+
+function _asstThinkingRefresh() {
+  const sel = $("#asst-thinking");
+  if (!sel) return;
+  const key = _asstThinkingKey();
+  const v = String(_asstThinkingMap[key] || "");
+  sel.value = (v && v !== "default") ? v : "default";
+  const g = String($("#asst-thinking-level")?.value || "default");
+  if (sel.options[0]) {
+    sel.options[0].textContent = g !== "default" ? `Default (${g})` : "Model default";
+  }
+  sel.title = "Thinking for " + (key || "the selected model")
+    + ". A level the model rejects falls back to its own default.";
+}
+
 function _asstSelectedHarness() {
   const val = String($("#asst-chat")?.value || "");
   const m = val.match(/^harness:([^:]+)(?::(.+))?$/);
@@ -10917,6 +10940,19 @@ on("#asst-input-usage", "keydown", (e) => {
   if (e.key === "Enter" || e.key === " ") { e.preventDefault(); _usageOpen(false); }
 });
 on("#asst-chat", "change", _usageRenderSelected);
+on("#asst-chat", "change", _asstThinkingRefresh);
+on("#asst-thinking", "focus", _asstThinkingRefresh);
+on("#asst-thinking", "change", (e) => {
+  const key = _asstThinkingKey();
+  if (!key) return;
+  // "default" is kept as a marker so the farm clears the saved level.
+  _asstThinkingMap[key] = String(e.target.value || "default");
+  _asstScheduleSave(true);
+});
+on("#asst-thinking-level", "change", () => {
+  _asstThinkingRefresh();
+  _asstScheduleSave(true);
+});
 on("#endpoints-usage-open", "click", () => _usageOpen(true));
 on("#endpoints-usage-refresh", "click", () => loadUsageSummary(true));
 on("#usage-modal-close", "click", () => {
@@ -20910,16 +20946,26 @@ function _asstFillModelSelect(id, list, withNone) {
     _continuePrimary = id === "#asst-chat" &&
       !!(window._cmEnabled || (cm && cm.enabled));
   } catch (_) {}
+  // Pickers whose empty value means something (inherit / off): they must
+  // keep it, not fall to the first model; that silently saved a big chat
+  // model as the extraction or Dream model and loaded it.
+  const blankLabel = {
+    "#asst-extract-model": "Same as chat",
+    "#asst-dream-model": "Same as extraction",
+    "#asst-memory-route-model": "Off (keyword routing)",
+  }[id] || "";
+  if (blankLabel) withNone = true;
   sel.innerHTML = _asstModelOptionsHtml(all, withNone || _continuePrimary,
-                                         id === "#asst-chat" || id === "#asst-vision") ||
+                                         ["#asst-chat", "#asst-vision", "#asst-extract-model",
+                                          "#asst-dream-model"].includes(id)) ||
     '<option value="">(none)</option>';
   if (_continuePrimary) {
     const first = sel.querySelector('option[value=""]');
     if (first) first.textContent = "(Continue primary)";
   }
-  if (id === "#asst-extract-model") {
+  if (blankLabel) {
     const first = sel.querySelector('option[value=""]');
-    if (first) first.textContent = "Same as chat";
+    if (first) first.textContent = blankLabel;
   }
   if (cur && (all.includes(cur) || String(cur).startsWith("harness:"))) {
     sel.value = cur;
@@ -20959,6 +21005,7 @@ function _asstRefreshModelSelects() {
   _asstFillModelSelect("#asst-embed", c.embedding, true);
   _asstFillModelSelect("#asst-decision", c.decision, true);
   _asstFillModelSelect("#asst-extract-model", c.chat);
+  _asstFillModelSelect("#asst-memory-route-model", c.chat);
   _asstFillModelSelect("#asst-dream-model", c.chat);
   _asstAnnotateVisionSelects();
   [["#asst-chat", "Chat model"], ["#asst-extract-model", "Extraction model"], ["#asst-dream-model", "Dream model"],
@@ -21004,6 +21051,7 @@ function _asstRenderConfig() {
   _asst.farmPlugins = Array.isArray(c.installed_plugins) ? c.installed_plugins : [];
   _asstFillModelSelect("#asst-chat", c.chat);
   _asstFillModelSelect("#asst-extract-model", c.chat);
+  _asstFillModelSelect("#asst-memory-route-model", c.chat);
   _asstFillModelSelect("#asst-dream-model", c.chat);
   const agentLabel = $("#asst-agent-label");
   if (agentLabel) agentLabel.hidden = !c.desktop_agent;
@@ -21799,6 +21847,9 @@ function _asstOpenProviderCard(id) {
   }
   $("#asst-provider-key").value = "";
   $("#asst-provider-models").value = (source.models || []).map(m => typeof m === "string" ? m : (m.id || "")).filter(Boolean).join(", ");
+  // keep a provider's roles when it is edited and saved again
+  if ($("#asst-provider-emb")) $("#asst-provider-emb").value = ((saved && saved.embedding_models) || []).join(", ");
+  if ($("#asst-provider-vision")) $("#asst-provider-vision").value = ((saved && saved.vision_models) || []).join(", ");
   _asst.providerModelDetails = Object.assign({}, (saved && saved.model_contexts) || {});
   const hint = $("#asst-provider-hint");
   const detected = Object.keys(_asst.providerModelDetails).length;
@@ -21870,7 +21921,10 @@ async function _asstSaveProvider() {
   });
   const preset = (_asst.providerCatalog || []).find(p => p.id === id);
   const baseEntry = saved || preset || {};
+  const inModels = (v) => _asstProviderModels(v).filter(m => models.includes(m));
   const entry = { id, name, base_url, api_key, models, model_details,
+    embedding_models: inModels($("#asst-provider-emb")?.value),
+    vision_models: inModels($("#asst-provider-vision")?.value),
     kind: baseEntry.kind || "openai", internal: !!baseEntry.internal };
   const next = (_asst.providers || []).filter(p => p.id !== id).concat(entry);
   try {
@@ -22055,6 +22109,9 @@ async function _asstLoadCommands() {
     }
     if (!rows.some(c => c.name === "model")) {
       rows.splice(1, 0, { name: "model", description: "Switch the base chat model" });
+    }
+    if (!rows.some(c => c.name === "think")) {
+      rows.splice(2, 0, { name: "think", description: "Thinking for this model: default, off, low, medium, high, max (/think all <level> for every model)" });
     }
     _asst.commands = rows;
   } catch (_) { _asst.commands = []; }
@@ -26535,7 +26592,7 @@ function _asstOutboxRender() {
       ${items.map((item, i) => `
         <div class="asst-queue-item">
           <span class="asst-queue-index">${i + 1}</span>
-          <span class="asst-queue-text" title="${escHtml(item.text)}">${escHtml(item.text)}</span>
+          <span class="asst-queue-text" title="${escHtml(item.text)}">${escHtml(item.text)}${item.steer ? ' <span class="hint">· joins at next step</span>' : ""}</span>
           <button type="button" class="asst-queue-remove" data-outbox-remove="${i}" title="Remove from queue" aria-label="Remove queued message">
             <i class="fa-solid fa-xmark"></i>
           </button>
@@ -26555,11 +26612,31 @@ function _asstOutboxRender() {
 
 function _asstOutboxAdd(text, reason = "") {
   const t = String(text || "").trim();
-  if (!t) return;
-  _asst.outbox.push({ text: t, ts: Date.now(), chat: _asst.chatId || "",
-                      reason: reason || (navigator.onLine ? "busy" : "offline") });
+  if (!t) return null;
+  const item = { id: "q" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+                 text: t, ts: Date.now(), chat: _asst.chatId || "",
+                 reason: reason || (navigator.onLine ? "busy" : "offline") };
+  _asst.outbox.push(item);
   _asstOutboxSave();
   _asstOutboxRender();
+  return item;
+}
+
+// Offer a queued message to the running turn: the server folds it in at its
+// next tool step and answers with user_injected, which removes it from the
+// queue. Not taken (no tool step left, or another backend): it stays queued
+// and sends after the reply as before.
+async function _asstSteer(item) {
+  if (!item || !_asst.chatId) return;
+  try {
+    const r = await api("POST", "/api/assistant/steer",
+                        { chat_id: _asst.chatId, text: item.text, id: item.id });
+    if (r && r.accepted) {
+      item.steer = true;
+      _asstOutboxSave();
+      _asstOutboxRender();
+    }
+  } catch (_) {}
 }
 
 async function _asstOutboxFlush() {
@@ -26600,6 +26677,39 @@ async function asstSend(opts = {}) {
     await _asstNewChat();
     return;
   }
+  if (text === "/think" || text.startsWith("/think ")) {
+    if (input) { input.value = ""; _asstAutoGrow(); }
+    const LV = ["default", "off", "low", "medium", "high", "max"];
+    const alias = { none: "off", nothink: "off", on: "high", xhigh: "max", minimal: "low", auto: "default" };
+    const parts = text.slice(6).trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const norm = (x) => { const y = alias[x] || x; return LV.includes(y) ? y : ""; };
+    const key = _asstThinkingKey();
+    if (!parts.length || parts[0] === "status") {
+      const own = _asstThinkingMap[key];
+      const g = $("#asst-thinking-level")?.value || "default";
+      const eff = (own && own !== "default") ? own + " (this model)"
+        : (g !== "default" ? g + " (all models)" : "model default");
+      toast(`Thinking for ${key || "this model"}: ${eff}`, "info");
+      return;
+    }
+    if (parts[0] === "all" || parts[0] === "global") {
+      const lv = norm(parts[1] || "");
+      if (!lv) { toast("Usage: /think all default|off|low|medium|high|max", "warn"); return; }
+      const gs = $("#asst-thinking-level");
+      if (gs) gs.value = lv;
+      _asstThinkingRefresh();
+      _asstScheduleSave(true);
+      toast("Thinking for all models: " + lv, "ok");
+      return;
+    }
+    const lv = norm(parts[0]);
+    if (!lv || !key) { toast("Usage: /think [default|off|low|medium|high|max|status]", "warn"); return; }
+    _asstThinkingMap[key] = lv;
+    _asstThinkingRefresh();
+    _asstScheduleSave(true);
+    toast(`Thinking for ${key}: ${lv}`, "ok");
+    return;
+  }
   if (text === "/model" || text === "/models") {
     if (input) { input.value = ""; _asstAutoGrow(); }
     _asstOpenModelPicker();
@@ -26620,9 +26730,10 @@ async function asstSend(opts = {}) {
   }
   if (_asst.busy || _asst.requestActive || _asst.streaming) {
     if (text && !(_asst.images || []).length && !(_asst.docs || []).length && !_asst.audio) {
-      _asstOutboxAdd(text, "busy");
+      const _qi = _asstOutboxAdd(text, "busy");
       if (input) { input.value = ""; _asstAutoGrow(); }
-      toast("Message queued — it will send after this reply", "ok");
+      toast("Message queued — it joins the reply at its next step, or sends after it", "ok");
+      _asstSteer(_qi);
     } else if (text) {
       toast("Wait for this reply before attaching new content", "warn");
     }
@@ -26712,8 +26823,15 @@ async function asstSend(opts = {}) {
     || (!!_savedHarness && _savedHarness !== "farm")
     || (!!_chatPinned && _chatPinned !== "farm")
     || (hasImages && String(visionModel).startsWith("harness:"));
+  // Continue mode picks the chat model on the server: the picker's model is
+  // not the one that answers, so never warm it.
+  let _cmOn = false;
+  try {
+    const cm = window._cmGetState ? window._cmGetState() : null;
+    _cmOn = !!(window._cmEnabled || (cm && cm.enabled));
+  } catch (_) {}
   const warmModels = [...new Set([
-    ...(_harnessTurn ? [] : [model]),
+    ...((_harnessTurn || _cmOn) ? [] : [model]),
     ...(!_harnessTurn && hasImages ? [visionModel] : []),
     ...(_asst.audio ? [audioModel] : []),
     ...(((_asst.docs || []).length) ? [memEmbed] : []),
@@ -26783,6 +26901,7 @@ async function asstSend(opts = {}) {
   let liveMeta = null, metaTimer = 0, idleFinalTimer = 0;
   const holder = document.createElement("div");
   holder.className = "chat-msg chat-assistant";
+  const injected = [];  // queued messages the server folded into this turn
   _asstStartThinking();
   holder.innerHTML = _asstThinkingHtml();
   $("#asst-log").appendChild(holder);
@@ -27157,7 +27276,28 @@ async function asstSend(opts = {}) {
         return;
       }
       if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
+      if (ev.user_injected) {
+        const inj = ev.user_injected || {};
+        const qi = (_asst.outbox || []).findIndex(x => x.id === inj.id);
+        if (qi >= 0) { _asst.outbox.splice(qi, 1); _asstOutboxSave(); _asstOutboxRender(); }
+        const t = String(inj.text || "");
+        if (t) {
+          injected.push(t);
+          _asst.history.push({ role: "user", content: t });
+          _asstSaveHistory().catch(() => {});
+          const ub = document.createElement("div");
+          ub.className = "chat-msg chat-user";
+          ub.textContent = t;
+          holder.parentNode?.insertBefore(ub, holder);
+        }
+        return;
+      }
       if (ev.model_info) { usedModel = String(ev.model_info.id || ""); return; }
+      if (ev.thinking_info) {
+        const ti = ev.thinking_info || {};
+        toast(`Thinking ${ti.level || ""}: ${ti.status || ""}`, "info", 6000);
+        return;
+      }
       if (ev.usage) {
         const picked = _asstSelectedHarness();
         const backend = String(ev.usage.backend || "")
@@ -28294,10 +28434,14 @@ function _asstCollectSettings() {
     collection: v("#asst-collection") || "",
     parallel_tools: (v("#asst-parallel-tools") || "auto"),
     prompt_cache: (v("#asst-prompt-cache") || "auto"),
+    thinking_level: (v("#asst-thinking-level") || "default"),
+    thinking_by_model: { ..._asstThinkingMap },
     strict_tools: !!$("#asst-strict-tools")?.checked,
     auto_reindex: !!$("#asst-repo-auto")?.checked,
     memory_graph: !!$("#asst-memory-graph")?.checked,
     memory_rerank: !!$("#asst-memory-rerank")?.checked,
+    memory_vectors: $("#asst-memory-vectors") ? !!$("#asst-memory-vectors").checked : true,
+    memory_route_model: v("#asst-memory-route-model") || "",
     extract_model: v("#asst-extract-model") || "",
     auto_dream_enabled: !!$("#asst-auto-dream")?.checked,
     dream_model: v("#asst-dream-model") || "",
@@ -28380,6 +28524,8 @@ function _asstApplySettings(s) {
   setSel("#asst-collection", s.collection);
   if (s.memory_graph != null && $("#asst-memory-graph")) $("#asst-memory-graph").checked = !!s.memory_graph;
   if (s.memory_rerank != null && $("#asst-memory-rerank")) $("#asst-memory-rerank").checked = !!s.memory_rerank;
+  if ($("#asst-memory-vectors")) $("#asst-memory-vectors").checked = s.memory_vectors !== false;
+  if ($("#asst-memory-route-model")) $("#asst-memory-route-model").value = s.memory_route_model || "";
   if ($("#asst-extract-model")) $("#asst-extract-model").value = s.extract_model || "";
   if (s.auto_dream_enabled != null && $("#asst-auto-dream")) $("#asst-auto-dream").checked = !!s.auto_dream_enabled;
   if ($("#asst-dream-model")) $("#asst-dream-model").value = s.dream_model || "";
@@ -28389,6 +28535,10 @@ function _asstApplySettings(s) {
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
   if (s.parallel_tools && $("#asst-parallel-tools")) $("#asst-parallel-tools").value = s.parallel_tools;
   if (s.prompt_cache && $("#asst-prompt-cache")) $("#asst-prompt-cache").value = s.prompt_cache;
+  if ($("#asst-thinking-level")) $("#asst-thinking-level").value = s.thinking_level || "default";
+  _asstThinkingMap = (s.thinking_by_model && typeof s.thinking_by_model === "object")
+    ? { ...s.thinking_by_model } : {};
+  _asstThinkingRefresh();
   if ($("#asst-strict-tools")) $("#asst-strict-tools").checked = s.strict_tools === true;
   if ($("#asst-repo-auto")) $("#asst-repo-auto").checked = s.auto_reindex === true;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
@@ -28674,6 +28824,8 @@ on("#asst-compact-pct", "change", () => { _asstScheduleSave(true); _asstUpdateCo
 on("#asst-compaction-mode", "change", () => { _asstScheduleSave(true); });
 on("#asst-memory-graph", "change", () => { _asstScheduleSave(true); });
 on("#asst-memory-rerank", "change", () => { _asstScheduleSave(true); });
+on("#asst-memory-vectors", "change", () => { _asstScheduleSave(true); });
+on("#asst-memory-route-model", "change", () => { _asstScheduleSave(true); });
 on("#asst-extract-model", "change", () => { _asstScheduleSave(true); });
 on("#asst-auto-dream", "change", () => { _asstScheduleSave(true); });
 on("#asst-dream-model", "change", () => { _asstScheduleSave(true); });

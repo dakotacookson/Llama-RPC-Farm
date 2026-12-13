@@ -64,6 +64,7 @@ _SECRET_PATTERNS = [
     re.compile(r"(github_pat_[A-Za-z0-9_]{8,})"),
     re.compile(r"(Bearer\s+[A-Za-z0-9._\-]{8,})", re.I),
     re.compile(r"((?:password|token|secret|api[_-]?key)\s*[=:]\s*)([^\s,;\"']{4,})", re.I),
+    re.compile(r"\bgh([pousr])_[A-Za-z0-9]{8,}"),
 ]
 
 
@@ -80,6 +81,7 @@ def redact(text) -> str:
     s = _SECRET_PATTERNS[2].sub("github_pat_***", s)
     s = _SECRET_PATTERNS[3].sub("Bearer ***", s)
     s = _SECRET_PATTERNS[4].sub(lambda m: m.group(1) + "***", s)
+    s = _SECRET_PATTERNS[5].sub(lambda m: "gh" + m.group(1) + "_***", s)
     return s
 
 

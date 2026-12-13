@@ -97,9 +97,16 @@ def _parse(text: str) -> tuple[dict, str]:
         if indented and current == "permission":
             meta.setdefault("permission", {})[key] = val
             continue
+        if indented and current == "capabilities":
+            if isinstance(meta.get("capabilities"), dict):
+                meta["capabilities"][key] = val
+            continue
         current = key
         if key == "permission" and not val:
             meta[key] = {}
+        elif key == "capabilities":
+            # `capabilities: [kanban, board]` or an indented name: true map
+            meta[key] = val if val else {}
         elif key in ("description", "model", "mode", "temperature"):
             meta[key] = val
     return meta, body
@@ -126,6 +133,14 @@ def _permissions(meta: dict) -> list:
         act = "shell" if str(action) in ("bash", "shell") else str(action)
         rules.append({"action": act, "resource": "*", "effect": e})
     return rules
+
+
+def _file_caps(meta: dict) -> dict:
+    try:
+        from farm_addons import agents
+        return agents.file_capabilities(meta)
+    except Exception:  # noqa: BLE001
+        return {}
 
 
 def _key() -> tuple:
@@ -160,6 +175,7 @@ def team_profiles() -> list:
             "model": "" if str(meta.get("model") or "").lower() in (
                 "", "inherit") else str(meta.get("model") or ""),
             "permissions": _permissions(meta),
+            "file_capabilities": _file_caps(meta),
             "team": True,
         })
     out.sort(key=lambda p: p["id"])

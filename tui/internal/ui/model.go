@@ -387,6 +387,7 @@ var localCommands = []commandSpec{
 	{"automation-create", "Open the new automation form", false},
 	{"board", "Open the owner-wide Kanban board", false},
 	{"queue", "Show, remove, or clear queued messages", false},
+	{"think", "Thinking for the current model: default, off, low, medium, high, max ('/think all <level>' for every model)", false},
 	{"retry", "Resend the last message if it was interrupted", false},
 	{"reload", "Reload everything from the farm", false},
 	{"help", "Show all commands", false},
@@ -662,6 +663,86 @@ func (m *Model) loadAppTheme() tea.Cmd {
 		}
 		return appThemeMsg{fmt.Sprint(out["theme_family"]), fmt.Sprint(out["theme_mode"])}
 	}
+}
+
+var thinkingLevels = []string{"default", "off", "low", "medium", "high", "max"}
+
+func normThinking(v string) string {
+	v = strings.ToLower(strings.TrimSpace(v))
+	switch v {
+	case "none", "nothink", "no", "false", "disabled":
+		return "off"
+	case "on", "true":
+		return "high"
+	case "xhigh", "ultra":
+		return "max"
+	case "minimal", "min":
+		return "low"
+	case "med":
+		return "medium"
+	case "auto":
+		return "default"
+	}
+	for _, l := range thinkingLevels {
+		if v == l {
+			return v
+		}
+	}
+	return ""
+}
+
+// thinkingKey is the model id the farm uses for per-model thinking levels:
+// harness:<backend>[:<model>] for harness turns, else the chat model.
+func (m *Model) thinkingKey() string {
+	if m.backend != "" && m.backend != "farm" {
+		k := "harness:" + m.backend
+		if m.harnessModel != "" {
+			k += ":" + m.harnessModel
+		}
+		return k
+	}
+	return m.currentModel()
+}
+
+// thinkingFor returns the saved level for a model and where it came from.
+func (m *Model) thinkingFor(key string) (string, string) {
+	if l := normThinking(m.settings.ThinkingByModel[key]); l != "" && l != "default" {
+		return l, "this model"
+	}
+	if i := strings.LastIndex(key, ":"); strings.HasPrefix(key, "harness:") && i > len("harness:") {
+		if l := normThinking(m.settings.ThinkingByModel[key[:i]]); l != "" && l != "default" {
+			return l, "this harness"
+		}
+	}
+	if l := normThinking(m.settings.ThinkingLevel); l != "" && l != "default" {
+		return l, "all models"
+	}
+	return "default", "model default"
+}
+
+func (m *Model) setModelThinking(key, level string) tea.Cmd {
+	if m.settings.ThinkingByModel == nil {
+		m.settings.ThinkingByModel = map[string]string{}
+	}
+	// "default" is sent so the farm clears the saved entry.
+	m.settings.ThinkingByModel[key] = level
+	return m.saveSettingsCmd("thinking for " + key + ": " + level)
+}
+
+func (m *Model) thinkingItems(cur string) []pickerItem {
+	desc := map[string]string{
+		"default": "send nothing; the model's own default",
+		"off":     "no thinking",
+		"low":     "brief thinking",
+		"medium":  "moderate thinking",
+		"high":    "deep thinking",
+		"max":     "the most the model offers",
+	}
+	var items []pickerItem
+	for _, l := range thinkingLevels {
+		items = append(items, pickerItem{ID: l, Label: l, Desc: desc[l], Selected: l == cur})
+	}
+	return items
 }
 
 func (m *Model) currentModel() string {
@@ -1180,7 +1261,15 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, m.beginSend(msg.text)
 
+	case steerAcceptedMsg:
+		if m.busy {
+			m.notice = "queued message joins the reply at its next step"
+		}
+
 	case chatLoadedMsg:
+		// A reload of the chat already open (the server's "saved" event after
+		// a turn or a stop) must keep what the user queued for it.
+		sameChat := m.chat.ID != "" && m.chat.ID == msg.chat.ID
 		m.chat = msg.chat
 		m.backend = msg.chat.Backend
 		m.follow = true
@@ -1229,10 +1318,12 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.curIndex = -1
 		m.agents = nil
 		m.todos = nil
-		m.queue = nil
-		m.pendingImages = nil
-		m.pendingImageNames = nil
-		m.pendingDocs = nil
+		if !sameChat {
+			m.queue = nil
+			m.pendingImages = nil
+			m.pendingImageNames = nil
+			m.pendingDocs = nil
+		}
 		m.refresh()
 		cmds = append(cmds, m.animCmd(), m.loadAgents(), m.listenAgents())
 		cmds = append(cmds, m.loadTodos(), m.loadCapacity(m.currentModel()))
@@ -2427,6 +2518,12 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if k == "enter" {
 		text := strings.TrimSpace(m.input.Value())
 		if text == "" {
+			// Idle (e.g. after a stop) with messages queued: Enter sends the next.
+			if !m.busy && len(m.queue) > 0 {
+				next := m.queue[0]
+				m.queue = m.queue[1:]
+				return m, m.sendChat(next)
+			}
 			return m, nil
 		}
 		m.pushHistory(text)
@@ -2440,7 +2537,7 @@ func (m *Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			m.err = ""
 			m.notice = fmt.Sprintf("message queued (%d)", len(m.queue))
 			m.refresh()
-			return m, nil
+			return m, m.steerCmd(text)
 		}
 		return m, m.sendChat(text)
 	}
@@ -2683,6 +2780,9 @@ func (m *Model) handleStreamEvent(ev map[string]any) {
 	if _, ok := ev["agents_wait"]; ok {
 		m.status = "waiting for sub-agents…"
 	}
+	if inj, ok := ev["user_injected"].(map[string]any); ok {
+		m.applyInjected(fmt.Sprint(inj["text"]))
+	}
 	if _, ok := ev["reasoning_start"]; ok {
 		if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
 			msg := &m.chat.Messages[m.curIndex]
@@ -2714,6 +2814,9 @@ func (m *Model) handleStreamEvent(ev map[string]any) {
 		if id, _ := mi["id"].(string); id != "" {
 			m.usedModel = id
 		}
+	}
+	if ti, ok := ev["thinking_info"].(map[string]any); ok {
+		m.status = "thinking " + fmt.Sprint(ti["level"]) + ": " + fmt.Sprint(ti["status"])
 	}
 	if tu, ok := ev["tool_update"].(map[string]any); ok {
 		m.applyToolUpdate(tu)
@@ -4630,6 +4733,64 @@ func (m *Model) openQueuePicker() tea.Cmd {
 	return nil
 }
 
+type steerAcceptedMsg struct{ text string }
+
+// steerCmd offers a message queued during a reply to the running turn. The
+// server folds it in at the next tool step (user_injected) or declines, and
+// then it sends after the reply as before.
+func (m *Model) steerCmd(text string) tea.Cmd {
+	chatID := m.chat.ID
+	if chatID == "" || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	client := m.client
+	return func() tea.Msg {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		var r struct {
+			Accepted bool `json:"accepted"`
+		}
+		if err := client.Post(ctx, "/api/assistant/steer",
+			map[string]any{"chat_id": chatID, "text": text}, &r); err != nil || !r.Accepted {
+			return nil
+		}
+		return steerAcceptedMsg{text: text}
+	}
+}
+
+// applyInjected handles user_injected: the running turn took a queued
+// message. Drop it from the queue and show it before the reply in progress.
+func (m *Model) applyInjected(text string) {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return
+	}
+	for i, q := range m.queue {
+		if strings.TrimSpace(q) == text {
+			m.queue = append(m.queue[:i], m.queue[i+1:]...)
+			break
+		}
+	}
+	msg := api.Message{Role: "user", Content: text}
+	if m.curIndex >= 0 && m.curIndex < len(m.chat.Messages) {
+		m.chat.Messages = append(m.chat.Messages[:m.curIndex],
+			append([]api.Message{msg}, m.chat.Messages[m.curIndex:]...)...)
+		m.curIndex++
+	} else {
+		m.chat.Messages = append(m.chat.Messages, msg)
+	}
+	m.notice = "queued message joined the reply"
+}
+
+// queueHint is the help line under the queue: while idle (after a stop)
+// Enter on an empty prompt sends the next queued message.
+func queueHint(busy bool) string {
+	if busy {
+		return "  sends after this reply · ctrl+q pick · /queue clear"
+	}
+	return "  enter sends next · esc remove last · ctrl+q pick · /queue clear"
+}
+
 // removeLastQueued pops the newest queued message (Esc when idle).
 func (m *Model) removeLastQueued() {
 	if len(m.queue) == 0 {
@@ -4750,6 +4911,12 @@ func (m *Model) buildSettingsPicker() *listPicker {
 	add("continue_order", "Continue order", _orDash(strings.Join(s.ContinueOrder, ", ")))
 	add("parallel_tools", "Parallel tool calls", _orDash(s.ParallelTools))
 	add("prompt_cache", "Prompt caching", _orDash(s.PromptCache))
+	add("thinking", "Thinking (all models)", func() string {
+		if l := normThinking(s.ThinkingLevel); l != "" {
+			return l
+		}
+		return "default"
+	}())
 	add("strict_tools", "Strict tool JSON", _onOff(s.StrictTools))
 	add("auto_reindex", "Auto-reindex workspace", _onOff(s.AutoReindex))
 	add("assistant_name", "Assistant name", _orDash(s.AssistantName))
@@ -5154,6 +5321,12 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 					Selected: m.settings.DreamModel == id})
 			}
 			return m.openSettingsValue("dream_model", "Dream model", false, items)
+		case "thinking":
+			cur := normThinking(m.settings.ThinkingLevel)
+			if cur == "" {
+				cur = "default"
+			}
+			return m.openSettingsValue("thinking", "Thinking for all models (per-model: /think)", false, m.thinkingItems(cur))
 		case "prompt_cache":
 			items := []pickerItem{
 				{ID: "auto", Label: "Auto (local + OpenAI)", Selected: m.settings.PromptCache == "" || m.settings.PromptCache == "auto"},
@@ -5284,6 +5457,13 @@ func (m *Model) applyListPicker(lp *listPicker) tea.Cmd {
 			m.settings.ExtractModel = first
 		case "prompt_cache":
 			m.settings.PromptCache = first
+		case "thinking":
+			m.settings.ThinkingLevel = first
+		case "thinking-model":
+			if first == "" {
+				return nil
+			}
+			return m.setModelThinking(m.thinkingKey(), first)
 		case "parallel_tools":
 			m.settings.ParallelTools = first
 		case "dream_model":
@@ -6116,6 +6296,32 @@ func (m *Model) runCommand(line string) tea.Cmd {
 		default:
 			return m.noticeCmd("usage: /queue [list|clear|remove <number>]")
 		}
+	case "think", "thinking":
+		parts := strings.Fields(strings.ToLower(arg))
+		key := m.thinkingKey()
+		if len(parts) == 0 {
+			cur, _ := m.thinkingFor(key)
+			if l := normThinking(m.settings.ThinkingByModel[key]); l == "" || l == "default" {
+				cur = "default"
+			}
+			return m.openSettingsValue("thinking-model", "Thinking for "+key, false, m.thinkingItems(cur))
+		}
+		if parts[0] == "status" {
+			l, src := m.thinkingFor(key)
+			return m.noticeCmd("thinking for " + key + ": " + l + " (" + src + ")")
+		}
+		if parts[0] == "all" || parts[0] == "global" {
+			if len(parts) < 2 || normThinking(parts[1]) == "" {
+				return m.noticeCmd("usage: /think all default|off|low|medium|high|max")
+			}
+			m.settings.ThinkingLevel = normThinking(parts[1])
+			return m.saveSettingsCmd("thinking for all models: " + m.settings.ThinkingLevel)
+		}
+		l := normThinking(parts[0])
+		if l == "" {
+			return m.noticeCmd("usage: /think [default|off|low|medium|high|max|status] or /think all <level>")
+		}
+		return m.setModelThinking(key, l)
 	case "back", "chat":
 		if m.agentViewID != "" {
 			m.agentViewID = ""
@@ -9143,7 +9349,7 @@ func (m *Model) View() string {
 	if len(m.queue) > 0 {
 		var qb strings.Builder
 		qb.WriteString(lipgloss.NewStyle().Foreground(warn).Bold(true).Render(fmt.Sprintf("Queued %d", len(m.queue))) +
-			lipgloss.NewStyle().Foreground(muted).Render("  esc remove last · ctrl+q pick · /queue clear") + "\n")
+			lipgloss.NewStyle().Foreground(muted).Render(queueHint(m.busy)) + "\n")
 		for i, q := range m.queue {
 			qb.WriteString(lipgloss.NewStyle().Foreground(muted).Render(fmt.Sprintf("%d. ", i+1)) + truncate(q, max(20, m.width-14)) + "\n")
 		}

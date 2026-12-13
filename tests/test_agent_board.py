@@ -98,3 +98,20 @@ def test_board_menu_bulk_ui():
     with open(os.path.join(HERE, "ui", "static", "style.css"),
               encoding="utf-8") as f:
         assert ".kb-bm-row.selected" in f.read()
+
+
+def test_board_tools_opt_in_for_subagent():
+    granted = types.SimpleNamespace(terminal_enabled=False, collection="",
+                                    embedding_model="", mcp_servers=[],
+                                    agent_capabilities={"kanban": True})
+    ctx = {"terminal_installed": False, "mcp": []}
+    sub, _ = assistant._assistant_tool_specs(
+        ctx, granted, allow_agents=False, for_subagent=True)
+    assert "contract_set" in {t["function"]["name"] for t in sub}
+
+
+def test_agent_file_grants_kanban():
+    from farm_addons import agents
+    assert agents.default_capabilities()["kanban"] is False
+    assert agents.file_capabilities({"capabilities": ["kanban"]}) == {"kanban": True}
+    assert agents.file_capabilities({"capabilities": {"kanban": "false"}}) == {"kanban": False}

@@ -135,6 +135,10 @@ type Settings struct {
 	HarnessModel       string            `json:"harness_model"`
 	BoardUnifiedModel  *bool             `json:"board_unified_model,omitempty"`
 	AgentModels        map[string]string `json:"agent_models,omitempty"`
+	// Thinking control: global level and per-model overrides
+	// (default/off/low/medium/high/max). "default" clears a model's entry.
+	ThinkingLevel   string            `json:"thinking_level,omitempty"`
+	ThinkingByModel map[string]string `json:"thinking_by_model,omitempty"`
 }
 
 type Theme struct {

@@ -2495,7 +2495,7 @@ technical | bugs, errors, login problems</textarea></label>
               </div>
               <div class="row" id="addons-agent-capabilities" style="gap:6px;flex-wrap:wrap">
                 <button type="button" class="hw-chip active" data-capability="board"><span class="chip-name">Board</span></button>
-                <button type="button" class="hw-chip active" data-capability="kanban"><span class="chip-name">Kanban</span></button>
+                <button type="button" class="hw-chip" data-capability="kanban" title="Sub-agents only: board cards, dispatch and the run contract. Off unless this agent's file (capabilities: [kanban]), a group or this switch turns it on. The main chat always has them."><span class="chip-name">Kanban (sub-agent)</span></button>
                 <button type="button" class="hw-chip active" data-capability="automations"><span class="chip-name">Automations</span></button>
                 <button type="button" class="hw-chip active" data-capability="subagents"><span class="chip-name">Sub-agents</span></button>
                 <button type="button" class="hw-chip active" data-capability="memory"><span class="chip-name">Memory</span></button>
@@ -3269,6 +3269,17 @@ technical | bugs, errors, login problems</textarea></label>
             </div>
             <div class="row asst-actions">
               <span id="asst-mode" class="hint"></span>
+              <label class="hint asst-thinking-wrap" title="Thinking for the selected model. Default sends nothing; a level the model rejects falls back to its own default.">
+                <i class="fa-solid fa-brain"></i>
+                <select id="asst-thinking" aria-label="Thinking level for the selected model">
+                  <option value="default">Model default</option>
+                  <option value="off">Off</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="max">Max</option>
+                </select>
+              </label>
               <span class="hint" style="opacity:.65">Type / for commands</span>
               <span class="usage-inline" id="asst-input-usage" title="Selected model usage" role="button" tabindex="0">
                 <i class="fa-solid fa-gauge-high"></i><span>Usage loading…</span>
@@ -3383,9 +3394,13 @@ technical | bugs, errors, login problems</textarea></label>
                     <label>Extraction model
                       <select id="asst-extract-model"><option value="">Same as chat</option></select>
                     </label>
+                    <label title="Asked which memory lane to search when the keyword router is unsure. Off: keyword routing only, no extra model load.">Memory routing model
+                      <select id="asst-memory-route-model"><option value="">Off (keyword routing)</option></select>
+                    </label>
                     <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
                       <label class="hw-chip" title="Add temporal/entity-graph facts to recall"><input type="checkbox" id="asst-memory-graph"><span class="chip-name">temporal graph</span></label>
                       <label class="hw-chip" title="Rerank fused recall locally (ONNX if configured, else lexical)"><input type="checkbox" id="asst-memory-rerank"><span class="chip-name">rerank recall</span></label>
+                      <label class="hw-chip" title="Embed brain records with the embedding model and blend meaning matches with the word search"><input type="checkbox" id="asst-memory-vectors" checked><span class="chip-name">vector recall</span></label>
                       <span id="asst-rerank-status" class="hint"></span>
                       <button type="button" class="small" id="asst-rerank-download" hidden><i class="fa-solid fa-download"></i> Download ONNX model</button>
                     </div>
@@ -3422,6 +3437,17 @@ technical | bugs, errors, login problems</textarea></label>
                   <h3>Generation</h3>
                   <label>Assistant name <input id="asst-name" placeholder="e.g. Jenny" maxlength="80"></label>
                   <p class="hint" style="margin-top:2px">Your assistant's name for this account. It's added to the system prompt so the model knows what to call itself (e.g. “Your name is Jenny”).</p>
+                  <label>Thinking (all models)
+                    <select id="asst-thinking-level">
+                      <option value="default">Model default (send nothing)</option>
+                  <option value="off">Off</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="max">Max</option>
+                    </select>
+                  </label>
+                  <p class="hint" style="margin-top:2px">Used for every model without its own level (set per model with the brain picker under the message box, or /think). Local models get chat-template thinking flags, API models reasoning effort, Claude/Codex harnesses their own effort option. If a model rejects a level, the farm retries with the next spelling and finally the model's own default.</p>
                   <label>Prompt caching
                     <select id="asst-prompt-cache">
                       <option value="auto">Auto (local + OpenAI)</option>
@@ -3516,6 +3542,8 @@ technical | bugs, errors, login problems</textarea></label>
                               <span id="asst-provider-hint" class="hint"></span>
                             </div>
                             <label>Models <textarea id="asst-provider-models" rows="3" placeholder="model-a, model-b"></textarea></label>
+                            <label>Embedding models <input id="asst-provider-emb" placeholder="from Models, used for memory (e.g. text-embedding-3-small)" autocomplete="off"></label>
+                            <label>Vision models <input id="asst-provider-vision" placeholder="from Models, accept images" autocomplete="off"></label>
                             <div id="asst-provider-usage" class="hint" style="margin-top:8px"></div>
                             <p class="hint" style="margin:12px 0 4px; font-weight:600">Loaded models</p>
                             <div id="asst-provider-model-cards" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px"></div>

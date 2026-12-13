@@ -87,6 +87,17 @@ class SSOError(Exception):
 
 # ---------------- configuration ----------------
 
+def _settings_locked(fn):
+    """Hold the settings.yaml lock for a whole load..modify..dump."""
+    import functools
+
+    @functools.wraps(fn)
+    def wrapper(*a, **kw):
+        with settings_store.SETTINGS_LOCK:
+            return fn(*a, **kw)
+    return wrapper
+
+
 def _load():
     return settings_store._load_settings_yaml_preserving(
         settings_store.SETTINGS_FILE)
@@ -244,6 +255,7 @@ def admin_view():
     return c
 
 
+@_settings_locked
 def save_config(data):
     """Validate and persist the whole SSO block. Returns admin_view()."""
     import secrets_vault as v
@@ -677,6 +689,7 @@ def is_sso_login(name):
     return n.startswith("SSO_")
 
 
+@_settings_locked
 def upsert_key(p, ident, groups, admin):
     """Find or create the access key for (provider, subject).
 
