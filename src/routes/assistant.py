@@ -258,7 +258,7 @@ _SETTINGS_KEYS = {
     "planner_model", "harness_backend", "harness_model",
     "memory_graph", "memory_rerank", "memory_vectors", "memory_route_model", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
     "continue_mode", "continue_order", "parallel_tools", "prompt_cache", "strict_tools", "auto_reindex",
-    "thinking_level", "thinking_by_model",
+    "thinking_level", "thinking_by_model", "composer_model",
 }
 
 _BOOL_SETTINGS = {

@@ -10573,9 +10573,14 @@ function _asstContinueOn() {
   return st ? !!st.enabled : !!window._cmEnabled;
 }
 
+// Last model picked in the composer: new chats start on it, and it is saved
+// in the user's settings so it survives restarts and other devices.
+let _asstComposerModel = "";
+
 function _asstChatModelOverride() {
   if (_asstContinueOn()) return "";
-  return String((_asst.activeChatMeta || {}).model_override || "");
+  return String((_asst.activeChatMeta || {}).model_override
+    || _asstComposerModel || "");
 }
 
 function _asstChatModelRefresh() {
@@ -10583,7 +10588,8 @@ function _asstChatModelRefresh() {
   const src = $("#asst-chat");
   if (!sel) return;
   const cont = _asstContinueOn();
-  const ovr = String((_asst.activeChatMeta || {}).model_override || "");
+  const ovr = String((_asst.activeChatMeta || {}).model_override
+    || _asstComposerModel || "");
   const defOpt = src && src.selectedOptions && src.selectedOptions[0];
   const defLabel = defOpt ? (defOpt.textContent || defOpt.value) : "";
   // Rebuild from the settings Chat list (same ids, groups and labels).
@@ -10991,27 +10997,24 @@ on("#asst-chat", "change", _asstThinkingRefresh);
 on("#asst-chat", "change", _asstChatModelRefresh);
 on("#asst-chat-model", "change", async (e) => {
   const val = String(e.target.value || "");
-  let id = _asstChatId();
-  if (!id) {
-    // A brand-new chat has no backing record yet: create it now.
+  // Sticky choice for new chats (saved in settings).
+  _asstComposerModel = val;
+  _asstScheduleSave(true);
+  // The open chat keeps its own copy, so switching back to it later shows
+  // the model it was using even after another pick.
+  const id = _asstChatId();
+  if (id) {
     try {
-      const c = await api("POST", "/api/assistant/chats", { title: "" });
-      _asst.chatId = c.id;
-      _asst.activeChatMeta = c;
-      _asst.chatList = [c, ...(_asst.chatList || []).filter(x => x.id !== c.id)];
-      _asstRenderChatList();
-      id = c.id;
-    } catch (_) {}
+      await api("POST", `/api/assistant/chats/${encodeURIComponent(id)}/model`, { model: val });
+    } catch (err) {
+      if (err.status !== 404) {
+        toast("Could not set the chat model: " + (err.message || err), "bad");
+      }
+    }
   }
-  if (!id) { toast("Could not create the chat to set its model", "bad"); return; }
-  try {
-    await api("POST", `/api/assistant/chats/${encodeURIComponent(id)}/model`, { model: val });
-    if (_asst.activeChatMeta) _asst.activeChatMeta.model_override = val;
-    _asstChatModelRefresh();
-    toast(val ? "This chat uses " + val : "This chat uses the default model", "ok");
-  } catch (err) {
-    toast("Could not set the chat model: " + (err.message || err), "bad");
-  }
+  if (_asst.activeChatMeta) _asst.activeChatMeta.model_override = val;
+  _asstChatModelRefresh();
+  toast(val ? "Using " + val + " (new chats too)" : "Using the default model", "ok");
 });
 document.addEventListener("change", (ev) => {
   if (ev.target && ev.target.id === "cm-enabled") setTimeout(_asstChatModelRefresh, 0);
@@ -26375,6 +26378,15 @@ async function _asstSaveHistory() {
       // Create the backing chat without clearing the message we are saving.
       const c = await api("POST", "/api/assistant/chats", { title: "" });
       _asst.chatId = c.id;
+      // Record the model this chat started on (the sticky composer pick).
+      const _startModel = _asstContinueOn() ? "" : String(_asstComposerModel || "");
+      if (_startModel) {
+        try {
+          await api("POST", `/api/assistant/chats/${encodeURIComponent(c.id)}/model`, { model: _startModel });
+          c.model_override = _startModel;
+        } catch (_) {}
+      }
+      if (!_asst.activeChatMeta) _asst.activeChatMeta = c;
       _asst.chatList = [c, ...(_asst.chatList || []).filter(x => x.id !== c.id)];
       _asstRenderChatList();
     }
@@ -28540,6 +28552,7 @@ function _asstCollectSettings() {
     prompt_cache: (v("#asst-prompt-cache") || "auto"),
     thinking_level: (v("#asst-thinking-level") || "default"),
     thinking_by_model: { ..._asstThinkingMap },
+    composer_model: _asstComposerModel || "",
     strict_tools: !!$("#asst-strict-tools")?.checked,
     auto_reindex: !!$("#asst-repo-auto")?.checked,
     memory_graph: !!$("#asst-memory-graph")?.checked,
@@ -28642,6 +28655,7 @@ function _asstApplySettings(s) {
   if ($("#asst-thinking-level")) $("#asst-thinking-level").value = s.thinking_level || "default";
   _asstThinkingMap = (s.thinking_by_model && typeof s.thinking_by_model === "object")
     ? { ...s.thinking_by_model } : {};
+  _asstComposerModel = String(s.composer_model || "");
   _asstThinkingRefresh();
   try { _asstChatModelRefresh(); } catch (_) {}
   if ($("#asst-strict-tools")) $("#asst-strict-tools").checked = s.strict_tools === true;
