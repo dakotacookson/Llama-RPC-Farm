@@ -862,6 +862,13 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
         pr = subprocess.run([sys.executable, planner] + args + ["--scripts", out_dir], capture_output=True, text=True,
                             timeout=1800)
         if pr.returncode != 0:
+            # reports the planner could not use are not reusable probes: drop them so the next tune probes again
+            for _, path in reports:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            log("planner failed: dropped these probe reports from the cache, the next tune probes again")
             finish("done", ok=False, detail=f"planner failed: {(pr.stderr or pr.stdout).strip()[-400:]}")
             return
         plan = json.loads(pr.stdout.strip().splitlines()[-1])
