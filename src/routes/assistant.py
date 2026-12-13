@@ -948,7 +948,14 @@ def _save_providers(owner: str, key: str, vals: list) -> None:
             contexts = {m: contexts[m] for m in models if m in contexts}
         if not pid or not base.startswith(("http://", "https://")) or not models:
             continue
+        roles = {}
+        for role in ("embedding_models", "vision_models"):
+            picked = [str(m)[:120] for m in (p.get(role) or [])
+                      if str(m)[:120] in models]
+            if picked:
+                roles[role] = picked
         clean.append({
+            **roles,
             "id": pid,
             "name": str(p.get("name") or pid)[:120],
             "base_url": base[:500],
@@ -1468,12 +1475,25 @@ def _provider_model_details(p: dict) -> tuple[list[str], dict]:
 
 
 def _merge_provider_models(ctx: dict, providers) -> None:
+    """Provider models join the pickers by role: embedding models go only to
+    the embedding list, vision models to vision (and chat), the rest to chat."""
     chat = ctx.setdefault("chat", [])
     for p in (providers or []):
         pid = str(p.get("id") or "")
         models, _ = _provider_model_details(p)
+        emb = set(p.get("embedding_models") or [])
+        vis = set(p.get("vision_models") or [])
         for m in models:
             mid = "prov:" + pid + ":" + str(m)
+            if m in emb:
+                lst = ctx.setdefault("embedding", [])
+                if mid not in lst:
+                    lst.append(mid)
+                continue
+            if m in vis:
+                lst = ctx.setdefault("vision", [])
+                if mid not in lst:
+                    lst.append(mid)
             if mid not in chat:
                 chat.append(mid)
 
@@ -5796,7 +5816,12 @@ _NOTE_SAVE_TOOL = {
 
 
 _BOARD_SCRIPT = r'''#!/usr/bin/env python3
-import argparse, base64, fcntl, json, os, time
+import argparse, base64, json, os, time
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 EVENTS = os.path.join(ROOT, "events.jsonl")
@@ -5809,8 +5834,20 @@ def b64(v):
 
 def lock(exclusive):
     f = open(LOCK, "a+")
-    fcntl.flock(f.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    if fcntl is not None:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    else:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
     return f
+
+def unlock(f):
+    if fcntl is not None:
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    else:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    f.close()
 
 def read_events(since, limit):
     out = []
@@ -5858,7 +5895,7 @@ def cmd_post(a):
                 fh.write("\nFiles: " + ", ".join(files) + "\n")
         print(json.dumps({"ok": True, "seq": ev["seq"]}))
     finally:
-        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+        unlock(f)
 
 def cmd_read(a):
     f = lock(False)
@@ -5870,7 +5907,7 @@ def cmd_read(a):
                 contract = fh.read()
         print(json.dumps({"events": events, "contract": contract}))
     finally:
-        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+        unlock(f)
 
 def cmd_contract_set(a):
     text = b64(a.text_b64)[:20000]
@@ -5880,7 +5917,7 @@ def cmd_contract_set(a):
             fh.write(text)
         print(json.dumps({"ok": True}))
     finally:
-        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+        unlock(f)
 
 p = argparse.ArgumentParser()
 sub = p.add_subparsers(dest="cmd", required=True)

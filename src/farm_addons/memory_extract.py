@@ -15,6 +15,7 @@ import time
 import assistant_budget
 import model_retry
 from . import memory_brain
+import owner_locks  # noqa: E402
 
 INTERVAL = float(os.environ.get("FARM_EXTRACT_SECONDS", "3600") or 3600)
 MAX_EPISODES = int(os.environ.get("FARM_EXTRACT_MAX_EPISODES", "20") or 20)
@@ -160,6 +161,7 @@ def sweep_all():
     return out
 
 
+@owner_locks.by_owner("memory_extract")
 def extract(owner, *, completion=None, limit=None, min_confidence=None,
             now=None, force=False):
     owner = str(owner or "")
