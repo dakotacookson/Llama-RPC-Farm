@@ -111,10 +111,19 @@ def _default_completion(owner, model="", max_tokens=500,
         chat = str(settings.get("chat_model") or "")
     chosen = str(model or settings.get("extract_model") or chat or "").strip()
     if chosen.startswith("harness:"):
-        # ACP harness models need a live chat/agent session, not a one-shot
-        # completion. Fall back to a plain chat model when one is configured.
-        alt = str(chat or "").strip()
-        chosen = alt if (alt and not alt.startswith("harness:")) else ""
+        # A harness model runs as a one-shot, tool-less session (empty temp
+        # folder, no farm tools, every permission refused).
+        try:
+            import harness_oneshot
+        except Exception:  # noqa: BLE001
+            return None
+        if not harness_oneshot.available(chosen):
+            return None
+        timeout = max(30.0, float(read_timeout or 120.0) * 2)
+
+        def run_harness(prompt):
+            return harness_oneshot.complete(chosen, prompt, timeout=timeout)
+        return run_harness
     if not chosen:
         return None
     target = _target(owner, model=chosen)

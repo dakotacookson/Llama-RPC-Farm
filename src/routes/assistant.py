@@ -8830,8 +8830,9 @@ async def _execute_tool_text(name, args, spec, user, session,
         tool = spec.get("tool")
         if tool == "brain_extract":
             from farm_addons import memory_extract
-            return json.dumps(memory_extract.extract(
-                owner, force=True, limit=int(args.get("limit") or 0) or None))
+            return json.dumps(await run_in_threadpool(
+                memory_extract.extract, owner, force=True,
+                limit=int(args.get("limit") or 0) or None))
         if tool == "brain_budget":
             import assistant_budget
             return json.dumps({"limit": assistant_budget.set_limit(
@@ -15116,7 +15117,7 @@ async def brain_extract(request: Request):
     from farm_addons import memory_extract
     owner = _owner(request)
     started = time.monotonic()
-    result = memory_extract.extract(owner, force=True)
+    result = await run_in_threadpool(memory_extract.extract, owner, force=True)
     memory_metrics.record_extract(
         owner, ok=not bool(result.get("error")),
         facts=int(result.get("facts") or 0),

@@ -588,10 +588,6 @@ def run(owner, completion=None, force=False, now=None):
     if not force and now - float(st.get("last") or 0) < iv:
         return {"ok": False, "skipped": "throttled"}
     model = _model(owner)
-    if str(model).startswith("harness:"):
-        return {"ok": False,
-                "skipped": "harness model not supported for dream; "
-                           "pick a farm/cloud model"}
     lock = _lock(owner)
     if lock is None:
         return {"ok": False, "skipped": "locked"}
