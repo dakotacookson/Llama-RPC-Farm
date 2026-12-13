@@ -7681,8 +7681,9 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
             dispatch[name] = {"kind": "board", "tool": name}
     # Kanban is opt-in for sub-agents (agents.OPT_IN_CAPABILITIES): only an
     # agent whose file, group or Tool access toggle grants it gets the
-    # contract and card tools. The main chat always has them.
-    if (caps.get("kanban") is True) if for_subagent else True:
+    # contract and card tools. The main chat has them unless its profile
+    # turns kanban off explicitly.
+    if (caps.get("kanban") is True) if for_subagent else _cap("kanban"):
         tools.append(_CONTRACT_TOOL)
         dispatch["contract_set"] = {"kind": "board", "tool": "contract_set"}
         for spec, name in _KANBAN_TOOLS:
