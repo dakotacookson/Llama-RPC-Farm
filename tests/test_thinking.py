@@ -135,9 +135,12 @@ def test_acp_apply_sets_and_restores():
     st = asyncio.run(thinking.acp_apply(acp, "s1", "high", CODEX_OPTS, state))
     assert st == "reasoning_effort=high"
     assert acp.calls == [("s1", "reasoning_effort", "high")]
-    # Option now reads high; choosing default restores the agent's own low.
-    opts = [dict(CODEX_OPTS[0], currentValue="high")]
-    asyncio.run(thinking.acp_apply(acp, "s1", "default", opts, state))
+    # Same high again: nothing to send.
+    asyncio.run(thinking.acp_apply(acp, "s1", "high", CODEX_OPTS, state))
+    assert len(acp.calls) == 1
+    # The stored options are stale (still "low" from session/new); default
+    # must still restore the agent's own starting value.
+    asyncio.run(thinking.acp_apply(acp, "s1", "default", CODEX_OPTS, state))
     assert acp.calls[-1] == ("s1", "reasoning_effort", "low")
 
 

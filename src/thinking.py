@@ -332,8 +332,11 @@ async def acp_apply(acp, session_id: str, level: str, config_options,
     if not opt:
         return "agent has no thinking option, using its default"
     oid = str(opt.get("id") or "")
-    current = str(opt.get("currentValue") or "")
-    state.setdefault("thinking_initial", current)
+    # The stored option list is from session/new: track what we set since,
+    # or a reused session would look unchanged and never be restored.
+    state.setdefault("thinking_initial", str(opt.get("currentValue") or ""))
+    current = str(state.get("thinking_current",
+                            state.get("thinking_initial") or ""))
     lvl = normalize(level) or "default"
     target = (state.get("thinking_initial") or "" if lvl == "default"
               else acp_value(lvl, opt))
@@ -346,4 +349,5 @@ async def acp_apply(acp, session_id: str, level: str, config_options,
         await acp.set_config_option(session_id, oid, target)
     except Exception as e:  # noqa: BLE001
         return f"{oid}={target} failed ({e}), using the agent default"
+    state["thinking_current"] = target
     return f"{oid}={target}"
