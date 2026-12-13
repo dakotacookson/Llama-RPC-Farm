@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import re
 import sqlite3
 import threading
@@ -125,6 +126,18 @@ def init(owner) -> dict:
         for key in ("base", "core", "history", "episodes"):
             os.makedirs(paths[key], exist_ok=True)
     return paths
+
+
+def wipe(owner) -> dict:
+    """Delete this owner's entire file brain: core, episodes, and index."""
+    paths = init(owner)
+    base = paths["base"]
+    try:
+        shutil.rmtree(base)
+    except FileNotFoundError:
+        pass
+    init(owner)
+    return {"ok": True, "dir": base}
 
 
 def state_dir(owner) -> str:

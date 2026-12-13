@@ -22523,6 +22523,22 @@ function _asstUpdateMemoryUi() {
   }
 }
 
+function _asstRenderMemoryDelete(collections) {
+  const host = $("#asst-memory-delete");
+  if (!host) return;
+  const cols = Array.isArray(collections) ? collections : [];
+  host.innerHTML = `
+    <div class="hint" style="margin-bottom:4px">Delete memories</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap">
+      <button type="button" class="small danger" data-mem-wipe="qdrant"><i class="fa-solid fa-database"></i> Delete all Qdrant</button>
+      <button type="button" class="small danger" data-mem-wipe="brain"><i class="fa-solid fa-brain"></i> Delete main brain</button>
+      <button type="button" class="small danger" data-mem-wipe="obsidian"><i class="fa-solid fa-book"></i> Delete Obsidian</button>
+    </div>
+    ${cols.length ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">${
+      cols.map(n => `<button type="button" class="small danger" data-mem-clear="${escHtml(n)}"><i class="fa-solid fa-eraser"></i> Delete ${escHtml(n)}</button>`).join("")
+    }</div>` : ""}`;
+}
+
 async function _asstLoadBrain() {
   const status = $("#asst-brain-status");
   if (!status) return;
@@ -22561,6 +22577,12 @@ async function _asstLoadBrain() {
       const rd = (mp.read || []).map(escHtml).join(", ");
       const wr = (mp.write || []).map(escHtml).join(", ");
       mpScopes.innerHTML = `Read: ${rd || "—"}<br>Write: ${wr || "—"}`;
+    }
+    try {
+      const q = await api("GET", "/api/addons/qdrant/collections");
+      _asstRenderMemoryDelete(q.collections || []);
+    } catch (_) {
+      _asstRenderMemoryDelete([]);
     }
     if (r.extraction && $("#asst-extract-status")) {
       $("#asst-extract-status").textContent = r.extraction.pending
@@ -27683,6 +27705,38 @@ on("#asst-chat-select-all", "click", _asstSelectAllVisibleChats);
 
 on("#asst-chat-refresh", "click", _asstRefreshChatList);
 on("#asst-notif-btn", "click", _asstOpenNotifications);
+on("#asst-memory-delete", "click", async (e) => {
+  const wipe = e.target.closest("[data-mem-wipe]");
+  const clear = e.target.closest("[data-mem-clear]");
+  if (!wipe && !clear) return;
+  try {
+    if (wipe) {
+      const kind = wipe.dataset.memWipe;
+      const label = kind === "qdrant" ? "all Qdrant memories in collections you can access"
+        : kind === "brain" ? "the entire main file brain"
+        : "all Markdown notes in the shared Obsidian vault";
+      if (!await uiConfirm(`Delete ${label}? This cannot be undone.`)) return;
+      if (kind === "qdrant") {
+        const r = await api("POST", "/api/assistant/memory/qdrant/wipe", {});
+        const vals = Object.values(r.collections || {});
+        const n = vals.reduce((a, v) => a + (typeof v === "number" ? v : 0), 0);
+        toast(`cleared ${n} point(s) from ${vals.length} collection(s)`, "ok");
+      } else if (kind === "brain") {
+        await api("POST", "/api/assistant/memory/brain/wipe", {});
+        toast("main brain cleared", "ok");
+      } else {
+        const r = await api("POST", "/api/assistant/memory/obsidian/wipe", {});
+        toast(`deleted ${r.removed || 0} Obsidian note(s)`, "ok");
+      }
+    } else {
+      const name = clear.dataset.memClear;
+      if (!await uiConfirm(`Delete all points in Qdrant collection "${name}"? This cannot be undone.`)) return;
+      const r = await api("POST", "/api/assistant/memory/clear", { name });
+      toast(`cleared ${r.deleted || 0} point(s) from ${name}`, "ok");
+    }
+    await _asstLoadBrain();
+  } catch (err) { toast(err.message || String(err), "bad"); }
+});
 on("#asst-tasks-refresh", "click", _asstLoadTodos);
 on("#asst-auto-refresh", "click", _asstLoadAutomations);
 on("#asst-auto-new", "click", () => _asstAutoOpen(null));

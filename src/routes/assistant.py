@@ -14187,6 +14187,56 @@ async def memory_clear(k: MemoryNameIn, request: Request):
     return {"ok": True, "deleted": deleted}
 
 
+@router.post("/api/assistant/memory/brain/wipe")
+async def memory_brain_wipe(request: Request):
+    from farm_addons import memory_brain
+    try:
+        res = await run_in_threadpool(memory_brain.wipe, _owner(request))
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"brain wipe failed: {e}")
+    return res
+
+
+@router.post("/api/assistant/memory/qdrant/wipe")
+async def memory_qdrant_wipe(request: Request):
+    available, reason = _memory_state()
+    if not available:
+        raise HTTPException(503, f"memory is disabled: {reason}")
+    allow = access.request_qdrant_allow(request)
+    try:
+        names = qdrant.collections()
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"could not list collections: {e}")
+    if allow is not None:
+        names = [n for n in names if n in allow]
+    cleared = {}
+    for name in names:
+        try:
+            cleared[name] = await run_in_threadpool(_clear_points, name)
+        except Exception as e:  # noqa: BLE001
+            cleared[name] = f"error: {e}"
+    return {"ok": True, "collections": cleared}
+
+
+@router.post("/api/assistant/memory/obsidian/wipe")
+async def memory_obsidian_wipe(request: Request):
+    try:
+        rec = access.current_key_record() or {}
+        admin = bool(rec.get("admin")) or bool(access.is_admin(None))
+    except Exception:  # noqa: BLE001
+        admin = False
+    if not admin:
+        raise HTTPException(403, "admin required to wipe the shared Obsidian vault")
+    from farm_addons import obsidian
+    try:
+        res = await run_in_threadpool(obsidian.wipe_notes)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(502, f"obsidian wipe failed: {e}")
+    if not res.get("ok"):
+        raise HTTPException(400, res.get("error") or "obsidian wipe failed")
+    return res
+
+
 @router.post("/api/assistant/memory/delete")
 async def memory_delete(k: MemoryNameIn, request: Request):
     available, reason = _memory_state()

@@ -307,6 +307,25 @@ def start() -> dict:
     return {"ok": False, "error": "REST API did not come up", "log": log}
 
 
+def wipe_notes() -> dict:
+    """Delete Markdown notes from the vault, leaving Obsidian's config."""
+    vault = os.path.realpath(settings().get("vault_dir") or "")
+    if not vault or not os.path.isdir(vault):
+        return {"ok": False, "error": "vault not found", "removed": 0}
+    removed = 0
+    for root, dirs, files in os.walk(vault):
+        dirs[:] = [d for d in dirs if d not in (".obsidian", ".trash")]
+        for name in files:
+            if not name.lower().endswith(".md"):
+                continue
+            try:
+                os.remove(os.path.join(root, name))
+                removed += 1
+            except OSError:
+                pass
+    return {"ok": True, "vault": vault, "removed": removed}
+
+
 def uninstall() -> dict:
     try:
         stop()
