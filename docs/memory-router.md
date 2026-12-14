@@ -18,7 +18,9 @@ Unavailable lanes are never selected. Brain and notes work without Qdrant.
 1. Deterministic keyword rules classify clear requests.
 2. Clear requests use the selected lane immediately.
 3. Ambiguous requests call the configured decision model with the available
-   lanes as options.
+   lanes as options. If it is unsure, the **Memory routing model** setting
+   (or `FARM_MEMORY_FALLBACK_MODEL`) is asked next. It is off by default:
+   no model is loaded just to route.
 4. Decision confidence ≥ `0.55` selects that lane.
 5. Lower confidence falls back to **all available lanes**.
 6. A decision-model failure falls back to the deterministic route.

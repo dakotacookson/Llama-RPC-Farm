@@ -62,7 +62,7 @@ Qdrant collections, the terminal sandbox identity, and the stored conversation.
 | **Artifacts** | Files written by the terminal tool under `artifacts/` are listed in the side panel's **Artifacts** tab. Click a whole row (or **All**) to multi-select; **Download** zips multiple files, **Delete** removes immediately with no confirm prompt. |
 | **Memory (embeddings)** | Upload documents with `+` (txt, md, csv, json, html/xml, pdf, docx, xlsx, code, …); they are extracted, embedded, upserted into the selected Qdrant collection, and pinned to the current chat's context. Each message recalls matching chunks. |
 | **Tools** | Selected **Skills**, selected **MCP server tools**, and the optional **Terminal sandbox** are exposed as native model tools/context. Only checked entries are offered. |
-| **Terminal** | When enabled, the model gets a `run_terminal` tool that runs commands in the user's Docker sandbox — or, for the desktop companion, in the user's **native terminal harness**. It is prompted to use it for real work — running Python/Node/shell, math, coding, file conversion, and zipping artifacts — and to install missing tools (`pip3 install --user`, `npm install`, `sudo apt-get install -y`) rather than refusing. The addon auto-installs on first use. |
+| **Terminal** | When enabled, the model gets a `run_terminal` tool that runs commands in the user's Docker sandbox — or, for the desktop companion, in the user's **native terminal harness**. Selecting the **farm** machine (admin) or a connected companion as the chat's machine gives `run_terminal` on that machine even with the Terminal toggle off; the toggle then only controls the Open Terminal sandbox. A farm-machine chat, and its sub-agents, never start or use the sandbox. It is prompted to use it for real work — running Python/Node/shell, math, coding, file conversion, and zipping artifacts — and to install missing tools (`pip3 install --user`, `npm install`, `sudo apt-get install -y`) rather than refusing. The addon auto-installs on first use. |
 
 ## Tool loop and transparency
 
@@ -250,6 +250,8 @@ See [Harness backends](harness-backends.md) for the host/definition protocol
 and the anti-ban policy.
 
 ## Skills and prompts
+
+Skill scripts live in the farm's skills store on the farm host. The `skill` tool says where: on the farm machine it gives the skill folder to use as `cwd` for `run_terminal`. On the sandbox or a companion it says those files are not there and to switch to the farm with `machine_select`. A farm-machine chat is also told the store path, so a skill named by the user can be found even when it is not selected.
 
 The Harness can list, create, update, delete, and import existing skill/prompt
 files:
@@ -643,7 +645,15 @@ MCP prompts are exposed as slash commands using `<namespace>:<prompt>` with
 positional arguments filling the prompt’s declared argument names. They appear
 in the composer command menu while the server is connected.
 
-## Offline message queue
+## Message queue
+
+Messages sent while a reply is streaming are queued. Each one is also offered
+to the running turn (`POST /api/assistant/steer {chat_id, text, id}`): the
+tool loop folds it in before its next step and emits `user_injected`, and the
+page/TUI then drop it from the queue and show it above the reply. A message
+the turn does not take (no tool step left, or a cloud harness turn) sends
+after the reply as before. In the TUI, after a stop, Enter on an empty prompt
+sends the next queued message, and reloading the open chat keeps the queue.
 
 When the browser is offline, Harness text messages are queued locally and a
 banner offers Send/Clear. Queued messages are not sent automatically; the user

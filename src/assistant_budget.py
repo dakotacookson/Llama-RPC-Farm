@@ -6,6 +6,7 @@ import os
 import time
 
 from farm_addons import memory_brain
+import owner_locks
 
 
 def _default_limit() -> int:
@@ -63,6 +64,7 @@ def limit(owner, model=None):
     return value or _default_limit()
 
 
+@owner_locks.by_owner("budget")
 def set_limit(owner, tokens, model=None):
     data = _load(owner)
     if model:
@@ -74,6 +76,7 @@ def set_limit(owner, tokens, model=None):
     return limit(owner, model)
 
 
+@owner_locks.by_owner("budget")
 def record(owner, *, prompt=0, completion=0, model="", kind="chat"):
     """Add one call's estimated tokens. Returns the day's usage."""
     owner = str(owner or "")

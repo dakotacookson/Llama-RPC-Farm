@@ -47,7 +47,7 @@ def test_selected_agent_profile_owns_the_identity_block(monkeypatch):
                         lambda owner, key: {"assistant_name": "Farm"})
     seen = {}
 
-    def fake_profile(owner, key, agent_id):
+    def fake_profile(owner, key, agent_id, extra=None, include_team=False):
         seen["agent_id"] = agent_id
         return {"id": agent_id, "system": "You are a patient roleplay narrator."}
 

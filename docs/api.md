@@ -319,6 +319,7 @@ dependencies on the machine running the app. See `docs/host-dependencies.md`.
 | `POST /api/assistant/learning/{id}/promote` | Promote a learned-skill candidate |
 | `POST /api/assistant/chat` | SSE chat; emits `memory`, `ask_user`, `tool_call`, `tool_result`, content/reasoning deltas, a structured `{"type":"done"}` marker, then `[DONE]`. The finished turn is persisted server-side before the terminal frame |
 | `POST /api/assistant/warm` | Wait for selected models to be ready before a turn |
+| `POST /api/assistant/steer` | Offer a message to this chat's running turn; `accepted:false` when none runs |
 | `POST /api/assistant/docs/context` | Reconstruct pinned docs once for hidden chat-history context |
 | `POST /api/assistant/ingest` | Extract + embed documents |
 | `POST /api/assistant/decide`, `/decision` | Chat-integrated decision / Laya proxy |

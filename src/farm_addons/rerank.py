@@ -11,7 +11,6 @@ retrieval pipeline still works with zero extra footprint.
 from __future__ import annotations
 
 import os
-import re
 
 from . import config
 
@@ -125,8 +124,8 @@ def _ensure():
 
 
 def _tokens(text) -> set:
-    return {t for t in re.findall(r"[a-z0-9_]+", str(text or "").lower())
-            if len(t) >= 2}
+    from . import memory_brain
+    return memory_brain._tokens(text)
 
 
 def _lexical(query, texts):

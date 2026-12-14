@@ -46,6 +46,7 @@ import engine_registry
 import features
 import farm_native
 import harness_backends
+import thinking
 import harness_local
 import model_retry
 import runtime_paths
@@ -193,6 +194,45 @@ def _terminal_target(owner: str, key: str = "") -> str:
     return t if t in ("sandbox", "farm", "companion") else "sandbox"
 
 
+def _native_shell(ctx: dict) -> str:
+    """'farm' or 'companion' when the chat's selected machine has its own
+    shell, else ''. Selecting such a machine is the user's choice of where
+    commands run, so it gives the chat run_terminal there even when the
+    Open Terminal sandbox toggle is off, and it must never start or use the
+    sandbox instead."""
+    t = str((ctx or {}).get("terminal_target") or "sandbox")
+    if t == "farm" and ((ctx or {}).get("farm_native")
+                        or (ctx or {}).get("farm_native_admin")):
+        return "farm"
+    if t == "companion" and (ctx or {}).get("desktop_agent_connected"):
+        return "companion"
+    return ""
+
+
+def _skill_run_note(slug: str, files: list, shell: str) -> str:
+    """Tell the model where a skill's scripts live and where they can run.
+    The store is on the farm host, so only the farm-native shell can run
+    them in place; any other backend does not have these files."""
+    if not any(str(f).startswith("scripts/") for f in files or []):
+        return ""
+    base = os.path.join(skills.store_dir(), slug)
+    if shell == "farm":
+        return ("\n\nRun this skill's scripts on the farm host with "
+                f"run_terminal from the skill folder: cwd={base} (paths in "
+                "the instructions such as scripts/x.sh are relative to it).")
+    where = {"companion": "the companion machine",
+             "sandbox": "the Open Terminal sandbox"}.get(shell, "")
+    if where:
+        return ("\n\nThis skill's scripts live on the farm host at " + base +
+                f"; {where} does not have them. To run them, call "
+                "machine_select with machine='farm' (admin only) and use "
+                "run_terminal there, or ask the user. Do not recreate the "
+                f"scripts on {where}.")
+    return ("\n\nThis skill's scripts live on the farm host at " + base +
+            ". This chat has no shell; ask the user to select the farm "
+            "machine to run them.")
+
+
 def _terminal_backend_label(owner: str, key: str = "") -> str:
     target = _terminal_target(owner, key)
     if target == "farm":
@@ -255,13 +295,14 @@ _SETTINGS_KEYS = {
     "context_compact_percent", "context_compaction", "agent_profile",
     "bypass_permissions", "board_unified_model", "agent_models",
     "planner_model", "harness_backend", "harness_model",
-    "memory_graph", "memory_rerank", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
+    "memory_graph", "memory_rerank", "memory_vectors", "memory_route_model", "extract_model", "auto_dream_enabled", "dream_model", "dream_interval_hours", "code_mode",
     "continue_mode", "continue_order", "parallel_tools", "prompt_cache", "strict_tools", "auto_reindex",
+    "thinking_level", "thinking_by_model", "composer_model",
 }
 
 _BOOL_SETTINGS = {
     "terminal", "bypass_permissions", "board_unified_model",
-    "memory_graph", "memory_rerank", "auto_dream_enabled", "code_mode",
+    "memory_graph", "memory_rerank", "memory_vectors", "auto_dream_enabled", "code_mode",
     "continue_mode", "strict_tools", "auto_reindex",
 }
 
@@ -347,49 +388,52 @@ def _save_cloud_models(models, owner: str = "") -> None:
         if c:
             caps[name] = c
     try:
-        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        if not isinstance(d, dict):
-            d = {}
-        if owner:
-            users = d.get("ollama_user_models")
-            if not isinstance(users, dict):
-                users = {}
-            users[owner] = {"models": names[:200], "caps": caps}
-            d["ollama_user_models"] = users
-        else:
-            d["ollama_models"] = names[:200]
-            d["ollama_model_caps"] = caps
-        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+        with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
+            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+            if not isinstance(d, dict):
+                d = {}
+            if owner:
+                users = d.get("ollama_user_models")
+                if not isinstance(users, dict):
+                    users = {}
+                users[owner] = {"models": names[:200], "caps": caps}
+                d["ollama_user_models"] = users
+            else:
+                d["ollama_models"] = names[:200]
+                d["ollama_model_caps"] = caps
+            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
     except Exception:
         pass
 
 
 def _save_cloud_concurrency(n) -> None:
     try:
-        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        if not isinstance(d, dict):
-            d = {}
-        d["ollama_concurrency"] = max(1, min(64, int(n or 3)))
-        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+        with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
+            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+            if not isinstance(d, dict):
+                d = {}
+            d["ollama_concurrency"] = max(1, min(64, int(n or 3)))
+            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
     except Exception:
         pass
 
 
 def _save_cloud_contexts(vals: dict) -> None:
     try:
-        d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
-        if not isinstance(d, dict):
-            d = {}
-        clean = {}
-        for k, v in (vals or {}).items():
-            try:
-                n = int(v)
-            except Exception:
-                continue
-            if n > 0:
-                clean[str(k)[:160]] = n
-        d["ollama_model_contexts"] = clean
-        _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
+        with settings_store.SETTINGS_LOCK:  # one writer at a time (load..dump)
+            d = _load_settings_yaml_preserving(settings_store.SETTINGS_FILE)
+            if not isinstance(d, dict):
+                d = {}
+            clean = {}
+            for k, v in (vals or {}).items():
+                try:
+                    n = int(v)
+                except Exception:
+                    continue
+                if n > 0:
+                    clean[str(k)[:160]] = n
+            d["ollama_model_contexts"] = clean
+            _dump_settings_yaml_preserving(d, settings_store.SETTINGS_FILE)
     except Exception:
         pass
 
@@ -757,7 +801,9 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
             aid = str(p.get("id") or "").strip()
             groups = _agent_groups.for_agent(aid) if aid else []
             p["groups"] = [str(g.get("id") or "") for g in groups]
-            caps = {k: True for k in _agent_mem_store.CAPABILITIES}
+            caps = _agent_mem_store.default_capabilities()
+            caps.update(p.get("file_capabilities")
+                        or _agent_mem_store.file_capabilities_for(aid))
             caps.update(_agent_groups.capabilities_for(aid))
             caps.update(_agent_mem_store.capabilities(aid))
             p["capabilities"] = caps
@@ -943,7 +989,14 @@ def _save_providers(owner: str, key: str, vals: list) -> None:
             contexts = {m: contexts[m] for m in models if m in contexts}
         if not pid or not base.startswith(("http://", "https://")) or not models:
             continue
+        roles = {}
+        for role in ("embedding_models", "vision_models"):
+            picked = [str(m)[:120] for m in (p.get(role) or [])
+                      if str(m)[:120] in models]
+            if picked:
+                roles[role] = picked
         clean.append({
+            **roles,
             "id": pid,
             "name": str(p.get("name") or pid)[:120],
             "base_url": base[:500],
@@ -1122,6 +1175,48 @@ def _convo_transcript(convo) -> str:
         elif role == "system":
             rows.append("System: " + str(content or ""))
     return "\n\n".join(rows)[-60000:]
+
+
+def _continue_on(settings: dict) -> bool:
+    return (_setting_bool((settings or {}).get("continue_mode"))
+            and not _CM_DISABLE.get())
+
+
+def _continue_primary(owner: str, key: str, settings: dict | None = None) -> str:
+    """Continue mode's first usable model; '' when Continue mode is off or
+    its list has nothing usable."""
+    if settings is None:
+        settings = _load_settings(owner, key)
+    if not _continue_on(settings):
+        return ""
+    order = settings.get("continue_order")
+    if not isinstance(order, list):
+        return ""
+    try:
+        cloud_ok = bool(secrets_vault.ollama_api_key_set(owner))
+    except Exception:
+        cloud_ok = False
+    for mid in order:
+        mid = str(mid or "").strip()
+        if not mid:
+            continue
+        if mid.startswith("prov:") and not _provider_for_model(owner, key, mid):
+            continue
+        if mid.startswith("ollama:") and not cloud_ok:
+            continue
+        return mid
+    return ""
+
+
+def _effective_chat_model(owner: str, key: str, settings: dict | None = None) -> str:
+    """The model the user's chat actually runs on: Continue mode's primary
+    when it is on, else the saved chat model. Background work (board agents,
+    sub-agents without a model, extraction, the chief) must use this, or it
+    loads the saved chat model next to the Continue model."""
+    if settings is None:
+        settings = _load_settings(owner, key)
+    return (_continue_primary(owner, key, settings)
+            or str((settings or {}).get("chat_model") or "").strip())
 
 
 async def _harness_handoff(c, request, target, convo, emit) -> str:
@@ -1329,6 +1424,26 @@ async def _continue_harness_run(c, request, settings, owner, key):
                                       "X-Accel-Buffering": "no"})
 
 
+def _thinking_kind(base: str, provider_kind: str = "") -> str:
+    """Backend family for thinking control: local/ollama/openai/anthropic."""
+    b = str(base or "").strip().rstrip("/")
+    if not b or b == _gateway_url("").rstrip("/"):
+        return "local"
+    if b == OLLAMA_CLOUD_BASE.rstrip("/"):
+        return "ollama"
+    pk = str(provider_kind or "").strip().lower()
+    try:
+        from urllib.parse import urlparse
+        host = (urlparse(b).hostname or "").lower()
+    except ValueError:
+        host = ""
+    if pk == "anthropic" or host == "anthropic.com" or host.endswith(".anthropic.com"):
+        return "anthropic"
+    if pk in ("local", "ollama"):
+        return pk
+    return "openai"
+
+
 def _openai_chat_url(base: str) -> str:
     """OpenAI-compatible chat endpoint for a provider/proxy base URL.
 
@@ -1421,12 +1536,25 @@ def _provider_model_details(p: dict) -> tuple[list[str], dict]:
 
 
 def _merge_provider_models(ctx: dict, providers) -> None:
+    """Provider models join the pickers by role: embedding models go only to
+    the embedding list, vision models to vision (and chat), the rest to chat."""
     chat = ctx.setdefault("chat", [])
     for p in (providers or []):
         pid = str(p.get("id") or "")
         models, _ = _provider_model_details(p)
+        emb = set(p.get("embedding_models") or [])
+        vis = set(p.get("vision_models") or [])
         for m in models:
             mid = "prov:" + pid + ":" + str(m)
+            if m in emb:
+                lst = ctx.setdefault("embedding", [])
+                if mid not in lst:
+                    lst.append(mid)
+                continue
+            if m in vis:
+                lst = ctx.setdefault("vision", [])
+                if mid not in lst:
+                    lst.append(mid)
             if mid not in chat:
                 chat.append(mid)
 
@@ -1945,6 +2073,23 @@ def _save_settings(owner: str, settings: dict, key: str = "") -> None:
         elif k == "prompt_cache":
             mode = str(v or "").strip().lower()
             clean[k] = mode if mode in ("auto", "on", "off") else "auto"
+        elif k == "thinking_level":
+            clean[k] = thinking.normalize(v) or "default"
+        elif k == "thinking_by_model":
+            # Merged per model: {"<model>": "default"} clears that model.
+            vals = v if isinstance(v, dict) else {}
+            cur = (_read_store(owner, key).get("settings") or {}).get(k)
+            per = dict(cur) if isinstance(cur, dict) else {}
+            for mid, lvl in list(vals.items())[:400]:
+                mid = str(mid or "").strip()[:200]
+                lvl = thinking.normalize(lvl)
+                if not mid or not lvl:
+                    continue
+                if lvl == "default":
+                    per.pop(mid, None)
+                else:
+                    per[mid] = lvl
+            clean[k] = thinking.clean_map(per)
         elif k == "continue_order":
             vals = v if isinstance(v, list) else []
             seen = set()
@@ -2132,6 +2277,7 @@ def _chat_view(c: dict, active: str = "") -> dict:
             "backend": str(c.get("backend") or ""),
             "acp_session_id": str(c.get("acp_session_id") or ""),
             "agent_profile": str(c.get("agent_profile") or ""),
+            "model_override": str(c.get("model_override") or ""),
             "memory_scope": str(c.get("memory_scope") or "main"),
             "created": c.get("created"), "updated": c.get("updated"),
             "archived": bool(c.get("archived")),
@@ -2516,6 +2662,36 @@ class ChatSaveIn(pydantic.BaseModel):
 class WorkspaceIn(pydantic.BaseModel):
     workspace: str = ""
     harness_id: str | None = None
+
+
+class ChatModelIn(pydantic.BaseModel):
+    # "" = use the default chat model from settings.
+    model: str = ""
+
+
+@router.post("/api/assistant/chats/{chat_id}/model")
+async def set_chat_model(chat_id: str, k: ChatModelIn, request: Request):
+    """Pin a model to one chat (overrides the default chat model).
+
+    Continue mode still picks the model itself while it is on; clients
+    ignore the override then.
+    """
+    owner = _owner(request)
+    key = _store_key(request)
+    data = _read_store(owner, key)
+    chat = _find_chat(data, chat_id)
+    if chat is None:
+        raise HTTPException(404, "chat not found")
+    mid = str(k.model or "").strip()[:200]
+    if mid:
+        chat["model_override"] = mid
+    else:
+        chat.pop("model_override", None)
+    _write_store(owner, data, key)
+    assistant_events.publish(owner, {
+        "type": "chats", "action": "saved", "chat_id": chat_id,
+        "client_id": assistant_events.client_id(request)})
+    return {"ok": True, "model_override": mid}
 
 
 @router.post("/api/assistant/chats/{chat_id}/workspace")
@@ -4107,7 +4283,8 @@ async def _recall(collection: str, model: str, query: str, k: int,
                   deep: bool = False, graph: bool = False, hops: int = 1,
                   rerank: bool = False, as_of=None, request=None,
                   decision_model: str = "", workspace: str = "",
-                  notes_folder: str = "") -> list:
+                  notes_folder: str = "", route_model: str = "",
+                  vectors: bool = True) -> list:
     if not query:
         return []
     k = max(1, min(int(k or 4), 12))
@@ -4123,8 +4300,14 @@ async def _recall(collection: str, model: str, query: str, k: int,
             workspace = ""
     caps = memory_router.capabilities(owner=owner, collection=collection,
                                       model=model, workspace=workspace)
-    fallback_model = (os.environ.get("FARM_MEMORY_FALLBACK_MODEL")
-                      or "qwen3-5-4b-q4-0--config-1").strip()
+    # Model asked to pick a lane when the keyword router is unsure. Off unless
+    # set (Settings > memory routing model, or FARM_MEMORY_FALLBACK_MODEL):
+    # a hidden default here loaded a model the user never picked.
+    fallback_model = str(route_model
+                         or os.environ.get("FARM_MEMORY_FALLBACK_MODEL")
+                         or "").strip()
+    if fallback_model.startswith("harness:"):
+        fallback_model = ""
 
     async def _decide_memory(q, available):
         if not (request and (decision_model or fallback_model)):
@@ -4161,82 +4344,104 @@ async def _recall(collection: str, model: str, query: str, k: int,
           ",".join(route.get("lanes") or []), route.get("confidence"),
           route.get("source"), bool(workspace))
     lanes = []
+
+    def _brain_hit(r, prefix=""):
+        kind = str(r.get("kind") or "note")
+        return {
+            "source": (r.get("source")
+                       or "memory:" + (prefix + ":" if prefix else "") + kind),
+            "doc_id": r.get("id") or "",
+            "title": ((prefix + "/" if prefix else "")
+                      + str(r.get("origin") or "agent") + "/" + kind),
+            "text": r.get("text") or "",
+            "context": r.get("text") or "",
+            "score": r.get("score"),
+            "origin": r.get("origin"),
+            "kind": r.get("kind"),
+            "scope": r.get("scope"),
+        }
+
+    # Each lane fails on its own: one broken lane (an FTS error, a graph
+    # bug, a slow embedder) must not empty the others.
+    from farm_addons import memory_brain
+    brain = []
     if owner:
         try:
-            from farm_addons import memory_brain
-            brain = []
-            for r in memory_brain.recall(owner, scopes=scopes, query=query,
-                                         k=pool_k, now=query_as_of,
-                                         as_of=query_as_of):
-                brain.append({
-                    "source": (r.get("source")
-                               or "memory:" + str(r.get("kind") or "")),
+            brain = [_brain_hit(r) for r in memory_brain.recall(
+                owner, scopes=scopes, query=query, k=pool_k,
+                now=query_as_of, as_of=query_as_of)]
+            if brain:
+                lanes.append(brain)
+        except Exception as e:  # noqa: BLE001 - memory is optional
+            _alog("memory_lane_fail lane=brain error=%s", str(e)[:160])
+    if owner and vectors and model and not str(model).startswith("harness:"):
+        try:
+            vec_timeout = max(0.5, float(os.environ.get(
+                "FARM_MEMORY_VECTOR_TIMEOUT", "8") or 8))
+            todo = await run_in_threadpool(
+                memory_brain.vectors_missing, owner, model, scopes=scopes,
+                limit=int(os.environ.get("FARM_MEMORY_VECTOR_BATCH", "32")
+                          or 32), now=query_as_of, as_of=query_as_of)
+            vecs = await asyncio.wait_for(
+                ingest.embed_texts(model, [query] + [t["text"] for t in todo],
+                                   api_key=_req_key(request) if request else ""),
+                timeout=vec_timeout)
+            if vecs and len(vecs) == 1 + len(todo):
+                if todo:
+                    await run_in_threadpool(
+                        memory_brain.store_vectors, owner, model,
+                        [(t["id"], v) for t, v in zip(todo, vecs[1:])])
+                vhits = [_brain_hit(r, "vector") for r in await run_in_threadpool(
+                    lambda: memory_brain.vector_recall(
+                        owner, scopes=scopes, model=model, vector=vecs[0],
+                        k=pool_k, now=query_as_of, as_of=query_as_of))]
+                if vhits:
+                    lanes.append(vhits)
+        except Exception as e:  # noqa: BLE001 - vectors are optional
+            _alog("memory_lane_fail lane=vector model=%s error=%s",
+                  model, str(e)[:160])
+    if owner and deep:
+        try:
+            seen = {h.get("doc_id") for h in brain}
+            deep_hits = [_brain_hit(r, "deep") for r in memory_brain.deep_recall(
+                owner, scopes=scopes, query=query, k=pool_k, now=query_as_of)
+                if r.get("id") not in seen]
+            if deep_hits:
+                lanes.append(deep_hits)
+        except Exception as e:  # noqa: BLE001
+            _alog("memory_lane_fail lane=deep error=%s", str(e)[:160])
+    if owner and graph:
+        try:
+            graph_hits = []
+            for r in memory_brain.graph_recall(
+                    owner, query=query, scopes=scopes, as_of=query_as_of,
+                    hops=hops, k=pool_k):
+                graph_hits.append({
+                    "source": (r.get("source") or "graph:fact"),
                     "doc_id": r.get("id") or "",
-                    "title": (str(r.get("origin") or "agent") + "/"
-                              + str(r.get("kind") or "note")),
+                    "title": ("graph/" + str(r.get("subject") or "")
+                              + "/" + str(r.get("predicate") or "")),
                     "text": r.get("text") or "",
                     "context": r.get("text") or "",
                     "score": r.get("score"),
                     "origin": r.get("origin"),
-                    "kind": r.get("kind"),
+                    "kind": "fact",
                     "scope": r.get("scope"),
+                    "valid_from": r.get("valid_from"),
+                    "valid_to": r.get("valid_to"),
                 })
-            if brain:
-                lanes.append(brain)
-            if deep:
-                deep_hits = []
-                seen = {h.get("doc_id") for h in brain}
-                for r in memory_brain.deep_recall(
-                        owner, scopes=scopes, query=query, k=pool_k,
-                        now=query_as_of):
-                    if r.get("id") in seen:
-                        continue
-                    deep_hits.append({
-                        "source": (r.get("source")
-                                   or "memory:deep:" + str(r.get("kind") or "")),
-                        "doc_id": r.get("id") or "",
-                        "title": ("deep/" + str(r.get("origin") or "agent")
-                                  + "/" + str(r.get("kind") or "note")),
-                        "text": r.get("text") or "",
-                        "context": r.get("text") or "",
-                        "score": r.get("score"),
-                        "origin": r.get("origin"),
-                        "kind": r.get("kind"),
-                        "scope": r.get("scope"),
-                    })
-                if deep_hits:
-                    lanes.append(deep_hits)
-            if graph:
-                graph_hits = []
-                for r in memory_brain.graph_recall(
-                        owner, query=query, scopes=scopes, as_of=query_as_of,
-                        hops=hops, k=pool_k):
-                    graph_hits.append({
-                        "source": (r.get("source") or "graph:fact"),
-                        "doc_id": r.get("id") or "",
-                        "title": ("graph/" + str(r.get("subject") or "")
-                                  + "/" + str(r.get("predicate") or "")),
-                        "text": r.get("text") or "",
-                        "context": r.get("text") or "",
-                        "score": r.get("score"),
-                        "origin": r.get("origin"),
-                        "kind": "fact",
-                        "scope": r.get("scope"),
-                        "valid_from": r.get("valid_from"),
-                        "valid_to": r.get("valid_to"),
-                    })
-                if graph_hits:
-                    lanes.append(graph_hits)
-        except Exception:  # noqa: BLE001 - memory is optional
-            lanes = []
+            if graph_hits:
+                lanes.append(graph_hits)
+        except Exception as e:  # noqa: BLE001
+            _alog("memory_lane_fail lane=graph error=%s", str(e)[:160])
     if "notes" in (route.get("lanes") or []):
         try:
             notes = memory_router.search_notes(
                 owner, query, k=pool_k, folder=notes_folder)
             if notes:
                 lanes.append(notes)
-        except Exception:  # noqa: BLE001 - notes are optional
-            pass
+        except Exception as e:  # noqa: BLE001 - notes are optional
+            _alog("memory_lane_fail lane=notes error=%s", str(e)[:160])
     if "code" in (route.get("lanes") or []):
         try:
             from farm_addons import memory_code
@@ -4248,8 +4453,8 @@ async def _recall(collection: str, model: str, query: str, k: int,
                     owner, query, k=pool_k, api_key=_req_key(request))
             if code_hits:
                 lanes.append(code_hits)
-        except Exception:  # noqa: BLE001 - code search is optional
-            pass
+        except Exception as e:  # noqa: BLE001 - code search is optional
+            _alog("memory_lane_fail lane=code error=%s", str(e)[:160])
     fused = len(lanes) > 1
     hits = _rrf(lanes) if fused else (lanes[0] if lanes else [])
     reranked = False
@@ -4350,6 +4555,9 @@ class ChatIn(pydantic.BaseModel):
     agent_memory: dict = {}
     prompt_sections: dict = {}
     agent_capabilities: dict = {}
+    # Thinking level for this turn only (default/off/low/medium/high/max);
+    # empty uses the saved per-model or global setting.
+    thinking: str = ""
 
 
 def _caps_disable_tools(caps) -> bool:
@@ -4403,6 +4611,60 @@ class WarmIn(pydantic.BaseModel):
     backend: str = ""
 
 
+# Messages the user sends while a main-chat turn runs. The page/TUI keep
+# them queued and also post them here; the running tool loop folds them in
+# at its next step and emits user_injected, and the client then drops them
+# from its queue. Anything not taken before the turn ends is discarded here
+# and the client sends it as a normal message.
+_STEER: dict = {}       # (owner, chat_id) -> [{"id", "text"}]
+_STEER_LIVE: dict = {}  # (owner, chat_id) -> running main-chat loops
+_STEER_MAX = 20
+
+
+def _steer_open(k) -> None:
+    _STEER_LIVE[k] = _STEER_LIVE.get(k, 0) + 1
+
+
+def _steer_close(k) -> None:
+    n = _STEER_LIVE.get(k, 0) - 1
+    if n > 0:
+        _STEER_LIVE[k] = n
+    else:
+        _STEER_LIVE.pop(k, None)
+        _STEER.pop(k, None)
+
+
+def _steer_drain(k) -> list:
+    return _STEER.pop(k, None) or []
+
+
+class SteerIn(pydantic.BaseModel):
+    chat_id: str
+    text: str
+    id: str = ""
+
+
+@router.post("/api/assistant/steer")
+async def assistant_steer(k: SteerIn, request: Request):
+    """Add a message to the running turn of this chat. accepted=false when
+    no turn is running: send it as a normal message instead."""
+    chat_id = str(k.chat_id or "").strip()[:200]
+    text = str(k.text or "").strip()[:20000]
+    if not chat_id or not text:
+        raise HTTPException(400, "chat_id and text are required")
+    key = (_owner(request), chat_id)
+    if not _STEER_LIVE.get(key):
+        return {"accepted": False}
+    box = _STEER.setdefault(key, [])
+    if len(box) >= _STEER_MAX:
+        return {"accepted": False}
+    sid = str(k.id or "").strip()[:80] or uuid.uuid4().hex
+    if not any(x.get("id") == sid for x in box):
+        box.append({"id": sid, "text": text})
+    _alog("steer_queued chat=%s pending=%d", chat_id, len(box))
+    return {"accepted": True, "id": sid}
+
+
 @router.post("/api/assistant/warm")
 async def assistant_warm(w: WarmIn, request: Request):
     """Wait for the selected Assistant models to be loaded before the UI
@@ -4429,6 +4691,13 @@ async def assistant_warm(w: WarmIn, request: Request):
             _hb = str(_chat.get("backend") or "").strip()
         if not _hb:
             _hb = str(_settings.get("harness_backend") or "").strip()
+        if _continue_on(_settings):
+            # Continue mode picks the chat model itself: never preload the
+            # saved chat model next to it (that loaded a local model while a
+            # cloud/harness Continue model answered).
+            _prim = _continue_primary(_owner_, _key_, _settings)
+            _chatm = str(_settings.get("chat_model") or "")
+            models = [m for m in models if m != _chatm or m == _prim]
         if _hb and _hb != "farm":
             _chatm = str(_settings.get("chat_model") or "")
             if _chatm:
@@ -5428,8 +5697,9 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
         parts.append(
             "Documents pinned to this conversation are provided below; treat "
             "them as the user's current working context.")
-    if _on("terminal") and c.terminal_enabled and ctx.get("terminal_installed"):
-        target = str(ctx.get("terminal_target") or "sandbox")
+    if _on("terminal") and (_native_shell(ctx) or (
+            c.terminal_enabled and ctx.get("terminal_installed"))):
+        target = _native_shell(ctx) or "sandbox"
         shell = "bash"
         if target == "farm":
             osname = platform.system()
@@ -5457,6 +5727,18 @@ def _dynamic_system_prompt(ctx: dict, c, request: Request) -> str:
             "giant heredocs. Prefer read-only inspection first and avoid "
             "destructive commands unless asked. Save files under artifacts/ only "
             "when the user wants to keep or download them.")
+        if target == "farm":
+            try:
+                sdir = skills.store_dir()
+            except Exception:
+                sdir = ""
+            if sdir:
+                parts.append(
+                    "Farm Skills store on this host: " + sdir + " (each skill is "
+                    "<slug>/SKILL.md plus optional scripts/). When the user names "
+                    "a skill, read its SKILL.md (or use the skill tool) and run "
+                    "its scripts here with run_terminal, cwd=" + sdir + "/<slug>. "
+                    "Never copy them to or run them on another backend.")
     if _on("desktop") and ctx.get("desktop_agent_connected"):
         ws = ctx.get("desktop_agent_workspace") or "(not set)"
         parts.append(
@@ -5688,7 +5970,12 @@ _NOTE_SAVE_TOOL = {
 
 
 _BOARD_SCRIPT = r'''#!/usr/bin/env python3
-import argparse, base64, fcntl, json, os, time
+import argparse, base64, json, os, time
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+    import msvcrt
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 EVENTS = os.path.join(ROOT, "events.jsonl")
@@ -5701,8 +5988,20 @@ def b64(v):
 
 def lock(exclusive):
     f = open(LOCK, "a+")
-    fcntl.flock(f.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    if fcntl is not None:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+    else:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_LOCK, 1)
     return f
+
+def unlock(f):
+    if fcntl is not None:
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+    else:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+    f.close()
 
 def read_events(since, limit):
     out = []
@@ -5750,7 +6049,7 @@ def cmd_post(a):
                 fh.write("\nFiles: " + ", ".join(files) + "\n")
         print(json.dumps({"ok": True, "seq": ev["seq"]}))
     finally:
-        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+        unlock(f)
 
 def cmd_read(a):
     f = lock(False)
@@ -5762,7 +6061,7 @@ def cmd_read(a):
                 contract = fh.read()
         print(json.dumps({"events": events, "contract": contract}))
     finally:
-        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+        unlock(f)
 
 def cmd_contract_set(a):
     text = b64(a.text_b64)[:20000]
@@ -5772,7 +6071,7 @@ def cmd_contract_set(a):
             fh.write(text)
         print(json.dumps({"ok": True}))
     finally:
-        fcntl.flock(f.fileno(), fcntl.LOCK_UN); f.close()
+        unlock(f)
 
 p = argparse.ArgumentParser()
 sub = p.add_subparsers(dest="cmd", required=True)
@@ -6964,9 +7263,9 @@ def _terminal_timeout(args: dict) -> int:
 def _terminal_text(out: dict) -> str:
     r = out.get("result") if isinstance(out, dict) else out
     if isinstance(r, str):
-        return r[:12000]
+        return r[:_TOOL_RAW_CAP]
     if not isinstance(r, dict):
-        return str(r)[:12000]
+        return str(r)[:_TOOL_RAW_CAP]
     lines = []
     for item in (r.get("output") or []):
         if isinstance(item, str):
@@ -6980,7 +7279,7 @@ def _terminal_text(out: dict) -> str:
     if status in (408, 504):
         head += " [timeout]"
     tail = "\n[output truncated]" if r.get("truncated") else ""
-    return (head + "\n" + body + tail)[:12000]
+    return (head + "\n" + body + tail)[:_TOOL_RAW_CAP]
 
 
 _BOARD_VERDICT_TOOL = {
@@ -7286,6 +7585,14 @@ _PARALLEL_SAFE_TOOLS = {
     "mcp_get_prompt", "mcp_server_instructions",
 }
 _SPILL_AT = 8000
+# Safety ceiling for a tool's raw result. Big results are not cut to fit the
+# context here: _spill_show stores the whole text and shows the model its head
+# and tail plus an id for read_tool_output. (A 12 KB cut before the spill used
+# to throw the rest away, so the "full output" was never full.)
+_TOOL_RAW_CAP = 2_000_000
+# read_tool_output slices are returned as asked (never spilled again), so
+# bound one slice to keep the context sane.
+_SPILL_SLICE_MAX = 60000
 _SPILL_HEAD = 3000
 _SPILL_TAIL = 2000
 
@@ -7371,7 +7678,9 @@ def _spill_tool_output(owner, chat_id, name, text) -> dict:
 
 def _spill_show(owner, chat_id, name, text):
     text = str(text or "")
-    if len(text) <= _SPILL_AT:
+    # A read_tool_output slice is already bounded (_SPILL_SLICE_MAX):
+    # spilling it again would hide all but its head and tail.
+    if len(text) <= _SPILL_AT or name == "read_tool_output":
         return text, {}
     meta = _spill_tool_output(owner, chat_id, name, text)
     if not meta:
@@ -7398,7 +7707,7 @@ def _read_spill(owner, args) -> str:
         return "[error] tool output not found or expired"
     try:
         off = max(0, int(args.get("offset") or 0))
-        lim = max(1, min(200000, int(args.get("limit") or 20000)))
+        lim = max(1, min(_SPILL_SLICE_MAX, int(args.get("limit") or 20000)))
     except (TypeError, ValueError):
         off, lim = 0, 20000
     chunk = text[off:off + lim]
@@ -7437,8 +7746,11 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                            (_BOARD_READ_TOOL, "board_read")):
             tools.append(spec)
             dispatch[name] = {"kind": "board", "tool": name}
-    if _cap("kanban") and (not for_subagent
-            or caps.get("kanban", True) is not False):
+    # Kanban is opt-in for sub-agents (agents.OPT_IN_CAPABILITIES): only an
+    # agent whose file, group or Tool access toggle grants it gets the
+    # contract and card tools. The main chat has them unless its profile
+    # turns kanban off explicitly.
+    if (caps.get("kanban") is True) if for_subagent else _cap("kanban"):
         tools.append(_CONTRACT_TOOL)
         dispatch["contract_set"] = {"kind": "board", "tool": "contract_set"}
         for spec, name in _KANBAN_TOOLS:
@@ -7544,8 +7856,8 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         dispatch["machine_list"] = {"kind": "machine", "op": "list"}
         tools.append(_MACHINE_SELECT_TOOL)
         dispatch["machine_select"] = {"kind": "machine", "op": "select"}
-    if _cap("terminal") and c.terminal_enabled and (
-            companion or farm_native or ctx.get("terminal_installed")):
+    if _cap("terminal") and (companion or farm_native or (
+            c.terminal_enabled and ctx.get("terminal_installed"))):
         tools.append(_TERMINAL_TOOL)
         dispatch["run_terminal"] = {"kind": "terminal",
                                     "farm_native": bool(farm_native)}
@@ -7554,9 +7866,21 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         ws = (ctx.get("desktop_agent_workspace") or
               (os.path.expanduser("~") if farm_native else "selected backend home"))
         fs_tools = [
-            ("read", "Read a UTF-8 or binary file from the selected backend.",
+            ("read", "Read a file from the selected backend, in chunks for "
+             "large files. Text: pass start_line/max_lines to stream a line "
+             "range (works on files of any size; lines come numbered); keep "
+             "calling with start_line=next_line until there is no next_line. "
+             "Bytes: offset/max_bytes, then offset=next_offset.",
              {"type": "object", "properties": {
-                 "path": {"type": "string", "description": "Workspace-relative path"}},
+                 "path": {"type": "string", "description": "Workspace-relative path"},
+                 "start_line": {"type": "integer", "minimum": 1,
+                                "description": "First line to return (1-based)"},
+                 "max_lines": {"type": "integer", "minimum": 1, "maximum": 2000,
+                               "description": "Lines to return (default 500)"},
+                 "offset": {"type": "integer", "minimum": 0,
+                            "description": "Byte offset to start at (default 0)"},
+                 "max_bytes": {"type": "integer", "minimum": 1, "maximum": 200000,
+                               "description": "Bytes to read (default and max 200000)"}},
               "required": ["path"]}),
             ("list_dir", "List files and directories on the selected backend.",
              {"type": "object", "properties": {
@@ -7737,7 +8061,12 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
                     "slug": {"type": "string", "enum": slugs},
                     "path": {"type": "string"}},
                     "required": ["slug"]}}})
-            dispatch["skill"] = {"kind": "skill", "slugs": slugs}
+            dispatch["skill"] = {"kind": "skill", "slugs": slugs,
+                                 "shell": ("farm" if farm_native else
+                                           "companion" if companion else
+                                           "sandbox" if (c.terminal_enabled and
+                                                         ctx.get("terminal_installed"))
+                                           else "")}
     # Minimal MCP resources/prompts (tools are already exposed above).
     if _cap("mcp") and any(row.get("status") == "connected"
                           for row in (ctx.get("mcp") or [])):
@@ -7866,7 +8195,8 @@ def _assistant_tool_specs(ctx, c, *, allow_agents=True, for_subagent=False,
         "parameters": {"type": "object", "properties": {
             "id": {"type": "string"},
             "offset": {"type": "integer", "minimum": 0},
-            "limit": {"type": "integer", "minimum": 1, "maximum": 200000}},
+            "limit": {"type": "integer", "minimum": 1, "maximum": 60000,
+                      "description": "Chars to return (default 20000)"}},
             "required": ["id"]}}})
     dispatch["read_tool_output"] = {"kind": "spill"}
     return tools, dispatch
@@ -7880,9 +8210,9 @@ def _mcp_result_text(result) -> str:
         content = result.get("content")
     if content is None:
         try:
-            return json.dumps(result, default=str)[:12000]
+            return json.dumps(result, default=str)[:_TOOL_RAW_CAP]
         except Exception:
-            return str(result)[:12000]
+            return str(result)[:_TOOL_RAW_CAP]
     parts = []
     for item in content:
         if isinstance(item, dict):
@@ -7896,7 +8226,7 @@ def _mcp_result_text(result) -> str:
                 parts.append(json.dumps(item, default=str))
             except Exception:
                 parts.append(str(item))
-    return "\n".join(parts)[:12000]
+    return "\n".join(parts)[:_TOOL_RAW_CAP]
 
 
 async def _desktop_zip_tree(owner: str, path: str) -> bytes:
@@ -7990,10 +8320,17 @@ async def _execute_dispatch_tool(name, args, spec, *, request, owner,
     if kind == "ask_user":
         return await _ask_user(args, user, q) if q is not None else (
             "[error] ask_user is unavailable here")
-    return await _execute_tool_text(
+    if kind == "spill":
+        return _read_spill(owner, args)
+    text = await _execute_tool_text(
         name, args, spec, user, session, "",
         owner=owner, companion=companion, permission_q=q,
         store_key=key, agent_rules=agent_rules, request=request)
+    # Harness agents calling farm tools over MCP get the same spill: whole
+    # output stored, head and tail shown, read_tool_output pages it.
+    if isinstance(text, str):
+        text, _ = _spill_show(owner, session, name, text)
+    return text
 
 
 async def _execute_tool_text(name, args, spec, user, session,
@@ -8026,7 +8363,7 @@ async def _execute_tool_text(name, args, spec, user, session,
         try:
             rows = _search_sessions(owner, store_key, str(args.get("q") or ""),
                                     int(args.get("limit") or 20))
-            return json.dumps({"results": rows}, indent=2)[:20000]
+            return json.dumps({"results": rows}, indent=2)[:_TOOL_RAW_CAP]
         except Exception as e:
             return f"[error] session search failed: {e}"
     if kind == "skill_curate":
@@ -8042,7 +8379,7 @@ async def _execute_tool_text(name, args, spec, user, session,
                     data["proposals"] = [p for p in data.get("proposals", [])
                                          if all(x in allow for x in p.get("slugs", []))]
                     data["count"] = len(data["proposals"])
-            return json.dumps(data, indent=2)[:20000]
+            return json.dumps(data, indent=2)[:_TOOL_RAW_CAP]
         except Exception as e:
             return f"[error] skill curation failed: {e}"
     if kind == "skill_write":
@@ -8247,7 +8584,8 @@ async def _execute_tool_text(name, args, spec, user, session,
         return (f"Skill {slug} ({meta.get('name') or slug}):\n"
                 + (body or info["content"])[:120000]
                 + ("\n\nSupporting files: " + ", ".join(files[:40])
-                   if files else ""))
+                   if files else "")
+                + _skill_run_note(slug, files, str(spec.get("shell") or "")))
     if kind == "mcp_info":
         data = spec.get("instructions") or {}
         ns = str(args.get("server") or "").strip()
@@ -8258,7 +8596,7 @@ async def _execute_tool_text(name, args, spec, user, session,
             if not text:
                 return f"MCP server {ns} has no additional instructions."
             return f"MCP server {ns} instructions:\n{text}"
-        return json.dumps(data, indent=2)[:12000]
+        return json.dumps(data, indent=2)[:_TOOL_RAW_CAP]
     if kind == "mcp_resource":
         ns = str(args.get("server") or "")
         if ns not in (spec.get("servers") or []):
@@ -8269,12 +8607,12 @@ async def _execute_tool_text(name, args, spec, user, session,
         if spec.get("op") == "list":
             return json.dumps([getattr(x, "__dict__", str(x))
                                for x in (conn.resources or [])],
-                              default=str)[:12000]
+                              default=str)[:_TOOL_RAW_CAP]
         uri = str(args.get("uri") or "")
         if not uri:
             return "[error] uri is required"
         res = await mcp_manager.read_resource(conn.id, uri)
-        return json.dumps(res, default=str)[:12000]
+        return json.dumps(res, default=str)[:_TOOL_RAW_CAP]
     if kind == "mcp_prompt":
         ns = str(args.get("server") or "")
         if ns not in (spec.get("servers") or []):
@@ -8285,13 +8623,13 @@ async def _execute_tool_text(name, args, spec, user, session,
         if spec.get("op") == "list":
             return json.dumps([getattr(x, "__dict__", str(x))
                                for x in (conn.prompts or [])],
-                              default=str)[:12000]
+                              default=str)[:_TOOL_RAW_CAP]
         name = str(args.get("name") or "")
         if not name:
             return "[error] prompt name is required"
         res = await mcp_manager.get_prompt(conn.id, name,
                                            args.get("arguments") or {})
-        return json.dumps(res, default=str)[:12000]
+        return json.dumps(res, default=str)[:_TOOL_RAW_CAP]
     if kind == "plugin":
         if not owner or not companion_harness.workspace(owner):
             return "[error] desktop plugin host is not available"
@@ -8305,11 +8643,11 @@ async def _execute_tool_text(name, args, spec, user, session,
         if isinstance(data, dict) and data.get("error"):
             return "[error] " + str(data.get("error"))
         if isinstance(data, dict) and "content" in data:
-            return str(data.get("content"))[:12000]
+            return str(data.get("content"))[:_TOOL_RAW_CAP]
         try:
-            return json.dumps(data, ensure_ascii=False)[:12000]
+            return json.dumps(data, ensure_ascii=False)[:_TOOL_RAW_CAP]
         except Exception:
-            return str(data)[:12000]
+            return str(data)[:_TOOL_RAW_CAP]
     if kind == "machine":
         import json as _json
         try:
@@ -8333,7 +8671,7 @@ async def _execute_tool_text(name, args, spec, user, session,
                     })
                 return _json.dumps({"terminal_target": _terminal_target(owner, store_key),
                                     "selected": companion_harness.selected(owner) or "none",
-                                    "machines": rows}, indent=2)[:12000]
+                                    "machines": rows}, indent=2)[:_TOOL_RAW_CAP]
             want = str(args.get("machine") or "").strip()
             if not want:
                 return "[error] machine is required"
@@ -8431,7 +8769,7 @@ async def _execute_tool_text(name, args, spec, user, session,
             data = await fs_call(
                 spec.get("op") or name, fs_args, target=target, owner=owner,
                 hid=hid, user=user, session=session)
-            return json.dumps(data, ensure_ascii=False)[:12000]
+            return json.dumps(data, ensure_ascii=False)[:_TOOL_RAW_CAP]
         except Exception as e:  # noqa: BLE001
             return f"[error] {target} file {spec.get('op') or name} failed: {e}"
     if kind == "terminal":
@@ -8469,14 +8807,17 @@ async def _execute_tool_text(name, args, spec, user, session,
         if target == "farm":
             if not _control_identity():
                 return "[error] selected backend is farm-native, but this key is not admin"
-            res = farm_native.run_command(cmd, str(args.get("cwd") or ""),
-                                          timeout)
+            # Worker thread: run inline, a long command froze the whole
+            # server (every stream, other tools, health checks) until it ended.
+            res = await asyncio.to_thread(
+                farm_native.run_command, cmd, str(args.get("cwd") or ""),
+                timeout)
             out = str(res.get("output") or "")
             code = res.get("exit_code")
             head = f"[backend {label or 'farm-native'}]\n"
             if code is not None:
                 head += f"[exit {code}]\n"
-            return (head + out)[:12000]
+            return (head + out)[:_TOOL_RAW_CAP]
         if target == "companion":
             if not companion_harness.connected(owner, hid or None):
                 return "[error] selected companion is offline; use machine_select to switch"
@@ -8498,7 +8839,7 @@ async def _execute_tool_text(name, args, spec, user, session,
             if owner:
                 assistant_events.publish(owner, {"type": "artifacts",
                                                  "action": "changed"})
-            return (head + out)[:12000]
+            return (head + out)[:_TOOL_RAW_CAP]
         if terminal_err:
             return f"[error] terminal unavailable: {terminal_err}"
         out = await run_in_threadpool(
@@ -8508,7 +8849,7 @@ async def _execute_tool_text(name, args, spec, user, session,
             assistant_events.publish(owner, {"type": "artifacts",
                                              "action": "changed"})
         return ("[backend " + (label or "sandbox") + "]\n"
-                + _terminal_text(out))[:12000]
+                + _terminal_text(out))[:_TOOL_RAW_CAP]
     if kind == "code_index":
         if not owner:
             return "[error] code-index owner is unavailable"
@@ -8520,7 +8861,7 @@ async def _execute_tool_text(name, args, spec, user, session,
             res = await memory_code.index_codebase(
                 owner, workspace, str(args.get("collection") or ""),
                 str(spec.get("model") or ""), api_key=_req_key(request))
-            return json.dumps(res, ensure_ascii=False)[:12000]
+            return json.dumps(res, ensure_ascii=False)[:_TOOL_RAW_CAP]
         except Exception as e:  # noqa: BLE001
             return f"[error] code index failed: {e}"
     if kind == "note_save":
@@ -8604,6 +8945,8 @@ async def _execute_tool_text(name, args, spec, user, session,
                 as_of=_memory_ts(args.get("as_of")),
                 request=request,
                 decision_model=str(mem_settings.get("decision_model") or ""),
+                route_model=str(mem_settings.get("memory_route_model") or ""),
+                vectors=mem_settings.get("memory_vectors") is not False,
                 notes_folder=str(spec.get("notes_folder") or ""))
             memory_metrics.record_recall(
                 owner, hits=len(mh), ok=True,
@@ -8652,8 +8995,9 @@ async def _execute_tool_text(name, args, spec, user, session,
         tool = spec.get("tool")
         if tool == "brain_extract":
             from farm_addons import memory_extract
-            return json.dumps(memory_extract.extract(
-                owner, force=True, limit=int(args.get("limit") or 0) or None))
+            return json.dumps(await run_in_threadpool(
+                memory_extract.extract, owner, force=True,
+                limit=int(args.get("limit") or 0) or None))
         if tool == "brain_budget":
             import assistant_budget
             return json.dumps({"limit": assistant_budget.set_limit(
@@ -8680,7 +9024,7 @@ async def _execute_tool_text(name, args, spec, user, session,
                     str(spec.get("tool") or ""), args)
                 if isinstance(out, list):
                     return "".join(str(getattr(x, "text", "") or "")
-                                   for x in out)[:12000]
+                                   for x in out)[:_TOOL_RAW_CAP]
                 return _mcp_result_text(out)
             out = await mcp_manager.call_tool(
                 spec["server_id"], spec["tool"], args)
@@ -9023,9 +9367,14 @@ def _agent_system_prompt(agent: dict, ctx: dict, c) -> str:
             "editing. Post progress/blocked/done. Propose contract changes as "
             "`proposal`; only the orchestrator applies them. Do not edit files "
             "outside your agreed scope.")
-    if c.terminal_enabled and ctx.get("terminal_installed"):
+    _agent_shell = ("farm" if ctx.get("farm_native") else
+                    "companion" if _native_shell(ctx) == "companion" else "")
+    if _agent_shell or (c.terminal_enabled and ctx.get("terminal_installed")):
+        where = {"farm": "the farm host (native shell, the farm service user)",
+                 "companion": "the user's companion machine (native shell)"}.get(
+                     _agent_shell, "the user's Open Terminal sandbox")
         parts.append(
-            "You have run_terminal in the user's sandbox. Use it for real "
+            "You have run_terminal on " + where + ". Use it for real "
             "execution and install missing tools if needed. Keep tool-call "
             "arguments small: avoid huge multi-line heredocs (their quotes "
             "can break JSON); write files in short chunks or with a compact "
@@ -9183,15 +9532,25 @@ async def _run_harness_agent(agent: dict, ctx: dict, c, fwd: dict,
         await transport.start(acp.handle_frame)
         await acp.initialize()
         mcp = harness_local.farm_mcp_server(key, chat_id=str(agent.get("parent_chat") or ""))
-        sid = await acp.new_session(cwd, mcp_servers=mcp)
+        _new = await acp.new_session_full(cwd, mcp_servers=mcp)
+        sid = str(_new.get("sessionId") or "")
+        if not sid:
+            raise assistant_acp.AcpError("session/new returned no sessionId")
+        _copts = _new.get("configOptions") or []
         if harness_model:
             try:
-                await acp.set_config_option(sid, "model", harness_model)
+                _r = await acp.set_config_option(sid, "model", harness_model)
+                if isinstance(_r, dict) and _r.get("configOptions"):
+                    _copts = _r["configOptions"]
             except Exception:
                 try:
                     await acp.set_model(sid, harness_model)
                 except Exception:
                     pass
+        _tl = thinking.level_for(settings, model)
+        _alog("agent_thinking agent=%s model=%s level=%s %s",
+              agent.get("id"), model, _tl,
+              await thinking.acp_apply(acp, sid, _tl, _copts))
         try:
             await acp.set_mode(
                 sid, "bypassPermissions" if settings.get("bypass_permissions")
@@ -9261,6 +9620,21 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     else:
         base = _gateway_url("")
         headers = fwd
+    try:
+        _sub_settings = _load_settings(agent.get("owner") or "",
+                                       agent.get("store_key") or "")
+    except Exception:  # noqa: BLE001
+        _sub_settings = {}
+    # The turn's /think override applies only when the sub-agent runs the
+    # same model as the chat; other models use their saved level.
+    _tp_sub = thinking.Plan(
+        str(payload_model),
+        thinking.level_for(_sub_settings, str(model),
+                           getattr(c, "thinking", "")
+                           if str(model) == str(getattr(c, "model", ""))
+                           else ""),
+        _thinking_kind(base, str((provider or {}).get("kind") or "")),
+        str(base))
     c.agent_memory = agent.get("memory") or {}
     c.agent_capabilities = agent.get("capabilities") or []
     if _caps_disable_tools(c.agent_capabilities):
@@ -9278,7 +9652,8 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
     convo = [{"role": "system", "content": system},
              {"role": "user", "content": agent.get("task") or ""}]
     terminal_err = ""
-    if (not companion) and c.terminal_enabled and ctx.get("terminal_installed"):
+    if ((not companion) and not ctx.get("farm_native")
+            and c.terminal_enabled and ctx.get("terminal_installed")):
         terminal_err = await run_in_threadpool(_ensure_terminal_sync)
     timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0, pool=60.0)
     _cfg_rounds, _cfg_same = _loop_limits(agent.get("owner") or "",
@@ -9369,33 +9744,48 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                             slot["arguments"] += str(fn["arguments"])
 
                 try:
-                    async with client.stream(
-                            "POST", _openai_chat_url(base),
-                            json=payload, headers=headers) as r:
-                        if r.status_code != 200:
-                            body = (await r.aread()).decode("utf-8", "replace")
-                            raise RuntimeError(_model_failure_text(
-                                f"HTTP {r.status_code}: {body[:500]}", model))
-                        ctype = (r.headers.get("content-type") or "").lower()
-                        if "text/event-stream" not in ctype:
-                            ev = json.loads(await r.aread())
-                            choice = (ev.get("choices") or [{}])[0]
-                            await absorb(choice.get("message") or {})
-                        else:
-                            async for line in r.aiter_lines():
-                                t = (line or "").strip()
-                                if not t.startswith("data:"):
+                    # Thinking fallback: a rejected thinking spelling is resent
+                    # with the next rung here, without using a model retry.
+                    while True:
+                        async with client.stream(
+                                "POST", _openai_chat_url(base),
+                                json=_tp_sub.apply(payload),
+                                headers=headers) as r:
+                            if r.status_code != 200:
+                                body = (await r.aread()).decode("utf-8", "replace")
+                                if _tp_sub.step_down(r.status_code, body):
+                                    _alog("thinking_fallback agent=%s model=%s "
+                                          "level=%s now=%s", aid, payload_model,
+                                          _tp_sub.level, _tp_sub.describe(),
+                                          level=logging.WARNING)
+                                    assistant_agents.add_step(
+                                        aid, "retry", "thinking",
+                                        _tp_sub.describe()[:400])
+                                    assistant_agents.reset_live(aid)
                                     continue
-                                data = t[5:].strip()
-                                if data == "[DONE]":
-                                    break
-                                try:
-                                    ev = json.loads(data)
-                                except Exception:
-                                    continue
-                                ch = ev.get("choices") or []
-                                if ch:
-                                    await absorb(ch[0].get("delta") or {})
+                                raise RuntimeError(_model_failure_text(
+                                    f"HTTP {r.status_code}: {body[:500]}", model))
+                            ctype = (r.headers.get("content-type") or "").lower()
+                            if "text/event-stream" not in ctype:
+                                ev = json.loads(await r.aread())
+                                choice = (ev.get("choices") or [{}])[0]
+                                await absorb(choice.get("message") or {})
+                            else:
+                                async for line in r.aiter_lines():
+                                    t = (line or "").strip()
+                                    if not t.startswith("data:"):
+                                        continue
+                                    data = t[5:].strip()
+                                    if data == "[DONE]":
+                                        break
+                                    try:
+                                        ev = json.loads(data)
+                                    except Exception:
+                                        continue
+                                    ch = ev.get("choices") or []
+                                    if ch:
+                                        await absorb(ch[0].get("delta") or {})
+                        break
                     text = "".join(content_parts)
                     reasoning = "".join(reasoning_parts)
                     last_err = None
@@ -9519,12 +9909,19 @@ async def _run_subagent(agent: dict, ctx: dict, c, fwd: dict,
                         agent.get("owner") or "", args, user)
                 elif spec.get("kind") == "board_verdict":
                     text_out = _handle_board_verdict(agent, args)
+                elif spec.get("kind") == "spill":
+                    text_out = _read_spill(agent.get("owner") or "", args)
                 else:
                     text_out = await _execute_tool_text(
                         name, args, spec, user, session, terminal_err,
                         owner=agent.get("owner") or "", companion=companion,
                         store_key=agent.get("store_key") or "",
                         agent_rules=agent.get("agent_rules") or [])
+                # Big results are stored whole; the sub-agent sees head and
+                # tail plus an id for read_tool_output (as the main chat does).
+                text_out, _ = _spill_show(
+                    agent.get("owner") or "",
+                    str(agent.get("parent_chat") or ""), name, text_out)
                 assistant_agents.add_step(aid, "tool_result", name, text_out)
                 convo.append({"role": "tool",
                               "tool_call_id": tc.get("id") or "call",
@@ -9891,7 +10288,7 @@ def _board_agent_model(owner: str, key: str, card: dict, prof,
     off: role-specific override -> card model -> role file model -> Chat model.
     """
     settings = _load_settings(owner, key)
-    chat = str(settings.get("chat_model") or "").strip()
+    chat = _effective_chat_model(owner, key, settings)
     if str(explicit or "").strip():
         return str(explicit).strip()
     unified = settings.get("board_unified_model", True) is not False
@@ -10046,8 +10443,8 @@ async def _planner_subtasks(owner: str, key: str, card: dict, reason: str,
     board_settings = assistant_board.get_settings(
         owner, str(card.get("chat_id") or ""))
     unified = settings.get("board_unified_model", True) is not False
-    model = str((settings.get("chat_model") if unified else
-                 (settings.get("planner_model") or settings.get("chat_model")))
+    _eff = _effective_chat_model(owner, key, settings)
+    model = str((_eff if unified else (settings.get("planner_model") or _eff))
                 or card.get("assignee_model") or "")
     available = []
     try:
@@ -10095,7 +10492,7 @@ async def _planner_subtasks(owner: str, key: str, card: dict, reason: str,
         size_threshold=int(board_settings.get("size_threshold") or 6000))
     subs = dec.validate_subtasks(subs, cfgobj)
     fallback_model = str(card.get("assignee_model") or
-                         settings.get("chat_model") or "")
+                         _effective_chat_model(owner, key, settings) or "")
     for item in subs:
         m = str(item.get("model") or "")
         ok = False
@@ -10526,6 +10923,22 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                       "headers": dict(fwd)}] + list(fallbacks or []))
         _ti = 0
         req_headers = dict(fwd)
+        # Thinking control: one ladder per (model, base) for this turn, so a
+        # rejected spelling is not retried on later tool rounds.
+        _tplans: dict = {}
+
+        def _tplan(settings_):
+            tid = (str(getattr(c, "model", "") or model) if _ti == 0
+                   else str(_targets[_ti].get("id") or model))
+            k = (tid, str(base))
+            if k not in _tplans:
+                _tplans[k] = thinking.Plan(
+                    str(model),
+                    thinking.level_for(settings_, tid,
+                                       getattr(c, "thinking", "")),
+                    _thinking_kind(base, provider_kind if _ti == 0 else ""),
+                    str(base))
+            return _tplans[k]
         ev_owner = _owner(request)
         ev_session = getattr(c, "chat_id", "") or session
         try:
@@ -10547,7 +10960,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
         content_streamed = False
         terminal_err = ""
         ask_used = False
-        if terminal_enabled and not companion:
+        if (terminal_enabled and not companion
+                and not (ctx or {}).get("farm_native")):
             terminal_err = await run_in_threadpool(_ensure_terminal_sync)
         timeout = httpx.Timeout(connect=10.0, read=7200.0, write=60.0,
                                 pool=60.0)
@@ -10589,6 +11003,13 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     convo.append({"role": "user",
                                   "content": "[agent coordination]\n"
                                   + assistant_agents.format_messages(_bus_msgs)})
+                if _steer_key[1]:
+                    for _st in _steer_drain(_steer_key):
+                        convo.append({"role": "user", "content": _st["text"]})
+                        _alog("steer_injected chat=%s round=%d",
+                              _steer_key[1], rounds)
+                        await q.put(("event", {"user_injected": {
+                            "id": _st["id"], "text": _st["text"]}}))
                 latest_user = _latest_user_text(convo)
                 if plugin_owner and companion_harness.connected(plugin_owner):
                     tr = await _desktop_plugin_transform(
@@ -10633,6 +11054,8 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                     payload["tools"] = _strict_tools(round_tools)
                 if int(getattr(c, "max_tokens", 0) or 0) > 0:
                     payload["max_tokens"] = int(c.max_tokens)
+                _tp = _tplan(_tsettings)
+                payload = _tp.apply(payload)
                 # Leave temperature/max_tokens to the model's own
                 # llama-server launch flags. Assistant never overrides them.
                 content_parts = []
@@ -10692,6 +11115,17 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                                     "message") or body[:500]
                             except Exception:
                                 detail = body[:500] or str(r.status_code)
+                            if (not emitted
+                                    and _tp.step_down(r.status_code, detail)):
+                                _alog("thinking_fallback model=%s level=%s "
+                                      "status=%s now=%s error=%s", model,
+                                      _tp.level, r.status_code,
+                                      _tp.describe(), str(detail)[:200],
+                                      level=logging.WARNING)
+                                await q.put(("event", {"thinking_info": {
+                                    "level": _tp.level, "model": str(model),
+                                    "status": _tp.describe()}}))
+                                continue
                             if (_is_quota_error(r.status_code, detail)
                                     and _ti + 1 < len(_targets) and not emitted):
                                 _prev = _targets[_ti]["id"]
@@ -11135,10 +11569,21 @@ async def _assistant_tool_chat(msgs, c, request, fwd, hits, tools,
                       "failed" if final_status_msg else "done", final)
         await q.put(("done", (final, content_streamed, final_status_msg)))
 
+    _steer_key = (_owner(request), str(getattr(c, "chat_id", "") or ""))
+
+    async def _run_live(q):
+        if _steer_key[1]:
+            _steer_open(_steer_key)
+        try:
+            await _run(q)
+        finally:
+            if _steer_key[1]:
+                _steer_close(_steer_key)
+
     async def _stream():
         yield ": connected\n\n"
         q: asyncio.Queue = asyncio.Queue()
-        task = asyncio.create_task(_run(q))
+        task = asyncio.create_task(_run_live(q))
         # Closing the client connection (Stop) must also close the upstream
         # HTTP stream; Ollama has no cancel endpoint, so the TCP close is the
         # terminate signal that stops cloud generation.
@@ -11474,13 +11919,19 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
                 # cookie, so request_key() alone is empty and the MCP server
                 # was silently omitted. _store_key resolves the cookie.
                 mcp = harness_local.farm_mcp_server(_store_key(request) or "", chat_id=str(getattr(c, "chat_id", "") or ""))
-                sid = await acp.new_session(cwd, mcp_servers=mcp)
+                _new = await acp.new_session_full(cwd, mcp_servers=mcp)
+                sid = str(_new.get("sessionId") or "")
+                if not sid:
+                    raise assistant_acp.AcpError(
+                        "session/new returned no sessionId")
             except Exception:
                 await transport.close()
                 raise
             entry = {"definition": backend_id, "transport": transport,
                      "acp": acp, "session_id": sid, "cwd": cwd,
-                     "used": time.time()}
+                     "used": time.time(),
+                     "config_options": _new.get("configOptions") or [],
+                     "thinking_state": {}}
             _LOCAL_ACP[(owner, session_key)] = entry
             is_new = True
             if c.chat_id:
@@ -11498,12 +11949,26 @@ async def _local_backend_stream(c, request, settings, backend_id, ws,
             pass
         if harness_model:
             try:
-                await acp.set_config_option(sid, "model", harness_model)
+                _r = await acp.set_config_option(sid, "model", harness_model)
+                if isinstance(_r, dict) and _r.get("configOptions"):
+                    entry["config_options"] = _r["configOptions"]
             except Exception:
                 try:
                     await acp.set_model(sid, harness_model)
                 except Exception:
                     pass
+        _tmodel = "harness:" + backend_id + (
+            (":" + harness_model) if harness_model else "")
+        _tl = thinking.level_for(settings, _tmodel,
+                                 getattr(c, "thinking", ""))
+        _tstat = await thinking.acp_apply(
+            acp, sid, _tl, entry.get("config_options") or [],
+            entry.setdefault("thinking_state", {}))
+        _alog("backend_local_thinking backend=%s model=%s level=%s %s",
+              backend_id, harness_model or "-", _tl, _tstat)
+        if _tl != "default" and ("default" in _tstat
+                                 or "failed" in _tstat):
+            yield _sse({"thinking_info": {"level": _tl, "status": _tstat}})
         q: asyncio.Queue = asyncio.Queue()
         try:
             from farm_addons import tool_events as _tool_events
@@ -11924,6 +12389,13 @@ def _external_backend_chat(c, request, settings: dict, backend_id: str):
                                         + "User: " + last_user)
                                        if new_session else last_user),
                               "harness_model": _hm,
+                              # Companions that know thinking control apply
+                              # it to the agent; older ones ignore the key.
+                              "thinking": thinking.level_for(
+                                  settings,
+                                  "harness:" + backend_id
+                                  + ((":" + _hm) if _hm else ""),
+                                  getattr(c, "thinking", "")),
                               "permission_mode": ("bypassPermissions"
                                                   if settings.get("bypass_permissions")
                                                   else "default")}}
@@ -12204,31 +12676,15 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
     settings = _load_settings(owner, store_key)
     # Continue mode: when enabled, the ordered list overrides the default
     # chat model. Its first resolvable entry becomes the primary model and
-    # the remaining entries are the quota fallback chain.
+    # the remaining entries are the quota fallback chain. Only a handoff turn
+    # (_harness_handoff) sets continue_turn, which forbids delegation; the
+    # primary turn may spawn sub-agents like any other.
     try:
-        if (_setting_bool(settings.get("continue_mode"))
-                and not _CM_DISABLE.get()
-                and not getattr(c, "no_continue", False)):
-            c.continue_turn = True
-            _order = settings.get("continue_order")
-            if isinstance(_order, list):
-                _cloud_ok = False
-                try:
-                    _cloud_ok = bool(secrets_vault.ollama_api_key_set(owner))
-                except Exception:
-                    _cloud_ok = False
-                for _mid in _order:
-                    _mid = str(_mid or "").strip()
-                    if not _mid:
-                        continue
-                    if _mid.startswith("prov:") and not _provider_for_model(
-                            owner, store_key, _mid):
-                        continue
-                    if _mid.startswith("ollama:") and not _cloud_ok:
-                        continue
-                    c.model = _mid
-                    _alog("continue_primary model=%s", _mid)
-                    break
+        if not getattr(c, "no_continue", False):
+            _primary = _continue_primary(owner, store_key, settings)
+            if _primary:
+                c.model = _primary
+                _alog("continue_primary model=%s", _primary)
     except Exception:
         pass
     if (_setting_bool(settings.get("continue_mode"))
@@ -12629,14 +13085,26 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                                     read=(_cmt if _cmt > 0 else None),
                                     write=60.0, pool=60.0)
             _ti = 0
+            _tplans: dict = {}
             try:
                 while _ti < len(_plain_targets):
                     _t = _plain_targets[_ti]
                     _sent = False
+                    _tk = (str(_t["id"]), str(_t["base"]))
+                    if _tk not in _tplans:
+                        _tplans[_tk] = thinking.Plan(
+                            str(_t["model"]),
+                            thinking.level_for(_settings, str(_t["id"]),
+                                               getattr(c, "thinking", "")),
+                            _thinking_kind(_t["base"],
+                                           _pkind if _ti == 0 else ""),
+                            str(_t["base"]))
+                    _tp = _tplans[_tk]
                     async with httpx.AsyncClient(timeout=timeout) as client:
                         async with client.stream(
                                 "POST", _openai_chat_url(_t["base"]),
-                                json=dict(_plain_payload, model=_t["model"]),
+                                json=_tp.apply(dict(_plain_payload,
+                                                    model=_t["model"])),
                                 headers=_t["headers"]) as up:
                             if up.status_code != 200:
                                 body = (await up.aread()).decode()[:2000]
@@ -12645,6 +13113,18 @@ async def _assistant_chat_impl(c: ChatIn, request: Request):
                                         "error", {}).get("message", body)
                                 except Exception:
                                     detail = body or f"upstream {up.status_code}"
+                                if (not _sent and _tp.step_down(
+                                        up.status_code, str(detail))):
+                                    _alog("thinking_fallback model=%s "
+                                          "level=%s status=%s now=%s",
+                                          _t["model"], _tp.level,
+                                          up.status_code, _tp.describe(),
+                                          level=logging.WARNING)
+                                    await q.put(("event", {"thinking_info": {
+                                        "level": _tp.level,
+                                        "model": str(_t["id"]),
+                                        "status": _tp.describe()}}))
+                                    continue
                                 if (_is_quota_error(up.status_code, detail)
                                         and not _sent
                                         and _ti + 1 < len(_plain_targets)):
@@ -14442,7 +14922,8 @@ async def brain_status(request: Request):
     except Exception:  # noqa: BLE001
         extraction = {}
     extraction["model"] = str(settings.get("extract_model")
-                              or settings.get("chat_model") or "")
+                              or _effective_chat_model(
+                                  owner, _store_key(request), settings) or "")
     try:
         rec = access.current_key_record() or {}
         allowed = rec.get("memory_scopes")
@@ -14935,7 +15416,7 @@ async def brain_extract(request: Request):
     from farm_addons import memory_extract
     owner = _owner(request)
     started = time.monotonic()
-    result = memory_extract.extract(owner, force=True)
+    result = await run_in_threadpool(memory_extract.extract, owner, force=True)
     memory_metrics.record_extract(
         owner, ok=not bool(result.get("error")),
         facts=int(result.get("facts") or 0),
