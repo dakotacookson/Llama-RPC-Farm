@@ -16407,11 +16407,27 @@ function renderAddonsLearning(items) {
           <div class="hint" style="margin-top:2px">${escHtml(c.description || "")}</div>
         </div>
         <div style="display:flex;gap:6px">
+          <button class="small" data-learning-view-addon="${escHtml(c.id || "")}"><i class="fa-solid fa-eye"></i> View</button>
           <button class="small" data-learning-promote-addon="${escHtml(c.id || "")}"><i class="fa-solid fa-plus"></i> Promote</button>
           <button class="small danger" data-learning-dismiss-addon="${escHtml(c.id || "")}"><i class="fa-solid fa-xmark"></i> Dismiss</button>
         </div>
       </div>
     </div>`).join("");
+  host.querySelectorAll("[data-learning-view-addon]").forEach((b) => {
+    b.onclick = () => {
+      const c = items.find((x) => String(x.id || "") === b.dataset.learningViewAddon);
+      if (!c) return;
+      _addonsSkillViewSlug = null;
+      _addonsSkillViewText = String(c.body || c.source_excerpt || "");
+      const del = $("#addons-skill-view-delete");
+      if (del) { del.classList.add("hidden"); del.disabled = true; }
+      $("#addons-skill-view-title").innerHTML =
+        `<i class="fa-solid fa-wand-magic-sparkles"></i> ${escHtml(c.name || "candidate")}`
+        + ` <span class="addon-chip">candidate · not installed</span>`;
+      renderMarkdownBlock($("#addons-skill-view-out"), _addonsSkillViewText);
+      $("#addons-skill-view-modal").classList.remove("hidden");
+    };
+  });
   host.querySelectorAll("[data-learning-promote-addon]").forEach((b) => {
     b.onclick = async () => {
       try {
@@ -16419,6 +16435,7 @@ function renderAddonsLearning(items) {
           + encodeURIComponent(b.dataset.learningPromoteAddon) + "/promote", {});
         toast("Skill promoted", "ok");
         loadAddonsSkills();
+        loadAddonsLearning();
       } catch (e) { toast("Promote failed: " + (e.message || e), "bad"); }
     };
   });
