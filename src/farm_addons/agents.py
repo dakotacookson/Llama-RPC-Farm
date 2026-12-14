@@ -32,6 +32,19 @@ def store_dir() -> str:
     return d
 
 
+def _agent_file(slug: str) -> str:
+    """Path of an agent's .md file, guaranteed to sit inside the store.
+
+    Callers check the slug against _SLUG_RE first; this is the second guard
+    (and the one static analysis can see): the resolved path must stay under
+    the resolved store directory."""
+    root = os.path.realpath(store_dir())
+    path = os.path.realpath(os.path.join(root, str(slug) + ".md"))
+    if not path.startswith(root + os.sep):
+        raise ValueError("invalid agent id")
+    return path
+
+
 def owners_path() -> str:
     return os.path.join(config.config_dir(), "agent_owners.yaml")
 
@@ -407,8 +420,10 @@ def ensure_memory(slug: str) -> None:
         from . import obsidian
         vault = str(obsidian.settings().get("vault_dir") or "").strip()
         if vault and os.path.isdir(vault):
-            path = os.path.join(vault, "Agents", slug)
-            os.makedirs(path, exist_ok=True)
+            base = os.path.realpath(os.path.join(vault, "Agents"))
+            path = os.path.realpath(os.path.join(base, slug))
+            if path.startswith(base + os.sep):
+                os.makedirs(path, exist_ok=True)
     except Exception:
         pass
 
@@ -482,7 +497,7 @@ def _write_agent(slug: str, text: str, guard=None, allow_builtin=False):
         err = guard(slug)
         if err:
             raise ValueError(err)
-    path = os.path.join(store_dir(), slug + ".md")
+    path = _agent_file(slug)
     tmp = path + f".tmp.{os.getpid()}"
     with open(tmp, "w", encoding="utf-8") as f:
         f.write(text)
@@ -536,7 +551,7 @@ def update_agent(slug: str, *, name: str | None = None,
     slug = str(slug or "").strip()
     if not _SLUG_RE.match(slug) or (is_builtin(slug) and not allow_builtin):
         raise ValueError("invalid or read-only agent id")
-    path = os.path.join(store_dir(), slug + ".md")
+    path = _agent_file(slug)
     try:
         text = Path(path).read_text(encoding="utf-8")
         meta, old_body = _frontmatter(text)
@@ -584,7 +599,7 @@ def delete_agent(slug: str, allow_builtin: bool = False) -> bool:
         return False
     if not _SLUG_RE.match(slug):
         return False
-    path = os.path.join(store_dir(), slug + ".md")
+    path = _agent_file(slug)
     if not os.path.isfile(path):
         if allow_builtin:
             set_default_deleted(slug, True)
