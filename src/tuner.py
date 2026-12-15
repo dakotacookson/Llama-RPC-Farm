@@ -1974,8 +1974,10 @@ def _start_variant_tune(model_id, label, target_tps, port, try_mtp_off, force_pr
     job_id = variant_job_id(model_id, label)
     title = f"{model_id} ({label})"
     if cascade_tune.is_cascade_bin(merged.get("llama_bin")):
+        # no form (the API, scripts): the plan is saved into the config; from the form it goes back to the card
         st = cascade_tune.start(job_id, port, force_probe, model=merged,
-                                variant={"base": base, "prev": prev, "label": label})
+                                variant={"base": base, "prev": prev, "label": label,
+                                         "save": form_model is None})
         return dict(st, job_id=job_id, title=title, variant=label, base_model=model_id)
     if form_model is not None and cfg.get_model(model_id) is None:
         raise ValueError(f"model '{model_id}' not found (save the form first)")
@@ -2004,6 +2006,17 @@ def _start_variant_tune(model_id, label, target_tps, port, try_mtp_off, force_pr
         _JOBS[job_id]["thread"] = t
     t.start()
     return dict(job_status(job_id), job_id=job_id, title=title)
+
+
+def save_variant_entry(model_id, label, entry):
+    """write a tuned config's entry into the saved model (None values = inherited, left out)"""
+    base = cfg.get_model(model_id)
+    if base is None or _variant_entry(base, label) is None:
+        raise ValueError(f"'{model_id}' or its config '{label}' was removed during the tune")
+    base["variants"] = [{k: v for k, v in entry.items() if v is not None}
+                        if (isinstance(v0, dict) and (v0.get("label") or "").strip() == label) else v0
+                        for v0 in base["variants"]]
+    cfg.save_model(model_id, base)
 
 
 def _variant_tune_worker(job_id, model_id, label, target_tps, port, try_mtp_off):

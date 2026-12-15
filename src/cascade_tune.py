@@ -926,6 +926,18 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
                 # the config's entry: what differs from the base model, the rest inherited
                 winner["apply"] = tuner.variant_override(variant["base"], model, variant["prev"], APPLY_FIELDS)
                 winner["variant"] = variant["label"]
+                if variant.get("save"):
+                    progress(90, f"saving the plan into config '{variant['label']}'")
+                    tuner.save_variant_entry(variant["base"]["model_id"], variant["label"], winner.pop("apply"))
+                    log(f"plan: {summary}; saved into config '{variant['label']}'")
+                    try:
+                        import swap_manager
+                        pushed = swap_manager.push_scripts()
+                        log(f"swap scripts pushed ({len(pushed.get('written', []))} files): the next load serves the plan")
+                    except Exception as e:
+                        log(f"swap push failed: {e}: relaunch swap from the UI to pick up the plan")
+                    finish("done", ok=True, winner=winner)
+                    return
             log(f"plan: {summary}; in the form: review it and Save")
             finish("done", ok=True, winner=winner)
             return

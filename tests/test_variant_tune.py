@@ -243,3 +243,17 @@ def test_remote_local_launch_runs_the_cascade_server_with_its_plan(stub_cfg):
     stock = dict(model, llama_bin="~/llama.cpp/build/bin/llama-server", cascade_plan=None,
                  flags={"ctx-size": 4096})
     assert rpc_manager.remote_local_agent_payload(stock, stub_cfg["box3"], 52001)["llama_bin"].endswith("llama-server")
+
+
+def test_save_variant_entry_writes_only_that_config(monkeypatch):
+    store = {"m": _base()}
+    store["m"]["variants"].append({"label": "other", "ttl": 5})
+    monkeypatch.setattr(tuner.cfg, "get_model", lambda mid: dict(store[mid]) if mid in store else None)
+    monkeypatch.setattr(tuner.cfg, "save_model", lambda mid, d: store.__setitem__(mid, d))
+    tuner.save_variant_entry("m", "big", {"label": "big", "llama_bin": CASCADE, "tensor_split": "30,34",
+                                          "fit_margin": None, "cascade_plan": {"layout": [1]}})
+    big, other = store["m"]["variants"]
+    assert big == {"label": "big", "llama_bin": CASCADE, "tensor_split": "30,34", "cascade_plan": {"layout": [1]}}
+    assert other == {"label": "other", "ttl": 5}
+    with pytest.raises(ValueError):
+        tuner.save_variant_entry("m", "nope", {"label": "nope"})
