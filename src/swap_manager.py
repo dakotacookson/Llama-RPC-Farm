@@ -947,6 +947,15 @@ def stop_custom_runtimes():
 
 
 def launch_plan(config_path=None, host_name=None):
+    """the llama-swap plan from EVERY model and config, whoever's request triggered it: llama-swap's config is
+    shared by the whole farm, so a push started from a key that sees only some models must not drop the rest
+    (it once removed every config the admin's scoped key could not see). Runs in an empty context, so no
+    request's access view applies."""
+    import contextvars
+    return contextvars.Context().run(_launch_plan_all, config_path, host_name)
+
+
+def _launch_plan_all(config_path=None, host_name=None):
     """Build the llama-swap launch plan from all model configs.
 
     DEC-06 (AUDIT-T6 §1.3): this is the planner the adapters expose as

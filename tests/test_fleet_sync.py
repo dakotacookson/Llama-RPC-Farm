@@ -144,3 +144,24 @@ def test_an_agent_refusing_a_store_path_is_sent_the_store_and_asked_again(monkey
     monkeypatch.setattr(agent_client, "_request", request)
     assert agent_client.file_stat({"name": "box-b"}, "/mnt/nas/llm-models/m/x.gguf") == {"is_file": True}
     assert sent == [["/mnt/nas/llm-models"]] and len(calls) == 2
+
+
+def test_the_swap_plan_includes_configs_the_caller_cannot_see(monkeypatch):
+    """llama-swap's config is farm-wide: a push from a key scoped to some models keeps every other model's routes"""
+    import access
+    import swap_manager
+    seen = {}
+
+    def plan(config_path=None, host_name=None):
+        seen["allow"] = access._view_allow.get()
+        seen["restricted"] = access._restricted.get()
+        return {"ok": True}
+    monkeypatch.setattr(swap_manager, "_launch_plan_all", plan)
+    t1 = access._view_allow.set({"only-this"})
+    t2 = access._restricted.set(True)
+    try:
+        swap_manager.launch_plan()
+    finally:
+        access._view_allow.reset(t1)
+        access._restricted.reset(t2)
+    assert seen["allow"] == access._view_allow.get() and seen["restricted"] == access._restricted.get()
