@@ -3352,7 +3352,8 @@ let _loadedResizeHooked = false;
 function renderLoadedBanner(banner, l) {
   if (!banner) return;
   _loadedMeasure = null;
-  if (!(l && l.loaded && l.loaded.length)) {
+  const unmanaged = (l && l.unmanaged) || [];
+  if (!(l && l.loaded && l.loaded.length) && !unmanaged.length) {
     _loadedBannerExpanded = false;
     if (l && l.running) {
       banner.className = "loaded-model-banner idle";
@@ -3369,8 +3370,9 @@ function renderLoadedBanner(banner, l) {
   const head = document.createElement("div");
   head.className = "loaded-head";
   const status = document.createElement("span");
-  const n = l.loaded.length;
-  status.textContent = `▶ ${n} model${n === 1 ? "" : "s"} loaded`;
+  const n = (l.loaded || []).length;
+  status.textContent = `▶ ${n} model${n === 1 ? "" : "s"} loaded`
+    + (unmanaged.length ? ` · ${unmanaged.length} running outside llama-swap` : "");
   const more = document.createElement("button");
   more.type = "button";
   more.className = "loaded-more";
@@ -3379,11 +3381,35 @@ function renderLoadedBanner(banner, l) {
 
   const chips = document.createElement("div");
   chips.className = "loaded-chips";
-  for (const id of l.loaded) {
+  for (const id of (l.loaded || [])) {
     const chip = document.createElement("span");
     chip.className = "loaded-chip";
     chip.textContent = id;
     chip.title = id;
+    chips.appendChild(chip);
+  }
+  // servers a peer agent runs that llama-swap does not manage: they hold VRAM, so show them and offer Stop
+  for (const u of unmanaged) {
+    const chip = document.createElement("span");
+    chip.className = "loaded-chip";
+    chip.style.cssText = "border:1px solid var(--warn,#c90);color:var(--warn,#c90)";
+    const name = u.swap_key || u.model_file || "llama server";
+    chip.title = `${name} on ${u.machine}:${u.port} is running outside llama-swap (not routable, holds VRAM)`;
+    chip.textContent = `⚠ ${name} @ ${u.machine}:${u.port} `;
+    const stop = document.createElement("button");
+    stop.type = "button";
+    stop.className = "small";
+    stop.textContent = "Stop";
+    stop.onclick = async (e) => {
+      e.stopPropagation();
+      stop.disabled = true; stop.textContent = "stopping…";
+      try {
+        await api("POST", "/api/swap/unmanaged/stop", { machine: u.machine, port: u.port });
+        toast(`Stopped ${name} on ${u.machine}:${u.port}`, "ok");
+        _refreshSwapMeta();
+      } catch (err) { toast(err.message || "stop failed", "bad"); stop.disabled = false; stop.textContent = "Stop"; }
+    };
+    chip.appendChild(stop);
     chips.appendChild(chip);
   }
   banner.append(head, chips);

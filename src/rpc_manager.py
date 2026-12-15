@@ -118,11 +118,12 @@ def local_port_for(model_id, peer_name):
     base = LOCAL_PORT_BASE
     h = int(hashlib.md5(f"{model_id}\0{peer_name}".encode()).hexdigest(), 16)
     with _LOCAL_PORT_LOCK:
-        taken = {t.get("_local_port_of") for t in _LOCAL_PORT_REGISTRY}
+        reg = _local_port_registry()
+        taken = {t.get("_local_port_of") for t in reg}
         port = base + (h % RPC_PORT_RANGE)
         for _ in range(RPC_PORT_RANGE):
             if port not in taken:
-                _LOCAL_PORT_REGISTRY.append({"_local_port_of": port})
+                reg.append({"_local_port_of": port})
                 return port
             port = port + 1 if port < base + RPC_PORT_RANGE else base
     raise ValueError(
@@ -148,20 +149,32 @@ def _port_match_re(token):
 # MUST be cleared at the start of every plan (reset_local_ports) or it
 # accumulates across pushes and shifts every model's port upward by one
 # each time — which regenerates scripts/config and churns live servers.
-_LOCAL_PORT_REGISTRY: list = []
+# The registry is PER THREAD: plans built at the same time (a config push,
+# the plan preview, the mTLS endpoint refresh) must not see each other's
+# ports, or one plan's ports shift up by the other's and a loaded model's
+# port moves under it (observed: a remote-local model moved 52459 -> 52456
+# between pushes and its running server was orphaned).
+_LOCAL_PORT_TLS = threading.local()
 _LOCAL_PORT_LOCK = threading.Lock()
+
+
+def _local_port_registry():
+    reg = getattr(_LOCAL_PORT_TLS, "registry", None)
+    if reg is None:
+        reg = _LOCAL_PORT_TLS.registry = []
+    return reg
 
 
 def reset_local_ports():
     """Start a fresh local-port plan. Call once at the top of launch_plan."""
     with _LOCAL_PORT_LOCK:
-        _LOCAL_PORT_REGISTRY.clear()
+        _local_port_registry().clear()
 
 
 def reserve_local_port(port):
     """Reserve an explicitly configured local port inside the current plan."""
     with _LOCAL_PORT_LOCK:
-        _LOCAL_PORT_REGISTRY.append({"_local_port_of": int(port)})
+        _local_port_registry().append({"_local_port_of": int(port)})
 
 
 def _swap_state_file(model_id):

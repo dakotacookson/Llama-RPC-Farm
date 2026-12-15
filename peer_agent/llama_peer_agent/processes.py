@@ -398,6 +398,32 @@ def stop_llama_port(config: AgentConfig, port: int,
             "killed": not bool(alive), "pids": sorted(set(pids))}
 
 
+def _stop_stale_for_key(config: AgentConfig, state_key, port: int) -> list:
+    """Before a deployment starts on `port`, stop what the same state key
+    still runs on other ports. The key's state file is overwritten by the
+    new start, so a copy left on an old port (the farm moved the port, or
+    a start raced another) would otherwise lose its only record: no stop
+    could find it, and it would hold the cards the new start needs.
+    Returns the ports stopped."""
+    if not state_key:
+        return []
+    try:
+        text = _llama_state_path(config, state_key).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    old = set()
+    for line in text.splitlines():
+        try:
+            old.add(int(line.strip()))
+        except ValueError:
+            pass
+    old.discard(int(port))
+    live = {i["port"] for i in list_llama_processes() if i["port"] in old}
+    for p in sorted(live):
+        stop_llama_port(config, p)
+    return sorted(live)
+
+
 def validate_llama_start(port, args, env, state_key, llama_bin=None):
     if llama_bin is not None and (not isinstance(llama_bin, str)
                                   or "\x00" in llama_bin):
@@ -474,6 +500,7 @@ def start_llama(config: AgentConfig, port: int, args: list, env: dict,
                 "port": port,
                 "error": "llama-server binary not found; pass --llama-bin "
                          "or install llama.cpp"}
+    stale = _stop_stale_for_key(config, state_key, port)
     log_path = _llama_log_path(config, port)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # Secure mode: the farm reaches this server through the mTLS tunnel
@@ -525,9 +552,12 @@ def start_llama(config: AgentConfig, port: int, args: list, env: dict,
                 "port": port, "pid": proc.pid, "log": str(log_path),
                 "error": "llama-server exited during startup",
                 "log_tail": _tail(log_path)}
-    return {"running": _port_open(port), "loading": not _port_open(port),
-            "reused": False, "port": port, "pid": proc.pid,
-            "log": str(log_path)}
+    out = {"running": _port_open(port), "loading": not _port_open(port),
+           "reused": False, "port": port, "pid": proc.pid,
+           "log": str(log_path)}
+    if stale:
+        out["stopped_stale"] = stale
+    return out
 
 
 def llama_status(port: int) -> dict:

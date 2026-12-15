@@ -257,3 +257,23 @@ def test_save_variant_entry_writes_only_that_config(monkeypatch):
     assert other == {"label": "other", "ttl": 5}
     with pytest.raises(ValueError):
         tuner.save_variant_entry("m", "nope", {"label": "nope"})
+
+
+def test_local_ports_do_not_drift_when_plans_overlap():
+    """two plans built at once each get the same deterministic ports: one plan's reservations never
+    shift the other's (a moved port orphans the server already running on the old one)"""
+    import threading
+    rpc_manager.reset_local_ports()
+    want = rpc_manager.local_port_for("m--DAD", "aibox3")
+    rpc_manager.reset_local_ports()
+    rpc_manager.local_port_for("other", "aibox3")
+    rpc_manager.reserve_local_port(want)          # this thread's plan holds `want`
+    seen = {}
+
+    def other_plan():
+        rpc_manager.reset_local_ports()
+        seen["port"] = rpc_manager.local_port_for("m--DAD", "aibox3")
+    t = threading.Thread(target=other_plan)
+    t.start(); t.join()
+    assert seen["port"] == want
+    rpc_manager.reset_local_ports()
