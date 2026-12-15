@@ -217,6 +217,7 @@ def selection(model, machine):
 def _probe_model(model, plan_rules):
     """the model as the probe sees it: no old plan flags, placement left to the probe"""
     m = dict(model, flags=strip_plan_flags(model.get("flags"), plan_rules))
+    m.pop("cascade_plan", None)  # the probe runs every ticked card, not the old plan's layout
     m["tensor_split_mode"] = "auto"
     m["tensor_split"] = ""
     return m
@@ -712,10 +713,12 @@ def context_size(model):
     return 0
 
 
-def start(model_id, port, force_probe=False, use_all=False, ctx=None, model=None):
+def start(model_id, port, force_probe=False, use_all=False, ctx=None, model=None, variant=None):
     """ctx: the context size to plan for (the page's Context field); else the model's own ctx-size.
     model: the form as it is on the page; the tune then saves nothing and puts the result in winner["apply"]
-    for the form. Without it the saved model is tuned and the result saved (scripts, the API)."""
+    for the form. Without it the saved model is tuned and the result saved (scripts, the API).
+    variant: {"base", "prev", "label"} when `model` is an additional config resolved over the form's base model:
+    the result handed back is that config's entry (overrides of the base), for the form's config card."""
     import tuner
     check_servable(model if model is not None else cfg.get_model(model_id))
     try:
@@ -733,8 +736,13 @@ def start(model_id, port, force_probe=False, use_all=False, ctx=None, model=None
         tuner._JOBS[model_id] = {"model_id": model_id, "state": "running", "engine": "cascade", "log": [],
                                  "progress": {"pct": 1, "step": "starting", "items": {}},
                                  "port": port, "started": time.time(),
-                                 "form": model}  # the page's unsaved form: a reloaded page puts the result back in it
-    t = threading.Thread(target=_worker, args=(model_id, port, force_probe, use_all, ctx, model), daemon=True)
+                                 # the page's unsaved form: a reloaded page puts the result back in it
+                                 "form": (variant or {}).get("base", model)}
+        if variant:
+            tuner._JOBS[model_id].update(variant=variant["label"], base_model=variant["base"].get("model_id"),
+                                         title=f"{variant['base'].get('model_id')} ({variant['label']})")
+    t = threading.Thread(target=_worker, args=(model_id, port, force_probe, use_all, ctx, model, variant),
+                         daemon=True)
     with tuner._JOB_LOCK:
         tuner._JOBS[model_id]["thread"] = t
     t.start()
@@ -752,7 +760,7 @@ def with_context(model, ctx):
     return model
 
 
-def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_model=None):
+def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_model=None, variant=None):
     import local_node
     import rpc_manager
     import tuner
@@ -777,15 +785,24 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
             return
         model = with_context(model, ctx_override)
         master, peers = rpc_manager._split_servers(model.get("servers"))
-        if not local_node.is_local(master) or master.get("os", "linux") == "windows":
-            finish("done", ok=False, detail=f"the main Cascade machine is the swap host (Linux); '{master['name']}' "
-                                            f"is not it: put the swap host first in the model's machines")
+        # the main machine is the first of the model's machines (its hardware picks): the swap host runs it
+        # here; any other box runs it through its agent, which the farm can do for a model on that box alone
+        remote_main = not local_node.is_local(master)
+        if remote_main and peers:
+            finish("done", ok=False, detail=f"a Cascade model whose main machine ('{master['name']}') is not the swap "
+                                            f"host can run on that machine alone for now: pick only "
+                                            f"{master['name']}'s hardware, or put the swap host first")
             return
-        # the probe needs the cards: a model the farm already has loaded would leave it no VRAM
-        # (every layer then fails "cannot run alone" with a cudaMalloc out of memory)
+        if not remote_main and master.get("os", "linux") == "windows":
+            finish("done", ok=False, detail=f"'{master['name']}' is the swap host but runs Windows: a local Cascade "
+                                            f"main needs Linux")
+            return
+        # the probe needs the cards: a model the farm already has loaded on them would leave it no VRAM
+        # (every layer then fails "cannot run alone" with a cudaMalloc out of memory). Only models on the
+        # machines this tune uses are unloaded.
         try:
             import swap_client
-            freed = swap_client.unload_all_running(log)
+            freed = swap_client.unload_all_running(log, machines={master["name"]} | {p["name"] for p in peers})
             if freed:
                 log(f"unloaded {len(freed)} model(s) before probing: {', '.join(freed)}")
         except Exception as e:
@@ -822,8 +839,17 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
             progress(5 + 70 * len(finished) // len(names),
                      f"probing: {len(finished)} of {len(names)} machines done")
 
-        threads = [threading.Thread(target=run, args=(probe_master, master, model_id, pmodel, master, port, cdir,
-                                                      force_probe, log, stop), daemon=True)]
+        if remote_main:
+            # probed through its agent like a stage machine; the planner runs here, from this host's install
+            local_bin = os.path.expanduser(str(model.get("llama_bin") or ""))
+
+            def probe_remote_main():
+                path, cached = probe_peer(model_id, pmodel, master, cdir, force_probe, log, stop)
+                return path, cached, local_bin
+            threads = [threading.Thread(target=run, args=(probe_remote_main, master), daemon=True)]
+        else:
+            threads = [threading.Thread(target=run, args=(probe_master, master, model_id, pmodel, master, port, cdir,
+                                                          force_probe, log, stop), daemon=True)]
         for p in peers:
             threads.append(threading.Thread(target=run, args=(probe_peer, p, model_id, pmodel, p, cdir, force_probe,
                                                               log, stop), daemon=True))
@@ -896,6 +922,22 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
         if form_model is not None:
             # the form gets the result; the user saves it (nothing saved, no swap push)
             winner["apply"] = {k: model.get(k) for k in APPLY_FIELDS}
+            if variant:
+                # the config's entry: what differs from the base model, the rest inherited
+                winner["apply"] = tuner.variant_override(variant["base"], model, variant["prev"], APPLY_FIELDS)
+                winner["variant"] = variant["label"]
+                if variant.get("save"):
+                    progress(90, f"saving the plan into config '{variant['label']}'")
+                    tuner.save_variant_entry(variant["base"]["model_id"], variant["label"], winner.pop("apply"))
+                    log(f"plan: {summary}; saved into config '{variant['label']}'")
+                    try:
+                        import swap_manager
+                        pushed = swap_manager.push_scripts()
+                        log(f"swap scripts pushed ({len(pushed.get('written', []))} files): the next load serves the plan")
+                    except Exception as e:
+                        log(f"swap push failed: {e}: relaunch swap from the UI to pick up the plan")
+                    finish("done", ok=True, winner=winner)
+                    return
             log(f"plan: {summary}; in the form: review it and Save")
             finish("done", ok=True, winner=winner)
             return

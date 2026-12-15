@@ -164,6 +164,12 @@ def _parse_etime(text: str):
     return days * 86400 + h * 3600 + m * 60 + s
 
 
+# llama.cpp servers the agent starts, lists and stops: stock llama-server and the
+# Cascade engine's llama-cascade-server (same CLI and HTTP API)
+LLAMA_SERVER_NAMES = ("llama-server", "llama-server.exe",
+                      "llama-cascade-server", "llama-cascade-server.exe")
+
+
 def _proc_basename(cmd: str) -> str:
     return os.path.basename((cmd or "").split()[0]) if cmd else ""
 
@@ -175,6 +181,7 @@ def _list_processes(names, require_port=True) -> list[dict]:
             "Get-CimInstance Win32_Process | Where-Object { "
             "$_.Name -eq 'ggml-rpc-server.exe' -or "
             "$_.Name -eq 'llama-server.exe' -or "
+            "$_.Name -eq 'llama-cascade-server.exe' -or "
             "$_.Name -eq 'llama-swap.exe' } | "
             "ForEach-Object { [pscustomobject]@{ Pid=$_.ProcessId; "
             "Age=[int]((Get-Date)-$_.CreationDate).TotalSeconds; "
@@ -251,8 +258,8 @@ def list_rpc_processes() -> list[dict]:
 
 
 def list_llama_processes() -> list[dict]:
-    """Running llama-server processes on THIS host."""
-    return _list_processes(("llama-server", "llama-server.exe"))
+    """Running llama-server (and llama-cascade-server) processes on THIS host."""
+    return _list_processes(LLAMA_SERVER_NAMES)
 
 
 def list_swap_processes() -> list[dict]:
@@ -391,6 +398,32 @@ def stop_llama_port(config: AgentConfig, port: int,
             "killed": not bool(alive), "pids": sorted(set(pids))}
 
 
+def _stop_stale_for_key(config: AgentConfig, state_key, port: int) -> list:
+    """Before a deployment starts on `port`, stop what the same state key
+    still runs on other ports. The key's state file is overwritten by the
+    new start, so a copy left on an old port (the farm moved the port, or
+    a start raced another) would otherwise lose its only record: no stop
+    could find it, and it would hold the cards the new start needs.
+    Returns the ports stopped."""
+    if not state_key:
+        return []
+    try:
+        text = _llama_state_path(config, state_key).read_text(encoding="utf-8")
+    except OSError:
+        return []
+    old = set()
+    for line in text.splitlines():
+        try:
+            old.add(int(line.strip()))
+        except ValueError:
+            pass
+    old.discard(int(port))
+    live = {i["port"] for i in list_llama_processes() if i["port"] in old}
+    for p in sorted(live):
+        stop_llama_port(config, p)
+    return sorted(live)
+
+
 def validate_llama_start(port, args, env, state_key, llama_bin=None):
     if llama_bin is not None and (not isinstance(llama_bin, str)
                                   or "\x00" in llama_bin):
@@ -457,16 +490,17 @@ def start_llama(config: AgentConfig, port: int, args: list, env: dict,
             p = files._path(config, override)
         except files.AgentFileError as e:
             raise AgentProcessError(f"llama_bin override invalid: {e}") from e
-        if not p.is_file() or p.name not in ("llama-server",
-                                             "llama-server.exe"):
+        if not p.is_file() or p.name not in LLAMA_SERVER_NAMES:
             raise AgentProcessError(
-                "llama_bin override must be an existing llama-server binary")
+                "llama_bin override must be an existing llama-server "
+                "(or llama-cascade-server) binary")
         bin_path = str(p)
     if not bin_path:
         return {"running": False, "loading": False, "reused": False,
                 "port": port,
                 "error": "llama-server binary not found; pass --llama-bin "
                          "or install llama.cpp"}
+    stale = _stop_stale_for_key(config, state_key, port)
     log_path = _llama_log_path(config, port)
     log_path.parent.mkdir(parents=True, exist_ok=True)
     # Secure mode: the farm reaches this server through the mTLS tunnel
@@ -518,9 +552,12 @@ def start_llama(config: AgentConfig, port: int, args: list, env: dict,
                 "port": port, "pid": proc.pid, "log": str(log_path),
                 "error": "llama-server exited during startup",
                 "log_tail": _tail(log_path)}
-    return {"running": _port_open(port), "loading": not _port_open(port),
-            "reused": False, "port": port, "pid": proc.pid,
-            "log": str(log_path)}
+    out = {"running": _port_open(port), "loading": not _port_open(port),
+           "reused": False, "port": port, "pid": proc.pid,
+           "log": str(log_path)}
+    if stale:
+        out["stopped_stale"] = stale
+    return out
 
 
 def llama_status(port: int) -> dict:
@@ -672,7 +709,7 @@ def stop_all(config: AgentConfig) -> dict:
         pass
     groups = (
         (("llama-swap", "llama-swap.exe"), False),
-        (("llama-server", "llama-server.exe"), True),
+        (LLAMA_SERVER_NAMES, True),
         (("ggml-rpc-server", "ggml-rpc-server.exe"), True),
     )
     all_pids = []

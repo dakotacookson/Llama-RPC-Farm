@@ -22,7 +22,7 @@ python-docx>=1.1
 openpyxl>=3.1.5
 
 # Rich document -> Markdown conversion (CSV/DOCX/XLSX/PDF/HTML)
-markitdown[all]>=0.1.0
+markitdown[all]>=0.1.7
 qrcode>=7.4
 
 # Assistant automations
@@ -32,5 +32,5 @@ croniter>=7.0.0
 litellm>=1.112,<2
 
 # Optional local cross-encoder reranker (FARM_RERANK_MODEL)
-onnxruntime>=1.17
+onnxruntime>=1.32.0
 tokenizers>=0.15

@@ -55,6 +55,7 @@ class VariantIn(pydantic.BaseModel):
     lb_max_inflight: int | None = None        # soft per-replica concurrency cap
     weight: int | None = None               # relative capacity for load balancing
     max_inflight: int | None = None          # soft per-replica concurrency cap
+    cascade_plan: dict | None = None          # Cascade: this config's own plan (Tune on the config put it there)
 
 
 class ModelConfigIn(pydantic.BaseModel):
@@ -344,6 +345,35 @@ def _keep_cascade_plan(mid, data):
         data["flags"] = cascade_tune.strip_plan_flags(data.get("flags") or {}, plan.get("ot_rules") or [])
 
 
+def _keep_variant_plans(mid, data):
+    """_keep_cascade_plan for each additional config: its own Cascade plan stays only while the
+    config still runs the placement the plan was made for; one that no longer fits is dropped with
+    the flags it added. A form that does not carry a config's plan keeps the saved one."""
+    import cascade_tune
+    import rpc_manager
+    try:
+        disk = {(v.get("label") or "").strip(): v
+                for v in ((cfg.get_model(mid) or {}).get("variants") or []) if isinstance(v, dict)}
+    except Exception:
+        disk = {}
+    for v in data.get("variants") or []:
+        label = (v.get("label") or "").strip()
+        plan = v.pop("cascade_plan", None) or (disk.get(label) or {}).get("cascade_plan")
+        if not plan:
+            continue
+        try:
+            merged = rpc_manager._resolve_variant(dict(data, variants=[dict(v)]), label)
+        except ValueError:
+            continue
+        want = plan.get("placement") or {}
+        have = cascade_tune.placement_of(merged)
+        if cascade_tune.is_cascade_bin(merged.get("llama_bin")) and all(
+                have.get(k) == want.get(k) for k in ("servers", "device_order", "tensor_split", "ctx")):
+            v["cascade_plan"] = plan
+        elif v.get("flags"):
+            v["flags"] = cascade_tune.strip_plan_flags(v["flags"], plan.get("ot_rules") or []) or None
+
+
 @router.post("/api/models")
 async def save_model(m: ModelConfigIn, request: Request):
     mid = (m.model_id or "").strip()
@@ -490,6 +520,7 @@ async def save_model(m: ModelConfigIn, request: Request):
         if not data["llama_bins"]:
             data.pop("llama_bins", None)
         _keep_cascade_plan(mid, data)
+        _keep_variant_plans(mid, data)
         if data.get("load_balance"):
             try:
                 conc = max(1, int(data.get("lb_max_inflight") or 1))
@@ -858,6 +889,7 @@ class TuneStartIn(pydantic.BaseModel):
     force_probe: bool = False  # Cascade models: re-probe even when a cached report matches
     ctx_size: int | None = None  # Cascade models: the page's Context field (else the saved ctx-size)
     model: dict | None = None    # Cascade models: the form as it is on the page; the result goes back to the form, unsaved
+    variant: str | None = None   # tune this additional config (by label) instead of the main config
 
 
 @router.post("/api/models/{model_id}/tune/start")
@@ -873,7 +905,7 @@ async def tune_start(model_id: str, t: TuneStartIn):
     try:
         return await run_in_threadpool(
             tuner.start_tune, model_id, t.target_tps, t.port, t.try_mtp_off,
-            t.force_probe, t.ctx_size, t.model)
+            t.force_probe, t.ctx_size, t.model, t.variant)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 

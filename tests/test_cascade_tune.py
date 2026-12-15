@@ -285,9 +285,10 @@ def test_the_pages_context_field_wins_and_is_saved_with_the_plan(monkeypatch):
     tuner._JOBS.pop("ctx-page", None)
     try:
         cascade_tune.start("ctx-page", 18399, ctx="65536")
-        assert started["args"][-2] == 65536 and started["args"][-1] is None
+        # args: model_id, port, force_probe, use_all, ctx, form model, variant
+        assert started["args"][4] == 65536 and started["args"][5] is None and started["args"][6] is None
         cascade_tune.start("ctx-saved", 18399)
-        assert started["args"][-2] == 4096
+        assert started["args"][4] == 4096
     finally:
         tuner._JOBS.pop("ctx-page", None)
         tuner._JOBS.pop("ctx-saved", None)
@@ -396,7 +397,7 @@ def test_one_failed_probe_stops_the_others(stub_cfg, monkeypatch):
     monkeypatch.setattr(cascade_tune, "cache_dir", lambda: str(__import__("tempfile").mkdtemp()))
     # The worker unloads the farm's models first; there is no farm here.
     import swap_client
-    monkeypatch.setattr(swap_client, "unload_all_running", lambda log: None)
+    monkeypatch.setattr(swap_client, "unload_all_running", lambda log, machines=None: None)
     stopped = th.Event()
 
     def master(model_id, m, mach, port, cdir, force, log, stop):

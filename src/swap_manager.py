@@ -1527,6 +1527,9 @@ def launch_plan(config_path=None, host_name=None):
             merged["base_path"] = model.get("base_path")
             merged["name"] = model.get("name") or mid
             merged["_variant_label"] = label
+            # the variant's own Cascade plan, or the primary's while it still fits (same rule as
+            # rpc_manager._resolve_variant)
+            rpc_manager._variant_cascade_plan(model, var, merged)
             var_mid = f"{mid}--{label}"
             # sanitize var_mid for script filename (filesystem safe)
             safe_mid = "".join(c if c.isalnum() or c in "-_." else "-" for c in var_mid)

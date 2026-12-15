@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 
 import pydantic
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
@@ -26,8 +26,39 @@ class LaunchIn(pydantic.BaseModel):
     mode: str = "auto"           # rpc | local | auto — auto = generator heuristic decides from hardware
 
 
+def _swap_owned_key(l, mode, master_name):
+    """the llama-swap key that serves this launch, or None. A launch of a SAVED deployment on the
+    hardware the config already picks (same machines and launch mode; the run-on box, when given, is
+    the one llama-swap uses) belongs to llama-swap: started beside it, it would be a second copy
+    llama-swap never sees (two servers fighting for the cards, one not routable). Ad-hoc hardware
+    stays a live launch."""
+    import os
+    import yaml
+    try:
+        merged, _base, _label = swap_manager.resolve_deployment(l.model_id, l.variant)
+        key = swap_manager.deployment_swap_key(l.model_id, l.variant)
+        verdict = swap_manager.deployment_launch_mode(l.model_id, l.variant)
+    except ValueError:
+        return None
+    if sorted(set(merged.get("servers") or [])) != sorted(set(l.servers or [])):
+        return None
+    if mode != verdict["mode"]:
+        return None
+    settings = swap_manager.load_settings()
+    if master_name and master_name != (verdict["box"] or settings.get("host_name")):
+        return None
+    if not swap_manager.status().get("running"):
+        return None
+    try:
+        with open(os.path.expanduser(settings.get("config_path") or ""), encoding="utf-8") as f:
+            keys = set(((yaml.safe_load(f) or {}).get("models") or {}).keys())
+    except Exception:
+        return None
+    return key if key in keys else None
+
+
 @router.post("/api/launch")
-async def launch_model(l: LaunchIn):
+async def launch_model(l: LaunchIn, request: Request):
     """Live launch: orchestrate everything from model config, no scripts.
     If variant is set, the variant's deployment is merged with the base model."""
     # B5a2 + DEC-06: the single-model launch path is engine-owned — the
@@ -78,6 +109,22 @@ async def launch_model(l: LaunchIn):
                 master_name = verdict["box"]
         except ValueError:
             mode = "rpc"
+    # one path for saved configs: llama-swap loads it (shows as loaded, the gateway routes it,
+    # llama-swap unloads it); only ad-hoc hardware picks start a live server here
+    swap_key = await run_in_threadpool(_swap_owned_key, l, mode, master_name)
+    if swap_key:
+        from routes import swap as swap_routes
+        try:
+            res = await swap_routes.swap_load_model(swap_key, request)
+        except HTTPException as e:
+            return JSONResponse({"model_id": l.model_id, "via": "llama-swap", "swap_key": swap_key,
+                                 "failed": True, "error": str(e.detail),
+                                 "steps": [{"step": "load via llama-swap", "error": str(e.detail)}]},
+                                status_code=500)
+        return JSONResponse({"model_id": l.model_id, "via": "llama-swap", "swap_key": swap_key,
+                             "failed": not res.get("ok", True), "result": res,
+                             "steps": [{"step": "load via llama-swap", "ok": bool(res.get("ok", True)),
+                                        "elapsed_s": res.get("elapsed_s")}]})
     try:
         report = await run_in_threadpool(
             engine.start_model, l.model_id, l.servers, l.port, l.variant,
