@@ -132,6 +132,8 @@ def _readiness_for(machine, swap_host_name):
         if err:
             out["agent"] = {"ok": False, "local": False,
                             "version": None, "error": err}
+            out["ready"] = False
+            return out
         else:
             try:
                 h = agent_client.health(machine, timeout=4)
@@ -202,7 +204,7 @@ def _readiness_for(machine, swap_host_name):
 
 
 @router.get("/api/readiness")
-async def readiness_all():
+def readiness_all():
     """Per-machine setup checklist for the dashboard/machine page.
 
     Answers the new-user question: which peers still need llama.cpp +

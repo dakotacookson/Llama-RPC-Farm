@@ -124,7 +124,7 @@ async def swap_stop():
 
 @router.get("/api/swap/status")
 async def swap_status():
-    return swap_manager.status()
+    return await run_in_threadpool(swap_manager.status)
 
 
 @router.get("/api/swap/loaded")
@@ -134,7 +134,7 @@ async def swap_loaded_models(request: Request):
     ones their key grants (whose model loaded/evicted when is household
     telemetry a non-admin never sees). Same llama-swap /v1/models read
     (status.value == "loaded"), empty when swap is down."""
-    st = swap_manager.status()
+    st = await run_in_threadpool(swap_manager.status)
     if not st.get("running"):
         return {"loaded": [], "running": False}
     def fetch():
