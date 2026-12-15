@@ -1524,7 +1524,8 @@ def launch_plan(config_path=None, host_name=None):
                 merged["flags"] = base_flags
             # ensure base fields remain
             merged["model_id"] = mid
-            merged["base_path"] = model.get("base_path")
+            # a config may name its own copy of the model file (another box reads the NAS copy)
+            merged["base_path"] = (var.get("base_path") or "").strip() or model.get("base_path")
             merged["name"] = model.get("name") or mid
             merged["_variant_label"] = label
             # the variant's own Cascade plan, or the primary's while it still fits (same rule as

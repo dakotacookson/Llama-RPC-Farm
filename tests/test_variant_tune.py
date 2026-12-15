@@ -277,3 +277,22 @@ def test_local_ports_do_not_drift_when_plans_overlap():
     t.start(); t.join()
     assert seen["port"] == want
     rpc_manager.reset_local_ports()
+
+
+def test_a_config_can_name_its_own_model_file():
+    base = {"model_id": "q", "base_path": "/home/zazi/llama-models/q.gguf", "servers": ["aibox1"],
+            "variants": [{"label": "c1", "servers": ["aibox3"],
+                          "base_path": "store://llm-models/Q/q.gguf"},
+                         {"label": "c2", "servers": ["aibox3"]}]}
+    assert rpc_manager._resolve_variant(base, "c1")["base_path"] == "store://llm-models/Q/q.gguf"
+    assert rpc_manager._resolve_variant(base, "c2")["base_path"] == "/home/zazi/llama-models/q.gguf"
+
+
+def test_cascade_tune_stops_early_when_a_machine_cannot_see_the_model(monkeypatch):
+    import cascade_tune
+    import model_sync
+    monkeypatch.setattr(model_sync, "resolve_model_path", lambda m, p, settings=None: p)
+    monkeypatch.setattr(model_sync, "file_stat", lambda m, p: {"is_file": m["name"] == "aibox1"})
+    out = cascade_tune.missing_model_files({"base_path": "/home/zazi/llama-models/q.gguf"},
+                                           [{"name": "aibox1"}, {"name": "aibox3"}])
+    assert len(out) == 1 and out[0].startswith("aibox3 has no model file at /home/zazi/llama-models/q.gguf")
