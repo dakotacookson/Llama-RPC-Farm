@@ -27,12 +27,18 @@ _BRAIN_WORDS = {
     "remember", "memory", "personal", "about me", "my name", "my style",
     "decision", "decided", "usually", "always", "never", "i am", "i use",
 }
-_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+_TOKEN_RE = re.compile(r"[^\W_]+(?:_[^\W_]+)*")
 _SAFE_RE = re.compile(r"[^A-Za-z0-9_-]+")
 
 
 def _tokens(text) -> set[str]:
-    return set(_TOKEN_RE.findall(str(text or "").lower()))
+    return set(_TOKEN_RE.findall(str(text or "").casefold()))
+
+
+def _search_tokens(text) -> set[str]:
+    """Search tokens shared with the brain: any script, minus stopwords."""
+    from . import memory_brain
+    return memory_brain._tokens(text)
 
 
 def _safe(value, fallback="user") -> str:
@@ -207,6 +213,10 @@ def _note_files(vault: str, limit: int = 2500, folder: str = ""):
     for root, dirs, files in os.walk(root):
         dirs[:] = [d for d in dirs
                    if d not in (".obsidian", ".git", ".trash", "node_modules")]
+        if not folder:
+            # Agent memory folders are isolated; only an agent-scoped recall
+            # may read them.
+            dirs[:] = [d for d in dirs if d.lower() != "agents"]
         for name in files:
             if not name.lower().endswith((".md", ".markdown", ".txt")):
                 continue
@@ -221,7 +231,7 @@ def search_notes(owner: str, query: str, *, k: int = 4,
     root = vault or _vault()
     if not root or not str(query or "").strip():
         return []
-    wanted = _tokens(query)
+    wanted = _search_tokens(query)
     if not wanted:
         return []
     scored = []
@@ -230,9 +240,9 @@ def search_notes(owner: str, query: str, *, k: int = 4,
             text = path.read_text(encoding="utf-8", errors="replace")[:200000]
         except OSError:
             continue
-        hay = _tokens(text)
+        hay = _search_tokens(text)
         title = path.stem
-        title_tokens = _tokens(title.replace("-", " ").replace("_", " "))
+        title_tokens = _search_tokens(title.replace("-", " ").replace("_", " "))
         overlap = len(wanted & hay)
         if not overlap:
             continue
@@ -240,7 +250,7 @@ def search_notes(owner: str, query: str, *, k: int = 4,
         score += 0.25 * len(wanted & title_tokens)
         if score <= 0:
             continue
-        lower = text.lower()
+        lower = text.casefold()
         pos = min((lower.find(word) for word in wanted
                    if lower.find(word) >= 0), default=0)
         start = max(0, pos - 180)

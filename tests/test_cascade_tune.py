@@ -353,7 +353,8 @@ def test_a_failed_peer_probe_shows_why(monkeypatch):
 def test_probe_start_names_the_noop_stop_script(monkeypatch):
     """an agent given no stop script runs the last script started on the port before starting: a second probe"""
     import io, contextlib, agent_client, cascade_launch
-    files = {"probe.exit": b"0\n", "report.json.tmp": b"{}"}
+    # A usable report needs layer timings ("costs"), or the probe is refused.
+    files = {"probe.exit": b"0\n", "report.json.tmp": b'{"costs": [{"layer": 0}]}'}
     monkeypatch.setattr(cascade_tune, "_peer_probe_cmd", lambda m, p, port: (["-m", "x.gguf"], {}))
     monkeypatch.setattr(cascade_tune, "find_peer_bin", lambda m, p: "/c/llama-cascade-server")
     monkeypatch.setattr(cascade_tune, "selection", lambda m, p: (["CUDA0"], None))
@@ -393,6 +394,9 @@ def test_one_failed_probe_stops_the_others(stub_cfg, monkeypatch):
     monkeypatch.setattr(local_node, "is_local", lambda m: m.get("name") == "box1")
     monkeypatch.setattr(cascade_tune, "_probe_model", lambda m, rules: m)
     monkeypatch.setattr(cascade_tune, "cache_dir", lambda: str(__import__("tempfile").mkdtemp()))
+    # The worker unloads the farm's models first; there is no farm here.
+    import swap_client
+    monkeypatch.setattr(swap_client, "unload_all_running", lambda log: None)
     stopped = th.Event()
 
     def master(model_id, m, mach, port, cdir, force, log, stop):

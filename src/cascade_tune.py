@@ -393,7 +393,7 @@ def probe_peer(model_id, model, peer, cdir, force, log, cancelled):
         bin_stat = {}
     key = _peer_key(peer, bin_stat, args, env, gpus)
     local = os.path.join(cdir, f"{model_id}-{peer['name']}-{key}.json")
-    if os.path.isfile(local) and not force:
+    if os.path.isfile(local) and not force and _cached_ok(local, peer["name"], log):
         log(f"{peer['name']}: probe report cached ({os.path.basename(local)})")
         return local, True
     try:
@@ -444,6 +444,9 @@ def probe_peer(model_id, model, peer, cdir, force, log, cancelled):
         except Exception as e:
             raise _fail(peer["name"], f"probe exited 0 but its report is unusable ({e})", f"{out_path} on the peer",
                         _peer_tail(peer, out_path), log) from e
+        why = report_problem(json.loads(data))
+        if why:
+            raise CascadeTuneError(f"{peer['name']}: {why}")
     finally:
         cascade_launch.stop_on_peer(peer, port, model_id, cascade_launch.PROBE_MATCH)
         tune_procs.untrack_peer(peer["name"], port)
@@ -456,6 +459,33 @@ def probe_peer(model_id, model, peer, cdir, force, log, cancelled):
 
 # ---------------- swap host (local) ----------------
 
+def report_problem(data):
+    """why a probe report is no good to plan from, or None. A report with no layer timings ("costs") comes from a
+    probe that could not run any layer, mostly because the cards were already full (a loaded model): never cache it."""
+    if data.get("costs"):
+        return None
+    busy = [f"{d.get('name')} {d.get('idle_used', 0) / 2**30:.1f} of {d.get('total', 0) / 2**30:.1f} GiB"
+            for d in data.get("devices") or [] if d.get("total") and d.get("idle_used", 0) > d["total"] / 2]
+    if busy:
+        return ("the probe could not time any layer: the cards were already in use when it started ("
+                + ", ".join(busy) + "): unload what holds them and tune again")
+    return "the probe could not time any layer (its report has no layer timings): see the probe log"
+
+
+def _cached_ok(path, name, log):
+    """a cached report that is fine to reuse; a bad one (from before this check) is deleted so the tune probes again"""
+    try:
+        with open(path) as f:
+            why = report_problem(json.load(f))
+    except Exception as e:
+        why = f"unreadable ({e})"
+    if why is None:
+        return True
+    log(f"{name}: cached probe report is no good ({why}): probing again")
+    os.remove(path)
+    return False
+
+
 def probe_master(model_id, model, master, port, cdir, force, log, cancelled_check):
     import rpc_manager
     gpus, _ = selection(model, master)
@@ -465,7 +495,7 @@ def probe_master(model_id, model, master, port, cdir, force, log, cancelled_chec
     bin_path = _bin_of(start_script)
     key = cache_key(start_script, _model_file(model, master), bin_path, gpu_inventory())
     report = os.path.join(cdir, f"{model_id}-{master['name']}-{key}.json")
-    if os.path.isfile(report) and not force:
+    if os.path.isfile(report) and not force and _cached_ok(report, master["name"], log):
         log(f"{master['name']}: probe report cached ({os.path.basename(report)})")
         return report, True, bin_path
     script_path = os.path.join(cdir, f"{model_id}-probe.sh")
@@ -483,6 +513,11 @@ def probe_master(model_id, model, master, port, cdir, force, log, cancelled_chec
     if code != 0 or not os.path.isfile(report + ".tmp"):
         what = f"probe failed (exit {code})" if code != 0 else "probe exited 0 without a report"
         raise _fail(master["name"], what, script_path[:-3] + ".log", _local_tail(script_path[:-3] + ".log"), log)
+    with open(report + ".tmp") as f:
+        why = report_problem(json.load(f))
+    if why:
+        os.remove(report + ".tmp")
+        raise CascadeTuneError(f"{master['name']}: {why}")
     os.replace(report + ".tmp", report)
     log(f"{master['name']}: probe done in {time.time() - t0:.0f} s")
     return report, False, bin_path
@@ -746,6 +781,16 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
             finish("done", ok=False, detail=f"the main Cascade machine is the swap host (Linux); '{master['name']}' "
                                             f"is not it: put the swap host first in the model's machines")
             return
+        # the probe needs the cards: a model the farm already has loaded would leave it no VRAM
+        # (every layer then fails "cannot run alone" with a cudaMalloc out of memory)
+        try:
+            import swap_client
+            freed = swap_client.unload_all_running(log)
+            if freed:
+                log(f"unloaded {len(freed)} model(s) before probing: {', '.join(freed)}")
+        except Exception as e:
+            finish("done", ok=False, detail=f"could not unload the loaded models before probing: {e}")
+            return
         old_rules = ((model.get("cascade_plan") or {}).get("ot_rules")) or []
         pmodel = _probe_model(model, old_rules)
         cdir = cache_dir()
@@ -817,6 +862,13 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
         pr = subprocess.run([sys.executable, planner] + args + ["--scripts", out_dir], capture_output=True, text=True,
                             timeout=1800)
         if pr.returncode != 0:
+            # reports the planner could not use are not reusable probes: drop them so the next tune probes again
+            for _, path in reports:
+                try:
+                    os.remove(path)
+                except OSError:
+                    pass
+            log("planner failed: dropped these probe reports from the cache, the next tune probes again")
             finish("done", ok=False, detail=f"planner failed: {(pr.stderr or pr.stdout).strip()[-400:]}")
             return
         plan = json.loads(pr.stdout.strip().splitlines()[-1])

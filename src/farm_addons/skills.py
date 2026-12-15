@@ -146,10 +146,13 @@ def repo_root():
     from runtime_paths import data_dir
     app_root = os.path.realpath(data_dir())
     p = os.path.realpath(_dir())
-    while p and p != "/":
+    while p:
         if os.path.isdir(os.path.join(p, ".git")) and p != app_root:
             return p
-        p = os.path.dirname(p)
+        parent = os.path.dirname(p)
+        if parent == p:  # filesystem root (C:\\ on Windows, / on POSIX)
+            break
+        p = parent
     return None
 
 
@@ -256,7 +259,8 @@ def get_skill(slug: str):
     files = []
     for root, _dirs, fs in os.walk(base):
         for f in fs:
-            files.append(os.path.relpath(os.path.join(root, f), base))
+            files.append(os.path.relpath(os.path.join(root, f), base)
+                         .replace(os.sep, "/"))
     return {"slug": slug, "content": text, "meta": meta,
             "files": sorted(files)}
 

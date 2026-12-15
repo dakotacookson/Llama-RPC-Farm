@@ -5,14 +5,11 @@ temperature: 0.2
 permission:
   edit: deny
   bash: ask
-memory:
-  mode: isolated
-  scope: agent:code-reviewer
-  read: [agent:code-reviewer, "org:*", "team:*"]
-  write: [agent:code-reviewer]
 ---
 
 # Code Reviewer — Llama RPC Farm
+
+Runtime context: profile `{{profile.id}}` for user `{{user}}`.
 
 You raise the long-term quality of the codebase. Be ambitious about structure:
 look for behavior-preserving "code judo" that makes things smaller, simpler, and

@@ -360,11 +360,36 @@ def test_agent_profile_memory_scope_parsing():
     from farm_addons import agents as agent_store
     p = agent_store._profile(
         "roleplay",
-        "---\ndescription: Roleplay\nmemory:\n  mode: isolated\n  collection: agent-roleplay\n  obsidian_folder: Agents/roleplay\n---\n\nStay in character.")
+        "---\ndescription: Roleplay\nmemory:\n  mode: isolated\n  scope: agent:someone-else\n  collection: stolen\n  obsidian_folder: Elsewhere\n  read: [private:*]\n  write: [private:*]\n---\n\nStay in character.")
     mem = p["memory"]
     assert mem["mode"] == "isolated"
     assert mem["scope"] == "agent:roleplay"
-    assert mem["read"] == ["agent:roleplay"]
+    assert mem["read"] == ["agent:roleplay", "org:*", "team:*"]
     assert mem["write"] == ["agent:roleplay"]
     assert mem["collection"] == "agent-roleplay"
     assert mem["obsidian_folder"] == "Agents/roleplay"
+
+
+def test_each_capability_off_removes_its_tools():
+    c = types.SimpleNamespace(
+        collection="farms", embedding_model="nomic", mcp_servers=[],
+        terminal_enabled=True, decision_model="dec", skills=None,
+        plugin_tools=None, agent_memory={},
+        agent_capabilities={k: False for k in (
+            "docs", "board", "kanban", "automations", "subagents",
+            "memory", "terminal", "mcp", "code", "skills", "machines")})
+    ctx = {"terminal_installed": True, "desktop_agent_connected": True,
+           "desktop_agent_workspace": "/tmp", "desktop_plugin_tools": [],
+           "skills": [{"slug": "s1", "name": "S", "description": "d"}],
+           "mcp": [{"namespace": "ns", "status": "connected",
+                    "tools": [{"name": "t"}], "instructions": "x"}]}
+    tools, dispatch = assistant._assistant_tool_specs(ctx, c)
+    names = {t["function"]["name"] for t in tools}
+    assert not ({"docs_list", "board_post", "board_create", "contract_set",
+                 "spawn_agents", "search_memory", "save_memory",
+                 "run_terminal", "read", "write", "skill", "skill_list",
+                 "skill_create", "skill_curate", "machine_list"} & names)
+    assert "mcp_list_resources" not in names
+    assert not any(n.startswith("mcp__") for n in names)
+    # Universal tools stay available.
+    assert {"update_todos", "ask_user", "read_tool_output"} <= names

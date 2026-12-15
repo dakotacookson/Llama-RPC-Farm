@@ -277,6 +277,10 @@ curl http://<master-ip>:8090/v1/messages \
        "messages":[{"role":"user","content":"hi"}]}'
 ```
 
+The gateway adapts newer Claude Code requests (effort levels, mid-conversation
+system messages) to what llama.cpp chat templates accept. Claude Code setup and
+HTTPS via Tailscale: **[docs/access.md](docs/access.md#claude-code)**.
+
 ## Supported hardware
 
 Master and peers can be any mix; llama.cpp decides the backends. This code

@@ -744,10 +744,11 @@ def test_desktop_project_context_reads_agents_md(monkeypatch):
 def test_agent_profiles_and_command_expansion():
     profiles = assistant._agent_profiles("p", "")
     ids = {p["id"] for p in profiles}
-    assert {"build", "plan", "explore", "review"} <= ids
-    text, cmd = assistant._expand_command("/review src/app.py", "p", "")
-    assert cmd["name"] == "review"
-    assert "src/app.py" in text and "severity order" in text
+    assert "review" not in ids and "build" not in ids
+    assert "plan" not in ids and "explore" not in ids
+    text, cmd = assistant._expand_command("/explain src/app.py", "p", "")
+    assert cmd["name"] == "explain"
+    assert "src/app.py" in text and "short examples" in text
 
 
 def test_agent_profile_permission_overrides_saved_allow():
@@ -1605,3 +1606,31 @@ def test_farm_browsing_needs_admin_even_with_a_saved_farm_target(monkeypatch, tm
 def test_turn_path_stays_in_the_turns_folder():
     p = assistant._turn_path("../../etc", "../passwd")
     assert "/config/assistant/turns/" in p.replace("\\", "/") and ".." not in p
+
+
+def test_agent_profiles_respect_access_allowlist(monkeypatch):
+    monkeypatch.setattr(assistant, "_agents_allow", lambda key: {"developer"})
+    profiles = assistant._agent_profiles("p", "sk-probe", include_team=True)
+    assert [p["id"] for p in profiles] == ["developer"]
+
+
+def test_chat_input_accepts_agent_runtime_fields():
+    c = assistant.ChatIn(model="m")
+    c.agent_memory = {"mode": "isolated"}
+    c.prompt_sections = {"tools": True}
+    c.agent_capabilities = {"memory": False}
+    assert c.agent_memory["mode"] == "isolated"
+    assert c.agent_capabilities["memory"] is False
+
+
+def test_all_false_capabilities_disable_tools():
+    assert assistant._caps_disable_tools({"memory": False, "terminal": False})
+    assert not assistant._caps_disable_tools({"memory": False, "terminal": True})
+    assert not assistant._caps_disable_tools({})
+    assert not assistant._caps_disable_tools(None)
+
+
+def test_style_max_tokens_caps_roleplay():
+    assert assistant._style_max_tokens("roleplay") == 512
+    assert assistant._style_max_tokens("writing") == 1024
+    assert assistant._style_max_tokens("general") == 0

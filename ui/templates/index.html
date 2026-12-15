@@ -2351,8 +2351,101 @@ technical | bugs, errors, login problems</textarea></label>
         <span id="addons-agents-status" class="serving-ind">…</span>
         <button class="small" id="addons-agents-refresh"><i class="fa-solid fa-rotate"></i> Refresh</button>
       </div>
-      <p class="hint" style="margin:12px 0">Custom agents are gated to the access key that created them (admins see all). They are Markdown role files, not a catalog. Use the Harness with <code>spawn_agents agent=&lt;id&gt;</code> or board roles.</p>
-      <div class="card">
+      <div class="addons-agent-intro">
+        <div class="addons-agent-intro-icon"><i class="fa-solid fa-shield-halved"></i></div>
+        <div>
+          <b>Private roles, scoped to your key</b>
+          <div class="hint">Custom agents belong to the access key that created them; admins see all. They are Markdown role files, not a catalog. Use the Harness with <code>spawn_agents agent=&lt;id&gt;</code> or board roles.</div>
+        </div>
+      </div>
+      <div class="addons-agent-panes" id="addons-agent-panes">
+        <div class="addons-agent-tabgroup">
+          <span class="addons-agent-tablabel"><i class="fa-solid fa-robot"></i> Agents</span>
+          <div class="addons-agent-tabchips">
+            <button type="button" class="hw-chip" data-agent-pane-btn="agent-create"><span class="chip-name">Create</span></button>
+            <button type="button" class="hw-chip" data-agent-pane-btn="agent-edit"><span class="chip-name">Edit</span></button>
+            <button type="button" class="hw-chip active" data-agent-pane-btn="agent-list"><span class="chip-name">List</span></button>
+          </div>
+        </div>
+        <div class="addons-agent-tabgroup">
+          <span class="addons-agent-tablabel"><i class="fa-solid fa-layer-group"></i> Groups</span>
+          <div class="addons-agent-tabchips">
+            <button type="button" class="hw-chip" data-agent-pane-btn="group-create"><span class="chip-name">Create</span></button>
+            <button type="button" class="hw-chip" data-agent-pane-btn="group-edit"><span class="chip-name">Edit</span></button>
+            <button type="button" class="hw-chip" data-agent-pane-btn="group-list"><span class="chip-name">List</span></button>
+          </div>
+        </div>
+      </div>
+      <div class="card" data-agent-pane="group-list" hidden>
+        <h3 style="margin:0 0 8px">Agent groups</h3>
+        <p class="hint" style="margin:0 0 8px">Group agents by role and add shared permissions or standing instructions.</p>
+        <div id="addons-agent-groups-list"><span class="hint">loading…</span></div>
+      </div>
+      <div class="card" data-agent-pane="group-create" hidden>
+        <h3 style="margin:0 0 8px">Create agent group</h3>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+          <input id="addons-agent-group-new-name" placeholder="Group name" style="min-width:160px">
+          <input id="addons-agent-group-new-desc" placeholder="Description" style="flex:1; min-width:200px">
+          <select id="addons-agent-group-new-edit" title="Group edit policy"><option value="ask">edit: ask</option><option value="allow">edit: allow</option><option value="deny">edit: deny</option></select>
+          <select id="addons-agent-group-new-shell" title="Group shell policy"><option value="ask">shell: ask</option><option value="allow">shell: allow</option><option value="deny">shell: deny</option></select>
+          <select id="addons-agent-group-new-style" title="Group style"><option value="">Inherit from group</option><option value="general">general</option><option value="engineering">engineering</option><option value="roleplay">roleplay</option><option value="research">research</option><option value="writing">writing</option><option value="review">review</option></select>
+        </div>
+        <input id="addons-agent-group-new-agents" placeholder="Agent IDs, comma separated" style="width:100%;box-sizing:border-box;margin-top:8px">
+        <div class="hint" style="margin-top:10px">Tool access inherited by member agents</div>
+        <div class="row" id="addons-agent-group-new-caps" style="gap:6px;flex-wrap:wrap;margin-top:6px">
+          <button type="button" class="hw-chip active" data-group-cap="board"><span class="chip-name">Board</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="kanban"><span class="chip-name">Kanban</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="automations"><span class="chip-name">Automations</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="subagents"><span class="chip-name">Sub-agents</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="memory"><span class="chip-name">Memory</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="terminal"><span class="chip-name">Terminal</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="mcp"><span class="chip-name">MCP</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="code"><span class="chip-name">Code/files</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="docs"><span class="chip-name">Docs</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="skills"><span class="chip-name">Skills</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="machines"><span class="chip-name">Machines</span></button>
+        </div>
+        <textarea id="addons-agent-group-new-instructions" rows="4" placeholder="Standing instructions for this group" style="width:100%;box-sizing:border-box;margin-top:8px"></textarea>
+        <div class="row" style="gap:8px; align-items:center; margin-top:8px">
+          <button class="small" id="addons-agent-group-create"><i class="fa-solid fa-plus"></i> Create group</button>
+          <span id="addons-agent-group-new-msg" class="hint"></span>
+        </div>
+      </div>
+      <div class="card" data-agent-pane="group-edit" hidden>
+        <h3 style="margin:0 0 8px">Edit agent group</h3>
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+          <select id="addons-agent-group-edit-select" style="min-width:260px"></select>
+        </div>
+        <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+          <input id="addons-agent-group-name" placeholder="Group name" style="min-width:160px">
+          <input id="addons-agent-group-desc" placeholder="Description" style="flex:1; min-width:200px">
+          <select id="addons-agent-group-edit" title="Group edit policy"><option value="ask">edit: ask</option><option value="allow">edit: allow</option><option value="deny">edit: deny</option></select>
+          <select id="addons-agent-group-shell" title="Group shell policy"><option value="ask">shell: ask</option><option value="allow">shell: allow</option><option value="deny">shell: deny</option></select>
+          <select id="addons-agent-group-style" title="Group style"><option value="">Inherit from group</option><option value="general">general</option><option value="engineering">engineering</option><option value="roleplay">roleplay</option><option value="research">research</option><option value="writing">writing</option><option value="review">review</option></select>
+        </div>
+        <input id="addons-agent-group-agents" placeholder="Agent IDs, comma separated" style="width:100%;box-sizing:border-box;margin-top:8px">
+        <div class="hint" style="margin-top:10px">Tool access inherited by member agents</div>
+        <div class="row" id="addons-agent-group-caps" style="gap:6px;flex-wrap:wrap;margin-top:6px">
+          <button type="button" class="hw-chip active" data-group-cap="board"><span class="chip-name">Board</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="kanban"><span class="chip-name">Kanban</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="automations"><span class="chip-name">Automations</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="subagents"><span class="chip-name">Sub-agents</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="memory"><span class="chip-name">Memory</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="terminal"><span class="chip-name">Terminal</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="mcp"><span class="chip-name">MCP</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="code"><span class="chip-name">Code/files</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="docs"><span class="chip-name">Docs</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="skills"><span class="chip-name">Skills</span></button>
+          <button type="button" class="hw-chip active" data-group-cap="machines"><span class="chip-name">Machines</span></button>
+        </div>
+        <textarea id="addons-agent-group-instructions" rows="4" placeholder="Standing instructions for this group" style="width:100%;box-sizing:border-box;margin-top:8px"></textarea>
+        <div class="row" style="gap:8px; align-items:center; margin-top:8px">
+          <button class="small" id="addons-agent-group-save"><i class="fa-solid fa-floppy-disk"></i> Save group</button>
+          <button class="small" id="addons-agent-group-clear">Clear</button>
+          <span id="addons-agent-group-msg" class="hint"></span>
+        </div>
+      </div>
+      <div class="card" data-agent-pane="agent-create" hidden>
         <h3 style="margin:0 0 8px">Create a private agent</h3>
         <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
           <input id="addons-agents-name" placeholder="Agent name" style="min-width:180px">
@@ -2364,6 +2457,7 @@ technical | bugs, errors, login problems</textarea></label>
           <select id="addons-agents-terminal" title="Terminal/shell policy">
             <option value="ask">terminal: ask</option><option value="allow">terminal: allow</option><option value="deny">terminal: deny</option>
           </select>
+          <select id="addons-agents-style" title="Agent style"><option value="">General</option><option value="general">general</option><option value="engineering">engineering</option><option value="roleplay">roleplay</option><option value="research">research</option><option value="writing">writing</option><option value="review">review</option></select>
         </div>
         <textarea id="addons-agents-body" rows="6" placeholder="Role prompt — responsibilities, rules, output format" style="width:100%; box-sizing:border-box; margin-top:8px"></textarea>
         <div class="row" style="gap:8px; align-items:center; margin-top:8px">
@@ -2371,7 +2465,66 @@ technical | bugs, errors, login problems</textarea></label>
           <span id="addons-agents-msg" class="hint"></span>
         </div>
       </div>
-      <div class="card">
+      <div class="card" data-agent-pane="agent-edit" hidden>
+        <h3 style="margin:0 0 8px">Edit agent</h3>
+        <p class="hint" style="margin:0 0 8px">Choose an agent; the form loads below.</p>
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap">
+          <select id="addons-agent-edit-select" style="min-width:280px"></select>
+          <button class="small" id="addons-agent-access-check"><i class="fa-solid fa-shield-halved"></i> Check tool access</button>
+        </div>
+
+            <p class="hint" id="addons-agent-edit-desc" style="margin:0 0 10px"></p>
+            <div class="row" style="gap:8px; flex-wrap:wrap; align-items:center">
+              <label style="flex:1;min-width:220px">Name <input id="addons-agent-edit-name" style="width:100%"></label>
+              <label style="width:170px">Model <select id="addons-agent-edit-model" style="width:100%"></select></label>
+            </div>
+            <label style="display:block;margin-top:10px">Description <input id="addons-agent-edit-description" style="width:100%"></label>
+            <label style="display:block;margin-top:10px">Prompt body <textarea id="addons-agent-edit-body" rows="12" style="width:100%;box-sizing:border-box"></textarea></label>
+            <div class="hint" style="margin:6px 0 2px">Variable preview</div>
+            <pre id="addons-agent-edit-highlight" class="prompt-var-preview" aria-hidden="true"></pre>
+            <div class="row" style="gap:8px; flex-wrap:wrap; margin-top:10px">
+              <label>Edit policy <select id="addons-agent-edit-policy"><option value="allow">allow</option><option value="ask">ask</option><option value="deny">deny</option></select></label>
+              <label>Shell policy <select id="addons-agent-edit-terminal"><option value="allow">allow</option><option value="ask">ask</option><option value="deny">deny</option></select></label>
+              <label>Style <select id="addons-agent-edit-style"><option value="">Inherit from group</option><option value="general">general</option><option value="engineering">engineering</option><option value="roleplay">roleplay</option><option value="research">research</option><option value="writing">writing</option><option value="review">review</option></select></label>
+              <button type="button" class="hw-chip" id="addons-agent-edit-isolated" data-on="1" aria-pressed="true" title="Isolate this agent's brain, Obsidian, and Qdrant memory"><i class="fa-solid fa-shield-halved"></i><span class="chip-name">Isolated memory</span></button>
+            </div>
+            <div style="margin-top:12px">
+              <div class="row" style="gap:8px;align-items:center;margin-bottom:6px">
+                <div class="hint">Tool access</div>
+                <button type="button" class="small" id="addons-agent-caps-inherit" title="Clear per-agent overrides and use the group defaults again">Use group defaults</button>
+              </div>
+              <div class="row" id="addons-agent-capabilities" style="gap:6px;flex-wrap:wrap">
+                <button type="button" class="hw-chip active" data-capability="board"><span class="chip-name">Board</span></button>
+                <button type="button" class="hw-chip" data-capability="kanban" title="Sub-agents only: board cards, dispatch and the run contract. Off unless this agent's file (capabilities: [kanban]), a group or this switch turns it on. The main chat always has them."><span class="chip-name">Kanban (sub-agent)</span></button>
+                <button type="button" class="hw-chip active" data-capability="automations"><span class="chip-name">Automations</span></button>
+                <button type="button" class="hw-chip active" data-capability="subagents"><span class="chip-name">Sub-agents</span></button>
+                <button type="button" class="hw-chip active" data-capability="memory"><span class="chip-name">Memory</span></button>
+                <button type="button" class="hw-chip active" data-capability="terminal"><span class="chip-name">Terminal</span></button>
+                <button type="button" class="hw-chip active" data-capability="mcp"><span class="chip-name">MCP</span></button>
+                <button type="button" class="hw-chip active" data-capability="code"><span class="chip-name">Code/files</span></button>
+                <button type="button" class="hw-chip active" data-capability="docs"><span class="chip-name">Docs</span></button>
+                <button type="button" class="hw-chip active" data-capability="skills"><span class="chip-name">Skills</span></button>
+                <button type="button" class="hw-chip active" data-capability="machines"><span class="chip-name">Machines</span></button>
+              </div>
+            </div>
+            <div style="margin-top:12px">
+              <div class="hint" style="margin-bottom:6px">Insert variable at cursor</div>
+              <div class="row" id="addons-agent-prompt-sections" style="gap:6px;flex-wrap:wrap">
+                <button type="button" class="hw-chip" data-prompt-var="assistant_name"><span class="chip-name">{% raw %}{{assistant_name}}{% endraw %}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="user"><span class="chip-name">{% raw %}{{user}}{% endraw %}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="model"><span class="chip-name">{% raw %}{{model}}{% endraw %}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="profile.id"><span class="chip-name">{% raw %}{{profile.id}}{% endraw %}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="profile.name"><span class="chip-name">{% raw %}{{profile.name}}{% endraw %}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="memory.collection"><span class="chip-name">{% raw %}{{memory.collection}}{% endraw %}</span></button>
+                <button type="button" class="hw-chip" data-prompt-var="memory.mode"><span class="chip-name">{% raw %}{{memory.mode}}{% endraw %}</span></button>
+              </div>
+            </div>
+            <div class="row" style="gap:8px; align-items:center; margin-top:14px">
+              <button type="button" class="small" id="addons-agent-edit-save"><i class="fa-solid fa-floppy-disk"></i> Save agent</button>
+              <span id="addons-agent-edit-msg" class="hint"></span>
+            </div>
+      </div>
+      <div class="card" data-agent-pane="agent-list">
         <h3 style="margin:0 0 8px">Serve agents to other tools</h3>
         <div class="row" style="gap:8px; align-items:center; flex-wrap:wrap">
           <input id="addons-agents-serve-url" readonly style="flex:1; min-width:260px">
@@ -2380,7 +2533,7 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
         <p class="hint" style="margin:6px 0 0">Point a client at this URL for an <code>index.json</code> manifest plus <code>&lt;id&gt;.md</code> files. Header auth with <code>Authorization: Bearer &lt;key&gt;</code> also works. Treat the scoped URL as a secret.</p>
       </div>
-      <div class="card">
+      <div class="card" data-agent-pane="agent-list">
         <h3 style="margin:0 0 8px">Available agents</h3>
         <p class="hint" style="margin:0 0 8px">Select <b>Edit</b> on an agent to set the model it runs on. Any model you can pick in Harness Chat works, including Ollama Cloud, custom providers, and cloud harnesses (Claude Code).</p>
         <div id="addons-agents-list"><span class="hint">loading…</span></div>
@@ -2394,24 +2547,6 @@ technical | bugs, errors, login problems</textarea></label>
           </div>
           <div class="modal-body">
             <pre id="addons-agents-view" class="log-box" style="white-space:pre-wrap;max-height:62vh;overflow:auto">Select an agent.</pre>
-          </div>
-        </div>
-      </div>
-      <div id="addons-agent-edit-modal" class="modal hidden" aria-hidden="true">
-        <div class="modal-backdrop" data-agent-modal-close></div>
-        <div class="modal-dialog" role="dialog" aria-modal="true" aria-labelledby="addons-agent-edit-title" style="max-width:640px">
-          <div class="modal-header">
-            <h3 id="addons-agent-edit-title"><i class="fa-solid fa-pen"></i> Edit agent</h3>
-            <button type="button" class="small" data-agent-modal-close aria-label="Close">✕</button>
-          </div>
-          <div class="modal-body">
-            <p class="hint" id="addons-agent-edit-desc" style="margin:0 0 10px"></p>
-            <label>Model <select id="addons-agent-edit-model" style="min-width:320px"></select></label>
-            <div class="row" style="gap:8px; align-items:center; margin-top:14px">
-              <button type="button" class="small" id="addons-agent-edit-save"><i class="fa-solid fa-floppy-disk"></i> Save model</button>
-              <button type="button" class="small" data-agent-modal-close>Cancel</button>
-              <span id="addons-agent-edit-msg" class="hint"></span>
-            </div>
           </div>
         </div>
       </div>
@@ -3134,6 +3269,23 @@ technical | bugs, errors, login problems</textarea></label>
             </div>
             <div class="row asst-actions">
               <span id="asst-mode" class="hint"></span>
+              <label class="hint asst-thinking-wrap asst-chat-model-wrap" title="Model for this chat. Default uses the Chat model from settings; Continue mode picks the model itself while it is on.">
+                <i class="fa-solid fa-microchip"></i>
+                <select id="asst-chat-model" aria-label="Model for this chat">
+                  <option value="">Default</option>
+                </select>
+              </label>
+              <label class="hint asst-thinking-wrap" title="Thinking for the selected model. Default sends nothing; a level the model rejects falls back to its own default.">
+                <i class="fa-solid fa-brain"></i>
+                <select id="asst-thinking" aria-label="Thinking level for the selected model">
+                  <option value="default">Model default</option>
+                  <option value="off">Off</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="max">Max</option>
+                </select>
+              </label>
               <span class="hint" style="opacity:.65">Type / for commands</span>
               <span class="usage-inline" id="asst-input-usage" title="Selected model usage" role="button" tabindex="0">
                 <i class="fa-solid fa-gauge-high"></i><span>Usage loading…</span>
@@ -3248,9 +3400,13 @@ technical | bugs, errors, login problems</textarea></label>
                     <label>Extraction model
                       <select id="asst-extract-model"><option value="">Same as chat</option></select>
                     </label>
+                    <label title="Asked which memory lane to search when the keyword router is unsure. Off: keyword routing only, no extra model load.">Memory routing model
+                      <select id="asst-memory-route-model"><option value="">Off (keyword routing)</option></select>
+                    </label>
                     <div class="row" style="gap:8px; margin-top:8px; flex-wrap:wrap; align-items:center">
                       <label class="hw-chip" title="Add temporal/entity-graph facts to recall"><input type="checkbox" id="asst-memory-graph"><span class="chip-name">temporal graph</span></label>
                       <label class="hw-chip" title="Rerank fused recall locally (ONNX if configured, else lexical)"><input type="checkbox" id="asst-memory-rerank"><span class="chip-name">rerank recall</span></label>
+                      <label class="hw-chip" title="Embed brain records with the embedding model and blend meaning matches with the word search"><input type="checkbox" id="asst-memory-vectors" checked><span class="chip-name">vector recall</span></label>
                       <span id="asst-rerank-status" class="hint"></span>
                       <button type="button" class="small" id="asst-rerank-download" hidden><i class="fa-solid fa-download"></i> Download ONNX model</button>
                     </div>
@@ -3274,22 +3430,30 @@ technical | bugs, errors, login problems</textarea></label>
                       <span id="asst-dream-status" class="hint"></span>
                     </div>
 
-                  <label>Memory collection <select id="asst-collection"><option value="">(none)</option></select></label>
-                  <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
-                    <input id="asst-new-collection" placeholder="new collection name" style="flex:1; min-width:140px">
-                    <button class="small" id="asst-create-collection"><i class="fa-solid fa-plus"></i> Create</button>
+                  <div class="card" style="padding:10px 12px;margin-top:8px">
+                    <h3 style="margin:0 0 6px">Memory routing</h3>
+                    <div id="asst-memory-profile-summary" class="hint">Loading the active agent profile…</div>
+                    <div id="asst-memory-profile-scopes" class="hint" style="margin-top:4px"></div>
+                    <div class="hint" style="margin-top:6px">Memory is selected automatically by the active agent profile. The harness routes recall across the SQLite/File brain, Obsidian, and the Qdrant code lane; shared and isolated profiles determine what is readable and writable. Use Farm Addons → Memory for collection administration.</div>
+                    <div id="asst-memory-delete" style="margin-top:10px"></div>
                   </div>
-                  <div class="row" style="gap:6px; margin-top:6px; flex-wrap:wrap">
-                    <button class="small danger" id="asst-clear-memory"><i class="fa-solid fa-eraser"></i> Clear collection</button>
-                    <button class="small danger" id="asst-delete-memory"><i class="fa-solid fa-trash"></i> Delete collection</button>
-                  </div>
-                  <div class="hint" style="margin-top:6px">Memory is <b>tool-driven</b>: the assistant calls <code>search_memory</code> when a request needs stored context. <b>Auto-dream</b> periodically consolidates stored memories into insights.</div>
 
                 </div>
                 <div class="asst-sec" data-asst-panel="generation" hidden>
                   <h3>Generation</h3>
                   <label>Assistant name <input id="asst-name" placeholder="e.g. Jenny" maxlength="80"></label>
                   <p class="hint" style="margin-top:2px">Your assistant's name for this account. It's added to the system prompt so the model knows what to call itself (e.g. “Your name is Jenny”).</p>
+                  <label>Thinking (all models)
+                    <select id="asst-thinking-level">
+                      <option value="default">Model default (send nothing)</option>
+                  <option value="off">Off</option>
+                  <option value="low">Low</option>
+                  <option value="medium">Medium</option>
+                  <option value="high">High</option>
+                  <option value="max">Max</option>
+                    </select>
+                  </label>
+                  <p class="hint" style="margin-top:2px">Used for every model without its own level (set per model with the brain picker under the message box, or /think). Local models get chat-template thinking flags, API models reasoning effort, Claude/Codex harnesses their own effort option. If a model rejects a level, the farm retries with the next spelling and finally the model's own default.</p>
                   <label>Prompt caching
                     <select id="asst-prompt-cache">
                       <option value="auto">Auto (local + OpenAI)</option>
@@ -3384,6 +3548,8 @@ technical | bugs, errors, login problems</textarea></label>
                               <span id="asst-provider-hint" class="hint"></span>
                             </div>
                             <label>Models <textarea id="asst-provider-models" rows="3" placeholder="model-a, model-b"></textarea></label>
+                            <label>Embedding models <input id="asst-provider-emb" placeholder="from Models, used for memory (e.g. text-embedding-3-small)" autocomplete="off"></label>
+                            <label>Vision models <input id="asst-provider-vision" placeholder="from Models, accept images" autocomplete="off"></label>
                             <div id="asst-provider-usage" class="hint" style="margin-top:8px"></div>
                             <p class="hint" style="margin:12px 0 4px; font-weight:600">Loaded models</p>
                             <div id="asst-provider-model-cards" class="launch-grid" style="grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px"></div>
@@ -3656,5 +3822,7 @@ technical | bugs, errors, login problems</textarea></label>
       </div>
     </div>
   </div>
+
+
 </body>
 </html>

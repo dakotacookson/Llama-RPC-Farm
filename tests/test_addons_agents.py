@@ -51,4 +51,69 @@ def test_builtin_agents_are_read_only(client):
     assert any(a["id"] == "developer" and a["builtin"]
                for a in r.json()["agents"])
     r = client.delete("/api/addons/agents/developer")
+    assert r.status_code == 200
+    assert all(a["id"] != "developer"
+               for a in client.get("/api/addons/agents").json()["agents"])
+
+
+def test_agent_isolation_toggle_is_owner_scoped(client):
+    client.post("/api/addons/agents", json={
+        "name": "Private Memory", "description": "Isolated role",
+        "body": "Body", "edit": "deny", "terminal": "deny"})
+    r = client.post("/api/addons/agents/private-memory/isolation",
+                    json={"isolated": False})
+    assert r.status_code == 200 and r.json()["isolated"] is False
+    row = next(a for a in client.get("/api/addons/agents").json()["agents"]
+               if a["id"] == "private-memory")
+    assert row["isolated"] is False
+    client.who["token"] = "sk-other"  # type: ignore[attr-defined]
+    r = client.post("/api/addons/agents/private-memory/isolation",
+                    json={"isolated": True})
     assert r.status_code == 403
+
+
+def test_agent_fields_and_isolation_are_editable(client):
+    client.post("/api/addons/agents", json={
+        "name": "Editable", "description": "Old", "body": "Old body"})
+    r = client.patch("/api/addons/agents/editable", json={
+        "name": "Editable Two", "description": "New description",
+        "body": "New body", "edit": "deny", "terminal": "deny",
+        "isolated": False})
+    assert r.status_code == 200
+    d = client.get("/api/addons/agents/editable").json()
+    assert d["name"] == "Editable Two"
+    assert d["description"] == "New description"
+    assert d["body"] == "New body"
+    assert d["edit"] == "deny" and d["terminal"] == "deny"
+    assert d["isolated"] is False
+
+
+def test_group_capabilities_inherit_and_agent_override(client):
+    client.who["admin"] = True  # type: ignore[attr-defined]
+    client.post("/api/addons/agents", json={
+        "name": "Inherit Probe", "description": "probe", "body": "body",
+        "edit": "deny", "terminal": "deny"})
+    r = client.post("/api/addons/agent-groups", json={
+        "id": "probe-group", "name": "Probe Group",
+        "agents": ["inherit-probe"],
+        "capabilities": {"memory": False, "board": False, "code": True}})
+    assert r.status_code == 200
+    d = client.get("/api/addons/agents/inherit-probe").json()
+    assert d["capabilities"]["memory"] is False
+    assert d["capabilities"]["board"] is False
+    assert d["capabilities"]["code"] is True
+    assert d["capability_overrides"] == {}
+    assert d["capability_group_defaults"]["memory"] is False
+
+    assert client.patch("/api/addons/agents/inherit-probe", json={
+        "capabilities": {"memory": True}}).status_code == 200
+    d = client.get("/api/addons/agents/inherit-probe").json()
+    assert d["capabilities"]["memory"] is True
+    assert d["capabilities"]["board"] is False
+    assert d["capability_overrides"] == {"memory": True}
+
+    # Removing the override falls back to the group value.
+    assert client.patch("/api/addons/agents/inherit-probe", json={
+        "capabilities": {}}).status_code == 200
+    d = client.get("/api/addons/agents/inherit-probe").json()
+    assert d["capabilities"]["memory"] is False

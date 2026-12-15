@@ -16,6 +16,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import math
 import re
 import sqlite3
 import threading
@@ -50,7 +52,24 @@ MAX_QUERY_K = 50
 
 _LOCK = threading.RLock()
 _NAME_RE = re.compile(r"[^A-Za-z0-9_-]+")
-_TOKEN_RE = re.compile(r"[a-z0-9_]+")
+# Words in any script (\w is Unicode in Python 3). Runs of CJK/kana/hangul
+# have no spaces, so they are split into overlapping character pairs.
+_TOKEN_RE = re.compile(r"[^\W_]+(?:_[^\W_]+)*")
+_CJK_RE = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff"
+                     r"\uac00-\ud7af\uf900-\ufaff]+")
+# Common English function words: they match nearly every record and used to
+# pull unrelated facts into recall ("is", "the", ...). Content words stay.
+STOPWORDS = frozenset("""
+a about above after again against all am an and any are as at be because
+been before being below between both but by can could did do does doing
+down during each few for from further had has have having he her here hers
+herself him himself his how i if in into is it its itself just me more most
+my myself no nor not now of off on once only or other our ours ourselves out
+over own same she should so some such than that the their theirs them
+themselves then there these they this those through to too under until up
+very was we were what when where which while who whom why will with would
+you your yours yourself yourselves
+""".split())
 _SECRET_PATTERNS = (
     (re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?"
                 r"-----END [A-Z ]*PRIVATE KEY-----", re.S),
@@ -65,7 +84,7 @@ _SECRET_PATTERNS = (
     (re.compile(r"sk-[A-Za-z0-9_-]{8,}"), "sk-***"),
     (re.compile(r"hf_[A-Za-z0-9_-]{8,}"), "hf_***"),
     (re.compile(r"github_pat_[A-Za-z0-9_]{8,}"), "github_pat_***"),
-    (re.compile(r"ghp_[A-Za-z0-9]{8,}"), "ghp_***"),
+    (re.compile(r"\bgh([pousr])_[A-Za-z0-9]{8,}"), r"gh\1_***"),
     (re.compile(r"(?i)(bearer\s+)\S+"), r"\1***"),
     (re.compile(r"(?i)(password|passwd|secret|api[_-]?key|token)"
                 r"\s*[:=]\s*['\"]?[^\s'\"]{6,}"), r"\1=***"),
@@ -125,6 +144,18 @@ def init(owner) -> dict:
         for key in ("base", "core", "history", "episodes"):
             os.makedirs(paths[key], exist_ok=True)
     return paths
+
+
+def wipe(owner) -> dict:
+    """Delete this owner's entire file brain: core, episodes, and index."""
+    paths = init(owner)
+    base = paths["base"]
+    try:
+        shutil.rmtree(base)
+    except FileNotFoundError:
+        pass
+    init(owner)
+    return {"ok": True, "dir": base}
 
 
 def state_dir(owner) -> str:
@@ -199,6 +230,12 @@ def _ensure_schema(c: sqlite3.Connection) -> None:
                        ("valid_from", "REAL"), ("valid_to", "REAL")):
         if name not in cols:
             c.execute(f"ALTER TABLE mem ADD COLUMN {name} {decl}")
+    # Derived embedding index (see vector_recall). Keyed by record id and
+    # model; record text never changes under an id, so vectors stay valid
+    # across reindexing and are simply ignored once a record is inactive.
+    c.execute("CREATE TABLE IF NOT EXISTS mem_vec ("
+              "id TEXT NOT NULL, model TEXT NOT NULL, dim INTEGER NOT NULL, "
+              "vec TEXT NOT NULL, PRIMARY KEY (id, model))")
 
 
 def _conn(owner) -> sqlite3.Connection:
@@ -247,8 +284,42 @@ def _scope_where(scopes):
 
 
 def _tokens(text) -> set:
-    return {t for t in _TOKEN_RE.findall(str(text or "").lower())
-            if len(t) >= 2}
+    """Search tokens: Unicode words (2+ chars), CJK character pairs, minus
+    stopwords. A text made only of stopwords keeps them, so a query like
+    "who is it" still matches something."""
+    out = set()
+    low = str(text or "").casefold()
+    for word in _TOKEN_RE.findall(low):
+        if _CJK_RE.search(word):
+            for part in re.split(r"([\u3040-\u30ff\u3400-\u4dbf"
+                                 r"\u4e00-\u9fff\uac00-\ud7af"
+                                 r"\uf900-\ufaff]+)", word):
+                if not part:
+                    continue
+                if _CJK_RE.fullmatch(part):
+                    if len(part) == 1:
+                        out.add(part)
+                    else:
+                        out.update(part[i:i + 2]
+                                   for i in range(len(part) - 1))
+                elif len(part) >= 2:
+                    out.add(part)
+        elif len(word) >= 2:
+            out.add(word)
+    content = {t for t in out if t not in STOPWORDS}
+    return content or out
+
+
+def _has_cjk(text) -> bool:
+    return bool(_CJK_RE.search(str(text or "")))
+
+
+def _decay(kind, age_days) -> float:
+    """Episodes and notes fade (30-day half-life). Facts, preferences and
+    decisions hold until they are superseded or expire."""
+    if kind in DURABLE_KINDS:
+        return 1.0
+    return 0.5 ** (max(0.0, float(age_days)) / 30.0)
 
 
 def _norm(text) -> str:
@@ -258,7 +329,8 @@ def _norm(text) -> str:
 def _jaccard(a, b) -> float:
     sa, sb = _tokens(a), _tokens(b)
     if not sa and not sb:
-        return 1.0
+        # Nothing tokenizable (symbols, emoji): equal only if the text is.
+        return 1.0 if _norm(a) == _norm(b) and _norm(a) else 0.0
     if not sa or not sb:
         return 0.0
     return len(sa & sb) / float(len(sa | sb))
@@ -446,9 +518,11 @@ def _active(c, owner, scopes, kinds, now, as_of=None):
 
 def _fts_ids(c, owner, query):
     words = sorted(_tokens(query))
-    if not words:
+    if not words or _has_cjk(query):
+        # FTS5's unicode61 tokenizer keeps a CJK run as one token, so the
+        # pair tokens would never match; let the caller scan instead.
         return None
-    match = " OR ".join(words[:24])
+    match = " OR ".join('"' + w.replace('"', '""') + '"' for w in words[:24])
     try:
         rows = c.execute(
             "SELECT id FROM mem_fts WHERE mem_fts MATCH ? AND owner = ?",
@@ -483,10 +557,10 @@ def recall(owner, *, scopes, query, k=4, kinds=None, now=None,
             ids = _fts_ids(c, owner, query)
             if ids is None:
                 ids = [r["id"] for r in rows
-                       if any(w in r["text"].lower() for w in q_tokens)]
+                       if any(w in r["text"].casefold() for w in q_tokens)]
             if not ids:
                 ids = [r["id"] for r in rows
-                       if any(w in r["text"].lower() for w in q_tokens)]
+                       if any(w in r["text"].casefold() for w in q_tokens)]
             rows = [by_id[i] for i in ids if i in by_id]
         scored = []
         for row in rows:
@@ -498,7 +572,7 @@ def recall(owner, *, scopes, query, k=4, kinds=None, now=None,
                 if rel <= 0:
                     continue
             age_days = max(0.0, (now - float(row["created"])) / 86400.0)
-            decay = 0.5 ** (age_days / 30.0)
+            decay = _decay(row["kind"], age_days)
             imp = 0.5 + (int(row["importance"] or 5) / 10.0)
             scored.append((rel * decay * imp, row))
         scored.sort(key=lambda pair: (-pair[0], -float(pair[1]["created"]),
@@ -573,7 +647,7 @@ def deep_recall(owner, *, scopes, query, k=4, now=None) -> list:
         if rel <= 0:
             continue
         age = max(0.0, (now - float(rec.get("created") or now)) / 86400.0)
-        decay = 0.5 ** (age / 30.0)
+        decay = _decay(rec.get("kind"), age)
         try:
             imp = 0.5 + (int(rec.get("importance") or 5) / 10.0)
         except (TypeError, ValueError):
@@ -587,6 +661,111 @@ def deep_recall(owner, *, scopes, query, k=4, now=None) -> list:
         item["score"] = round(score, 6)
         out.append(item)
     return out
+
+
+def vectors_missing(owner, model, *, scopes=None, limit=32, now=None,
+                    as_of=None) -> list:
+    """Active records with no stored vector for ``model``, newest first:
+    [{"id", "text"}]. Recall embeds a few of these per query."""
+    owner = _safe_name(owner)
+    model = str(model or "")
+    if not model or not os.path.isdir(_dirs(owner)["base"]):
+        return []
+    now = float(now or time.time())
+    scope_list = (None if scopes is None or "*" in set(scopes or ())
+                  else sorted(set(scopes or ())))
+    c = _conn(owner)
+    try:
+        rows = _active(c, owner, scope_list, None, now, as_of)
+        have = {r["id"] for r in c.execute(
+            "SELECT id FROM mem_vec WHERE model=?", (model,)).fetchall()}
+        todo = [r for r in rows if r["id"] not in have]
+        todo.sort(key=lambda r: -float(r["created"] or 0))
+        return [{"id": r["id"], "text": r["text"]}
+                for r in todo[:max(0, int(limit or 0))]]
+    finally:
+        c.close()
+
+
+def store_vectors(owner, model, pairs) -> int:
+    """Save (id, vector) pairs for ``model``. Returns how many were kept."""
+    owner = _safe_name(owner)
+    model = str(model or "")
+    rows = []
+    for rid, vec in (pairs or []):
+        try:
+            v = [float(x) for x in (vec or [])]
+        except (TypeError, ValueError):
+            continue
+        if rid and v:
+            rows.append((str(rid), model, len(v), json.dumps(v)))
+    if not model or not rows:
+        return 0
+    with _LOCK:
+        c = _conn(owner)
+        try:
+            c.executemany("INSERT OR REPLACE INTO mem_vec(id, model, dim, vec) "
+                          "VALUES (?, ?, ?, ?)", rows)
+            c.commit()
+        finally:
+            c.close()
+    return len(rows)
+
+
+def vector_recall(owner, *, scopes, model, vector, k=4, now=None,
+                  as_of=None, min_score=0.2) -> list:
+    """Cosine recall over the brain's stored vectors for ``model``. Same
+    scope, validity and fading rules as ``recall``; it is fused with the
+    word search by the caller."""
+    owner = _safe_name(owner)
+    try:
+        q = [float(x) for x in (vector or [])]
+    except (TypeError, ValueError):
+        return []
+    qn = math.sqrt(sum(x * x for x in q))
+    if not q or not qn or not model or not os.path.isdir(_dirs(owner)["base"]):
+        return []
+    now = float(now or time.time())
+    k = max(1, min(int(k or 4), MAX_QUERY_K))
+    all_scopes = scopes is None or "*" in set(scopes or ())
+    scope_list = None if all_scopes else sorted(set(scopes or ()))
+    if not all_scopes and not scope_list:
+        return []
+    c = _conn(owner)
+    try:
+        rows = {r["id"]: r for r in _active(c, owner, scope_list, None, now,
+                                            as_of)}
+        if not rows:
+            return []
+        scored = []
+        for v in c.execute("SELECT id, dim, vec FROM mem_vec WHERE model=?",
+                           (str(model),)).fetchall():
+            row = rows.get(v["id"])
+            if row is None or int(v["dim"] or 0) != len(q):
+                continue
+            try:
+                vec = json.loads(v["vec"])
+            except ValueError:
+                continue
+            vn = math.sqrt(sum(x * x for x in vec))
+            if not vn:
+                continue
+            cos = sum(a * b for a, b in zip(q, vec)) / (qn * vn)
+            if cos < min_score:
+                continue
+            age = max(0.0, (now - float(row["created"])) / 86400.0)
+            imp = 0.5 + (int(row["importance"] or 5) / 10.0)
+            scored.append((cos * _decay(row["kind"], age) * imp, cos, row))
+        scored.sort(key=lambda t: (-t[0], -float(t[2]["created"]), t[2]["id"]))
+        out = []
+        for score, cos, row in scored[:k]:
+            item = _row(row)
+            item["score"] = round(score, 6)
+            item["similarity"] = round(cos, 6)
+            out.append(item)
+        return out
+    finally:
+        c.close()
 
 
 def active_records(owner, *, scopes=None, kinds=None, now=None,

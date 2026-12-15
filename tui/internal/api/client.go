@@ -383,8 +383,22 @@ func (c *Client) Stream(ctx context.Context, path string, body any, onEvent func
 		if err := json.Unmarshal([]byte(payload), &ev); err != nil {
 			continue
 		}
+		isFinal := false
+		if _, ok := ev["final"]; ok {
+			isFinal = true
+		}
+		if t, _ := ev["type"].(string); t == "done" {
+			isFinal = true
+		}
 		if err := onEvent(ev); err != nil {
 			return err
+		}
+		if isFinal {
+			// `final` is the server's structured terminal frame; `[DONE]`
+			// normally follows, but a read boundary/close must not make the
+			// completed turn look truncated.
+			sawDone = true
+			break
 		}
 	}
 	if err := sc.Err(); err != nil {

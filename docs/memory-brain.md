@@ -90,8 +90,19 @@ Two lanes, cheap first:
 
 1. **Rule-based (zero model calls).** SQLite FTS5 candidates, filtered by
    scope, supersession, and TTL. Ranking is
-   `relevance × recency(30-day half-life) × importance`, with importance
-   assigned at write time. The legacy vector collection is only mixed in for
+   `relevance × recency × importance`, with importance assigned at write
+   time. Recency fades episodes and notes with a 30-day half-life; facts,
+   preferences and decisions do not fade (they last until superseded or
+   expired). Tokens cover every script: CJK text is split into character
+   pairs, and common English stopwords ("is", "the") are ignored unless the
+   query has nothing else.
+   **Vector lane:** with an embedding model set and **vector recall** on
+   (default), each query also embeds up to 32 not-yet-embedded active
+   records (stored in the brain index as `mem_vec`, keyed by record and
+   model) and adds cosine matches as their own lane, fused with the word
+   search by RRF. Tunables: `FARM_MEMORY_VECTOR_TIMEOUT` (8 s),
+   `FARM_MEMORY_VECTOR_BATCH` (32). Each lane fails on its own; one broken
+   lane never empties the others. The legacy vector collection is only mixed in for
    the main chat when the file brain returned no hits. It is best-effort,
    short-timeout, and never blocks a file-backed result.
 2. **Deep lane (implemented).** When the index misses, `deep_recall` scans the
@@ -155,7 +166,10 @@ structured facts so the temporal graph works from normal chat:
 - Runs hourly from the Chief tick (plus a sweep over Assistant owners); also
   **Settings → Memory → Extract facts**, tool `brain_extract`, or
   `POST /api/assistant/brain/extract`. The **Extraction model** picker in
-  Settings → Memory chooses the model (default: Same as chat).
+  Settings → Memory chooses the model (default: Same as chat). The Dream
+  model defaults to Same as extraction. Either can be a harness model
+  (`harness:<backend>[:model]`): it runs as a one-shot session in an empty
+  temp folder with no farm MCP tools and every permission refused.
 - Reads only `origin in {owner, agent}` episodes; writes `origin=agent`,
   `session=consolidation` facts at `org:<owner>` through the same gate,
   dedupe/supersede, and budget. Untrusted/system content is never read.

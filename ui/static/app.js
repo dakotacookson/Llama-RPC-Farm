@@ -429,6 +429,50 @@ function archToggle(container, key) {
   api("POST", "/api/accordion", { key, open: container._archOpen[key] }).catch(() => {});
   return container._archOpen[key];
 }
+let _addonItemGroupCache = {};
+
+async function _loadAddonItemGroups(kind) {
+  try {
+    const r = await api("GET", `/api/addons/item-groups?kind=${encodeURIComponent(kind)}`);
+    _addonItemGroupCache[kind] = r.groups || [];
+  } catch (_) {
+    _addonItemGroupCache[kind] = _addonItemGroupCache[kind] || [];
+  }
+  return _addonItemGroupCache[kind];
+}
+
+function renderAddonGrouped(host, kind, items, idOf, cardHtml) {
+  if (!host) return;
+  if (!items.length) {
+    host.innerHTML = "";
+    return;
+  }
+  const groups = _addonItemGroupCache[kind] || [];
+  if (!groups.length) {
+    host.innerHTML = items.map(cardHtml).join("");
+    return;
+  }
+  host.innerHTML = "";
+  const used = new Set();
+  for (const g of groups) {
+    const members = items.filter(it => (g.members || []).includes(String(idOf(it) || "")));
+    if (!members.length) continue;
+    members.forEach(it => used.add(String(idOf(it) || "")));
+    const { sec, archBody } = makeArchSection(
+      host, "addon-item:" + kind + ":" + g.id, g.name || g.id, members.length);
+    archBody.innerHTML = members.map(cardHtml).join("");
+    host.appendChild(sec);
+  }
+  const rest = items.filter(it => !used.has(String(idOf(it) || "")));
+  if (rest.length) {
+    const { sec, archBody } = makeArchSection(
+      host, "addon-item:" + kind + ":ungrouped", "Ungrouped", rest.length);
+    archBody.innerHTML = rest.map(cardHtml).join("");
+    host.appendChild(sec);
+  }
+  if (!host.children.length) host.innerHTML = items.map(cardHtml).join("");
+}
+
 function makeArchSection(container, key, title, count) {
   const sec = document.createElement("div");
   sec.classList.add("arch-section");
@@ -461,6 +505,17 @@ function makeArchSection(container, key, title, count) {
   sec.appendChild(header);
   sec.appendChild(archBody);
   return { sec, archBody };
+}
+
+function _addonDownloadText(filename, text, type = "text/markdown") {
+  const blob = new Blob([String(text || "")], { type });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1500);
 }
 
 function _toastHost() {
@@ -775,7 +830,11 @@ document.querySelectorAll("nav button").forEach((btn) => {
     if (btn.dataset.tab === "addons-mcp") loadAddonsMcp();
     if (btn.dataset.tab === "addons-skills") loadAddonsSkills();
     if (btn.dataset.tab === "addons-prompts") loadAddonsPrompts();
-    if (btn.dataset.tab === "addons-agents") { loadAddonsAgents(); _asstLoadBackendPicker(); }
+    if (btn.dataset.tab === "addons-agents") {
+      _addonsAgentPane("agent-list");
+      loadAddonsAgents();
+      _asstLoadBackendPicker();
+    }
     if (btn.dataset.tab === "addons-plugins") loadAddonsPlugins();
     if (btn.dataset.tab === "addons-rag") {
       loadMemoryHub();
@@ -10507,6 +10566,82 @@ function _usageProviderPills(data, detail) {
   return out;
 }
 
+/* Per-chat model override (chat.model_override). Ignored while Continue
+   mode is on: Continue picks the model itself. */
+function _asstContinueOn() {
+  const st = (typeof window._cmGetState === "function") ? window._cmGetState() : null;
+  return st ? !!st.enabled : !!window._cmEnabled;
+}
+
+// Last model picked in the composer: new chats start on it, and it is saved
+// in the user's settings so it survives restarts and other devices.
+let _asstComposerModel = "";
+
+function _asstChatModelOverride() {
+  if (_asstContinueOn()) return "";
+  return String((_asst.activeChatMeta || {}).model_override
+    || _asstComposerModel || "");
+}
+
+function _asstChatModelRefresh() {
+  const sel = $("#asst-chat-model");
+  const src = $("#asst-chat");
+  if (!sel) return;
+  const cont = _asstContinueOn();
+  const ovr = String((_asst.activeChatMeta || {}).model_override
+    || _asstComposerModel || "");
+  const defOpt = src && src.selectedOptions && src.selectedOptions[0];
+  const defLabel = defOpt ? (defOpt.textContent || defOpt.value) : "";
+  // Rebuild from the settings Chat list (same ids, groups and labels).
+  sel.innerHTML = "";
+  const first = document.createElement("option");
+  first.value = "";
+  first.textContent = cont ? "Auto (Continue)"
+    : (defLabel ? `Default (${defLabel})` : "Default");
+  sel.appendChild(first);
+  if (src) {
+    for (const node of [...src.children]) sel.appendChild(node.cloneNode(true));
+  }
+  if (ovr && ![...sel.options].some(o => o.value === ovr)) {
+    const o = document.createElement("option");
+    o.value = ovr;
+    o.textContent = ovr + " (unavailable)";
+    sel.appendChild(o);
+  }
+  for (const o of sel.options) o.selected = false;
+  sel.value = cont ? "" : ovr;
+  sel.disabled = cont;
+  sel.title = cont
+    ? "Continue mode is on: it picks the model. Turn it off to choose one for this chat."
+    : "Model for this chat. Default uses the Chat model from settings.";
+  try { _asstThinkingRefresh(); } catch (_) {}
+}
+
+/* Thinking control: per-model levels (thinking_by_model) + a global one. */
+let _asstThinkingMap = {};
+
+function _asstThinkingKey() {
+  const ovr = _asstChatModelOverride();
+  if (ovr) return ovr;
+  const h = _asstSelectedHarness();
+  if (h) return "harness:" + h.id + (h.model ? ":" + h.model : "");
+  return String($("#asst-chat")?.value || (_asst.cfg || {}).chat_model || "");
+}
+
+function _asstThinkingRefresh() {
+  const sel = $("#asst-thinking");
+  if (!sel) return;
+  const key = _asstThinkingKey();
+  const v = String(_asstThinkingMap[key] || "");
+  sel.value = (v && v !== "default") ? v : "default";
+  const g = String($("#asst-thinking-level")?.value || "default");
+  if (sel.options[0]) {
+    sel.options[0].textContent = g !== "default" ? `Default (${g})` : "Model default";
+  }
+  sel.title = "Thinking for " + (key || "the selected model")
+    + ". A level the model rejects falls back to its own default.";
+}
+
 function _asstSelectedHarness() {
   const val = String($("#asst-chat")?.value || "");
   const m = val.match(/^harness:([^:]+)(?::(.+))?$/);
@@ -10858,6 +10993,44 @@ on("#asst-input-usage", "keydown", (e) => {
   if (e.key === "Enter" || e.key === " ") { e.preventDefault(); _usageOpen(false); }
 });
 on("#asst-chat", "change", _usageRenderSelected);
+on("#asst-chat", "change", _asstThinkingRefresh);
+on("#asst-chat", "change", _asstChatModelRefresh);
+on("#asst-chat-model", "change", async (e) => {
+  const val = String(e.target.value || "");
+  // Sticky choice for new chats (saved in settings).
+  _asstComposerModel = val;
+  _asstScheduleSave(true);
+  // The open chat keeps its own copy, so switching back to it later shows
+  // the model it was using even after another pick.
+  const id = _asstChatId();
+  if (id) {
+    try {
+      await api("POST", `/api/assistant/chats/${encodeURIComponent(id)}/model`, { model: val });
+    } catch (err) {
+      if (err.status !== 404) {
+        toast("Could not set the chat model: " + (err.message || err), "bad");
+      }
+    }
+  }
+  if (_asst.activeChatMeta) _asst.activeChatMeta.model_override = val;
+  _asstChatModelRefresh();
+  toast(val ? "Using " + val + " (new chats too)" : "Using the default model", "ok");
+});
+document.addEventListener("change", (ev) => {
+  if (ev.target && ev.target.id === "cm-enabled") setTimeout(_asstChatModelRefresh, 0);
+});
+on("#asst-thinking", "focus", _asstThinkingRefresh);
+on("#asst-thinking", "change", (e) => {
+  const key = _asstThinkingKey();
+  if (!key) return;
+  // "default" is kept as a marker so the farm clears the saved level.
+  _asstThinkingMap[key] = String(e.target.value || "default");
+  _asstScheduleSave(true);
+});
+on("#asst-thinking-level", "change", () => {
+  _asstThinkingRefresh();
+  _asstScheduleSave(true);
+});
 on("#endpoints-usage-open", "click", () => _usageOpen(true));
 on("#endpoints-usage-refresh", "click", () => loadUsageSummary(true));
 on("#usage-modal-close", "click", () => {
@@ -14977,7 +15150,7 @@ function renderAddonsServers(servers, status) {
     host.innerHTML = '<span class="hint">No servers yet — install one from the registry or add a custom server.</span>';
     return;
   }
-  host.innerHTML = servers.map(s => {
+  renderAddonGrouped(host, "mcp", servers, s => s.namespace || s.id, (s) => {
     const st = byId[s.id] || {};
     const running = st.status === "connected";
     const state = st.status || "stopped";
@@ -15016,7 +15189,7 @@ function renderAddonsServers(servers, status) {
         <button class="small danger" data-addons-act="delete" data-id="${escHtml(s.id)}"><i class="fa-solid fa-trash"></i> Delete</button>
       </div>
     </div>`;
-  }).join("");
+  });
   host.querySelectorAll("[data-addons-act]").forEach(btn => {
     btn.onclick = () => addonsServerAction(btn.dataset.addonsAct, btn.dataset.id);
   });
@@ -15832,6 +16005,7 @@ async function loadAddonsMcp() {
     renderAddonsUpdates(st.pending_updates || []);
     const r = await api("GET", "/api/addons/mcp/servers").catch(() => ({ servers: [], status: [] }));
     _addonsServers = r.servers || [];
+    await _loadAddonItemGroups("mcp");
     renderAddonsServers(_addonsServers, r.status || st.servers || []);
     renderAddonsRuntimeBanner(st.runtimes || {});
     if (!_addonsRegLoaded && !_addonsRegBusy) loadAddonsRegistryCatalog();
@@ -16155,7 +16329,7 @@ function renderAddonsSkills(list) {
     host.innerHTML = '<span class="hint">No skills installed yet — install from a URL, upload a zip, or add one.</span>';
     return;
   }
-  host.innerHTML = list.map(s => `
+  renderAddonGrouped(host, "skills", list, s => s.slug, (s) => `
     <div class="skill-card">
       <div class="mcp-row">
         <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-book"></i></div>
@@ -16171,13 +16345,23 @@ function renderAddonsSkills(list) {
         </div>
         <div style="display:flex;gap:6px">
           <button class="small" data-skill-view="${escHtml(s.slug)}"><i class="fa-solid fa-eye"></i> View</button>
+          <button class="small" data-skill-download="${escHtml(s.slug)}"><i class="fa-solid fa-download"></i> Download</button>
           ${s.builtin ? '' : `<button class="small danger" data-skill-del="${escHtml(s.slug)}"><i class="fa-solid fa-trash"></i> Delete</button>`}
         </div>
       </div>
     </div>
-  `).join("");
+  `);
   host.querySelectorAll("[data-skill-view]").forEach(b => {
     b.onclick = () => addonsSkillView(b.dataset.skillView);
+  });
+  host.querySelectorAll("[data-skill-download]").forEach(b => {
+    b.onclick = async () => {
+      try {
+        const slug = b.dataset.skillDownload;
+        const r = await api("GET", `/api/addons/skills/${encodeURIComponent(slug)}`);
+        _addonDownloadText(`${slug}-SKILL.md`, r.content || "");
+      } catch (e) { toast(e.message || String(e), "bad"); }
+    };
   });
   host.querySelectorAll("[data-skill-del]").forEach(b => {
     b.onclick = async () => {
@@ -16223,11 +16407,27 @@ function renderAddonsLearning(items) {
           <div class="hint" style="margin-top:2px">${escHtml(c.description || "")}</div>
         </div>
         <div style="display:flex;gap:6px">
+          <button class="small" data-learning-view-addon="${escHtml(c.id || "")}"><i class="fa-solid fa-eye"></i> View</button>
           <button class="small" data-learning-promote-addon="${escHtml(c.id || "")}"><i class="fa-solid fa-plus"></i> Promote</button>
           <button class="small danger" data-learning-dismiss-addon="${escHtml(c.id || "")}"><i class="fa-solid fa-xmark"></i> Dismiss</button>
         </div>
       </div>
     </div>`).join("");
+  host.querySelectorAll("[data-learning-view-addon]").forEach((b) => {
+    b.onclick = () => {
+      const c = items.find((x) => String(x.id || "") === b.dataset.learningViewAddon);
+      if (!c) return;
+      _addonsSkillViewSlug = null;
+      _addonsSkillViewText = String(c.body || c.source_excerpt || "");
+      const del = $("#addons-skill-view-delete");
+      if (del) { del.classList.add("hidden"); del.disabled = true; }
+      $("#addons-skill-view-title").innerHTML =
+        `<i class="fa-solid fa-wand-magic-sparkles"></i> ${escHtml(c.name || "candidate")}`
+        + ` <span class="addon-chip">candidate · not installed</span>`;
+      renderMarkdownBlock($("#addons-skill-view-out"), _addonsSkillViewText);
+      $("#addons-skill-view-modal").classList.remove("hidden");
+    };
+  });
   host.querySelectorAll("[data-learning-promote-addon]").forEach((b) => {
     b.onclick = async () => {
       try {
@@ -16235,6 +16435,7 @@ function renderAddonsLearning(items) {
           + encodeURIComponent(b.dataset.learningPromoteAddon) + "/promote", {});
         toast("Skill promoted", "ok");
         loadAddonsSkills();
+        loadAddonsLearning();
       } catch (e) { toast("Promote failed: " + (e.message || e), "bad"); }
     };
   });
@@ -16261,7 +16462,7 @@ function renderAddonsPlugins(list) {
     host.innerHTML = '<span class="hint">No plugins installed yet — install from a URL, upload a zip, import a path, or use the registry.</span>';
     return;
   }
-  host.innerHTML = list.map((x) => `
+  renderAddonGrouped(host, "plugins", list, x => x.id, (x) => `
     <div class="skill-card">
       <div class="mcp-row">
         <div class="addon-hero-icon" style="width:34px;height:34px;font-size:15px"><i class="fa-solid fa-plug"></i></div>
@@ -16281,7 +16482,7 @@ function renderAddonsPlugins(list) {
           <button class="small danger" data-plugin-uninstall="${escHtml(x.id)}"><i class="fa-solid fa-trash"></i> Uninstall</button>
         </div>
       </div>
-    </div>`).join("");
+    </div>`);
 }
 
 function renderAddonsPluginStats(list) {
@@ -16308,6 +16509,7 @@ async function loadAddonsPlugins() {
     if (status) status.textContent = `${list.length} installed`;
     const dir = $("#addons-plugins-dir");
     if (dir) dir.textContent = p.dir ? "Store: " + p.dir : "";
+    await _loadAddonItemGroups("plugins");
     renderAddonsPlugins(list);
     renderAddonsPluginStats(list);
     const c = await api("GET", "/api/addons/commands");
@@ -16506,7 +16708,7 @@ function renderAddonsAgents(list) {
     host.innerHTML = '<span class="hint">No agents yet — create a private role above, or ask the Harness.</span>';
     return;
   }
-  host.innerHTML = list.map(a => {
+  const cardHtml = (a) => {
     const model = _addonsAssigned[a.id] || a.model || "";
     return `
     <div class="skill-card">
@@ -16522,19 +16724,68 @@ function renderAddonsAgents(list) {
           </div>
           <div class="hint" style="margin-top:2px">${escHtml(a.description || "")}</div>
         </div>
-        <div style="display:flex;gap:6px">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
           <button class="small" data-agent-view="${escHtml(a.id)}"><i class="fa-solid fa-eye"></i> View</button>
+          <button class="small" data-agent-download="${escHtml(a.id)}"><i class="fa-solid fa-download"></i> Download</button>
           <button class="small" data-agent-edit="${escHtml(a.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
-          ${a.builtin ? "" : `<button class="small danger" data-agent-del="${escHtml(a.id)}"><i class="fa-solid fa-trash"></i> Delete</button>`}
+          <button class="small" data-agent-isolation="${escHtml(a.id)}" data-isolated="${a.isolated === false ? "0" : "1"}" title="Isolate this agent's brain, Obsidian, and Qdrant memory"><i class="fa-solid fa-shield-halved"></i> ${a.isolated === false ? "Shared memory" : "Isolated memory"}</button>
+          <button class="small danger" data-agent-del="${escHtml(a.id)}"><i class="fa-solid fa-trash"></i> Delete</button>
         </div>
       </div>
     </div>`;
-  }).join("");
+  };
+  const groups = Array.isArray(_addonsAgentGroups) ? _addonsAgentGroups : [];
+  if (!groups.length) {
+    host.innerHTML = list.map(cardHtml).join("");
+  } else {
+    host.innerHTML = "";
+    const used = new Set();
+    for (const g of groups) {
+      const members = list.filter(a => (g.agents || []).includes(a.id));
+      if (!members.length) continue;
+      members.forEach(a => used.add(a.id));
+      const { sec, archBody } = makeArchSection(
+        host, "addons-agents:" + g.id, g.name || g.id, members.length);
+      archBody.innerHTML = members.map(cardHtml).join("");
+      host.appendChild(sec);
+    }
+    const rest = list.filter(a => !used.has(a.id));
+    if (rest.length) {
+      const { sec, archBody } = makeArchSection(
+        host, "addons-agents:ungrouped", "Ungrouped", rest.length);
+      archBody.innerHTML = rest.map(cardHtml).join("");
+      host.appendChild(sec);
+    }
+    if (!host.children.length) host.innerHTML = list.map(cardHtml).join("");
+  }
   host.querySelectorAll("[data-agent-view]").forEach(b => {
     b.onclick = () => addonsAgentView(b.dataset.agentView);
   });
+  host.querySelectorAll("[data-agent-download]").forEach(b => {
+    b.onclick = async () => {
+      try {
+        const slug = b.dataset.agentDownload;
+        const r = await api("GET", `/api/addons/agents/${encodeURIComponent(slug)}`);
+        _addonDownloadText(`${slug}.md`, r.content || "");
+      } catch (e) { toast(e.message || String(e), "bad"); }
+    };
+  });
   host.querySelectorAll("[data-agent-edit]").forEach(b => {
     b.onclick = () => addonsAgentEdit(b.dataset.agentEdit);
+  });
+  host.querySelectorAll("[data-agent-isolation]").forEach(b => {
+    b.onclick = async () => {
+      const isolated = b.dataset.isolated !== "1";
+      b.disabled = true;
+      try {
+        await api("POST", `/api/addons/agents/${encodeURIComponent(b.dataset.agentIsolation)}/isolation`, { isolated });
+        toast(isolated ? "agent memory isolated" : "agent uses shared memory", "ok");
+        loadAddonsAgents();
+      } catch (e) {
+        toast(e.message || String(e), "bad");
+        b.disabled = false;
+      }
+    };
   });
   host.querySelectorAll("[data-agent-del]").forEach(b => {
     b.onclick = async () => {
@@ -16547,10 +16798,11 @@ function renderAddonsAgents(list) {
   });
 }
 
-async function addonsAgentEdit(slug) {
-  const modal = $("#addons-agent-edit-modal");
-  if (!modal) return;
+async function addonsAgentEdit(slug, switchPane = true) {
   _addonsEditing = slug;
+  if (switchPane) _addonsAgentPane("agent-edit");
+  const editSel = $("#addons-agent-edit-select");
+  if (editSel) editSel.value = slug;
   try {
     if (!_asst.cfg) _asst.cfg = await api("GET", "/api/assistant/config");
     if (!Array.isArray(_asstHarnessBackends)) {
@@ -16559,8 +16811,43 @@ async function addonsAgentEdit(slug) {
       _asstHarnessBackends = hb.definitions || [];
     }
   } catch (_) {}
+  let data = {};
+  try { data = await api("GET", `/api/addons/agents/${encodeURIComponent(slug)}`); } catch (_) {}
   const item = _addonsAgentsList.find(a => String(a.id) === String(slug)) || {};
   const role = _addonsAgentRoles.find(r => String(r.id) === String(slug)) || {};
+  const ro = false;
+  for (const [id, value] of [
+    ["#addons-agent-edit-name", data.name || item.name || slug],
+    ["#addons-agent-edit-description", data.description || item.description || ""],
+    ["#addons-agent-edit-body", data.body || ""],
+    ["#addons-agent-edit-policy", data.edit || "ask"],
+    ["#addons-agent-edit-terminal", data.terminal || "ask"],
+    ["#addons-agent-edit-style", data.style || ""],
+  ]) {
+    const el = $(id);
+    if (el) { el.value = value; el.disabled = ro; }
+  }
+  _addonsRenderVarHighlight();
+  const overrides = data.capability_overrides || {};
+  document.querySelectorAll("#addons-agent-capabilities [data-capability]").forEach((b) => {
+    const key = b.dataset.capability;
+    const has = Object.prototype.hasOwnProperty.call(overrides, key);
+    const on = (data.capabilities || {})[key] !== false;
+    const inherited = (data.capability_group_defaults || {})[key] !== false;
+    b.dataset.groupDefault = inherited ? "1" : "0";
+    b.dataset.override = has ? "1" : "0";
+    b.classList.toggle("active", on);
+    b.classList.toggle("inherited", !has);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+  const iso = $("#addons-agent-edit-isolated");
+  if (iso) {
+    const on = data.isolated !== false && (item.isolated !== false);
+    iso.dataset.on = on ? "1" : "0";
+    iso.classList.toggle("active", on);
+    iso.setAttribute("aria-pressed", on ? "true" : "false");
+    iso.disabled = ro;
+  }
   const sel = $("#addons-agent-edit-model");
   const baseOpts = _asstModelOptionsHtml((_asst.cfg || {}).chat, false, true);
   const cur = _addonsAssigned[slug] || item.model || "";
@@ -16582,37 +16869,698 @@ async function addonsAgentEdit(slug) {
   }
   const msg = $("#addons-agent-edit-msg");
   if (msg) msg.textContent = "";
-  modal.classList.remove("hidden");
-  modal.setAttribute("aria-hidden", "false");
-  setTimeout(() => $("#addons-agent-edit-model")?.focus(), 0);
 }
 
 async function saveAddonsAgentModel() {
   if (!_addonsEditing) return;
   const sel = $("#addons-agent-edit-model");
   const msg = $("#addons-agent-edit-msg");
+  const item = _addonsAgentsList.find(a => String(a.id) === String(_addonsEditing)) || {};
   const value = sel ? sel.value : "";
-  const map = { ..._addonsAssigned };
-  if (value) map[_addonsEditing] = value;
-  else delete map[_addonsEditing];
   try {
+    {
+      await api("PATCH", `/api/addons/agents/${encodeURIComponent(_addonsEditing)}`, {
+        name: $("#addons-agent-edit-name")?.value || "",
+        description: $("#addons-agent-edit-description")?.value || "",
+        body: $("#addons-agent-edit-body")?.value || "",
+        edit: $("#addons-agent-edit-policy")?.value || "ask",
+        terminal: $("#addons-agent-edit-terminal")?.value || "ask",
+        style: $("#addons-agent-edit-style")?.value || "",
+        isolated: $("#addons-agent-edit-isolated")?.dataset.on === "1",
+        capabilities: Object.fromEntries(
+          [...document.querySelectorAll("#addons-agent-capabilities [data-capability]")]
+            .filter((b) => b.dataset.override === "1")
+            .map((b) => [b.dataset.capability, b.classList.contains("active")])),
+      });
+    }
+    const map = { ..._addonsAssigned };
+    if (value) map[_addonsEditing] = value;
+    else delete map[_addonsEditing];
     await api("POST", "/api/assistant/settings", {
       settings: { agent_models: map, board_unified_model: false },
     });
     _addonsAssigned = map;
     if (msg) msg.textContent = "saved";
-    renderAddonsAgents(_addonsAgentsList);
-    setTimeout(() => {
-      const c = $("#addons-agent-edit-modal");
-      if (c) {
-        c.classList.add("hidden");
-        c.setAttribute("aria-hidden", "true");
-      }
-      _addonsEditing = null;
-    }, 500);
+    loadAddonsAgents();
+    setTimeout(() => { _addonsEditing = null; }, 400);
   } catch (e) {
     if (msg) msg.textContent = e.message || String(e);
   }
+}
+
+let _addonsAgentGroups = [];
+let _addonsGroupEditing = "";
+
+async function loadAddonsAgentGroups() {
+  const host = $("#addons-agent-groups-list");
+  if (!host) return;
+  try {
+    const r = await api("GET", "/api/addons/agent-groups");
+    _addonsAgentGroups = r.groups || [];
+    host.innerHTML = _addonsAgentGroups.map(g => `
+      <div class="skill-card" style="margin-bottom:6px">
+        <div class="mcp-row">
+          <div style="flex:1;min-width:0">
+            <b>${escHtml(g.name || g.id)}</b> <span class="hint">${escHtml(g.id)}</span>
+            <div class="hint">${escHtml(g.description || "")}</div>
+            <div class="hint">${escHtml((g.agents || []).join(", ") || "no agents")}</div>
+          </div>
+          <div style="display:flex;gap:6px">
+            <button class="small" data-group-edit="${escHtml(g.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
+            <button class="small danger" data-group-del="${escHtml(g.id)}"><i class="fa-solid fa-trash"></i> Delete</button>
+          </div>
+        </div>
+      </div>`).join("") || '<span class="hint">No groups yet.</span>';
+    _addonsRefreshGroupEditSelect();
+    host.querySelectorAll("[data-group-edit]").forEach(b => b.onclick = () => {
+      addonsAgentGroupEdit(b.dataset.groupEdit);
+    });
+    host.querySelectorAll("[data-group-del]").forEach(b => b.onclick = async () => {
+      if (!await uiConfirm(`Delete agent group '${b.dataset.groupDel}'?`)) return;
+      try {
+        await api("DELETE", `/api/addons/agent-groups/${encodeURIComponent(b.dataset.groupDel)}`);
+        toast("group deleted", "ok");
+        loadAddonsAgentGroups();
+      } catch (e) { toast(e.message || String(e), "bad"); }
+    });
+  } catch (e) {
+    host.innerHTML = `<span class="status-bad">${escHtml(e.message || String(e))}</span>`;
+  }
+}
+
+function _addonsRefreshGroupEditSelect() {
+  const sel = $("#addons-agent-group-edit-select");
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = (_addonsAgentGroups || []).map(g =>
+    `<option value="${escHtml(g.id)}">${escHtml(g.name || g.id)} — ${escHtml(g.id)}</option>`).join("");
+  if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
+}
+
+let _itemGroupsState = {};
+
+function _igRoot(kind) {
+  return document.querySelector(`[data-item-groups-page="${kind}"]`);
+}
+
+function _igPane(kind, name) {
+  const root = _igRoot(kind);
+  if (!root) return;
+  root.querySelectorAll("[data-ig-pane]").forEach(el => {
+    el.hidden = el.dataset.igPane !== name;
+  });
+  root.querySelectorAll("[data-ig-pane-btn]").forEach(b => {
+    const on = b.dataset.igPaneBtn === name;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
+async function _igChoices(kind) {
+  try {
+    if (kind === "mcp") {
+      const r = await api("GET", "/api/addons/mcp/servers");
+      return (r.servers || []).map(x => ({id: String(x.namespace || x.id || ""),
+        name: String(x.display_name || x.name || x.namespace || x.id || "")}));
+    }
+    if (kind === "skills") {
+      const r = await api("GET", "/api/addons/skills");
+      return (r.skills || []).map(x => ({id: String(x.slug || ""),
+        name: String(x.name || x.slug || "")}));
+    }
+    if (kind === "prompts") {
+      const r = await api("GET", "/api/addons/prompts");
+      return (r.prompts || []).map(x => ({id: String(x.slug || ""),
+        name: String(x.name || x.slug || "")}));
+    }
+    const r = await api("GET", "/api/addons/plugins");
+    return (r.plugins || []).map(x => ({id: String(x.id || ""),
+      name: String(x.name || x.id || "")}));
+  } catch (_) { return []; }
+}
+
+function _igRenderMembers(root, kind, which, choices, selected) {
+  const host = root.querySelector(`[data-ig-${which}-members]`);
+  if (!host) return;
+  const sel = new Set(selected || []);
+  const rows = [...choices];
+  for (const id of sel) if (!rows.some(x => x.id === id)) rows.push({id, name: id});
+  host.innerHTML = rows.map(x => `
+    <button type="button" class="hw-chip${sel.has(x.id) ? " active" : ""}" data-ig-member="${escHtml(x.id)}" title="${escHtml(x.name)}">
+      <span class="chip-name">${escHtml(x.name || x.id)}</span>
+    </button>`).join("") || '<span class="hint">No items available.</span>';
+  host.querySelectorAll("[data-ig-member]").forEach(b => {
+    b.onclick = () => {
+      b.classList.toggle("active");
+      b.setAttribute("aria-pressed", b.classList.contains("active") ? "true" : "false");
+    };
+  });
+}
+
+function _igSelectedMembers(root, which) {
+  return [...root.querySelectorAll(`[data-ig-${which}-members] [data-ig-member]`)]
+    .filter(b => b.classList.contains("active"))
+    .map(b => b.dataset.igMember);
+}
+
+function _igFillEdit(kind, g) {
+  const root = _igRoot(kind);
+  if (!root) return;
+  const st = _itemGroupsState[kind] || {};
+  st.editing = String((g || {}).id || "");
+  _itemGroupsState[kind] = st;
+  const sel = root.querySelector("[data-ig-select]");
+  if (sel) sel.value = st.editing;
+  root.querySelector("[data-ig-edit-name]").value = (g || {}).name || (g || {}).id || "";
+  root.querySelector("[data-ig-edit-desc]").value = (g || {}).description || "";
+  _igRenderMembers(root, kind, "edit", st.choices || [], (g || {}).members || []);
+  root.querySelector("[data-ig-edit-msg]").textContent = "";
+}
+
+function _igRenderList(kind) {
+  const root = _igRoot(kind);
+  const st = _itemGroupsState[kind] || {};
+  const host = root?.querySelector("[data-ig-list]");
+  if (!host) return;
+  host.innerHTML = (st.groups || []).map(g => `
+    <div class="skill-card" style="margin-bottom:6px">
+      <div class="mcp-row">
+        <div style="flex:1;min-width:0">
+          <b>${escHtml(g.name || g.id)}</b> <span class="hint">${escHtml(g.id)}</span>
+          <div class="hint">${escHtml(g.description || "")}</div>
+          <div class="hint">${escHtml((g.members || []).join(", ") || "no members")}</div>
+        </div>
+        <div style="display:flex;gap:6px">
+          <button class="small" data-ig-edit="${escHtml(g.id)}"><i class="fa-solid fa-pen"></i> Edit</button>
+          <button class="small danger" data-ig-del="${escHtml(g.id)}"><i class="fa-solid fa-trash"></i> Delete</button>
+        </div>
+      </div>
+    </div>`).join("") || '<span class="hint">No groups yet.</span>';
+  host.querySelectorAll("[data-ig-edit]").forEach(b => b.onclick = () => {
+    const g = (st.groups || []).find(x => String(x.id) === b.dataset.igEdit);
+    _igFillEdit(kind, g);
+    _igPane(kind, "edit");
+  });
+  host.querySelectorAll("[data-ig-del]").forEach(b => b.onclick = async () => {
+    if (!await uiConfirm(`Delete group '${b.dataset.igDel}'?`)) return;
+    try {
+      await api("DELETE", `/api/addons/item-groups/${encodeURIComponent(kind)}/${encodeURIComponent(b.dataset.igDel)}`);
+      await _igLoad(kind);
+    } catch (e) { toast(e.message || String(e), "bad"); }
+  });
+}
+
+async function _igLoad(kind) {
+  const root = _igRoot(kind);
+  if (!root) return;
+  const st = _itemGroupsState[kind] || {};
+  const [r, choices] = await Promise.all([
+    api("GET", `/api/addons/item-groups?kind=${encodeURIComponent(kind)}`),
+    _igChoices(kind),
+  ]);
+  st.groups = r.groups || [];
+  st.choices = choices;
+  st.loaded = true;
+  _itemGroupsState[kind] = st;
+  _addonItemGroupCache[kind] = st.groups;
+  const sel = root.querySelector("[data-ig-select]");
+  if (sel) sel.innerHTML = st.groups.map(g =>
+    `<option value="${escHtml(g.id)}">${escHtml(g.name || g.id)}</option>`).join("");
+  const avail = root.querySelector("[data-ig-available]");
+  if (avail) avail.textContent = choices.length
+    ? `Available: ${choices.map(x => x.name || x.id).join(", ")}`
+    : "No items installed yet.";
+  _igRenderList(kind);
+  _igFillEdit(kind, st.groups[0] || null);
+  _igRenderMembers(root, kind, "new", choices, []);
+}
+
+function _igSplitFrontmatter(text) {
+  const s = String(text || "");
+  if (!s.startsWith("---")) return { meta: {}, body: s };
+  const end = s.indexOf("\n---", 3);
+  if (end < 0) return { meta: {}, body: s };
+  const raw = s.slice(3, end).trim();
+  const meta = {};
+  for (const line of raw.split(/\r?\n/)) {
+    const i = line.indexOf(":");
+    if (i > 0) meta[line.slice(0, i).trim()] = line.slice(i + 1).trim();
+  }
+  return { meta, body: s.slice(end + 4).replace(/^\r?\n/, "") };
+}
+
+function _igItemPane(kind, name) {
+  const root = _igRoot(kind);
+  const wrap = root?.querySelector(`[data-ig-item-pages="${kind}"]`);
+  if (!wrap) return;
+  wrap.hidden = false;
+  wrap.querySelectorAll("[data-ig-item-pane]").forEach(el => {
+    el.hidden = el.dataset.igItemPane !== name;
+  });
+}
+
+function _igItemLabels(kind) {
+  return kind === "skills"
+    ? {name: "Skill name", body: "SKILL.md body", create: "Create skill", save: "Save skill"}
+    : {name: "Prompt name", body: "Prompt body", create: "Create prompt", save: "Save prompt"};
+}
+
+function _igItemFillCreate(kind) {
+  const root = _igRoot(kind);
+  const wrap = root?.querySelector(`[data-ig-item-pages="${kind}"]`);
+  if (!wrap) return;
+  wrap.querySelector("[data-ig-item-new-name]").value = "";
+  wrap.querySelector("[data-ig-item-new-desc]").value = "";
+  wrap.querySelector("[data-ig-item-new-body]").value = "";
+  wrap.querySelector("[data-ig-item-new-msg]").textContent = "";
+}
+
+async function _igItemFillEdit(kind) {
+  const root = _igRoot(kind);
+  const wrap = root?.querySelector(`[data-ig-item-pages="${kind}"]`);
+  if (!wrap) return;
+  const slug = wrap.querySelector("[data-ig-item-select]")?.value || "";
+  if (!slug) return;
+  const msg = wrap.querySelector("[data-ig-item-edit-msg]");
+  if (msg) msg.textContent = "";
+  try {
+    const p = await api("GET", `/api/addons/${kind}/${encodeURIComponent(slug)}`);
+    let meta = p.meta || {};
+    let body = p.body || "";
+    if (kind === "skills") {
+      const split = _igSplitFrontmatter(p.content || "");
+      meta = Object.keys(meta).length ? meta : split.meta;
+      body = split.body;
+    }
+    wrap.querySelector("[data-ig-item-edit-name]").value = meta.name || slug;
+    wrap.querySelector("[data-ig-item-edit-desc]").value = meta.description || "";
+    wrap.querySelector("[data-ig-item-edit-body]").value = body || "";
+    wrap.dataset.editing = slug;
+  } catch (e) { if (msg) msg.textContent = e.message || String(e); }
+}
+
+function _igItemContent(kind, name, desc, body) {
+  return `---\nname: ${name}\ndescription: ${desc}\n---\n\n${body}`;
+}
+
+async function _igItemSave(kind, mode) {
+  const root = _igRoot(kind);
+  const wrap = root?.querySelector(`[data-ig-item-pages="${kind}"]`);
+  if (!wrap) return;
+  const pre = mode === "new" ? "new" : "edit";
+  const msg = wrap.querySelector(`[data-ig-item-${pre}-msg]`);
+  const name = (wrap.querySelector(`[data-ig-item-${pre}-name]`)?.value || "").trim();
+  const desc = (wrap.querySelector(`[data-ig-item-${pre}-desc]`)?.value || "").trim();
+  const body = wrap.querySelector(`[data-ig-item-${pre}-body]`)?.value || "";
+  if (!name || !desc) { if (msg) msg.textContent = "name and description are required"; return; }
+  try {
+    if (mode === "new") {
+      await api("POST", `/api/addons/${kind}`, { name, description: desc, body });
+      if (msg) msg.textContent = "created";
+    } else {
+      const slug = wrap.dataset.editing;
+      await api("PUT", `/api/addons/${kind}/${encodeURIComponent(slug)}`,
+        { content: _igItemContent(kind, name, desc, body) });
+      if (msg) msg.textContent = "saved";
+    }
+    if (kind === "skills") loadAddonsSkills(); else loadAddonsPrompts();
+    await _igLoad(kind);
+  } catch (e) { if (msg) msg.textContent = e.message || String(e); }
+}
+
+function _igEnsurePage(kind) {
+  if (_igRoot(kind)) return _igRoot(kind);
+  const section = document.querySelector(`section#tab-addons-${kind}`);
+  if (!section) return null;
+  const label = kind === "mcp" ? "MCP servers" : kind.charAt(0).toUpperCase() + kind.slice(1);
+  const itemsLabel = kind === "mcp" ? "Servers" : label;
+  const itemEditable = kind === "skills" || kind === "prompts";
+  const header = section.firstElementChild;
+  const items = document.createElement("div");
+  items.dataset.igItems = kind;
+  for (const el of [...section.children]) {
+    if (el !== header) items.appendChild(el);
+  }
+
+  const nav = document.createElement("div");
+  nav.className = "addons-agent-panes";
+  nav.dataset.igNav = kind;
+  nav.innerHTML = `
+    <div class="addons-agent-tabgroup">
+      <span class="addons-agent-tablabel"><i class="fa-solid fa-list"></i> ${escHtml(itemsLabel)}</span>
+      <div class="addons-agent-tabchips">
+        ${itemEditable ? '<button type="button" class="hw-chip" data-ig-section="item-create"><span class="chip-name">Create</span></button><button type="button" class="hw-chip" data-ig-section="item-edit"><span class="chip-name">Edit</span></button>' : ''}
+        <button type="button" class="hw-chip active" data-ig-section="items"><span class="chip-name">List</span></button>
+      </div>
+    </div>
+    <div class="addons-agent-tabgroup">
+      <span class="addons-agent-tablabel"><i class="fa-solid fa-object-group"></i> Groups</span>
+      <div class="addons-agent-tabchips">
+        <button type="button" class="hw-chip" data-ig-section="create"><span class="chip-name">Create</span></button>
+        <button type="button" class="hw-chip" data-ig-section="edit"><span class="chip-name">Edit</span></button>
+        <button type="button" class="hw-chip" data-ig-section="list"><span class="chip-name">List</span></button>
+      </div>
+    </div>`;
+
+  let itemPages = null;
+  if (itemEditable) {
+    const L = _igItemLabels(kind);
+    itemPages = document.createElement("div");
+    itemPages.dataset.igItemPages = kind;
+    itemPages.hidden = true;
+    itemPages.innerHTML = `
+      <div class="card">
+        <div data-ig-item-pane="create" hidden>
+          <h3 style="margin:0 0 8px">${escHtml(L.create)}</h3>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <input data-ig-item-new-name placeholder="${escHtml(L.name)}" style="min-width:180px">
+            <input data-ig-item-new-desc placeholder="Description" style="flex:1;min-width:220px">
+          </div>
+          <label style="display:block;margin-top:8px">${escHtml(L.body)}
+            <textarea data-ig-item-new-body rows="10" style="width:100%;box-sizing:border-box"></textarea>
+          </label>
+          <div class="row" style="gap:8px;align-items:center;margin-top:10px">
+            <button class="small" data-ig-item-new-save><i class="fa-solid fa-plus"></i> ${escHtml(L.create)}</button>
+            <span class="hint" data-ig-item-new-msg></span>
+          </div>
+        </div>
+        <div data-ig-item-pane="edit" hidden>
+          <h3 style="margin:0 0 8px">Edit ${kind === "skills" ? "skill" : "prompt"}</h3>
+          <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+            <select data-ig-item-select style="min-width:280px"></select>
+          </div>
+          <div class="row" style="gap:8px;flex-wrap:wrap">
+            <input data-ig-item-edit-name placeholder="${escHtml(L.name)}" style="min-width:180px">
+            <input data-ig-item-edit-desc placeholder="Description" style="flex:1;min-width:220px">
+          </div>
+          <label style="display:block;margin-top:8px">${escHtml(L.body)}
+            <textarea data-ig-item-edit-body rows="10" style="width:100%;box-sizing:border-box"></textarea>
+          </label>
+          <div class="row" style="gap:8px;align-items:center;margin-top:10px">
+            <button class="small" data-ig-item-edit-save><i class="fa-solid fa-floppy-disk"></i> ${escHtml(L.save)}</button>
+            <span class="hint" data-ig-item-edit-msg></span>
+          </div>
+        </div>
+      </div>`;
+  }
+
+  const page = document.createElement("div");
+  page.className = "addon-item-groups-page";
+  page.dataset.itemGroupsPage = kind;
+  page.hidden = true;
+  page.innerHTML = `
+    <div class="card">
+      <div class="row" style="align-items:center;justify-content:space-between;margin-bottom:10px">
+        <h3 style="margin:0"><i class="fa-solid fa-object-group"></i> ${escHtml(label)} groups</h3>
+      </div>
+      <p class="hint" style="margin:0 0 12px">Groups organize items for discovery and selection. Access stays controlled by the Access tab.</p>
+      <div data-ig-pane="create" hidden>
+        <h3 style="margin:0 0 8px">Create group</h3>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <input data-ig-new-name placeholder="Group name" style="min-width:180px">
+          <input data-ig-new-desc placeholder="Description" style="flex:1;min-width:220px">
+        </div>
+        <div class="hint" style="margin:10px 0 4px">Members</div>
+        <div class="row" data-ig-new-members style="gap:6px;flex-wrap:wrap"></div>
+        <div class="hint" data-ig-available style="margin-top:6px"></div>
+        <div class="row" style="gap:8px;align-items:center;margin-top:10px">
+          <button class="small" data-ig-new-save><i class="fa-solid fa-plus"></i> Create group</button>
+          <span class="hint" data-ig-new-msg></span>
+        </div>
+      </div>
+      <div data-ig-pane="edit" hidden>
+        <h3 style="margin:0 0 8px">Edit group</h3>
+        <div class="row" style="gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+          <select data-ig-select style="min-width:260px"></select>
+        </div>
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <input data-ig-edit-name placeholder="Group name" style="min-width:180px">
+          <input data-ig-edit-desc placeholder="Description" style="flex:1;min-width:220px">
+        </div>
+        <div class="hint" style="margin:10px 0 4px">Members</div>
+        <div class="row" data-ig-edit-members style="gap:6px;flex-wrap:wrap"></div>
+        <div class="row" style="gap:8px;align-items:center;margin-top:10px">
+          <button class="small" data-ig-edit-save><i class="fa-solid fa-floppy-disk"></i> Save group</button>
+          <button class="small danger" data-ig-edit-del><i class="fa-solid fa-trash"></i> Delete</button>
+          <span class="hint" data-ig-edit-msg></span>
+        </div>
+      </div>
+      <div data-ig-pane="list">
+        <h3 style="margin:0 0 8px">Groups</h3>
+        <div data-ig-list><span class="hint">loading…</span></div>
+      </div>
+    </div>`;
+
+  header.insertAdjacentElement("afterend", nav);
+  let cursor = nav;
+  if (itemPages) { cursor.insertAdjacentElement("afterend", itemPages); cursor = itemPages; }
+  cursor.insertAdjacentElement("afterend", page);
+  page.insertAdjacentElement("afterend", items);
+
+  nav.querySelectorAll("[data-ig-section]").forEach(b => {
+    b.onclick = async () => {
+      const sec = b.dataset.igSection;
+      nav.querySelectorAll("[data-ig-section]").forEach(x => {
+        const on = x === b;
+        x.classList.toggle("active", on);
+        x.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+      items.hidden = sec !== "items";
+      page.hidden = !["create", "edit", "list"].includes(sec);
+      if (itemPages) itemPages.hidden = !["item-create", "item-edit"].includes(sec);
+      if (!["items", "item-create", "item-edit"].includes(sec)) {
+        _igPane(kind, sec);
+        if (!(_itemGroupsState[kind] || {}).loaded) _igLoad(kind).catch(() => {});
+      }
+      if (sec === "item-create") {
+        _igItemFillCreate(kind);
+        if (!(_itemGroupsState[kind] || {}).loaded) await _igLoad(kind).catch(() => {});
+        _igItemPane(kind, "create");
+      }
+      if (sec === "item-edit") {
+        if (!(_itemGroupsState[kind] || {}).loaded) await _igLoad(kind).catch(() => {});
+        const st = _itemGroupsState[kind] || {};
+        const sel = itemPages.querySelector("[data-ig-item-select]");
+        sel.innerHTML = (st.choices || []).map(x =>
+          `<option value="${escHtml(x.id)}">${escHtml(x.name || x.id)}</option>`).join("");
+        _igItemPane(kind, "edit");
+        await _igItemFillEdit(kind);
+      }
+    };
+  });
+  page.querySelector("[data-ig-new-save]").onclick = () => _igSaveNew(kind);
+  page.querySelector("[data-ig-edit-save]").onclick = () => _igSaveEdit(kind);
+  page.querySelector("[data-ig-edit-del]").onclick = () => _igDelete(kind);
+  page.querySelector("[data-ig-select]").onchange = () => {
+    const st = _itemGroupsState[kind] || {};
+    const gid = page.querySelector("[data-ig-select]").value;
+    _igFillEdit(kind, (st.groups || []).find(g => String(g.id) === gid));
+  };
+  if (itemPages) {
+    itemPages.querySelector("[data-ig-item-new-save]").onclick = () => _igItemSave(kind, "new");
+    itemPages.querySelector("[data-ig-item-edit-save]").onclick = () => _igItemSave(kind, "edit");
+    itemPages.querySelector("[data-ig-item-select]").onchange = () => _igItemFillEdit(kind);
+  }
+  return page;
+}
+
+async function openItemGroups(kind) {
+  const page = _igEnsurePage(kind);
+  if (!page) return;
+  page.hidden = false;
+  _igPane(kind, "list");
+  page.scrollIntoView({ behavior: "smooth", block: "start" });
+  try { await _igLoad(kind); }
+  catch (e) { toast(e.message || String(e), "bad"); }
+}
+
+function _reloadAddonItems(kind) {
+  try {
+    if (kind === "mcp") loadAddonsMcp();
+    else if (kind === "skills") loadAddonsSkills();
+    else if (kind === "prompts") loadAddonsPrompts();
+    else if (kind === "plugins") loadAddonsPlugins();
+  } catch (_) {}
+}
+
+async function _igSaveNew(kind) {
+  const root = _igRoot(kind);
+  const msg = root.querySelector("[data-ig-new-msg]");
+  const name = (root.querySelector("[data-ig-new-name]")?.value || "").trim();
+  if (!name) { msg.textContent = "group name required"; return; }
+  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  try {
+    await api("POST", "/api/addons/item-groups", {
+      kind, id, name,
+      description: root.querySelector("[data-ig-new-desc]")?.value || "",
+      members: _igSelectedMembers(root, "new"),
+    });
+    root.querySelector("[data-ig-new-name]").value = "";
+    root.querySelector("[data-ig-new-desc]").value = "";
+    await _igLoad(kind);
+    _reloadAddonItems(kind);
+    _igPane(kind, "list");
+  } catch (e) { msg.textContent = e.message || String(e); }
+}
+
+async function _igSaveEdit(kind) {
+  const root = _igRoot(kind);
+  const st = _itemGroupsState[kind] || {};
+  const msg = root.querySelector("[data-ig-edit-msg]");
+  const name = (root.querySelector("[data-ig-edit-name]")?.value || "").trim();
+  if (!name) { msg.textContent = "group name required"; return; }
+  try {
+    await api("POST", "/api/addons/item-groups", {
+      kind, id: st.editing || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, ""),
+      name, description: root.querySelector("[data-ig-edit-desc]")?.value || "",
+      members: _igSelectedMembers(root, "edit"),
+    });
+    msg.textContent = "saved";
+    await _igLoad(kind);
+    _reloadAddonItems(kind);
+    _igPane(kind, "edit");
+  } catch (e) { msg.textContent = e.message || String(e); }
+}
+
+async function _igDelete(kind) {
+  const st = _itemGroupsState[kind] || {};
+  if (!st.editing) return;
+  if (!await uiConfirm(`Delete group '${st.editing}'?`)) return;
+  try {
+    await api("DELETE", `/api/addons/item-groups/${encodeURIComponent(kind)}/${encodeURIComponent(st.editing)}`);
+    await _igLoad(kind);
+    _reloadAddonItems(kind);
+    _igPane(kind, "list");
+  } catch (e) { toast(e.message || String(e), "bad"); }
+}
+
+function _addonsGroupCapValues(hostSel) {
+  const host = $(hostSel);
+  if (!host) return {};
+  return Object.fromEntries([...host.querySelectorAll("[data-group-cap]")]
+    .map(b => [b.dataset.groupCap, b.classList.contains("active")]));
+}
+
+function _addonsSetGroupCaps(hostSel, values) {
+  const host = $(hostSel);
+  if (!host) return;
+  const vals = Array.isArray(values)
+    ? Object.fromEntries(values.map(k => [k, true])) : (values || {});
+  host.querySelectorAll("[data-group-cap]").forEach(b => {
+    const on = vals[b.dataset.groupCap] !== false;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
+function addonsAgentGroupEdit(gid, switchPane = true) {
+  const g = _addonsAgentGroups.find(x => String(x.id) === String(gid)) || {
+    id: gid, name: gid};
+  _addonsGroupEditing = String(g.id || "");
+  if (switchPane) _addonsAgentPane("group-edit");
+  const sel = $("#addons-agent-group-edit-select");
+  if (sel) sel.value = _addonsGroupEditing;
+  $("#addons-agent-group-name").value = g.name || g.id || "";
+  $("#addons-agent-group-desc").value = g.description || "";
+  $("#addons-agent-group-agents").value = (g.agents || []).join(", ");
+  $("#addons-agent-group-instructions").value = g.instructions || "";
+  const edit = (g.permissions || []).find(x => x.action === "edit");
+  const shell = (g.permissions || []).find(x => x.action === "shell");
+  $("#addons-agent-group-edit").value = edit ? edit.effect : "ask";
+  $("#addons-agent-group-shell").value = shell ? shell.effect : "ask";
+  const _gstyle = $("#addons-agent-group-style");
+  if (_gstyle) _gstyle.value = g.style || "";
+  _addonsSetGroupCaps("#addons-agent-group-caps", g.capabilities);
+}
+
+async function createAddonsAgentGroup() {
+  const name = $("#addons-agent-group-new-name")?.value.trim() || "";
+  const msg = $("#addons-agent-group-new-msg");
+  if (!name) { if (msg) msg.textContent = "group name required"; return; }
+  const id = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const agents = ($("#addons-agent-group-new-agents")?.value || "")
+    .split(",").map(x => x.trim()).filter(Boolean);
+  const permissions = [];
+  const edit = $("#addons-agent-group-new-edit")?.value || "ask";
+  const shell = $("#addons-agent-group-new-shell")?.value || "ask";
+  if (edit !== "ask") permissions.push({ action: "edit", resource: "*", effect: edit });
+  if (shell !== "ask") permissions.push({ action: "shell", resource: "*", effect: shell });
+  try {
+    await api("POST", "/api/addons/agent-groups", {
+      id, name, description: $("#addons-agent-group-new-desc")?.value || "",
+      agents, permissions,
+      style: $("#addons-agent-group-new-style")?.value || "",
+      capabilities: _addonsGroupCapValues("#addons-agent-group-new-caps"),
+      instructions: $("#addons-agent-group-new-instructions")?.value || "",
+    });
+    if (msg) msg.textContent = "created";
+    ["#addons-agent-group-new-name", "#addons-agent-group-new-desc",
+     "#addons-agent-group-new-agents", "#addons-agent-group-new-instructions",
+     "#addons-agent-group-new-style"]
+      .forEach(x => { const el = $(x); if (el) el.value = ""; });
+    _addonsSetGroupCaps("#addons-agent-group-new-caps", {});
+    loadAddonsAgentGroups();
+    loadAddonsAgents();
+  } catch (e) { if (msg) msg.textContent = e.message || String(e); }
+}
+
+function _addonsGroupClear() {
+  _addonsGroupEditing = "";
+  ["#addons-agent-group-name", "#addons-agent-group-desc",
+   "#addons-agent-group-agents", "#addons-agent-group-instructions"].forEach(id => {
+    const el = $(id); if (el) el.value = "";
+  });
+  $("#addons-agent-group-edit").value = "ask";
+  $("#addons-agent-group-shell").value = "ask";
+  const _gstyle = $("#addons-agent-group-style");
+  if (_gstyle) _gstyle.value = "";
+  _addonsSetGroupCaps("#addons-agent-group-caps", {});
+  const msg = $("#addons-agent-group-msg"); if (msg) msg.textContent = "";
+}
+
+async function saveAddonsAgentGroup() {
+  const name = $("#addons-agent-group-name")?.value.trim() || "";
+  const id = _addonsGroupEditing || name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  const agents = ($("#addons-agent-group-agents")?.value || "").split(",").map(x => x.trim()).filter(Boolean);
+  const permissions = [];
+  const edit = $("#addons-agent-group-edit")?.value || "ask";
+  const shell = $("#addons-agent-group-shell")?.value || "ask";
+  if (edit !== "ask") permissions.push({ action: "edit", resource: "*", effect: edit });
+  if (shell !== "ask") permissions.push({ action: "shell", resource: "*", effect: shell });
+  const msg = $("#addons-agent-group-msg");
+  if (!name) { if (msg) msg.textContent = "group name required"; return; }
+  try {
+    await api("POST", "/api/addons/agent-groups", {
+      id, name, description: $("#addons-agent-group-desc")?.value || "",
+      agents, permissions,
+      style: $("#addons-agent-group-style")?.value || "",
+      capabilities: _addonsGroupCapValues("#addons-agent-group-caps"),
+      instructions: $("#addons-agent-group-instructions")?.value || "",
+    });
+    if (msg) msg.textContent = "saved";
+    loadAddonsAgentGroups();
+    loadAddonsAgents();
+  } catch (e) { if (msg) msg.textContent = e.message || String(e); }
+}
+
+function _addonsAgentPane(name) {
+  document.querySelectorAll("#tab-addons-agents [data-agent-pane]").forEach((el) => {
+    el.hidden = el.dataset.agentPane !== name;
+  });
+  document.querySelectorAll("#addons-agent-panes [data-agent-pane-btn]").forEach((b) => {
+    const on = b.dataset.agentPaneBtn === name;
+    b.classList.toggle("active", on);
+    b.setAttribute("aria-pressed", on ? "true" : "false");
+  });
+}
+
+function _addonsRefreshEditSelect() {
+  const sel = $("#addons-agent-edit-select");
+  if (!sel) return;
+  const cur = sel.value;
+  sel.innerHTML = (_addonsAgentsList || []).map(a =>
+    `<option value="${escHtml(a.id)}">${escHtml(a.name || a.id)} — ${escHtml(a.id)}</option>`).join("");
+  if (cur && [...sel.options].some(o => o.value === cur)) sel.value = cur;
 }
 
 async function loadAddonsAgents() {
@@ -16686,7 +17634,9 @@ async function loadAddonsAgents() {
     const serve = $("#addons-agents-serve-url");
     if (serve) serve.value = _addonsAgentsScopedUrl ||
       r.agents_plain_url || (location.origin + (r.agents_url || "/agents"));
+    await loadAddonsAgentGroups();
     renderAddonsAgents(_addonsAgentsList);
+    _addonsRefreshEditSelect();
   } catch (e) {
     if (statusEl) statusEl.textContent = "error";
     if (host) host.innerHTML = `<span class="status-bad">${escHtml(_friendlyError(e))}</span>`;
@@ -16738,6 +17688,7 @@ async function addonsCreateAgent() {
     model: ($("#addons-agents-model")?.value || "").trim(),
     edit: $("#addons-agents-edit")?.value || "ask",
     terminal: $("#addons-agents-terminal")?.value || "ask",
+    style: $("#addons-agents-style")?.value || "",
   };
   if (!payload.name || !payload.description || !payload.body) {
     if (msg) msg.textContent = "name, description and prompt body are required";
@@ -16751,6 +17702,7 @@ async function addonsCreateAgent() {
     $("#addons-agents-desc").value = "";
     $("#addons-agents-body").value = "";
     $("#addons-agents-model").value = "";
+    $("#addons-agents-style").value = "";
     _modelPickerSync($("#addons-agents-model"));
     toast("agent created", "ok");
     loadAddonsAgents();
@@ -16790,6 +17742,7 @@ async function loadAddonsSkills() {
     if (serveInput) serveInput.value = serveUrl;
     const snippetEl = $("#addons-skills-snippet");
     if (snippetEl) snippetEl.textContent = JSON.stringify({ skills: [_skillsScopedUrl || serveUrl] }, null, 2);
+    await _loadAddonItemGroups("skills");
     renderAddonsSkills(list);
     loadSkillsIndex();
   } catch (e) {
@@ -16990,7 +17943,11 @@ async function loadAddonsPrompts() {
     const items = r.prompts || [];
     const host = $("#addons-prompts-list");
     if (host) {
-      host.innerHTML = items.length ? items.map(p => `
+      await _loadAddonItemGroups("prompts");
+      if (!items.length) {
+        host.innerHTML = '<span class="hint">No prompts installed yet.</span>';
+      } else {
+        renderAddonGrouped(host, "prompts", items, p => p.slug, (p) => `
         <div class="card" style="margin:8px 0; padding:10px 12px">
           <div class="row" style="align-items:flex-start; gap:10px; flex-wrap:wrap">
             <div style="flex:1; min-width:220px">
@@ -16998,9 +17955,18 @@ async function loadAddonsPrompts() {
               <div class="hint">${escHtml(p.description || "")}</div>
               <div class="hint"><code>/${escHtml(p.slug)}</code>${p.source ? " · " + escHtml(p.source) : ""}</div>
             </div>
+            <button class="small" data-prompt-download="${escHtml(p.slug)}"><i class="fa-solid fa-download"></i> Download</button>
             <button class="small" data-prompt-del="${escHtml(p.slug)}"><i class="fa-solid fa-trash"></i></button>
           </div>
-        </div>`).join("") : '<span class="hint">No prompts installed yet.</span>';
+        </div>`);
+      }
+      host.querySelectorAll("[data-prompt-download]").forEach(b => b.onclick = async () => {
+        try {
+          const slug = b.dataset.promptDownload;
+          const r = await api("GET", `/api/addons/prompts/${encodeURIComponent(slug)}`);
+          _addonDownloadText(`${slug}.md`, r.content || "");
+        } catch (e) { toast(e.message || String(e), "bad"); }
+      });
       host.querySelectorAll("[data-prompt-del]").forEach(b => b.onclick = async () => {
         if (!(await window.farmConfirm({ title: "Delete prompt?", body: "Delete prompt " + b.dataset.promptDel + "?", ok: "Delete", danger: true }))) return;
         try { await api("DELETE", "/api/addons/prompts/" + encodeURIComponent(b.dataset.promptDel)); toast("prompt deleted", "ok"); loadAddonsPrompts(); }
@@ -17287,8 +18253,118 @@ on("#addons-skills-clients-close", "click", () => $("#addons-skills-clients-moda
 on("#addons-skills-clients-backdrop", "click", () => $("#addons-skills-clients-modal")?.classList.add("hidden"));
 on("#addons-skills-clients-copy", "click", () => copyText(_addonsSkillsClientsText));
 on("#addons-skills-clients-download", "click", addonsDownloadSkillsClients);
+on("#addons-agent-group-save", "click", saveAddonsAgentGroup);
+function _addonsGroupCapClick(e) {
+  const b = e.target.closest("[data-group-cap]");
+  if (!b) return;
+  const on = !b.classList.contains("active");
+  b.classList.toggle("active", on);
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+}
+on("#addons-agent-group-new-caps", "click", _addonsGroupCapClick);
+on("#addons-agent-group-caps", "click", _addonsGroupCapClick);
+["mcp", "skills", "prompts", "plugins"].forEach(k => {
+  try { _igEnsurePage(k); } catch (_) {}
+});
+on("#addons-agent-group-create", "click", createAddonsAgentGroup);
+on("#addons-agent-group-edit-open", "click", () => {
+  const gid = $("#addons-agent-group-edit-select")?.value || "";
+  if (gid) addonsAgentGroupEdit(gid);
+});
+on("#addons-agent-group-clear", "click", _addonsGroupClear);
+on("#addons-agent-panes", "click", (e) => {
+  const b = e.target.closest("[data-agent-pane-btn]");
+  if (!b) return;
+  const name = b.dataset.agentPaneBtn;
+  _addonsAgentPane(name);
+  if (name === "group-edit") {
+    const gid = $("#addons-agent-group-edit-select")?.value || "";
+    if (gid) addonsAgentGroupEdit(gid, false);
+  } else if (name === "agent-edit") {
+    const slug = $("#addons-agent-edit-select")?.value || "";
+    if (slug) addonsAgentEdit(slug, false);
+  }
+});
+on("#addons-agent-edit-open", "click", () => {
+  const slug = $("#addons-agent-edit-select")?.value || "";
+  if (slug) addonsAgentEdit(slug);
+});
+on("#addons-agent-edit-select", "change", () => {
+  const slug = $("#addons-agent-edit-select")?.value || "";
+  if (slug) addonsAgentEdit(slug);
+});
+on("#addons-agent-group-edit-select", "change", () => {
+  const gid = $("#addons-agent-group-edit-select")?.value || "";
+  if (gid) addonsAgentGroupEdit(gid);
+});
+on("#addons-agent-access-check", "click", async () => {
+  const slug = $("#addons-agent-edit-select")?.value || "";
+  const out = $("#addons-agent-access-out");
+  if (!slug || !out) return;
+  out.classList.remove("hidden");
+  out.textContent = "Checking…";
+  try {
+    const data = await api("GET", `/api/addons/agents/${encodeURIComponent(slug)}/access`);
+    const lines = [`Tool access for ${slug}`, ""];
+    for (const row of (data.tools || [])) {
+      lines.push(`${row.enabled ? "ON " : "OFF"}  ${row.capability}: ${row.tools.join(", ")}`);
+    }
+    lines.push("", "Actually advertised tools:");
+    for (const n of (data.actual_tools || [])) lines.push("  " + n);
+    out.textContent = lines.join("\n");
+  } catch (e) {
+    out.textContent = "Access check failed: " + (e.message || e);
+  }
+});
 on("#addons-agents-create", "click", addonsCreateAgent);
 on("#addons-agents-refresh", "click", loadAddonsAgents);
+function _addonsRenderVarHighlight() {
+  const ta = $("#addons-agent-edit-body");
+  const pre = $("#addons-agent-edit-highlight");
+  if (!ta || !pre) return;
+  pre.innerHTML = escHtml(ta.value || "")
+    .replace(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g,
+             '<span class="prompt-var">{{$1}}</span>');
+}
+on("#addons-agent-edit-body", "input", _addonsRenderVarHighlight);
+on("#addons-agent-caps-inherit", "click", () => {
+  document.querySelectorAll("#addons-agent-capabilities [data-capability]")
+    .forEach((b) => {
+      const on = b.dataset.groupDefault === "1";
+      b.dataset.override = "0";
+      b.classList.toggle("active", on);
+      b.classList.add("inherited");
+      b.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+});
+on("#addons-agent-capabilities", "click", (e) => {
+  const b = e.target.closest("[data-capability]");
+  if (!b || b.disabled) return;
+  b.classList.toggle("active");
+  b.dataset.override = "1";
+  b.classList.remove("inherited");
+  b.setAttribute("aria-pressed", b.classList.contains("active") ? "true" : "false");
+});
+on("#addons-agent-prompt-sections", "click", (e) => {
+  const b = e.target.closest("[data-prompt-var]");
+  if (!b || b.disabled) return;
+  const ta = $("#addons-agent-edit-body");
+  if (!ta) return;
+  const token = "{{" + b.dataset.promptVar + "}}";
+  const start = ta.selectionStart ?? ta.value.length;
+  const end = ta.selectionEnd ?? start;
+  ta.setRangeText(token, start, end, "end");
+  ta.focus();
+  _addonsRenderVarHighlight();
+});
+on("#addons-agent-edit-isolated", "click", (e) => {
+  const b = e.currentTarget;
+  if (!b || b.disabled) return;
+  const on = b.dataset.on !== "1";
+  b.dataset.on = on ? "1" : "0";
+  b.classList.toggle("active", on);
+  b.setAttribute("aria-pressed", on ? "true" : "false");
+});
 on("#addons-agent-edit-save", "click", saveAddonsAgentModel);
 document.querySelectorAll("[data-agent-modal-close]").forEach(b => { b.addEventListener("click", () => { document.querySelectorAll("#addons-agent-view-modal, #addons-agent-edit-modal").forEach(m => { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }); _addonsEditing = null; }); });
 document.addEventListener("keydown", (e) => { if (e.key !== "Escape") return; if ($("#addons-agent-edit-modal")?.classList.contains("hidden") === false) { $("#addons-agent-edit-modal").classList.add("hidden"); _addonsEditing = null; } if ($("#addons-agent-view-modal")?.classList.contains("hidden") === false) { $("#addons-agent-view-modal").classList.add("hidden"); } });
@@ -19954,7 +21030,15 @@ document.addEventListener("keydown", (e) => {
   }
 });
 
-function _asstFillModelSelect(id, list, withNone) {
+function _asstFillModelSelect(...args) {
+  const out = _asstFillModelSelectBase(...args);
+  if (args[0] === "#asst-chat") {
+    // The composer's per-chat picker mirrors this list.
+    setTimeout(() => { try { _asstChatModelRefresh(); } catch (_) {} }, 0);
+  }
+  return out;
+}
+function _asstFillModelSelectBase(id, list, withNone) {
   const sel = $(id);
   if (!sel) return;
   const cur = sel.value;
@@ -19965,16 +21049,26 @@ function _asstFillModelSelect(id, list, withNone) {
     _continuePrimary = id === "#asst-chat" &&
       !!(window._cmEnabled || (cm && cm.enabled));
   } catch (_) {}
+  // Pickers whose empty value means something (inherit / off): they must
+  // keep it, not fall to the first model; that silently saved a big chat
+  // model as the extraction or Dream model and loaded it.
+  const blankLabel = {
+    "#asst-extract-model": "Same as chat",
+    "#asst-dream-model": "Same as extraction",
+    "#asst-memory-route-model": "Off (keyword routing)",
+  }[id] || "";
+  if (blankLabel) withNone = true;
   sel.innerHTML = _asstModelOptionsHtml(all, withNone || _continuePrimary,
-                                         id === "#asst-chat" || id === "#asst-vision") ||
+                                         ["#asst-chat", "#asst-vision", "#asst-extract-model",
+                                          "#asst-dream-model"].includes(id)) ||
     '<option value="">(none)</option>';
   if (_continuePrimary) {
     const first = sel.querySelector('option[value=""]');
     if (first) first.textContent = "(Continue primary)";
   }
-  if (id === "#asst-extract-model") {
+  if (blankLabel) {
     const first = sel.querySelector('option[value=""]');
-    if (first) first.textContent = "Same as chat";
+    if (first) first.textContent = blankLabel;
   }
   if (cur && (all.includes(cur) || String(cur).startsWith("harness:"))) {
     sel.value = cur;
@@ -20014,6 +21108,7 @@ function _asstRefreshModelSelects() {
   _asstFillModelSelect("#asst-embed", c.embedding, true);
   _asstFillModelSelect("#asst-decision", c.decision, true);
   _asstFillModelSelect("#asst-extract-model", c.chat);
+  _asstFillModelSelect("#asst-memory-route-model", c.chat);
   _asstFillModelSelect("#asst-dream-model", c.chat);
   _asstAnnotateVisionSelects();
   [["#asst-chat", "Chat model"], ["#asst-extract-model", "Extraction model"], ["#asst-dream-model", "Dream model"],
@@ -20059,6 +21154,7 @@ function _asstRenderConfig() {
   _asst.farmPlugins = Array.isArray(c.installed_plugins) ? c.installed_plugins : [];
   _asstFillModelSelect("#asst-chat", c.chat);
   _asstFillModelSelect("#asst-extract-model", c.chat);
+  _asstFillModelSelect("#asst-memory-route-model", c.chat);
   _asstFillModelSelect("#asst-dream-model", c.chat);
   const agentLabel = $("#asst-agent-label");
   if (agentLabel) agentLabel.hidden = !c.desktop_agent;
@@ -20522,6 +21618,7 @@ async function _asstFarmBrowse(path = "") {
         if (!useId) throw new Error("could not create a chat");
         _asst.chatId = useId;
         _asst.activeChatMeta = c;
+        try { _asstChatModelRefresh(); } catch (_) {}
       }
       await api("POST", "/api/assistant/chats/" + encodeURIComponent(useId) + "/workspace",
         { workspace: cur.abs });
@@ -20854,6 +21951,9 @@ function _asstOpenProviderCard(id) {
   }
   $("#asst-provider-key").value = "";
   $("#asst-provider-models").value = (source.models || []).map(m => typeof m === "string" ? m : (m.id || "")).filter(Boolean).join(", ");
+  // keep a provider's roles when it is edited and saved again
+  if ($("#asst-provider-emb")) $("#asst-provider-emb").value = ((saved && saved.embedding_models) || []).join(", ");
+  if ($("#asst-provider-vision")) $("#asst-provider-vision").value = ((saved && saved.vision_models) || []).join(", ");
   _asst.providerModelDetails = Object.assign({}, (saved && saved.model_contexts) || {});
   const hint = $("#asst-provider-hint");
   const detected = Object.keys(_asst.providerModelDetails).length;
@@ -20925,7 +22025,10 @@ async function _asstSaveProvider() {
   });
   const preset = (_asst.providerCatalog || []).find(p => p.id === id);
   const baseEntry = saved || preset || {};
+  const inModels = (v) => _asstProviderModels(v).filter(m => models.includes(m));
   const entry = { id, name, base_url, api_key, models, model_details,
+    embedding_models: inModels($("#asst-provider-emb")?.value),
+    vision_models: inModels($("#asst-provider-vision")?.value),
     kind: baseEntry.kind || "openai", internal: !!baseEntry.internal };
   const next = (_asst.providers || []).filter(p => p.id !== id).concat(entry);
   try {
@@ -21061,7 +22164,11 @@ async function _asstLoadAgentProfiles() {
   if (!sel) return;
   try {
     const r = await api("GET", "/api/assistant/agent-profiles");
-    const cur = sel.value || _asst.agentProfile || "";
+    if (!sel.dataset.agentBound) {
+      sel.dataset.agentBound = "1";
+      sel.addEventListener("change", () => { _asst.agentProfile = sel.value || ""; });
+    }
+    const cur = _asst.agentProfile || sel.value || "";
     const profiles = r.profiles || [];
     if ((_asst.cfg || {}).desktop_agent) {
       try {
@@ -21106,6 +22213,9 @@ async function _asstLoadCommands() {
     }
     if (!rows.some(c => c.name === "model")) {
       rows.splice(1, 0, { name: "model", description: "Switch the base chat model" });
+    }
+    if (!rows.some(c => c.name === "think")) {
+      rows.splice(2, 0, { name: "think", description: "Thinking for this model: default, off, low, medium, high, max (/think all <level> for every model)" });
     }
     _asst.commands = rows;
   } catch (_) { _asst.commands = []; }
@@ -21570,9 +22680,24 @@ function _asstUpdateMemoryUi() {
   } else if (!(c.embedding || []).length) {
     el.innerHTML = `<span class="status-warn">Memory needs an embedding model</span> — pick one in Settings → Models.`;
   } else {
-    const coll = $("#asst-collection")?.value || "";
-    el.innerHTML = coll ? `Memory on — recalling from <b>${escHtml(coll)}</b>.` : "Memory on — pick a collection to recall documents.";
+    el.innerHTML = "Memory on — routing is selected automatically by the active agent profile.";
   }
+}
+
+function _asstRenderMemoryDelete(collections) {
+  const host = $("#asst-memory-delete");
+  if (!host) return;
+  const cols = Array.isArray(collections) ? collections : [];
+  host.innerHTML = `
+    <div class="hint" style="margin-bottom:4px">Delete memories</div>
+    <div class="row" style="gap:6px;flex-wrap:wrap">
+      <button type="button" class="small danger" data-mem-wipe="qdrant"><i class="fa-solid fa-database"></i> Delete all Qdrant</button>
+      <button type="button" class="small danger" data-mem-wipe="brain"><i class="fa-solid fa-brain"></i> Delete main brain</button>
+      <button type="button" class="small danger" data-mem-wipe="obsidian"><i class="fa-solid fa-book"></i> Delete Obsidian</button>
+    </div>
+    ${cols.length ? `<div class="row" style="gap:6px;flex-wrap:wrap;margin-top:8px">${
+      cols.map(n => `<button type="button" class="small danger" data-mem-clear="${escHtml(n)}"><i class="fa-solid fa-eraser"></i> Delete ${escHtml(n)}</button>`).join("")
+    }</div>` : ""}`;
 }
 
 async function _asstLoadBrain() {
@@ -21599,6 +22724,26 @@ async function _asstLoadBrain() {
       const sc = r.scopes || [];
       sEl.innerHTML = "Scopes: "
         + (sc.length ? sc.map(escHtml).join(", ") : "none granted");
+    }
+    const mp = r.memory_profile || {};
+    const mpSum = $("#asst-memory-profile-summary");
+    if (mpSum) {
+      const who = mp.name || mp.id || "shared owner memory";
+      const coll = mp.collection ? ` · Qdrant <b>${escHtml(mp.collection)}</b>` : "";
+      const folder = mp.obsidian_folder ? ` · Obsidian <b>${escHtml(mp.obsidian_folder)}</b>` : "";
+      mpSum.innerHTML = `Profile <b>${escHtml(who)}</b> · <b>${escHtml(mp.mode || "shared")}</b>${coll}${folder}`;
+    }
+    const mpScopes = $("#asst-memory-profile-scopes");
+    if (mpScopes) {
+      const rd = (mp.read || []).map(escHtml).join(", ");
+      const wr = (mp.write || []).map(escHtml).join(", ");
+      mpScopes.innerHTML = `Read: ${rd || "—"}<br>Write: ${wr || "—"}`;
+    }
+    try {
+      const q = await api("GET", "/api/addons/qdrant/collections");
+      _asstRenderMemoryDelete(q.collections || []);
+    } catch (_) {
+      _asstRenderMemoryDelete([]);
     }
     if (r.extraction && $("#asst-extract-status")) {
       $("#asst-extract-status").textContent = r.extraction.pending
@@ -23946,6 +25091,11 @@ function _asstRenderTodos() {
 
 async function _asstLoadTodos() {
   const cid = _asst.chatId || "";
+  if (!cid) {
+    _asstTodos = [];
+    _asstRenderTodos();
+    return;
+  }
   let rows = null;
   try {
     const r = await api("GET", "/api/assistant/todos?chat_id=" +
@@ -23957,9 +25107,9 @@ async function _asstLoadTodos() {
   // Chat switched while this fetch was in flight; never overwrite the new
   // chat's tasks with the previous chat's response.
   if (cid !== (_asst.chatId || "")) return;
-  // Keep completed tasks visible; they are cleared only when the chat is
-  // deleted, not when the run finishes.
-  _asstTodos = _asstMergeTodos(_asstTodos, rows);
+  // A full load is authoritative for this chat. Merging here leaked the
+  // previous chat's checklist into every newly opened chat.
+  _asstTodos = rows;
   _asstRenderTodos();
 }
 
@@ -24956,6 +26106,7 @@ async function _asstSelectChat(id) {
   try {
     const c = await api("GET", `/api/assistant/chats/${encodeURIComponent(id)}`);
     _asst.activeChatMeta = c;
+    try { _asstChatModelRefresh(); } catch (_) {}
     _asstTurnCheck(id);
     _asst.chatId = c.id;
     _asst.history = c.messages || [];
@@ -24967,6 +26118,8 @@ async function _asstSelectChat(id) {
     try { _asstTtsLoad(); _asstTtsPaint(); } catch (_) {}
     _asstRestoreChatDesktop(c);
     _asstEnsureDocContext().catch(() => {});
+    _asstTodos = [];
+    _asstRenderTodos();
     _asstLoadTodos();
     _asstAgentClose();
     _asstAgentRows = [];
@@ -25013,10 +26166,18 @@ async function _asstLoadChats() {
   try {
     const r = await api("GET", "/api/assistant/chats");
     _asst.chatList = r.chats || [];
-    // Always open a fresh local chat. History is not created on the server
-    // until the user sends the first message.
+    const current = String(_asst.chatId || "");
+    const restore = (_asst.chatList.find(c => String(c.id) === current)
+                     || _asst.chatList[0]);
+    if (restore && restore.id && !_asst.busy && !_asst.requestActive) {
+      // Restore the last/current chat instead of silently opening a blank
+      // one after a reload or reconnect. New Chat clears chatId explicitly.
+      await _asstSelectChat(String(restore.id));
+      return;
+    }
     _asst.chatId = null;
     _asst.activeChatMeta = null;
+    try { _asstChatModelRefresh(); } catch (_) {}
     _asst.history = [];
     _asst.pinnedDocs = [];
     _asstTodos = [];
@@ -25050,6 +26211,7 @@ async function _asstHandleRemoteChatDeleted(ids) {
   _asst.requestActive = false;
   _asst.chatId = null;
   _asst.activeChatMeta = null;
+  try { _asstChatModelRefresh(); } catch (_) {}
   _asst.history = [];
   _asst.pinnedDocs = [];
   _asstTodos = [];
@@ -25073,6 +26235,7 @@ async function _asstNewChat(silent = false) {
   try { _asstTtsStop(); } catch (_) {}
   _asst.chatId = null;
   _asst.activeChatMeta = null;
+  try { _asstChatModelRefresh(); } catch (_) {}
   _asst.history = [];
   _asst.pinnedDocs = [];
   _asstTodos = [];
@@ -25186,6 +26349,7 @@ async function _asstDeleteChat(id = "") {
     _asst.busy = false; _asst.streaming = false; _asst.requestActive = false;
     _asst.chatId = null;
     _asst.activeChatMeta = null;
+    try { _asstChatModelRefresh(); } catch (_) {}
     _asst.history = [];
     _asst.pinnedDocs = [];
     _asstTodos = [];
@@ -25224,12 +26388,22 @@ async function _asstSaveHistory() {
     pinned_docs: (_asst.pinnedDocs || []).map(d => d.doc_id),
     workspace: String((_asst.cfg || {}).desktop_agent_workspace || ""),
     harness_id: String((_asst.cfg || {}).desktop_agent_selected || ""),
+    agent_profile: $("#asst-agent")?.value || "",
   });
   try {
     if (!_asst.chatId) {
       // Create the backing chat without clearing the message we are saving.
       const c = await api("POST", "/api/assistant/chats", { title: "" });
       _asst.chatId = c.id;
+      // Record the model this chat started on (the sticky composer pick).
+      const _startModel = _asstContinueOn() ? "" : String(_asstComposerModel || "");
+      if (_startModel) {
+        try {
+          await api("POST", `/api/assistant/chats/${encodeURIComponent(c.id)}/model`, { model: _startModel });
+          c.model_override = _startModel;
+        } catch (_) {}
+      }
+      if (!_asst.activeChatMeta) _asst.activeChatMeta = c;
       _asst.chatList = [c, ...(_asst.chatList || []).filter(x => x.id !== c.id)];
       _asstRenderChatList();
     }
@@ -25241,9 +26415,17 @@ async function _asstSaveHistory() {
       // Local state is authoritative: the server lost this chat (restart,
       // compaction, sync race). Recreate the backing chat and replay the
       // local messages instead of dropping the conversation.
+      const _keepModel = String(_asst.activeChatMeta?.model_override || "");
       const c = await api("POST", "/api/assistant/chats", { title: _asst.activeChatMeta?.title || "" });
       _asst.chatId = c.id;
+      if (_keepModel) {
+        try {
+          await api("POST", `/api/assistant/chats/${encodeURIComponent(c.id)}/model`, { model: _keepModel });
+          c.model_override = _keepModel;
+        } catch (_) {}
+      }
       _asst.activeChatMeta = c;
+      try { _asstChatModelRefresh(); } catch (_) {}
       _asst.chatList = [c, ...(_asst.chatList || []).filter(x => x.id !== c.id)];
       saved = await api("POST", `/api/assistant/chats/${encodeURIComponent(_asst.chatId)}`, payload());
     }
@@ -25536,7 +26718,7 @@ function _asstOutboxRender() {
       ${items.map((item, i) => `
         <div class="asst-queue-item">
           <span class="asst-queue-index">${i + 1}</span>
-          <span class="asst-queue-text" title="${escHtml(item.text)}">${escHtml(item.text)}</span>
+          <span class="asst-queue-text" title="${escHtml(item.text)}">${escHtml(item.text)}${item.steer ? ' <span class="hint">· joins at next step</span>' : ""}</span>
           <button type="button" class="asst-queue-remove" data-outbox-remove="${i}" title="Remove from queue" aria-label="Remove queued message">
             <i class="fa-solid fa-xmark"></i>
           </button>
@@ -25556,11 +26738,31 @@ function _asstOutboxRender() {
 
 function _asstOutboxAdd(text, reason = "") {
   const t = String(text || "").trim();
-  if (!t) return;
-  _asst.outbox.push({ text: t, ts: Date.now(), chat: _asst.chatId || "",
-                      reason: reason || (navigator.onLine ? "busy" : "offline") });
+  if (!t) return null;
+  const item = { id: "q" + Date.now().toString(36) + Math.random().toString(36).slice(2, 8),
+                 text: t, ts: Date.now(), chat: _asst.chatId || "",
+                 reason: reason || (navigator.onLine ? "busy" : "offline") };
+  _asst.outbox.push(item);
   _asstOutboxSave();
   _asstOutboxRender();
+  return item;
+}
+
+// Offer a queued message to the running turn: the server folds it in at its
+// next tool step and answers with user_injected, which removes it from the
+// queue. Not taken (no tool step left, or another backend): it stays queued
+// and sends after the reply as before.
+async function _asstSteer(item) {
+  if (!item || !_asst.chatId) return;
+  try {
+    const r = await api("POST", "/api/assistant/steer",
+                        { chat_id: _asst.chatId, text: item.text, id: item.id });
+    if (r && r.accepted) {
+      item.steer = true;
+      _asstOutboxSave();
+      _asstOutboxRender();
+    }
+  } catch (_) {}
 }
 
 async function _asstOutboxFlush() {
@@ -25601,6 +26803,39 @@ async function asstSend(opts = {}) {
     await _asstNewChat();
     return;
   }
+  if (text === "/think" || text.startsWith("/think ")) {
+    if (input) { input.value = ""; _asstAutoGrow(); }
+    const LV = ["default", "off", "low", "medium", "high", "max"];
+    const alias = { none: "off", nothink: "off", on: "high", xhigh: "max", minimal: "low", auto: "default" };
+    const parts = text.slice(6).trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const norm = (x) => { const y = alias[x] || x; return LV.includes(y) ? y : ""; };
+    const key = _asstThinkingKey();
+    if (!parts.length || parts[0] === "status") {
+      const own = _asstThinkingMap[key];
+      const g = $("#asst-thinking-level")?.value || "default";
+      const eff = (own && own !== "default") ? own + " (this model)"
+        : (g !== "default" ? g + " (all models)" : "model default");
+      toast(`Thinking for ${key || "this model"}: ${eff}`, "info");
+      return;
+    }
+    if (parts[0] === "all" || parts[0] === "global") {
+      const lv = norm(parts[1] || "");
+      if (!lv) { toast("Usage: /think all default|off|low|medium|high|max", "warn"); return; }
+      const gs = $("#asst-thinking-level");
+      if (gs) gs.value = lv;
+      _asstThinkingRefresh();
+      _asstScheduleSave(true);
+      toast("Thinking for all models: " + lv, "ok");
+      return;
+    }
+    const lv = norm(parts[0]);
+    if (!lv || !key) { toast("Usage: /think [default|off|low|medium|high|max|status]", "warn"); return; }
+    _asstThinkingMap[key] = lv;
+    _asstThinkingRefresh();
+    _asstScheduleSave(true);
+    toast(`Thinking for ${key}: ${lv}`, "ok");
+    return;
+  }
   if (text === "/model" || text === "/models") {
     if (input) { input.value = ""; _asstAutoGrow(); }
     _asstOpenModelPicker();
@@ -25621,9 +26856,10 @@ async function asstSend(opts = {}) {
   }
   if (_asst.busy || _asst.requestActive || _asst.streaming) {
     if (text && !(_asst.images || []).length && !(_asst.docs || []).length && !_asst.audio) {
-      _asstOutboxAdd(text, "busy");
+      const _qi = _asstOutboxAdd(text, "busy");
       if (input) { input.value = ""; _asstAutoGrow(); }
-      toast("Message queued — it will send after this reply", "ok");
+      toast("Message queued — it joins the reply at its next step, or sends after it", "ok");
+      _asstSteer(_qi);
     } else if (text) {
       toast("Wait for this reply before attaching new content", "warn");
     }
@@ -25640,15 +26876,20 @@ async function asstSend(opts = {}) {
   // Saving settings should never delay the visible send/thinking state; the
   // chat payload carries the current selections explicitly.
   _asstFlushSettings().catch(() => {});
-  const _chatSel = $("#asst-chat")?.value || "";
-  let _savedBackend = String(_asstHarnessBackend || "");
-  let _savedHarnessModel = String(_asstHarnessModel || "");
+  // A chat's own model (composer picker) beats the default unless Continue
+  // mode is on. It never rewrites the saved default selections.
+  const _chatOverride = _asstChatModelOverride();
+  const _chatSel = _chatOverride || $("#asst-chat")?.value || "";
+  let _savedBackend = _chatOverride ? "farm" : String(_asstHarnessBackend || "");
+  let _savedHarnessModel = _chatOverride ? "" : String(_asstHarnessModel || "");
   const _pickedHarness = _chatSel.match(/^harness:([^:]+)(?::(.+))?$/);
   if (_pickedHarness) {
     _savedBackend = _pickedHarness[1];
     _savedHarnessModel = _pickedHarness[2] || "";
-    _asstHarnessBackend = _savedBackend;
-    _asstHarnessModel = _savedHarnessModel;
+    if (!_chatOverride) {
+      _asstHarnessBackend = _savedBackend;
+      _asstHarnessModel = _savedHarnessModel;
+    }
   }
   const _isHarness = !!(_savedBackend && _savedBackend !== "farm");
   if (!_isHarness && _chatSel &&
@@ -25666,7 +26907,9 @@ async function asstSend(opts = {}) {
   const audioModel = $("#asst-audio")?.value || "";
   const hasImages = !!(_asst.images || []).length;
   // A cloud harness selected as the vision model carries its own backend.
-  let turnBackend = harnessBackend;
+  // A farm-model override must say "farm", or the server would fall back to
+  // the chat's pinned or the saved default harness.
+  let turnBackend = harnessBackend || (_chatOverride ? "farm" : "");
   let turnHarnessModel = harnessModel;
   if (hasImages && String(visionModel).startsWith("harness:")) {
     const vp = String(visionModel).split(":");
@@ -25713,8 +26956,15 @@ async function asstSend(opts = {}) {
     || (!!_savedHarness && _savedHarness !== "farm")
     || (!!_chatPinned && _chatPinned !== "farm")
     || (hasImages && String(visionModel).startsWith("harness:"));
+  // Continue mode picks the chat model on the server: the picker's model is
+  // not the one that answers, so never warm it.
+  let _cmOn = false;
+  try {
+    const cm = window._cmGetState ? window._cmGetState() : null;
+    _cmOn = !!(window._cmEnabled || (cm && cm.enabled));
+  } catch (_) {}
   const warmModels = [...new Set([
-    ...(_harnessTurn ? [] : [model]),
+    ...((_harnessTurn || _cmOn) ? [] : [model]),
     ...(!_harnessTurn && hasImages ? [visionModel] : []),
     ...(_asst.audio ? [audioModel] : []),
     ...(((_asst.docs || []).length) ? [memEmbed] : []),
@@ -25784,6 +27034,7 @@ async function asstSend(opts = {}) {
   let liveMeta = null, metaTimer = 0, idleFinalTimer = 0;
   const holder = document.createElement("div");
   holder.className = "chat-msg chat-assistant";
+  const injected = [];  // queued messages the server folded into this turn
   _asstStartThinking();
   holder.innerHTML = _asstThinkingHtml();
   $("#asst-log").appendChild(holder);
@@ -26146,14 +27397,40 @@ async function asstSend(opts = {}) {
         lastSeq = ev.seq;
       }
       if (ev.error) throw new Error(ev.error);
-      if (typeof ev.final === "string" && ev.final) {
-        if (!full) full = ev.final;
+      if (Object.prototype.hasOwnProperty.call(ev, "final")) {
+        if (typeof ev.final === "string" && ev.final && !full) full = ev.final;
         if (idleFinalTimer) { clearTimeout(idleFinalTimer); idleFinalTimer = 0; }
+        // `final` is the server's structured terminal frame; `[DONE]` follows
+        // immediately. Mark the turn complete here so a read boundary between
+        // the two frames cannot be mistaken for a dropped connection and
+        // trigger an automatic retry that erases the finished turn.
         sawFinal = true;
+        sawDone = true;
         return;
       }
       if (ev.ask_user) { _asstShowQuestion(ev.ask_user); return; }
+      if (ev.user_injected) {
+        const inj = ev.user_injected || {};
+        const qi = (_asst.outbox || []).findIndex(x => x.id === inj.id);
+        if (qi >= 0) { _asst.outbox.splice(qi, 1); _asstOutboxSave(); _asstOutboxRender(); }
+        const t = String(inj.text || "");
+        if (t) {
+          injected.push(t);
+          _asst.history.push({ role: "user", content: t });
+          _asstSaveHistory().catch(() => {});
+          const ub = document.createElement("div");
+          ub.className = "chat-msg chat-user";
+          ub.textContent = t;
+          holder.parentNode?.insertBefore(ub, holder);
+        }
+        return;
+      }
       if (ev.model_info) { usedModel = String(ev.model_info.id || ""); return; }
+      if (ev.thinking_info) {
+        const ti = ev.thinking_info || {};
+        toast(`Thinking ${ti.level || ""}: ${ti.status || ""}`, "info", 6000);
+        return;
+      }
       if (ev.usage) {
         const picked = _asstSelectedHarness();
         const backend = String(ev.usage.backend || "")
@@ -26701,6 +27978,38 @@ on("#asst-chat-select-all", "click", _asstSelectAllVisibleChats);
 
 on("#asst-chat-refresh", "click", _asstRefreshChatList);
 on("#asst-notif-btn", "click", _asstOpenNotifications);
+on("#asst-memory-delete", "click", async (e) => {
+  const wipe = e.target.closest("[data-mem-wipe]");
+  const clear = e.target.closest("[data-mem-clear]");
+  if (!wipe && !clear) return;
+  try {
+    if (wipe) {
+      const kind = wipe.dataset.memWipe;
+      const label = kind === "qdrant" ? "all Qdrant memories in collections you can access"
+        : kind === "brain" ? "the entire main file brain"
+        : "all Markdown notes in the shared Obsidian vault";
+      if (!await uiConfirm(`Delete ${label}? This cannot be undone.`)) return;
+      if (kind === "qdrant") {
+        const r = await api("POST", "/api/assistant/memory/qdrant/wipe", {});
+        const vals = Object.values(r.collections || {});
+        const n = vals.reduce((a, v) => a + (typeof v === "number" ? v : 0), 0);
+        toast(`cleared ${n} point(s) from ${vals.length} collection(s)`, "ok");
+      } else if (kind === "brain") {
+        await api("POST", "/api/assistant/memory/brain/wipe", {});
+        toast("main brain cleared", "ok");
+      } else {
+        const r = await api("POST", "/api/assistant/memory/obsidian/wipe", {});
+        toast(`deleted ${r.removed || 0} Obsidian note(s)`, "ok");
+      }
+    } else {
+      const name = clear.dataset.memClear;
+      if (!await uiConfirm(`Delete all points in Qdrant collection "${name}"? This cannot be undone.`)) return;
+      const r = await api("POST", "/api/assistant/memory/clear", { name });
+      toast(`cleared ${r.deleted || 0} point(s) from ${name}`, "ok");
+    }
+    await _asstLoadBrain();
+  } catch (err) { toast(err.message || String(err), "bad"); }
+});
 on("#asst-tasks-refresh", "click", _asstLoadTodos);
 on("#asst-auto-refresh", "click", _asstLoadAutomations);
 on("#asst-auto-new", "click", () => _asstAutoOpen(null));
@@ -27258,10 +28567,15 @@ function _asstCollectSettings() {
     collection: v("#asst-collection") || "",
     parallel_tools: (v("#asst-parallel-tools") || "auto"),
     prompt_cache: (v("#asst-prompt-cache") || "auto"),
+    thinking_level: (v("#asst-thinking-level") || "default"),
+    thinking_by_model: { ..._asstThinkingMap },
+    composer_model: _asstComposerModel || "",
     strict_tools: !!$("#asst-strict-tools")?.checked,
     auto_reindex: !!$("#asst-repo-auto")?.checked,
     memory_graph: !!$("#asst-memory-graph")?.checked,
     memory_rerank: !!$("#asst-memory-rerank")?.checked,
+    memory_vectors: $("#asst-memory-vectors") ? !!$("#asst-memory-vectors").checked : true,
+    memory_route_model: v("#asst-memory-route-model") || "",
     extract_model: v("#asst-extract-model") || "",
     auto_dream_enabled: !!$("#asst-auto-dream")?.checked,
     dream_model: v("#asst-dream-model") || "",
@@ -27344,6 +28658,8 @@ function _asstApplySettings(s) {
   setSel("#asst-collection", s.collection);
   if (s.memory_graph != null && $("#asst-memory-graph")) $("#asst-memory-graph").checked = !!s.memory_graph;
   if (s.memory_rerank != null && $("#asst-memory-rerank")) $("#asst-memory-rerank").checked = !!s.memory_rerank;
+  if ($("#asst-memory-vectors")) $("#asst-memory-vectors").checked = s.memory_vectors !== false;
+  if ($("#asst-memory-route-model")) $("#asst-memory-route-model").value = s.memory_route_model || "";
   if ($("#asst-extract-model")) $("#asst-extract-model").value = s.extract_model || "";
   if (s.auto_dream_enabled != null && $("#asst-auto-dream")) $("#asst-auto-dream").checked = !!s.auto_dream_enabled;
   if ($("#asst-dream-model")) $("#asst-dream-model").value = s.dream_model || "";
@@ -27353,6 +28669,12 @@ function _asstApplySettings(s) {
   if (s.system_prompt != null && $("#asst-system")) $("#asst-system").value = s.system_prompt;
   if (s.parallel_tools && $("#asst-parallel-tools")) $("#asst-parallel-tools").value = s.parallel_tools;
   if (s.prompt_cache && $("#asst-prompt-cache")) $("#asst-prompt-cache").value = s.prompt_cache;
+  if ($("#asst-thinking-level")) $("#asst-thinking-level").value = s.thinking_level || "default";
+  _asstThinkingMap = (s.thinking_by_model && typeof s.thinking_by_model === "object")
+    ? { ...s.thinking_by_model } : {};
+  _asstComposerModel = String(s.composer_model || "");
+  _asstThinkingRefresh();
+  try { _asstChatModelRefresh(); } catch (_) {}
   if ($("#asst-strict-tools")) $("#asst-strict-tools").checked = s.strict_tools === true;
   if ($("#asst-repo-auto")) $("#asst-repo-auto").checked = s.auto_reindex === true;
   if (Array.isArray(s.skills)) _asst.skillsSel = new Set(s.skills);
@@ -27400,6 +28722,7 @@ function _asstSpClose() {
 }
 async function _asstFetchSystemPrompt(extra) {
   const r = await api("POST", "/api/assistant/system-prompt", {
+    agent: $("#asst-agent")?.value || "",
     skills: _asstSelectedSkills(),
     mcp_servers: _asstSelectedMcp(),
     plugin_tools: _asstSelectedPluginTools(),
@@ -27637,6 +28960,8 @@ on("#asst-compact-pct", "change", () => { _asstScheduleSave(true); _asstUpdateCo
 on("#asst-compaction-mode", "change", () => { _asstScheduleSave(true); });
 on("#asst-memory-graph", "change", () => { _asstScheduleSave(true); });
 on("#asst-memory-rerank", "change", () => { _asstScheduleSave(true); });
+on("#asst-memory-vectors", "change", () => { _asstScheduleSave(true); });
+on("#asst-memory-route-model", "change", () => { _asstScheduleSave(true); });
 on("#asst-extract-model", "change", () => { _asstScheduleSave(true); });
 on("#asst-auto-dream", "change", () => { _asstScheduleSave(true); });
 on("#asst-dream-model", "change", () => { _asstScheduleSave(true); });

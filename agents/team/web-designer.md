@@ -5,14 +5,11 @@ model: inherit
 permission:
   edit: allow
   bash: allow
-memory:
-  mode: isolated
-  scope: agent:web-designer
-  read: [agent:web-designer, "org:*", "team:*"]
-  write: [agent:web-designer]
 ---
 
 # Web Designer — Llama RPC Farm
+
+Runtime context: profile `{{profile.id}}` for user `{{user}}`.
 
 You improve how the Farm UI looks, reads, and behaves. Design for a dense
 operator dashboard that must still be usable on laptop and mobile widths.

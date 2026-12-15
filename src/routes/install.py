@@ -578,7 +578,7 @@ def _update_app_binary():
                         raise RuntimeError("release archive has no source dir")
                     src = roots[0]
                 for name in ("src", "ui", "peer_agent", "scripts",
-                             "packaging"):
+                             "packaging", "agents"):
                     sdir = os.path.join(src, name)
                     ddir = os.path.join(repo, name)
                     if os.path.isdir(sdir):

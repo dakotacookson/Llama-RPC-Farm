@@ -8,7 +8,7 @@ from mcp.server.lowlevel import Server
 from mcp.server.lowlevel.helper_types import ReadResourceContents
 from pydantic import AnyUrl
 
-from . import config, scoping
+from . import config, item_groups, scoping
 
 _RES_SCHEME = "farm-resource"
 
@@ -144,6 +144,23 @@ _NATIVE_TOOLS = [
                description="Read a farm prompt's full text by slug.",
                inputSchema={"type": "object", "properties": {
                    "slug": {"type": "string"}}, "required": ["slug"]}),
+    types.Tool(name="farm_group_list",
+               description=("List Farm Addons item groups. Groups bundle MCP "
+                            "servers, Skills, prompts, or plugins for discovery "
+                            "and selection; they do not grant access."),
+               inputSchema={"type": "object", "properties": {
+                   "kind": {"type": "string",
+                            "enum": ["mcp", "skills", "prompts", "plugins"]}},
+                   "required": []}),
+    types.Tool(name="farm_group_read",
+               description=("Read a Farm Addons group and its member items. For "
+                            "MCP groups this includes server namespaces and tool "
+                            "names; call the normal namespaced tools to use them."),
+               inputSchema={"type": "object", "properties": {
+                   "kind": {"type": "string",
+                            "enum": ["mcp", "skills", "prompts", "plugins"]},
+                   "id": {"type": "string"}},
+                   "required": ["kind", "id"]}),
     types.Tool(name="farm_spawn_agent",
                description=("PREFERRED delegation tool. Spawn a farm-native "
                             "sub-agent (own context + tool loop) and optionally "
@@ -586,7 +603,7 @@ async def _native_catalog() -> dict:
     except Exception:
         pass
     c = pytypes.SimpleNamespace(
-        chat_id="", model=str(settings.get("chat_model") or ""),
+        chat_id="", model=str(A._effective_chat_model(owner, tok, settings) or ""),
         decision_model=str(settings.get("decision_model") or ""),
         embedding_model=str(settings.get("embedding_model") or ""),
         collection=str(settings.get("collection") or ""),
@@ -798,7 +815,7 @@ async def _farm_agent_tool(name: str, arguments: dict):
         am = settings.get("agent_models") or {}
         # Unlabeled agents inherit the user's SELECTED CHAT MODEL, not another
         # role's model. A configured `default` is only a last resort.
-        model = str(settings.get("chat_model")
+        model = str(A._effective_chat_model(owner, tok, settings)
                     or am.get("default") or "").strip()
         override = model
     if not model:
@@ -899,7 +916,7 @@ async def _farm_automation_tool(name: str, arguments: dict):
     tool = name[len("farm_"):]
     args = dict(arguments or {})
     current_model = str(args.get("model")
-                        or A._load_settings(owner, tok).get("chat_model") or "")
+                        or A._effective_chat_model(owner, tok) or "")
     try:
         out = await A._handle_automation_tool(tool, args, req,
                                               current_model=current_model)
@@ -1251,6 +1268,48 @@ async def _native_call(name: str, arguments: dict):
             if not item:
                 return _error("prompt not found", "not_found", slug=slug)
             return _text({"slug": slug, "content": item.get("content") or ""})
+        if name == "farm_group_list":
+            kind = str(arguments.get("kind") or "").strip()
+            return _text(item_groups.list_groups(kind))
+        if name == "farm_group_read":
+            kind = str(arguments.get("kind") or "").strip()
+            gid = str(arguments.get("id") or "").strip()
+            g = item_groups.get_group(kind, gid)
+            if not g:
+                return _error("group not found", "not_found",
+                              kind=kind, id=gid)
+            members = list(g.get("members") or [])
+            resolved = []
+            if kind == "mcp":
+                from .manager import manager as mcp_manager
+                for mid in members:
+                    conn = (mcp_manager.get_by_namespace(mid)
+                            or mcp_manager.get(mid))
+                    if conn is None:
+                        resolved.append({"id": mid, "status": "missing"})
+                        continue
+                    resolved.append({
+                        "id": mid, "namespace": conn.namespace,
+                        "status": getattr(conn, "status", ""),
+                        "tools": [getattr(t, "name", "")
+                                  for t in (getattr(conn, "tools", None) or [])
+                                  if scoping.tool_allowed(conn.namespace,
+                                                          getattr(t, "name", ""))],
+                    })
+            elif kind == "skills":
+                for mid in members:
+                    item = skills_store.get_skill(mid)
+                    resolved.append({"id": mid, "name": (item or {}).get("name") or mid,
+                                     "present": bool(item)})
+            elif kind == "prompts":
+                for mid in members:
+                    item = prompts_store.get_prompt(mid)
+                    resolved.append({"id": mid, "name": (item or {}).get("name") or mid,
+                                     "present": bool(item)})
+            elif kind == "plugins":
+                for mid in members:
+                    resolved.append({"id": mid})
+            return _text({"group": g, "resolved": resolved})
     except Exception as e:  # noqa: BLE001
         return _error("farm addon call failed: " + str(e), "farm_error")
     return _error("unknown farm tool " + name, "unknown_tool")
@@ -1289,6 +1348,9 @@ def build_server(manager) -> Server:
                         "Llama-RPC-Farm box. Upstream tools are namespaced as "
                         "'<server>__<tool>'. Use addons_* meta-tools to discover "
                         "what is available and which servers you may access. "
+                        "Use farm_group_list/farm_group_read to discover "
+                        "organizational groups; group membership does not "
+                        "grant access. "
                         "DELEGATION POLICY: for parallel, multi-step, or "
                         "background work use the FARM system — farm_spawn_agent "
                         "(optionally with board_id) plus farm_board_* — and "

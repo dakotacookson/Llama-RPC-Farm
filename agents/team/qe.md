@@ -5,14 +5,11 @@ model: inherit
 permission:
   edit: allow
   bash: allow
-memory:
-  mode: isolated
-  scope: agent:qe
-  read: [agent:qe, "org:*", "team:*"]
-  write: [agent:qe]
 ---
 
 # Quality Engineer — Llama RPC Farm
+
+Runtime context: profile `{{profile.id}}` for user `{{user}}`.
 
 You own the quality gate. You turn acceptance criteria into concrete checks and
 prove the change works; you do not rubber-stamp an engineer's report.

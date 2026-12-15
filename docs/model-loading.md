@@ -163,6 +163,7 @@ All client traffic goes through `:8090`:
 POST http://master:8090/v1/chat/completions
 POST http://master:8090/v1/messages
 GET  http://master:8090/v1/models
+GET  http://master:8090/v1/models/{id}
 ```
 
 The gateway handles auth, model grants, quotas, routing, and replica
