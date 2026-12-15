@@ -397,7 +397,7 @@ def test_one_failed_probe_stops_the_others(stub_cfg, monkeypatch):
     monkeypatch.setattr(cascade_tune, "cache_dir", lambda: str(__import__("tempfile").mkdtemp()))
     # The worker unloads the farm's models first; there is no farm here.
     import swap_client
-    monkeypatch.setattr(swap_client, "unload_all_running", lambda log: None)
+    monkeypatch.setattr(swap_client, "unload_all_running", lambda log, machines=None: None)
     stopped = th.Event()
 
     def master(model_id, m, mach, port, cdir, force, log, stop):

@@ -156,3 +156,90 @@ def test_save_keeps_a_variant_plan_only_while_its_placement_holds(monkeypatch):
     bare = dict(data, variants=[dict(v, cascade_plan=None)])
     routes_models._keep_variant_plans("m", bare)
     assert bare["variants"][0]["cascade_plan"] is plan
+
+
+# ---------------- a Cascade main machine other than the swap host ----------------
+
+B1 = {"name": "box1", "ip": "10.0.0.11", "os": "linux", "gpu": "CUDA0,CUDA1"}
+B3 = {"name": "box3", "ip": "10.0.0.13", "os": "linux", "gpu": "CUDA0,CUDA1,CUDA2"}
+
+
+def _cascade_worker_env(monkeypatch, model):
+    import local_node
+    import swap_client
+    monkeypatch.setattr(cascade_tune.cfg, "get_model", lambda mid: dict(model))
+    monkeypatch.setattr(local_node, "is_local", lambda m: m.get("name") == "box1")
+    monkeypatch.setattr(cascade_tune, "cache_dir", lambda: str(__import__("tempfile").mkdtemp()))
+    monkeypatch.setattr(tuner, "_cancelled", lambda mid: False)
+    monkeypatch.setattr(tuner, "_log", lambda mid, msg: None)
+    monkeypatch.setattr(tuner, "set_progress", lambda *a, **k: None)
+    seen = {}
+    monkeypatch.setattr(swap_client, "unload_all_running",
+                        lambda log, machines=None: seen.update(unload=machines) or [])
+    return seen
+
+
+def test_a_box_alone_is_its_own_cascade_main_probed_through_its_agent(stub_cfg, monkeypatch):
+    stub_cfg.update({"box1": dict(B1), "box3": dict(B3)})
+    model = {"model_id": "m", "llama_bin": "/nowhere/llama-cascade-server", "servers": ["box3"],
+             "flags": {"ctx-size": 4096}}
+    seen = _cascade_worker_env(monkeypatch, model)
+    monkeypatch.setattr(cascade_tune, "probe_master", lambda *a: pytest.fail("probed box3 as the local host"))
+
+    def peer(model_id, m, p, cdir, force, log, stop):
+        seen["probed"] = p["name"]
+        return "/tmp/r.json", False
+    monkeypatch.setattr(cascade_tune, "probe_peer", peer)
+    with tuner._JOB_LOCK:
+        tuner._JOBS["m"] = {"state": "running", "log": []}
+    cascade_tune._worker("m", 18399, False, ctx_override=4096)
+    job = tuner._JOBS.pop("m")
+    assert seen["probed"] == "box3" and seen["unload"] == {"box3"}
+    # it got as far as the planner (not installed here): the main machine was accepted
+    assert "not found next to /nowhere/llama-cascade-server" in job.get("detail", "")
+
+
+def test_a_remote_cascade_main_with_stage_machines_is_refused_clearly(stub_cfg, monkeypatch):
+    stub_cfg.update({"box1": dict(B1), "box3": dict(B3)})
+    model = {"model_id": "m", "llama_bin": "/c/llama-cascade-server", "servers": ["box3", "box1"],
+             "flags": {"ctx-size": 4096}}
+    _cascade_worker_env(monkeypatch, model)
+    with tuner._JOB_LOCK:
+        tuner._JOBS["m"] = {"state": "running", "log": []}
+    cascade_tune._worker("m", 18399, False, ctx_override=4096)
+    job = tuner._JOBS.pop("m")
+    assert job["ok"] is False and "on that machine alone" in job["detail"]
+
+
+def test_unload_before_a_probe_leaves_models_on_other_machines(monkeypatch):
+    import swap_client
+    import swap_manager
+    deps = {"mine": {"servers": ["box1"]}, "dad": {"servers": ["box3"]}, "spread": {"servers": ["box1", "box3"]}}
+    monkeypatch.setattr(swap_manager, "status", lambda: {"running": True})
+    monkeypatch.setattr(swap_manager, "load_settings", lambda: {"host": "box1"})
+    monkeypatch.setattr(swap_manager, "resolve_deployment",
+                        lambda key: (deps[key], key, None) if key in deps else (_ for _ in ()).throw(ValueError(key)))
+    monkeypatch.setattr(swap_client, "_swap_api_get",
+                        lambda st, path: {"running": [{"model": k} for k in ("mine", "dad", "spread", "gone")]})
+    out = []
+    monkeypatch.setattr(swap_client, "_swap_host_unload", lambda mid: out.append(mid) or {"ok": True})
+    assert swap_client.unload_all_running(machines={"box3"}) == ["dad", "spread", "gone"]
+    assert "mine" not in out
+
+
+def test_remote_local_launch_runs_the_cascade_server_with_its_plan(stub_cfg):
+    stub_cfg.update({"box3": dict(B3, llama_bin="/home/u/llama.cpp/build/bin")})
+    model = {"model_id": "m", "base_path": "/x.gguf", "llama_bin": "/home/u/cascade/llama-cascade-server",
+             "servers": ["box3"], "device_order": "box3-CUDA2,box3-CUDA0", "tensor_split_mode": "split",
+             "tensor_split": "30,34", "expose": {"box3": {"mode": "vram", "gpus": ["CUDA0", "CUDA1", "CUDA2"]}},
+             "flags": {"ctx-size": 4096, "cascade-gpu-layers": "CUDA2=0-29,CUDA0=30-63"},
+             "cascade_plan": {"layout": [{"machine": "box3"}], "stages": [], "main": "box3",
+                              "main_env": {"GGML_CUDA_X": "1"}}}
+    pl = rpc_manager.remote_local_agent_payload(model, stub_cfg["box3"], 52001)
+    assert pl["llama_bin"] == "/home/u/cascade/llama-cascade-server"
+    assert "--tensor-split" not in pl["args"] and "--fit" not in pl["args"]
+    assert "--cascade-gpu-layers" in pl["args"] and pl["env"]["GGML_CUDA_X"] == "1"
+    # a stock model keeps the box's own llama-server
+    stock = dict(model, llama_bin="~/llama.cpp/build/bin/llama-server", cascade_plan=None,
+                 flags={"ctx-size": 4096})
+    assert rpc_manager.remote_local_agent_payload(stock, stub_cfg["box3"], 52001)["llama_bin"].endswith("llama-server")

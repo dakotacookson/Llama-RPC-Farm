@@ -2438,14 +2438,51 @@ def box_bin(model_cfg, machine):
     return str(((model_cfg or {}).get("llama_bins") or {}).get(name) or "").strip()
 
 
+def _cascade_box_bin(model_cfg, master):
+    """the Cascade server on a box for a Cascade model with no per-box override: the machine's own
+    cascade_bin, else (Linux/macOS, same layout on every box) the model's llama_bin path"""
+    import cascade_tune
+    if not cascade_tune.is_cascade_model(model_cfg):
+        return ""
+    own = str(master.get("cascade_bin") or "").strip()
+    if own:
+        return own
+    if master.get("os", "linux") == "windows":
+        return ""
+    return str(model_cfg.get("llama_bin") or "").strip()
+
+
 def remote_local_agent_payload(model_cfg, master, remote_port, state_key=None):
-    """Structured /llama/start payload for a native single-box deployment."""
+    """Structured /llama/start payload for a native single-box deployment.
+    A Cascade model runs the Cascade server there; with a Tune plan, its main server as the plan
+    says (its --cascade-* flags place the layers, so fit/tensor split stay out; plan env added)."""
+    import cascade_launch
+    plan = (model_cfg.get("cascade_plan") or {}) if cascade_launch.applies(model_cfg) else {}
+    if plan:
+        m = cascade_launch.main_model(model_cfg, master)
+        pre = f"{master['name']}-"
+        cards = [t[len(pre):] for t in str(m.get("device_order") or "").split(",") if t.startswith(pre)]
+        if cards:
+            exp = dict(m.get("expose") or {})
+            exp[master["name"]] = dict(exp.get(master["name"]) or {}, gpus=cards)
+            m["expose"] = exp
+        model_cfg = m
     normalized = _remote_local_model(model_cfg, master)
     cmd = build_llama_command(normalized, [master["name"]])
     cmd = cmd.replace(" \
   ", " ").replace('"$PORT"', str(remote_port))
     args = _cmd_to_args(cmd, master.get("os", "linux"))
     env = dict(_parse_env_exports(_device_env_exports(master)))
+    if plan:
+        out, i = [], 0
+        while i < len(args):
+            if args[i] in ("--fit", "--fit-target", "--tensor-split", "-ts"):
+                i += 2
+                continue
+            out.append(args[i])
+            i += 1
+        args = out
+        env.update({k: str(v) for k, v in (plan.get("main_env") or {}).items()})
     payload = {"port": int(remote_port), "args": args, "env": env,
                "state_key": state_key}
     # Send the exact binary the app probed. The agent otherwise re-runs
@@ -2458,6 +2495,8 @@ def remote_local_agent_payload(model_cfg, master, remote_port, state_key=None):
         if not lb.endswith(name):
             lb = f"{lb}/{name}"
         payload["llama_bin"] = lb
+    if _cascade_box_bin(model_cfg, master):
+        payload["llama_bin"] = _cascade_box_bin(model_cfg, master)
     if box_bin(model_cfg, master):
         payload["llama_bin"] = box_bin(model_cfg, master)
     return payload

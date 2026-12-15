@@ -217,6 +217,7 @@ def selection(model, machine):
 def _probe_model(model, plan_rules):
     """the model as the probe sees it: no old plan flags, placement left to the probe"""
     m = dict(model, flags=strip_plan_flags(model.get("flags"), plan_rules))
+    m.pop("cascade_plan", None)  # the probe runs every ticked card, not the old plan's layout
     m["tensor_split_mode"] = "auto"
     m["tensor_split"] = ""
     return m
@@ -784,15 +785,24 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
             return
         model = with_context(model, ctx_override)
         master, peers = rpc_manager._split_servers(model.get("servers"))
-        if not local_node.is_local(master) or master.get("os", "linux") == "windows":
-            finish("done", ok=False, detail=f"the main Cascade machine is the swap host (Linux); '{master['name']}' "
-                                            f"is not it: put the swap host first in the model's machines")
+        # the main machine is the first of the model's machines (its hardware picks): the swap host runs it
+        # here; any other box runs it through its agent, which the farm can do for a model on that box alone
+        remote_main = not local_node.is_local(master)
+        if remote_main and peers:
+            finish("done", ok=False, detail=f"a Cascade model whose main machine ('{master['name']}') is not the swap "
+                                            f"host can run on that machine alone for now: pick only "
+                                            f"{master['name']}'s hardware, or put the swap host first")
             return
-        # the probe needs the cards: a model the farm already has loaded would leave it no VRAM
-        # (every layer then fails "cannot run alone" with a cudaMalloc out of memory)
+        if not remote_main and master.get("os", "linux") == "windows":
+            finish("done", ok=False, detail=f"'{master['name']}' is the swap host but runs Windows: a local Cascade "
+                                            f"main needs Linux")
+            return
+        # the probe needs the cards: a model the farm already has loaded on them would leave it no VRAM
+        # (every layer then fails "cannot run alone" with a cudaMalloc out of memory). Only models on the
+        # machines this tune uses are unloaded.
         try:
             import swap_client
-            freed = swap_client.unload_all_running(log)
+            freed = swap_client.unload_all_running(log, machines={master["name"]} | {p["name"] for p in peers})
             if freed:
                 log(f"unloaded {len(freed)} model(s) before probing: {', '.join(freed)}")
         except Exception as e:
@@ -829,8 +839,17 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
             progress(5 + 70 * len(finished) // len(names),
                      f"probing: {len(finished)} of {len(names)} machines done")
 
-        threads = [threading.Thread(target=run, args=(probe_master, master, model_id, pmodel, master, port, cdir,
-                                                      force_probe, log, stop), daemon=True)]
+        if remote_main:
+            # probed through its agent like a stage machine; the planner runs here, from this host's install
+            local_bin = os.path.expanduser(str(model.get("llama_bin") or ""))
+
+            def probe_remote_main():
+                path, cached = probe_peer(model_id, pmodel, master, cdir, force_probe, log, stop)
+                return path, cached, local_bin
+            threads = [threading.Thread(target=run, args=(probe_remote_main, master), daemon=True)]
+        else:
+            threads = [threading.Thread(target=run, args=(probe_master, master, model_id, pmodel, master, port, cdir,
+                                                          force_probe, log, stop), daemon=True)]
         for p in peers:
             threads.append(threading.Thread(target=run, args=(probe_peer, p, model_id, pmodel, p, cdir, force_probe,
                                                               log, stop), daemon=True))
