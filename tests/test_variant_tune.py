@@ -306,3 +306,33 @@ def test_cascade_tune_stops_early_when_a_machine_cannot_see_the_model(monkeypatc
                                            [{"name": "box-a"}, {"name": "box-b"}, {"name": "box-nas"}])
     # box-b says the file is not there; box-nas's agent refuses to look, which is not "missing"
     assert len(out) == 1 and out[0].startswith("box-b has no model file at /home/user/llama-models/q.gguf")
+
+
+def test_tune_sets_threads_for_the_machine_it_runs_on(monkeypatch):
+    """CPU threads and pinning belong to the tuned machine: a config inherited from a box with another core count
+    gets its own threads, and the inherited mask is dropped"""
+    import local_node
+    monkeypatch.setattr(local_node, "is_local", lambda m: False)
+    peer = {"name": "box-b", "detected": {"cores": 10}}
+    out = tuner.fit_cpu_flags({"threads": 8, "cpu-mask": 255, "ctx-size": 4096}, peer)
+    assert out == {"threads": 10, "ctx-size": 4096}
+    # unknown core count: left alone
+    assert tuner.fit_cpu_flags({"threads": 8}, {"name": "box-x"}) == {"threads": 8}
+
+
+def test_a_config_tune_turns_off_an_inherited_cpu_mask():
+    base = {"servers": ["box-a"], "flags": {"threads": 8, "cpu-mask": 255, "ctx-size": 4096}}
+    tuned = {"servers": ["box-b"], "flags": {"threads": 10, "ctx-size": 4096}}
+    ov = tuner.variant_override(base, tuned, {"label": "c1"}, ("servers", "flags"))
+    assert ov["flags"]["threads"] == 10 and ov["flags"]["cpu-mask"] is False
+
+
+def test_cascade_plan_applies_the_main_machines_threads(monkeypatch):
+    import cascade_tune
+    import local_node
+    monkeypatch.setattr(local_node, "is_local", lambda m: False)
+    m = {"name": "box-b", "os": "linux", "detected": {"cores": 10}}
+    plan = {"main": {"args": []}, "layout": [[0, "CUDA0", 0, 9]], "ms": 40.0, "at": 4096}
+    out = cascade_tune.apply_plan({"flags": {"threads": 8, "cpu-mask": 255}, "servers": ["box-b"]},
+                                  plan, [m], {}, {})
+    assert out["flags"].get("threads") == 10 and "cpu-mask" not in out["flags"]

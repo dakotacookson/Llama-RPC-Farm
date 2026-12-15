@@ -6808,13 +6808,8 @@ function applyTuneToVariant(label, apply) {
 async function tuneVariant(card, btn) {
   const label = ((card._data || {}).label || "").trim();
   if (!label) { toast("give this config a label (Edit) before tuning it", "bad"); return; }
-  const bin = (card._data.llama_bin || $("#mo-llama-bin")?.value || "");
-  if (isCascadeBinPath(bin)) {
-    const data = await saveModelForm(btn, true, true);
-    if (!data) return;
-    tuneStart(data.model_id, null, data, label);
-    return;
-  }
+  // stock or Cascade: the form is saved first, then the tune writes its result into this config on disk
+  // (the Tune button sits outside the config editor, so a result left in the form would never be saved)
   const mid = await saveModelForm(btn, true);
   if (!mid) return;
   tuneStart(mid, null, null, label);
@@ -6880,8 +6875,19 @@ function tuneFollow(modelId, formModel, t0, opts = {}) {
             applyTuneToForm(formModel, s.winner.apply);
             toast(`Tune result is in the form for ${modelId}: review it, then Save to keep it`, "ok", 12000);
           }
-        } else if (s.ok && s.winner) toast(s.winner.engine === "cascade" ? `Tuned ${title} (Cascade): ${s.winner.summary}`
-          : `Tuned ${title}: ctx ${s.winner["ctx-size"]} split ${s.winner.split || "fit"} ub ${s.winner.ubatch} ${s.winner.tps} tok/s`, "ok");
+        } else if (s.ok && s.winner) {
+          toast(s.winner.engine === "cascade" ? `Tuned ${title} (Cascade): ${s.winner.summary}`
+            : `Tuned ${title}: ctx ${s.winner["ctx-size"]} split ${s.winner.split || "fit"} ub ${s.winner.ubatch} ${s.winner.tps} tok/s`, "ok");
+          // a config tune saved on disk: reload the open editor from disk, so a later Save does not write the
+          // pre-tune values back over the result
+          if (opts.variant && ($("#model-original-id")?.value || $("#mo-id")?.value || "").trim() === baseId) {
+            try {
+              const all = await api("GET", "/api/models");
+              const fresh = (all.models || all).find(x => x.model_id === baseId);
+              if (fresh) modelFormLoad(fresh, true);
+            } catch (_) {}
+          }
+        }
       }
     } catch (err) { /* keep polling */ }
   }, 5000);

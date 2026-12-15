@@ -684,6 +684,9 @@ def apply_plan(model, plan, machines, labels, scripts):
     main_args = plan["main"]["args"]
     model = dict(model)
     model["flags"] = merge_plan(model.get("flags"), main_args, old_rules)
+    # threads and pinning for the main machine, not the box the config inherited them from
+    import tuner
+    model["flags"] = tuner.fit_cpu_flags(model["flags"], machines[0])
     order, counts, layout = [], [], []
     for mi, card, a, b in sorted(plan["layout"], key=lambda r: r[2]):
         m = machines[mi]
