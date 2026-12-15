@@ -95,3 +95,10 @@ def test_launch_of_a_saved_config_is_handed_to_llama_swap(monkeypatch, tmp_path)
     # llama-swap down: nothing to hand to
     monkeypatch.setattr(sm, "status", lambda: {"running": False})
     assert launch_routes._swap_owned_key(req(), "local", "aibox3") is None
+
+
+def test_a_model_id_cannot_reach_outside_the_models_folder():
+    import config_loader
+    for bad in ("../settings", "..", "a/b", "a\\b", ""):
+        assert config_loader.get_model(bad) is None
+        assert config_loader.delete_model(bad) is False

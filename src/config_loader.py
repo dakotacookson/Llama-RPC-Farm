@@ -603,7 +603,16 @@ swap_groups = _YamlCollection(
 
 # ---------------- per-model configs (file-per-model, not a collection) ----
 def _model_path(model_id):
-    return os.path.join(MODELS_DIR, f"{model_id}.yaml")
+    """the config file of a model id; ValueError for an id that is not a plain file name (a request
+    body's model_id must never reach outside MODELS_DIR)"""
+    mid = str(model_id or "")
+    if not mid or mid in (".", "..") or "/" in mid or "\\" in mid or "\0" in mid:
+        raise ValueError(f"invalid model_id '{mid}'")
+    root = os.path.abspath(MODELS_DIR)
+    path = os.path.abspath(os.path.join(root, f"{mid}.yaml"))
+    if os.path.dirname(path) != root:
+        raise ValueError(f"invalid model_id '{mid}'")
+    return path
 
 
 def _is_private_visible(data, mid=None):
@@ -864,7 +873,10 @@ def _filtered_variants(data):
 
 
 def get_model(model_id):
-    path = _model_path(model_id)
+    try:
+        path = _model_path(model_id)
+    except ValueError:
+        return None
     if not os.path.exists(path):
         return None
     try:
@@ -908,7 +920,10 @@ def save_model(model_id, data):
 
 
 def delete_model(model_id):
-    path = _model_path(model_id)
+    try:
+        path = _model_path(model_id)
+    except ValueError:
+        return False
     if os.path.exists(path):
         os.remove(path)
         return True
