@@ -336,3 +336,19 @@ def test_cascade_plan_applies_the_main_machines_threads(monkeypatch):
     out = cascade_tune.apply_plan({"flags": {"threads": 8, "cpu-mask": 255}, "servers": ["box-b"]},
                                   plan, [m], {}, {})
     assert out["flags"].get("threads") == 10 and "cpu-mask" not in out["flags"]
+
+
+def test_a_stale_editor_cannot_save_over_a_newer_tune(tmp_path, monkeypatch):
+    """an editor opened before a Tune saved must not write its old copy back: the save is refused with a reason"""
+    from routes import models as model_routes
+    monkeypatch.setattr(model_routes.cfg, "_model_path", lambda mid: str(tmp_path / f"{mid}.yaml"))
+    (tmp_path / "m.yaml").write_text("model_id: m\nupdated: '2026-12-15T22:02:02'\n", encoding="utf-8")
+    old = model_routes.ModelConfigIn(model_id="m", loaded_updated="2026-12-15T21:30:00")
+    assert "changed since you opened it" in model_routes._stale_edit(old)
+    fresh = model_routes.ModelConfigIn(model_id="m", loaded_updated="2026-12-15T22:02:02")
+    assert model_routes._stale_edit(fresh) == ""
+    # no stamp (a new model, or an API client that does not send one): not checked
+    assert model_routes._stale_edit(model_routes.ModelConfigIn(model_id="m")) == ""
+    # a rename checks the file being renamed
+    ren = model_routes.ModelConfigIn(model_id="m2", original_model_id="m", loaded_updated="2026-12-15T21:30:00")
+    assert model_routes._stale_edit(ren)

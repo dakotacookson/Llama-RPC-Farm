@@ -5356,11 +5356,21 @@ async function refreshMoGroups(selected) {
   if (selected && !groups.find(g=>g.name===selected)) sel.value = "";
 }
 
+// open a saved model in the editor from the farm's CURRENT copy, never the page's cached list (a Tune or another
+// editor may have saved since the list loaded; editing the cached copy would write the old values back)
+async function openModelEditor(m) {
+  let fresh = null;
+  try { fresh = await api("GET", `/api/models/${encodeURIComponent(m.model_id)}`); } catch (_) {}
+  modelFormLoad(fresh || m, true);
+}
+
+let _moLoadedUpdated = "";
 function modelFormLoad(m, isEdit) {
   // isEdit=true only for a SAVED model via table Edit/row click. Scan fills
   // and fresh forms are new machines even with a suggested id — conflating
   // the two would hide the wizard (same bug class as the machines wizard).
   const editing = isEdit ?? Boolean(m.model_id);
+  _moLoadedUpdated = editing ? String(m.updated || "") : "";
   $("#model-original-id").value = editing ? (m.model_id || "") : "";
   $("#mo-id").value = m.model_id || "";
   $("#mo-name").value = m.name || "";
@@ -6413,6 +6423,7 @@ async function saveModelForm(btn, skipArm = false, collectOnly = false) {
     data.custom = null;
   }
   if (collectOnly) { btn.disabled = false; btn.textContent = origLabel; return data; }
+  if (isEdit && _moLoadedUpdated) data.loaded_updated = _moLoadedUpdated;
   let ok = false;
   try {
     const saved = await api("POST", "/api/models", data);
@@ -6583,7 +6594,7 @@ async function loadModels() {
         selectedModelId = m.model_id;
         body.querySelectorAll(".scan-model").forEach(r =>
           r.classList.toggle("row-selected", r.dataset.modelId === m.model_id));
-        modelFormLoad(m, true);
+        openModelEditor(m);
       };
       tr.querySelector('[data-act="check"]').onclick = (e) => testModel(m.model_id, e.currentTarget);
       const tuneBtn = tr.querySelector('[data-act="tune"]');
@@ -6636,7 +6647,7 @@ async function loadModels() {
         selectedModelId = (selectedModelId === m.model_id) ? null : m.model_id;
         body.querySelectorAll(".scan-model").forEach(r =>
           r.classList.toggle("row-selected", r.dataset.modelId === selectedModelId));
-        if (selectedModelId) modelFormLoad(m, true);
+        if (selectedModelId) openModelEditor(m);
       });
       archBody.appendChild(tr);
       if (modelIconCache[m.model_id] === undefined) pendingIcons.push({key: m.model_id});
@@ -6878,8 +6889,9 @@ function tuneFollow(modelId, formModel, t0, opts = {}) {
         } else if (s.ok && s.winner) {
           toast(s.winner.engine === "cascade" ? `Tuned ${title} (Cascade): ${s.winner.summary}`
             : `Tuned ${title}: ctx ${s.winner["ctx-size"]} split ${s.winner.split || "fit"} ub ${s.winner.ubatch} ${s.winner.tps} tok/s`, "ok");
-          // a config tune saved on disk: reload the open editor from disk, so a later Save does not write the
-          // pre-tune values back over the result
+          // the tune saved on disk: refresh the cached model list (Edit opens fresh anyway) ...
+          try { loadModels(); } catch (_) {}
+          // ... and reload an open editor from disk, so a later Save does not write the pre-tune values back
           if (opts.variant && ($("#model-original-id")?.value || $("#mo-id")?.value || "").trim() === baseId) {
             try {
               const all = await api("GET", "/api/models");
