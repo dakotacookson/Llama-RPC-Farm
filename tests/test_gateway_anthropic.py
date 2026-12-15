@@ -569,3 +569,50 @@ def test_messages_other_400_passes_through(key_table, monkeypatch):
     assert r.status_code == 400
     assert r.json() == {"error": "bad tools"}
     assert len(seq.bodies) == 1
+
+
+def test_fold_mid_system_into_previous_user_turn():
+    p = {"system": [{"type": "text", "text": "top"}],
+         "messages": [
+             {"role": "user", "content": [{"type": "text", "text": "q"}]},
+             {"role": "system", "content": "reminder"}]}
+    assert gw._has_mid_system(p)
+    out = gw._fold_mid_system(p)
+    assert [m["role"] for m in out["messages"]] == ["user"]
+    assert out["messages"][0]["content"][-1] == {"type": "text",
+                                                 "text": "reminder"}
+    assert out["system"] == p["system"]
+    assert p["messages"][1]["role"] == "system"  # original untouched
+
+
+def test_fold_mid_system_after_assistant_becomes_user():
+    p = {"messages": [
+        {"role": "user", "content": "q"},
+        {"role": "assistant", "content": "a"},
+        {"role": "system", "content": [{"type": "text", "text": "r"}]}]}
+    out = gw._fold_mid_system(p)
+    assert [m["role"] for m in out["messages"]] == [
+        "user", "assistant", "user"]
+    assert out["messages"][2]["content"] == [{"type": "text", "text": "r"}]
+
+
+def test_messages_mid_system_is_folded_before_forwarding(key_table,
+                                                         monkeypatch):
+    seq = _SeqClient([FakeResp(b'{"type":"message","content":[]}')])
+    monkeypatch.setattr(gw, "client", seq)
+    monkeypatch.setattr(gw, "request_key_name", lambda r: "")
+
+    async def _canon(mid):
+        return mid
+    monkeypatch.setattr(gw, "canonical_model", _canon)
+
+    c = TestClient(gw.app)
+    r = c.post("/v1/messages",
+               headers={"content-type": "application/json",
+                        "x-api-key": SCOPED},
+               json={"model": "m1", "max_tokens": 5, "messages": [
+                   {"role": "user", "content": "q"},
+                   {"role": "system", "content": "r"}]})
+    assert r.status_code == 200
+    sent = json.loads(seq.bodies[0])
+    assert [m["role"] for m in sent["messages"]] == ["user"]

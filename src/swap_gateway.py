@@ -689,6 +689,46 @@ def _effort_retry_level(err_text: str, payload) -> str:
     return "" if level == want else level
 
 
+# Mid-conversation system messages. Claude Code (beta
+# "mid-conversation-system") can put {"role": "system"} entries inside
+# `messages`. llama-server passes them to the chat template in place, and
+# most templates (Qwen's included) raise "System message must be at the
+# beginning". Fold each one into the user turn before it as extra text
+# blocks (or turn it into a user turn), leaving the top-level `system`
+# untouched so the cached prompt prefix stays stable.
+def _has_mid_system(payload) -> bool:
+    msgs = payload.get("messages") if isinstance(payload, dict) else None
+    return isinstance(msgs, list) and any(
+        isinstance(m, dict) and m.get("role") == "system" for m in msgs)
+
+
+def _as_blocks(content) -> list:
+    if isinstance(content, list):
+        return [b for b in content if b is not None]
+    if content is None or content == "":
+        return []
+    return [{"type": "text", "text": str(content)}]
+
+
+def _fold_mid_system(payload: dict) -> dict:
+    out = []
+    for m in payload.get("messages") or []:
+        if not (isinstance(m, dict) and m.get("role") == "system"):
+            out.append(m)
+            continue
+        blocks = [b for b in _as_blocks(m.get("content"))
+                  if not isinstance(b, dict) or b.get("type") == "text"]
+        if not blocks:
+            continue
+        prev = out[-1] if out else None
+        if isinstance(prev, dict) and prev.get("role") == "user":
+            out[-1] = dict(prev, content=_as_blocks(prev.get("content"))
+                           + blocks)
+        else:
+            out.append({"role": "user", "content": blocks})
+    return dict(payload, messages=out)
+
+
 async def _model_lookup(raw_id: str, allow):
     """One model from the caller's /v1/models view, in a shape both the
     Anthropic (type/display_name/created_at) and OpenAI (object/created/
@@ -810,6 +850,10 @@ async def proxy(request: Request, path: str):
     # usage tracking identity (key NAME) — resolve BEFORE the hop; the
     # collector never sees raw tokens
     _orig_payload = dict(payload) if (_scope and _json_body) else None
+    if (_orig_payload is not None and req_path.startswith("/v1/messages")
+            and _has_mid_system(_orig_payload)):
+        _orig_payload = _fold_mid_system(_orig_payload)
+        body = json.dumps(_orig_payload, separators=(",", ":")).encode()
     import usage_collector as _uc
     _urec = request_key_record(request)
     _uname = request_key_name(request)
