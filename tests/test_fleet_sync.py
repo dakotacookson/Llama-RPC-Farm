@@ -117,3 +117,30 @@ def test_an_admin_with_a_scoped_model_list_sees_unmanaged_servers(monkeypatch):
             assert len(swap_routes._unmanaged_for_caller()) == n
         finally:
             access._raw_key_record.reset(tok)
+
+
+def test_store_roots_for_a_machine_come_from_settings(monkeypatch):
+    import model_sync
+    monkeypatch.setattr(model_sync.path_resolver, "_load_stores", lambda: {
+        "llm-models": {"linux": "/mnt/nas/llm-models", "windows": "\\\\nas\\models"},
+        "other": {"linux": "/srv/models"}})
+    monkeypatch.setattr(model_sync, "effective_model_dir", lambda m, s=None: "")
+    assert model_sync.store_roots_for({"name": "box-b", "os": "linux"}) == ["/mnt/nas/llm-models", "/srv/models"]
+    assert model_sync.store_roots_for({"name": "box-d", "os": "windows"}) == ["\\\\nas\\models"]
+
+
+def test_an_agent_refusing_a_store_path_is_sent_the_store_and_asked_again(monkeypatch):
+    import agent_client
+    import model_sync
+    sent, calls = [], []
+    monkeypatch.setattr(model_sync, "store_roots_for", lambda m, s=None: ["/mnt/nas/llm-models"])
+    monkeypatch.setattr(agent_client, "set_store_roots", lambda m, roots, timeout=8.0: sent.append(roots))
+
+    def request(m, method, path, body=None, timeout=6.0, **k):
+        calls.append(path)
+        if not sent:
+            raise agent_client.AgentError('agent HTTP 400: {"error":"path outside allowed roots"}')
+        return {"is_file": True}
+    monkeypatch.setattr(agent_client, "_request", request)
+    assert agent_client.file_stat({"name": "box-b"}, "/mnt/nas/llm-models/m/x.gguf") == {"is_file": True}
+    assert sent == [["/mnt/nas/llm-models"]] and len(calls) == 2
