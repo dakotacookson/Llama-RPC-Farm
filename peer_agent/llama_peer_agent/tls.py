@@ -23,11 +23,55 @@ TLS_PORT_LEGACY_BASE = 53500
 PROXY_DIR = ".llama-peer-agent/tls"
 
 
+TLS_FILES = ("server.crt", "server.key", "ca.crt", "https.enabled")
+
+
+def _legacy_tls_dirs() -> list:
+    """Windows agent running as SYSTEM: the per-user TLS folders an earlier agent (started in a user's
+    session) paired into; the logged-in user's first, then every profile, newest certificate first"""
+    from . import winuser
+    if not winuser.is_system():
+        return []
+    rel = Path(".cache") / "llama-wrapper" / "tls"
+    out = []
+    home = winuser.console_user_home()
+    if home:
+        out.append(Path(home) / rel)
+    users = Path(os.environ.get("SystemDrive", "C:") + "\\") / "Users"
+    try:
+        found = [u / rel for u in users.iterdir() if (u / rel / "server.crt").is_file()]
+    except OSError:
+        found = []
+    found.sort(key=lambda d: (d / "server.crt").stat().st_mtime, reverse=True)
+    out += [d for d in found if d not in out]
+    return out
+
+
+def _adopt_legacy_tls(d: Path) -> None:
+    """copy a paired certificate set into an empty TLS folder: the Windows update restarts the agent through
+    its SYSTEM task, whose home is not the user's, and an agent with no certificate serves no HTTPS (the farm,
+    which talks mTLS to it, then cannot reach it at all)"""
+    if (d / "server.crt").is_file():
+        return
+    for src in _legacy_tls_dirs():
+        if not ((src / "server.crt").is_file() and (src / "server.key").is_file()):
+            continue
+        for name in TLS_FILES:
+            if (src / name).is_file():
+                (d / name).write_bytes((src / name).read_bytes())
+        return
+
+
 def tls_dir(config: AgentConfig) -> Path:
     root = (Path(config.state_dir).expanduser() if config.state_dir
             else Path.home() / ".cache" / "llama-wrapper")
     d = root / "tls"
     d.mkdir(parents=True, exist_ok=True)
+    if not config.state_dir:
+        try:
+            _adopt_legacy_tls(d)
+        except OSError:
+            pass
     return d
 
 
