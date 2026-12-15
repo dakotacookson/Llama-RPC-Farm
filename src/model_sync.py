@@ -192,6 +192,28 @@ def _join(root, rest, osname):
     return root.rstrip("/") + "/" + rest
 
 
+def store_roots_for(machine, settings=None):
+    """the model folders this machine reads models from, as the farm's Settings define them: every model store
+    root (e.g. the NAS mount) for the machine's OS, plus its own model folder in sync mode"""
+    osname = str((machine or {}).get("os") or "linux").lower()
+    out = []
+    try:
+        stores = path_resolver._load_stores() or {}
+    except Exception:
+        stores = {}
+    for roots in stores.values():
+        root = (roots or {}).get(osname) if isinstance(roots, dict) else None
+        if root and str(root).strip() and str(root) not in out:
+            out.append(str(root).strip())
+    try:
+        own = effective_model_dir(machine, settings)
+    except Exception:
+        own = ""
+    if own and own not in out:
+        out.append(own)
+    return out
+
+
 def resolve_model_path(machine, base_path, settings=None):
     """The path the target machine will actually read the model from."""
     if not base_path:

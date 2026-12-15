@@ -43,6 +43,7 @@ class VariantIn(pydantic.BaseModel):
     fit_margin: int | None = None
     fit_ram_allow: int | None = None
     llama_bin: str | None = None
+    base_path: str | None = None            # this config's own model file (e.g. the NAS copy on another box)
     expose: dict | None = None
     flags: dict | None = None
     pinned: bool | None = None

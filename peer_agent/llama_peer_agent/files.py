@@ -17,8 +17,59 @@ class AgentFileError(RuntimeError):
     pass
 
 
+STORE_ROOTS_FILE = "store_roots.json"
+MAX_STORE_ROOTS = 32
+
+
+def _store_roots_path(config: AgentConfig) -> Path:
+    base = (Path(config.state_dir).expanduser() if config.state_dir
+            else Path.home() / ".cache" / "llama-wrapper")
+    return base / STORE_ROOTS_FILE
+
+
+def store_roots(config: AgentConfig) -> list[str]:
+    """the model store folders the farm sent (its Settings model store / NAS mount and this machine's model
+    folder, resolved for this machine), kept across restarts"""
+    import json
+    try:
+        data = json.loads(_store_roots_path(config).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    return [str(p) for p in (data.get("roots") or []) if isinstance(p, str) and p.strip()]
+
+
+def _is_drive_or_fs_root(p) -> bool:
+    return bool(p.anchor) and str(p) == p.anchor
+
+
+def set_store_roots(config: AgentConfig, roots) -> dict:
+    """replace the farm's model store folders. Each must be an absolute folder below a drive or share, never a
+    filesystem root (that would open the whole disk)"""
+    import json
+    if not isinstance(roots, list) or len(roots) > MAX_STORE_ROOTS:
+        raise AgentFileError(f"roots must be a list of at most {MAX_STORE_ROOTS} paths")
+    out = []
+    for raw in roots:
+        if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
+            raise AgentFileError("each root must be a non-empty path")
+        # validated as text only (no ~ expansion, no filesystem access): an absolute folder, not a disk root
+        from pathlib import PurePath
+        p = PurePath(os.path.normpath(raw.strip()))
+        if not p.is_absolute():
+            raise AgentFileError(f"root must be absolute: {raw}")
+        if _is_drive_or_fs_root(p):
+            raise AgentFileError(f"root cannot be a filesystem root: {raw}")
+        if str(p) not in out:
+            out.append(str(p))
+    f = _store_roots_path(config)
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps({"roots": out}), encoding="utf-8")
+    return {"roots": out}
+
+
 def _roots(config: AgentConfig) -> list[Path]:
     roots = [Path.home()] + [Path(p).expanduser() for p in config.model_roots]
+    roots += [Path(p) for p in store_roots(config)]
     home = winuser.user_home(config)
     if home != Path.home():
         roots.append(home)
