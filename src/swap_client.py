@@ -48,14 +48,44 @@ def _swap_host_unload(model_id: str):
         return {"ok": False, "error": str(e)}
 
 
-def unload_all_running(log=None):
+def _deployment_machines(key, host):
+    """the machines a running swap entry holds: its servers, plus the swap host unless it runs on one
+    other box alone (remote local mode). None when the entry cannot be resolved."""
+    try:
+        merged, _base, _label = swap_manager.resolve_deployment(key)
+    except Exception:
+        return None
+    servers = set((merged or {}).get("servers") or [])
+    if not servers:
+        return None
+    if not (len(servers) == 1 and host not in servers):
+        servers.add(host)
+    return servers
+
+
+def unload_all_running(log=None, machines=None):
     """Unload every model llama-swap has running on the swap host (each through _swap_host_unload, so
     cmdStop runs and Cascade stages/RPC servers go with it). For jobs that need the cards free, like a
-    Cascade tune's probe. Returns the ids it unloaded; swap down means nothing is loaded: returns []."""
+    Cascade tune's probe. machines: only models that use one of these machines (an entry that cannot be
+    resolved is unloaded too, to be safe). Returns the ids it unloaded; swap down means nothing is
+    loaded: returns []."""
     st = swap_manager.status()
     if not st.get("running"):
         return []
     running = [r.get("model") for r in (_swap_api_get(st, "/running").get("running") or []) if r.get("model")]
+    if machines is not None:
+        try:
+            host = swap_manager.load_settings().get("host")
+        except Exception:
+            host = None
+        keep = []
+        for mid in running:
+            held = _deployment_machines(mid, host)
+            if held is None or held & set(machines):
+                keep.append(mid)
+            elif log:
+                log(f"leaving {mid} loaded: it does not use {', '.join(sorted(machines))}")
+        running = keep
     done = []
     for mid in running:
         if log:

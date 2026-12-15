@@ -161,10 +161,42 @@ async def swap_loaded_models(request: Request):
         from swap_gateway import _mid_allowed
         return [i for i in ids if _mid_allowed(i, allow)]
     try:
-        return {"loaded": await run_in_threadpool(fetch),
-                "running": True, "host": st["host"], "port": st["port"]}
+        out = {"loaded": await run_in_threadpool(fetch),
+               "running": True, "host": st["host"], "port": st["port"]}
     except Exception as e:
         return {"loaded": [], "running": True, "error": str(e)}
+    out["unmanaged"] = await run_in_threadpool(_unmanaged_for_caller)
+    return out
+
+
+def _unmanaged_for_caller():
+    """llama servers the peer agents run that llama-swap does not manage (fleet_sync), for callers who
+    see every model; a scoped key sees none (another household member's servers are not theirs)."""
+    import access as _a
+    if not ((_a.gate_open() and _a.view_allow() is None) or _a.admin_sees_everything()):
+        return []
+    try:
+        import fleet_sync
+        return fleet_sync.inventory()["unmanaged"]
+    except Exception:
+        return []
+
+
+class UnmanagedStopIn(pydantic.BaseModel):
+    machine: str
+    port: int
+
+
+@router.post("/api/swap/unmanaged/stop")
+async def swap_unmanaged_stop(body: UnmanagedStopIn):
+    """Stop a llama server a peer agent runs outside llama-swap (admin: not a surface write)."""
+    import fleet_sync
+    try:
+        return await run_in_threadpool(fleet_sync.stop_unmanaged, body.machine, body.port)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e)) from None
+    except Exception as e:
+        raise HTTPException(status_code=502, detail=f"stop failed: {e}") from None
 
 
 # ---------------- llama-swap activity & performance ----------------

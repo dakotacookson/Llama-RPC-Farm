@@ -1219,3 +1219,59 @@ def test_env_file_migrates_legacy(monkeypatch, tmp_path):
     p = agent_cfg._ensure_env_file()
     assert p == new
     assert new.read_text(encoding="utf-8") == old.read_text(encoding="utf-8")
+
+
+def test_start_llama_serves_the_cascade_server_binary(monkeypatch, tmp_path):
+    """the Cascade engine's llama-cascade-server is a llama server to the agent: an allowed
+    llama_bin override, listed and stopped with llama-server"""
+    from llama_peer_agent import processes as p
+    c = AgentConfig(token="t", state_dir=str(tmp_path), log_dir=str(tmp_path))
+    good = tmp_path / "llama-cascade-server"
+    good.write_text("")
+    bad = tmp_path / "some-other-binary"
+    bad.write_text("")
+    monkeypatch.setattr(p, "_port_open", lambda port: False)
+    monkeypatch.setattr(p, "list_llama_processes", lambda: [])
+    monkeypatch.setattr(p.files, "_path", lambda cfg, raw, write=False: __import__("pathlib").Path(raw))
+    seen = {}
+
+    class Proc:
+        pid = 9
+        def poll(self): return 1
+    monkeypatch.setattr(p.subprocess, "Popen", lambda cmd, *a, **k: seen.update(cmd=cmd) or Proc())
+    p.start_llama(c, 8081, ["-m", "/x"], {}, "k", llama_bin=str(good))
+    assert seen["cmd"][0] == str(good)
+    with pytest.raises(p.AgentProcessError, match="llama-server"):
+        p.start_llama(c, 8081, ["-m", "/x"], {}, "k", llama_bin=str(bad))
+    assert "llama-cascade-server" in p.LLAMA_SERVER_NAMES
+    assert "llama-cascade-server.exe" in p.LLAMA_SERVER_NAMES
+
+
+def test_start_llama_stops_a_stale_copy_of_the_same_deployment(monkeypatch, tmp_path):
+    """the state file holds the port a deployment last ran on; a start on a new port stops a copy
+    still running on the old one, which would otherwise lose its only record (and hold the cards)"""
+    from llama_peer_agent import processes as p
+    c = AgentConfig(token="t", state_dir=str(tmp_path), log_dir=str(tmp_path))
+    state = p._llama_state_path(c, "m--DAD")
+    state.parent.mkdir(parents=True, exist_ok=True)
+    state.write_text("52459", encoding="utf-8")
+    running = [{"pid": 7, "port": 52459, "cmd": "x"}, {"pid": 8, "port": 52017, "cmd": "y"}]
+    monkeypatch.setattr(p, "list_llama_processes", lambda: list(running))
+    monkeypatch.setattr(p, "_port_open", lambda port: False)
+    stopped = []
+    monkeypatch.setattr(p, "stop_llama_port", lambda cfg, port, state_key=None: stopped.append(port) or
+                        running.__delitem__(0) or {})
+    monkeypatch.setattr(p, "llama_binary", lambda cfg: "/bin/llama-server")
+
+    class Proc:
+        pid = 9
+        def poll(self): return None
+    monkeypatch.setattr(p.subprocess, "Popen", lambda *a, **k: Proc())
+    monkeypatch.setattr(p.time, "sleep", lambda s: None)
+    res = p.start_llama(c, 52456, ["-m", "/x"], {}, "m--DAD")
+    assert stopped == [52459] and res["stopped_stale"] == [52459]
+    assert state.read_text(encoding="utf-8") == "52456"
+    # another deployment's server is never touched; no state key, nothing stopped
+    stopped.clear()
+    p.start_llama(c, 52460, ["-m", "/x"], {}, None)
+    assert stopped == []

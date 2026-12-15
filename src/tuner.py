@@ -407,7 +407,8 @@ def running_tunes():
     tune's result back into the form it was started from"""
     with _JOB_LOCK:
         return [{"model_id": mid, "engine": j.get("engine", "stock"), "started": j.get("started"),
-                 "form": j.get("form")}
+                 "form": j.get("form"), "variant": j.get("variant"), "base_model": j.get("base_model"),
+                 "title": j.get("title")}
                 for mid, j in _JOBS.items() if j.get("state") == "running"]
 
 
@@ -753,7 +754,8 @@ def _pick_port(wanted):
 
 
 def start_tune(model_id, target_tps=None, port=18399,
-               try_mtp_off=True, force_probe=False, ctx_size=None, form_model=None):
+               try_mtp_off=True, force_probe=False, ctx_size=None, form_model=None,
+               variant=None):
     """Background tune: math estimate -> staged live search
     (ctx, then MTP, then ubatch, then fallbacks). Saves winner.
     target None = topology default (25 local single-box, 20 over RPC).
@@ -765,6 +767,9 @@ def start_tune(model_id, target_tps=None, port=18399,
     saves nothing and hands the result back for the form."""
     import rpc_manager  # deferred: imports config_loader too
     import cascade_tune
+    if (variant or "").strip():
+        return _start_variant_tune(model_id, variant.strip(), target_tps, port, try_mtp_off,
+                                   force_probe, form_model)
     if form_model is not None and cascade_tune.is_cascade_bin(form_model.get("llama_bin")):
         model = dict(form_model, model_id=model_id)
     else:
@@ -1886,6 +1891,183 @@ def trial_signature(trial):
             "swa" if f.get("swa-full") else "-")
 
 
+# ---------------- tuning an additional config (variant) ----------------
+# A variant is tuned as a full config of its own: the base model with the
+# variant's overrides applied. The stock tuner runs on a scratch copy
+# (hidden from listings by its __tune_tmp name) and the winner is written
+# back into the variant as overrides; a Cascade variant is tuned the way a
+# Cascade form is (nothing saved) and the result goes back to the form's
+# variant for the user to review and Save.
+
+# what the stock winner sets (safe defaults + _save_winner)
+STOCK_VARIANT_FIELDS = ("flags", "tensor_split_mode", "tensor_split", "device_order",
+                        "device_order_policy", "fit_margin", "fit_ram_allow", "expose")
+
+
+def variant_job_id(model_id, label):
+    """the tune job (and scratch config) id of a model's additional config"""
+    safe = "".join(c if c.isalnum() or c in "-_" else "-" for c in label).strip("-") or "variant"
+    return f"{model_id}__tune_tmp_v_{safe}"
+
+
+def _same_value(a, b):
+    if a == b:
+        return True
+    if (a in ("on", True)) and (b in ("on", True)):
+        return True
+    if a is None or b is None:
+        return False
+    if isinstance(a, (list, dict)) or isinstance(b, (list, dict)):
+        return False
+    return str(a) == str(b)
+
+
+def variant_override(base, tuned, prev, fields):
+    """the variant entry that turns `base` into `tuned` for the given fields: a field equal to the
+    base's is inherited (None); flags keep only those that differ, and a base flag the tuned config
+    dropped becomes False (not passed). Everything else in prev (label, LB, ttl, ...) stays."""
+    out = dict(prev or {})
+    for k in fields:
+        if k == "flags":
+            bf = base.get("flags") or {}
+            tf = tuned.get("flags") or {}
+            fl = {fk: fv for fk, fv in tf.items() if fk not in bf or not _same_value(fv, bf[fk])}
+            for fk, fv in bf.items():
+                if fk not in tf and fv not in (False, None, ""):
+                    fl[fk] = False
+            out["flags"] = fl or None
+        elif k == "cascade_plan":
+            out["cascade_plan"] = tuned.get("cascade_plan")
+        elif k in ("servers", "device_order"):
+            # always explicit: the form sends a config's machines as a list, and an empty one is no machines
+            out[k] = tuned.get(k)
+        elif k in tuned:
+            out[k] = None if _same_value(tuned.get(k), base.get(k)) else tuned.get(k)
+    return out
+
+
+def _variant_entry(model, label):
+    for v in (model.get("variants") or []):
+        if isinstance(v, dict) and (v.get("label") or "").strip() == label:
+            return v
+    return None
+
+
+def _start_variant_tune(model_id, label, target_tps, port, try_mtp_off, force_probe, form_model):
+    import rpc_manager
+    import cascade_tune
+    base = form_model if form_model is not None else cfg.get_model(model_id)
+    if base is None:
+        raise ValueError(f"model '{model_id}' not found")
+    base = dict(base, model_id=model_id)
+    prev = _variant_entry(base, label)
+    if prev is None:
+        raise ValueError(f"additional config '{label}' not found on '{model_id}': save it first")
+    merged = dict(rpc_manager._resolve_variant(base, label))
+    merged.pop("_variant_label", None)
+    if not merged.get("servers"):
+        raise ValueError(f"'{label}': no servers selected — pick hardware for this config first")
+    # the plan whose flags the tune replaces (its override-tensor rules are dropped, the user's stay)
+    old_plan = prev.get("cascade_plan") or base.get("cascade_plan")
+    if old_plan:
+        merged["cascade_plan"] = old_plan
+    job_id = variant_job_id(model_id, label)
+    title = f"{model_id} ({label})"
+    if cascade_tune.is_cascade_bin(merged.get("llama_bin")):
+        # no form (the API, scripts): the plan is saved into the config; from the form it goes back to the card
+        st = cascade_tune.start(job_id, port, force_probe, model=merged,
+                                variant={"base": base, "prev": prev, "label": label,
+                                         "save": form_model is None})
+        return dict(st, job_id=job_id, title=title, variant=label, base_model=model_id)
+    if form_model is not None and cfg.get_model(model_id) is None:
+        raise ValueError(f"model '{model_id}' not found (save the form first)")
+    if target_tps is None:
+        try:
+            _master, _peers = rpc_manager._split_servers(merged.get("servers"))
+            target_tps = TARGET_TPS_LOCAL if not _peers else TARGET_TPS_RPC
+        except ValueError:
+            target_tps = TARGET_TPS_DEFAULT
+    with _JOB_LOCK:
+        if _JOBS.get(job_id, {}).get("state") == "running":
+            return dict(job_status(job_id), job_id=job_id, title=title)
+        port = _pick_port(port)
+        _JOBS[job_id] = {"model_id": job_id, "state": "running", "log": [],
+                         "target_tps": target_tps, "port": port, "started": time.time(),
+                         "variant": label, "base_model": model_id, "title": title, "writeback": True,
+                         "progress": {"pct": 1, "step": "starting", "items": {}}}
+    scratch = {k: v for k, v in merged.items() if k not in ("cascade_plan", "_file")}
+    scratch.pop("private", None)  # the scratch copy is internal; the base keeps its gate
+    cfg.save_model(job_id, scratch)
+    _log(job_id, f"tuning additional config '{label}' of {model_id} (tune port {port})")
+    t = threading.Thread(target=_variant_tune_worker,
+                         args=(job_id, model_id, label, target_tps, port, try_mtp_off),
+                         daemon=True)
+    with _JOB_LOCK:
+        _JOBS[job_id]["thread"] = t
+    t.start()
+    return dict(job_status(job_id), job_id=job_id, title=title)
+
+
+def save_variant_entry(model_id, label, entry):
+    """write a tuned config's entry into the saved model (None values = inherited, left out)"""
+    base = cfg.get_model(model_id)
+    if base is None or _variant_entry(base, label) is None:
+        raise ValueError(f"'{model_id}' or its config '{label}' was removed during the tune")
+    base["variants"] = [{k: v for k, v in entry.items() if v is not None}
+                        if (isinstance(v0, dict) and (v0.get("label") or "").strip() == label) else v0
+                        for v0 in base["variants"]]
+    cfg.save_model(model_id, base)
+
+
+def _variant_tune_worker(job_id, model_id, label, target_tps, port, try_mtp_off):
+    """the stock tune on the scratch copy, then its winner written back into the variant"""
+    try:
+        _tune_worker(job_id, target_tps, port, try_mtp_off)
+        j = _job(job_id) or {}
+        if not j.get("winner"):
+            return
+        tuned = cfg.get_model(job_id)
+        base = cfg.get_model(model_id)
+        prev = _variant_entry(base or {}, label)
+        if not tuned or base is None or prev is None:
+            _log(job_id, f"result NOT saved: '{model_id}' or its config '{label}' was removed during the tune")
+            with _JOB_LOCK:
+                _JOBS[job_id]["ok"] = False
+                _JOBS[job_id]["detail"] = "the model or this config was removed during the tune: result not saved"
+            return
+        new = variant_override(base, tuned, prev, STOCK_VARIANT_FIELDS)
+        base["variants"] = [{k: v for k, v in new.items() if v is not None}
+                            if (isinstance(v0, dict) and (v0.get("label") or "").strip() == label) else v0
+                            for v0 in base["variants"]]
+        cfg.save_model(model_id, base)
+        _log(job_id, f"winner saved into config '{label}' of {model_id}")
+        try:
+            import swap_manager as _sm
+            _pushed = _sm.push_scripts()
+            _log(job_id, f"swap scripts pushed ({len(_pushed.get('written', []))} files)")
+        except Exception as e:
+            _log(job_id, f"swap push failed: {e} — relaunch swap from the UI to pick up the winner")
+    except Exception as e:
+        _log(job_id, f"saving the winner into '{label}' failed: {e}")
+        with _JOB_LOCK:
+            _JOBS[job_id].update({"state": "done", "ok": False, "detail": f"saving the result failed: {e}"})
+    finally:
+        try:
+            cfg.delete_model(job_id)
+        except Exception:
+            pass
+        with _JOB_LOCK:
+            j = _JOBS.get(job_id)
+            if j is not None:
+                j["state"] = "done"
+                j.setdefault("ok", False)
+                j.setdefault("progress", {"items": {}}).update(pct=100, step="done")
+
+
+class _ExitWorker(Exception):
+    """a tune stopped on purpose (cancel / target reached): the worker returns quietly"""
+
+
 def _tune_worker(model_id, target_tps, port, try_mtp_off):
     import rpc_manager
     import copy
@@ -1901,6 +2083,12 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
 
     def finish(state, **kw):
         with _JOB_LOCK:
+            if state != "running" and _JOBS[model_id].get("writeback"):
+                # a variant tune: _variant_tune_worker writes the winner into the
+                # variant and only then ends the job
+                _JOBS[model_id].update(kw)
+                _JOBS[model_id].setdefault("progress", {"items": {}}).update(pct=99, step="saving into the config")
+                return
             _JOBS[model_id].update({"state": state, **kw})
             if state != "running":
                 _JOBS[model_id].setdefault("progress", {"items": {}}).update(pct=100, step=state)
@@ -2227,9 +2415,6 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
         # Signature covers every tuned dimension; stages share it, so a
         # THOROUGH candidate equal to an already-measured LIGHT rung (or
         # to the model's own current config) skips with a log line.
-        class _ExitWorker(Exception):
-            pass
-
         _measured = []
 
         _sig = trial_signature

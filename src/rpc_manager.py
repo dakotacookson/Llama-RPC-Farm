@@ -118,11 +118,12 @@ def local_port_for(model_id, peer_name):
     base = LOCAL_PORT_BASE
     h = int(hashlib.md5(f"{model_id}\0{peer_name}".encode()).hexdigest(), 16)
     with _LOCAL_PORT_LOCK:
-        taken = {t.get("_local_port_of") for t in _LOCAL_PORT_REGISTRY}
+        reg = _local_port_registry()
+        taken = {t.get("_local_port_of") for t in reg}
         port = base + (h % RPC_PORT_RANGE)
         for _ in range(RPC_PORT_RANGE):
             if port not in taken:
-                _LOCAL_PORT_REGISTRY.append({"_local_port_of": port})
+                reg.append({"_local_port_of": port})
                 return port
             port = port + 1 if port < base + RPC_PORT_RANGE else base
     raise ValueError(
@@ -148,20 +149,32 @@ def _port_match_re(token):
 # MUST be cleared at the start of every plan (reset_local_ports) or it
 # accumulates across pushes and shifts every model's port upward by one
 # each time — which regenerates scripts/config and churns live servers.
-_LOCAL_PORT_REGISTRY: list = []
+# The registry is PER THREAD: plans built at the same time (a config push,
+# the plan preview, the mTLS endpoint refresh) must not see each other's
+# ports, or one plan's ports shift up by the other's and a loaded model's
+# port moves under it (observed: a remote-local model moved 52459 -> 52456
+# between pushes and its running server was orphaned).
+_LOCAL_PORT_TLS = threading.local()
 _LOCAL_PORT_LOCK = threading.Lock()
+
+
+def _local_port_registry():
+    reg = getattr(_LOCAL_PORT_TLS, "registry", None)
+    if reg is None:
+        reg = _LOCAL_PORT_TLS.registry = []
+    return reg
 
 
 def reset_local_ports():
     """Start a fresh local-port plan. Call once at the top of launch_plan."""
     with _LOCAL_PORT_LOCK:
-        _LOCAL_PORT_REGISTRY.clear()
+        _local_port_registry().clear()
 
 
 def reserve_local_port(port):
     """Reserve an explicitly configured local port inside the current plan."""
     with _LOCAL_PORT_LOCK:
-        _LOCAL_PORT_REGISTRY.append({"_local_port_of": int(port)})
+        _local_port_registry().append({"_local_port_of": int(port)})
 
 
 def _swap_state_file(model_id):
@@ -2438,14 +2451,51 @@ def box_bin(model_cfg, machine):
     return str(((model_cfg or {}).get("llama_bins") or {}).get(name) or "").strip()
 
 
+def _cascade_box_bin(model_cfg, master):
+    """the Cascade server on a box for a Cascade model with no per-box override: the machine's own
+    cascade_bin, else (Linux/macOS, same layout on every box) the model's llama_bin path"""
+    import cascade_tune
+    if not cascade_tune.is_cascade_model(model_cfg):
+        return ""
+    own = str(master.get("cascade_bin") or "").strip()
+    if own:
+        return own
+    if master.get("os", "linux") == "windows":
+        return ""
+    return str(model_cfg.get("llama_bin") or "").strip()
+
+
 def remote_local_agent_payload(model_cfg, master, remote_port, state_key=None):
-    """Structured /llama/start payload for a native single-box deployment."""
+    """Structured /llama/start payload for a native single-box deployment.
+    A Cascade model runs the Cascade server there; with a Tune plan, its main server as the plan
+    says (its --cascade-* flags place the layers, so fit/tensor split stay out; plan env added)."""
+    import cascade_launch
+    plan = (model_cfg.get("cascade_plan") or {}) if cascade_launch.applies(model_cfg) else {}
+    if plan:
+        m = cascade_launch.main_model(model_cfg, master)
+        pre = f"{master['name']}-"
+        cards = [t[len(pre):] for t in str(m.get("device_order") or "").split(",") if t.startswith(pre)]
+        if cards:
+            exp = dict(m.get("expose") or {})
+            exp[master["name"]] = dict(exp.get(master["name"]) or {}, gpus=cards)
+            m["expose"] = exp
+        model_cfg = m
     normalized = _remote_local_model(model_cfg, master)
     cmd = build_llama_command(normalized, [master["name"]])
     cmd = cmd.replace(" \
   ", " ").replace('"$PORT"', str(remote_port))
     args = _cmd_to_args(cmd, master.get("os", "linux"))
     env = dict(_parse_env_exports(_device_env_exports(master)))
+    if plan:
+        out, i = [], 0
+        while i < len(args):
+            if args[i] in ("--fit", "--fit-target", "--tensor-split", "-ts"):
+                i += 2
+                continue
+            out.append(args[i])
+            i += 1
+        args = out
+        env.update({k: str(v) for k, v in (plan.get("main_env") or {}).items()})
     payload = {"port": int(remote_port), "args": args, "env": env,
                "state_key": state_key}
     # Send the exact binary the app probed. The agent otherwise re-runs
@@ -2458,6 +2508,8 @@ def remote_local_agent_payload(model_cfg, master, remote_port, state_key=None):
         if not lb.endswith(name):
             lb = f"{lb}/{name}"
         payload["llama_bin"] = lb
+    if _cascade_box_bin(model_cfg, master):
+        payload["llama_bin"] = _cascade_box_bin(model_cfg, master)
     if box_bin(model_cfg, master):
         payload["llama_bin"] = box_bin(model_cfg, master)
     return payload
@@ -2978,8 +3030,31 @@ def _resolve_variant(model, variant_label):
             merged["model_id"] = model.get("model_id")
             merged["name"] = model.get("name") or model.get("model_id")
             merged["_variant_label"] = variant_label.strip()
+            _variant_cascade_plan(model, var, merged)
             return merged
     raise ValueError(f"variant '{variant_label}' not found for model '{model.get('model_id')}'")
+
+
+def _variant_cascade_plan(model, var, merged):
+    """A variant's Cascade plan: its own (Tune on the variant put it there), else the base model's
+    plan while the variant still runs the placement that plan was made for (same binary, machines,
+    chips, split, context). A base plan that does not fit is dropped, with the flags it added, so
+    the variant never launches with another placement's layer map."""
+    own = var.get("cascade_plan")
+    if own:
+        merged["cascade_plan"] = own
+        return
+    plan = merged.pop("cascade_plan", None)
+    if not plan:
+        return
+    import cascade_tune
+    have = cascade_tune.placement_of(merged)
+    want = plan.get("placement") or cascade_tune.placement_of(model)
+    if cascade_tune.is_cascade_bin(merged.get("llama_bin")) and all(
+            have.get(k) == want.get(k) for k in ("llama_bin", "servers", "device_order", "tensor_split", "ctx")):
+        merged["cascade_plan"] = plan
+    else:
+        merged["flags"] = cascade_tune.strip_plan_flags(merged.get("flags") or {}, plan.get("ot_rules") or [])
 
 
 def _launch_model_remote_local(model, master, peers, port):
