@@ -1282,14 +1282,14 @@ def test_a_system_agent_adopts_the_users_paired_certificate(monkeypatch, tmp_pat
     paired with in the user's profile, not come up with none (the farm then cannot reach it)"""
     from llama_peer_agent import tls, winuser
     from llama_peer_agent.config import AgentConfig
-    user_tls = tmp_path / "Users" / "zazit" / ".cache" / "llama-wrapper" / "tls"
+    user_tls = tmp_path / "Users" / "someuser" / ".cache" / "llama-wrapper" / "tls"
     user_tls.mkdir(parents=True)
     for n in ("server.crt", "server.key", "ca.crt", "https.enabled"):
         (user_tls / n).write_text(n)
     sys_home = tmp_path / "systemprofile"
     monkeypatch.setattr(tls.Path, "home", staticmethod(lambda: sys_home))
     monkeypatch.setattr(winuser, "is_system", lambda: True)
-    monkeypatch.setattr(winuser, "console_user_home", lambda: str(tmp_path / "Users" / "zazit"))
+    monkeypatch.setattr(winuser, "console_user_home", lambda: str(tmp_path / "Users" / "someuser"))
     d = tls.tls_dir(AgentConfig(token="t"))
     assert d == sys_home / ".cache" / "llama-wrapper" / "tls"
     assert sorted(p.name for p in d.iterdir()) == ["ca.crt", "https.enabled", "server.crt", "server.key"]
