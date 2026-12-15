@@ -164,6 +164,12 @@ def _parse_etime(text: str):
     return days * 86400 + h * 3600 + m * 60 + s
 
 
+# llama.cpp servers the agent starts, lists and stops: stock llama-server and the
+# Cascade engine's llama-cascade-server (same CLI and HTTP API)
+LLAMA_SERVER_NAMES = ("llama-server", "llama-server.exe",
+                      "llama-cascade-server", "llama-cascade-server.exe")
+
+
 def _proc_basename(cmd: str) -> str:
     return os.path.basename((cmd or "").split()[0]) if cmd else ""
 
@@ -175,6 +181,7 @@ def _list_processes(names, require_port=True) -> list[dict]:
             "Get-CimInstance Win32_Process | Where-Object { "
             "$_.Name -eq 'ggml-rpc-server.exe' -or "
             "$_.Name -eq 'llama-server.exe' -or "
+            "$_.Name -eq 'llama-cascade-server.exe' -or "
             "$_.Name -eq 'llama-swap.exe' } | "
             "ForEach-Object { [pscustomobject]@{ Pid=$_.ProcessId; "
             "Age=[int]((Get-Date)-$_.CreationDate).TotalSeconds; "
@@ -251,8 +258,8 @@ def list_rpc_processes() -> list[dict]:
 
 
 def list_llama_processes() -> list[dict]:
-    """Running llama-server processes on THIS host."""
-    return _list_processes(("llama-server", "llama-server.exe"))
+    """Running llama-server (and llama-cascade-server) processes on THIS host."""
+    return _list_processes(LLAMA_SERVER_NAMES)
 
 
 def list_swap_processes() -> list[dict]:
@@ -457,10 +464,10 @@ def start_llama(config: AgentConfig, port: int, args: list, env: dict,
             p = files._path(config, override)
         except files.AgentFileError as e:
             raise AgentProcessError(f"llama_bin override invalid: {e}") from e
-        if not p.is_file() or p.name not in ("llama-server",
-                                             "llama-server.exe"):
+        if not p.is_file() or p.name not in LLAMA_SERVER_NAMES:
             raise AgentProcessError(
-                "llama_bin override must be an existing llama-server binary")
+                "llama_bin override must be an existing llama-server "
+                "(or llama-cascade-server) binary")
         bin_path = str(p)
     if not bin_path:
         return {"running": False, "loading": False, "reused": False,
@@ -672,7 +679,7 @@ def stop_all(config: AgentConfig) -> dict:
         pass
     groups = (
         (("llama-swap", "llama-swap.exe"), False),
-        (("llama-server", "llama-server.exe"), True),
+        (LLAMA_SERVER_NAMES, True),
         (("ggml-rpc-server", "ggml-rpc-server.exe"), True),
     )
     all_pids = []
