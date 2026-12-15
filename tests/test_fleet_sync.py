@@ -102,3 +102,18 @@ def test_a_model_id_cannot_reach_outside_the_models_folder():
     for bad in ("../settings", "..", "a/b", "a\\b", ""):
         assert config_loader.get_model(bad) is None
         assert config_loader.delete_model(bad) is False
+
+
+def test_an_admin_with_a_scoped_model_list_sees_unmanaged_servers(monkeypatch):
+    import access
+    from routes import swap as swap_routes
+    import fleet_sync as fs
+    monkeypatch.setattr(fs, "inventory", lambda **k: {"unmanaged": [{"machine": "aibox3", "port": 1}]})
+    monkeypatch.setattr(access, "gate_open", lambda: False)
+    monkeypatch.setattr(access, "admin_sees_everything", lambda: False)
+    for rec, n in (({"name": "a", "admin": True, "models": {"x"}}, 1), ({"name": "u", "models": {"x"}}, 0)):
+        tok = access._raw_key_record.set(rec)
+        try:
+            assert len(swap_routes._unmanaged_for_caller()) == n
+        finally:
+            access._raw_key_record.reset(tok)
