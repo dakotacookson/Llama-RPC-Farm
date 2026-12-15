@@ -2978,8 +2978,31 @@ def _resolve_variant(model, variant_label):
             merged["model_id"] = model.get("model_id")
             merged["name"] = model.get("name") or model.get("model_id")
             merged["_variant_label"] = variant_label.strip()
+            _variant_cascade_plan(model, var, merged)
             return merged
     raise ValueError(f"variant '{variant_label}' not found for model '{model.get('model_id')}'")
+
+
+def _variant_cascade_plan(model, var, merged):
+    """A variant's Cascade plan: its own (Tune on the variant put it there), else the base model's
+    plan while the variant still runs the placement that plan was made for (same binary, machines,
+    chips, split, context). A base plan that does not fit is dropped, with the flags it added, so
+    the variant never launches with another placement's layer map."""
+    own = var.get("cascade_plan")
+    if own:
+        merged["cascade_plan"] = own
+        return
+    plan = merged.pop("cascade_plan", None)
+    if not plan:
+        return
+    import cascade_tune
+    have = cascade_tune.placement_of(merged)
+    want = plan.get("placement") or cascade_tune.placement_of(model)
+    if cascade_tune.is_cascade_bin(merged.get("llama_bin")) and all(
+            have.get(k) == want.get(k) for k in ("llama_bin", "servers", "device_order", "tensor_split", "ctx")):
+        merged["cascade_plan"] = plan
+    else:
+        merged["flags"] = cascade_tune.strip_plan_flags(merged.get("flags") or {}, plan.get("ot_rules") or [])
 
 
 def _launch_model_remote_local(model, master, peers, port):

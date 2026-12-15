@@ -285,9 +285,10 @@ def test_the_pages_context_field_wins_and_is_saved_with_the_plan(monkeypatch):
     tuner._JOBS.pop("ctx-page", None)
     try:
         cascade_tune.start("ctx-page", 18399, ctx="65536")
-        assert started["args"][-2] == 65536 and started["args"][-1] is None
+        # args: model_id, port, force_probe, use_all, ctx, form model, variant
+        assert started["args"][4] == 65536 and started["args"][5] is None and started["args"][6] is None
         cascade_tune.start("ctx-saved", 18399)
-        assert started["args"][-2] == 4096
+        assert started["args"][4] == 4096
     finally:
         tuner._JOBS.pop("ctx-page", None)
         tuner._JOBS.pop("ctx-saved", None)

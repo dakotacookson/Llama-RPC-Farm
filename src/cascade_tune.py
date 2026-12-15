@@ -712,10 +712,12 @@ def context_size(model):
     return 0
 
 
-def start(model_id, port, force_probe=False, use_all=False, ctx=None, model=None):
+def start(model_id, port, force_probe=False, use_all=False, ctx=None, model=None, variant=None):
     """ctx: the context size to plan for (the page's Context field); else the model's own ctx-size.
     model: the form as it is on the page; the tune then saves nothing and puts the result in winner["apply"]
-    for the form. Without it the saved model is tuned and the result saved (scripts, the API)."""
+    for the form. Without it the saved model is tuned and the result saved (scripts, the API).
+    variant: {"base", "prev", "label"} when `model` is an additional config resolved over the form's base model:
+    the result handed back is that config's entry (overrides of the base), for the form's config card."""
     import tuner
     check_servable(model if model is not None else cfg.get_model(model_id))
     try:
@@ -733,8 +735,13 @@ def start(model_id, port, force_probe=False, use_all=False, ctx=None, model=None
         tuner._JOBS[model_id] = {"model_id": model_id, "state": "running", "engine": "cascade", "log": [],
                                  "progress": {"pct": 1, "step": "starting", "items": {}},
                                  "port": port, "started": time.time(),
-                                 "form": model}  # the page's unsaved form: a reloaded page puts the result back in it
-    t = threading.Thread(target=_worker, args=(model_id, port, force_probe, use_all, ctx, model), daemon=True)
+                                 # the page's unsaved form: a reloaded page puts the result back in it
+                                 "form": (variant or {}).get("base", model)}
+        if variant:
+            tuner._JOBS[model_id].update(variant=variant["label"], base_model=variant["base"].get("model_id"),
+                                         title=f"{variant['base'].get('model_id')} ({variant['label']})")
+    t = threading.Thread(target=_worker, args=(model_id, port, force_probe, use_all, ctx, model, variant),
+                         daemon=True)
     with tuner._JOB_LOCK:
         tuner._JOBS[model_id]["thread"] = t
     t.start()
@@ -752,7 +759,7 @@ def with_context(model, ctx):
     return model
 
 
-def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_model=None):
+def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_model=None, variant=None):
     import local_node
     import rpc_manager
     import tuner
@@ -896,6 +903,10 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
         if form_model is not None:
             # the form gets the result; the user saves it (nothing saved, no swap push)
             winner["apply"] = {k: model.get(k) for k in APPLY_FIELDS}
+            if variant:
+                # the config's entry: what differs from the base model, the rest inherited
+                winner["apply"] = tuner.variant_override(variant["base"], model, variant["prev"], APPLY_FIELDS)
+                winner["variant"] = variant["label"]
             log(f"plan: {summary}; in the form: review it and Save")
             finish("done", ok=True, winner=winner)
             return

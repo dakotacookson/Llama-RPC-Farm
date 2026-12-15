@@ -5498,11 +5498,13 @@ async function addVariantCard(data){
         <small class="variant-summary-sub"></small>
       </div>
       <div class="scan-model-actions">
+        <button type="button" class="small variant-tune" data-panel="tuner" title="Tune this config on its own hardware and flags (stock: saves first, the result is saved into this config; Cascade: the plan comes back into this config, review it and Save). Restarts RPC peers!">Tune</button>
         <button type="button" class="small variant-edit">Edit</button>
         <button type="button" class="small danger variant-remove">Remove</button>
       </div>
     </div>`;
   list.appendChild(card);
+  card.querySelector(".variant-tune").onclick = (e) => tuneVariant(card, e.currentTarget);
   card.querySelector(".variant-edit").onclick = () => openVariantModal(card);
   card.querySelector(".variant-remove").onclick = () => { card.remove(); updateVariantsHint(); };
   refreshVariantSummary(card);
@@ -5523,6 +5525,7 @@ function refreshVariantSummary(card){
   if (f["jinja"]) parts.push("jinja");
   if (d.pinned) parts.push("pinned");
   if (d.load_balance) parts.push(`load-balanced (${d.lb_max_inflight || 1}/replica)`);
+  if (d.cascade_plan && d.cascade_plan.layout) parts.push("Cascade plan");
   sub.textContent = parts.length ? parts.join(" · ") : "no overrides — inherits primary";
 }
 /* ---- variant modal wizard (separate from the primary model wizard) ---- */
@@ -5979,7 +5982,8 @@ function collectVariants(){
       pinned: d.pinned ? true : null,
       ttl: d.ttl || null,
       launch_mode: d.launch_mode || null,
-      launch_mode_local_port: d.launch_mode_local_port ?? null
+      launch_mode_local_port: d.launch_mode_local_port ?? null,
+      cascade_plan: d.cascade_plan || null
     });
   });
   return out;
@@ -6705,7 +6709,7 @@ function formHardware() {
 
 let _tuneTimer = null;
 // Overlay shown while a Tune runs (stock or Cascade): progress bar, current step, per-machine probe states, log tail
-function tuneOverlay(modelId, s, t0) {
+function tuneOverlay(modelId, s, t0, title) {
   let back = document.getElementById("tune-overlay");
   if (!back) {
     back = document.createElement("div");
@@ -6731,12 +6735,13 @@ function tuneOverlay(modelId, s, t0) {
   const secs = Math.round((Date.now() - t0) / 1000);
   const el = `${Math.floor(secs / 60)}m ${String(secs % 60).padStart(2, "0")}s`;
   const engine = (s && s.engine === "cascade") || (s && s.winner && s.winner.engine === "cascade") ? "Cascade " : "";
-  back.querySelector("#to-title").textContent = running ? `${engine}Tuner is running: ${modelId}`
-    : (s.ok ? `Tune finished: ${modelId}` : `Tune stopped: ${modelId}`);
+  const name = title || (s && s.title) || modelId;
+  back.querySelector("#to-title").textContent = running ? `${engine}Tuner is running: ${name}`
+    : (s.ok ? `Tune finished: ${name}` : `Tune stopped: ${name}`);
   const bar = back.querySelector("#to-bar");
   bar.style.width = pct + "%";
   bar.style.background = running ? "var(--accent,#4c8bf5)" : (s.ok ? "var(--ok,#3a3)" : "var(--bad,#c33)");
-  back.querySelector("#to-step").textContent = running ? (p.step || "starting") : (s.ok ? ((s.winner && s.winner.apply) ? "Result is in the form: review it, then Save. " : "") + ((s.winner && (s.winner.summary || `${s.winner.tps} tok/s`)) || "saved") : (s.detail || s.state));
+  back.querySelector("#to-step").textContent = running ? (p.step || "starting") : (s.ok ? ((s.winner && s.winner.apply) ? (s.variant ? `Result is in config '${s.variant}': review it, then Save. ` : "Result is in the form: review it, then Save. ") : "") + ((s.winner && (s.winner.summary || `${s.winner.tps} tok/s`)) || "saved") : (s.detail || s.state));
   back.querySelector("#to-pct").textContent = `${pct}% · ${el}`;
   back.querySelector("#to-items").innerHTML = Object.entries(p.items || {}).map(([k, v]) =>
     `<span class="hw-chip" style="cursor:default">${escHtml(k)}: ${escHtml(v)}</span>`).join("");
@@ -6757,40 +6762,74 @@ function applyTuneToForm(form, apply) {
   _moCascadePlan = apply.cascade_plan || null;
 }
 
-async function tuneStart(modelId, btn, formModel) {
+// a tuned additional config's entry back on its card (unsaved): the user reviews it and presses Save
+function applyTuneToVariant(label, apply) {
+  const card = Array.from(document.querySelectorAll("#mo-variants-list .variant-card"))
+    .find(c => ((c._data || {}).label || "").trim() === label);
+  if (!card) { toast(`config '${label}' is not in the open form: its tune result was not applied`, "bad", 12000); return false; }
+  card._data = Object.assign({}, card._data, apply);
+  refreshVariantSummary(card);
+  return true;
+}
+
+// Tune on an additional config: stock saves the form, tunes the config, and saves the result into it;
+// Cascade tunes the form as it is and puts the plan back on the config's card for review + Save
+async function tuneVariant(card, btn) {
+  const label = ((card._data || {}).label || "").trim();
+  if (!label) { toast("give this config a label (Edit) before tuning it", "bad"); return; }
+  const bin = (card._data.llama_bin || $("#mo-llama-bin")?.value || "");
+  if (isCascadeBinPath(bin)) {
+    const data = await saveModelForm(btn, true, true);
+    if (!data) return;
+    tuneStart(data.model_id, null, data, label);
+    return;
+  }
+  const mid = await saveModelForm(btn, true);
+  if (!mid) return;
+  tuneStart(mid, null, null, label);
+}
+
+async function tuneStart(modelId, btn, formModel, variant) {
   const box = $("#model-test-results");
   if (!box) { toast("UI stale — hard-refresh", "bad"); return; }
   // single click starts (no two-click arm: Tune IS the confirm)
-  box.innerHTML = `<p>Tune ${escHtml(modelId)} starting… (restarts RPC peers!)</p>`;
+  const what = variant ? `${modelId} (${variant})` : modelId;
+  box.innerHTML = `<p>Tune ${escHtml(what)} starting… (restarts RPC peers!)</p>`;
+  let r = null;
   try {
     // no target_tps: server picks topology default (25 local, 20 RPC)
     // the Context field on the page, when this model's form is open (Cascade plans for it)
     const formId = ($("#model-original-id")?.value || $("#mo-id")?.value || "").trim();
     const ctxField = parseInt($("#flag-ctx-size")?.value, 10);
     const body = { try_mtp_off: true };
-    if (formId === modelId && ctxField > 0) body.ctx_size = ctxField;
+    // a config plans for its own Context (its flags over the primary's), so the page field is not sent
+    if (!variant && formId === modelId && ctxField > 0) body.ctx_size = ctxField;
     if (formModel) body.model = formModel;
-    await api("POST", `/api/models/${encodeURIComponent(modelId)}/tune/start`, body);
+    if (variant) body.variant = variant;
+    r = await api("POST", `/api/models/${encodeURIComponent(modelId)}/tune/start`, body);
   } catch (err) { box.innerHTML = `<p class="status-bad">Tune failed to start: ${escHtml(err.message)}</p>`; return; }
-  tuneFollow(modelId, formModel, Date.now());
+  // a config's tune runs as its own job (r.job_id); status and cancel go to that id
+  tuneFollow((r && r.job_id) || modelId, formModel, Date.now(), variant ? { variant, title: what, base: modelId } : {});
 }
 
 // follow a running tune: the progress overlay, the log under the form, and at the end the result
 // (into the form for a Cascade form tune). A reloaded page calls it again for tunes still running.
-function tuneFollow(modelId, formModel, t0) {
+function tuneFollow(modelId, formModel, t0, opts = {}) {
   const box = $("#model-test-results");
+  const title = opts.title || modelId;
+  const baseId = opts.base || modelId;
   document.getElementById("tune-overlay")?.remove();
-  tuneOverlay(modelId, null, t0);
+  tuneOverlay(modelId, null, t0, title);
   if (_tuneTimer) clearInterval(_tuneTimer);
   _tuneTimer = setInterval(async () => {
     try {
       const s = await api("GET", `/api/models/${encodeURIComponent(modelId)}/tune/status`);
-      if (document.getElementById("tune-overlay")) tuneOverlay(modelId, s, t0);
+      if (document.getElementById("tune-overlay")) tuneOverlay(modelId, s, t0, title);
       const log = (s.log || []).slice(-15).map(l => escHtml(l)).join("\n");
       const w = s.winner && s.winner.engine === "cascade" ? `Cascade ${s.winner.summary}${s.winner.probe_cached ? " (probe report reused)" : ""}`
         : s.winner ? `ctx=${s.winner["ctx-size"]} kv=${s.winner.kv} mtp=${s.winner.mtp}${s.winner.mtp_n ? "/n" + s.winner.mtp_n : ""} split=${s.winner.split || "fit"} ub=${s.winner.ubatch} fa=${s.winner.flash} ${s.winner.tps} tok/s headroom=${s.winner.min_free_gb ?? "?"}GB ${s.winner.safe ? "SAFE" : "UNSAFE"}` : "";
-      if (box) box.innerHTML = `<p>Tune ${escHtml(modelId)}: <b>${escHtml(s.state)}</b>`
-        + (s.winner ? ` — WINNER ${escHtml(w)} (${s.winner.apply ? "in the form, not saved yet" : "saved"})` : "")
+      if (box) box.innerHTML = `<p>Tune ${escHtml(title)}: <b>${escHtml(s.state)}</b>`
+        + (s.winner ? ` — WINNER ${escHtml(w)} (${s.winner.apply ? "in the form, not saved yet" : (opts.variant ? `saved into config '${escHtml(opts.variant)}'` : "saved")})` : "")
         + (s.detail ? ` — ${escHtml(s.detail)}` : "")
         + `</p><pre>${log}</pre>`
         + (s.state === "running" ? "" : `<div class="row"><button class="small" id="tune-reload">Reload models</button></div>`);
@@ -6799,14 +6838,19 @@ function tuneFollow(modelId, formModel, t0) {
         const rb = $("#tune-reload");
         if (rb) rb.onclick = () => loadModels();
         if (s.ok && s.winner && s.winner.apply && formModel) {
-          if (($("#model-original-id")?.value || $("#mo-id")?.value || "").trim() !== modelId) {
+          if (($("#model-original-id")?.value || $("#mo-id")?.value || "").trim() !== baseId) {
             // a reloaded page: open the model's form first, as the tune was started from it
-            modelFormLoad(formModel, !!(await api("GET", "/api/models").then(r => (r.models || r).some(x => x.model_id === modelId)).catch(() => false)));
+            modelFormLoad(formModel, !!(await api("GET", "/api/models").then(r => (r.models || r).some(x => x.model_id === baseId)).catch(() => false)));
           }
-          applyTuneToForm(formModel, s.winner.apply);
-          toast(`Tune result is in the form for ${modelId}: review it, then Save to keep it`, "ok", 12000);
-        } else if (s.ok && s.winner) toast(s.winner.engine === "cascade" ? `Tuned ${modelId} (Cascade): ${s.winner.summary}`
-          : `Tuned ${modelId}: ctx ${s.winner["ctx-size"]} split ${s.winner.split || "fit"} ub ${s.winner.ubatch} ${s.winner.tps} tok/s`, "ok");
+          if (opts.variant) {
+            if (applyTuneToVariant(opts.variant, s.winner.apply))
+              toast(`Tune result is in config '${opts.variant}' of ${baseId}: review it, then Save to keep it`, "ok", 12000);
+          } else {
+            applyTuneToForm(formModel, s.winner.apply);
+            toast(`Tune result is in the form for ${modelId}: review it, then Save to keep it`, "ok", 12000);
+          }
+        } else if (s.ok && s.winner) toast(s.winner.engine === "cascade" ? `Tuned ${title} (Cascade): ${s.winner.summary}`
+          : `Tuned ${title}: ctx ${s.winner["ctx-size"]} split ${s.winner.split || "fit"} ub ${s.winner.ubatch} ${s.winner.tps} tok/s`, "ok");
       }
     } catch (err) { /* keep polling */ }
   }, 5000);
@@ -6817,7 +6861,8 @@ async function tuneResume() {
   try {
     const r = await api("GET", "/api/tune/running");
     const t = (r.tunes || [])[0];
-    if (t) tuneFollow(t.model_id, t.form || null, t.started ? t.started * 1000 : Date.now());
+    if (t) tuneFollow(t.model_id, t.form || null, t.started ? t.started * 1000 : Date.now(),
+      t.variant ? { variant: t.variant, title: t.title || t.model_id, base: t.base_model } : {});
   } catch (e) { /* no tune or no access: nothing to resume */ }
 }
 window.addEventListener("DOMContentLoaded", () => setTimeout(tuneResume, 1200));
