@@ -216,7 +216,7 @@ jobs:
             --app /usr/local/bin/llama-rpc-farm \
             --agent /usr/local/bin/llama-peer-agent
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: macos-arm64
           path: |
