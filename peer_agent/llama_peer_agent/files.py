@@ -38,8 +38,8 @@ def store_roots(config: AgentConfig) -> list[str]:
     return [str(p) for p in (data.get("roots") or []) if isinstance(p, str) and p.strip()]
 
 
-def _is_drive_or_fs_root(p: Path) -> bool:
-    return p == Path(p.anchor) if p.anchor else False
+def _is_drive_or_fs_root(p) -> bool:
+    return bool(p.anchor) and str(p) == p.anchor
 
 
 def set_store_roots(config: AgentConfig, roots) -> dict:
@@ -52,7 +52,9 @@ def set_store_roots(config: AgentConfig, roots) -> dict:
     for raw in roots:
         if not isinstance(raw, str) or not raw.strip() or "\x00" in raw:
             raise AgentFileError("each root must be a non-empty path")
-        p = Path(raw.strip()).expanduser()
+        # validated as text only (no ~ expansion, no filesystem access): an absolute folder, not a disk root
+        from pathlib import PurePath
+        p = PurePath(os.path.normpath(raw.strip()))
         if not p.is_absolute():
             raise AgentFileError(f"root must be absolute: {raw}")
         if _is_drive_or_fs_root(p):
