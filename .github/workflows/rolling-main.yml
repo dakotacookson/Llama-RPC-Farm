@@ -148,7 +148,7 @@ jobs:
           CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" \
             -o "../dist/${ASSET}${ext}" .
           (cd ../dist && sha256sum "${ASSET}${ext}" > "${ASSET}${ext}.sha256")
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.asset }}
           path: dist/${{ matrix.asset }}*
@@ -319,7 +319,7 @@ jobs:
             --app /usr/local/bin/llama-rpc-farm \
             --agent /usr/local/bin/llama-peer-agent
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-x64
           path: |
@@ -495,7 +495,7 @@ jobs:
             --app /usr/local/bin/llama-rpc-farm \
             --agent /usr/local/bin/llama-peer-agent
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: linux-arm64
           path: |
@@ -674,7 +674,7 @@ jobs:
             --app "C:\Program Files\LlamaRPCFarm\llama-rpc-farm.exe" `
             --agent "C:\Program Files\LlamaRPCFarmAgent\llama-peer-agent.exe"
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: windows-x64
           path: |
