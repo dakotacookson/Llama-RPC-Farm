@@ -1922,6 +1922,36 @@ def _same_value(a, b):
     return str(a) == str(b)
 
 
+CPU_PIN_FLAGS = ("cpu-mask", "C", "cpu-range", "Cr", "cpu-strict", "cpu-mask-batch", "Cb", "cpu-range-batch",
+                 "Crb", "cpu-strict-batch")
+
+
+def machine_cores(machine):
+    """CPU cores of the machine a deployment runs on: this host's own count for the farm host, else what the
+    machine page detected; 0 when unknown"""
+    import local_node
+    if local_node.is_local(machine):
+        return os.cpu_count() or 0
+    try:
+        return int((machine.get("detected") or {}).get("cores") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def fit_cpu_flags(flags, machine):
+    """CPU settings for the machine the tune runs on, not the one a config inherited them from: threads (and batch
+    threads) set to its core count, pinning masks dropped (a mask written for another box can leave cores idle or
+    name cores this one lacks). Unknown core count: flags unchanged."""
+    cores = machine_cores(machine)
+    if cores <= 0:
+        return flags
+    out = {k: v for k, v in dict(flags or {}).items() if k.lstrip("-") not in CPU_PIN_FLAGS}
+    out["threads"] = cores
+    if "threads-batch" in out:
+        out["threads-batch"] = cores
+    return out
+
+
 def variant_override(base, tuned, prev, fields):
     """the variant entry that turns `base` into `tuned` for the given fields: a field equal to the
     base's is inherited (None); flags keep only those that differ, and a base flag the tuned config
@@ -2217,6 +2247,8 @@ def _tune_worker(model_id, target_tps, port, try_mtp_off):
         # cards); only fill when missing.
         bf.setdefault("ubatch-size", DEFAULT_UBATCH)
         bf.setdefault("batch-size", DEFAULT_BATCH)
+        # CPU threads/pinning belong to the machine being tuned (stage 5d still tries fewer when CPU-bound)
+        bf = fit_cpu_flags(bf, master)
         base["flags"] = bf
         locked_ctx = bf.get("ctx-size")
         locked_kv = (bf.get("cache-type-k"), bf.get("cache-type-v"))
