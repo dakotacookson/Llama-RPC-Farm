@@ -22,7 +22,7 @@ python-docx>=1.1
 openpyxl>=3.1.5
 
 # Rich document -> Markdown conversion (CSV/DOCX/XLSX/PDF/HTML)
-markitdown[all]>=0.1.0
+markitdown[all]>=0.1.7
 qrcode>=7.4
 
 # Assistant automations
