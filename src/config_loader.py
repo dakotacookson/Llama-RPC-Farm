@@ -608,9 +608,9 @@ def _model_path(model_id):
     mid = str(model_id or "")
     if not mid or mid in (".", "..") or "/" in mid or "\\" in mid or "\0" in mid:
         raise ValueError(f"invalid model_id '{mid}'")
-    root = os.path.abspath(MODELS_DIR)
-    path = os.path.abspath(os.path.join(root, f"{mid}.yaml"))
-    if os.path.dirname(path) != root:
+    root = os.path.normpath(os.path.abspath(MODELS_DIR))
+    path = os.path.normpath(os.path.join(root, f"{mid}.yaml"))
+    if not path.startswith(root + os.sep) or os.path.dirname(path) != root:
         raise ValueError(f"invalid model_id '{mid}'")
     return path
 
