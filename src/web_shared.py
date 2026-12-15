@@ -75,8 +75,7 @@ def _raw_is_private(model_id):
     get_model returns None under the gate, so the question 'is it hidden
     because private' needs the flag, not the config."""
     try:
-        with open(os.path.join(cfg.MODELS_DIR, f"{model_id}.yaml"),
-                  "r", encoding="utf-8") as f:
+        with open(cfg._model_path(model_id), "r", encoding="utf-8") as f:
             import yaml as _yaml
             return bool((_yaml.safe_load(f) or {}).get("private"))
     except Exception:
