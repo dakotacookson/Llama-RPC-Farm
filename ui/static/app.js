@@ -5597,6 +5597,8 @@ function openVariantModal(card){
   const _vSplitEl = $("#variant-modal .v-tensor-split");
   if (_vSplitEl) _vSplitEl.value = d.tensor_split || "";
   $("#variant-modal .v-llama-bin").value = d.llama_bin || "";
+  { const _bp = modal.querySelector(".v-base-path"); if (_bp) { _bp.value = d.base_path || "";
+    const _pp = ($("#mo-path") || {}).value || ""; _bp.placeholder = _pp ? `inherit (${_pp})` : "inherit"; } }
   // inherit hints from primary
   const _setPh = (sel, val) => { const el = modal.querySelector(sel); if (el) el.placeholder = val ? `inherit (${val})` : "inherit"; };
   _setPh(".v-fit-margin", _pFitM);
@@ -5732,6 +5734,7 @@ async function variantModalSave(){
   const vFitRam = modal.querySelector(".v-fit-ram").value.trim() || "";
   const vTensorSplit = (modal.querySelector(".v-tensor-split")?.value || "").trim() || "";
   const vLlamaBin = modal.querySelector(".v-llama-bin").value.trim() || "";
+  const vBasePath = (modal.querySelector(".v-base-path")?.value || "").trim();
   const vPinned = modal.querySelector(".v-pinned").checked || false;
   const vTtl = modal.querySelector(".v-ttl").value.trim() || "";
   const vLb = modal.querySelector(".v-lb")?.checked || false;
@@ -5791,6 +5794,7 @@ async function variantModalSave(){
     fit_margin: vFitMargin ? parseInt(vFitMargin,10) : null,
     fit_ram_allow: vFitRam ? parseInt(vFitRam,10) : null,
     llama_bin: vLlamaBin || null,
+    base_path: vBasePath || null,
     flags: vFlags,
     pinned: vPinned ? true : null,
     ttl: vTtl ? parseInt(vTtl,10) : null,
@@ -6004,6 +6008,7 @@ function collectVariants(){
       fit_margin: d.fit_margin || null,
       fit_ram_allow: d.fit_ram_allow || null,
       llama_bin: d.llama_bin || null,
+      base_path: d.base_path || null,
       flags: d.flags || null,
       pinned: d.pinned ? true : null,
       ttl: d.ttl || null,

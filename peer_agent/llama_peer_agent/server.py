@@ -452,6 +452,11 @@ class AgentHandler(BaseHTTPRequestHandler):
                     create_parents=bool(body.get("create_parents")))
             except (TypeError, ValueError, files.AgentFileError) as e:
                 return 400, {"error": str(e)}
+        if path == "/files/roots":
+            try:
+                return 200, files.set_store_roots(config, body.get("roots"))
+            except files.AgentFileError as e:
+                return 400, {"error": str(e)}
         if path == "/files/mkdir":
             try:
                 return 200, files.mkdir(config, body.get("path"))

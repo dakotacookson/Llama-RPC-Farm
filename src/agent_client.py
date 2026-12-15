@@ -370,15 +370,40 @@ def file_backup(machine, path, stamp=None, timeout=20.0) -> dict:
         "path": str(path), "stamp": stamp}, timeout=timeout)
 
 
+def set_store_roots(machine, roots, timeout=8.0) -> dict:
+    """tell the agent which model store folders it may read (the farm's Settings store / NAS mount)"""
+    return _request(machine, "POST", "/files/roots", {"roots": list(roots)}, timeout=timeout)
+
+
+def _with_store_roots(machine, call):
+    """run a file call; when the agent refuses the path as outside its allowed folders, send it the farm's model
+    store folders for that machine and retry once (an agent installed before the store was set, or one that never
+    got it, learns it on first use). Old agents without /files/roots keep their old answer."""
+    try:
+        return call()
+    except AgentError as e:
+        if "outside allowed roots" not in str(e):
+            raise
+        import model_sync
+        roots = model_sync.store_roots_for(machine)
+        if not roots:
+            raise
+        try:
+            set_store_roots(machine, roots)
+        except AgentError:
+            raise e from None
+        return call()
+
+
 def file_stat(machine, path, timeout=8.0) -> dict:
     query = urllib.parse.urlencode({"path": str(path)})
-    return _request(machine, "GET", f"/files/stat?{query}", timeout=timeout)
+    return _with_store_roots(machine, lambda: _request(machine, "GET", f"/files/stat?{query}", timeout=timeout))
 
 
 def file_list(machine, path, hidden=False, timeout=8.0) -> dict:
     query = urllib.parse.urlencode({"path": str(path),
                                     "hidden": "1" if hidden else "0"})
-    return _request(machine, "GET", f"/files/list?{query}", timeout=timeout)
+    return _with_store_roots(machine, lambda: _request(machine, "GET", f"/files/list?{query}", timeout=timeout))
 
 
 def file_read_stream(machine, path, timeout=3600.0):

@@ -13,11 +13,11 @@ CASCADE = "/opt/c/llama-cascade-server"
 
 
 def _base(**kw):
-    m = {"model_id": "m", "base_path": "/x.gguf", "servers": ["aibox1"], "device_order": "aibox1-CUDA0",
+    m = {"model_id": "m", "base_path": "/x.gguf", "servers": ["box-a"], "device_order": "box-a-CUDA0",
          "llama_bin": "~/llama.cpp/build/bin/llama-server",
          "flags": {"ctx-size": 65536, "cache-type-k": "q8_0", "spec-type": "draft-mtp", "jinja": True},
-         "variants": [{"label": "big", "servers": ["aibox1", "aibox3"],
-                       "device_order": "aibox1-CUDA0,aibox3-CUDA0", "flags": {"ctx-size": 262144},
+         "variants": [{"label": "big", "servers": ["box-a", "box-b"],
+                       "device_order": "box-a-CUDA0,box-b-CUDA0", "flags": {"ctx-size": 262144},
                        "ttl": 600}]}
     m.update(kw)
     return m
@@ -25,13 +25,13 @@ def _base(**kw):
 
 def test_variant_override_keeps_only_what_differs_and_drops_removed_flags():
     base = _base()
-    tuned = {"servers": ["aibox1", "aibox3"], "device_order": "aibox3-CUDA0,aibox1-CUDA0",
+    tuned = {"servers": ["box-a", "box-b"], "device_order": "box-b-CUDA0,box-a-CUDA0",
              "tensor_split_mode": "fit", "fit_margin": 1024,
              "flags": {"ctx-size": 262144, "cache-type-k": "q8_0", "jinja": True, "ubatch-size": 512}}
     out = tuner.variant_override(base, tuned, base["variants"][0], tuner.STOCK_VARIANT_FIELDS)
     assert out["label"] == "big" and out["ttl"] == 600            # untouched fields stay
-    assert out["device_order"] == "aibox3-CUDA0,aibox1-CUDA0"
-    assert out["servers"] == ["aibox1", "aibox3"]                  # always explicit
+    assert out["device_order"] == "box-b-CUDA0,box-a-CUDA0"
+    assert out["servers"] == ["box-a", "box-b"]                  # always explicit
     assert out["flags"] == {"ctx-size": 262144, "ubatch-size": 512, "spec-type": False}
     # a flag equal to the base is inherited, not copied
     same = tuner.variant_override(base, {"flags": dict(base["flags"])}, {"label": "x"}, ("flags",))
@@ -44,7 +44,7 @@ def test_variant_tune_runs_on_a_scratch_copy_and_writes_the_winner_back(monkeypa
     monkeypatch.setattr(tuner.cfg, "save_model", lambda mid, d: store.__setitem__(mid, dict(d, model_id=mid)))
     monkeypatch.setattr(tuner.cfg, "delete_model", lambda mid: store.pop(mid, None))
     monkeypatch.setattr(rpc_manager, "_split_servers",
-                        lambda servers, master_name=None: ({"name": "aibox1"}, [{"name": "aibox3"}]))
+                        lambda servers, master_name=None: ({"name": "box-a"}, [{"name": "box-b"}]))
     started = {}
     monkeypatch.setattr(tuner.threading, "Thread", lambda target, args, daemon: type(
         "T", (), {"start": lambda self: started.update(target=target, args=args)})())
@@ -52,7 +52,7 @@ def test_variant_tune_runs_on_a_scratch_copy_and_writes_the_winner_back(monkeypa
     job = tuner.variant_job_id("m", "big")
     assert out["job_id"] == job and out["state"] == "running" and out["title"] == "m (big)"
     scratch = store[job]
-    assert scratch["servers"] == ["aibox1", "aibox3"] and scratch["flags"]["ctx-size"] == 262144
+    assert scratch["servers"] == ["box-a", "box-b"] and scratch["flags"]["ctx-size"] == 262144
     assert "variants" not in scratch
     assert started["target"] is tuner._variant_tune_worker
 
@@ -105,10 +105,10 @@ def test_cascade_variant_tunes_the_resolved_config_and_hands_back_its_entry(monk
         mid=mid, model=model, variant=variant) or {"model_id": mid, "state": "running"})
     out = tuner.start_tune("m", form_model=base, variant="big")
     assert seen["mid"] == tuner.variant_job_id("m", "big") == out["job_id"]
-    assert seen["model"]["flags"]["ctx-size"] == 262144 and seen["model"]["servers"] == ["aibox1", "aibox3"]
+    assert seen["model"]["flags"]["ctx-size"] == 262144 and seen["model"]["servers"] == ["box-a", "box-b"]
     assert seen["variant"]["label"] == "big" and seen["variant"]["base"]["model_id"] == "m"
     # the worker's result for the form is the config's entry, not a whole model
-    planned = dict(seen["model"], device_order="aibox1-CUDA0,aibox3-CUDA0", tensor_split="30,34",
+    planned = dict(seen["model"], device_order="box-a-CUDA0,box-b-CUDA0", tensor_split="30,34",
                    tensor_split_mode="split", cascade_plan={"layout": [1], "placement": {}},
                    flags=dict(seen["model"]["flags"], **{"cascade-gpu-layers": "CUDA0=0-29"}))
     entry = tuner.variant_override(base, planned, seen["variant"]["prev"], cascade_tune.APPLY_FIELDS)
@@ -118,15 +118,15 @@ def test_cascade_variant_tunes_the_resolved_config_and_hands_back_its_entry(monk
 
 
 def test_a_variant_launches_with_its_own_plan_or_a_base_plan_that_still_fits():
-    placed = {"model_id": "m", "llama_bin": CASCADE, "servers": ["aibox1", "aibox3"],
-              "device_order": "aibox1-CUDA0,aibox3-CUDA0", "tensor_split": "30,34",
+    placed = {"model_id": "m", "llama_bin": CASCADE, "servers": ["box-a", "box-b"],
+              "device_order": "box-a-CUDA0,box-b-CUDA0", "tensor_split": "30,34",
               "flags": {"ctx-size": 65536, "cascade-gpu-layers": "CUDA0=0-29"}}
     base_plan = {"layout": ["base"], "ot_rules": [], "placement": cascade_tune.placement_of(placed)}
     own = {"layout": ["own"]}
     m = dict(placed, cascade_plan=base_plan, variants=[
         {"label": "own", "flags": {"ctx-size": 262144}, "cascade_plan": own},
         {"label": "same", "pinned": True},
-        {"label": "moved", "servers": ["aibox1"], "device_order": "aibox1-CUDA0"},
+        {"label": "moved", "servers": ["box-a"], "device_order": "box-a-CUDA0"},
     ])
     assert rpc_manager._resolve_variant(m, "own")["cascade_plan"] is own
     assert rpc_manager._resolve_variant(m, "same")["cascade_plan"] is base_plan
@@ -137,9 +137,9 @@ def test_a_variant_launches_with_its_own_plan_or_a_base_plan_that_still_fits():
 def test_save_keeps_a_variant_plan_only_while_its_placement_holds(monkeypatch):
     from routes import models as routes_models
     monkeypatch.setattr(routes_models.cfg, "get_model", lambda mid: None)
-    data = {"model_id": "m", "llama_bin": CASCADE, "servers": ["aibox1"], "device_order": "aibox1-CUDA0",
+    data = {"model_id": "m", "llama_bin": CASCADE, "servers": ["box-a"], "device_order": "box-a-CUDA0",
             "flags": {"ctx-size": 65536}}
-    v = {"label": "big", "servers": ["aibox1", "aibox3"], "device_order": "aibox1-CUDA0,aibox3-CUDA0",
+    v = {"label": "big", "servers": ["box-a", "box-b"], "device_order": "box-a-CUDA0,box-b-CUDA0",
          "tensor_split": "30,34", "flags": {"ctx-size": 262144, "cascade-gpu-layers": "CUDA0=0-29"}}
     merged = rpc_manager._resolve_variant(dict(data, variants=[v]), "big")
     plan = {"layout": [1], "ot_rules": [], "placement": cascade_tune.placement_of(merged)}
@@ -160,8 +160,8 @@ def test_save_keeps_a_variant_plan_only_while_its_placement_holds(monkeypatch):
 
 # ---------------- a Cascade main machine other than the swap host ----------------
 
-B1 = {"name": "box1", "ip": "10.0.0.11", "os": "linux", "gpu": "CUDA0,CUDA1"}
-B3 = {"name": "box3", "ip": "10.0.0.13", "os": "linux", "gpu": "CUDA0,CUDA1,CUDA2"}
+B1 = {"name": "box1", "ip": "192.0.2.11", "os": "linux", "gpu": "CUDA0,CUDA1"}
+B3 = {"name": "box3", "ip": "192.0.2.13", "os": "linux", "gpu": "CUDA0,CUDA1,CUDA2"}
 
 
 def _cascade_worker_env(monkeypatch, model):
@@ -264,16 +264,45 @@ def test_local_ports_do_not_drift_when_plans_overlap():
     shift the other's (a moved port orphans the server already running on the old one)"""
     import threading
     rpc_manager.reset_local_ports()
-    want = rpc_manager.local_port_for("m--DAD", "aibox3")
+    want = rpc_manager.local_port_for("m--alt", "box-b")
     rpc_manager.reset_local_ports()
-    rpc_manager.local_port_for("other", "aibox3")
+    rpc_manager.local_port_for("other", "box-b")
     rpc_manager.reserve_local_port(want)          # this thread's plan holds `want`
     seen = {}
 
     def other_plan():
         rpc_manager.reset_local_ports()
-        seen["port"] = rpc_manager.local_port_for("m--DAD", "aibox3")
+        seen["port"] = rpc_manager.local_port_for("m--alt", "box-b")
     t = threading.Thread(target=other_plan)
     t.start(); t.join()
     assert seen["port"] == want
     rpc_manager.reset_local_ports()
+
+
+def test_a_config_can_name_its_own_model_file():
+    base = {"model_id": "q", "base_path": "/home/user/llama-models/q.gguf", "servers": ["box-a"],
+            "variants": [{"label": "c1", "servers": ["box-b"],
+                          "base_path": "store://llm-models/Q/q.gguf"},
+                         {"label": "c2", "servers": ["box-b"]}]}
+    assert rpc_manager._resolve_variant(base, "c1")["base_path"] == "store://llm-models/Q/q.gguf"
+    assert rpc_manager._resolve_variant(base, "c2")["base_path"] == "/home/user/llama-models/q.gguf"
+
+
+def test_cascade_tune_stops_early_when_a_machine_cannot_see_the_model(monkeypatch):
+    import cascade_tune
+    import model_sync
+    monkeypatch.setattr(model_sync, "resolve_model_path", lambda m, p, settings=None: p)
+    import agent_client
+    import local_node
+    monkeypatch.setattr(local_node, "is_local", lambda m: m["name"] == "box-a")
+    monkeypatch.setattr(model_sync, "_local_stat", lambda p: {"is_file": True})
+
+    def stat(m, p):
+        if m["name"] == "box-nas":
+            raise agent_client.AgentError("agent HTTP 400: path outside allowed roots")
+        return {"exists": False, "is_file": False}
+    monkeypatch.setattr(agent_client, "file_stat", stat)
+    out = cascade_tune.missing_model_files({"base_path": "/home/user/llama-models/q.gguf"},
+                                           [{"name": "box-a"}, {"name": "box-b"}, {"name": "box-nas"}])
+    # box-b says the file is not there; box-nas's agent refuses to look, which is not "missing"
+    assert len(out) == 1 and out[0].startswith("box-b has no model file at /home/user/llama-models/q.gguf")

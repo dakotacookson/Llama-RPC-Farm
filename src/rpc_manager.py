@@ -3026,7 +3026,8 @@ def _resolve_variant(model, variant_label):
                 base_flags = dict(merged.get("flags") or {})
                 base_flags.update(var["flags"])
                 merged["flags"] = base_flags
-            merged["base_path"] = model.get("base_path")
+            # a config may name its own copy of the model file (another box reads the NAS copy)
+            merged["base_path"] = (var.get("base_path") or "").strip() or model.get("base_path")
             merged["model_id"] = model.get("model_id")
             merged["name"] = model.get("name") or model.get("model_id")
             merged["_variant_label"] = variant_label.strip()

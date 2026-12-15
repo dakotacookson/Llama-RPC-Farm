@@ -214,6 +214,29 @@ def selection(model, machine):
     return list(gpus), ram
 
 
+def missing_model_files(model, machines):
+    """one line per machine that definitely has no model file at the path it would read (checked before anything is
+    unloaded or probed). Only a clear "not there" counts: an agent that will not stat the path (a NAS mount outside
+    its allowed roots) or cannot be reached is left to the probe, which reads the file itself and reports it"""
+    import agent_client
+    import local_node
+    import model_sync
+    base = str(model.get("base_path") or model.get("path") or "")
+    if not base:
+        return []
+    out = []
+    for m in machines:
+        path = model_sync.resolve_model_path(m, base)
+        try:
+            st = model_sync._local_stat(path) if local_node.is_local(m) else agent_client.file_stat(m, path)
+        except Exception:
+            continue
+        if not st.get("is_file"):
+            out.append(f"{m['name']} has no model file at {path}: copy the model there, or set this config's "
+                       f"model file to a copy {m['name']} can read (e.g. store://llm-models/...)")
+    return out
+
+
 def _probe_model(model, plan_rules):
     """the model as the probe sees it: no old plan flags, placement left to the probe"""
     m = dict(model, flags=strip_plan_flags(model.get("flags"), plan_rules))
@@ -796,6 +819,10 @@ def _worker(model_id, port, force_probe, use_all=False, ctx_override=None, form_
         if not remote_main and master.get("os", "linux") == "windows":
             finish("done", ok=False, detail=f"'{master['name']}' is the swap host but runs Windows: a local Cascade "
                                             f"main needs Linux")
+            return
+        missing = missing_model_files(model, [master] + list(peers))
+        if missing:
+            finish("done", ok=False, detail="; ".join(missing))
             return
         # the probe needs the cards: a model the farm already has loaded on them would leave it no VRAM
         # (every layer then fails "cannot run alone" with a cudaMalloc out of memory). Only models on the

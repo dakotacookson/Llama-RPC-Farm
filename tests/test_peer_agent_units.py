@@ -1282,14 +1282,14 @@ def test_a_system_agent_adopts_the_users_paired_certificate(monkeypatch, tmp_pat
     paired with in the user's profile, not come up with none (the farm then cannot reach it)"""
     from llama_peer_agent import tls, winuser
     from llama_peer_agent.config import AgentConfig
-    user_tls = tmp_path / "Users" / "zazit" / ".cache" / "llama-wrapper" / "tls"
+    user_tls = tmp_path / "Users" / "someuser" / ".cache" / "llama-wrapper" / "tls"
     user_tls.mkdir(parents=True)
     for n in ("server.crt", "server.key", "ca.crt", "https.enabled"):
         (user_tls / n).write_text(n)
     sys_home = tmp_path / "systemprofile"
     monkeypatch.setattr(tls.Path, "home", staticmethod(lambda: sys_home))
     monkeypatch.setattr(winuser, "is_system", lambda: True)
-    monkeypatch.setattr(winuser, "console_user_home", lambda: str(tmp_path / "Users" / "zazit"))
+    monkeypatch.setattr(winuser, "console_user_home", lambda: str(tmp_path / "Users" / "someuser"))
     d = tls.tls_dir(AgentConfig(token="t"))
     assert d == sys_home / ".cache" / "llama-wrapper" / "tls"
     assert sorted(p.name for p in d.iterdir()) == ["ca.crt", "https.enabled", "server.crt", "server.key"]
@@ -1304,3 +1304,28 @@ def test_a_user_agent_does_not_look_for_other_certificates(monkeypatch, tmp_path
     from llama_peer_agent import tls, winuser
     monkeypatch.setattr(winuser, "is_system", lambda: False)
     assert tls._legacy_tls_dirs() == []
+
+
+def test_the_farms_model_store_becomes_readable(tmp_path):
+    """the farm sends its Settings model store (a NAS mount, outside the agent's home): file checks then work there"""
+    from llama_peer_agent import files
+    cfg = AgentConfig(token="t", state_dir=str(tmp_path / "state"))
+    store = tmp_path / "mnt" / "models"
+    (store / "m").mkdir(parents=True)
+    (store / "m" / "x.gguf").write_bytes(b"gguf")
+    target = str(store / "m" / "x.gguf")
+    if str(tmp_path).startswith(str(files.Path.home())):
+        pytest.skip("tmp is under home here, so it is always readable")
+    with pytest.raises(files.AgentFileError, match="outside allowed roots"):
+        files.stat(cfg, target)
+    assert files.set_store_roots(cfg, [str(store)]) == {"roots": [str(store)]}
+    assert files.stat(cfg, target)["is_file"] is True
+    # kept across restarts (a fresh config reads the saved list)
+    assert files.stat(AgentConfig(token="t", state_dir=str(tmp_path / "state")), target)["is_file"] is True
+
+
+@pytest.mark.parametrize("bad", ["/", "relative/dir", "", 5])
+def test_store_roots_refuse_a_filesystem_root_or_junk(tmp_path, bad):
+    from llama_peer_agent import files
+    with pytest.raises(files.AgentFileError):
+        files.set_store_roots(AgentConfig(token="t", state_dir=str(tmp_path)), [bad])
