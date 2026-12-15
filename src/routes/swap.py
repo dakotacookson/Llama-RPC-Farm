@@ -170,10 +170,13 @@ async def swap_loaded_models(request: Request):
 
 
 def _unmanaged_for_caller():
-    """llama servers the peer agents run that llama-swap does not manage (fleet_sync), for callers who
-    see every model; a scoped key sees none (another household member's servers are not theirs)."""
+    """llama servers the peer agents run that llama-swap does not manage (fleet_sync), for admins and
+    callers who see every model; a scoped non-admin key sees none."""
     import access as _a
-    if not ((_a.gate_open() and _a.view_allow() is None) or _a.admin_sees_everything()):
+    rec = _a.raw_key_record() or {}
+    # admins see them (Stop is admin-only), even with a scoped model list; so does an open gate
+    if not (rec.get("admin") or (_a.gate_open() and _a.view_allow() is None)
+            or _a.admin_sees_everything()):
         return []
     try:
         import fleet_sync
