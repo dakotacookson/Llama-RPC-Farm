@@ -74,6 +74,83 @@ Both `x-api-key` and `Authorization: Bearer` are accepted. The gateway
 forwards the Anthropic SSE stream verbatim and records exact
 `input_tokens`/`output_tokens` usage.
 
+#### Claude Code
+
+Claude Code reads its settings at startup; put the farm in
+`~/.claude/settings.json` (Windows: `%USERPROFILE%\.claude\settings.json`)
+and restart it:
+
+```json
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "http://<master-ip>:8090",
+    "ANTHROPIC_AUTH_TOKEN": "sk-farm-XXXX",
+    "ANTHROPIC_MODEL": "my-model-128k",
+    "ANTHROPIC_DEFAULT_OPUS_MODEL": "my-model-128k",
+    "ANTHROPIC_DEFAULT_SONNET_MODEL": "my-model-128k",
+    "ANTHROPIC_DEFAULT_HAIKU_MODEL": "my-model-128k",
+    "CLAUDE_CODE_SUBAGENT_MODEL": "my-model-128k"
+  }
+}
+```
+
+- **No `/v1` on the base URL.** Claude Code appends `/v1/messages` itself.
+  OpenAI-style clients (opencode, the companion app) are the opposite: their
+  base URL ends in `/v1`.
+- **Map every model alias.** Claude Code sends its own model names for
+  background work (`claude-haiku-…`) and for `/model` choices. A name the
+  key is not granted gets `404 not_found_error`, which Claude Code shows as
+  "the model may not exist or you may not have access to it".
+- **Use the farm model name exactly**, case included.
+- The first request after a model has been idle loads it; large models from
+  a NAS can take a minute or two.
+
+What the gateway smooths over for newer Claude Code builds, so stock
+llama.cpp chat templates accept the request:
+
+- **Effort level.** Claude Code sends `output_config.effort` (for example
+  `high`) on every request; llama-server passes it to the chat template, and
+  some templates accept only a subset (`supported levels: low, medium,
+  xhigh`) and answer 400. The gateway resends once with the nearest
+  supported level (ties go up, so `high` becomes `xhigh`) and remembers the
+  choice per model. `reasoning_effort` and `reasoning.effort` are handled the
+  same way.
+- **Mid-conversation system messages.** Claude Code can put
+  `{"role": "system"}` entries inside `messages`; Qwen-style templates raise
+  "System message must be at the beginning". The gateway folds each one into
+  the user turn before it, leaving the top-level `system` prompt (and the
+  cached prompt prefix) untouched.
+- **Model lookup.** `GET /v1/models/{id}` is answered from the caller's
+  filtered model list (llama-swap only serves the list); models the key is
+  not granted get 404.
+
+Known gap: the Cascade engine (`llama-cascade-server`) does not implement
+`/v1/messages` yet, so Anthropic-protocol clients get 404 on Cascade-backed
+models. Use a stock llama.cpp model for Claude Code, or an OpenAI-protocol
+client for Cascade models.
+
+#### HTTPS over Tailscale
+
+The gateway serves plain HTTP. On a tailnet, `tailscale serve` puts a real
+HTTPS address (Let's Encrypt certificate) in front of it without touching
+the farm. Enable HTTPS certificates for the tailnet in the Tailscale admin
+console (DNS → HTTPS Certificates, with MagicDNS on), then on the master:
+
+```bash
+tailscale serve --bg --https=443 http://localhost:8090
+tailscale serve status          # https://<host>.<tailnet>.ts.net -> :8090
+tailscale serve --https=443 off # undo
+```
+
+Clients then use `https://<host>.<tailnet>.ts.net` (no port; add `/v1` for
+OpenAI-style clients). Access keys are still enforced: requests arrive from
+`127.0.0.1` but carry no implicit trust. The address is tailnet-only (this
+is `serve`, not `funnel`). If your tailnet policy limits which ports a user
+or shared device may reach, allow `tcp:443` on the master for them. A
+client that sends `https://` to `:8090` gets a dropped connection
+(.NET/PowerShell: "the underlying connection was closed"); the farm log
+shows `Invalid HTTP request received`.
+
 ```bash
 curl http://<master-ip>:8090/v1/models -H "Authorization: Bearer sk-farm-XXXX"
 ```
