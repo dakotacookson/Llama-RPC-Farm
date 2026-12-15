@@ -439,3 +439,133 @@ def test_load_balance_retries_transient_cold_start(monkeypatch, key_table):
                json={"model": "m1", "messages": []})
     assert r.status_code == 200
     assert fake.calls == 2
+
+
+class _ListClient:
+    """Fake upstream that only answers the model list."""
+
+    def __init__(self, ids):
+        self.ids = ids
+
+    async def get(self, path, timeout=None):
+        class R:
+            def __init__(s, ids):
+                s._ids = ids
+
+            def json(s):
+                return {"object": "list", "data": [
+                    {"id": i, "object": "model", "created": 1700000000,
+                     "owned_by": "llama-swap"} for i in s._ids]}
+        return R(self.ids)
+
+
+def test_model_lookup_granted_returns_both_shapes(monkeypatch):
+    monkeypatch.setattr(gw, "client", _ListClient(["m1", "m2"]))
+    resp = asyncio.run(gw._model_lookup("m1", {"m1"}))
+    body = json.loads(resp.body)
+    assert resp.status_code == 200
+    assert body["id"] == "m1" and body["type"] == "model"
+    assert body["object"] == "model" and body["display_name"] == "m1"
+    assert body["created_at"].endswith("Z")
+
+
+def test_model_lookup_hides_models_the_key_lacks(monkeypatch):
+    monkeypatch.setattr(gw, "client", _ListClient(["m1", "m2"]))
+    resp = asyncio.run(gw._model_lookup("m2", {"m1"}))
+    body = json.loads(resp.body)
+    assert resp.status_code == 404
+    assert body["error"]["type"] == "not_found_error"
+
+
+def test_model_lookup_unknown_and_case_insensitive(monkeypatch):
+    monkeypatch.setattr(gw, "client", _ListClient(["Model--DAD"]))
+    assert asyncio.run(gw._model_lookup("nope", None)).status_code == 404
+    ok = asyncio.run(gw._model_lookup("model--dad", None))
+    assert ok.status_code == 200
+    assert json.loads(ok.body)["id"] == "Model--DAD"
+
+
+EFFORT_ERR = (b'{"error":{"code":400,"message":"reasoning_effort \\"high\\" '
+              b'is not supported by the chat template, supported levels: '
+              b'low, medium, xhigh","type":"invalid_request_error"}}')
+
+
+def test_nearest_effort_prefers_closest_then_higher():
+    assert gw._nearest_effort("high", ["low", "medium", "xhigh"]) == "xhigh"
+    assert gw._nearest_effort("minimal", ["low", "high"]) == "low"
+    assert gw._nearest_effort("max", ["low", "medium"]) == "medium"
+    assert gw._nearest_effort("weird", ["low", "medium"]) == "low"
+
+
+def test_effort_retry_level_parses_template_error():
+    assert gw._effort_retry_level(EFFORT_ERR.decode(), {}) == "xhigh"
+    assert gw._effort_retry_level("some other 400", {}) == ""
+
+
+def test_payload_with_effort_rewrites_every_shape():
+    p = {"output_config": {"effort": "high"}, "reasoning_effort": "high",
+         "reasoning": {"effort": "high"}, "model": "m1"}
+    out = gw._payload_with_effort(p, "xhigh")
+    assert out["output_config"]["effort"] == "xhigh"
+    assert out["reasoning_effort"] == "xhigh"
+    assert out["reasoning"]["effort"] == "xhigh"
+    assert p["output_config"]["effort"] == "high"  # original untouched
+
+
+class _SeqClient:
+    """Answers each send with the next queued response; keeps bodies."""
+
+    def __init__(self, resps):
+        self.resps = list(resps)
+        self.bodies = []
+
+    def build_request(self, method, url, content=None, **kw):
+        self.bodies.append(content)
+        return object()
+
+    async def send(self, *a, **kw):
+        return self.resps.pop(0)
+
+
+def test_messages_retry_with_supported_effort(key_table, monkeypatch):
+    seq = _SeqClient([FakeResp(EFFORT_ERR, status=400),
+                      FakeResp(b'{"type":"message","content":[]}')])
+    monkeypatch.setattr(gw, "client", seq)
+    monkeypatch.setattr(gw, "request_key_name", lambda r: "")
+    monkeypatch.setattr(gw, "_EFFORT_FIX", {})
+
+    async def _canon(mid):
+        return mid
+    monkeypatch.setattr(gw, "canonical_model", _canon)
+
+    c = TestClient(gw.app)
+    r = c.post("/v1/messages",
+               headers={"content-type": "application/json",
+                        "x-api-key": SCOPED},
+               json={"model": "m1", "max_tokens": 5, "messages": [],
+                     "output_config": {"effort": "high"}})
+    assert r.status_code == 200
+    assert len(seq.bodies) == 2
+    assert json.loads(seq.bodies[1])["output_config"]["effort"] == "xhigh"
+    assert gw._EFFORT_FIX[("m1", "high")] == "xhigh"
+
+
+def test_messages_other_400_passes_through(key_table, monkeypatch):
+    seq = _SeqClient([FakeResp(b'{"error":"bad tools"}', status=400)])
+    monkeypatch.setattr(gw, "client", seq)
+    monkeypatch.setattr(gw, "request_key_name", lambda r: "")
+    monkeypatch.setattr(gw, "_EFFORT_FIX", {})
+
+    async def _canon(mid):
+        return mid
+    monkeypatch.setattr(gw, "canonical_model", _canon)
+
+    c = TestClient(gw.app)
+    r = c.post("/v1/messages",
+               headers={"content-type": "application/json",
+                        "x-api-key": SCOPED},
+               json={"model": "m1", "messages": [],
+                     "output_config": {"effort": "high"}})
+    assert r.status_code == 400
+    assert r.json() == {"error": "bad tools"}
+    assert len(seq.bodies) == 1

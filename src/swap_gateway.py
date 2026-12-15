@@ -620,6 +620,106 @@ async def canonical_model(mid: str) -> str:
     return mid
 
 
+# Reasoning-effort fallback. Clients pick an effort level (Claude Code
+# always sends output_config.effort, e.g. "high"); llama-server hands it to
+# the model's chat template, and some templates accept only a subset
+# ("supported levels: low, medium, xhigh") and answer 400. The gateway
+# resends once with the nearest supported level and remembers the choice
+# per (model, requested level), so the next request skips the failed hop.
+_EFFORT_ORDER = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+_EFFORT_ERR_RE = re.compile(
+    r'reasoning_effort\W+([a-z]+)\W+is not supported.*?'
+    r'supported levels:\s*([a-z][a-z ,]*)', re.I | re.S)
+_EFFORT_FIX: dict = {}
+
+
+def _payload_effort(payload) -> str:
+    """The effort level a request asks for, whatever protocol shape."""
+    if not isinstance(payload, dict):
+        return ""
+    oc = payload.get("output_config")
+    if isinstance(oc, dict) and oc.get("effort"):
+        return str(oc["effort"]).lower()
+    if payload.get("reasoning_effort"):
+        return str(payload["reasoning_effort"]).lower()
+    rs = payload.get("reasoning")
+    if isinstance(rs, dict) and rs.get("effort"):
+        return str(rs["effort"]).lower()
+    return ""
+
+
+def _payload_with_effort(payload: dict, level: str) -> dict:
+    """Copy of payload with every effort field it carries set to level."""
+    p = dict(payload)
+    if isinstance(p.get("output_config"), dict) \
+            and p["output_config"].get("effort"):
+        p["output_config"] = dict(p["output_config"], effort=level)
+    if p.get("reasoning_effort"):
+        p["reasoning_effort"] = level
+    if isinstance(p.get("reasoning"), dict) and p["reasoning"].get("effort"):
+        p["reasoning"] = dict(p["reasoning"], effort=level)
+    return p
+
+
+def _nearest_effort(want: str, levels) -> str:
+    """Supported level closest to want on the effort scale; ties go up.
+    Unknown words fall back to the first supported level."""
+    levels = [lv for lv in levels if lv]
+    if not levels:
+        return ""
+    rank = {lv: i for i, lv in enumerate(_EFFORT_ORDER)}
+    if want not in rank:
+        return levels[0]
+    known = [lv for lv in levels if lv in rank]
+    if not known:
+        return levels[0]
+    return min(known, key=lambda lv: (abs(rank[lv] - rank[want]),
+                                      -rank[lv]))
+
+
+def _effort_retry_level(err_text: str, payload) -> str:
+    """Level to retry with when err_text is a template effort rejection,
+    else ''."""
+    m = _EFFORT_ERR_RE.search(err_text or "")
+    if not m:
+        return ""
+    want = (m.group(1) or _payload_effort(payload)).lower()
+    levels = [x.strip().lower() for x in m.group(2).split(",")]
+    level = _nearest_effort(want, levels)
+    return "" if level == want else level
+
+
+async def _model_lookup(raw_id: str, allow):
+    """One model from the caller's /v1/models view, in a shape both the
+    Anthropic (type/display_name/created_at) and OpenAI (object/created/
+    owned_by) clients accept. Unknown or not-granted ids get a 404 in the
+    Anthropic error shape, which OpenAI clients also surface cleanly."""
+    from urllib.parse import unquote
+    want = unquote(raw_id or "").strip()
+    try:
+        parsed = (await client.get("/v1/models", timeout=5)).json()
+        parsed = load_balance.rewrite_model_list(
+            parsed, allow if allow is not None else None, _mid_allowed)
+        items = {str(m.get("id") or ""): m
+                 for m in (parsed.get("data") or []) if isinstance(m, dict)}
+    except Exception:  # noqa: BLE001
+        items = {}
+    hit = items.get(want)
+    if hit is None:
+        lw = want.lower()
+        hit = next((m for i, m in items.items() if i.lower() == lw), None)
+    if hit is None:
+        return _gate_error("/v1/messages", 404, f"model '{want}' not found")
+    mid = str(hit.get("id") or want)
+    created = int(hit.get("created") or 0)
+    created_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(created))
+    return JSONResponse(content={
+        "type": "model", "id": mid, "display_name": mid,
+        "created_at": created_at,
+        "object": "model", "created": created,
+        "owned_by": hit.get("owned_by") or "llama-swap"})
+
+
 @app.middleware("http")
 async def _persist_swap_ui_key(request: Request, call_next):
     resp = await call_next(request)
@@ -669,6 +769,15 @@ async def proxy(request: Request, path: str):
                 "object": "list", "data": []})
         # other GETs (health etc.) still pass through — cheap, harmless
 
+    # Single-model lookup (GET /v1/models/{id}). llama-swap only serves the
+    # list, so answer here from the caller's filtered list view. Claude Code
+    # (and the Anthropic/OpenAI SDKs' models.retrieve) validate a custom
+    # model name this way; a bare upstream 404 reads as "model may not exist".
+    _mp = req_path.rstrip("/")
+    if (request.method in ("GET", "HEAD")
+            and _mp.startswith(("/v1/models/", "/models/"))):
+        return await _model_lookup(_mp.split("/models/", 1)[1], allow)
+
     # TRUTH 1: usage tracking rides the IDENTITY on every generate path
     # (console included) — independent of scoping/enforcement.
     # TRUTH 2: enforcement (401 / model gate) applies ONLY to scoped keys.
@@ -712,12 +821,17 @@ async def proxy(request: Request, path: str):
 
     _lb_choice = None
     _attempt = 0
+    _want_effort = _payload_effort(_orig_payload) if _gen else ""
+    _effort = _EFFORT_FIX.get((mid, _want_effort), "") if _want_effort else ""
+    _effort_retried = False
     while True:
         _lb_choice = load_balance.choose(mid) if (_scope and mid) else None
         _body = body
-        if _lb_choice and _orig_payload is not None:
-            _p = dict(_orig_payload)
-            _p["model"] = _lb_choice["key"]
+        if _orig_payload is not None and (_lb_choice or _effort):
+            _p = (_payload_with_effort(_orig_payload, _effort) if _effort
+                  else dict(_orig_payload))
+            if _lb_choice:
+                _p["model"] = _lb_choice["key"]
             _body = json.dumps(_p, separators=(",", ":")).encode()
         elif _lb_choice and _scope:
             _body = _rewrite_form_model(body, _lb_choice["key"])
@@ -764,6 +878,32 @@ async def proxy(request: Request, path: str):
                                 status_code=upstream_resp.status_code,
                                 headers=_headers,
                                 media_type="application/json")
+        # Template rejected the requested effort level: resend once with
+        # the nearest level it supports (see _effort_retry_level).
+        if (upstream_resp.status_code == 400 and _want_effort
+                and not _effort_retried and _orig_payload is not None):
+            _err = await upstream_resp.aread()
+            _level = _effort_retry_level(
+                _err.decode("utf-8", "replace"), _orig_payload)
+            await upstream_resp.aclose()
+            load_balance.release(_lb_choice)
+            if _level:
+                _EFFORT_FIX[(mid, _want_effort)] = _level
+                _effort = _level
+                _effort_retried = True
+                continue
+            if _uname:
+                _uc.record(_uname, path, mid, upstream_resp.status_code,
+                           time.monotonic() - _t0, None, estimated=True)
+            _headers = {k: v for k, v in upstream_resp.headers.items()
+                        if k.lower() not in (
+                            "content-length", "transfer-encoding",
+                            "connection")}
+            return Response(content=_err,
+                            status_code=upstream_resp.status_code,
+                            headers=_headers,
+                            media_type=upstream_resp.headers.get(
+                                "content-type") or "application/json")
         break
     _dur = time.monotonic() - _t0
 
