@@ -215,8 +215,11 @@ def selection(model, machine):
 
 
 def missing_model_files(model, machines):
-    """one line per machine that cannot see the model file at the path it would read (checked before anything is
-    unloaded or probed); an unreachable machine is left to the probe, which reports it"""
+    """one line per machine that definitely has no model file at the path it would read (checked before anything is
+    unloaded or probed). Only a clear "not there" counts: an agent that will not stat the path (a NAS mount outside
+    its allowed roots) or cannot be reached is left to the probe, which reads the file itself and reports it"""
+    import agent_client
+    import local_node
     import model_sync
     base = str(model.get("base_path") or model.get("path") or "")
     if not base:
@@ -225,7 +228,7 @@ def missing_model_files(model, machines):
     for m in machines:
         path = model_sync.resolve_model_path(m, base)
         try:
-            st = model_sync.file_stat(m, path)
+            st = model_sync._local_stat(path) if local_node.is_local(m) else agent_client.file_stat(m, path)
         except Exception:
             continue
         if not st.get("is_file"):

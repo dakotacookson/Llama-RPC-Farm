@@ -292,7 +292,17 @@ def test_cascade_tune_stops_early_when_a_machine_cannot_see_the_model(monkeypatc
     import cascade_tune
     import model_sync
     monkeypatch.setattr(model_sync, "resolve_model_path", lambda m, p, settings=None: p)
-    monkeypatch.setattr(model_sync, "file_stat", lambda m, p: {"is_file": m["name"] == "aibox1"})
+    import agent_client
+    import local_node
+    monkeypatch.setattr(local_node, "is_local", lambda m: m["name"] == "aibox1")
+    monkeypatch.setattr(model_sync, "_local_stat", lambda p: {"is_file": True})
+
+    def stat(m, p):
+        if m["name"] == "nas-box":
+            raise agent_client.AgentError("agent HTTP 400: path outside allowed roots")
+        return {"exists": False, "is_file": False}
+    monkeypatch.setattr(agent_client, "file_stat", stat)
     out = cascade_tune.missing_model_files({"base_path": "/home/zazi/llama-models/q.gguf"},
-                                           [{"name": "aibox1"}, {"name": "aibox3"}])
+                                           [{"name": "aibox1"}, {"name": "aibox3"}, {"name": "nas-box"}])
+    # aibox3 says the file is not there; nas-box's agent refuses to look, which is not "missing"
     assert len(out) == 1 and out[0].startswith("aibox3 has no model file at /home/zazi/llama-models/q.gguf")
