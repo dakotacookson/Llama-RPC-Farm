@@ -5713,11 +5713,13 @@ function variantModalNext(){
   }
   variantModalShow(step + 1);
 }
-async function variantModalSave(){
+// keepOpen: only put the editor's fields into the config's card (Tune uses it); returns false on a bad field
+async function variantModalSave(keepOpen = false){
   const modal = $("#variant-modal");
-  if (!modal || !variantModalCard) return;
+  if (!modal || !variantModalCard) return false;
+  keepOpen = keepOpen === true;
   const label = modal.querySelector(".v-label").value.trim();
-  if (!label) { toast("Label is required", "bad"); return; }
+  if (!label) { toast("Label is required", "bad"); return false; }
   const hwContainer = $("#variant-modal-hw");
   const selectedHardware = hwContainer?._selectedHardware || new Set();
   const deviceOrder = Array.from(selectedHardware).join(",");
@@ -5753,7 +5755,7 @@ async function variantModalSave(){
   const vLbMax = Math.max(1, parseInt(modal.querySelector(".v-lb-max")?.value, 10) || 1);
   if (vLb && !deviceOrder) {
     toast("Load balancing needs hardware on at least one machine", "bad");
-    return;
+    return false;
   }
   const vCtx = modal.querySelector(".v-ctx").value.trim() || "";
   const vFlash = modal.querySelector(".v-flash").checked || false;
@@ -5814,6 +5816,7 @@ async function variantModalSave(){
     lb_max_inflight: vLb ? vLbMax : null
   };
   refreshVariantSummary(variantModalCard);
+  if (keepOpen) return true;
   closeVariantModal();
   // Saving an additional config persists the WHOLE model (primary + every
   // variant) immediately — no second "Save model" click required.
@@ -5917,7 +5920,21 @@ on("#variant-modal .vwiz-back", "click", () => {
   if (modal && (modal._vstep || 1) > 1) variantModalShow((modal._vstep || 1) - 1);
 });
 on("#variant-modal .vwiz-next", "click", variantModalNext);
-on("#variant-modal-save", "click", variantModalSave);
+on("#variant-modal-save", "click", () => variantModalSave());
+on("#variant-modal-tune", "click", (e) => variantModalTune(e.currentTarget));
+
+// Tune inside the config editor: tunes this config as the editor shows it (nothing saved), then fills the
+// editor's fields with the result; the user reviews them and presses Save config
+async function variantModalTune(btn) {
+  const card = variantModalCard;
+  if (!card || !(await variantModalSave(true))) return;
+  const label = ((card._data || {}).label || "").trim();
+  const data = await saveModelForm(btn, true, true);  // the whole form as it is, not saved
+  if (!data) return;
+  const mid = ($("#model-original-id")?.value || "").trim() || data.model_id;
+  if (!mid) { toast("save the model once before tuning one of its configs", "bad"); return; }
+  tuneStart(mid, null, Object.assign({}, data, { model_id: mid }), label);
+}
 document.querySelector("#variant-modal .v-tensor-mode")?.addEventListener("change", syncVariantModalChips);
 document.querySelectorAll("#variant-modal .v-chips-tensor-mode .hw-chip").forEach(b => {
   b.addEventListener("click", () => {
@@ -6811,6 +6828,12 @@ function applyTuneToVariant(label, apply) {
   if (!card) { toast(`config '${label}' is not in the open form: its tune result was not applied`, "bad", 12000); return false; }
   card._data = Object.assign({}, card._data, apply);
   refreshVariantSummary(card);
+  // the config's editor is open on this card: show the result in its fields
+  if (variantModalCard === card && !$("#variant-modal")?.classList.contains("hidden")) {
+    const step = $("#variant-modal")._vstep || 1;
+    openVariantModal(card);
+    variantModalShow(step);  // stay on the page the user was looking at
+  }
   return true;
 }
 
@@ -6881,7 +6904,7 @@ function tuneFollow(modelId, formModel, t0, opts = {}) {
           }
           if (opts.variant) {
             if (applyTuneToVariant(opts.variant, s.winner.apply))
-              toast(`Tune result is in config '${opts.variant}' of ${baseId}: review it, then Save to keep it`, "ok", 12000);
+              toast(`Tune result is in config '${opts.variant}' of ${baseId}: review it, then Save config to keep it`, "ok", 12000);
           } else {
             applyTuneToForm(formModel, s.winner.apply);
             toast(`Tune result is in the form for ${modelId}: review it, then Save to keep it`, "ok", 12000);

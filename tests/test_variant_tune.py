@@ -78,6 +78,43 @@ def test_variant_tune_runs_on_a_scratch_copy_and_writes_the_winner_back(monkeypa
     tuner._JOBS.pop(job, None)
 
 
+def test_a_config_tuned_from_its_editor_hands_the_result_back_and_saves_nothing(monkeypatch):
+    """Tune inside the config editor: the editor's unsaved values are tuned, the result comes back for its
+    fields, and the saved model is not touched"""
+    saved = _base()
+    store = {"m": saved}
+    monkeypatch.setattr(tuner.cfg, "get_model", lambda mid: (dict(store[mid]) if mid in store else None))
+    monkeypatch.setattr(tuner.cfg, "save_model", lambda mid, d: store.__setitem__(mid, dict(d, model_id=mid)))
+    monkeypatch.setattr(tuner.cfg, "delete_model", lambda mid: store.pop(mid, None))
+    monkeypatch.setattr(rpc_manager, "_split_servers",
+                        lambda servers, master_name=None: ({"name": "box-a"}, [{"name": "box-b"}]))
+    started = {}
+    monkeypatch.setattr(tuner.threading, "Thread", lambda target, args, daemon: type(
+        "T", (), {"start": lambda self: started.update(target=target, args=args)})())
+    form = _base()
+    form["variants"][0]["flags"] = {"ctx-size": 131072}            # edited in the editor, not saved
+    tuner.start_tune("m", port=18503, form_model=form, variant="big")
+    job = tuner.variant_job_id("m", "big")
+    assert store[job]["flags"]["ctx-size"] == 131072               # the editor's values are what is tuned
+    assert "form_base" not in tuner.job_status(job)
+
+    def fake_worker(mid, target, port, mtp):
+        store[mid]["flags"]["ubatch-size"] = 512
+        with tuner._JOB_LOCK:
+            tuner._JOBS[mid].update(winner={"tps": 30})
+    monkeypatch.setattr(tuner, "_tune_worker", fake_worker)
+    import swap_manager
+    monkeypatch.setattr(swap_manager, "push_scripts", lambda: pytest.fail("pushed an unsaved result"))
+    tuner._variant_tune_worker(*started["args"])
+    st = tuner.job_status(job)
+    assert st["state"] == "done"
+    assert st["winner"]["apply"]["flags"] == {"ctx-size": 131072, "ubatch-size": 512}
+    assert st["winner"]["apply"]["label"] == "big"
+    assert store["m"] == saved                                      # nothing saved
+    assert job not in store
+    tuner._JOBS.pop(job, None)
+
+
 def test_variant_job_stays_running_until_the_winner_is_saved(monkeypatch):
     job = "m__tune_tmp_v_x"
     tuner._JOBS[job] = {"model_id": job, "state": "running", "writeback": True, "log": [],
