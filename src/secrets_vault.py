@@ -462,6 +462,39 @@ def hf_token_set():
     return bool(get_hf_token().strip())
 
 
+# ---------------- Farm upstream key (model servers) ----------------
+# Every llama-server the farm launches requires this key (LLAMA_API_KEY), and the gateway sends it on
+# each request it forwards. Without it a model server listening on the LAN answers anyone who can
+# reach its port, past every access key, grant and quota. Generated once, kept in the vault.
+
+UPSTREAM_KEY_ENV = "FARM_UPSTREAM_KEY_ENC"
+_UPSTREAM_KEY = None
+
+
+def upstream_key(create=True):
+    """The farm's own model-server key; created on first use. '' when the vault cannot be read."""
+    global _UPSTREAM_KEY
+    if _UPSTREAM_KEY:
+        return _UPSTREAM_KEY
+    plain = (os.environ.get("FARM_UPSTREAM_KEY") or "").strip()
+    if not plain:
+        enc = (_env_file_value(UPSTREAM_KEY_ENV) or os.environ.get(UPSTREAM_KEY_ENV) or "").strip()
+        if enc:
+            try:
+                plain = decrypt_value(enc)
+            except Exception:
+                plain = ""
+            if not plain or plain == enc or _looks_fernet(plain):
+                return ""  # a vault we cannot read must not mint a second key
+        elif create:
+            import secrets as _secrets
+            plain = "sk-farm-up-" + _secrets.token_urlsafe(32)
+            set_env_value(UPSTREAM_KEY_ENV, encrypt_value(plain))
+            os.environ[UPSTREAM_KEY_ENV] = encrypt_value(plain)
+    _UPSTREAM_KEY = plain or None
+    return plain or ""
+
+
 # ---------------- Ollama Cloud (Assistant-only provider) ----------------
 def _ollama_user_env(owner):
     safe = re.sub(r"[^A-Z0-9]+", "_", str(owner or "").upper()).strip("_")
@@ -739,3 +772,4 @@ def get_farm_agent_token():
         return ""
     val = decrypt_value(enc)
     return "" if _looks_fernet(val) else val
+

@@ -785,6 +785,25 @@ async def _persist_swap_ui_key(request: Request, call_next):
     return resp
 
 
+# never sent on to llama-swap / the model servers: transport headers, and the caller's credentials
+# (their farm key, session cookie), which the model servers have no use for and must not receive.
+_NOT_FORWARDED = frozenset({"host", "content-length", "connection", "authorization", "x-api-key",
+                            "proxy-authorization", "cookie"})
+
+
+def _fwd_params(request):
+    """the query string without a key given as ?api_key= (accepted by the gateway, never sent on)"""
+    return [(k, v) for k, v in request.query_params.multi_items() if k.lower() not in ("api_key", "key")]
+
+
+def _upstream_key() -> str:
+    try:
+        import secrets_vault
+        return secrets_vault.upstream_key()
+    except Exception:
+        return ""
+
+
 @app.api_route("/{path:path}", methods=["GET", "POST", "PUT", "DELETE",
                                          "PATCH", "OPTIONS", "HEAD"])
 async def proxy(request: Request, path: str):
@@ -802,7 +821,11 @@ async def proxy(request: Request, path: str):
 
     body = await request.body()
     headers = {k: v for k, v in request.headers.items()
-               if k.lower() not in ("host", "content-length", "connection")}
+               if k.lower() not in _NOT_FORWARDED}
+    _up = _upstream_key()
+    if _up:
+        # the caller's own farm key stays here: model servers get the farm's model-server key
+        headers["authorization"] = f"Bearer {_up}"
 
     req_path = "/" + path
     _scope = _is_model_path(req_path)
@@ -891,7 +914,7 @@ async def proxy(request: Request, path: str):
             _body = _rewrite_form_model(body, _lb_choice["key"])
         upstream_req = client.build_request(
             request.method, f"/{path}", content=_body or None,
-            headers=headers, params=request.query_params)
+            headers=headers, params=_fwd_params(request))
         _cold_key = ((_lb_choice["key"] if _lb_choice else mid)
                      if _scope else "")
         try:

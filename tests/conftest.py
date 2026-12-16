@@ -135,3 +135,12 @@ def _no_live_swap_push_from_access_saves(monkeypatch):
         monkeypatch.setattr(_views, "_access_save_autopush", lambda: None)
     except Exception:
         pass
+
+
+@pytest.fixture(autouse=True)
+def _no_real_upstream_key(monkeypatch):
+    """Config pushes in tests build the secrets sidecar, which asks the vault for the farm's
+    model-server key; unpatched, the first one minted a key into the real .env encrypted with the
+    test's vault key. A fixed cached key keeps tests away from the real vault."""
+    import secrets_vault
+    monkeypatch.setattr(secrets_vault, "_UPSTREAM_KEY", "sk-farm-up-tests")
