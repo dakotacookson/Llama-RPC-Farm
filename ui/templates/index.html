@@ -1643,6 +1643,29 @@ technical | bugs, errors, login problems</textarea></label>
               </div>
             </section>
 
+            <section class="acc-sec" id="acc-group-sso-sec" hidden>
+              <div class="acc-sec-head">
+                <h4><i class="fa-solid fa-id-badge"></i> Members from single sign-on</h4>
+                <p>People who sign in through a provider join this group when they are in one of these provider groups or teams, or match an email or domain below. Checked again at every sign-in.</p>
+              </div>
+              <div class="chip-group sso-links" id="acc-group-sso-links"></div>
+              <div class="sso-link-add">
+                <div id="acc-group-sso-provider-wrap" aria-label="Provider"></div>
+                <input type="text" id="acc-group-sso-group" list="acc-group-sso-known" placeholder="provider group or org/team" autocomplete="off">
+                <datalist id="acc-group-sso-known"></datalist>
+                <button type="button" class="small" id="acc-group-sso-add"><i class="fa-solid fa-link"></i> Link</button>
+              </div>
+              <div class="acc-grid2" style="margin-top:10px">
+                <label class="acc-field">Emails
+                  <input type="text" id="acc-group-sso-emails" placeholder="someone@example.com, …" autocomplete="off">
+                </label>
+                <label class="acc-field">Email domains
+                  <input type="text" id="acc-group-sso-domains" placeholder="example.com" autocomplete="off">
+                </label>
+              </div>
+              <p class="hint" style="margin:6px 0 0" id="acc-group-sso-hint"></p>
+            </section>
+
             <section class="acc-sec">
               <div class="acc-sec-head">
                 <h4><i class="fa-solid fa-user-gear"></i> Identity</h4>
@@ -1830,27 +1853,57 @@ technical | bugs, errors, login problems</textarea></label>
         <p class="hint" style="margin:6px 0 8px">Groups are additive grants. Edit a group with the same paginated editor as a key; assign group ids to keys in the key editor.</p>
         <div id="acc-groups"></div>
       </div>
-      <div class="card" id="sso-card" style="margin-top:12px" hidden>
-        <div class="row" style="align-items:center; gap:8px; flex-wrap:wrap">
-          <h3 style="margin:0; flex:1"><i class="fa-solid fa-id-badge"></i> Single sign-on</h3>
-          <label class="auto-refresh" style="margin:0"><input type="checkbox" id="sso-enabled"> Enabled</label>
-        </div>
-        <p class="hint" style="margin:6px 0 8px">Let people sign in with Google, Microsoft, GitHub, Okta, Authentik, Keycloak or any OpenID Connect provider. Username/password logins and access keys keep working; SSO is an extra button on the sign-in screen. Each SSO user gets their own access key in the access group you map them to, so set up the group's grants (including its models list) first.</p>
-        <label class="auto-refresh">Public farm URL (optional) <input type="text" id="sso-public-url" placeholder="https://farm.example.com"></label>
-        <p class="hint" style="margin:2px 0 8px">Providers send people back to <code id="sso-redirect-base"></code><code>/api/auth/sso/&lt;id&gt;/callback</code>. Set the public URL when the farm sits behind a proxy or is reached by several names.</p>
-        <div id="sso-providers"></div>
-        <div class="row" style="gap:6px; flex-wrap:wrap; margin-top:8px; align-items:center">
-          <span class="hint">Add provider:</span>
-          <button class="small" data-sso-add="google"><i class="fa-brands fa-google"></i> Google</button>
-          <button class="small" data-sso-add="microsoft"><i class="fa-brands fa-microsoft"></i> Microsoft</button>
-          <button class="small" data-sso-add="github"><i class="fa-brands fa-github"></i> GitHub</button>
-          <button class="small" data-sso-add="okta">Okta</button>
-          <button class="small" data-sso-add="authentik">Authentik</button>
-          <button class="small" data-sso-add="keycloak">Keycloak</button>
-          <button class="small" data-sso-add="oidc">Other OIDC</button>
+      <div class="card sso-card" id="sso-card" style="margin-top:12px" hidden>
+        <div class="sso-head">
+          <h3><i class="fa-solid fa-id-badge"></i> Single sign-on</h3>
+          <span class="sso-pill" id="sso-status"></span>
           <span style="flex:1"></span>
+          <button type="button" class="hw-chip sso-chip" id="sso-enabled" aria-pressed="false" title="Show the sign-in buttons on the login screen. Passwords and access keys keep working either way."></button>
+        </div>
+        <p class="hint sso-lead">People sign in with Google, Microsoft, GitHub, Okta, Authentik, Keycloak or any OpenID Connect provider, next to passwords and access keys. Each person gets their own key. <b>Which access group they land in is set on the group</b>: Edit group &rarr; Members from single sign-on.</p>
+        <div class="sso-url-row">
+          <label class="acc-field"><span>Public farm URL <span class="hint">(optional)</span></span>
+            <input type="text" id="sso-public-url" placeholder="https://farm.example.com" autocomplete="off">
+          </label>
+          <p class="hint">Providers send people back to <code id="sso-redirect-base"></code><code>/api/auth/sso/&lt;id&gt;/callback</code>. Set it when the farm sits behind a proxy or has several names.</p>
+        </div>
+        <div id="sso-providers"></div>
+        <div class="sso-add">
+          <span class="hint">Add provider</span>
+          <button type="button" class="hw-chip" data-sso-add="google"><i class="fa-brands fa-google"></i> Google</button>
+          <button type="button" class="hw-chip" data-sso-add="microsoft"><i class="fa-brands fa-microsoft"></i> Microsoft</button>
+          <button type="button" class="hw-chip" data-sso-add="github"><i class="fa-brands fa-github"></i> GitHub</button>
+          <button type="button" class="hw-chip" data-sso-add="okta"><i class="fa-solid fa-circle-nodes"></i> Okta</button>
+          <button type="button" class="hw-chip" data-sso-add="authentik"><i class="fa-solid fa-shield-halved"></i> Authentik</button>
+          <button type="button" class="hw-chip" data-sso-add="keycloak"><i class="fa-solid fa-key"></i> Keycloak</button>
+          <button type="button" class="hw-chip" data-sso-add="oidc"><i class="fa-solid fa-plug"></i> Other OIDC</button>
+          <span style="flex:1"></span>
+          <span class="hint" id="sso-dirty" hidden>unsaved changes</span>
           <button class="small" id="sso-save"><i class="fa-solid fa-floppy-disk"></i> Save single sign-on</button>
         </div>
+        <section class="acc-sec sso-people" id="sso-people">
+          <div class="acc-sec-head">
+            <h4><i class="fa-solid fa-users"></i> People</h4>
+            <p>Everyone who signed in through a provider, and people you added ahead of their first sign-in. Turning someone off or removing them signs them out everywhere at once.</p>
+          </div>
+          <div class="sso-invite">
+            <label class="acc-field sso-inv-email">Add someone by email
+              <input type="email" id="sso-inv-email" placeholder="name@example.com" autocomplete="off">
+            </label>
+            <div class="acc-field sso-inv-prov">Signs in with
+              <div id="sso-inv-provider-wrap"></div>
+            </div>
+            <div class="acc-field sso-inv-groups">Access groups
+              <div class="chip-group" id="sso-inv-groups"></div>
+            </div>
+            <div class="sso-inv-actions">
+              <button type="button" class="hw-chip sso-chip" id="sso-inv-admin" aria-pressed="false"><i class="fa-solid fa-crown"></i> Admin</button>
+              <button type="button" class="small" id="sso-inv-add"><i class="fa-solid fa-user-plus"></i> Add</button>
+            </div>
+          </div>
+          <p class="hint" style="margin:6px 0 0">Their entry is tied to them at their first sign-in with that email, which the provider must have verified.</p>
+          <div id="sso-users"></div>
+        </section>
       </div>
       <div class="card">
         <h3>Adopt key in this browser</h3>

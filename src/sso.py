@@ -37,6 +37,27 @@ Security model:
   turned off (Microsoft Entra ID tokens carry no email_verified claim).
 - Each identity is keyed by (provider id, subject), never by email, so a
   changed or recycled email address cannot take over another user's key.
+  An admin's invite (a pending entry with an email) binds once, to the first
+  sign-in whose email is trusted (verified, or the provider is set not to
+  require it); after that the subject decides.
+
+Who lands in which access group is set on the GROUP (Access -> group ->
+Members from single sign-on), stored as the group's `sso:` block:
+
+    access_groups:
+      engineers:
+        models: ["*"]
+        sso:
+          links: ["google:eng@example.com", "github:my-org/devs", "*:farm-users"]
+          emails: [someone@example.com]     # trusted email -> this group
+          domains: [example.com]
+
+A link is "<provider id>:<provider group>" ("*" = any provider). A
+provider's older `group_map` is moved onto the groups when SSO is saved.
+Each SSO user's key carries `sso: {provider, sub, email, last_login,
+provider_groups, groups_locked, pending}`; `groups_locked` keeps the groups
+and admin flag set in the farm instead of following the provider, and a
+key's `disabled: true` refuses it everywhere and ends its sessions.
 """
 import base64
 import hashlib
@@ -75,6 +96,7 @@ ERRORS = {
     "email": "Your account has no verified email address.",
     "not_allowed": "Your account is not allowed to sign in to this farm.",
     "config": "Single sign-on is not configured correctly.",
+    "disabled_user": "Your farm account has been turned off by an admin.",
 }
 
 
@@ -183,10 +205,66 @@ def normalize_provider(p):
     return out
 
 
-def _restricted(p):
+_LINK_RE = re.compile(r"^(\*|[a-z0-9][a-z0-9-]{0,31}):(.{1,200})$")
+
+
+def normalize_group_sso(raw):
+    """A group's `sso:` block, validated: {links, emails, domains}, or None when empty. Raises ValueError."""
+    if raw in (None, "", {}):
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("sso must be an object with links, emails and domains")
+    links = []
+    rl = raw.get("links") or []
+    for v in (rl.splitlines() if isinstance(rl, str) else rl):
+        v = str(v).strip()
+        if not v:
+            continue
+        m = _LINK_RE.match(v)
+        if not m or not m.group(2).strip():
+            raise ValueError(f"single sign-on link '{v[:60]}': use <provider id>:<provider group>, "
+                             "or *:<group> for any provider")
+        v = f"{m.group(1)}:{m.group(2).strip()}"
+        if v not in links:
+            links.append(v)
+    emails = _list(raw.get("emails"), True)
+    for e in emails:
+        if "@" not in e or e.startswith("@") or e.endswith("@"):
+            raise ValueError(f"single sign-on email '{e[:60]}' is not an email address")
+    domains = [d.lstrip("@") for d in _list(raw.get("domains"), True)]
+    out = {"links": links[:200], "emails": emails[:500], "domains": domains[:100]}
+    return out if any(out.values()) else None
+
+
+def group_rules(groups):
+    """{group id: its sso block} for groups that have one"""
+    out = {}
+    for gid, g in (groups or {}).items():
+        try:
+            r = normalize_group_sso((g or {}).get("sso"))
+        except ValueError:
+            r = None
+        if r:
+            out[gid] = r
+    return out
+
+
+def _rules_for(pid, groups):
+    """the groups whose rules can admit someone from this provider"""
+    return {gid: r for gid, r in group_rules(groups).items()
+            if r["emails"] or r["domains"]
+            or any(link.split(":", 1)[0] in ("*", pid) for link in r["links"])}
+
+
+def _links_for(pid, groups):
+    return [link.split(":", 1)[1] for r in group_rules(groups).values()
+            for link in r["links"] if link.split(":", 1)[0] in ("*", pid)]
+
+
+def _restricted(p, groups=None):
     return bool(p["allowed_domains"] or p["allowed_emails"]
                 or p["group_map"] or p["admin_groups"]
-                or p["admin_emails"])
+                or p["admin_emails"] or _rules_for(p["id"], groups or {}))
 
 
 def validate_enabled(p, has_secret, groups):
@@ -199,14 +277,14 @@ def validate_enabled(p, has_secret, groups):
             raise ValueError(f"{pid}: issuer must be an https:// URL")
     elif not has_secret:
         raise ValueError(f"{pid}: GitHub needs a client secret")
-    if not p["allow_any"] and not _restricted(p):
+    if not p["allow_any"] and not _restricted(p, groups):
         raise ValueError(
             f"{pid}: restrict who may sign in (allowed domains/emails or "
             "provider groups), or turn on 'Allow any account' on purpose")
     if not (p["default_group"] or p["group_map"] or p["admin_groups"]
-            or p["admin_emails"]):
-        raise ValueError(f"{pid}: choose a default access group or map "
-                         "provider groups, otherwise nobody can sign in")
+            or p["admin_emails"] or _rules_for(pid, groups)):
+        raise ValueError(f"{pid}: choose a default access group, or link provider groups or emails "
+                         "on an access group, otherwise nobody can sign in")
     for g in [p["default_group"], *p["group_map"].values()]:
         if g and g not in groups:
             raise ValueError(f"{pid}: access group '{g}' does not exist")
@@ -250,8 +328,24 @@ def config():
 def admin_view():
     """Config for the admin UI: secrets reduced to a set/unset flag."""
     c = config()
+    groups = access.access_groups()
+    people = users()
+    known = {}
+    for u in people:
+        for g in u["provider_groups"]:
+            known.setdefault(u["provider"], set()).add(g)
+    with _HEALTH_LOCK:
+        health = {k: dict(v) for k, v in _HEALTH.items()}
     for p in c["providers"]:
         p["client_secret_set"] = bool(client_secret(p["id"]))
+        mine = [u for u in people if u["provider"] == p["id"] and not u["pending"]]
+        p["users"] = len(mine)
+        p["last_login"] = max([u["last_login"] for u in mine] or [0])
+        p["health"] = health.get(p["id"], {})
+        p["warnings"] = provider_warnings(p, groups, p["client_secret_set"])
+    # provider groups seen at sign-in, for the group editor's pickers
+    c["known_groups"] = {k: sorted(v) for k, v in known.items()}
+    c["orphans"] = sum(1 for u in people if u["orphan"])
     return c
 
 
@@ -268,7 +362,10 @@ def save_config(data):
                 or u.query or u.fragment:
             raise ValueError("public URL must look like https://farm.example"
                              ".com")
-    groups = access.access_groups()
+    cur = _load()
+    raw_groups = cur.get(access.GROUPS_SETTINGS_KEY) or {}
+    if not isinstance(raw_groups, dict):
+        raw_groups = {}
     provs, seen, secrets_in = [], set(), {}
     for raw in data.get("providers") or []:
         p = normalize_provider(raw)
@@ -278,11 +375,26 @@ def save_config(data):
         sec = str((raw or {}).get("client_secret") or "")
         if sec:
             secrets_in[p["id"]] = sec
-        if p["enabled"]:
-            validate_enabled(p, bool(sec or client_secret(p["id"])), groups)
+        # a provider's group_map moves onto the access groups (one place to manage who is in a group)
+        for ext, gid in p["group_map"].items():
+            if gid not in raw_groups:
+                raise ValueError(f"{p['id']}: access group '{gid}' does not exist")
+            g = dict(raw_groups[gid] or {})
+            rules = normalize_group_sso(g.get("sso")) or {"links": [], "emails": [], "domains": []}
+            link = f"{p['id']}:{ext}"
+            if link not in rules["links"]:
+                rules["links"].append(link)
+            g["sso"] = rules
+            raw_groups[gid] = g
+        p["group_map"] = {}
         provs.append(p)
+    groups = {str(k): (dict(v) if isinstance(v, dict) else {}) for k, v in raw_groups.items()}
+    for p in provs:
+        if p["enabled"]:
+            validate_enabled(p, bool(secrets_in.get(p["id"]) or client_secret(p["id"])), groups)
     old_ids = {p["id"] for p in config()["providers"]}
-    cur = _load()
+    if raw_groups:
+        cur[access.GROUPS_SETTINGS_KEY] = raw_groups
     cur[SETTINGS_KEY] = {"enabled": bool(data.get("enabled")),
                          "public_url": public_url, "providers": provs}
     settings_store._dump_settings_yaml_preserving(
@@ -294,6 +406,10 @@ def save_config(data):
             v.delete_env_value(_secret_env(pid))
         except Exception:
             pass
+    # a removed provider's people are signed out now; their keys stay, listed for clean-up
+    gone = old_ids - seen
+    if gone:
+        end_sessions([e for e in sso_entries(cur).values() if e["sso"].get("provider") in gone])
     _DISCOVERY.clear()
     _JWKS.clear()
     return admin_view()
@@ -462,7 +578,9 @@ def safe_next(path):
 # ---------------- flow ----------------
 
 def _wants_groups(p):
-    return bool(p["group_map"] or p["admin_groups"])
+    """read the user's provider groups: something maps them, and the admin's group pickers list them"""
+    return bool(p["group_map"] or p["admin_groups"]
+                or _links_for(p["id"], access.access_groups()))
 
 
 def start(request, pid, next_path="/"):
@@ -637,40 +755,95 @@ def finish(request, pid, code, state, cookie_state):
     return p, ident, rec["next"]
 
 
+def _trusted_email(p, ident):
+    """the email rules may act on: verified, or the provider is set not to require it"""
+    email = ident.get("email") or ""
+    return email if (ident.get("email_verified") or not p["require_verified_email"]) else ""
+
+
+def sso_entries(cur=None):
+    """{token: key entry} for every key tied to single sign-on (signed-in users and invites)"""
+    keys = (cur if cur is not None else _load()).get(access.KEYS_SETTINGS_KEY) or {}
+    if not isinstance(keys, dict):
+        return {}
+    return {t: e for t, e in keys.items() if isinstance(e, dict) and isinstance(e.get("sso"), dict)}
+
+
+def _find_entry(entries, p, ident, trusted_email):
+    """(token, entry) for this identity: its own key by (provider, subject), else an admin's invite for
+    its trusted email (this provider or any). (None, None) when it has neither."""
+    for t, e in entries.items():
+        s = e["sso"]
+        if s.get("provider") == p["id"] and str(s.get("sub") or "") == ident["sub"] and not s.get("pending"):
+            return t, e
+    if trusted_email:
+        for t, e in entries.items():
+            s = e["sso"]
+            if s.get("pending") and (s.get("email") or "").lower() == trusted_email \
+                    and s.get("provider") in ("*", p["id"]):
+                return t, e
+    return None, None
+
+
+def matched_groups(p, ident, trusted_email, groups):
+    """(access groups this identity belongs in by the groups' own rules, matched by an exact email rule)"""
+    ext = set(ident.get("groups") or [])
+    domain = trusted_email.rsplit("@", 1)[-1] if "@" in trusted_email else ""
+    out, by_email = [], False
+    for gid, r in group_rules(groups).items():
+        hit = any(link.split(":", 1)[0] in ("*", p["id"]) and link.split(":", 1)[1] in ext
+                  for link in r["links"])
+        if trusted_email and trusted_email in r["emails"]:
+            hit = by_email = True
+        if domain and domain in r["domains"]:
+            hit = True
+        if hit:
+            out.append(gid)
+    for g in ident.get("groups") or []:   # an older provider-side map (moved onto groups at the next save)
+        fg = p["group_map"].get(g)
+        if fg and fg not in out:
+            out.append(fg)
+    return out, by_email
+
+
 def authorize(p, ident):
     """(farm groups, admin) for an identity, or raise SSOError."""
     email = ident.get("email") or ""
-    trusted_email = email if (ident.get("email_verified")
-                              or not p["require_verified_email"]) else ""
+    trusted_email = _trusted_email(p, ident)
     if email and email in p["blocked_emails"]:
         raise SSOError("not_allowed")
+    _tok, ent = _find_entry(sso_entries(), p, ident, trusted_email)
+    if ent and ent.get("disabled"):
+        raise SSOError("disabled_user")
+    invited = bool(ent and ent["sso"].get("pending"))
     ext = set(ident.get("groups") or [])
     admin = bool(ext & set(p["admin_groups"])) or bool(
         trusted_email and trusted_email in p["admin_emails"])
+    known = access.access_groups()
+    matched, by_email = matched_groups(p, ident, trusted_email, known)
     if p["allowed_domains"] or p["allowed_emails"]:
         domain = trusted_email.rsplit("@", 1)[-1] if "@" in trusted_email \
             else ""
         ok = bool(trusted_email) and (domain in p["allowed_domains"]
                                       or trusted_email in p["allowed_emails"])
-        if not ok and not admin:
+        # an admin's invite or an exact email on a group names this person on purpose
+        if not ok and not admin and not invited and not by_email:
             raise SSOError("email" if email and not trusted_email
                            else "not_allowed")
-    elif not p["allow_any"] and not admin and \
-            not (ext & set(p["group_map"])):
+    elif not p["allow_any"] and not admin and not matched and not invited:
         raise SSOError("not_allowed")
-    groups = []
-    for g in ident.get("groups") or []:
-        fg = p["group_map"].get(g)
-        if fg and fg not in groups:
-            groups.append(fg)
-    if not groups and p["default_group"]:
-        groups = [p["default_group"]]
+    if ent and ent["sso"].get("groups_locked"):
+        # set in the farm: the provider does not move this person's groups or admin flag
+        groups = [g for g in ent.get("groups") or [] if g in known]
+        admin = bool(ent.get("admin"))
+    else:
+        groups = list(matched)
+        if not groups and p["default_group"]:
+            groups = [p["default_group"]]
     if not groups and not admin:
         raise SSOError("not_allowed")
-    known = access.access_groups()
     for g in groups:
-        # fail closed if a mapped group was deleted or lost its models list
-        # after the provider was saved (see validate_enabled)
+        # fail closed if a group was deleted or lost its models list after it was linked
         if g not in known or "models" not in (known.get(g) or {}):
             raise SSOError("config", f"access group '{g}' is missing or "
                                      "has no models list")
@@ -689,52 +862,230 @@ def is_sso_login(name):
     return n.startswith("SSO_")
 
 
+def _unique_name(keys, tok, display, pid):
+    others = {(e or {}).get("name") for t, e in keys.items()
+              if t != tok and isinstance(e, dict)}
+    return f"{display} ({pid})" if display in others else display
+
+
 @_settings_locked
 def upsert_key(p, ident, groups, admin):
-    """Find or create the access key for (provider, subject).
-
-    Returns (token, changed) where `changed` means grants moved and the
-    caller should run the access-save hook."""
+    """Find or create the access key for (provider, subject); an invite for this person's email is bound
+    to them here. Returns (token, changed) where `changed` means grants moved and the caller should run
+    the access-save hook."""
     cur = _load()
     keys = cur.get(access.KEYS_SETTINGS_KEY) or {}
     if not isinstance(keys, dict):
         keys = {}
-    tok = None
-    for t, e in keys.items():
-        s = (e or {}).get("sso") if isinstance(e, dict) else None
-        if isinstance(s, dict) and s.get("provider") == p["id"] \
-                and str(s.get("sub")) == ident["sub"]:
-            tok = t
-            break
+    tok, ent = _find_entry(sso_entries(cur), p, ident, _trusted_email(p, ident))
+    old = (ent or {}).get("sso") or {}
+    link = {"provider": p["id"], "sub": ident["sub"],
+            "email": ident.get("email") or old.get("email") or "",
+            "last_login": int(time.time()),
+            "provider_groups": [str(g)[:200] for g in (ident.get("groups") or [])][:200]}
+    if old.get("groups_locked"):
+        link["groups_locked"] = True
     display = ident.get("email") or ident.get("name") or \
         f"{p['id']}:{ident['sub'][:12]}"
-    others = {(e or {}).get("name") for t, e in keys.items()
-              if t != tok and isinstance(e, dict)}
-    if display in others:
-        display = f"{display} ({p['id']})"
-    link = {"provider": p["id"], "sub": ident["sub"],
-            "email": ident.get("email") or ""}
     if tok is None:
         tok = access.generate_token()
-        keys[tok] = {"name": display, "models": [], "admin": bool(admin),
-                     "admin_unrestricted": True, "limits": {},
+        keys[tok] = {"name": _unique_name(keys, tok, display, p["id"]), "models": [],
+                     "admin": bool(admin), "admin_unrestricted": True, "limits": {},
                      "groups": list(groups), "sso": link}
         changed = True
     else:
         ent = dict(keys[tok])
         before = (ent.get("groups"), ent.get("admin"), ent.get("name"))
         ent["sso"] = link
-        if p["sync_on_login"]:
+        if old.get("pending") or (p["sync_on_login"] and not old.get("groups_locked")):
             ent["groups"] = list(groups)
             ent["admin"] = bool(admin)
-            ent["name"] = display
+            ent["name"] = _unique_name(keys, tok, display, p["id"])
         keys[tok] = ent
-        changed = before != (ent.get("groups"), ent.get("admin"),
-                             ent.get("name"))
+        changed = bool(old.get("pending")) or before != (ent.get("groups"), ent.get("admin"),
+                                                         ent.get("name"))
     cur[access.KEYS_SETTINGS_KEY] = keys
     settings_store._dump_settings_yaml_preserving(
         cur, settings_store.SETTINGS_FILE)
     return tok, changed
+
+
+# ---------------- people (admin) ----------------
+
+_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def end_sessions(entries):
+    """sign these SSO users out everywhere (their web sessions), returning how many ended"""
+    import secrets_vault as v
+    names = [login_name(e["sso"].get("provider"), e["sso"].get("sub"))
+             for e in entries if e["sso"].get("sub")]
+    try:
+        return v.end_web_sessions(names)
+    except Exception:
+        return 0
+
+
+def _forget_logins(entries):
+    import secrets_vault as v
+    for e in entries:
+        if e["sso"].get("sub"):
+            try:
+                v.delete_web_login(login_name(e["sso"].get("provider"), e["sso"].get("sub")))
+            except Exception:
+                pass
+
+
+def users(cur=None):
+    """every SSO user and invite, for the admin list (tokens are the caller's to mask)"""
+    cur = cur if cur is not None else _load()
+    provs = {p["id"]: p for p in config()["providers"]}
+    out = []
+    for t, e in sso_entries(cur).items():
+        s = e["sso"]
+        pid = s.get("provider") or ""
+        out.append({"token": t, "name": e.get("name") or "", "provider": pid,
+                    "provider_label": "any provider" if pid == "*" else (provs.get(pid) or {}).get("label") or pid,
+                    "email": s.get("email") or "", "last_login": s.get("last_login") or 0,
+                    "provider_groups": list(s.get("provider_groups") or []),
+                    "groups": list(e.get("groups") or []), "admin": bool(e.get("admin")),
+                    "groups_locked": bool(s.get("groups_locked")), "pending": bool(s.get("pending")),
+                    "disabled": bool(e.get("disabled")),
+                    "orphan": pid != "*" and pid not in provs})
+    out.sort(key=lambda u: (u["orphan"], u["pending"], (u["email"] or u["name"]).lower()))
+    return out
+
+
+@_settings_locked
+def invite(email, provider_id="*", groups=(), admin=False, groups_locked=True):
+    """Add someone before their first sign-in: an entry that binds to the first sign-in with this trusted
+    email (from this provider, or any). Returns the new token."""
+    email = str(email or "").strip().lower()
+    if not _EMAIL_RE.match(email):
+        raise ValueError("enter an email address")
+    pid = str(provider_id or "*").strip().lower() or "*"
+    if pid != "*" and pid not in {p["id"] for p in config()["providers"]}:
+        raise ValueError(f"no single sign-on provider '{pid}'")
+    known = access.access_groups()
+    groups = [str(g).strip() for g in (groups or []) if str(g).strip()]
+    for g in groups:
+        if g not in known:
+            raise ValueError(f"access group '{g}' does not exist")
+        if "models" not in (known.get(g) or {}):
+            raise ValueError(f"access group '{g}' has no models list; set its models (use * for all) first")
+    if not groups and not admin:
+        raise ValueError("pick at least one access group (or make them an admin)")
+    cur = _load()
+    keys = cur.get(access.KEYS_SETTINGS_KEY) or {}
+    if not isinstance(keys, dict):
+        keys = {}
+    for e in sso_entries(cur).values():
+        s = e["sso"]
+        if (s.get("email") or "").lower() == email and (pid == "*" or s.get("provider") in ("*", pid)):
+            raise ValueError(f"{email} is already {'invited' if s.get('pending') else 'a single sign-on user'}")
+    tok = access.generate_token()
+    keys[tok] = {"name": _unique_name(keys, tok, email, pid), "models": [], "admin": bool(admin),
+                 "admin_unrestricted": True, "limits": {}, "groups": groups,
+                 "sso": {"provider": pid, "sub": "", "email": email, "pending": True,
+                         "groups_locked": bool(groups_locked)}}
+    cur[access.KEYS_SETTINGS_KEY] = keys
+    settings_store._dump_settings_yaml_preserving(cur, settings_store.SETTINGS_FILE)
+    return tok
+
+
+@_settings_locked
+def update_user(tok, disabled=None, groups_locked=None, groups=None, admin=None):
+    """change an SSO user: turning them off signs them out everywhere"""
+    cur = _load()
+    keys = cur.get(access.KEYS_SETTINGS_KEY) or {}
+    ent = keys.get(tok) if isinstance(keys, dict) else None
+    if not isinstance(ent, dict) or not isinstance(ent.get("sso"), dict):
+        raise KeyError(tok)
+    ent = dict(ent)
+    ent["sso"] = dict(ent["sso"])
+    if groups is not None:
+        known = access.access_groups()
+        groups = [str(g).strip() for g in groups if str(g).strip()]
+        for g in groups:
+            if g not in known:
+                raise ValueError(f"access group '{g}' does not exist")
+        ent["groups"] = groups
+        ent["sso"]["groups_locked"] = True   # set by hand: the provider no longer moves them
+    if admin is not None:
+        ent["admin"] = bool(admin)
+        ent["sso"]["groups_locked"] = True
+    if groups_locked is not None:
+        ent["sso"]["groups_locked"] = bool(groups_locked)
+    if disabled is not None:
+        if disabled:
+            ent["disabled"] = True
+        else:
+            ent.pop("disabled", None)
+    keys[tok] = ent
+    cur[access.KEYS_SETTINGS_KEY] = keys
+    settings_store._dump_settings_yaml_preserving(cur, settings_store.SETTINGS_FILE)
+    ended = end_sessions([ent]) if disabled else 0
+    return {"ok": True, "sessions_ended": ended}
+
+
+@_settings_locked
+def remove_users(tokens):
+    """remove SSO users (or invites): their keys, logins and open sessions"""
+    cur = _load()
+    keys = cur.get(access.KEYS_SETTINGS_KEY) or {}
+    gone = [keys.pop(t) for t in list(tokens)
+            if isinstance(keys.get(t), dict) and isinstance(keys[t].get("sso"), dict)]
+    if not gone:
+        return {"removed": 0, "sessions_ended": 0}
+    cur[access.KEYS_SETTINGS_KEY] = keys
+    settings_store._dump_settings_yaml_preserving(cur, settings_store.SETTINGS_FILE)
+    ended = end_sessions(gone)
+    _forget_logins(gone)
+    return {"removed": len(gone), "sessions_ended": ended}
+
+
+def orphan_tokens():
+    return [u["token"] for u in users() if u["orphan"]]
+
+
+# ---------------- health ----------------
+
+_HEALTH = {}
+_HEALTH_LOCK = threading.Lock()
+
+
+def record_result(pid, ok, code="", detail=""):
+    """a sign-in's outcome, for the provider's status in the admin view (since the farm started)"""
+    with _HEALTH_LOCK:
+        h = _HEALTH.setdefault(pid, {})
+        if ok:
+            h["last_ok_at"] = int(time.time())
+        else:
+            h.update(last_error_at=int(time.time()), last_error=ERRORS.get(code, code),
+                     last_error_detail=str(detail or "")[:300])
+
+
+def provider_warnings(p, groups, has_secret):
+    """what will stop this provider's people signing in, worded for the admin"""
+    out = []
+    if p["enabled"] and not p["client_id"]:
+        out.append("no client ID")
+    if p["enabled"] and p["type"] == "github" and not has_secret:
+        out.append("no client secret stored")
+    for gid, r in group_rules(groups).items():
+        if any(link.split(":", 1)[0] in ("*", p["id"]) for link in r["links"]) \
+                and "models" not in (groups.get(gid) or {}):
+            out.append(f"access group '{gid}' has no models list: its members are refused")
+    if p["default_group"]:
+        g = groups.get(p["default_group"])
+        if g is None:
+            out.append(f"default access group '{p['default_group']}' no longer exists")
+        elif "models" not in g:
+            out.append(f"default access group '{p['default_group']}' has no models list")
+    if p["enabled"] and not (p["default_group"] or p["admin_groups"] or p["admin_emails"]
+                             or _rules_for(p["id"], groups)):
+        out.append("nobody can sign in: no default group and no group links or emails")
+    return out
 
 
 def create_session(p, ident, tok, admin):

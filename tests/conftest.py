@@ -124,3 +124,14 @@ def _reset_login_throttle():
     except Exception:
         pass
     yield
+
+
+@pytest.fixture(autouse=True)
+def _no_live_swap_push_from_access_saves(monkeypatch):
+    """Access saves rebuild llama-swap's config in a background thread (routes.views._access_save_autopush).
+    In a test that rebuild would write the developer's LIVE llama-swap config, so it is a no-op here."""
+    try:
+        import routes.views as _views
+        monkeypatch.setattr(_views, "_access_save_autopush", lambda: None)
+    except Exception:
+        pass

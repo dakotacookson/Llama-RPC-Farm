@@ -681,11 +681,76 @@ body {
 .login-sso-sep::before, .login-sso-sep::after { content: ""; flex: 1; border-top: 1px solid var(--border-soft, var(--border)); }
 a.login-sso-btn { display: flex; align-items: center; justify-content: center; gap: 8px; text-decoration: none; padding: 8px 12px; font-size: 13px; }
 a.login-sso-btn:hover { background: var(--hover, var(--raised)); border-color: var(--accent); }
-.sso-prov { border: 1px solid var(--border-soft, var(--border)); border-radius: var(--r-sm); padding: 10px 12px; margin: 8px 0; }
-.sso-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 12px; }
-.sso-grid label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; }
-.sso-grid input, .sso-grid select, .sso-grid textarea { width: 100%; box-sizing: border-box; }
-.sso-checks { margin: 6px 0 0; padding-left: 18px; font-size: 12px; }
+/* -- Single sign-on (Access tab) -- */
+.sso-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sso-head h3 { margin: 0; display: flex; align-items: center; gap: 8px; }
+.sso-head h3 i { color: var(--accent); }
+.sso-lead { margin: 6px 0 12px; line-height: 1.5; }
+.sso-pill { display: inline-flex; align-items: center; gap: 5px; font-size: 11px; font-weight: 600; padding: 2px 9px;
+  border-radius: var(--r-full); border: 1px solid transparent; white-space: nowrap; line-height: 1.6; vertical-align: middle; }
+.sso-pill.ok { background: var(--ok-dim); color: var(--ok); }
+.sso-pill.warn { background: var(--warn-dim); color: var(--warn); }
+.sso-pill.bad { background: var(--bad-dim); color: var(--bad); }
+.sso-pill.off { background: var(--inset); color: var(--muted); border-color: var(--border-soft, var(--border)); }
+.hw-chip.sso-chip i { font-size: 13px; color: var(--muted); }
+.hw-chip.sso-chip.active i { color: var(--accent); }
+.sso-url-row { display: grid; grid-template-columns: minmax(220px, 340px) 1fr; gap: 6px 14px; align-items: end; margin-bottom: 10px; }
+.sso-url-row .hint { margin: 0 0 6px; }
+@media (max-width: 720px) { .sso-url-row { grid-template-columns: 1fr; } }
+.sso-empty { padding: 10px 12px; border: 1px dashed var(--border-soft, var(--border)); border-radius: 10px; }
+.sso-prov { border: 1px solid var(--border-soft, var(--border)); border-radius: 12px; margin: 8px 0; background: var(--raised); overflow: hidden; }
+.sso-prov > summary { list-style: none; display: flex; align-items: center; gap: 10px; padding: 10px 14px; cursor: pointer; user-select: none; }
+.sso-prov > summary::-webkit-details-marker { display: none; }
+.sso-prov > summary:hover { background: var(--hover, var(--inset)); }
+.sso-prov-icon { width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  border-radius: 8px; background: var(--accent-dim); color: var(--accent); font-size: 14px; }
+.sso-prov-name { display: flex; flex-direction: column; line-height: 1.25; min-width: 0; }
+.sso-prov-name small { color: var(--muted); font-size: 11px; }
+.sso-prov-meta { margin-left: auto; color: var(--muted); font-size: 11.5px; white-space: nowrap; }
+.sso-caret { color: var(--muted); font-size: 11px; transition: transform .15s; }
+.sso-prov[open] .sso-caret { transform: rotate(180deg); }
+.sso-prov-body { display: flex; flex-direction: column; gap: 10px; padding: 4px 14px 14px; border-top: 1px solid var(--border-soft, var(--border)); }
+.sso-prov-body .acc-sec { margin: 0; }
+.sso-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+.sso-prov-body > .sso-chips:first-child, .sso-prov-body > .sso-warn + .sso-chips { margin-top: 10px; }
+.sso-callback { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+.sso-callback code { flex: 1; min-width: 0; overflow-wrap: anywhere; padding: 5px 9px; border-radius: 6px; background: var(--inset); font-size: 12px; }
+.sso-linked { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.hw-chip.sso-tag { cursor: default; }
+.hw-chip.sso-tag small { color: var(--muted); font-size: 10.5px; }
+.sso-x { border: 0; background: transparent; color: var(--muted); padding: 0 0 0 2px; cursor: pointer; font-size: 11px; line-height: 1; }
+.sso-x:hover { color: var(--bad); }
+.sso-warn { list-style: none; margin: 10px 0 0; padding: 8px 12px; border-radius: 10px; background: var(--warn-dim); color: var(--warn); font-size: 12px; }
+.sso-warn li + li { margin-top: 3px; }
+.sso-prov-foot { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sso-checks { margin: 0; padding: 8px 12px 8px 28px; font-size: 12px; border-radius: 10px; background: var(--inset); }
+.sso-checks.ok { border-left: 3px solid var(--ok); }
+.sso-checks.bad { border-left: 3px solid var(--bad); }
+.sso-add { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: 10px 0 14px; }
+.sso-people { margin-top: 4px; }
+.sso-invite { display: grid; grid-template-columns: minmax(220px, 420px) 1fr; grid-template-areas: "email actions" "prov prov" "groups groups";
+  gap: 10px 14px; align-items: end; }
+.sso-inv-email { grid-area: email; }
+.sso-inv-prov { grid-area: prov; }
+.sso-inv-groups { grid-area: groups; }
+.sso-inv-actions { grid-area: actions; justify-self: start; }
+.sso-inv-groups .chip-group { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.sso-inv-actions { display: flex; gap: 8px; align-items: center; }
+.sso-user { display: flex; align-items: center; gap: 10px; padding: 9px 4px; border-top: 1px solid var(--border-soft, var(--border)); flex-wrap: wrap; }
+.sso-user:first-of-type { margin-top: 10px; }
+.sso-user-main { flex: 1; min-width: 220px; display: flex; flex-direction: column; gap: 2px; }
+.sso-user-main > div { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.sso-user-main small { color: var(--muted); font-size: 11.5px; line-height: 1.4; }
+.sso-user.off, .server-chip.sso-key-off { opacity: .6; }
+.sso-orphans { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 10px; padding: 8px 12px; border-radius: 10px; background: var(--bad-dim); color: var(--bad); font-size: 12px; }
+.sso-group-line { color: var(--muted); font-size: 11.5px; margin-top: 2px; }
+.sso-group-line i { color: var(--accent); margin-right: 3px; }
+.sso-links { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.sso-link-add { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.sso-pick { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px; }
+.acc-field.sso-wide { grid-column: 1 / -1; }
+.sso-link-add > div { flex: 1 1 100%; }
+.sso-link-add input { flex: 1; min-width: 180px; }
 
 .login-chip-row {
   display: flex;
@@ -8610,3 +8675,4 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
   border-style: dashed;
   opacity: 0.88;
 }
+.acc-field .hint { font-weight: 400; }

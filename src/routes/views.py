@@ -43,8 +43,11 @@ async def list_views(r: Request):
     # NEVER echo full tokens back — masked; the full value is handed to
     # the operator exactly ONCE at generation.
     keys = access.access_keys()
+    links = await run_in_threadpool(_sso_links)
     return {"keys": [
         {"name": e["name"], "token_masked": _mask_token(tok),
+         # single sign-on: who this key belongs to (provider, email, last sign-in, groups source)
+         "sso": links.get(tok), "disabled": bool(e.get("disabled")),
          "admin": e["admin"], "models": sorted(e["models"]),
          "mcp_servers": (sorted(e["mcp_servers"])
                          if e.get("mcp_servers") is not None else None),
@@ -82,6 +85,17 @@ async def list_views(r: Request):
          "limits": e.get("limits") or {},
          "unrestricted": e.get("unrestricted", True)}
         for tok, e in keys.items()]}
+
+
+def _sso_links():
+    """{token: the key's single sign-on summary}"""
+    try:
+        import sso
+        return {u["token"]: {k: u[k] for k in ("provider", "provider_label", "email", "last_login",
+                                                "provider_groups", "groups_locked", "pending", "orphan")}
+                for u in sso.users()}
+    except Exception:
+        return {}
 
 
 def _access_save_autopush():
@@ -282,6 +296,11 @@ async def key_update(token_masked: str, k: KeyIn, r: Request):
                 # single sign-on identity link: dropping it would make the
                 # user's next SSO sign-in mint a second key
                 new_ent["sso"] = ent["sso"]
+                if k.groups is not None and k.groups != (ent.get("groups") or []):
+                    # groups set by hand: the provider stops moving them
+                    new_ent["sso"] = dict(ent["sso"], groups_locked=True)
+            if ent.get("disabled"):
+                new_ent["disabled"] = True
             if k.terminal is not None:
                 new_ent["terminal"] = bool(k.terminal)
             elif "terminal" in ent:
@@ -376,9 +395,14 @@ async def key_revoke(rq: KeyIn, r: Request):
         target = (rq.name or "").strip()
         for tok in list(keys):
             if _mask_token(tok) == target:
-                keys.pop(tok, None)
+                gone = keys.pop(tok, None)
                 current[access.KEYS_SETTINGS_KEY] = keys  # empty {} stays (no keys = open mode)
                 _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)
+                if isinstance(gone, dict) and isinstance(gone.get("sso"), dict):
+                    # a single sign-on user: sign them out everywhere now
+                    import sso
+                    sso.end_sessions([gone])
+                    sso._forget_logins([gone])
                 _access_save_autopush()
                 return {"ok": True, "revoked": target}
     raise HTTPException(404, "not found")
@@ -416,6 +440,19 @@ async def save_group(group_id: str, body: dict, r: Request):
             groups = {}
         body = dict(body)
         body["name"] = str(body.get("name") or gid).strip()[:120]
+        import sso
+        if "sso" in body:
+            # members from single sign-on: provider groups, emails, domains
+            try:
+                rules = sso.normalize_group_sso(body.get("sso"))
+            except ValueError as e:
+                raise HTTPException(400, str(e))
+            if rules:
+                body["sso"] = rules
+            else:
+                body.pop("sso", None)
+        elif isinstance((groups.get(gid) or {}).get("sso"), dict):
+            body["sso"] = groups[gid]["sso"]   # an editor that does not send it keeps it
         groups[gid] = body
         current[access.GROUPS_SETTINGS_KEY] = groups
         _dump_settings_yaml_preserving(current, settings_store.SETTINGS_FILE)

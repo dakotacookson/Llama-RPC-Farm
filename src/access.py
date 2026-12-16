@@ -464,6 +464,8 @@ def access_keys():
                                for name in (vals or []))
         qdrant_set = mem.get("qdrant", set())
         out[tok] = {"name": str(ent.get("name") or tok),
+                    # a disabled key stays listed (so "keys exist" holds) but no lookup accepts it
+                    "disabled": bool(ent.get("disabled")),
                     "models": models,
                     "mcp_servers": mcp_set,
                     "mcp_tools": mcp_tools,
@@ -601,8 +603,8 @@ def key_record(token: str):
     if not isinstance(raw, dict):
         return None
     ent = raw.get(tok)
-    if not isinstance(ent, dict):
-        return None
+    if not isinstance(ent, dict) or ent.get("disabled"):
+        return None  # unknown, or switched off by an admin: refused everywhere
     out = access_keys().get(tok) or {"name": tok, "models": set(),
                                      "mcp_servers": None, "mcp_tools": None,
                                      "mcp_destructive": True, "skills": None,

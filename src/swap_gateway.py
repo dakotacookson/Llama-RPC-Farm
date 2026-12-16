@@ -294,7 +294,7 @@ def request_key_name(request: Request) -> str | None:
     record name, so quotas/usage stay consistent for browser users."""
     tok = request_token(request)
     if tok:
-        rec = access_keys().get(tok)
+        rec = _live(access_keys().get(tok))
         return rec["name"] if rec else None
     user = _session_user(request)
     if user:
@@ -306,7 +306,7 @@ def request_key_name(request: Request) -> str | None:
 
 def request_key_record(request: Request):
     tok = request_token(request)
-    return access_keys().get(tok) if tok else None
+    return _live(access_keys().get(tok)) if tok else None
 
 
 def request_token(request: Request) -> str:
@@ -343,6 +343,11 @@ def _session_user(request: Request) -> str | None:
         return None
 
 
+def _live(rec):
+    """a key record, or None for a missing or disabled key"""
+    return None if not rec or rec.get("disabled") else rec
+
+
 def access_keys():
     raw = _load_settings().get(KEYS_SETTINGS_KEY) or {}
     if not isinstance(raw, dict):
@@ -358,6 +363,11 @@ def access_keys():
         if isinstance(models, str):
             models = [models]
         models = {str(m).strip() for m in models if str(m).strip()}
+        if ent.get("disabled"):
+            # switched off by an admin: listed so "keys exist" holds, never accepted
+            out[tok] = {"name": str(ent.get("name") or tok), "models": set(), "admin": False,
+                        "limits": {}, "disabled": True}
+            continue
         out[tok] = {"name": str(ent.get("name") or tok),
                     "models": models,
                     "admin": bool(ent.get("admin", False)),
@@ -386,7 +396,7 @@ def allow_for_ip(request: Request):
             return set()
         return None  # pre-Access farm state: open
     tok = request_token(request)
-    rec = keys.get(tok) if tok else None
+    rec = _live(keys.get(tok)) if tok else None
     if rec is not None and not rec.get("models"):
         # known key with no model grants = unscoped: unrestricted, the
         # same rule as access.restrict_scope_from_key on :8199. The
@@ -766,7 +776,7 @@ async def _persist_swap_ui_key(request: Request, call_next):
     try:
         qk = (request.query_params.get("api_key")
               or request.query_params.get("key") or "").strip()
-        if qk and access_keys().get(qk):
+        if qk and _live(access_keys().get(qk)):
             resp.set_cookie(
                 "farm_swap_key", qk, httponly=True, samesite="lax",
                 secure=(request.url.scheme == "https"), max_age=86400)
