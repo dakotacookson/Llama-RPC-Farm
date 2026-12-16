@@ -141,15 +141,9 @@ def _owner(request: Request) -> str:
 
 
 def _login_name(request: Request) -> str:
-    """Human identity for the per-user memory collection."""
-    name = ""
-    try:
-        name = (access.session_user() or "").strip()
-    except Exception:
-        name = ""
-    if not name:
-        rec = access.current_key_record() or {}
-        name = str(rec.get("name") or "").strip()
+    """Human identity for the per-user memory collection and sandbox: one per
+    person, never shared by two keys with the same name (access.person_name)."""
+    name = access.person_name(request)
     if not name:
         tok = (access.request_key(request)
                or access.request_token_from_scope(request.scope) or "").strip()
@@ -3646,12 +3640,17 @@ async def discover_assistant_provider(k: ProviderDiscoverIn, request: Request):
     if "anthropic.com" in base:
         headers["anthropic-version"] = "2023-06-01"
     errors = []
+    # a non-admin's discovery runs from the farm: the transport error text
+    # (refused / timed out / reset) would make it a LAN port scanner, so they
+    # see only that it could not connect
+    _rec = access.key_record(_store_key(request)) if _store_key(request) else None
+    _detail = (not _store_key(request)) or bool(_rec and _rec.get("admin"))
     async with httpx.AsyncClient(timeout=15.0) as client:
         for url in _openai_models_urls(base):
             try:
                 r = await client.get(url, headers=headers)
             except Exception as e:  # noqa: BLE001
-                errors.append(f"{url}: {e}")
+                errors.append(f"{url}: {e}" if _detail else f"{url}: could not connect")
                 continue
             if r.status_code != 200:
                 errors.append(f"{url}: HTTP {r.status_code}")

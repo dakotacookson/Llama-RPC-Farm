@@ -125,3 +125,60 @@ def test_who_may_watch_farm_wide_traffic():
     finally:
         access._restricted.reset(t1)
         access._view_allow.reset(t2)
+
+
+def test_a_fresh_farm_is_claimed_only_from_its_own_network():
+    import access
+    for host in ("127.0.0.1", "10.0.0.5", "192.168.1.2", "100.99.1.2", "::1", "fd00::1", "testclient", None):
+        assert access.setup_peer_ok((host, 1)), host
+    for host in ("8.8.8.8", "2606:4700::1111", "::ffff:8.8.8.8"):
+        assert not access.setup_peer_ok((host, 1)), host
+
+
+def test_keys_named_alike_never_share_a_home_or_memory(monkeypatch):
+    import access
+    keys = {"sk-a": {"name": "Dad"}, "sk-b": {"name": "dad"}, "sk-c": {"name": "solo"}}
+    monkeypatch.setattr(access, "access_keys", lambda: keys)
+    import secrets_vault
+    monkeypatch.setattr(secrets_vault, "list_web_logins", lambda: ["solo2"])
+    access._PERSON_CACHE.clear()
+    a, b = access._person_for_key("sk-a", "Dad"), access._person_for_key("sk-b", "dad")
+    assert a != b and a.startswith("k-") and b.startswith("k-")
+    assert access._person_for_key("sk-c", "solo") == "solo"
+
+
+def test_a_key_named_like_someone_elses_login_gets_its_own_home(monkeypatch):
+    import access
+    import secrets_vault
+    monkeypatch.setattr(access, "access_keys", lambda: {"sk-x": {"name": "zazi"}})
+    monkeypatch.setattr(secrets_vault, "list_web_logins", lambda: ["zazi"])
+    monkeypatch.setattr(secrets_vault, "get_web_login", lambda n: {"key": "sk-owner"})
+    assert access._person_for_key("sk-x", "zazi").startswith("k-")
+    monkeypatch.setattr(secrets_vault, "get_web_login", lambda n: {"key": "sk-x"})
+    assert access._person_for_key("sk-x", "zazi") == "zazi"
+
+
+def test_raw_qdrant_access_never_includes_a_shared_brain_collection(client):
+    from routes import addons_qdrant
+    from types import SimpleNamespace
+    import access
+    t1 = access._restricted.set(True)
+    try:
+        req = SimpleNamespace(headers={"authorization": f"Bearer {USER}"}, scope={}, cookies={})
+        import pytest as _p
+        orig = access.request_qdrant_allow
+        access.request_qdrant_allow = lambda r: {"mine"}
+        try:
+            assert "brain" not in addons_qdrant._allow(req)
+            assert "brain" in addons_qdrant._allow(req, activity=True)
+        finally:
+            access.request_qdrant_allow = orig
+    finally:
+        access._restricted.reset(t1)
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8080/x.png", "http://10.0.0.1/a.png",
+                                 "http://169.254.169.254/latest", "http://[::1]/a.png"])
+def test_the_image_proxy_fetches_only_public_images(client, url):
+    r = client.get("/img-proxy", params={"url": url}, headers={"Authorization": f"Bearer {USER}"})
+    assert r.status_code == 400

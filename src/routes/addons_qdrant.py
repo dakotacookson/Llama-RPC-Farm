@@ -145,8 +145,13 @@ def _require_admin():
     raise HTTPException(404, "not found")
 
 
-def _allow(request):
-    """None = all collections; a set (possibly empty) = allowlist."""
+def _allow(request, activity=False):
+    """None = all collections; a set (possibly empty) = allowlist.
+
+    The brain (per-owner files, not a Qdrant collection) is added only for the
+    activity feed, which shows brain events filtered per owner. Raw Qdrant
+    access never gets a collection named "brain" unless it was granted: it
+    would be one collection shared by every key, readable and writable by all."""
     try:
         allow = access.request_qdrant_allow(request)
     except Exception:
@@ -158,7 +163,8 @@ def _allow(request):
             from routes.assistant import _user_collection
             allow = set(allow)
             allow.add(_user_collection(request))
-            allow.add("brain")
+            if activity:
+                allow.add("brain")
         except Exception:
             pass
     return allow
@@ -245,7 +251,7 @@ async def status(request: Request):
 @router.get("/api/addons/qdrant/activity")
 async def qdrant_activity(request: Request):
     """Recently touched memory items (Qdrant points + Obsidian notes)."""
-    allow = _allow(request)
+    allow = _allow(request, activity=True)
     try:
         oallow = access.request_memory_allow(request, "obsidian")
     except Exception:

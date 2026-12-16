@@ -99,7 +99,8 @@ def test_operation_surface_gates(tmp_path, monkeypatch):
     path = _settings(tmp_path, {
         "access_keys": {
             "sk-ops": {"name": "Ops", "surfaces": ["tests", "logs", "machines"]},
-            "sk-all": {"name": "All"},
+            "sk-all": {"name": "All", "surfaces": "*", "addons": ["*"]},
+            "sk-none": {"name": "Never granted"},
             "sk-nomachines": {"name": "No machines", "surfaces": ["tests"]},
         },
     })
@@ -119,3 +120,10 @@ def test_operation_surface_gates(tmp_path, monkeypatch):
     assert access.feature_denial_for_path("/api/groups", rec) == "groups"
     assert access.feature_denial_for_path("/ws/terminal", rec) == "code_terminals"
     assert access.features_for_record(access.key_record("sk-all"))["surfaces"]["serve"] is True
+    assert access.features_for_record(access.key_record("sk-all"))["addons"]["memory"] is True
+    # a non-admin key never given features has none: they are granted, not assumed
+    none = access.key_record("sk-none")
+    assert not any(access.features_for_record(none)["surfaces"].values())
+    assert not any(access.features_for_record(none)["addons"].values())
+    assert access.feature_denial_for_path("/api/swap/launch", none) == "serve"
+    assert access.feature_denial_for_path("/ws/terminal", none) == "code_terminals"
