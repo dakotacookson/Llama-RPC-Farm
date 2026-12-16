@@ -1005,7 +1005,8 @@ def _save_providers(owner: str, key: str, vals: list) -> None:
             "models": models,
             "model_contexts": contexts,
             "kind": str(p.get("kind") or "openai")[:40],
-            "internal": bool(p.get("internal")),
+            # only the farm's own Anthropic bridge is internal; the flag never comes from the caller alone
+            "internal": _is_bridge(base),
             "context": max(1024, min(1048576,
                 int(p.get("context") or 32768))),
         })
@@ -1023,6 +1024,79 @@ def _public_providers(owner: str, key: str = "") -> list:
     return out
 
 
+_FARM_ADDR_CACHE = {"at": 0.0, "ips": frozenset()}
+
+
+def _farm_addresses() -> frozenset:
+    """every address of this host and of the farm's machines (cached a minute)"""
+    import socket
+    import time as _t
+    if _t.time() - _FARM_ADDR_CACHE["at"] < 60:
+        return _FARM_ADDR_CACHE["ips"]
+    out = set()
+    try:
+        import config_loader as _cfg
+        for m in _cfg.machines.all():
+            for k in ("ip", "rdma_ip"):
+                v = str((m or {}).get(k) or "").strip()
+                if v:
+                    try:
+                        out.update(i[4][0].split("%")[0] for i in socket.getaddrinfo(v, None))
+                    except OSError:
+                        out.add(v)
+    except Exception:
+        pass
+    try:
+        import psutil
+        for addrs in psutil.net_if_addrs().values():
+            out.update(a.address.split("%")[0] for a in addrs
+                       if a.family in (socket.AF_INET, socket.AF_INET6))
+    except Exception:
+        try:
+            out.update(i[4][0] for i in socket.getaddrinfo(socket.gethostname(), None))
+        except OSError:
+            pass
+    _FARM_ADDR_CACHE.update(at=_t.time(), ips=frozenset(out))
+    return _FARM_ADDR_CACHE["ips"]
+
+
+def _is_bridge(base_url) -> bool:
+    """the farm's own Anthropic bridge (it holds no models of its own; it forwards to Anthropic)"""
+    return str(base_url or "").strip().rstrip("/") == PROVIDER_BRIDGE_BASE.rstrip("/")
+
+
+def _provider_target_refused(base_url: str, key: str) -> str:
+    """Why a NON-ADMIN's own provider may not use this URL, or "". The farm sends those requests itself,
+    so a URL at this host (llama-swap, the gateway's keyless console path) or at a farm machine's
+    llama-server would reach every model and skip the key's model grants and quotas. Checked at save,
+    at discovery and again at every use (the name may resolve elsewhere later). Admins are not limited."""
+    import ipaddress
+    import socket
+    import urllib.parse
+    if not key:
+        return ""            # the console on this host
+    rec = access.key_record(key)
+    if rec and rec.get("admin"):
+        return ""
+    try:
+        host = urllib.parse.urlsplit(str(base_url or "")).hostname or ""
+    except ValueError:
+        return "the provider URL is not valid"
+    if not host:
+        return "the provider URL has no host"
+    try:
+        ips = {ipaddress.ip_address(i[4][0].split("%")[0]) for i in socket.getaddrinfo(host, None)}
+    except (OSError, ValueError):
+        return ""            # does not resolve: the request fails on its own
+    farm = _farm_addresses()
+    for ip in ips:
+        if ip.is_loopback or ip.is_link_local or ip.is_unspecified or ip.is_multicast \
+                or str(ip) in farm:
+            return ("a provider may not point at this farm or one of its machines: "
+                    "use the farm's models directly (ask an admin for access)")
+    return ""
+
+
 def _provider_for_model(owner: str, key: str, model_id: str,
                         extra=None):
     mid = str(model_id or "")
@@ -1038,11 +1112,13 @@ def _provider_for_model(owner: str, key: str, model_id: str,
         models, contexts = _provider_model_details(p)
         if model not in models:
             continue
+        if not _is_bridge(p.get("base_url")) and _provider_target_refused(p.get("base_url"), key):
+            return None
         return {"id": pid, "model": model,
                 "base_url": str(p.get("base_url") or "").rstrip("/"),
                 "api_key": str(p.get("api_key") or ""),
                 "kind": str(p.get("kind") or "openai"),
-                "internal": bool(p.get("internal")),
+                "internal": _is_bridge(p.get("base_url")),
                 "context": int(contexts.get(model) or p.get("context") or 32768)}
     return None
 
@@ -3536,6 +3612,11 @@ async def assistant_provider_catalog(request: Request):
 
 @router.put("/api/assistant/providers")
 async def put_assistant_providers(k: ProvidersIn, request: Request):
+    for p in (k.providers or []):
+        why = isinstance(p, dict) and not _is_bridge(p.get("base_url")) and await run_in_threadpool(
+            _provider_target_refused, p.get("base_url"), _store_key(request))
+        if why:
+            raise HTTPException(400, f"{p.get('name') or p.get('id') or 'provider'}: {why}")
     _save_providers(_owner(request), _store_key(request), k.providers or [])
     return {"ok": True,
             "providers": _public_providers(_owner(request),
@@ -3554,6 +3635,9 @@ async def discover_assistant_provider(k: ProviderDiscoverIn, request: Request):
     base = str(k.base_url or "").strip().rstrip("/")
     if not base.startswith(("http://", "https://")):
         raise HTTPException(400, "base_url must be http(s)")
+    why = await run_in_threadpool(_provider_target_refused, base, _store_key(request))
+    if why:
+        raise HTTPException(400, why)
     key = str(k.api_key or "").strip()
     headers = {"accept": "application/json"}
     if key:
