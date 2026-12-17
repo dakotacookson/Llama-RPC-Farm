@@ -2554,7 +2554,6 @@ on("#acc-key-generate", "click", async () => {
       harness_backends: $("#acc-harness-restrict")?.value === "true" ? [...accessHarnessSel] : null,
       prompts: $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null,
       plugins: $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null,
-      memory_pools: $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"],
       memory_scopes: String($("#acc-key-scopes")?.value || "").split(/[\s,]+/).filter(Boolean),
       admin: $("#acc-key-admin")?.value === "true",
       limits,
@@ -2584,16 +2583,15 @@ on("#acc-key-generate", "click", async () => {
   const harnessBackendsSel = $("#acc-harness-restrict")?.value === "true" ? [...accessHarnessSel] : null;
   const plugins = $("#acc-plugins-restrict")?.value === "true" ? [...accessPluginsSel] : null;
   const promptsSel = $("#acc-prompts-restrict")?.value === "true" ? [...accessPromptsSel] : null;
-  const memory_pools = $("#acc-memory-restrict")?.value === "true" ? [...accessMemorySel] : ["*"];
   const memory_scopes = String($("#acc-key-scopes")?.value || "").split(/[\s,]+/).filter(Boolean);
   const groups = String($("#acc-key-groups")?.value || "").split(/[\s,]+/).filter(Boolean);
   const appGrants = _collectAppGrants();
   try {
     if (accessEditingMasked) {
-      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
+      await api("POST", `/api/views/keys/${encodeURIComponent(accessEditingMasked)}/update`, { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
       toast(`key ${name} updated — refreshing…`, "ok");
     } else {
-      const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_pools, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
+      const r = await api("POST", "/api/views/keys/generate", { name, ...appGrants, models, mcp_servers, mcp_tools, mcp_destructive, skills, agents: agentsSel, harness_backends: harnessBackendsSel, prompts: promptsSel, plugins, memory_scopes: memory_scopes.length ? memory_scopes : null, groups, admin, unrestricted, limits });
       const loginUser = String($("#acc-web-username")?.value || "").trim();
       const loginPass = String($("#acc-web-password")?.value || "");
       let loginMsg = "";
@@ -8316,7 +8314,6 @@ async function setupCreateRecommendedAccess() {
       skills: ["*"],
       prompts: ["*"],
       plugins: ["*"],
-      memory_pools: ["*"],
       terminal: true,
       limits: {},
     });

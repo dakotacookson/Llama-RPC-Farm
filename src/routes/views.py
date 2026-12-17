@@ -412,6 +412,8 @@ async def save_group(group_id: str, body: dict, r: Request):
             groups = {}
         body = dict(body)
         body["name"] = str(body.get("name") or gid).strip()[:120]
+        for stale in ("qdrant", "memory", "memory_pools"):
+            body.pop(stale, None)   # memory is per person: no pool grants
         import sso
         if "sso" in body:
             # members from single sign-on: provider groups, emails, domains

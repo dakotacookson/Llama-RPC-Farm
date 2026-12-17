@@ -4039,7 +4039,10 @@ def _context(request: Request) -> dict:
     except Exception:
         pass
 
-    qallow = access.request_qdrant_allow(request)
+    # The chat's collection picker offers only the caller's own collections,
+    # admins included: chats never recall another person's memory.
+    import memory_spaces
+    qallow = memory_spaces.owned_collections(request)
     mem_available, mem_reason = _cached_status("memory", _memory_state, 8.0)
     user_coll = _user_collection(request)
     try:
