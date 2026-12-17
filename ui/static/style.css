@@ -8676,3 +8676,29 @@ button, [role="button"], .fs-main, .small { touch-action: manipulation; }
   opacity: 0.88;
 }
 .acc-field .hint { font-weight: 400; }
+
+/* Memory Search: search bar, result list, item modal */
+.mem-search-bar { display:flex; gap:8px; margin-top:12px; align-items:stretch; }
+.mem-search-input { flex:1; display:flex; align-items:center; gap:8px; padding:0 12px;
+  background: var(--bg); border:1px solid var(--border-soft); border-radius:10px; }
+.mem-search-input:focus-within { border-color: var(--accent); }
+.mem-search-input i { color: var(--muted, #888); }
+.mem-search-input input { flex:1; border:0; background:transparent; padding:10px 0; outline:none; box-shadow:none; }
+.mem-search-list { display:flex; flex-direction:column; gap:6px; margin-top:8px; }
+.mem-result { display:flex; gap:12px; align-items:flex-start; padding:10px 12px; cursor:pointer;
+  background: var(--surface); border:1px solid var(--border-soft); border-radius:10px;
+  transition: border-color .12s ease, background .12s ease; text-align:left; }
+.mem-result:hover, .mem-result:focus-visible { border-color: var(--accent); outline:none; }
+.mem-result .mem-r-icon { width:32px; height:32px; flex:0 0 auto; border-radius:9px; display:flex;
+  align-items:center; justify-content:center; background: var(--accent-dim); color: var(--accent); }
+.mem-result .mem-r-body { flex:1; min-width:0; }
+.mem-result .mem-r-title { font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.mem-result .mem-r-snip { font-size:.88em; opacity:.75; margin-top:2px; overflow:hidden;
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow-wrap:anywhere; }
+.mem-result .mem-r-tags { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
+.mem-tag { font-size:.75em; padding:1px 8px; border-radius:999px; border:1px solid var(--border-soft); opacity:.85; }
+.mem-tag.who { border-color: var(--accent); color: var(--accent); }
+.mem-item-dialog { width:min(900px, 94vw); max-height:86vh; display:flex; flex-direction:column; }
+.mem-item-meta { display:flex; gap:6px; flex-wrap:wrap; padding:8px 14px; border-bottom:1px solid var(--border-soft); }
+.mem-item-text { white-space:pre-wrap; overflow-wrap:anywhere; font-size:.92em; line-height:1.5; }
+.mem-item-text.md { white-space:normal; }

@@ -19308,6 +19308,13 @@ async function loadMemoryHub() {
       note: brainOk ? "Manage in Harness → Settings → Memory."
         : "The file store is local; the brain API isn't loaded on this process."
     }));
+    cards.push(_memHubCard({
+      open: "search", icon: "magnifying-glass", title: "Memory Search", desc: "Find, read, download, delete",
+      status: "ready", tone: "ok",
+      chips: ["Brain"].concat(obsAllowed ? ["Notes"] : []).concat(nCols ? [nCols + " collection(s)"] : []),
+      note: acc.admin ? "Search all memories or one collection; Unrestricted admins see everyone's."
+        : "Search all of your memories or one collection."
+    }));
     if (accQ || accO) cards.push(_memHubCard({
       open: "viz", icon: "share-nodes", title: "Memory Visualize", desc: "3D Points + Brain",
       status: hasSrc ? "ready" : "no sources",
@@ -19340,7 +19347,171 @@ function openMemoryPanel(id) {
   if (id === "rag") loadRagProviders();
   if (id === "graph") loadMemoryGraph();
   if (id === "viz") loadVizCollections();
+  if (id === "search") memSearchOpen();
 }
+
+/* ---------- Memory Search: list + item modal (download / delete) ---------- */
+let _memSearchSource = "all";
+let _memSearchSeq = 0;
+let _memItem = null;
+const _MEM_ICONS = { brain: "fa-brain", notes: "fa-file-lines", document: "fa-file-invoice", point: "fa-circle-dot" };
+
+function _memItemIcon(it) {
+  if (it.source === "brain") return _MEM_ICONS.brain;
+  if (it.source === "notes") return _MEM_ICONS.notes;
+  return _MEM_ICONS[it.kind] || "fa-database";
+}
+
+function _memWhen(ts) {
+  if (!ts) return "";
+  try { return new Date(ts * 1000).toLocaleDateString(); } catch (_) { return ""; }
+}
+
+async function memSearchOpen() {
+  const host = $("#mem-search-sources");
+  if (host && !host._loaded) {
+    host._loaded = true;
+    try {
+      const d = await api("GET", "/api/addons/memory/sources");
+      const scope = $("#mem-search-scope");
+      if (scope) {
+        scope.textContent = d.everyone ? "everyone's memory" : "your memory";
+        scope.title = d.everyone ? "Admin with Unrestricted on: results from every person"
+          : "Only your own brain, notes and collections";
+      }
+      host.innerHTML = (d.sources || []).map(src => {
+        const icon = src.id === "all" ? "fa-layer-group" : src.id === "brain" ? "fa-brain"
+          : src.id === "notes" ? "fa-file-lines" : "fa-database";
+        return `<button type="button" class="hw-chip${src.id === _memSearchSource ? " active" : ""}" data-mem-src="${escHtml(src.id)}"><i class="fa-solid ${icon}"></i> ${escHtml(src.label)}</button>`;
+      }).join("");
+      host.querySelectorAll("[data-mem-src]").forEach(b => b.addEventListener("click", () => {
+        _memSearchSource = b.dataset.memSrc;
+        host.querySelectorAll("[data-mem-src]").forEach(x => x.classList.toggle("active", x === b));
+        memSearchRun();
+      }));
+    } catch (e) { host.innerHTML = `<span class="hint">${escHtml(_friendlyError(e))}</span>`; }
+  }
+  memSearchRun();
+  setTimeout(() => $("#mem-search-q")?.focus(), 50);
+}
+
+async function memSearchRun() {
+  const list = $("#mem-search-results"), meta = $("#mem-search-meta");
+  if (!list) return;
+  const q = ($("#mem-search-q")?.value || "").trim();
+  const seq = ++_memSearchSeq;
+  if (meta) meta.textContent = q ? "Searching…" : "Loading newest…";
+  try {
+    const d = await api("GET", "/api/addons/memory/search?" + new URLSearchParams(
+      { q, source: _memSearchSource, limit: "100" }).toString());
+    if (seq !== _memSearchSeq) return;
+    const items = d.items || [];
+    if (meta) meta.textContent = items.length
+      ? `${items.length}${d.total > items.length ? " of " + d.total : ""} result${items.length === 1 ? "" : "s"}${q ? ` for “${q}”` : " (newest first)"}`
+      : (q ? `Nothing found for “${q}”.` : "No memories yet.");
+    list.innerHTML = items.map(it => {
+      const tags = [`<span class="mem-tag">${escHtml(it.source_label || it.source)}</span>`];
+      if (it.kind && it.kind !== "note") tags.push(`<span class="mem-tag">${escHtml(it.kind)}</span>`);
+      if (it.chunks > 1) tags.push(`<span class="mem-tag">${it.chunks} chunks</span>`);
+      if (d.everyone && it.person) tags.push(`<span class="mem-tag who"><i class="fa-solid fa-user"></i> ${escHtml(it.person)}</span>`);
+      const when = _memWhen(it.created);
+      if (when) tags.push(`<span class="mem-tag">${escHtml(when)}</span>`);
+      return `<div class="mem-result" tabindex="0" role="button" data-mem-id="${escHtml(it.id)}">
+        <div class="mem-r-icon"><i class="fa-solid ${_memItemIcon(it)}"></i></div>
+        <div class="mem-r-body"><div class="mem-r-title">${escHtml(it.title || it.id)}</div>
+          <div class="mem-r-snip">${escHtml(it.snippet || "")}</div>
+          <div class="mem-r-tags">${tags.join("")}</div></div></div>`;
+    }).join("");
+    list.querySelectorAll("[data-mem-id]").forEach(el => {
+      const open = () => memItemOpen(el.dataset.memId);
+      el.addEventListener("click", open);
+      el.addEventListener("keydown", ev => { if (ev.key === "Enter" || ev.key === " ") { ev.preventDefault(); open(); } });
+    });
+  } catch (e) {
+    if (seq !== _memSearchSeq) return;
+    if (meta) meta.textContent = "";
+    list.innerHTML = `<span class="hint">${escHtml(_friendlyError(e))}</span>`;
+  }
+}
+
+on("#mem-search-form", "submit", ev => { ev.preventDefault(); memSearchRun(); });
+
+function memItemClose() {
+  const m = $("#mem-item-modal");
+  if (m) { m.classList.add("hidden"); m.setAttribute("aria-hidden", "true"); }
+  _memItem = null;
+}
+
+async function memItemOpen(id) {
+  const m = $("#mem-item-modal");
+  if (!m) return;
+  _memItem = null;
+  $("#mem-item-title").innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Loading…';
+  $("#mem-item-meta").innerHTML = "";
+  $("#mem-item-text").textContent = "";
+  $("#mem-item-note").textContent = "";
+  m.classList.remove("hidden"); m.setAttribute("aria-hidden", "false");
+  try {
+    const it = await api("GET", "/api/addons/memory/item?id=" + encodeURIComponent(id));
+    _memItem = it;
+    const icon = it.source === "brain" ? _MEM_ICONS.brain : it.source === "notes" ? _MEM_ICONS.notes
+      : (_MEM_ICONS[it.kind] || "fa-database");
+    $("#mem-item-title").innerHTML = `<i class="fa-solid ${icon}"></i> ${escHtml(it.title || "Memory")}`;
+    const meta = it.meta || {};
+    const tags = [`<span class="mem-tag">${escHtml(it.source === "brain" ? "Harness brain" : it.source === "notes" ? "Obsidian note" : (meta.collection || it.source))}</span>`];
+    if (it.person) tags.push(`<span class="mem-tag who"><i class="fa-solid fa-user"></i> ${escHtml(it.person)}</span>`);
+    if (meta.chunks) tags.push(`<span class="mem-tag">${meta.chunks} chunks spliced</span>`);
+    if (meta.source && it.source !== "brain") tags.push(`<span class="mem-tag">${escHtml(meta.source)}</span>`);
+    if (meta.path) tags.push(`<span class="mem-tag">${escHtml(meta.path)}</span>`);
+    if (meta.scope) tags.push(`<span class="mem-tag">${escHtml(meta.scope)}</span>`);
+    const when = _memWhen(meta.created || meta.modified);
+    if (when) tags.push(`<span class="mem-tag">${escHtml(when)}</span>`);
+    $("#mem-item-meta").innerHTML = tags.join("");
+    const textEl = $("#mem-item-text");
+    if (it.source === "notes" && typeof renderMarkdown === "function") {
+      textEl.classList.add("md"); textEl.innerHTML = renderMarkdown(it.text || "");
+    } else {
+      textEl.classList.remove("md"); textEl.textContent = it.text || "";
+    }
+    $("#mem-item-note").textContent = it.kind === "document"
+      ? "Download saves the whole document; Delete removes all of its chunks." : "";
+  } catch (e) {
+    $("#mem-item-title").innerHTML = '<i class="fa-solid fa-triangle-exclamation"></i> Could not open';
+    $("#mem-item-text").textContent = _friendlyError(e);
+  }
+}
+
+on("#mem-item-close", "click", memItemClose);
+on("#mem-item-backdrop", "click", memItemClose);
+document.addEventListener("keydown", ev => {
+  if (ev.key === "Escape" && !$("#mem-item-modal")?.classList.contains("hidden")) memItemClose();
+});
+
+on("#mem-item-download", "click", () => {
+  const it = _memItem;
+  if (!it) return;
+  const blob = new Blob([it.text || ""], { type: "text/plain;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = it.filename || "memory.txt";
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+});
+
+on("#mem-item-delete", "click", async () => {
+  const it = _memItem;
+  if (!it) return;
+  const what = it.kind === "document"
+    ? `the whole document “${it.title}” (${(it.meta || {}).chunks || "all"} chunks)`
+    : `“${it.title}”`;
+  if (!(await uiConfirm(`Delete ${what}${it.person ? ` from ${it.person}'s memory` : ""}? This cannot be undone.`, "Delete"))) return;
+  try {
+    const r = await api("DELETE", "/api/addons/memory/item?id=" + encodeURIComponent(it.id));
+    toast(`Deleted${r.deleted > 1 ? ` ${r.deleted} chunks` : ""}`, "ok");
+    memItemClose();
+    memSearchRun();
+  } catch (e) { toast(_friendlyError(e), "bad"); }
+});
 
 function _memCanvas(canvas) {
   const dpr = window.devicePixelRatio || 1;

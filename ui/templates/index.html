@@ -2978,6 +2978,42 @@ technical | bugs, errors, login problems</textarea></label>
         </div>
       </div>
 
+      <div id="memory-panel-search" style="display:none">
+        <button class="small" data-memory-back style="margin-bottom:10px"><i class="fa-solid fa-arrow-left"></i> Memory</button>
+        <div class="card">
+          <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap">
+            <h2 style="margin:0"><i class="fa-solid fa-magnifying-glass"></i> Memory Search</h2>
+            <span id="mem-search-scope" class="serving-ind">…</span>
+          </div>
+          <div class="hint" style="margin-top:6px">Search your memories: the Harness brain, your Obsidian notes and your Qdrant collections. Chunked documents show once; open one to read, download or delete the whole document.</div>
+          <form id="mem-search-form" class="mem-search-bar" autocomplete="off">
+            <div class="mem-search-input"><i class="fa-solid fa-magnifying-glass"></i>
+              <input type="search" id="mem-search-q" placeholder="Search memories… (empty lists the newest)"></div>
+            <button type="submit" class="small" id="mem-search-go"><i class="fa-solid fa-arrow-right"></i> Search</button>
+          </form>
+          <div class="chip-group" id="mem-search-sources" style="display:flex; gap:8px; flex-wrap:wrap; margin-top:10px"></div>
+          <div class="hint" id="mem-search-meta" style="margin-top:10px"></div>
+          <div id="mem-search-results" class="mem-search-list"></div>
+        </div>
+      </div>
+
+      <div id="mem-item-modal" class="modal hidden" aria-hidden="true">
+        <div class="modal-backdrop" id="mem-item-backdrop"></div>
+        <div class="modal-dialog mem-item-dialog" role="dialog" aria-modal="true" aria-labelledby="mem-item-title">
+          <div class="modal-header">
+            <h3 id="mem-item-title"><i class="fa-solid fa-file-lines"></i> Memory</h3>
+            <button type="button" class="small" id="mem-item-close" aria-label="Close"><i class="fa-solid fa-xmark"></i></button>
+          </div>
+          <div class="mem-item-meta" id="mem-item-meta"></div>
+          <div class="modal-body"><div id="mem-item-text" class="mem-item-text">…</div></div>
+          <div class="modal-footer">
+            <span class="hint" id="mem-item-note" style="flex:1"></span>
+            <button type="button" class="small" id="mem-item-download"><i class="fa-solid fa-download"></i> Download</button>
+            <button type="button" class="small danger" id="mem-item-delete"><i class="fa-solid fa-trash"></i> Delete</button>
+          </div>
+        </div>
+      </div>
+
       <div id="memory-panel-viz" style="display:none">
         <button class="small" data-memory-back style="margin-bottom:10px"><i class="fa-solid fa-arrow-left"></i> Memory</button>
         <div class="card">

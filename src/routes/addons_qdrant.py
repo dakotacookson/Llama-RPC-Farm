@@ -14,6 +14,7 @@ from typing import Any
 import pydantic
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.concurrency import run_in_threadpool
 
 import access
 import importlib
@@ -110,6 +111,56 @@ async def memory_access(request: Request):
     except Exception:
         admin = False
     return {"admin": admin, "qdrant": True, "obsidian": True, "show": True}
+
+
+def _mem_error(e):
+    import memory_search
+    if isinstance(e, memory_search.Denied):
+        return HTTPException(403, str(e))
+    if isinstance(e, memory_search.NotFound):
+        return HTTPException(404, str(e))
+    return HTTPException(502, str(e))
+
+
+@router.get("/api/addons/memory/sources")
+async def memory_sources(request: Request):
+    """Filter choices for Memory search: all, brain, notes, each collection
+    this caller may see (own, or everyone's for an Unrestricted admin)."""
+    import memory_search
+    return await run_in_threadpool(memory_search.sources, request)
+
+
+@router.get("/api/addons/memory/search")
+async def memory_search_route(request: Request, q: str = "",
+                              source: str = "all", limit: int = 50):
+    import memory_search
+    try:
+        return await memory_search.search(
+            request, q, source, limit,
+            api_key=(access.request_token_from_scope(request.scope)
+                     or access.request_key(request) or ""))
+    except Exception as e:  # noqa: BLE001
+        raise _mem_error(e)
+
+
+@router.get("/api/addons/memory/item")
+async def memory_item(request: Request, id: str):
+    """One memory in full; a chunked document comes back spliced together."""
+    import memory_search
+    try:
+        return await memory_search.get_item(request, id)
+    except Exception as e:  # noqa: BLE001
+        raise _mem_error(e)
+
+
+@router.delete("/api/addons/memory/item")
+async def memory_item_delete(request: Request, id: str):
+    """Delete one memory; a chunked document loses every chunk."""
+    import memory_search
+    try:
+        return await run_in_threadpool(memory_search.delete_item, request, id)
+    except Exception as e:  # noqa: BLE001
+        raise _mem_error(e)
 
 
 @router.get("/api/addons/qdrant/graph")
