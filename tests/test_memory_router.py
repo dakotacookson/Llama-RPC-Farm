@@ -7,7 +7,7 @@ from farm_addons import memory_router as mr
 def test_capabilities_notes_only(monkeypatch, tmp_path):
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setattr(mr, "_vault", lambda: str(vault))
+    monkeypatch.setattr(mr, "_vault", lambda *_a: str(vault))
     caps = mr.capabilities()
     assert caps["brain"]["available"] is True
     assert caps["notes"]["available"] is True
@@ -17,7 +17,7 @@ def test_capabilities_notes_only(monkeypatch, tmp_path):
 def test_deterministic_routes_by_content(monkeypatch, tmp_path):
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setattr(mr, "_vault", lambda: str(vault))
+    monkeypatch.setattr(mr, "_vault", lambda *_a: str(vault))
     caps = mr.capabilities()
     caps["code"]["available"] = True
     assert mr.deterministic("fix the function bug in this repo", caps,
@@ -31,7 +31,7 @@ def test_deterministic_routes_by_content(monkeypatch, tmp_path):
 def test_plan_uses_decision_model_only_when_ambiguous(monkeypatch, tmp_path):
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setattr(mr, "_vault", lambda: str(vault))
+    monkeypatch.setattr(mr, "_vault", lambda *_a: str(vault))
     caps = mr.capabilities()
     calls = []
 
@@ -52,7 +52,7 @@ def test_plan_uses_decision_model_only_when_ambiguous(monkeypatch, tmp_path):
 def test_plan_low_confidence_falls_back_to_available(monkeypatch, tmp_path):
     vault = tmp_path / "vault"
     vault.mkdir()
-    monkeypatch.setattr(mr, "_vault", lambda: str(vault))
+    monkeypatch.setattr(mr, "_vault", lambda *_a: str(vault))
     caps = mr.capabilities()
 
     async def decide(query, available):

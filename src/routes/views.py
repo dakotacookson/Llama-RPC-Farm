@@ -76,11 +76,6 @@ async def list_views(r: Request):
                       if e.get("surfaces") is not None else None),
          "terminal": e.get("terminal", True),
          "groups": e.get("groups") or [],
-         "qdrant": (sorted(e["qdrant"])
-                    if e.get("qdrant") is not None else None),
-         "memory": {p: (None if v is None else sorted(v))
-                    for p, v in (e.get("memory") or {}).items()},
-         "memory_pools": e.get("memory_pools") or [],
          "memory_scopes": e.get("memory_scopes") or [],
          "limits": e.get("limits") or {},
          "unrestricted": e.get("unrestricted", True)}
@@ -178,9 +173,11 @@ class KeyIn(pydantic.BaseModel):
     surfaces: list[str] | None = None
     terminal: bool | None = None          # None = legacy default (allowed)
     groups: list[str] | None = None       # access group ids
-    qdrant: list[str] | None = None       # legacy single-provider grant
-    memory: dict[str, list[str]] | None = None  # legacy per-provider grants
-    memory_pools: list[str] | None = None  # ["*"] or ["qdrant:<c>", "obsidian:<v>"]
+    # Accepted from older clients and ignored: memory is per person
+    # (memory_spaces), there are no shared pools to grant.
+    qdrant: list[str] | None = None
+    memory: dict[str, list[str]] | None = None
+    memory_pools: list[str] | None = None
     memory_scopes: list[str] | None = None  # None = all; ["org:*","private:*"]
     admin: bool = False
     unrestricted: bool | None = None  # None = legacy default (true)
@@ -240,20 +237,6 @@ async def key_generate(k: KeyIn, r: Request):
             ent["groups"] = [g.strip() for g in k.groups if g.strip()]
         if k.terminal is not None:
             ent["terminal"] = bool(k.terminal)
-        mem = {}
-        if isinstance(k.memory, dict):
-            for prov, vals in k.memory.items():
-                if isinstance(vals, str):
-                    vals = [vals]
-                mem[str(prov).strip()] = [str(x).strip() for x in (vals or [])
-                                          if str(x).strip()]
-        if k.qdrant is not None:
-            mem["qdrant"] = [s.strip() for s in k.qdrant if s.strip()]
-        if mem:
-            ent["memory"] = mem
-        if k.memory_pools is not None:
-            ent["memory_pools"] = [str(x).strip() for x in k.memory_pools
-                                   if str(x).strip()]
         if k.memory_scopes is not None:
             ent["memory_scopes"] = [str(x).strip() for x in k.memory_scopes
                                     if str(x).strip()]
@@ -360,19 +343,8 @@ async def key_update(token_masked: str, k: KeyIn, r: Request):
             else:
                 if "mcp_destructive" in ent:
                     new_ent["mcp_destructive"] = ent.get("mcp_destructive")
-            if k.qdrant is not None:
-                new_ent["qdrant"] = [s.strip() for s in k.qdrant if s.strip()]
-            if k.memory is not None:
-                mem = {}
-                for prov, vals in k.memory.items():
-                    if isinstance(vals, str):
-                        vals = [vals]
-                    mem[str(prov).strip()] = [str(x).strip() for x in (vals or [])
-                                              if str(x).strip()]
-                new_ent["memory"] = mem
-            if k.memory_pools is not None:
-                new_ent["memory_pools"] = [str(x).strip() for x in k.memory_pools
-                                           if str(x).strip()]
+            for stale in ("qdrant", "memory", "memory_pools"):
+                new_ent.pop(stale, None)
             if k.memory_scopes is not None:
                 new_ent["memory_scopes"] = [str(x).strip() for x in k.memory_scopes
                                             if str(x).strip()]

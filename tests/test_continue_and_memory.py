@@ -74,20 +74,16 @@ def test_continue_read_timeout_default():
 
 
 def test_qdrant_lane_ok(monkeypatch):
+    """Chat lanes read only the caller's own collections, admin or not."""
     from routes import assistant as A
+    import memory_spaces
 
-    monkeypatch.setattr(A.access, "request_qdrant_allow", lambda r: ["c1"])
-    monkeypatch.setattr(A, "_user_collection", lambda r: "mine")
-    assert A._qdrant_lane_ok("c1", None)
+    monkeypatch.setattr(memory_spaces, "owned_collections",
+                        lambda r: {"mine", "mine-agent-dev"})
     assert A._qdrant_lane_ok("mine", None)
-    assert not A._qdrant_lane_ok("c2", None)
+    assert A._qdrant_lane_ok("mine-agent-dev", None)
+    assert not A._qdrant_lane_ok("someone-elses", None)
     assert not A._qdrant_lane_ok("", None)
-
-    monkeypatch.setattr(A.access, "request_qdrant_allow", lambda r: None)
-    assert A._qdrant_lane_ok("anything", None)
-
-    monkeypatch.setattr(A.access, "request_qdrant_allow", lambda r: set())
-    assert not A._qdrant_lane_ok("anything", None)
 
 
 def test_secret_redaction():
@@ -119,30 +115,16 @@ def test_forget_chat_purges_by_chat_id_and_source(tmp_path, monkeypatch):
     assert {r["text"] for r in B.active_records("u")} == {"other"}
 
 
-def test_obsidian_allow_fails_closed(monkeypatch):
+def test_notes_stay_in_the_owners_space(monkeypatch, tmp_path):
+    """No owner, no vault: notes never fall back to the shared vault root."""
     from farm_addons import memory_router as M
-    import access
+    import memory_spaces
 
-    monkeypatch.setattr(access, "request_auth_headers", lambda: {})
-    monkeypatch.setattr(access, "is_admin", lambda x: False)
-    monkeypatch.setattr(access, "request_token_from_scope", lambda s: "")
-    assert M._obsidian_allow() == set()
-
-    monkeypatch.setattr(access, "request_auth_headers",
-                        lambda: {"authorization": "Bearer k"})
-    monkeypatch.setattr(access, "request_token_from_scope", lambda s: "k")
-    monkeypatch.setattr(access, "key_record",
-                        lambda t: {"memory": {"obsidian": ["v"]}})
-    assert M._obsidian_allow() == {"v"}
-
-    monkeypatch.setattr(access, "key_record", lambda t: {"admin": True})
-    assert M._obsidian_allow() is None
-
-    def boom(*_a, **_k):
-        raise RuntimeError("nope")
-
-    monkeypatch.setattr(access, "request_auth_headers", boom)
-    assert M._obsidian_allow() == set()
+    monkeypatch.setattr(memory_spaces, "vault_root", lambda: str(tmp_path))
+    assert M.capabilities(owner="")["notes"]["available"] is False
+    assert M.search_notes("", "anything") == []
+    space = M._vault("someone")
+    assert space.startswith(str(tmp_path / "People") + "/")
 
 
 def test_automations_disable_continue_mode():

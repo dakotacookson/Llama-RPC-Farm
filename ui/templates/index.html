@@ -1803,14 +1803,9 @@ technical | bugs, errors, login problems</textarea></label>
             <div class="launch-grid" id="acc-plugins-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
           </div>
           <div class="card" id="acc-memory-card" style="padding:10px; margin-top:6px">
-            <h3 style="font-size:0.95em; margin:0 0 6px">Memory pools this key may use</h3>
-            <p class="hint" style="margin:0 0 6px">All pools grants every memory source; Selected only lets you pick specific Qdrant collections and/or the Obsidian vault.</p>
-            <div class="chip-group" id="chips-memory-access" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:8px">
-              <button type="button" class="hw-chip active" data-value="all" title="Every memory pool"><i class="fa-solid fa-lock-open"></i> All pools</button>
-              <button type="button" class="hw-chip" data-value="selected" title="Only the pools selected below"><i class="fa-solid fa-lock"></i> Selected only</button>
-            </div>
+            <h3 style="font-size:0.95em; margin:0 0 6px">Memory</h3>
+            <p class="hint" style="margin:0 0 6px"><i class="fa-solid fa-user-lock"></i> Memory is always per person: each person has their own brain, their own Qdrant collections and their own space in the Obsidian vault (<code>People/&lt;person&gt;</code>), agents included. Nothing is shared between people. Admins with the Unrestricted chip on can browse everyone's memory on the memory pages for management; their own chats still use only their own memory.</p>
             <input type="hidden" id="acc-memory-restrict" value="false">
-            <div class="launch-grid" id="acc-memory-grid" style="grid-template-columns:repeat(auto-fill,minmax(220px,1fr))"></div>
             <div style="margin-top:10px">
               <h3 style="font-size:0.95em; margin:0 0 6px">Memory scopes (optional)</h3>
               <p class="hint" style="margin:0 0 6px">Comma-separated scopes this key may read/write, e.g. <code>private:*</code>, <code>org:*</code>, <code>board:*</code>. Blank = all granted scopes.</p>

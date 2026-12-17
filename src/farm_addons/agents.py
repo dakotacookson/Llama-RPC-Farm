@@ -412,20 +412,10 @@ def memory_for(slug: str, isolated: bool = True) -> dict:
 
 
 def ensure_memory(slug: str) -> None:
-    """Create the agent's Obsidian folder. Brain/Qdrant partitions are lazy."""
-    slug = str(slug or "").strip()
-    if not slug:
-        return
-    try:
-        from . import obsidian
-        vault = str(obsidian.settings().get("vault_dir") or "").strip()
-        if vault and os.path.isdir(vault):
-            base = os.path.realpath(os.path.join(vault, "Agents"))
-            path = os.path.realpath(os.path.join(base, slug))
-            if path.startswith(base + os.sep):
-                os.makedirs(path, exist_ok=True)
-    except Exception:
-        pass
+    """Agent memory is per person: the Obsidian folder (Agents/<slug> inside
+    the person's own vault space) and the Qdrant collection are created when
+    that person's agent first writes, never shared at the vault root."""
+    return None
 
 
 def _profile(slug: str, text: str) -> dict:

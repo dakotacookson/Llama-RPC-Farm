@@ -303,9 +303,6 @@ def _merge_group_grants(ent: dict, groups: dict) -> dict:
     for g in group_defs:
         if "mcp_destructive" in g and "mcp_destructive" not in out:
             out["mcp_destructive"] = bool(g.get("mcp_destructive"))
-        if "memory_pools" in g and not out.get("memory_pools"):
-            vals = _as_list(g.get("memory_pools"))
-            out["memory_pools"] = ["*"] if vals is None or "*" in (vals or []) else vals
         if "memory_scopes" in g and not out.get("memory_scopes"):
             vals = _as_list(g.get("memory_scopes"))
             out["memory_scopes"] = (["*"] if vals is None
@@ -417,43 +414,6 @@ def access_keys():
             catalogs_set = {str(x).strip() for x in vals
                             if str(x).strip() in CATALOG_IDS}
         surfaces_set = _feature_set(ent, "surfaces", SURFACE_IDS)
-        memory_pools = ent.get("memory_pools")
-        mem = {}
-        mem_all = False
-        if memory_pools is not None:
-            vals = ([memory_pools] if isinstance(memory_pools, str)
-                    else list(memory_pools or []))
-            toks = {str(x).strip() for x in vals if str(x).strip()}
-            if "*" in toks:
-                mem_all = True
-            for pool in toks:
-                if pool == "*":
-                    continue
-                prov, _, name = pool.partition(":")
-                if not name:
-                    continue
-                if prov == "obsidian":
-                    mem["obsidian"] = set(mem.get("obsidian") or []) | {name}
-                else:
-                    mem.setdefault(prov, set()).add(name)
-        else:
-            memory = ent.get("memory")
-            if isinstance(memory, dict):
-                for prov, val in memory.items():
-                    prov = str(prov).strip()
-                    if not prov:
-                        continue
-                    if val is None:
-                        mem[prov] = None
-                        continue
-                    vals = [val] if isinstance(val, str) else list(val or [])
-                    ss = {str(x).strip() for x in vals if str(x).strip()}
-                    mem[prov] = None if "*" in ss else ss
-            qd = ent.get("qdrant")
-            if "qdrant" not in mem and qd is not None:
-                vals = [qd] if isinstance(qd, str) else list(qd or [])
-                ss = {str(x).strip() for x in vals if str(x).strip()}
-                mem["qdrant"] = None if "*" in ss else ss
         memory_scopes = ent.get("memory_scopes")
         if memory_scopes is None:
             scopes_out = None
@@ -462,14 +422,9 @@ def access_keys():
                     else list(memory_scopes or []))
             ss = {str(x).strip() for x in vals if str(x).strip()}
             scopes_out = ["*"] if "*" in ss else sorted(ss)
-        if mem_all or any(v is None for v in mem.values()):
-            mem_all = True
-            pools_out = ["*"]
-        else:
-            pools_out = sorted(f"{prov}:{name}"
-                               for prov, vals in mem.items()
-                               for name in (vals or []))
-        qdrant_set = mem.get("qdrant", set())
+        # Memory is per person (memory_spaces): no key is granted anyone
+        # else's collections or vault, so there are no pools to parse.
+        mem, mem_all, pools_out, qdrant_set = {}, False, [], set()
         out[tok] = {"name": str(ent.get("name") or tok),
                     # a disabled key stays listed (so "keys exist" holds) but no lookup accepts it
                     "disabled": bool(ent.get("disabled")),
@@ -1002,25 +957,17 @@ def request_prompts_allow(request):
 
 
 def request_memory_allow(request, provider):
-    """Collection allowlist for THIS key and provider (qdrant/obsidian/...).
+    """What THIS caller may browse of a memory provider beyond its own space.
 
-    None = all (no key / console / admin / explicit "*"). A set = exact names
-    (empty set = no access; missing provider = no access).
+    None = everything (the local console, or an admin with the Unrestricted
+    chip on: the management view). Otherwise Qdrant is the caller's own
+    collections and other providers nothing more than the caller's own space:
+    memory is never shared between people (memory_spaces).
     """
-    tok = (request_key(request)
-           or request_token_from_scope(request.scope) or "").strip()
-    if not tok:
-        return None
-    rec = key_record(tok)
-    if not rec:
-        return set()
-    if rec.get("admin"):
-        return None
-    if rec.get("memory_all"):
-        return None
-    mem = rec.get("memory") or {}
-    val = mem.get(provider, set())
-    return val
+    import memory_spaces
+    if provider == "qdrant":
+        return memory_spaces.collection_allow(request)
+    return None if memory_spaces.sees_everything(request) else set()
 
 
 def request_qdrant_allow(request):

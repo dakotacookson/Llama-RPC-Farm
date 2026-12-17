@@ -90,9 +90,12 @@ async def graph_providers(request: Request):
     """Graph providers, annotated with whether THIS identity may use them."""
     data = graph.providers()
     for p in data.get("providers", []):
+        # Obsidian: everyone has their own space; other graph providers are
+        # admin tools.
         try:
-            allow = access.request_memory_allow(request, p.get("id"))
-            p["allowed"] = (allow is None) or bool(allow)
+            p["allowed"] = (p.get("id") == "obsidian"
+                            or access.request_memory_allow(
+                                request, p.get("id")) is None)
         except Exception:
             p["allowed"] = False
     return data
@@ -101,16 +104,12 @@ async def graph_providers(request: Request):
 @router.get("/api/addons/memory/access")
 async def memory_access(request: Request):
     """Whether THIS identity may see the Memory tab and which providers."""
-    q = access.request_memory_allow(request, "qdrant")
-    o = access.request_memory_allow(request, "obsidian")
+    # Every person has their own memory in each provider (memory_spaces).
     try:
         admin = bool(access.is_admin(None) or access.first_run())
     except Exception:
         admin = False
-    q_ok = admin or q is None or bool(q)
-    o_ok = admin or o is None or bool(o)
-    return {"admin": admin, "qdrant": bool(q_ok), "obsidian": bool(o_ok),
-            "show": bool(q_ok or o_ok)}
+    return {"admin": admin, "qdrant": True, "obsidian": True, "show": True}
 
 
 @router.get("/api/addons/qdrant/graph")
@@ -157,8 +156,8 @@ def _allow(request, activity=False):
     except Exception:
         allow = set()
     if allow is not None:
-        # Every identity implicitly owns its Assistant memory collection,
-        # even without an explicit qdrant/memory_pools grant.
+        # allow is already the caller's own collections (memory_spaces); the
+        # assistant collection is added in case Qdrant listing failed.
         try:
             from routes.assistant import _user_collection
             allow = set(allow)
@@ -253,10 +252,11 @@ async def qdrant_activity(request: Request):
     """Recently touched memory items (Qdrant points + Obsidian notes)."""
     allow = _allow(request, activity=True)
     try:
-        oallow = access.request_memory_allow(request, "obsidian")
+        import memory_spaces
+        oprefix = memory_spaces.vault_prefix(request)
     except Exception:
-        oallow = set()
-    return activity.recent(allow=allow, allow_obsidian=oallow)
+        oprefix = ""
+    return activity.recent(allow=allow, allow_obsidian=oprefix)
 
 
 QD_CLIENT_TEMPLATE = """# Qdrant via Llama-RPC-Farm — PROXY ONLY

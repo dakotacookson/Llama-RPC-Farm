@@ -133,11 +133,8 @@ def _req_key(request) -> str:
 
 
 def _owner(request: Request) -> str:
-    tok = (access.request_key(request)
-           or access.request_token_from_scope(request.scope) or "").strip()
-    if tok:
-        return hashlib.sha256(("assistant:" + tok).encode()).hexdigest()[:16]
-    return "console"
+    import memory_spaces
+    return memory_spaces.owner_for_request(request)
 
 
 def _login_name(request: Request) -> str:
@@ -814,7 +811,10 @@ def _agent_profiles(owner: str, key: str = "", include_team: bool = False) -> li
         for p in out:
             aid = str(p.get("id") or "").strip()
             if aid:
-                p["memory"] = _agent_mem_store.memory_for(aid, _agent_mem_store.isolation(aid))
+                import memory_spaces
+                p["memory"] = memory_spaces.personal_agent_memory(
+                    _agent_mem_store.memory_for(aid, _agent_mem_store.isolation(aid)),
+                    owner)
                 p["prompt_sections"] = _agent_mem_store.prompt_sections(aid)
     except Exception:
         pass
@@ -4343,22 +4343,28 @@ def _rrf(lists, k=60):
     return [items[key] for key in sorted(scores, key=lambda x: -scores[x])]
 
 
-def _qdrant_lane_ok(collection, request) -> bool:
-    """Enforce memory_pools qdrant grants for any vector lane."""
+def _may_index_into(request, collection) -> bool:
+    """A code index may go into a new collection or one the caller owns,
+    never into (and so rebuild) another person's."""
     coll = str(collection or "").strip()
     if not coll:
-        return False
-    try:
-        allow = access.request_qdrant_allow(request)
-    except Exception:
-        allow = None
-    if allow is None:
         return True
+    import memory_spaces
     try:
-        uc = _user_collection(request)
+        exists = coll in qdrant.collections()
+    except Exception:  # noqa: BLE001
+        exists = True
+    return not exists or memory_spaces.owns_collection(request, coll)
+
+
+def _qdrant_lane_ok(collection, request) -> bool:
+    """A vector lane reads only the caller's own collections, admin or not:
+    chats never recall another person's memory (memory_spaces)."""
+    import memory_spaces
+    try:
+        return memory_spaces.owns_collection(request, collection)
     except Exception:
-        uc = ""
-    return coll in allow or (bool(uc) and coll == uc)
+        return False
 
 
 async def _recall(collection: str, model: str, query: str, k: int,
@@ -8939,10 +8945,13 @@ async def _execute_tool_text(name, args, spec, user, session,
         workspace = str(args.get("workspace") or "").strip()
         if not workspace:
             return "[error] workspace is required"
+        coll_arg = str(args.get("collection") or "").strip()
+        if not _may_index_into(request, coll_arg):
+            return f"[error] collection '{coll_arg}' is not yours"
         try:
             from farm_addons import memory_code
             res = await memory_code.index_codebase(
-                owner, workspace, str(args.get("collection") or ""),
+                owner, workspace, coll_arg,
                 str(spec.get("model") or ""), api_key=_req_key(request))
             return json.dumps(res, ensure_ascii=False)[:_TOOL_RAW_CAP]
         except Exception as e:  # noqa: BLE001
@@ -14704,6 +14713,7 @@ def _clear_points(name: str) -> int:
 
 
 def _granted(request: Request, name: str) -> bool:
+    """Own collections; everyone's for the management view (memory_spaces)."""
     allow = access.request_qdrant_allow(request)
     return (allow is None or name in allow
             or name == _user_collection(request))
@@ -14765,13 +14775,15 @@ async def memory_qdrant_wipe(request: Request):
     available, reason = _memory_state()
     if not available:
         raise HTTPException(503, f"memory is disabled: {reason}")
-    allow = access.request_qdrant_allow(request)
+    # "Wipe my memory": only the caller's own collections, even for an admin
+    # who may browse everyone's.
+    import memory_spaces
+    owned = memory_spaces.owned_collections(request)
     try:
         names = qdrant.collections()
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"could not list collections: {e}")
-    if allow is not None:
-        names = [n for n in names if n in allow]
+    names = [n for n in names if n in owned]
     cleared = {}
     for name in names:
         try:
@@ -14783,16 +14795,14 @@ async def memory_qdrant_wipe(request: Request):
 
 @router.post("/api/assistant/memory/obsidian/wipe")
 async def memory_obsidian_wipe(request: Request):
-    try:
-        rec = access.current_key_record() or {}
-        admin = bool(rec.get("admin")) or bool(access.is_admin(None))
-    except Exception:  # noqa: BLE001
-        admin = False
-    if not admin:
-        raise HTTPException(403, "admin required to wipe the shared Obsidian vault")
+    # Each person wipes their own vault space only; there is no shared vault.
+    import memory_spaces
+    space = memory_spaces.vault_space(_owner(request), create=False)
+    if not space or not os.path.isdir(space):
+        return {"ok": True, "vault": "", "removed": 0}
     from farm_addons import obsidian
     try:
-        res = await run_in_threadpool(obsidian.wipe_notes)
+        res = await run_in_threadpool(obsidian.wipe_notes, space)
     except Exception as e:  # noqa: BLE001
         raise HTTPException(502, f"obsidian wipe failed: {e}")
     if not res.get("ok"):
@@ -15183,6 +15193,8 @@ async def repo_index(k: RepoIndexIn, request: Request):
         raise HTTPException(400, "set an embedding model first")
     from farm_addons import memory_code
     try:
+        if not _may_index_into(request, str(k.collection or "")):
+            raise HTTPException(403, "that collection is not yours")
         res = await memory_code.index_codebase(
             owner, ws, str(k.collection or ""), model,
             auto=_setting_bool(settings.get("auto_reindex")),
@@ -15447,6 +15459,8 @@ async def brain_code_index(k: CodeIndexIn, request: Request):
         raise HTTPException(400, "an embedding model is required")
     from farm_addons import memory_code
     try:
+        if not _may_index_into(request, str(k.collection or "")):
+            raise HTTPException(403, "that collection is not yours")
         return await memory_code.index_codebase(
             owner, workspace, str(k.collection or ""), model,
             api_key=_req_key(request))

@@ -30136,7 +30136,7 @@ document.addEventListener("click", function (e) {
     { id: "addons-plugins", cat: "Addons", title: "Plugins catalog", icon: "fa-plug-circle-bolt", gate: "addons-plugins", search: "plugins catalog opencode desktop plugins install grants",
       body: `<p>Farm-managed plugin catalog for desktop companions (OpenCode-style packages work without OpenCode installed). Plugin tools go through the desktop permission policy.</p>` },
     { id: "addons-memory", cat: "Addons", title: "Memory addon", icon: "fa-brain", gate: "addons-rag", search: "memory qdrant obsidian raft brain visualizer collections pools",
-      body: `<p>The RAG/memory stack: Docker-managed Qdrant, Obsidian graph, and the live Points/Brain visualizer. Access is per-key via memory pools.</p>` },
+      body: `<p>The RAG/memory stack: Docker-managed Qdrant, Obsidian graph, and the live Points/Brain visualizer. Memory is per person: everyone has their own brain, collections and vault space.</p>` },
     { id: "addons-terminal", cat: "Addons", title: "Terminals", icon: "fa-terminal", gate: "addons-terminal", search: "terminal open terminal sandbox docker per user artifacts egress",
       body: `<p>Per-user Open Terminal sandbox (Docker-managed), plus the admin Agent PTY. Workspace separation is per-user; set an egress allowlist if needed.</p>` },
     /* ---------------- Admin ---------------- */

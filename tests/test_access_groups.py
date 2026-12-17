@@ -55,7 +55,7 @@ def test_group_wildcard_and_admin(tmp_path, monkeypatch):
     assert rec["models"] == {"qwen"}
     assert rec["skills"] == {"one"}
     assert rec["prompts"] is None
-    assert rec["memory_all"] is True
+    assert rec["memory_all"] is False  # memory is per person: no pools
     assert rec["admin"] is True
     assert rec["groups"] == ["all"]
 

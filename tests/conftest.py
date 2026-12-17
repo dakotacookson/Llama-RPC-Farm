@@ -82,6 +82,26 @@ def _isolate_settings_store(monkeypatch, tmp_path):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_vault(monkeypatch, tmp_path):
+    """Per-person vault spaces are created on demand: point them at a tmp
+    vault so no test makes folders in a real Obsidian vault."""
+    import memory_spaces
+    vault = tmp_path / "obsidian-vault"
+    vault.mkdir(exist_ok=True)
+    monkeypatch.setattr(memory_spaces, "vault_root", lambda: str(vault))
+    memory_spaces._PERSON_CACHE.clear()
+
+
+@pytest.fixture(autouse=True)
+def _isolate_activity_log(monkeypatch, tmp_path):
+    """The memory activity feed lives in ~/.llama-rpc-farm: keep tests (and
+    activity.reset()) away from the live log."""
+    from farm_addons import activity
+    monkeypatch.setattr(activity, "_PATH", str(tmp_path / "activity.jsonl"))
+    monkeypatch.setattr(activity, "_REV_PATH", str(tmp_path / "activity.rev"))
+
+
+@pytest.fixture(autouse=True)
 def _isolate_farm_addons(monkeypatch, tmp_path):
     """Never let tests write into the live Farm Addons stores.
 
