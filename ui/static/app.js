@@ -2138,12 +2138,13 @@ function _accShowStep(step) {
   const show = {
     basic: ["#acc-basic-fields"],
     apps: ["#acc-apps-card"],
-    models: ["#acc-models-card"],
+    models: ["#acc-models-card", "#acc-harness-card"],
     tools: ["#acc-mcp-card", "#acc-skills-card", "#acc-agents-card",
             "#acc-prompts-card", "#acc-plugins-card"],
     memory: ["#acc-memory-card"],
   }[_accStep];
   const all = ["#acc-basic-fields", "#acc-apps-card", "#acc-models-card",
+    "#acc-harness-card",
     "#acc-mcp-card", "#acc-skills-card", "#acc-agents-card",
     "#acc-prompts-card", "#acc-plugins-card", "#acc-memory-card"];
   all.forEach((sel) => { const el = $(sel); if (el) el.hidden = true; });
